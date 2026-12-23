@@ -104,6 +104,14 @@ module LearnedSteps:
                 give_work(&written, arity, work, said[:])
             written
 
+        # Work on the first input.
+        def applied(work: OperationNumber) -> WrittenSteps can[Memory.Allocate, Abort.Panic]:
+            written: mutable WrittenSteps = begun(1)
+            _ = |written|
+                input: i64[1] = [0]
+                give_work(&written, 1, work, input[:])
+            written
+
         def joint(arity: i64, left: ExpertNumber, right: ExpertNumber, pair: OperationNumber) -> WrittenSteps can[Memory.Allocate, Abort.Panic]:
             written: mutable WrittenSteps = begun(arity)
             _ = |written|

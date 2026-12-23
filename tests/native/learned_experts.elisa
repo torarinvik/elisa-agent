@@ -1,7 +1,9 @@
 """
-Experts that are learned, added and run with no Python in the process (THEORY §36).
+Experts that are learned, added, kept in a folder, loaded from it and run with no Python in the process (THEORY §36). The folder
+`learned-experts` is made where the program runs.
 """
-include "../../src/nca/native/learned/experts.elisa.inc"
+include "../../src/nca/native/learned/keeping.elisa.inc"
+include "../../src/nca/native/learned/loading.elisa.inc"
 include "../../src/nca/native/learned/fitting.elisa.inc"
 
 struct Values:
@@ -119,7 +121,7 @@ def right_once_added(learned: mutable LearnedParts&, catalog: mutable CatalogSta
         right <- right + (1 if values.kept[answer.number][0] == labels[case].number.f64() else 0)
 
 # Learns from what two experts say of sixteen cases, whose label is the second value where the first is 2, and otherwise 9.
-def learns() -> i32 can[Memory.Allocate, Abort.Panic]:
+def learns() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
     catalog: mutable CatalogState = Catalogs::no_experts()
     learned: mutable LearnedParts = LearnedExperts::none()
     values: mutable Values = Values{kept: []}
@@ -144,6 +146,9 @@ def learns() -> i32 can[Memory.Allocate, Abort.Panic]:
             tree: tree
             error _: return 31
     return 32 if right_once_added(&learned, &catalog, &values, given[:], labels[:], tree) != 16
+    # The tree is the third expert of the catalog.
+    kept: i32 = kept_and_loaded(&learned, &values, given[:], labels[:], expert(2))
+    return kept if kept != 0
     # Where the first value is 2 the label that comes first stands, as all are as common.
     table: LearnedWork =
         catch LearnedFitting::table(first_keys[:], labels[:]):
@@ -157,6 +162,102 @@ def learns() -> i32 can[Memory.Allocate, Abort.Panic]:
         coded: return 0 if right_once_added(&learned, &catalog, &values, given[:], first_keys[:], Learned.Measured(coded, code.head)) == 12 else 37
         error _: return 38
 
+# The object of an expert of the host's, which names the place of the value that it gives.
+def host_object(place: i64) -> PackageObject error[CanonicalValueError] can[Memory.Allocate, Abort.Panic]:
+    inputs: darray[sview] = ["example.number", "example.number"]
+    slots: darray[ManifestSlot] = []
+    relevant: darray[darray[i64]] = []
+    calls: darray[ObjectCalls] = []
+    effects: darray[sview] = []
+    dependencies: darray[sview] = []
+    fields: darray[CanonicalField] = [CanonicalField{name: "place", value: CanonicalValues::whole(place)}]
+    arguments: CanonicalValue = try CanonicalValues::object(fields[:])
+    PackageObject.Expert(ExpertObject{
+        manifest: ObjectManifest{
+            identity: "example.first" if place == 0 else "example.second", version: "1",
+            contract: ObjectContract{signature: ManifestContract{inputs: inputs, output: "example.number", slots: slots}, relevant: relevant},
+            costs: ObjectCosts{cost: ObjectNumber.Real(1.0 + place.f64()), calls: calls, expected: null}, effects: effects, witness: null
+        },
+        entry: "example:value", arguments: arguments, weights: null, size: 8, dependencies: dependencies, accounts_inside: false
+    })
+
+# Where the host's experts stand in a store.
+struct StoredHost:
+    objects: darray[usize]
+    contract: CanonicalValue
+
+handler static Keeping(host: StoredHost&) for LearnedKeeper:
+    def bound(expert: ExpertNumber) -> usize?:
+        host.objects[expert.number]
+    def declared(expert: ExpertNumber) -> LearnedDeclaration:
+        LearnedDeclaration{contract: host.contract, overhead: CanonicalValues::whole(0), size: 100}
+    def spelled(key: ValueKey) -> CanonicalValue?:
+        CanonicalValues::whole(key.number.i64())
+
+handler static Loading(host: StoredHost&) for LearnedLoader:
+    def installed(object: usize) -> ExpertNumber?:
+        expert(0) if object == host.objects[0] else (expert(1) if object == host.objects[1] else null)
+    def keyed(value: CanonicalValue) -> ValueKey?:
+        number: i64 = get CanonicalValues::small(&value) else return null
+        key(number.usize())
+
+# The host's experts in a store, by what they are.
+def host_in(store: mutable PackageStore&) -> StoredHost? can[Memory.Allocate, Abort.Panic]:
+    objects: darray[usize] =
+        for place in 0..<2 |objects: darray[usize] = [], store| -> objects:
+            object: PackageObject =
+                catch host_object(place):
+                    object: object
+                    error _: return null
+            catch PackageStores::put(store, object):
+                number: objects.push(number)
+                error _: return null
+    first: CanonicalValue = CanonicalValue{spelling: PackageStores::encoding(store, objects[0]).clone()}
+    manifest: CanonicalValue = get CanonicalValues::field(&first, "manifest") else return null
+    contract: CanonicalValue = get CanonicalValues::field(&manifest, "contract") else return null
+    StoredHost{objects: objects, contract: contract}
+
+# Keeps an expert in the folder and gives its reference.
+def kept_in_folder(learned: LearnedParts&, store: mutable PackageStore&, host: StoredHost&, wanted: ExpertNumber) -> darray[u8]? can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    kept: mutable KeptExperts = LearnedKeeping::nothing_kept()
+    can LearnedKeeper with Keeping(host):
+        catch LearnedKeeping::keep(&kept, learned, store, wanted):
+            object:
+                catch PackageStores::saved(store, "learned-experts"[:]):
+                    _: return PackageStores::reference(store, object)
+                    error _: return null
+            error _: return null
+
+def loaded_from(learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, host: StoredHost&, reference: view[u8]) -> ExpertNumber? can[Memory.Allocate, Abort.Panic]:
+    object: usize = get PackageStores::find(store, reference.sview()) else return null
+    loaded: mutable LoadedExperts = LearnedLoading::nothing_loaded()
+    can LearnedLoader with Loading(host):
+        catch LearnedLoading::load(&loaded, learned, catalog, store, object):
+            expert: return expert
+            error _: return null
+
+# Whether an expert that was kept and loaded by a program that knows nothing but its reference still gives every label.
+def kept_and_loaded(learned: LearnedParts&, values: mutable Values&, given: view[ValueNumber], labels: view[ValueKey], wanted: ExpertNumber) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    reference: darray[u8] =
+        store: mutable PackageStore = PackageStores::empty()
+        host: StoredHost = get host_in(&store) else return 40
+        get kept_in_folder(learned, &store, &host, wanted) else return 41
+    store: mutable PackageStore =
+        catch PackageStores::opened("learned-experts"[:]):
+            store: store
+            error _: return 42
+    host: StoredHost = get host_in(&store) else return 43
+    # The two experts of the host's and the tree.
+    return 44 if PackageStores::count(&store) != 3
+    catalog: mutable CatalogState = Catalogs::no_experts()
+    again: mutable LearnedParts = LearnedExperts::none()
+    added(&catalog, 2, 1.0)
+    added(&catalog, 2, 2.0)
+    found: ExpertNumber = get loaded_from(&again, &catalog, &store, &host, reference[:]) else return 45
+    answers: darray[ValueNumber] = asked(&again, &catalog, values, given, found)
+    return 46 if answers.count != labels.len
+    0 if (all case in 0..<labels.len where values.kept[answers[case].number][0] == labels[case].number.f64()) else 47
+
 # At most three intervals of what an expert measured.
 def intervals_of(values: mutable Values&, answers: view[ValueNumber], labels: view[ValueKey]) -> LearnedCode? can[Memory.Allocate, Abort.Panic]:
     measured: darray[f64] = [values.kept[answer.number][0] for answer in answers]
@@ -165,7 +266,7 @@ def intervals_of(values: mutable Values&, answers: view[ValueNumber], labels: vi
             code: return code
             error _: return null
 
-def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
     catalog: mutable CatalogState = Catalogs::no_experts()
     learned: mutable LearnedParts = LearnedExperts::none()
     added(&catalog, 2, 1.0)

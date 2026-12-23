@@ -4,34 +4,44 @@ import ctypes
 import os
 import random
 from collections.abc import Callable, Hashable, Sequence
+from itertools import accumulate
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pytest
 
 from nca import native
 from nca.abi import Contract, Manifest, Module
-from nca.learning.discovery import Corrected, Decoded, Decoder, FeatureTree, JointFeature, TreeStateEncoder, _Decision
+from nca.learning.discovery import Corrected, Decoded, Decoder, FeatureTree, JointFeature, TreeStateEncoder, _Decision, combined
 from nca.learning.numeric import RegionsEncoder
 from nca.learning.polynomial import PolynomialEncoder
 from nca.learning.projections import ProjectionEncoder, PrototypeEncoder
 from nca.learning.regional import RegionalPolicy
-from nca.objects import Constructor
+from nca.learning.retention.acquisition_objects import store_acquired_model, store_acquired_models
+from nca.learning.retention.tree_objects import tree_object
+from nca.objects import Constructor, Primitive, Ref, Store, canonical, contract_data, digest
+from nca.packages import install
+from nca.value_codec import encode_value
 
 HERE = Path(__file__).parent
 
 
 class Description:
-    """What the Elisa program reads: whole numbers, and reals of which they say how many."""
+    """What the Elisa program reads: whole numbers, reals of which they say how many, and how keys and labels are spelled."""
 
     def __init__(self) -> None:
         self.numbers: list[int] = []
         self.reals: list[float] = []
+        self.texts: list[bytes] = []
 
     def vector(self, value: Any) -> None:
         flat = flattened(value)
         self.numbers.append(len(flat))
         self.reals.extend(flat)
+
+    def key(self, value: Any) -> None:
+        self.vector(value)
+        self.texts.append(canonical(encode_value(value)))
 
 
 def flattened(value: Any) -> list[float]:
@@ -41,13 +51,16 @@ def flattened(value: Any) -> list[float]:
 class Counting:
     """An expert that says for each threshold a start and how many of the numbers that it is given are above it."""
 
-    def __init__(self, arity: int, width: int, starts: Sequence[float], thresholds: Sequence[float],
-                 inputs: tuple[str, ...], calls: list[int]) -> None:
-        self.width, self.starts, self.thresholds, self.calls = width, starts, thresholds, calls
-        self.manifest = Manifest("counting", "1", Contract(inputs, f"v{width}"), cost=1.0, effects=frozenset())
+    calls = 0
+
+    def __init__(self, inputs: Sequence[str], width: int, starts: Sequence[float], thresholds: Sequence[float]) -> None:
+        self.arguments = {"inputs": list(inputs), "width": width, "starts": starts, "thresholds": thresholds}
+        self.width, self.starts, self.thresholds = width, starts, thresholds
+        self.manifest = Manifest(f"counting/{digest(self.arguments)}", "1", Contract(tuple(inputs), f"v{width}"), cost=1.0,
+                                 effects=frozenset(("counts", "adds") if width == 2 else ("counts",)))
 
     def invoke(self, *inputs: Any) -> Any:
-        self.calls[0] += 1
+        Counting.calls += 1
         seen = [number for value in inputs for number in flattened(value)]
         made = tuple(start + float(sum(number > threshold for number in seen))
                      for start, threshold in zip(self.starts, self.thresholds, strict=True))
@@ -57,8 +70,10 @@ class Counting:
 class Graph:
     """Random experts, each made of some that came before it, as Python objects and as a description."""
 
-    def __init__(self, source: random.Random) -> None:
-        self.random, self.arity, self.calls = source, source.randint(1, 2), [0]
+    def __init__(self, source: random.Random, *, coded: bool = True) -> None:
+        self.random, self.arity, self.coded = source, source.randint(1, 2), coded
+        # What the last expert costs besides its parts, and that of each learned one.
+        self.overhead, self.overheads = 0.0, []
         self.rows = [tuple(float(source.randint(0, 3)) for _ in range(self.arity)) for _ in range(source.randint(1, 9))]
         self.experts: list[Any] = []
         self.hosted, self.learned = Description(), Description()
@@ -71,7 +86,7 @@ class Graph:
 
     def host(self, inputs: tuple[str, ...], width: int) -> None:
         starts, thresholds = ([float(self.random.randint(0, 2)) for _ in range(width or 1)] for _ in range(2))
-        self.experts.append(Counting(len(inputs), width, starts, thresholds, inputs, self.calls))
+        self.experts.append(Counting(inputs, width, starts, thresholds))
         self.hosted.numbers.append(len(inputs))
         self.hosted.vector(tuple(starts))
         self.hosted.vector(tuple(thresholds))
@@ -94,12 +109,14 @@ class Graph:
         table = {key: self.label(width) for key in self.keys(feature)}
         self.learned.numbers.append(len(table))
         for key, label in table.items():
-            self.learned.vector(key)
-            self.learned.vector(label)
+            self.learned.key(key)
+            self.learned.key(label)
         return table
 
     def add(self, kind: str) -> None:
+        self.overhead = self.random.choice((0.0, 0.25, 1))
         self.experts.append(getattr(self, kind)())
+        self.overheads.append(self.overhead)
 
     def decoded(self) -> Module:
         head = self.random.choice([place for place, expert in enumerate(self.experts)
@@ -117,16 +134,16 @@ class Graph:
         self.learned.numbers += [1, place, 0]
         feature = self.experts[place]
         table, fallback = self.table(feature, width), self.label(width)
-        self.learned.vector(fallback)
+        self.learned.key(fallback)
         contract = feature.manifest.contract
-        return Decoded(feature, Decoder(Contract((contract.output,), f"v{width}"), table, fallback, 0.0),
+        return Decoded(feature, Decoder(Contract((contract.output,), f"v{width}"), table, fallback, self.overhead),
                        Contract(contract.inputs, f"v{width}"))
 
     def products(self) -> Module:
         place = self.whole(lambda contract: contract.output in ("v2", "v3"))
         dimension, degree = int(self.experts[place].manifest.contract.output[1:]), self.random.randint(1, 3)
         self.learned.numbers += [1, place, 1, dimension, degree, 50]
-        return PolynomialEncoder(self.experts[place], dimension, degree, max_terms=50, cost=0.0)
+        return PolynomialEncoder(self.experts[place], dimension, degree, max_terms=50, cost=self.overhead)
 
     def measured(self, dimensions: tuple[str, ...]) -> tuple[Any, int]:
         place = self.whole(lambda contract: contract.output in dimensions)
@@ -137,7 +154,7 @@ class Graph:
         direction = tuple(self.random.gauss(0.0, 1.0) for _ in range(int(measurement.manifest.contract.output[1:])))
         self.learned.numbers += [1, place, 2]
         self.learned.vector(direction)
-        return ProjectionEncoder(measurement, direction, 0.0)
+        return ProjectionEncoder(measurement, direction, self.overhead)
 
     def cuts(self) -> Module:
         projections = [place for place, expert in enumerate(self.experts) if isinstance(expert, ProjectionEncoder)]
@@ -145,7 +162,7 @@ class Graph:
         cuts = tuple(sorted({self.random.choice((1.0, 2.0, self.random.gauss(1.0, 2.0))) for _ in range(self.random.randint(1, 4))}))
         self.learned.numbers += [1, place, 3]
         self.learned.vector(cuts)
-        return RegionsEncoder(self.experts[place], cuts, 0.0)
+        return RegionsEncoder(self.experts[place], cuts, self.overhead)
 
     def nearest(self) -> Module:
         measurement, place = self.measured(("v2", "v3"))
@@ -153,19 +170,19 @@ class Graph:
         centers = tuple(self.label(dimension) for _ in range(self.random.randint(1, 4)))
         self.learned.numbers += [1, place, 4, dimension]
         self.learned.vector(centers)
-        return PrototypeEncoder(measurement, centers, 0.0)
+        return PrototypeEncoder(measurement, centers, self.overhead)
 
     def joint(self) -> Module:
         left, right = self.whole(), self.whole()
         self.learned.numbers += [2, left, right]
-        return JointFeature(self.experts[left], self.experts[right], 0.0)
+        return JointFeature(self.experts[left], self.experts[right], self.overhead)
 
     def corrected(self) -> Module:
         place = self.whole(lambda contract: contract.output in ("v0", "v2", "v3"))
         feature, incumbent = self.whole(), self.experts[place]
         self.learned.numbers += [3, place, feature]
         return Corrected(incumbent, self.experts[feature],
-                         self.table(self.experts[feature], int(incumbent.manifest.contract.output[1:])), 0.0)
+                         self.table(self.experts[feature], int(incumbent.manifest.contract.output[1:])), self.overhead)
 
     def regional(self) -> Module:
         incumbent, feature = self.whole(), self.whole()
@@ -173,14 +190,14 @@ class Graph:
         regions = {key: self.whole(lambda contract: contract.output == output) for key in self.keys(self.experts[feature])}
         self.learned.numbers += [4, incumbent, feature, len(regions)]
         for key, place in regions.items():
-            self.learned.vector(key)
+            self.learned.key(key)
             self.learned.numbers.append(place)
         return RegionalPolicy(self.experts[incumbent], self.experts[feature],
-                              {key: self.experts[place] for key, place in regions.items()}, 0.0)
+                              {key: self.experts[place] for key, place in regions.items()}, self.overhead)
 
     def tree(self) -> Module:
         places = [self.whole() for _ in range(self.random.randint(1, 3))]
-        features, width, coded = [self.experts[place] for place in places], self.random.choice((0, 2)), self.random.random() < 0.3
+        features, width, coded = [self.experts[place] for place in places], self.random.choice((0, 2)), self.coded and self.random.random() < 0.3
         nodes, targets = [_Decision(self.label(width), ())], []
         for node in nodes:
             targets.append([])
@@ -196,18 +213,57 @@ class Graph:
             if coded:
                 self.learned.numbers.append(code)
             else:
-                self.learned.vector(node.fallback)
+                self.learned.key(node.fallback)
             if node.feature is not None:
                 self.learned.numbers.append(len(children))
                 for key, target in children:
-                    self.learned.vector(key)
+                    self.learned.key(key)
                     self.learned.numbers.append(target)
-        manifest = Manifest("tree", "1", Contract(("x",) * self.arity, f"v{width}"), cost=1.0, effects=frozenset())
+        manifests = [feature.manifest for feature in features]
+        manifest = Manifest("learned-feature-tree", "1", Contract(("x",) * self.arity, f"v{width}"), **combined(manifests)
+                            | {"cost": self.overhead + dearest(features, nodes[0]), "expected_calls": None})
         tree = FeatureTree(features, nodes[0], manifest)
         if not coded:
             return tree
         return TreeStateEncoder(tree, Constructor("states", str(len(self.experts)), 0, "codes"),
                                 {node: code for code, node in enumerate(nodes)}, 0.0)
+
+
+class KeptGraph(Graph):
+    """A graph whose experts are kept in a store. Trees are kept as they come, since others are made of kept trees only."""
+
+    def __init__(self, source: random.Random) -> None:
+        self.store = Store()
+        self.references: dict[int, Ref] = {}
+        super().__init__(source, coded=False)
+
+    def host(self, inputs: tuple[str, ...], width: int) -> None:
+        super().host(inputs, width)
+        expert = self.experts[-1]
+        self.keep(self.store.put(Primitive(expert.manifest, f"{__name__}:Counting", expert.arguments, size=8)))
+
+    def keep(self, reference: Ref) -> None:
+        """Take what the store makes of a reference in place of the last expert."""
+        self.experts[-1] = install(self.store, reference)[0]
+        self.references[id(self.experts[-1])] = reference
+
+    def add(self, kind: str) -> None:
+        super().add(kind)
+        tree = self.experts[-1]
+        if isinstance(tree, FeatureTree):
+            bindings = store_acquired_models(self.store, tree.features, self.bound, size=lambda expert: 8)
+            features = [install(self.store, reference)[index] for reference, index in bindings]
+            self.keep(self.store.put(tree_object(self.store, FeatureTree(features, tree.root, tree.manifest), bindings, size=8)))
+
+    def bound(self, expert: Module) -> tuple[Ref, int]:
+        return self.references[id(expert)], 0
+
+
+def dearest(features: Sequence[Module], node: _Decision) -> float:
+    """What the dearest way through a tree costs."""
+    if node.feature is None:
+        return 0.0
+    return features[node.feature].manifest.cost + max((dearest(features, child) for child in node.children.values()), default=0.0)
 
 
 KINDS = ("decoded", "labelled", "products", "projection", "cuts", "nearest", "joint", "corrected", "regional", "tree")
@@ -223,16 +279,23 @@ def answering(tmp_path_factory: pytest.TempPathFactory) -> Any:
     return ctypes.CDLL(str(library)).learned_answers
 
 
-def told(answering: Any, graph: Graph) -> tuple[list[list[float]], int]:
+def told(answering: Any, graph: Graph, references: Sequence[bytes] = (), source: Path | None = None,
+         target: Path | None = None) -> tuple[list[list[float]], int]:
     """What the Elisa program says of each case, and how often it asked the host's experts."""
-    learned = len(graph.experts) - graph.count
-    numbers = [graph.count, learned, len(graph.rows), graph.arity, *graph.hosted.numbers, *graph.learned.numbers]
+    learned = graph.experts[graph.count:]
+    numbers = [graph.count, len(learned), len(graph.rows), graph.arity, *graph.hosted.numbers, *graph.learned.numbers]
     reals = [*(number for row in graph.rows for number in row), *graph.hosted.reals, *graph.learned.reals]
+    declared = [canonical(said) for expert, overhead in zip(learned, graph.overheads, strict=True)
+                for said in (contract_data(expert.manifest.contract), overhead)]
+    texts = [*(references or [b""] * graph.count), *declared, *graph.learned.texts]
+    folders = [b"" if folder is None else str(folder).encode() for folder in (source, target)]
     answers, lengths, calls = (ctypes.c_double * 100000)(), (ctypes.c_int64 * len(graph.rows))(), ctypes.c_int64()
+    size, ends = ctypes.c_size_t, list(accumulate(map(len, texts)))
     answering.restype = ctypes.c_int64
-    size = ctypes.c_size_t
     answered = answering((ctypes.c_int64 * len(numbers))(*numbers), size(len(numbers)), (ctypes.c_double * len(reals))(*reals),
-                         size(len(reals)), answers, size(len(answers)), lengths, size(len(lengths)), ctypes.byref(calls))
+                         size(len(reals)), b"".join(texts), size(ends[-1]), (ctypes.c_int64 * len(ends))(*ends), size(len(ends)),
+                         folders[0], size(len(folders[0])), folders[1], size(len(folders[1])),
+                         answers, size(len(answers)), lengths, size(len(lengths)), ctypes.byref(calls))
     assert answered == len(graph.rows)
     said, first = [], 0
     for length in lengths:
@@ -242,15 +305,42 @@ def told(answering: Any, graph: Graph) -> tuple[list[list[float]], int]:
 
 
 def expected(graph: Graph) -> tuple[list[list[float]], int]:
-    graph.calls[0] = 0
-    return [flattened(graph.experts[-1].invoke(*row)) for row in graph.rows], graph.calls[0]
+    Counting.calls = 0
+    return [flattened(graph.experts[-1].invoke(*row)) for row in graph.rows], Counting.calls
+
+
+Drawn = TypeVar("Drawn", bound=Graph)
+
+
+def grown(graphs: Callable[[random.Random], Drawn], kind: str, seed: int) -> Drawn:
+    """A random graph that ends with an expert of this kind."""
+    graph = graphs(random.Random(f"{kind}{seed}"))
+    for _ in range(seed % 6):
+        graph.add(graph.random.choice(KINDS))
+    graph.add(kind)
+    return graph
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_answers_and_asks_as_the_python_classes_do(answering: Any, kind: str) -> None:
     for seed in range(60):
-        graph = Graph(random.Random(f"{kind}{seed}"))
-        for _ in range(seed % 6):
-            graph.add(graph.random.choice(KINDS))
-        graph.add(kind)
+        graph = grown(Graph, kind, seed)
         assert told(answering, graph) == expected(graph), seed
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_keeps_the_objects_that_python_keeps_and_loads_them(answering: Any, kind: str, tmp_path: Path) -> None:
+    for seed in range(20):
+        graph, folders = grown(KeptGraph, kind, seed), [tmp_path / f"{seed}{name}" for name in "abc"]
+        hosted = Store()
+        for expert in graph.experts[:graph.count]:
+            hosted.put(graph.store.get(graph.references[id(expert)]))
+        reference, _ = store_acquired_model(graph.store, graph.experts[-1], graph.bound, size=lambda expert: 8)
+        hosted.save(folders[0])
+        graph.store.save(folders[1])
+        references = [graph.references[id(expert)].encode() for expert in graph.experts[:graph.count]]
+        assert told(answering, graph, references, folders[0], folders[2]) == expected(graph), seed
+        python, elisa = ({path.name: path.read_bytes() for path in folder.iterdir()} for folder in folders[1:])
+        # Python's store also has experts that the last one is not made of.
+        assert elisa.items() <= python.items(), seed
+        assert any(reference.removeprefix("sha256:") in name for name in elisa), seed

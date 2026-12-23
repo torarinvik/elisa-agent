@@ -105,6 +105,7 @@ module LearnedExperts:
             match expert:
                 Learned.Decoded(feature, head): LearnedSteps::decoded(arity, feature, head)
                 Learned.Measured(measurement, work): LearnedSteps::measured(arity, measurement, operation(state, (try kept_work(state, work))))
+                Learned.Applied(work): LearnedSteps::applied(operation(state, (try kept_work(state, work))))
                 Learned.Joint(left, right): LearnedSteps::joint(arity, left, right, operation(state, LearnedOperation.Pair))
                 Learned.Corrected(incumbent, feature, labels):
                     labelled: usize = try label_table(state, labels[:])
@@ -118,18 +119,6 @@ module LearnedExperts:
                     try checked_nodes(nodes[:], features.count)
                     steps: darray[TreeSteps] = [try node_steps(state, node) for node in nodes]
                     LearnedSteps::tree(arity, features[:], steps[:])
-
-        # The experts that one is made of.
-        def parts(expert: Learned) -> darray[ExpertNumber] can[Memory.Allocate]:
-            match expert:
-                Learned.Decoded(feature, head): [feature, head]
-                Learned.Measured(measurement, work): [measurement]
-                Learned.Joint(left, right): [left, right]
-                Learned.Corrected(incumbent, feature, labels): [feature, incumbent]
-                Learned.Regional(incumbent, feature, regions):
-                    for region in regions |experts: darray[ExpertNumber] = [feature, incumbent]| -> experts:
-                        experts.push(region.target)
-                Learned.Tree(features, nodes): features.clone()
 
         # How many values an expert takes. A tree without features takes none.
         def arity_of(catalog: CatalogState&, experts: view[ExpertNumber]) -> i64 can[Abort.Panic]:
@@ -150,23 +139,38 @@ module LearnedExperts:
         def cost_of(catalog: CatalogState&, expert: ExpertNumber) -> f64 can[Abort.Panic]:
             catalog.experts[expert.number].most_funds
 
-        # What the dearest way from the first node on costs. Children come after their parents.
-        def tree_cost(catalog: CatalogState&, features: view[ExpertNumber], nodes: view[DecisionNode]) -> f64 can[Memory.Allocate, Abort.Panic]:
-            costs: darray[f64] =
-                for back in 0..<nodes.len |costs: darray[f64] = [0.0 for _ in nodes]| -> costs:
-                    place: usize = nodes.len - 1 - back
-                    if nodes[place] is DecisionNode.Asks(feature, answer, children):
-                        costs[place] <- cost_of(catalog, features[feature]) + (max(most, costs[child.target]) for child in children with most: f64 = 0.0)
-            costs[0]
-
         def known(catalog: CatalogState&, experts: view[ExpertNumber]) -> void error[LearnedError] can[Abort.Panic]:
             for expert in experts:
                 raise LearnedError.Refused(CatalogError.Unknown(expert)) if not Catalogs::has(catalog, expert)
 
+        # The same with lists of its own.
+        def copied(made: Learned) -> Learned can[Memory.Allocate, Abort.Panic]:
+            match made:
+                Learned.Decoded(feature, head): Learned.Decoded(feature, head)
+                Learned.Measured(measurement, work): Learned.Measured(measurement, copied_work(work))
+                Learned.Applied(work): Learned.Applied(copied_work(work))
+                Learned.Joint(left, right): Learned.Joint(left, right)
+                Learned.Corrected(incumbent, feature, labels): Learned.Corrected(incumbent, feature, labels.clone())
+                Learned.Regional(incumbent, feature, regions): Learned.Regional(incumbent, feature, regions.clone())
+                Learned.Tree(features, nodes): Learned.Tree(features.clone(), [copied_node(node) for node in nodes])
+
+        def copied_node(node: DecisionNode) -> DecisionNode can[Memory.Allocate]:
+            match node:
+                DecisionNode.Asks(feature, answer, children): DecisionNode.Asks(feature, answer, children.clone())
+                DecisionNode.Gives(answer): DecisionNode.Gives(answer)
+
+        def copied_work(work: LearnedWork) -> LearnedWork can[Memory.Allocate]:
+            match work:
+                LearnedWork.Table(labels, otherwise): LearnedWork.Table(labels.clone(), otherwise)
+                LearnedWork.Products(dimension, degree, most): LearnedWork.Products(dimension, degree, most)
+                LearnedWork.Projection(direction): LearnedWork.Projection(direction.clone())
+                LearnedWork.Cuts(cuts): LearnedWork.Cuts(cuts.clone())
+                LearnedWork.Nearest(dimension, centers): LearnedWork.Nearest(dimension, centers.clone())
+
         def composed(state: mutable LearnedState&, catalog: mutable CatalogState&, made: Learned, price: Price) -> ExpertNumber error[LearnedError] can[Memory.Allocate, Abort.Panic]:
             experts: darray[ExpertNumber] = parts(made)
             try known(catalog, experts[:])
-            arity: i64 = arity_of(catalog, experts[:])
+            arity: i64 = 1 if made is Learned.Applied(work) else arity_of(catalog, experts[:])
             steps: WrittenSteps = try written(state, arity, made)
             effects: darray[EffectNumber] = effects_of(catalog, experts[:])
             declared: DeclaredEffects = DeclaredEffects{known: all_known(catalog, experts[:]), effects: effects[:]}
@@ -175,6 +179,29 @@ module LearnedExperts:
                 error reason: raise LearnedError.Refused(reason)
 
     public:
+        # The experts that one is made of, the one that it stands in for first.
+        def parts(expert: Learned) -> darray[ExpertNumber] can[Memory.Allocate]:
+            match expert:
+                Learned.Decoded(feature, head): [feature, head]
+                Learned.Measured(measurement, work): [measurement]
+                Learned.Applied(work): []
+                Learned.Joint(left, right): [left, right]
+                Learned.Corrected(incumbent, feature, labels): [incumbent, feature]
+                Learned.Regional(incumbent, feature, regions):
+                    for region in regions |experts: darray[ExpertNumber] = [incumbent, feature]| -> experts:
+                        experts.push(region.target)
+                Learned.Tree(features, nodes): features.clone()
+
+        # What the dearest way from the first node on costs, where asking each feature costs so much. Children come after their
+        # parents, as `add` checks.
+        def tree_cost(features: view[f64], nodes: view[DecisionNode]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            costs: darray[f64] =
+                for back in 0..<nodes.len |costs: darray[f64] = [0.0 for _ in nodes]| -> costs:
+                    place: usize = nodes.len - 1 - back
+                    if nodes[place] is DecisionNode.Asks(feature, answer, children):
+                        costs[place] <- features[feature] + (max(most, costs[child.target]) for child in children with most: f64 = 0.0)
+            costs[0]
+
         def none() -> LearnedParts can[Memory.Allocate]:
             region memory(4096)
             LearnedParts{memory: move memory, state: LearnedState{made: [], places: NumberMaps::empty(), operations: [], tables: [], numbers: [], bases: []}}
@@ -186,7 +213,7 @@ module LearnedExperts:
             catch composed(&learned.state, catalog, made, price):
                 number:
                     NumberMaps::put(&learned.state.places, number.number, learned.state.made.count.i64())
-                    learned.state.made.push(made)
+                    learned.state.made.push(copied(made))
                     number
                 error reason:
                     forget(&learned.state, before)
@@ -209,6 +236,7 @@ module LearnedExperts:
                         cost_of(catalog, feature) + (max(most, cost_of(catalog, region.target)) for region in regions with most: f64 = cost_of(catalog, incumbent))
                     Learned.Tree(features, nodes):
                         try checked_nodes(nodes[:], features.count)
-                        tree_cost(catalog, features[:], nodes[:])
+                        costs: darray[f64] = [cost_of(catalog, feature) for feature in features]
+                        tree_cost(costs[:], nodes[:])
                     _: (total + cost_of(catalog, expert) for expert in experts with total: f64 = 0.0)
             overhead + cost

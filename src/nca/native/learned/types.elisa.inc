@@ -45,6 +45,8 @@ enum Learned:
     Decoded(feature: ExpertNumber, head: ExpertNumber)
     # What learned work makes of what `measurement` says.
     Measured(measurement: ExpertNumber, work: LearnedWork)
+    # What learned work makes of the one value that the expert takes: a head for others.
+    Applied(work: LearnedWork)
     # Both answers as one value, `left` first.
     Joint(left: ExpertNumber, right: ExpertNumber)
     # The label for what `feature` says, or else what `incumbent` says, which is asked only then.
