@@ -15,11 +15,15 @@ decision is wrong, or -1 where 247 would be. With RANKED the weights themselves 
 `rung_shares` gives the chances of a decision's entries for each row of log weights, or their logarithms, and `rung_risks`
 the chance that each row's decision is wrong where `weights` decide; without any, the chances of all classes decide, which
 need not be asked for first. `rung_shares_back` and `rung_risks_back` carry `wanted`, how a result depends on what those
-two gave, back to the log weights. A rung takes one call at a time.
+two gave, back to the log weights.
+
+`rung_claim` writes the temperatures that a rung knows as a calibration claims them, as `RungClaims` says, and tells how
+many bytes that has. `rung_claimed` begins a rung without observations that knows what such a claim states. A rung takes one call at a time.
 """
 include "../../decoding_parts/calibration.elisa.inc"
 include "../../ladder/reading.elisa.inc"
 include "../handles.elisa.inc"
+include "../written.elisa.inc"
 
 module RungInterface:
     private:
@@ -104,6 +108,18 @@ module RungInterface:
                 _: Success
                 error reason: refused(reason)
 
+        def claim(rung: uintptr, size: mutable view[i64], text: mutable view[u8]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if rung == 0 or size.len != 1
+            catch rung_claim(Handles::at[KeptRung](rung)):
+                claim: Written::given(claim[:], size, text)
+                error reason: refused(reason)
+
+        def claimed(claim: view[u8], rung: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if rung.len != 1
+            catch claimed_rung(claim):
+                kept: Handles::settled[KeptRung](move kept, rung)
+                error reason: refused(reason)
+
         def close(rung: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
             Handles::closed[KeptRung](rung)
 
@@ -117,4 +133,6 @@ export fn elisa_agent_rung_shares(rung: uintptr, logs: view[f64], width: u64, cl
 export fn elisa_agent_rung_risks(rung: uintptr, logs: view[f64], weights: view[f64], width: u64, classes: view[i64], sizes: view[i64], output: mutable view[f64]) -> i32 = RungInterface::risks
 export fn elisa_agent_rung_shares_back(logs: view[f64], width: u64, classes: view[i64], sizes: view[i64], temperature: f64, wanted: view[f64], logarithmic: u32, output: mutable view[f64]) -> i32 = RungInterface::carried_shares
 export fn elisa_agent_rung_risks_back(logs: view[f64], weights: view[f64], width: u64, classes: view[i64], sizes: view[i64], temperature: f64, wanted: view[f64], output: mutable view[f64]) -> i32 = RungInterface::carried_risks
+export fn elisa_agent_rung_claim(rung: uintptr, size: mutable view[i64], text: mutable view[u8]) -> i32 = RungInterface::claim
+export fn elisa_agent_rung_claimed(claim: view[u8], rung: mutable view[uintptr]) -> i32 = RungInterface::claimed
 export fn elisa_agent_rung_close(rung: uintptr) -> void = RungInterface::close

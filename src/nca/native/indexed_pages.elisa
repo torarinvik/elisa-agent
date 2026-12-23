@@ -215,6 +215,11 @@ def open_history(path: cstr, channel: sview, type_id: sview, producer: sview, en
     region memory(4096)
     KeptHistory{memory: move memory, state: AcquisitionHistories::opened(path, channel, type_id, producer, entries, directory_bytes, page_bytes)}
 
+# The bytes that an attempt on these terms is filed under.
+def history_key(terms: AttemptTerms) -> darray[u8] error[RootError] can[Memory.Allocate, Abort.Panic]:
+    raise RootError.Conflict if not AttemptKeys::is_sound(&terms)
+    AttemptKeys::written(&terms)
+
 def history_refuses(kept: mutable KeptHistory&, key: view[u8]) -> bool error[RootError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try AcquisitionHistories::refuses(&kept.state, key) can Global{Read,Write}
 
@@ -246,6 +251,7 @@ def history_known(kept: KeptHistory&) -> darray[KnownRefusal] can[Memory.Allocat
 export pymodule indexed_pages:
     class AttemptHistory = KeptHistory
     fn open_history
+    fn history_key
     fn history_refuses
     fn history_refused
     fn history_attempt

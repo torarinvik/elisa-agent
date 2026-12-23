@@ -870,6 +870,33 @@ def test_missing_calibration_does_not_break_serialization() -> None:
         restored.temperature(((1,), (2,)))
 
 
+def test_claims_are_read_in_the_order_in_which_earlier_versions_wrote_them() -> None:
+    from nca.ladder import CALIBRATION, attested, calibration
+    from nca.objects import Attestation
+
+    earlier = {"temperatures": [
+        [[0, 1, 2], 2.0], [[0, [1, 2]], 7e-05], [[10, 2], 3.0], [[2, 10], 0.1], [[[0, 1], 2], 1e+22], [[[3, 4]], 5e-324],
+        [None, 1]]}
+    expert = Constant(Manifest("constant", "1", Contract(("x",), "dist")), (1.0,))
+    rung = attested(expert, Attestation("expert", CALIBRATION, earlier))
+    assert dict(rung.temperatures) == {None: 1.0, (0, 1, 2): 2.0, (0, (1, 2)): 7e-05, ((0, 1), 2): 1e+22, (2, 10): 0.1,
+                                       ((3, 4),): 5e-324, (10, 2): 3.0}
+    assert calibration(rung, "expert").claim == {"temperatures": [
+        [None, 1.0], [[0, 1, 2], 2.0], [[0, [1, 2]], 7e-05], [[[0, 1], 2], 1e+22], [[2, 10], 0.1], [[[3, 4]], 5e-324],
+        [[10, 2], 3.0]]}
+
+
+@pytest.mark.parametrize("pairs", [
+    3, [[None]], [[None, 0.0]], [[None, "1"]], [[[], 1.0]], [[[[]], 1.0]], [[[0, 0], 1.0]], [[[-1], 1.0]], [[[0.5], 1.0]]])
+def test_a_claim_must_state_a_temperature_for_each_decision(pairs: Any) -> None:
+    from nca.ladder import CALIBRATION, attested
+    from nca.objects import Attestation
+
+    expert = Constant(Manifest("constant", "1", Contract(("x",), "dist")), (1.0,))
+    with pytest.raises(ValueError):
+        attested(expert, Attestation("expert", CALIBRATION, {"temperatures": pairs}))
+
+
 def test_older_serialized_rung_state_restores_missing_calibration() -> None:
     from nca.ladder import MissingCalibrationError
 

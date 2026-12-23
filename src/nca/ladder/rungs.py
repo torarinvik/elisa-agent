@@ -38,7 +38,7 @@ class _Temperatures(MutableMapping[DecisionKey, float]):
         raise TypeError("a rung forgets its temperatures only when it is calibrated again")
 
     def __iter__(self) -> Iterator[DecisionKey]:
-        """The decisions in the order in which canonical JSON puts them, an entry of one class as that class."""
+        """The decisions in the order of their classes, the whole output first, an entry of one class as that class."""
         known = _ask("rung_temperatures", self._kept)
         sizes, classes = iter(known["sizes"]), iter(known["classes"])
         for entries in known["entries"]:

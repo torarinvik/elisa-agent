@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import json
 from typing import Any
+
 import torch
+
 from nca.abi import Module
-from nca.objects import Attestation, Ref
+from nca.objects import Attestation, Ref, canonical
 from nca import ladder as _ladder
 
 
@@ -43,10 +46,7 @@ def calibration(rung: _ladder.Rung, subject: Ref, decisions: Sequence[_ladder.De
     held-out data stay with the issuer."""
     for decision in decisions:
         rung.temperature(decision)
-    # Elisa keeps the decisions in the order of their canonical texts.
-    entries = [[None if key is None else [list(e) if isinstance(e, tuple) else e for e in key], temperature]
-               for key, temperature in rung.temperatures.items()]
-    return Attestation(subject, _ladder.CALIBRATION, {"temperatures": entries}, issuer)
+    return Attestation(subject, _ladder.CALIBRATION, json.loads(bytes(_ladder._ask("rung_claim", rung._kept))), issuer)
 
 
 def attested(module: Module, attestation: Attestation) -> _ladder.Rung:
@@ -57,7 +57,6 @@ def attested(module: Module, attestation: Attestation) -> _ladder.Rung:
     identity = getattr(module, "identity", None)
     if identity is not None and identity != attestation.subject:
         raise ValueError("the attestation is about another expert")
-    temperatures = {
-        None if key is None else tuple(tuple(e) if isinstance(e, list) else e for e in key):
-        float(temperature) for key, temperature in attestation.claim["temperatures"]}
-    return _ladder.Rung(module, temperatures)
+    rung = _ladder.Rung(module)
+    rung._kept = _ladder._ask("claimed_rung", canonical(attestation.claim))
+    return rung

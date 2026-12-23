@@ -1,5 +1,6 @@
 /* Writes down attempts and refusals of an acquirer and finds them again, through elisa_agent.h alone:
  * histories STORE, a path where no file is. */
+#include <math.h>
 #include <string.h>
 
 #include "elisa_agent.h"
@@ -35,6 +36,27 @@ static void written(const char *payload) {
                                          -1.0, NULL, 0, &place, 1, ALL(reference)));
 }
 
+/* The key that an earlier version filed the same attempt under. */
+static void keyed(void) {
+    static const char expected[] =
+        "{\"confidence\":\"0x1.0000000000000p-2\",\"context\":\"a \\\"b\\\"\\n\",\"contract\":{\"inputs\":[\"x\",\"list[y]\"],\"output\":\"z\",\"relevant\":"
+        "[[],[1,0]],\"slots\":[[[],\"q\"],[[\"p\",\"r\"],\"s\"]]},\"screening\":\"1/20\",\"tolerance\":\"0x1.999999999999ap-5\",\"version\":1}";
+    static const int64_t ends[] = {1, 8, 9, 10, 11, 12, 13}, inputs[] = {2, 0, 2}, marked[] = {0, 2}, wrong[] = {2, 0, 1};
+    static const uint64_t marks[] = {1, 0}, far[] = {1, 2};
+    static const double rates[] = {0.05, 0.25}, endless[] = {0.05, INFINITY};
+    uint8_t key[sizeof expected];
+    int64_t size;
+#define KEY(inputs, marks, rates, spent, room) \
+    elisa_agent_history_key(BYTES("a \"b\"\n"), BYTES("xlist[y]zqprs"), ALL(ends), ALL(inputs), ALL(marks), ALL(marked), ALL(rates), BYTES(spent), &size, 1, key, room)
+    ANSWERS(SMALL, KEY(inputs, marks, rates, "1/20", 10));
+    ANSWERS(0, KEY(inputs, marks, rates, "1/20", sizeof key));
+    REQUIRE(size == sizeof expected - 1 && memcmp(key, expected, size) == 0);
+    ANSWERS(SHAPE, KEY(wrong, marks, rates, "1/20", sizeof key));
+    ANSWERS(SHAPE, KEY(inputs, far, rates, "1/20", sizeof key));
+    ANSWERS(SHAPE, KEY(inputs, marks, endless, "1/20", sizeof key));
+    ANSWERS(SHAPE, KEY(inputs, marks, rates, "a", sizeof key));
+}
+
 int main(int count, char **words) {
     uint64_t receipt[5], decision, counts[3], freed;
     uint8_t attempt[REFERENCE], again[REFERENCE], first[REFERENCE], second[REFERENCE], keys[8], data[1024];
@@ -43,6 +65,7 @@ int main(int count, char **words) {
     static const uint64_t pairs[] = {0, 1, 2, 10};
     REQUIRE(count == 2);
     path = words[1];
+    keyed();
     ANSWERS(0, elisa_agent_store_create(path, 7, 1, 1 << 20, receipt, 5));
     ANSWERS(0, elisa_agent_records_open(path, CHANNEL));
     ANSWERS(SHAPE, elisa_agent_history_open(path, PLACE, 0, &history, 1));

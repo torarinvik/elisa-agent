@@ -37,7 +37,7 @@
 81 295 src/nca/index.py
 6 44 src/nca/kernel.py
 12 34 src/nca/ladder/__init__.py
-7 18 src/nca/ladder/attestations.py
+3 9 src/nca/ladder/attestations.py
 3 8 src/nca/ladder/budgets.py
 13 75 src/nca/ladder/engine.py
 9 43 src/nca/ladder/rungs.py
@@ -141,7 +141,7 @@
 7 84 src/nca/retention/ensembles.py
 5 37 src/nca/retention/eviction.py
 13 95 src/nca/retention/graph.py
-1 2 src/nca/retention/history.py
+2 8 src/nca/retention/history.py
 12 77 src/nca/retention/native.py
 2 61 src/nca/retention/native_acquisition.py
 7 33 src/nca/retention/native_sampled.py

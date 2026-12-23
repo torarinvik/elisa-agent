@@ -1,5 +1,6 @@
 # Rungs and what they read as Python calls them. CLASSES and SIZES are the parts of an `AskedDecision`.
 include "./rungs.elisa.inc"
+include "./claims.elisa.inc"
 
 struct KeptRung:
     memory: owned region
@@ -57,13 +58,22 @@ def state_temperature(kept: mutable KeptRung&, classes: view[i64], sizes: view[i
 def rung_temperature(kept: mutable KeptRung&, classes: view[i64], sizes: view[i64]) -> f64 error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     try Rungs::temperature(&kept.state, AskedDecision{classes: classes, sizes: sizes})
 
-# All that are known, in the order in which canonical JSON puts the decisions.
+# All that are known, in the order of the classes of their decisions, the whole output first.
 def rung_temperatures(kept: KeptRung&) -> KnownTemperatures can[Memory.Allocate, Abort.Panic]:
     for number in Rungs::in_order(&kept.state) |entries: darray[i64] = [], sizes: darray[i64] = [], classes: darray[i64] = [], temperatures: darray[f64] = []| -> KnownTemperatures{entries: entries, sizes: sizes, classes: classes, temperatures: temperatures}:
         entries.push(Rungs::asked(&kept.state, number).sizes.len.i64())
         sizes.extend(Rungs::asked(&kept.state, number).sizes)
         classes.extend(Rungs::asked(&kept.state, number).classes)
         temperatures.push(kept.state.temperatures[number])
+
+# What a calibration claims about these temperatures, as `RungClaims::written` says it.
+def rung_claim(kept: KeptRung&) -> darray[u8] error[RungError] can[Memory.Allocate, Abort.Panic]:
+    try RungClaims::written(&kept.state)
+
+# A rung with the temperatures that such a claim states.
+def claimed_rung(claim: view[u8]) -> KeptRung error[RungError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptRung{memory: move memory, state: try RungClaims::read(claim)}
 
 # Read an expert's weights, as `Rungs::read` does. The risk is -1 where it has none.
 def rung_read(kept: mutable KeptRung&, weights: view[f64], classes: view[i64], sizes: view[i64], ranked: bool, logs: mutable view[f64], chances: mutable view[f64]) -> f64 error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:

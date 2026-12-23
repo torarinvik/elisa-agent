@@ -12,8 +12,8 @@ struct FittedDecision:
     sizes: usize
     classes: usize
 
-struct WrittenDecision:
-    text: darray[u8]
+struct NumberedDecision:
+    decision: AskedDecision
     number: usize
 
 struct RungState:
@@ -47,36 +47,16 @@ module Rungs:
         def met(rung: RungState&, class: i64) -> i64 can[Abort.Panic]:
             rung.met[class] if class >= 0 and class < rung.met.count.i64() else 0
 
-        def digits(number: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            backwards: darray[u8] =
-                while rest != 0 or digits.count == 0 |digits: darray[u8] = [], rest: i64 = number| -> digits:
-                    digits.push((48 + (rest % 10 if rest >= 0 else -(rest % 10))).u8())
-                    rest <- rest / 10
-                    digits.push(45) if rest == 0 and number < 0
-            [backwards[backwards.count - 1 - place] for place in 0..<backwards.count]
+        # Which of two rows of numbers comes first: below nought for LEFT, and nought where they are the same.
+        def compared(left: view[i64], right: view[i64]) -> i64 can[Abort.Panic]:
+            for place in 0..<(left.len if left.len < right.len else right.len):
+                return -1 if left[place] < right[place]
+                return 1 if left[place] > right[place]
+            left.len.i64() - right.len.i64()
 
-        # A decision as canonical JSON writes it, an entry of one class as that class, for the order of that text.
-        def text(decision: AskedDecision) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            return "null"[:].clone() if AskedDecisions::whole(decision)
-            for entry, size in decision.sizes.enumerate() |written: darray[u8] = "["[:].clone(), first: usize = 0| -> written:
-                if entry != 0:
-                    written.push(44)
-                if size != 1:
-                    written.push(91)
-                for place in 0..<size |written|:
-                    if place != 0:
-                        written.push(44)
-                    written.extend(digits(decision.classes[first + place.usize()])[:])
-                if size != 1:
-                    written.push(93)
-                first <- first + size.usize()
-                if entry == decision.sizes.len - 1:
-                    written.push(93)
-
-        def before(left: WrittenDecision, right: WrittenDecision) -> bool can[Abort.Panic]:
-            for place in 0..<(left.text.count if left.text.count < right.text.count else right.text.count):
-                return left.text[place] < right.text[place] if left.text[place] != right.text[place]
-            left.text.count < right.text.count
+        def before(left: NumberedDecision, right: NumberedDecision) -> bool can[Abort.Panic]:
+            classes: i64 = compared(left.decision.classes, right.decision.classes)
+            classes < 0 or classes == 0 and compared(left.decision.sizes, right.decision.sizes) < 0
 
         # Whether an observation is known whose class DECISION ranges over.
         def matched(rung: RungState&, decision: AskedDecision) -> bool can[Abort.Panic]:
@@ -169,8 +149,8 @@ module Rungs:
                     error _: raise RungError.Mass
             stated(rung, AskedDecision{classes: rung.labels[0:0], sizes: rung.labels[0:0]}, found)
 
-        # The numbers of the decisions whose temperatures are known, in the order of their written forms.
+        # The numbers of the decisions whose temperatures are known, in the order of their classes, the whole output first.
         def in_order(rung: RungState&) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
-            written: mutable darray[WrittenDecision] = [WrittenDecision{text: text(asked(rung, number)), number: number} for number in 0..<rung.decisions.count]
-            sort[WrittenDecision](written, before)
-            [decision.number for decision in written]
+            known: mutable darray[NumberedDecision] = [NumberedDecision{decision: asked(rung, number), number: number} for number in 0..<rung.decisions.count]
+            sort[NumberedDecision](known, before)
+            [decision.number for decision in known]
