@@ -104,6 +104,18 @@ class Signed(Generic[X]):
         self._learned = (0, 0, 0, 0)
         self._credit: dict[str, dict[Any, float]] = {}
 
+    def __getstate__(self) -> dict[str, Any]:
+        """What is saved: the learner as bytes, and what the caller gave."""
+        return self.__dict__ | {"_native": None, "_learner": self._native.saved(self._learner), "_credit": {}}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        kernel = native.required("signs")
+        try:
+            learner = kernel.resumed(state["_learner"])
+        except kernel.SavedLearnerError as error:
+            raise ValueError("the saved learner is damaged") from error
+        self.__dict__.update(state, _native=kernel, _learner=learner)
+
     def _piece(self, piece: Hashable) -> int:
         if piece not in self._pieces:
             self._native.add_piece(self._learner, self.first(piece))

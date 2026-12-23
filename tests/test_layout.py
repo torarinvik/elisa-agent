@@ -158,7 +158,7 @@ include "plain.elisa"
 def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:
     from nca.native import ABI, LEARN_INTERFACES, PUBLIC
 
-    external = set()
+    external, internal = set(), PUBLIC / "internal"
     owners: dict[Path, Path] = {}
     roots = (PACKAGE, ROOT / "tests", ROOT / "benchmarks")
     pending = {p for root in roots for p in root.rglob("*.elisa*") if p.name.endswith((".elisa", ".elisa.inc"))}
@@ -177,17 +177,19 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
             if name.startswith(("./", "../")):
                 target = (path.parent / name).resolve()
                 assert target.is_file() and (target.is_relative_to(PACKAGE) or target.is_relative_to(root)), (path, name)
+                assert target.parent != internal or path.parent in (PUBLIC, internal), (path, name, "is no interface")
                 # What packages include keeps the internals it needs in the private part of its module. Those that
-                # several public modules need stand in one file, which says that they are no interface.
-                if path.parent in (ABI, PUBLIC) and target.parent not in (ABI, PUBLIC):
-                    assert path.parent == PUBLIC, (path, name)
-                    if path.name.startswith("internal_"):
+                # several public modules need stand in one file of `internal`, which says that they are no interface.
+                if path.parent in (ABI, PUBLIC, internal) and target.parent not in (ABI, PUBLIC, internal):
+                    assert path.parent != ABI, (path, name)
+                    if path.parent == internal:
                         assert path.read_text().startswith('"""\nNot an interface: '), path
                     else:
                         assert name in private_includes(path.read_text()), (path, name, "not in a private part")
                     assert owners.setdefault(target, path) == path, (path, name, "belongs to", owners[target])
                 pending.add(target)
             else:
+                assert not name.startswith("internal/"), (path, name, "is no interface")
                 offered = [folder / name for folder in (ABI, PUBLIC) if (folder / name).is_file()]
                 if root != PACKAGE and offered:
                     assert len(offered) == 1 and not (path.parent / name).exists(), (path, name)

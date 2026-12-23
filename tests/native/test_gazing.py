@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import pickle
 import random
 import sys
+from array import array
 from collections.abc import Callable, Hashable
 from itertools import product
 from typing import Any
 
 import pytest
+from damaged import refused_when_damaged
 from reference.learning.gaze import Gaze as Reference
 from repeated import growth
 
@@ -70,9 +73,10 @@ class World:
             self.log += [glimpse.studied, glimpse.looks, list(glimpse.seen.items()), glimpse.get((-9,) * len(self.shape))]
         self.log += [[glimpse.where(value) for value in VALUES], glimpse.studied]
 
-    def run(self) -> list[object]:
-        gaze = self.gaze
+    def run(self, between: Callable[[Any], Any] = lambda gaze: gaze) -> list[object]:
+        """What is looked at and found, where ``between`` may put another gaze in the place of this one before any frame."""
         for _ in range(self.source.randint(1, 20)):
+            gaze = self.gaze = between(self.gaze)
             glimpse = gaze.frame(self.look(), self.source.choice((0, 0, 2, 5, -3)))
             self.log += [list(glimpse.places.items()), list(glimpse.seen.items()), glimpse.looks, list(gaze.known.items()), dict(gaze.moved),
                          list(gaze.sides.items()), dict(gaze.strides), set(gaze.anchored), set(gaze.ignored)]
@@ -90,6 +94,39 @@ class World:
 def test_random_scenes_are_looked_at_as_the_reference_does() -> None:
     for seed in range(400):
         assert World(seed, Gaze).run() == World(seed, Reference).run(), seed
+
+
+def reopened(gaze: Gaze) -> Gaze:
+    opened = pickle.loads(pickle.dumps(gaze))
+    assert opened.__getstate__()["_last"] == gaze.__getstate__()["_last"]
+    return opened
+
+
+def test_a_gaze_that_was_saved_looks_on_as_if_it_had_not_been() -> None:
+    for seed in range(200):
+        assert World(seed, Gaze).run(reopened) == World(seed, Reference).run(), seed
+
+
+def test_a_damaged_gaze_is_refused_and_one_that_is_opened_can_look() -> None:
+    kernel, refused = native.required("gaze"), 0
+    for seed in range(40):
+        world = World(seed, Gaze)
+        world.run()
+        gaze = world.gaze
+
+        def used(image: bytes, gaze: Gaze = gaze) -> None:
+            last = kernel.resumed(image)
+            try:
+                kernel.prepare_gaze(gaze._scene, last)
+                kernel.look_at_frame(gaze._scene, last, 50, 50, .5, {(1,) * len(gaze.shape): "a"}.get, dict(gaze._names))
+            except kernel.GazeError:
+                pass
+        refused += refused_when_damaged(gaze.__getstate__()["_last"], used, kernel.SavedLearnerError, 100)
+    assert refused > 0
+    short, long = (kernel.gaze_scene(array("q", (side,)), array("q", range(side)), 2) for side in (2, 9))
+    last = kernel.look_at_frame(long, kernel.new_gaze(1), 5, 5, 1.0, {}.get, {})
+    with pytest.raises(kernel.GazeError):
+        kernel.look_at_frame(short, last, 5, 5, 1.0, {}.get, {})
 
 
 def test_a_look_that_fails_leaves_the_gaze_as_it_was() -> None:

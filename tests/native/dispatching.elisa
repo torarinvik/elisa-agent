@@ -1,6 +1,6 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../src/nca/native/runtime/dispatching.elisa.inc"
+include "../../src/nca/native/public/dispatching.elisa"
 
 """
 Experts and composites over many cases at once and one after another. The same random composites are installed twice: as

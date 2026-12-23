@@ -182,8 +182,9 @@ static void one_table(const char *path) {
     pthread_t thread;
     ANSWERS(0, elisa_agent_experts_open(&flips.experts, 1));
     ANSWERS(0, elisa_agent_experts_add_library(flips.experts, 1, 1, NULL, 0, 1, (const uint8_t *)path, strlen(path), 2, 1, ALL(found)));
-    ANSWERS(0, elisa_agent_keep_libraries(4, &open, 1));
+    ANSWERS(0, elisa_agent_keep_libraries(0, &open, 1));
     REQUIRE(open == 0);
+    ANSWERS(0, elisa_agent_keep_libraries(4, &open, 1));
     elisa_agent_part_turn_begun();
     REQUIRE(pthread_create(&thread, NULL, flipped, &flips) == 0);
     usleep(50000);

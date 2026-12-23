@@ -1,0 +1,143 @@
+"""
+Competing causal structures over variables of finitely many values, weighed by the rows seen (THEORY §91.2).
+
+Variables have numbers from nought, and `domains` says how many values each has, numbered from nought too. A structure says
+which variables each variable is made from, its parents, without a cycle. Each choice of the parents' values has a Dirichlet
+prior of weight `sample_size / (q r)` on each of `r` values for `q` choices, so structures that watching cannot tell apart
+find watched rows equally likely. A variable that was set in a row says nothing of how it is made.
+
+`CausalStructures` is a value: `StructureBooks` makes it, lets it learn and asks it, and `StructureImages` keeps it as bytes.
+"""
+include "./causal_errors.elisa"
+include "./internal/keeping.elisa"
+include "./internal/causes.elisa"
+
+struct StructureLimits:
+    # The most graphs, and the most counts that all their variables may need.
+    graphs: i64
+    cells: i64
+
+struct CausalStructures:
+    domains: darray[i64]
+    table: CompiledStructures
+    counts: mutable darray[i64]
+    # The log of each graph's weight, up to one number that all of them share.
+    logs: mutable darray[f64]
+    sample_size: f64
+
+module StructureBooks:
+    public:
+        # Every graph without a cycle in which no variable has more than `most_parents` parents, all alike at first.
+        def generated(domains: view[i64], most_parents: i64, limits: StructureLimits, sample_size: f64) -> CausalStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            raise CausalError.InvalidCost if not is_size(sample_size)
+            table: CompiledStructures = try CausalGraphs::compile(domains, most_parents, limits.graphs, limits.cells)
+            CausalStructures{domains: domains.clone(), table: table, counts: [0 for _ in 0..<table.cells], logs: [0.0 for _ in 0..<table.graphs], sample_size: sample_size}
+
+        # The graphs given, as many as `logs` has the log of a weight for. `graphs` lists, for each graph and each variable,
+        # how many parents it has and then which.
+        def among(domains: view[i64], graphs: view[i64], logs: view[f64], most_cells: i64, sample_size: f64) -> CausalStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            raise CausalError.InvalidCost if not is_size(sample_size)
+            raise CausalError.InvalidGraph if not CausalGraphs::well_formed(domains.len.i64(), logs.len.i64(), graphs)
+            table: CompiledStructures = try CausalGraphs::interned(domains, logs.len.i64(), graphs, most_cells)
+            try checked(CausalStructures{domains: domains.clone(), table: table, counts: [0 for _ in 0..<table.cells], logs: logs.clone(), sample_size: sample_size})
+
+        # The graphs that `generated` weighs, in its order and in the form that `among` reads.
+        def listed(variables: i64, most_parents: i64, most_graphs: i64) -> darray[i64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            records: darray[i64] = try CausalGraphs::enumerate(variables, most_parents, most_graphs)
+            records[1:].clone()
+
+        # Count cases that were seen before, and that the graphs' weights take into account already: `count` times this value
+        # of a variable where its parents had these values. Some graph gives it these parents in this order.
+        def recalled(held: mutable CausalStructures&, child: i64, parents: view[i64], values: view[i64], value: i64, count: i64) -> void error[CausalError] can[Abort.Panic]:
+            base: i64 =
+                family: i64 = CausalGraphs::existing(child, parents, held.table.children[:], held.table.ends[:], held.table.parents[:])
+                raise CausalError.InvalidGraph if family < 0 or values.len != parents.len or value < 0 or value >= held.domains[child] or count < 0
+                raise CausalError.InvalidGraph if any place in 0..<parents.len where values[place] < 0 or values[place] >= held.domains[parents[place]]
+                first_cell(held, family) + (held.domains[child] + 1) * (index * held.domains[parents[place]] + choice for place, choice in values.enumerate() with index: i64 = 0)
+            raise CausalError.ResourceLimit if held.counts[base + held.domains[child]] > 9223372036854775807 - count
+            held.counts[base + value] <- held.counts[base + value] + count
+            held.counts[base + held.domains[child]] <- held.counts[base + held.domains[child]] + count
+
+        # Learn from rows that hold every variable's value, or -1 - value where the variable was set.
+        def observed(held: mutable CausalStructures&, rows: view[i64]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            try StructureLearning::observe(held.domains[:], held.table.children[:], held.table.ends[:], held.table.parents[:], held.table.members[:], rows, held.sample_size, held.counts[:], held.logs[:])
+
+        # As `observed`, with a one beside each value that was set and nought beside the others.
+        def observed_flagged(held: mutable CausalStructures&, rows: view[i64], flags: view[u8]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            try StructureLearning::observe_flagged(held.domains[:], held.table.children[:], held.table.ends[:], held.table.parents[:], held.table.members[:], rows, flags, held.sample_size, held.counts[:], held.logs[:])
+
+        # The chance of each graph after the rows seen.
+        def weights(held: CausalStructures&) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            StructureLearning::posterior(held.logs[:])
+
+        # How much one more row is expected to tell of which graph holds, in nats, for each row of settings: the value that a
+        # variable is set to, or -1 where it is left alone.
+        def telling(held: CausalStructures&, settings: view[i64], most_outcomes: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            StructureLearning::telling(held.domains[:], held.table.children[:], held.table.ends[:], held.table.parents[:], held.table.members[:], settings, held.sample_size, held.counts[:], held.logs[:], most_outcomes)
+
+        # Asking nothing changes nothing, and is refused where the tables do not fit each other.
+        def checked(held: CausalStructures) -> CausalStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            _ =
+                nothing: i64[1] = [0]
+                try telling(&held, nothing[0:0], 1)
+            held
+
+    private:
+        def is_size(sample_size: f64) -> bool:
+            sample_size > 0.0 and sample_size - sample_size == 0.0
+
+        # The counts of a family follow those of the families before it: for each choice of its parents' values one for each
+        # value of the child, and their sum.
+        def first_cell(held: CausalStructures&, family: i64) -> i64 can[Abort.Panic]:
+            for place in 0..<family |cells: i64 = 0, start: i64 = 0| -> cells:
+                stop: i64 = held.table.ends[place]
+                cells <- cells + (size * held.domains[parent] for parent in held.table.parents[start:stop] with size: i64 = held.domains[held.table.children[place]] + 1)
+                start <- stop
+
+"""
+Structures, their counts and their weights as bytes.
+"""
+module StructureImages:
+    public:
+        def saved(held: CausalStructures&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            tables: darray[u8] =
+                head: i64[4] = [Format, held.table.graphs, held.table.cells, learner_number_bits(held.sample_size).i64()]
+                with_tables(LearnerBytes::with_numbers(LearnerBytes::with_numbers([], head[:]), held.domains[:]), &held.table)
+            LearnerBytes::sealed(KeptNumbers::written(LearnerBytes::with_numbers(tables, held.counts[:]), held.logs[:]))
+
+        def opened(image: view[u8]) -> CausalStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            held: CausalStructures =
+                catch held_of(image):
+                    held: held
+                    error _: raise CausalError.Damaged
+            catch StructureBooks::checked(held):
+                whole: whole
+                error _: raise CausalError.Damaged
+
+    private:
+        # "CAUSING" with the format's number.
+        const Format: i64 = 0x01474E4953554143
+
+        def with_tables(output: darray[u8], table: CompiledStructures&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, table.children[:]), table.ends[:]), table.parents[:]), table.members[:])
+
+        def held_of(image: view[u8]) -> CausalStructures error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            held, stop =
+                place: mutable usize = 0
+                head: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                raise SavedLearnerError.Damaged if head.count != 4 or head[0] != Format
+                domains: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                table: CompiledStructures = try table_at(LearnerBytes::body(image), &place, head[1], head[2])
+                counts: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                logs: darray[f64] = try KeptNumbers::at(LearnerBytes::body(image), &place)
+                raise SavedLearnerError.Damaged if logs.count.i64() != head[1] or counts.count.i64() != head[2]
+                (CausalStructures{domains: domains, table: table, counts: counts, logs: logs, sample_size: learner_number(head[3].u64())}, place)
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len
+            held
+
+        def table_at(body: view[u8], place: mutable usize&, graphs: i64, cells: i64) -> CompiledStructures error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            children: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            ends: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            parents: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            CompiledStructures{graphs: graphs, cells: cells, children: children, ends: ends, parents: parents, members: try LearnerBytes::numbers_at(body, place)}

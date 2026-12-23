@@ -1,6 +1,4 @@
-include "../../src/nca/native/causal.elisa.inc"
-include "../../src/nca/native/structure_learning.elisa.inc"
-include "../../src/nca/native/causal_graphs.elisa.inc"
+include "../../src/nca/native/public/causal_structures.elisa"
 
 extern fabs(x: f64) -> f64
 
@@ -20,7 +18,7 @@ def counterfactual() -> i32 can[Memory.Allocate, Abort.Panic]:
         error failure:
             2
 
-def learned_order() -> i32 can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]:
+def learned_order() -> i32 can[Memory.Allocate, Abort.Panic]:
     domains: i64[2] = [2, 2]
     children: i64[4] = [0, 1, 0, 1]
     ends: i64[4] = [0, 1, 2, 2]
@@ -35,11 +33,11 @@ def learned_order() -> i32 can[StructureLearning::ObservationInput, Memory.Alloc
         flags: u8[6] = [1, 0, 1, 0, 1, 0]
         cells: mutable i64[18] = []
         scores: mutable f64[2] = []
-        catch StructureLearning::observe_flagged(domains[:], children[:], ends[:], parents[:], candidates[:], values[:], flags[:], 1.0, cells[:], scores[:]) can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]:
+        catch StructureLearning::observe_flagged(domains[:], children[:], ends[:], parents[:], candidates[:], values[:], flags[:], 1.0, cells[:], scores[:]) can[Memory.Allocate, Abort.Panic]:
             _: (cells, scores)
             error failure:
                 return 17
-    catch StructureLearning::learn(domains[0:2], children[0:4], ends[0:4], parents[0:2], candidates[0:4], rows[0:6], 1.0, counts[0:18], weights[0:2]) can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]:
+    catch StructureLearning::learn(domains[0:2], children[0:4], ends[0:4], parents[0:2], candidates[0:4], rows[0:6], 1.0, counts[0:18], weights[0:2]) can[Memory.Allocate, Abort.Panic]:
         posterior:
             return 18 if any index in 0..<18 where counts[index] != parallel_counts[index]
             return 19 if any index in 0..<2 where weights[index] != parallel_weights[index]
@@ -54,26 +52,29 @@ def learned_order() -> i32 can[StructureLearning::ObservationInput, Memory.Alloc
         error failure:
             4
 
-def and_then(status: i32, check: fn() -> i32 can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]) -> i32 can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]:
-    (check() can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]) if status == 0 else status
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    (check() can[Memory.Allocate, Abort.Panic]) if status == 0 else status
 
-def generated_candidates() -> i32 can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]:
-    domains: i64[2] = [2, 2]
-    catch CausalGraphs::initialize(domains[:], 1, 3, 18, 1.0) can[Memory.Allocate, Abort.Panic]:
-        initialized:
-            state: mutable StructureState = initialized
-            table: CompiledStructures = state.table
-            if table.graphs != 3 or table.cells != 18 or table.members.count != 6:
-                7
-            else:
-                rows: i64[4] = [-1, 0, -2, 0]
-                catch StructureLearning::learn(state.domains[:], table.children[:], table.ends[:], table.parents[:], table.members[:], rows[:], state.sample_size, state.counts[:], state.weights[:]) can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]:
-                    posterior:
-                        0 if posterior.count == 3 and posterior[0] == posterior[2] and posterior[0] > posterior[1] else 8
-                    error failure:
-                        9
-        error failure:
-            10
+# All three graphs over two variables learn from two rows, and the same graphs given one by one learn the same.
+def generated_candidates() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch same_either_way():
+        same: 0 if same else 8
+        error _: 10
+
+def same_either_way() -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    generated, given =
+        domains: i64[2] = [2, 2]
+        logs: f64[3] = [0.0, 0.0, 0.0]
+        first: CausalStructures = try StructureBooks::generated(domains[:], 1, StructureLimits{graphs: 3, cells: 18}, 1.0)
+        second: CausalStructures = try StructureBooks::among(domains[:], (try StructureBooks::listed(2, 1, 3))[:], logs[:], 18, 1.0)
+        (try learned(first), try learned(second))
+    generated.count == 3 and generated[0] == generated[2] and generated[0] > generated[1] and not (any place in 0..<3 where generated[place] != given[place])
+
+def learned(held: mutable CausalStructures) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    _ = |held|
+        rows: i64[4] = [-1, 0, -2, 0]
+        try StructureBooks::observed(&held, rows[:])
+    StructureBooks::weights(&held)
 
 # Outcome one needs both rare draws. Its probability rounds to zero,
 # while outcome two has no supporting assignment at all.
@@ -105,6 +106,6 @@ def invalid_posterior() -> i32 can[Memory.Allocate, Abort.Panic]:
         values: 13
         error failure: 0 if failure == CausalError.InvalidCost else 14
 
-def main() -> i32 can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]:
-    can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic]:
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    can[Memory.Allocate, Abort.Panic]:
         return counterfactual().and_then(rare_outcome).and_then(learned_order).and_then(generated_candidates).and_then(masked_posterior).and_then(invalid_posterior)

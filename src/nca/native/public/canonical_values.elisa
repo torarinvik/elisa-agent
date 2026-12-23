@@ -5,7 +5,7 @@ A `CanonicalValue` comes from the functions of `CanonicalValues` and is made of 
 are equal exactly when their spellings have the same bytes, so a digest of the bytes names the value. A whole number and a
 real one are different values, also where they are equal as numbers: 1 is spelled `1`, and 1.0 is spelled `1.0`.
 """
-include "./internal_packages.elisa"
+include "./internal/packages.elisa"
 
 struct CanonicalValue:
     spelling: darray[u8]

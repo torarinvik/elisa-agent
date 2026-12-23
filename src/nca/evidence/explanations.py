@@ -13,7 +13,7 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from nca.native import required
 
@@ -29,6 +29,10 @@ class Explanation(Protocol):
 
 
 class _Open:
+    def __reduce__(self) -> str:
+        # There is one, also after a copy or in another process.
+        return "OPEN"
+
     def __repr__(self) -> str:
         return "OPEN"
 
@@ -81,6 +85,16 @@ class Explanations:
                 raise ValueError(unfit) from None
         # The kernel numbers explanations in the order they come, the open one nought, and never gives a number twice.
         self._names: dict[int, Hashable] = dict(enumerate((OPEN, *self.named)))
+
+    def __getstate__(self) -> dict[str, Any]:
+        return vars(self) | {"_kernel": None, "_weighed": bytes(self._kernel.explanations_saved(self._weighed))}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state, _kernel=required("stats"))
+        try:
+            self._weighed = self._kernel.explanations_opened(state["_weighed"])
+        except self._kernel.ExplanationError as error:
+            raise ValueError("the saved explanations are damaged") from error
 
     @property
     def room(self) -> int | None:

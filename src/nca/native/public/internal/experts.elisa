@@ -4,4 +4,4 @@ Not an interface: programs neither include this file nor name anything it brings
 Opening, choosing and calling expert libraries, as `AgentLoops` and `Episodes` both need it. A program that uses both has
 one table of open libraries, so the files stand here once and in no module's private part.
 """
-include "../experts.elisa.inc"
+include "../../experts.elisa.inc"

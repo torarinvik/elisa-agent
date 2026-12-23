@@ -1,0 +1,23 @@
+"""
+What running experts asks of the program that does so: it keeps the values and runs its experts on them, in a handler of
+`ExpertHost`. A value is a number that the program gave it.
+"""
+include "./expert_catalog.elisa"
+
+struct ValueNumber:
+    number: i64
+
+# Cases of the same arity end to end.
+struct CaseTable:
+    values: view[ValueNumber]
+    arity: i64
+    count: i64
+
+effect ExpertHost:
+    # Runs an expert on cases in their order, and says how many it has done; fewer than all where it stopped. It writes the
+    # answer to each and leaves `asks` as it is unless the answer asks for something.
+    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64
+    # The same for a composite's own work.
+    def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64
+    # The same for what decides where to go on: a number from nought for each case.
+    def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64
