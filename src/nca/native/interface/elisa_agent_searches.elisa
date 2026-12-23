@@ -11,3 +11,4 @@ extern calloc(count: usize, size: usize) -> uintptr
 include "./proposals.elisa.inc"
 include "./questions.elisa.inc"
 include "./teaching.elisa.inc"
+include "./attempts.elisa.inc"

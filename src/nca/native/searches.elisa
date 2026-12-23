@@ -1,6 +1,8 @@
 include "./searches/proposals.elisa.inc"
 include "./searches/questions.elisa.inc"
 include "./searches/value_keys.elisa.inc"
+include "./searches/attempts.elisa.inc"
+include "./searches/subjects.elisa.inc"
 
 # Asks a Python function, which gets the numbers for the length of the call, writes its reply into `reply` and may read
 # `counts`. What it raises ends the search.
@@ -26,7 +28,42 @@ def propose(library: ProposalLibrary&, request: view[u8], required: view[i64], e
 def reply_room(library: ProposalLibrary&, width: i64) -> i64 can[Abort.Panic]:
     ProposalGoals::reply_room(&library.experts, width.usize()).i64()
 
+handler static AskedSubjects(function: fn(i64, i64) -> i64) for SubjectCaller:
+    def ask(subject: i64, case: i64) -> i64:
+        answer: i64 = function(subject, case)
+        answer if PyErr_Occurred() == null else -1
+
+def attempt_limit(shared: SharedBudget&) -> i64:
+    shared.limit
+
+def attempts_spent(shared: SharedBudget&) -> i64:
+    shared.total
+
+# The hypothesis left or -1, how many labels were read and how many answers.
+def narrow_hypotheses(hypotheses: i64, cases: i64, function: fn(i64, i64) -> i64) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
+    can SubjectCaller with AskedSubjects(function):
+        found: Narrowed = try Subjects::narrowed(hypotheses, cases)
+        return [found.hypothesis, found.labels, found.evaluations]
+
+def rank_learners(learners: i64, cases: i64, every: i64, scores: mutable view[i64], function: fn(i64, i64) -> i64) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
+    can SubjectCaller with AskedSubjects(function):
+        return try Subjects::ranked(learners, cases, every, scores)
+
 export pymodule searches:
+    class SharedBudget = SharedBudget
+    fn share_budget = SharedBudgets::opened
+    fn allow_attempts = SharedBudgets::allow
+    fn next_attempt = SharedBudgets::next
+    fn attempt_limit
+    fn report_attempt = SharedBudgets::report
+    fn attempts_spent
+    fn budget_shares = Subjects::budget_shares
+    class BehaviourClasses = BehaviourClasses
+    fn behaviour_classes = Subjects::classes
+    fn add_behaviour = Subjects::add
+    fn behaviour_of = Subjects::behaviour
+    fn narrow_hypotheses
+    fn rank_learners
     class ProposalLibrary = ProposalLibrary
     fn read_proposal_experts = ProposalGoals::library
     fn propose

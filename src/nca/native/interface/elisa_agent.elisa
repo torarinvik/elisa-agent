@@ -228,6 +228,7 @@ module AgentInterface:
                 201: "goals nest deeper than the search may"
                 202: "the caller ended the search, or answered what was not asked"
                 203: "the questions do not fit within the limit"
+                207: "an attempt reports less than it had spent, more than it was allowed, or without being asked"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
