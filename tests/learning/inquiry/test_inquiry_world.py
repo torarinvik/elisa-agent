@@ -208,8 +208,6 @@ def test_history_choices_require_questions_and_one_int64_seed_per_history() -> N
 
 
 def test_replay_reads_noncanonical_boolean_storage_without_mutating_it() -> None:
-    from array import array
-
     import numpy as np
 
     from nca.learning.relevance import ReplayedRelevance, replay_histories
@@ -224,7 +222,7 @@ def test_replay_reads_noncanonical_boolean_storage_without_mutating_it() -> None
         np.testing.assert_array_equal(votes[:, :, 0], verdicts.astype(float))
         np.testing.assert_array_equal(votes[:, :, 1], ~verdicts)
     learner = ReplayedRelevance(0, largest=0)
-    learner._append_columns(array("q"), actions[0], good[0], [0, 1, 2])
+    learner.judge_coded(rows[0], [0, 1, 2], good[0])
     assert learner.votes_many([((), i) for i in range(3)]).tolist() == [[1, 0], [1, 0], [0, 1]]
 
 

@@ -53,7 +53,8 @@
 2 18 src/nca/learning/foresight.py
 28 116 src/nca/learning/gaze.py
 2 9 src/nca/learning/hub.py
-57 398 src/nca/learning/inquiry.py
+2 9 src/nca/learning/indexed_inquiry.py
+44 128 src/nca/learning/inquiry.py
 34 170 src/nca/learning/interfaces.py
 47 156 src/nca/learning/native_search.py
 26 101 src/nca/learning/numeric.py
@@ -64,7 +65,7 @@
 60 332 src/nca/learning/projections.py
 46 163 src/nca/learning/regional.py
 87 195 src/nca/learning/relations.py
-33 215 src/nca/learning/relevance.py
+27 134 src/nca/learning/relevance.py
 19 134 src/nca/learning/retention/acquisition_objects.py
 3 16 src/nca/learning/retention/export_objects.py
 7 57 src/nca/learning/retention/numeric_objects.py

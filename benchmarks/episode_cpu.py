@@ -78,9 +78,8 @@ PLANNING_BOUNDARIES = {
 HOST_BOUNDARIES = {
     ("planning", provider): dict.fromkeys(entries, 1) for provider, entries in PLANNING_BOUNDARIES.items()
 }
-for provider in ("replaying", "replaying_narrow", "replay_choice", "appending"):
-    HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 2 if provider == "appending" else 1}
-HOST_BOUNDARIES["episodes", "learning.inquiry:appending_typed"] = {"stage_typed_judgements": 2}
+for provider in ("replaying", "replaying_narrow", "replay_choice"):
+    HOST_BOUNDARIES["episodes", f"learning.inquiry:{provider}"] = {"pack_judgements": 1}
 for provider in ("prototype_fit", "centroid_fit"):
     HOST_BOUNDARIES["prototypes", f"learning.acquisition:{provider}"] = {"pack_matrix": 1}
 HOST_BOUNDARIES["episodes", "learning.acquisition:scalar_fit"] = {"pack_scalar_examples": 0, "pack_feedback": 1}
@@ -309,10 +308,7 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
 
 # The representative sustained control of each workload: its name, provider, kernel, further
 # arguments, and the test libraries (tests/native) it reads from the environment.
-INDEXED_INQUIRY_ENTRIES = (
-    "--entry", "stage_indexed_judgements", "--entry", "relevance_projected_replay",
-    "--calls-per-batch", "2", "--calls-per-batch", "2",
-)
+INQUIRY_ENTRIES = ("--entry", "judge", "--calls-per-batch", "2", "--entry", "votes", "--calls-per-batch", "24")
 
 # An object-based call converts its Python arguments on every invocation, so
 # its share measures that conversion. Its packed counterpart is the recurring
@@ -676,41 +672,38 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "relevance_choices"), ()),
     ("relevance choice, narrow independent histories", "learning.inquiry:choosing_histories_narrow", "episodes",
      ("--entry", "relevance_choices"), ()),
-    ("inquiry rebuild, 64", "learning.inquiry:rebuilding", "episodes",
-     ("--entry", "project_images", "--entry", "relevance_replay"), ()),
-    ("inquiry rebuild, 1024", "learning.inquiry:rebuilding_long", "episodes",
-     ("--entry", "project_images", "--entry", "relevance_replay"), ()),
-    ("inquiry candidate costs", "learning.inquiry:costing", "episodes",
-     ("--entry", "image_set_costs"), ()),
-    ("inquiry append", "learning.inquiry:appending", "episodes",
-     ("--entry", "view_replay", "--entry", "relevance_projected_replay",
-      "--calls-per-batch", "2", "--calls-per-batch", "2"), ()),
-    ("inquiry append, packed verdicts", "learning.inquiry:appending_typed", "episodes",
-     ("--entry", "view_replay", "--entry", "relevance_projected_replay",
-      "--calls-per-batch", "2", "--calls-per-batch", "2"), ()),
-    ("inquiry append, numeric actions and verdicts", "learning.inquiry:appending_indexed", "episodes",
-     INDEXED_INQUIRY_ENTRIES, ()),
-    ("inquiry append and vote, numeric columns", "learning.inquiry:appending_and_voting_indexed", "episodes",
-     INDEXED_INQUIRY_ENTRIES, ()),
-    ("inquiry native schedule", "learning.inquiry:replaying_indexed_schedule", "episodes",
-     ("--entry", "replay_indexed_inquiry"), ()),
-    ("inquiry native schedule, 64 batches", "learning.inquiry:replaying_sustained_indexed_schedule", "episodes",
-     ("--entry", "replay_indexed_inquiry"), ()),
-    ("inquiry retained session, 64 batches", "learning.inquiry:replaying_retained_indexed_batches", "episodes",
-     ("--entry", "step_retained_inquiry", "--calls-per-batch", "64", "--entry", "close_indexed_inquiry", "--calls-per-batch", "1"), ()),
-    ("inquiry retained session, 64 packed batches", "learning.inquiry:replaying_retained_packed_batches", "episodes",
-     ("--entry", "step_retained_inquiry", "--calls-per-batch", "64", "--entry", "close_indexed_inquiry", "--calls-per-batch", "1"), ()),
-    ("inquiry retained windows, 16 batches per call", "learning.inquiry:replaying_retained_indexed_windows", "episodes",
-     ("--entry", "replay_retained_inquiry", "--calls-per-batch", "4", "--entry", "close_indexed_inquiry", "--calls-per-batch", "1"), ()),
-    ("inquiry retained windows, 32 batches per call", "learning.inquiry:replaying_retained_indexed_windows_of_32", "episodes",
-     ("--entry", "replay_retained_inquiry", "--calls-per-batch", "2", "--entry", "close_indexed_inquiry", "--calls-per-batch", "1"), ()),
-    ("inquiry retained windows, prepared labels", "learning.inquiry:replaying_prepared_label_windows", "episodes",
-     ("--entry", "replay_retained_inquiry", "--calls-per-batch", "2", "--entry", "close_indexed_inquiry", "--calls-per-batch", "1"), ()),
-    ("inquiry retained windows, fresh labels", "learning.inquiry:replaying_fresh_label_windows", "episodes",
-     ("--entry", "replay_retained_inquiry", "--calls-per-batch", "2",
-      "--entry", "match_text_catalog_actions", "--calls-per-batch", "4",
-      "--entry", "close_indexed_inquiry", "--calls-per-batch", "1"), ()),
-    ("live judging", "learning.inquiry:judging", "episodes", ("--entry", "inquire"), ("WORLD",)),
+    ("inquiry rebuild, 64", "learning.inquiry:rebuilding", "inquiry",
+     ("--entry", "resumed", "--entry", "votes"), ()),
+    ("inquiry rebuild, 1024", "learning.inquiry:rebuilding_long", "inquiry",
+     ("--entry", "resumed", "--entry", "votes"), ()),
+    ("inquiry candidate costs", "learning.inquiry:costing", "inquiry",
+     ("--entry", "costs"), ()),
+    ("inquiry append", "learning.inquiry:appending", "inquiry",
+     INQUIRY_ENTRIES, ()),
+    ("inquiry append, packed verdicts", "learning.inquiry:appending_typed", "inquiry",
+     INQUIRY_ENTRIES, ()),
+    ("inquiry append, numeric actions and verdicts", "learning.inquiry:appending_indexed", "inquiry",
+     INQUIRY_ENTRIES, ()),
+    ("inquiry append and vote, numeric columns", "learning.inquiry:appending_and_voting_indexed", "inquiry",
+     ("--entry", "judge", "--calls-per-batch", "2", "--entry", "votes_viewed", "--calls-per-batch", "2"), ()),
+    ("inquiry native schedule", "learning.inquiry:replaying_indexed_schedule", "inquiry",
+     ("--entry", "replay"), ()),
+    ("inquiry native schedule, 64 batches", "learning.inquiry:replaying_sustained_indexed_schedule", "inquiry",
+     ("--entry", "replay"), ()),
+    ("inquiry retained session, 64 batches", "learning.inquiry:replaying_retained_indexed_batches", "inquiry",
+     ("--entry", "step", "--calls-per-batch", "64", "--entry", "close", "--calls-per-batch", "1"), ()),
+    ("inquiry retained session, 64 packed batches", "learning.inquiry:replaying_retained_packed_batches", "inquiry",
+     ("--entry", "step", "--calls-per-batch", "64", "--entry", "close", "--calls-per-batch", "1"), ()),
+    ("inquiry retained windows, 16 batches per call", "learning.inquiry:replaying_retained_indexed_windows", "inquiry",
+     ("--entry", "replay", "--calls-per-batch", "4", "--entry", "close", "--calls-per-batch", "1"), ()),
+    ("inquiry retained windows, 32 batches per call", "learning.inquiry:replaying_retained_indexed_windows_of_32", "inquiry",
+     ("--entry", "replay", "--calls-per-batch", "2", "--entry", "close", "--calls-per-batch", "1"), ()),
+    ("inquiry retained windows, prepared labels", "learning.inquiry:replaying_prepared_label_windows", "inquiry",
+     ("--entry", "replay", "--calls-per-batch", "2", "--entry", "close", "--calls-per-batch", "1"), ()),
+    ("inquiry retained windows, fresh labels", "learning.inquiry:replaying_fresh_label_windows", "inquiry",
+     ("--entry", "replay", "--calls-per-batch", "2",
+      "--entry", "close", "--calls-per-batch", "1", "--with", "episodes:match_text_catalog_actions:4"), ()),
+    ("live judging", "learning.inquiry:judging", "inquiry", ("--entry", "run"), ("WORLD",)),
 )
 
 
@@ -900,16 +893,17 @@ class _Plan(NamedTuple):
 def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
-    parser.add_argument("--kernel", choices=("episodes", "prototypes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding"), default="episodes")
+    parser.add_argument("--kernel", choices=("episodes", "prototypes", "planning", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "page_journal", "indexed_pages", "decoding", "inquiry"), default="episodes")
     causal_entries = ("infer_into", "learn_structures", "observe_structures", "observe_flagged_structures", "structure_telling",
                       "enumerate_structures", "compile_structures", "generate_learner", "candidate_count", "update_learner")
     episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "prepare_explicit_graph", "run_prepared_graph", "grow_polynomial_graph", "fit_centered_graph", "grow_polynomial_mapped_graph", "fit_centered_mapped_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
-                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "scalar_regression", "centered_regression", "fit_polynomial_projection", "grow_polynomial_projections", "project_polynomial_rows", "read_f64_observations", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_images", "project_readings", "probe_set_costs", "image_set_costs", "view_replay", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "inquire", "score_windows", "stage_indexed_judgements", "relevance_projected_replay", "match_text_catalog_actions",
-                       "replay_indexed_inquiry", "step_retained_inquiry", "replay_retained_inquiry", "close_indexed_inquiry", "search_witnesses_packed", "fit_witnesses_packed",
+                       "run_graph_maps", "run_routed", "fit_trust", "least_squares", "scalar_regression", "centered_regression", "fit_polynomial_projection", "grow_polynomial_projections", "project_polynomial_rows", "read_f64_observations", "fit_affine", "apply_affine", "fit_split", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_readings", "probe_set_costs", "relevance_grow_replay", "relevance_replay", "relevance_replay_choice", "relevance_choices", "relevance_options", "score_windows", "match_text_catalog_actions",
+                       "search_witnesses_packed", "fit_witnesses_packed",
                        "enumerate_routes_packed", "enumerate_routes")
+    inquiry_entries = ("judge", "votes", "votes_viewed", "costs", "resumed", "run", "step", "replay", "close")
     branching_entries = ("stochastic_retain", "retained_decision", "actions_after", "plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=("fit_centers", "fresh", "reachable", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
+    parser.add_argument("--entry", choices=("fit_centers", "fresh", "reachable", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into", *episode_entries, *causal_entries, *branching_entries, *inquiry_entries, "replay", "replay_compact", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
                                             "minimum", "ordered_solve", "ordered_pareto", "populate", "register_ground", "map_sources", "map_sources_into", "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
                                             "forward", "specialize", "ground", "install_joined", "install_scoped", "scoped_shallow", "scoped_slotted", "generations", "positional", "map_witness", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
@@ -929,7 +923,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     if args.entry and args.kernel in ("forecasting", "horizon"):
         parser.error("the selected kernel has one timed entry")
     # The entries of each kernel that names its own; the planning kernel has those no other names.
-    owned = {"prototypes": ("fit_centers",), "goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score"), "causal": causal_entries, "branching": branching_entries,
+    owned = {"prototypes": ("fit_centers",), "goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "replay", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score"), "causal": causal_entries, "branching": branching_entries, "inquiry": inquiry_entries,
              "residency": ("replay", "replay_compact", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into"),
              "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
              "page_journal": ("write", "write_labeled", "write_encoded", "advance_encoded", "read_into", "read_cached_into",
@@ -938,7 +932,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries: list[str] = args.entry or [{"prototypes": "fit_centers", "planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider in ("horizon:decisions", "horizon:prepared_decisions") else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
+    entries: list[str] = args.entry or [{"prototypes": "fit_centers", "inquiry": "run", "planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider in ("horizon:decisions", "horizon:prepared_decisions") else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     calls: list[int | Fraction] = args.calls_per_batch or [1]

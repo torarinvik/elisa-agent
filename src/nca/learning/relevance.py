@@ -35,12 +35,11 @@ finds which of them matter.
 """
 
 from array import array
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from contextlib import nullcontext
 from functools import lru_cache, wraps
-from itertools import combinations, islice
-from math import comb, log
-from operator import itemgetter
+from itertools import islice, pairwise
+from math import comb
 from random import Random
 from threading import Lock
 from types import ModuleType
@@ -54,36 +53,38 @@ Observation = Sequence[Hashable]
 Judgement = tuple[tuple[Hashable, ...], Hashable, bool]
 
 
+def _relevance_kernel() -> ModuleType:
+    kernel = native.load("relevance")
+    if kernel is None:
+        raise RuntimeError("a learner of relevance requires the compiled relevance extension")
+    return kernel
+
+
 def _nothing(_: Observation) -> Hashable:
+    """Named by learners saved before their state was native, and not used otherwise."""
     return ()
 
 
-def _reader(subset: tuple[int, ...]) -> Callable[[Observation], Hashable]:
-    """What an observation shows on ``subset``, the key of its class."""
-    return itemgetter(*subset) if subset else _nothing
-
-
 class _Context:
-    """The sets of one context, the counts of good and bad judgements in their classes, and their contradictions."""
+    """What a learner saved before its state was native kept of a context. Its judgements tell the same."""
 
-    def __init__(self, family: tuple[tuple[int, ...], ...]) -> None:
-        self.tables: dict[tuple[int, ...], dict[tuple[Hashable, Hashable], list[int]]] = {
-            subset: {} for subset in family}
-        self.contradicted = dict.fromkeys(family, 0)
-        self.weight = dict.fromkeys(family, 1.0)
-        self.right = dict.fromkeys(family, 0)
-        """How often each set's prediction was borne out."""
-        self.predicted: set[tuple[int, ...]] = set()
-        """The sets that have predicted a verdict: a judgement fell in a class of theirs that leaned one way."""
-        self.votes: dict[tuple[tuple[Hashable, ...], Hashable], tuple[float, float]] = {}
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        """Take up a saved context; one saved before predictions were kept counts every set as having predicted."""
-        self.__dict__.update({"predicted": set(state["tables"]), "right": dict.fromkeys(state["tables"], 0)} | state)
+class _ActionCodes(dict[Hashable, int]):
+    """Number shared actions densely in first-seen order."""
+
+    def __missing__(self, action: Hashable) -> int:
+        code = len(self)
+        self[action] = code
+        return code
 
 
 class Relevance:
-    """Judged actions, carried to every observation that agrees on a set of components, weighted by its record."""
+    """Judged actions, carried to every observation that agrees on a set of components, weighted by its record.
+
+    The judgements, the sets and all that is counted live in a native learner. This class numbers the caller's
+    readings and actions in the order they are first judged, and compares the values of ordered components, which only
+    the caller's objects can tell.
+    """
 
     def __init__(self, components: int, *, largest: int, always: Sequence[int] = (), keep: float = 0.0,
                  negligible: float = 1e-9, ordered: Sequence[int] = (), apart: bool = False,
@@ -100,59 +101,88 @@ class Relevance:
             raise ValueError("the ordered components are distinct components")
         if not 0 <= keep < 1 or not 0 < negligible < 1:
             raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
-        self.components, self.largest, self.always = components, largest, tuple(always)
+        self.components, self.largest, self.always, self.ordered = components, largest, tuple(always), tuple(ordered)
         self.keep, self.negligible, self.apart, self.odds = keep, negligible, apart, odds
-        free = [index for index in range(components) if index not in self.always and index not in ordered]
-        self.family = tuple(subset for size in range(min(largest, len(free)) + 1)
-                            for subset in combinations(free, size))
-        self.readers = {subset: _reader(subset) for subset in self.family}
-        self.ordered = tuple(ordered)
-        self.preferences = 0
-        self._against = {(index, larger): 0.0 for index in self.ordered for larger in (True, False)}
-        self.history: list[Judgement] = []
-        self._contexts: dict[tuple[Hashable, ...], _Context] = {}
+        self._names, self._numbers = _ActionCodes(), _ActionCodes()
+        kernel = _relevance_kernel()
+        self._take(kernel, kernel.create(components, largest, float(keep), float(negligible), bool(odds), bool(apart),
+                                         self.always, self.ordered, 0))
+
+    def _take(self, kernel: ModuleType, learner: Any) -> None:
+        self._kernel, self._learner = kernel, learner
+        self._directions: list[float] = kernel.directions(learner)
+
+    def __getstate__(self) -> dict[str, Any]:
+        """What is saved: the learner as bytes, and the caller's names for its codes."""
+        kept = {name: value for name, value in self.__dict__.items() if name not in ("_kernel", "_learner", "_directions")}
+        return kept | {"_names": dict(self._names), "_numbers": dict(self._numbers),
+                       "learner": bytes(self._kernel.saved(self._learner))}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        """Take up a saved learner; one saved before actions could be kept apart keeps them together."""
-        self.__dict__.update({"apart": False, "odds": False} | state)
+        if "learner" not in state:
+            self._resume(state)
+            return
+        image = state.pop("learner")
+        self.__dict__.update(state)
+        self._names, self._numbers = _ActionCodes(state["_names"]), _ActionCodes(state["_numbers"])
+        kernel = _relevance_kernel()
+        try:
+            self._take(kernel, kernel.resumed(image))
+        except kernel.SavedLearnerError as error:
+            raise ValueError("the saved learner is damaged") from error
+
+    def _resume(self, state: dict[str, Any]) -> None:
+        """Take up a learner saved before its state was native, from its judgements and what it held of directions."""
+        Relevance.__init__(self, state["components"], largest=state["largest"], always=state["always"],
+                           keep=state["keep"], negligible=state["negligible"], ordered=state["ordered"],
+                           apart=state.get("apart", False), odds=state.get("odds", False))
+        self._judge(state["history"])
+        against = [state["_against"][index, larger] for index in self.ordered for larger in (True, False)]
+        self._kernel.restore(self._learner, against, state["preferences"])
+        self._directions = self._kernel.directions(self._learner)
+
+    @property
+    def family(self) -> tuple[tuple[int, ...], ...]:
+        """The sets of components that are weighed, by size and then in order."""
+        sets = self._kernel.family(self._learner)
+        return tuple(tuple(sets["members"][start:stop]) for start, stop in pairwise(sets["ends"]))
+
+    @property
+    def preferences(self) -> int:
+        """How often a teacher's choice of one candidate over others was recorded."""
+        return int(self._kernel.taught(self._learner)["preferences"])
 
     @property
     def judgements(self) -> int:
         """Verdicts and preferences recorded so far."""
-        return len(self.history) + self.preferences
+        return sum(self._kernel.taught(self._learner).values())
 
-    def prefer(self, better: Observation, others: Sequence[Observation], action: Hashable) -> None:
-        """Record that the teacher chose ``action`` at ``better`` over it at each of ``others``.
+    @property
+    def history(self) -> list[Judgement]:
+        """The verdicts in order, equal readings and actions as they were first named."""
+        rows = self._kernel.judged(self._learner)
+        readings, actions = list(map(list(self._names).__getitem__, rows["codes"])), list(self._numbers)
+        return [(tuple(readings[place * self.components:(place + 1) * self.components]), actions[action], bool(good))
+                for place, (action, good) in enumerate(zip(rows["actions"], rows["good"], strict=True))]
 
-        Each direction of an ordered component loses the share of the others,
-        among those not believed bad that differ from ``better`` on the
-        component, that it would have ranked above the teacher's choice.
-        """
-        rivals = [other for other in others if (lambda good, bad: bad <= good)(*self.votes(other, action))]
-        self.preferences += 1
-        for index in self.ordered:
-            beyond = sum(other[index] > better[index] for other in rivals)
-            short = sum(other[index] < better[index] for other in rivals)
-            if beyond + short:
-                self._against[index, True] += beyond / (beyond + short)
-                self._against[index, False] += short / (beyond + short)
+    def _asked(self, pairs: Iterable[tuple[Observation, Hashable]]) -> tuple[list[int], list[int]]:
+        """The codes of each pair, -1 where a reading or an action was never judged."""
+        codes: list[int] = []
+        actions: list[int] = []
+        for observation, action in pairs:
+            codes.extend(self._names.get(reading, -1) for reading in self._whole(observation))
+            actions.append(self._numbers.get(action, -1))
+        return codes, actions
 
-    def direction(self, index: int) -> float:
-        """The weight that larger values of an ordered component are preferred, minus the weight that smaller are."""
-        larger, smaller = self._against[index, True], self._against[index, False]
-        least = min(larger, smaller)
-        return self.keep ** (larger - least) - self.keep ** (smaller - least)
-
-    def _context(self, observation: Observation, action: Hashable = None) -> _Context:
+    def _whole(self, observation: Observation) -> Observation:
         if len(observation) != self.components:
             raise ValueError(f"an observation has {self.components} components")
-        key = (*(observation[index] for index in self.always), *((action,) if self.apart else ()))
-        context = self._contexts.get(key)
-        if context is None:
-            context = self._contexts[key] = _Context(self.family)
-            if self.odds:
-                context.weight = dict.fromkeys(self.family, 0.0)
-        return context
+        return observation
+
+    def _judge(self, judged: Sequence[Judgement]) -> None:
+        codes = [self._names[reading] for observation, _, _ in judged for reading in self._whole(observation)]
+        actions = [self._numbers[action] for _, action, _ in judged]
+        self._kernel.judge(self._learner, codes, actions, bytes(bool(good) for _, _, good in judged))
 
     def judge(self, observation: Observation, action: Hashable, good: bool) -> None:
         """Record that ``action`` at ``observation`` is good or bad, counting it against every set it contradicts.
@@ -162,51 +192,33 @@ class Relevance:
         over components whose values never recur, is contradicted by nothing and
         votes on nothing; it is not a measure of the others.
         """
-        context = self._context(observation, action)
-        self.history.append((tuple(observation), action, good))
-        context.votes.clear()
-        readers = self.readers
-        for subset, table in context.tables.items():
-            counts = table.setdefault((readers[subset](observation), action), [0, 0])
-            if counts[0] != counts[1]:
-                context.predicted.add(subset)
-                if (counts[0] > counts[1]) != good:
-                    context.contradicted[subset] += 1
-                else:
-                    context.right[subset] += 1
-                context.weight[subset] = (log((context.right[subset] + 1) / (context.contradicted[subset] + 1))
-                                          if self.odds else self.keep ** context.contradicted[subset])
-            counts[not good] += 1
-        if self.odds:
-            return
-        least = min(map(context.contradicted.__getitem__, context.predicted), default=0)
-        for subset, misses in list(context.contradicted.items()):
-            if misses and (self.keep == 0 or self.keep ** (misses - least) < self.negligible):
-                del context.tables[subset], context.contradicted[subset], context.weight[subset]
-                context.predicted.discard(subset)
+        self._judge([(observation, action, good)])
 
     def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:
         """The weight of the sets that judge ``action`` at ``observation`` good, and of those that judge it bad."""
-        context = self._context(observation, action)
-        remembered = context.votes.get((tuple(observation), action))
-        if remembered is not None:
-            return remembered
-        good = bad = 0.0
-        readers, weights = self.readers, context.weight
-        for subset, table in context.tables.items():
-            counts = table.get((readers[subset](observation), action))
-            if counts is not None and counts[0] != counts[1]:
-                weight = weights[subset]
-                if (counts[0] > counts[1]) == (weight > 0):
-                    good += abs(weight)
-                else:
-                    bad += abs(weight)
-        context.votes[tuple(observation), action] = good, bad
+        good, bad = self._kernel.votes(self._learner, *self._asked([(observation, action)]))
         return good, bad
+
+    def prefer(self, better: Observation, others: Sequence[Observation], action: Hashable) -> None:
+        """Record that the teacher chose ``action`` at ``better`` over it at each of ``others``.
+
+        Each direction of an ordered component loses the share of the others,
+        among those not believed bad that differ from ``better`` on the
+        component, that it would have ranked above the teacher's choice.
+        """
+        rivals = [others[place] for place in self._kernel.rivals(self._learner, *self._asked((other, action) for other in others))]
+        self._kernel.prefer(self._learner, [1 if other[index] > better[index] else -1 if other[index] < better[index] else 0
+                                            for other in rivals for index in self.ordered])
+        self._directions = self._kernel.directions(self._learner)
+
+    def direction(self, index: int) -> float:
+        """The weight that larger values of an ordered component are preferred, minus the weight that smaller are."""
+        return dict(zip(self.ordered, self._directions, strict=True))[index]
 
     def surviving(self, observation: Observation, action: Hashable = None) -> int:
         """The sets of the observation's context still voting."""
-        return len(self._context(observation, action).tables)
+        codes, actions = self._asked([(observation, action)])
+        return self._kernel.surviving(self._learner, codes, actions[0])
 
     def choose(self, pairs: Sequence[tuple[Observation, Hashable]], guesses: Random) -> int:
         """The index of a pair believed good, or failing any a guess that avoids bad majorities.
@@ -217,31 +229,17 @@ class Relevance:
         """
         if not pairs:
             raise ValueError("there is nothing to choose from")
-        tallies = [self.votes(observation, action) for observation, action in pairs]
-        believed = [index for index, (good, bad) in enumerate(tallies) if good > bad]
-        kept = believed or [index for index, (good, bad) in enumerate(tallies) if bad <= good] or range(len(pairs))
-        along = dict.fromkeys(kept, 0.0)
-        for component in self.ordered:
-            direction = self.direction(component)
-            if direction:
-                places = {value: place for place, value in enumerate(sorted({pairs[index][0][component]
-                                                                             for index in kept}))}
-                for index in kept:
-                    along[index] += direction * places[pairs[index][0][component]]
-        furthest = max(along.values())
-        kept = [index for index in kept if along[index] == furthest]
-        if believed:
-            return max(kept, key=lambda index: (tallies[index][0] - tallies[index][1], -index))
-        return guesses.choice(kept)
+        guessed, *places = self._kernel.choices(self._learner, *self._asked(pairs), self._ranks(pairs))
+        return guesses.choice(places) if guessed else places[0]
 
-
-class _ActionCodes(dict[Hashable, int]):
-    """Number shared actions densely in first-seen order."""
-
-    def __missing__(self, action: Hashable) -> int:
-        code = len(self)
-        self[action] = code
-        return code
+    def _ranks(self, pairs: Sequence[tuple[Observation, Hashable]]) -> list[int]:
+        """The rank of each pair's value on each ordered component, or nothing where no direction is learned."""
+        if not any(self._directions):
+            return []
+        orders = [{value: place for place, value in enumerate(sorted({observation[index] for observation, _ in pairs}))}
+                  if towards else {} for index, towards in zip(self.ordered, self._directions, strict=True)]
+        return [order.get(observation[index], 0) for observation, _ in pairs
+                for index, order in zip(self.ordered, orders, strict=True)]
 
 
 def _check_readings(rows: np.ndarray) -> None:
@@ -315,7 +313,6 @@ class ReplayedRelevance:
         self._judgements = 0
         self._in_operation = False
         self._pending: tuple[array, array, array] = (array("q"), array("q"), array("B"))
-        self._projected: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
         self._records: tuple[np.ndarray, ...] = ()
         self._classes: tuple[np.ndarray, ...] = ()
 
@@ -349,7 +346,6 @@ class ReplayedRelevance:
     @_relevance_operation
     def judge(self, observation: Observation, action: Hashable, good: bool) -> None:
         """Record that ``action`` at ``observation`` is good or bad."""
-        self._flush_projection()
         codes, actions, goods = self._pending
         verdict = 1 if good else 0
         row = self._coded(observation)
@@ -374,57 +370,6 @@ class ReplayedRelevance:
             self._actions.popitem()
 
     @_relevance_operation
-    def _append_columns(self, rows: array, actions: np.ndarray, good: np.ndarray,
-                        groups: Sequence[Hashable]) -> None:
-        """Append Inquiry columns in first-seen group order, taking ownership of fresh rows."""
-        if (actions.ndim != 1 or len(rows) != len(actions) * self.components or good.shape != actions.shape
-                or rows.typecode != "q" or actions.dtype != np.int64 or good.dtype != np.bool_):
-            raise ValueError("expected aligned reading, action and verdict columns")
-        self._flush_projection()
-        codes, judged, verdicts = self._pending
-        previous, known = len(verdicts), len(self._actions)
-        try:
-            for index in range(known, len(groups)):
-                self._actions[groups[index]] = index
-            judged.frombytes(memoryview(actions).cast("B"))
-            verdicts.frombytes(memoryview(good).cast("B"))
-            if previous:
-                codes.extend(rows)
-            else:
-                self._pending = rows, judged, verdicts
-        except BaseException:
-            self._rollback(previous, known)
-            raise
-        self._judgements += len(actions)
-
-    @_relevance_operation
-    def _retain_projection(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray,
-                           groups: Sequence[Hashable], start: int, selected: np.ndarray) -> None:
-        """Borrow the pending replay range from Inquiry's read-only history.
-
-        The new history covers the pending prefix even if its buffers grew.
-        """
-        if self._pending[2]:
-            empty = array("q")
-            self._evaluate_columns(empty, empty, np.empty(0))
-        pending = start if self._projected is None else start - len(self._projected[1])
-        known = len(self._actions)
-        try:
-            for index in range(known, len(groups)):
-                self._actions[groups[index]] = index
-        except BaseException:
-            while len(self._actions) > known:
-                self._actions.popitem()
-            raise
-        self._projected = rows[pending:], actions[pending:], good[pending:], selected
-        self._judgements += len(actions) - start
-
-    def _flush_projection(self) -> None:
-        if self._projected is not None:
-            empty = array("q")
-            self._evaluate_columns(empty, empty, np.empty(0))
-
-    @_relevance_operation
     def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
         """``judge`` for rows already coded by the shared ``values``, one row of components per action."""
         # Replay stores every reading. Subclass reductions can ignore masked
@@ -435,7 +380,6 @@ class ReplayedRelevance:
             raise ValueError(f"each judgement is a coded row of {self.components} components")
         if rows.size:
             _check_readings(rows)
-        self._flush_projection()
         codes, judged, goods = self._pending
         coded = self._actions
         previous, known = len(goods), len(coded)
@@ -475,7 +419,7 @@ class ReplayedRelevance:
 
     def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
         """For each pair, the weight judging its action good there and the weight judging it bad."""
-        if not self._judgements or (not pairs and not self._pending[2] and self._projected is None):
+        if not self._judgements or (not pairs and not self._pending[2]):
             return np.zeros((len(pairs), 2))
         votes = np.empty((len(pairs), 2))
         self._evaluate(pairs, votes.ravel(), None)
@@ -507,36 +451,12 @@ class ReplayedRelevance:
         asked = array("q", alternatives)
         return self._evaluate_columns(queries, asked, tallies, shared=shared, guesses=guesses)
 
-    @_relevance_operation
-    def _votes_indexed(self, rows: np.ndarray, actions: np.ndarray) -> np.ndarray:
-        """Query already-coded columns in this learner's action numbering."""
-        if not self._judgements or (not len(actions) and not self._pending[2] and self._projected is None):
-            return np.zeros((len(actions), 2))
-        votes = np.empty((len(actions), 2))
-        try:
-            self._evaluate_columns(rows.ravel(), np.ascontiguousarray(actions), votes.ravel())
-        except self._native.EpisodeError as error:
-            raise ValueError("invalid coded relevance query") from error
-        return votes
-
     def _evaluate_columns(self, queries: array | np.ndarray, asked: array | np.ndarray, tallies: np.ndarray,
                           *, shared: bool = False, guesses: Random | None = None) -> int | None:
         codes, actions, goods = self._pending
         settings = (self.components, self._member_limit, float(self.keep), float(self.negligible), bool(self.odds))
         count = None
-        if self._projected is not None:
-            rows, actions, verdicts, selected = self._projected
-            records, classes = self._reserve(len(actions), len(self._actions))
-            old = self._classes if self._classes and classes is not self._classes else (array("q"),) * 3
-            status = self._native.relevance_projected_replay(
-                *old, *records, *classes, *settings, rows.ravel(), actions, verdicts.view(np.uint8),
-                rows.shape[1], selected, queries, asked, tallies, not self._classes, shared,
-            )
-            if status != self._JUDGED:
-                raise RuntimeError(f"reserved relevance storage rejected with status {status}")
-            self._records, self._classes = records, classes
-            self._projected = None
-        elif goods:
+        if goods:
             records, classes = self._reserve(len(goods), len(self._actions))
             batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, tallies)
             if self._classes and classes is not self._classes:

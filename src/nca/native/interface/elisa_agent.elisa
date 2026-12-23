@@ -42,17 +42,17 @@ message and the signature, whose ends are in `ends`. Believe a claim of another
 scheme only if you have verified its signature yourself. Where a text is too small these calls
 answer 21 and still tell its size.
 
-Learners, inquiries, scenes, machines, sameness of structures and programs
-(`learner`, `inquiry`, `scene`, `machine`, `structures` and `programs` calls) are
-described in `learner`, `inquiry`, `scene`, `machine`, `correspondence` and
-`programs` beside this file.
+Learners, inquiries, relevance, scenes, machines, sameness of structures and
+programs (`learner`, `inquiry`, `relevance`, `scene`, `machine`, `structures` and
+`programs` calls) are described in `learner`, `inquiry`, `relevance`, `scene`,
+`machine`, `correspondence` and `programs` beside this file.
 
 The `loop` calls run an agent and the `route` calls find and follow routes, as
 `loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
 the library's forecasts, plans and inference of goals.
 
-Ownership. The library keeps memory between calls only for an opened learner or
-space of programs, until it is closed, and for expert libraries it has loaded,
+Ownership. The library keeps memory between calls only for an opened learner,
+inquiry, relevance or space of programs, until it is closed, and for expert libraries it has loaded,
 as many as `experts_keep` allows. It keeps no other open file. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
@@ -71,8 +71,8 @@ success. Running out of memory ends the process, as everywhere in Elisa.
 
 Threads. Calls on different stores and notes may run at the same time on any
 threads. Several processes and threads may use one store, which receipts and a
-file lock keep consistent. A note, a learner, a space of programs and a
-loop take one call at a time each. Calls that load or ask expert libraries
+file lock keep consistent. A note, a learner of any kind, a space of
+programs and a loop take one call at a time each. Calls that load or ask expert libraries
 wait for each other within a process.
 
 Compatibility. `elisa_agent_abi_version` is 1 for every library with this
@@ -90,6 +90,7 @@ include "./asking.elisa.inc"
 include "../packages/interface.elisa.inc"
 include "./learner.elisa.inc"
 include "./inquiry.elisa.inc"
+include "./relevance.elisa.inc"
 include "./machine.elisa.inc"
 include "./correspondence.elisa.inc"
 include "./scene.elisa.inc"

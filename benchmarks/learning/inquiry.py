@@ -1,7 +1,6 @@
 """Judge live: an inquiring learner run against a world library in one native call (§54).
 
-Run with ``benchmarks/episode_cpu.py learning.inquiry:judging --kernel episodes --entry
-inquire``, ``PYTHONPATH`` naming the ``benchmarks`` folder and ``NCA_BENCH_WORLD`` naming the
+Run with ``benchmarks/episode_cpu.py learning.inquiry:judging --kernel inquiry --entry run``, ``PYTHONPATH`` naming the ``benchmarks`` folder and ``NCA_BENCH_WORLD`` naming the
 test world built from ``tests/learning/inquiry/inquiry_world.elisa``. Each run is one learner, started
 empty, choosing among three offers over six probes for the world's 400 steps, with sets of up
 to two probes; it is checked against the choices and view the first run made.
@@ -11,9 +10,17 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from itertools import combinations
+from math import isclose
 from pathlib import Path
+from random import Random
 
-from nca.learning.inquiry import World, WorldRun
+import numpy as np
+
+from nca.learning.inquiry import (
+    IndexedInquiryReplay, IndexedInquirySession, Inquiry, InquiryActionCatalog, World, WorldRun, replay_indexed_inquiry,
+)
+from nca.learning.relevance import Relevance
 
 STEPS = 400
 
@@ -91,76 +98,77 @@ def _replaying(width: int, largest: int, *, choose: bool = False) -> tuple[Calla
     return run, check
 
 
+def _looking(count: int, price: float, largest: int, keep: float) -> Inquiry:
+    """A learner of ``count`` judgements over four actions, with two joined and one turned by a pivot."""
+    rng = Random(712)
+    probes = tuple(range(6))
+    cases = [(tuple(rng.randrange(3) for _ in probes), index % 4, index % 3 == 0) for index in range(count)]
+    learner: Inquiry = Inquiry.__new__(Inquiry)
+    learner.__setstate__({
+        "probes": probes, "read": _reading, "turns": [probes[::-1]], "largest": largest, "keep": keep, "odds": False,
+        "price": price, "limit": None, "looked": {}, "_names": {code: code for code in range(3)}, "cases": cases,
+        "_codes": [row for row, _, _ in cases], "view": [1, 3, 4], "frames": {1: (0, 1)}, "same": {0: (1,)}, "pivot": {0: 2},
+    })
+    return learner
+
+
+def _reading(row: tuple[int, ...], probe: int) -> int:
+    return row[probe]
+
+
+def _image(row: tuple[int, ...], action: int) -> tuple[int, ...]:
+    """What the learner of ``_looking`` reads: action 1 is action 0 turned, and either way round counts as one."""
+    ways = (row, row[::-1]) if action in (0, 1) else (row,)
+    return min(([way[2], way[3], way[1], way[3], way[4]], way) for way in ways)[1]
+
+
 def rebuilding() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Rebuild a changed view from a short retained history and vote once."""
+    """Resume a learner from a short saved history and vote once."""
     return _rebuilding(64)
 
 
 def rebuilding_long() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Repeat the same view change over a longer retained history."""
+    """Resume a learner from a longer saved history and vote once."""
     return _rebuilding(1024)
 
 
 def _rebuilding(count: int) -> tuple[Callable[[], int], Callable[[], None]]:
-    from math import isclose
-    from random import Random
-
-    from nca.learning.inquiry import Inquiry
-    from nca.learning.relevance import Relevance
-
-    rng = Random(712)
-    learner = Inquiry(range(6), lambda row, probe: row[probe], largest=2, keep=0.95,
-                      turns=[tuple(reversed(range(6)))])
-    for index in range(count):
-        learner._recorded(tuple(rng.randrange(3) for _ in range(6)), index % 4, index % 3 == 0)
-    learner.view = [1, 3, 4]
-    learner.frames = {1: (0, 1)}
-    learner.same = {0: (1,)}
-    learner.pivot = {0: 2}
+    learner = _looking(count, 1.0, 2, 0.95)
+    saved = learner.__getstate__()
     reference = Relevance(3, largest=2, keep=0.95, apart=True)
-    for (row, action, good), codes in zip(learner.cases, learner._codes, strict=True):
-        reference.judge(learner._first(row, codes, action), learner.frame(action)[0], good)
-    expected = reference.votes((1, 2, 0), 0)
+    for row, action, good in learner.cases:
+        image = _image(row, action)
+        reference.judge((image[1], image[3], image[4]), 0 if action == 1 else action, good)
+    asked = (0, 1, 0, 2, 0, 0)
+    turned = _image(asked, 0)
+    expected = reference.votes((turned[1], turned[3], turned[4]), 0)
     latest = (0.0, 0.0)
 
     def run() -> int:
         nonlocal latest
-        learner._learn()
-        latest = learner._relevance.votes((1, 2, 0), 0)
+        resumed: Inquiry = Inquiry.__new__(Inquiry)
+        resumed.__setstate__(saved)
+        latest = resumed.votes(asked, 0)
         return count
 
     def check() -> None:
         if not all(isclose(a, b, rel_tol=1e-12) for a, b in zip(latest, expected, strict=True)):
-            raise RuntimeError(f"rebuilt inquiry votes {latest} differ from scalar replay {expected}")
+            raise RuntimeError(f"resumed inquiry votes {latest} differ from scalar replay {expected}")
 
     return run, check
 
 
 def costing() -> tuple[Callable[[], int], Callable[[], None]]:
     """Compare all three-probe subsets for one action with equivalent images."""
-    from itertools import combinations
-    from random import Random
-
-    import numpy as np
-
-    from nca.learning.inquiry import Inquiry
-
-    rng = Random(712)
-    learner = Inquiry(range(6), lambda row, probe: row[probe], largest=3, price=0.3,
-                      turns=[tuple(reversed(range(6)))])
-    for index in range(1024):
-        learner._recorded(tuple(rng.randrange(3) for _ in range(6)), index % 4, index % 3 == 0)
-    learner.view = [1, 3, 4]
-    learner.same = {0: (1,)}
-    learner.pivot = {0: 2}
+    learner = _looking(1024, 0.5, 3, 0.0)
     candidates = list(combinations(range(6), 3))
     expected = []
     for subset in candidates:
         classes: dict[tuple[int, ...], list[int]] = {}
-        for (_, action, good), row in zip(learner.cases, learner._codes, strict=True):
-            if action == 0:
-                chosen = min((row, row[::-1]), key=lambda image: [image[i] for i in (2, 3, 1, 3, 4)])
-                classes.setdefault(tuple(chosen[i] for i in subset), [0, 0])[good] += 1
+        for row, action, good in learner.cases:
+            if action in (0, 1):
+                image = _image(row, action)
+                classes.setdefault(tuple(image[i] for i in subset), [0, 0])[good] += 1
         expected.append(sum(min(pair) for pair in classes.values()) + learner.price * len(classes))
     latest = np.empty(len(candidates))
 
@@ -176,78 +184,10 @@ def costing() -> tuple[Callable[[], int], Callable[[], None]]:
     return run, check
 
 
-def appending() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Grow a one-probe view and append a second batch with Python verdicts."""
-    return _appending(typed=False)
-
-
-def appending_typed() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Use packed verdicts while admitting the same two labeled batches."""
-    return _appending(typed=True)
-
-
-def appending_indexed() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Carry numeric action IDs and verdicts from the producer into inquiry."""
-    return _appending(typed=True, indexed=True)
-
-
-def appending_and_voting_indexed() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Keep both the incoming judgments and the outgoing queries numeric."""
-    return _appending(typed=True, indexed=True, indexed_votes=True)
-
-
-def replaying_indexed_schedule() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Run the same two batches and vote checks through one native call."""
-    return _appending(typed=True, scheduled_batches=2)
-
-
-def replaying_sustained_indexed_schedule() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Update and query the same learner across 64 incoming batches."""
-    return _appending(typed=True, scheduled_batches=64)
-
-
-def replaying_retained_indexed_batches() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Keep one native learner while a producer sends batches separately."""
-    return _appending(typed=True, scheduled_batches=64, retained_session=True)
-
-
-def replaying_retained_packed_batches() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Return every round immediately from the same 64 batches via flat buffers."""
-    return _appending(typed=True, scheduled_batches=64, retained_session=True, packed=True)
-
-
-def replaying_retained_indexed_windows() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Submit 64 batches in four retained windows of 16 ready batches."""
-    return _appending(typed=True, scheduled_batches=64, window_batches=16)
-
-
-def replaying_retained_indexed_windows_of_32() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Submit 64 batches in two retained windows of 32 ready batches."""
-    return _appending(typed=True, scheduled_batches=64, window_batches=32)
-
-
-def replaying_prepared_label_windows() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Reuse prepared judgment and query labels across runs."""
-    return _appending(typed=True, scheduled_batches=64, window_batches=32, catalogued=True)
-
-
-def replaying_fresh_label_windows() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Include action label encoding for every incoming window."""
-    return _appending(typed=True, scheduled_batches=64, window_batches=32, catalogued=True, fresh_labels=True)
-
-
 def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = False,
                scheduled_batches: int = 0, retained_session: bool = False, packed: bool = False,
                window_batches: int = 0, catalogued: bool = False,
                fresh_labels: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
-    import numpy as np
-
-    from nca.learning.inquiry import (
-        IndexedInquiryReplay, IndexedInquirySession, Inquiry, InquiryActionCatalog,
-        replay_indexed_inquiry,
-    )
-    from nca.learning.relevance import Relevance
-
     ends = [32, 1056] if scheduled_batches <= 2 else list(range(512, (scheduled_batches + 1) * 512, 512))
     checks = set(ends)
     rows = np.random.default_rng(712).integers(0, 3, (ends[-1], 6))
@@ -371,7 +311,7 @@ def _appending(*, typed: bool, indexed: bool = False, indexed_votes: bool = Fals
             if indexed_votes:
                 latest.append(learner.votes_indexed_rows(queries, alternatives, catalog=catalog))
             else:
-                latest.append(learner._relevance.votes_many(pairs))
+                latest.append(np.array([learner.votes((*reading, 0, 0, 0, 0, 0), action) for reading, action in pairs]))
         return len(rows)
 
     def check() -> None:

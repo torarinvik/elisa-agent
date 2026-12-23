@@ -1,0 +1,174 @@
+extern log(value: f64) -> f64
+extern pow(value: f64, exponent: f64) -> f64
+extern sqrt(value: f64) -> f64
+include "./learning/inquiry_worlds.elisa.inc"
+include "./learning/inquiry_image.elisa.inc"
+include "./learning/indexed_inquiry.elisa.inc"
+
+def described(probes: i64, largest: i64, keep: f64, price: f64, limit: i64, shortlist: i64, actions: i64, ways: InquiryWays) -> InquirySettings error[EpisodeError]:
+    raise EpisodeError.InvalidContract if probes < 0 or largest < 0
+    InquirySettings{probes: probes.usize(), largest: largest.usize(), keep: keep, price: price, limit: limit, shortlist: shortlist, actions: actions, ways: ways}
+
+# A learner without judgements. `limit`, `shortlist` and the count of `actions` are -1 for none, and `turns` holds a
+# row of probes for each turn, the first the identity.
+def create(probes: i64, actions: i64, largest: i64, keep: f64, price: f64, limit: i64, shortlist: i64, odds: bool, pairs: bool, coarsest: bool, sheds: bool, alike: bool, steady: bool, turns: view[i64], view: view[i64], seed: i64) -> InquiryLearner error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    ways: InquiryWays = InquiryWays{odds: odds, pairs: pairs, coarsest: coarsest, sheds: sheds, alike: alike, steady: steady}
+    try Inquiries::opened(try described(probes, largest, keep, price, limit, shortlist, actions, ways), turns, view, seed.u64())
+
+# Judge actions in order, a row of codes each. Whether what is looked at for any action may have changed.
+def judge(learner: mutable InquiryLearner&, codes: view[i64], actions: view[i64], good: view[u8]) -> bool error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try Inquiries::judge(&learner.state, codes, actions, good)
+
+# The probes read to judge an action, each once, and how many alike images of a situation they show.
+struct Looks:
+    probes: darray[i64]
+    images: i64
+
+def looks(learner: InquiryLearner&, action: i64) -> Looks can[Memory.Allocate, Abort.Panic]:
+    Looks{probes: Inquiries::looks(learner.state, action), images: InquiryTurns::images(learner.state, InquiryParts::number_of(learner.state, action)).count.i64()}
+
+# The probes of the image that reads first, given the codes of those `looks` names.
+def first_look(learner: InquiryLearner&, action: i64, codes: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try Inquiries::first_look(learner.state, action, codes)
+
+# The weights that judge an action good and bad, given the codes of the probes `looks` names.
+def votes(learner: mutable InquiryLearner&, action: i64, codes: view[i64]) -> darray[f64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    tallies: mutable darray[f64] = [0.0, 0.0]
+    try Inquiries::votes_looked(&learner.state, action, codes, tallies[:])
+    tallies
+
+# The same for rows of what the view reads for each action, two weights to a row.
+def votes_viewed(learner: mutable InquiryLearner&, codes: view[i64], actions: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    width: usize = learner.state.view.count
+    raise EpisodeError.InvalidContract if tallies.len != 2 * actions.len or codes.len != width * actions.len or (any code in codes where code < 0)
+    for row, action in actions.enumerate() |learner, tallies|:
+        Inquiries::weighed(&learner.state, action, codes[row * width:(row + 1) * width], tallies[2 * row:2 * row + 2])
+
+# Which of several actions to take, `codes` holding for each what `looks` names: 0 and the place of the one a majority
+# believes good, or 1 and the places to guess among.
+def choices(learner: mutable InquiryLearner&, actions: view[i64], codes: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    places: mutable darray[i64] = [0 for _ in actions]
+    guessed: usize = |places|
+        tallies: darray[f64] = try offered(learner, actions, codes)
+        try RelevanceChoice::relevance_options(tallies[:], places[:])
+    [(1 if guessed > 0 else 0), ...places[:max(guessed, 1)].clone()]
+
+# The weights for and against each action.
+def offered(learner: mutable InquiryLearner&, actions: view[i64], codes: view[i64]) -> darray[f64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    for action in actions |learner, tallies: darray[f64] = [], read: usize = 0| -> tallies:
+        share: mutable f64[2] = []
+        read <- |learner, share|
+            stop: usize = read + Inquiries::looks(learner.state, action).count
+            raise EpisodeError.InvalidContract if stop > codes.len
+            try Inquiries::votes_looked(&learner.state, action, codes[read:stop], share[:])
+            stop
+        tallies.extend(share[:])
+
+# What sets of probes, laid end to end in `members`, leave unexplained of an action's judgements (Inquiries::costs).
+def costs(learner: InquiryLearner&, members: view[i64], ends: view[i64], action: i64) -> darray[f64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if ends.len == 0
+    left: mutable darray[f64] = [0.0 for _ in 0..<ends.len - 1]
+    try Inquiries::costs(learner.state, members, ends, action, left[:])
+    left
+
+# How many sets of at most `together` probes read here what they never read where the action was judged good. The
+# code -1 stands for a reading that was never met.
+def unmet(learner: mutable InquiryLearner&, codes: view[i64], action: i64, together: i64) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if together < 0
+    (try Inquiries::unmet(&learner.state, codes, action, together.usize())).i64()
+
+# The cost the view leaves, then what it would leave with each probe looked at as well.
+def offers(learner: InquiryLearner&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+    offered: mutable darray[f64] = [0.0 for _ in 0..<learner.state.settings.probes]
+    least: f64 = InquiryGrowth::offers(learner.state, offered[:])
+    [least, ...offered]
+
+def looking(learner: InquiryLearner&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    learner.state.view.clone()
+
+def judgements(learner: InquiryLearner&) -> i64:
+    InquiryParts::judgements(learner.state).i64()
+
+# How the actions are joined. The rows of `same` have a flag for each turn.
+struct Joins:
+    names: darray[i64]
+    frames: darray[i64]
+    same: darray[u8]
+    pivots: darray[i64]
+
+def joins(learner: InquiryLearner&) -> Joins can[Memory.Allocate, Abort.Panic]:
+    Joins{names: learner.state.actions.names.clone(), frames: learner.state.actions.frames.clone(), same: learner.state.actions.same.clone(), pivots: learner.state.actions.pivots.clone()}
+
+# The judgements as they were given.
+struct JudgedRows:
+    codes: darray[i64]
+    actions: darray[i64]
+    good: darray[u8]
+
+def judged(learner: InquiryLearner&, first: i64) -> JudgedRows error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if first < 0 or first > judgements(learner)
+    start: usize = first.usize()
+    JudgedRows{codes: learner.state.rows.codes[start * learner.state.settings.probes:].clone(), actions: [learner.state.actions.names[number] for number in learner.state.rows.actions[start:]], good: learner.state.rows.good[start:].clone()}
+
+# The bytes the judgements and the classes take.
+def room(learner: InquiryLearner&) -> i64:
+    (learner.state.rows.codes.count + learner.state.sight.codes.count + learner.state.counted.keys.count + learner.state.counted.counts.count + learner.state.gate.counted.keys.count + learner.state.gate.counted.counts.count).i64() * 8
+
+def saved(learner: InquiryLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    InquiryImage::saved(learner.state)
+
+def resumed(image: view[u8]) -> InquiryLearner error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+    try InquiryImage::resumed(image)
+
+# Give a learner without judgements those of another, its actions numbered as they were first judged, with its view and
+# how it joined them (Joins).
+def restore(learner: mutable InquiryLearner&, codes: view[i64], actions: view[i64], good: view[u8], view: view[i64], frames: view[i64], same: view[u8], pivots: view[i64]) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+    kept: InquiryImage::InquiryKept = InquiryImage::InquiryKept{codes: codes.clone(), actions: actions.clone(), good: good.clone(), names: [number.i64() for number in 0..<pivots.len], frames: frames.clone(), same: same.clone(), pivots: pivots.clone()}
+    InquiryParts::refill(&learner.state.view, view)
+    try InquiryImage::restored(&learner.state, kept)
+
+# Run the learner against the world library at `path`, from the world's step `first`: how many steps ran.
+def run(learner: mutable InquiryLearner&, path: view[u8], first: i64, actions: mutable view[i64], verdicts: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    steps: mutable InquiryLoop::ChosenSteps = InquiryLoop::ChosenSteps{actions: actions, verdicts: verdicts}
+    (try Native::run_world(&learner.state, path, first, &steps) can Global{Read,Write}).i64()
+
+# Release the learner now, so that its cost is native work of a timed call rather than of a later garbage collection.
+def close(learner: InquiryLearner) -> void can[Memory.Release]:
+    destroy learner
+
+# How many probes are looked at after the batch, now in `probes`.
+def step(learner: mutable InquiryLearner&, rows: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], probes: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if not IndexedInquiries::room_for(learner.state, probes.len)
+    try IndexedInquiries::step(&learner.state, IndexedInquiries::InquiryBatch{codes: rows, actions: actions, good: good, queries: queries, asked: asked}, tallies)
+    IndexedInquiries::looked_at(learner.state, probes).i64()
+
+def replay(learner: mutable InquiryLearner&, rows: view[i64], actions: view[i64], good: view[u8], ends: view[i64], queries: view[i64], asked: view[i64], query_ends: view[i64], probes: mutable view[i64], lengths: mutable view[i64], tallies: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    schedule: IndexedInquiries::InquirySchedule = IndexedInquiries::InquirySchedule{batch: IndexedInquiries::InquiryBatch{codes: rows, actions: actions, good: good, queries: queries, asked: asked}, ends: ends, query_ends: query_ends}
+    output: mutable IndexedInquiries::ScheduleVotes = IndexedInquiries::ScheduleVotes{probes: probes, lengths: lengths, tallies: tallies}
+    (try IndexedInquiries::replay(&learner.state, schedule, &output)).i64()
+
+export pymodule inquiry:
+    class InquiryLearner = InquiryLearner
+    fn create
+    fn judge
+    fn looks
+    fn first_look
+    fn votes
+    fn votes_viewed
+    fn choices
+    fn restore
+    fn costs
+    fn unmet
+    fn offers
+    fn looking
+    fn judgements
+    fn joins
+    fn judged
+    fn room
+    fn saved
+    fn resumed
+    fn run
+    fn close
+    fn keep_libraries
+    fn step
+    fn replay

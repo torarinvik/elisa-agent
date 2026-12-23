@@ -1,0 +1,96 @@
+extern log(value: f64) -> f64
+extern pow(value: f64, exponent: f64) -> f64
+include "./experts.elisa.inc"
+include "./learning/relevance/image.elisa.inc"
+
+# A learner without judgements. `always` names the components that split the problem into contexts, and `ordered`
+# those whose values can be compared.
+def create(components: i64, largest: i64, keep: f64, negligible: f64, odds: bool, apart: bool, always: view[i64], ordered: view[i64], seed: i64) -> RelevanceLearner error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if components < 0 or largest < 0
+    try Relevances::opened(RelevanceComponents{count: components.usize(), always: always.clone(), ordered: ordered.clone(), apart: apart}, largest.usize(), keep, negligible, odds, seed.u64())
+
+# Learn from judgements in order, a row of codes, an action and a verdict each.
+def judge(learner: mutable RelevanceLearner&, codes: view[i64], actions: view[i64], good: view[u8]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try Relevances::judge(&learner.state, codes, actions, good)
+
+# The weights for and against each action, with a row of codes each. The code or the action -1 was never met.
+def votes(learner: mutable RelevanceLearner&, codes: view[i64], actions: view[i64]) -> darray[f64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    tallies: mutable darray[f64] = [0.0 for _ in 0..<2 * actions.len]
+    try Relevances::votes(&learner.state, codes, actions, tallies[:])
+    tallies
+
+def rivals(learner: mutable RelevanceLearner&, codes: view[i64], actions: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try Relevances::rivals(&learner.state, codes, actions)
+
+def prefer(learner: mutable RelevanceLearner&, signs: view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
+    try Relevances::prefer(&learner.state, signs)
+
+# The direction of each ordered component.
+def directions(learner: RelevanceLearner&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+    [Relevances::direction(learner.state, component) for component in 0..<learner.state.components.ordered.count]
+
+def choices(learner: mutable RelevanceLearner&, codes: view[i64], actions: view[i64], ranks: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try Relevances::choices(&learner.state, codes, actions, ranks)
+
+def surviving(learner: RelevanceLearner&, codes: view[i64], action: i64) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    (try Relevances::surviving(learner.state, codes, action)).i64()
+
+# How many judgements were made, and how many preferences.
+struct Taught:
+    judgements: i64
+    preferences: i64
+
+def taught(learner: RelevanceLearner&) -> Taught:
+    Taught{judgements: RelevanceParts::judgements(learner.state).i64(), preferences: learner.state.preferences}
+
+# The judgements as they were given.
+struct JudgedRows:
+    codes: darray[i64]
+    actions: darray[i64]
+    good: darray[u8]
+
+def judged(learner: RelevanceLearner&) -> JudgedRows can[Memory.Allocate, Abort.Panic]:
+    JudgedRows{codes: learner.state.history.codes.clone(), actions: [RelevanceParts::action_of(learner.state, pair) for pair in learner.state.history.pairs], good: learner.state.history.good.clone()}
+
+# The sets of components the learner weighs, laid end to end, and where each ends after a first zero.
+struct Family:
+    members: darray[i64]
+    ends: darray[i64]
+
+def family(learner: RelevanceLearner&) -> Family can[Memory.Allocate, Abort.Panic]:
+    Family{members: learner.state.counted.members.clone(), ends: learner.state.counted.ends.clone()}
+
+# Give a learner what counts against larger and smaller values of each ordered component, after so many preferences.
+def restore(learner: mutable RelevanceLearner&, against: view[f64], preferences: i64) -> void error[EpisodeError] can[Abort.Panic]:
+    raise EpisodeError.InvalidContract if against.len != learner.state.against.count or preferences < 0
+    for index, share in against.enumerate() |learner|:
+        learner.state.against[index] <- share
+    learner.state.preferences <- preferences
+
+# The bytes the judgements and the classes take.
+def room(learner: RelevanceLearner&) -> i64:
+    (learner.state.history.codes.count + learner.state.history.pairs.count + learner.state.counted.keys.count + learner.state.counted.counts.count).i64() * 8
+
+def saved(learner: RelevanceLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    RelevanceImage::saved(learner.state)
+
+def resumed(image: view[u8]) -> RelevanceLearner error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+    try RelevanceImage::resumed(image)
+
+export pymodule relevance:
+    class RelevanceLearner = RelevanceLearner
+    fn create
+    fn judge
+    fn votes
+    fn rivals
+    fn prefer
+    fn directions
+    fn choices
+    fn surviving
+    fn taught
+    fn judged
+    fn family
+    fn restore
+    fn room
+    fn saved
+    fn resumed

@@ -63,7 +63,7 @@ def test_all_execution_streams_require_native_entries(monkeypatch: pytest.Monkey
         assert "native execution is disabled" in rows[0]
 
 
-def test_inquiry_rebuilds_require_native_image_selection_and_replay() -> None:
+def test_inquiry_rebuilds_require_the_native_learner() -> None:
     result = controls("inquiry rebuild")
     assert result.returncode == 1
     for provider in ("rebuilding", "rebuilding_long"):
@@ -184,13 +184,14 @@ def test_suite_rejects_unverified_evidence(field: str, value: object, monkeypatc
     ("learning.testing:sustained_evaluating", "score", 16_384),
     ("learning.inquiry:replaying_histories", "relevance_replay", 64 * 64),
     ("learning.inquiry:choosing_histories_narrow", "relevance_choices", 64 * 64),
-    ("learning.inquiry:costing", "image_set_costs", 20),
-    ("learning.inquiry:judging", "inquire", 400),
+    ("learning.inquiry:costing", "costs", 20),
+    ("learning.inquiry:judging", "run", 400),
 ])
 def test_fixed_case_evidence(provider: str, entry: str, cases: int) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     suite = runpy.run_path(str(script))
-    args = [provider, "--kernel", "episodes", "--entry", entry]
+    kernel = next(kernel for _, listed, kernel, *_ in suite["WORKLOADS"] if listed == provider)
+    args = [provider, "--kernel", kernel, "--entry", entry]
     plan = suite["_plan"](argparse.ArgumentParser(add_help=False), args)
     report = child_report([sys.executable, str(script), *args, "--cpu-budget", "10"], 0.5)
     for sample in report["samples"]:
@@ -500,8 +501,6 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
     ("learning.inquiry:replaying", ("pack_judgements",)),
     ("learning.inquiry:replaying_narrow", ("pack_judgements",)),
     ("learning.inquiry:replay_choice", ("pack_judgements",)),
-    ("learning.inquiry:appending", ("pack_judgements",)),
-    ("learning.inquiry:appending_typed", ("stage_typed_judgements",)),
     ("forecasting:episodes", ("pack_episode",)),
     ("horizon:decisions", ("pack_episode", "episode_size")),
     ("residency:labeled", ("encode_compact",)),
@@ -517,7 +516,7 @@ def test_host_boundary_calls_are_counted_without_native_credit(provider: str, ex
                     "learning.acquisition:scalar_interleaved"):
         assert counts == {"pack_scalar_examples": 0, "pack_feedback": 1}
     else:
-        assert counts == dict.fromkeys(expected, 2 if provider.startswith("learning.inquiry:appending") else 1)
+        assert counts == dict.fromkeys(expected, 1)
     entries = tuple(counts)
     assert entries == expected
     wrapper = "#include <Python.h>\n" + "".join(
@@ -550,8 +549,7 @@ def test_inquiry_control_sizes_cover_the_whole_suite() -> None:
     assert online not in suite["FORMS"]
     assert sizes[online] == 64 * 512
     arguments = next(args for _, provider, _, args, _ in suite["WORKLOADS"] if provider == online)
-    assert arguments == ("--entry", "step_retained_inquiry", "--calls-per-batch", "64",
-                         "--entry", "close_indexed_inquiry", "--calls-per-batch", "1")
+    assert arguments == ("--entry", "step", "--calls-per-batch", "64", "--entry", "close", "--calls-per-batch", "1")
 
 
 def test_short_batch_cannot_be_compensated_by_a_larger_batch() -> None:

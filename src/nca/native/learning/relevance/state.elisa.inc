@@ -23,14 +23,16 @@ module RelevanceState:
             negligible: f64
             odds: bool
 
-        # One record per action and set: alive and predicted (u8), contradictions, right
-        # predictions, weight.
+        # One record per context and set: alive and predicted (u8), contradictions, right
+        # predictions, weight. `contexts` names each action's context. Where it is empty each
+        # action is a context of its own.
         struct Records:
             alive: mutable view[u8]
             predicted: mutable view[u8]
             contradicted: mutable view[i64]
             right: mutable view[i64]
             weight: mutable view[f64]
+            contexts: view[i64]
 
         # The open-addressed class table; `used` holds the number of filled slots.
         struct Classes:
@@ -52,12 +54,30 @@ module RelevanceState:
             settings: Settings = Settings{width: width, largest: members.len, keep: 0.0, negligible: 0.5, odds: false}
             for row, kind in actions.enumerate() |classes|:
                 continue if kind != action
-                key: Key = Key{members: members, row: codes[row * width..<(row + 1) * width], set: 0, action: action}
-                cell: usize = |classes|
-                    slot: usize = filled(settings, classes, place_of(settings, classes, key), key)
-                    2 * slot + good[row].usize()
-                classes.counts[cell] <- classes.counts[cell] + 1
-            (bad = classes.counts[2 * slot], yes = classes.counts[2 * slot + 1], total + (bad if bad < yes else yes) for slot in 0..<capacity with total: i64 = 0).f64() + price * classes.used[0].f64()
+                _ = tallied(settings, classes, members, codes[row * width..<(row + 1) * width], action, good[row] != 0)
+            (total + min(classes.counts[2 * slot], classes.counts[2 * slot + 1]) for slot in 0..<capacity with total: i64 = 0).f64() + price * classes.used[0].f64()
+
+        # The good and bad judgements of a class.
+        struct Tally:
+            good: i64
+            bad: i64
+
+        # Count one judgement in the class that one set reads in `row`, and give what the class held before.
+        # The table must have an empty slot.
+        def tallied(settings: Settings&, classes: Classes&, members: view[i64], row: view[i64], action: i64, good: bool) -> Tally can[Abort.Panic]:
+            slot: usize =
+                key: Key = Key{members: members, row: row, set: 0, action: action}
+                filled(settings, classes, place_of(settings, classes, key), key)
+            classes.counts[2 * slot + (0 if good else 1)] <- classes.counts[2 * slot + (0 if good else 1)] + 1
+            Tally{good: classes.counts[2 * slot] - (1 if good else 0), bad: classes.counts[2 * slot + 1] - (0 if good else 1)}
+
+        # How many sets past the empty one hold no class of what they read in `row`.
+        def unmet(settings: Settings&, classes: Classes&, members: view[i64], ends: view[i64], row: view[i64], action: i64) -> usize can[Abort.Panic]:
+            for set in 1..<ends.len - 1 |count: usize = 0| -> count:
+                slot: usize =
+                    key: Key = Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: row, set: set.i64(), action: action}
+                    place_of(settings, classes, key)
+                count <- count + 1 if classes.keys[slot * (2 + settings.largest)] < 0 else count
 
         def table_slots(current: usize, used: usize, sets: usize, rows: usize, largest: usize) -> usize error[EpisodeError]:
             # A slot needs two counters and a key of at least two i64 values.
@@ -112,12 +132,12 @@ module RelevanceState:
                     capacity = slots(settings, classes) / 2
                     used: usize = 0 if fresh else classes.used[0].usize()
                     return TableFull if used > capacity or actions.len > (capacity - used) / sets
-                return RecordsFull if any action in actions where action.usize() >= records.alive.len / sets
+                return RecordsFull if any action in actions where not recorded(records, action, sets)
                 if fresh:
                     initialize(settings, records, classes)
                 # Writes go through the caller's arrays, so this loop yields nothing.
                 for row, action in actions.enumerate():
-                    first = action.usize() * sets
+                    first = context_of(records, action) * sets
                     _ =
                         readings = codes[row * row_width..<(row + 1) * row_width]
                         # Borrowed boolean storage can use any nonzero byte for true.
@@ -156,6 +176,18 @@ module RelevanceState:
                 continue if old.keys[slot * (2 + settings.largest)] < 0
                 moved(settings, fresh, slot_home(settings, fresh, old, slot), old, slot)
             fresh.used[0] <- old.used[0]
+
+        def initialize_records(records: Records&, start: usize, odds: bool) -> void can[Abort.Panic]:
+            fill_column(records.alive, start, 1.u8())
+            fill_column(records.predicted, start, 0.u8())
+            fill_column(records.contradicted, start, 0.i64())
+            fill_column(records.right, start, 0.i64())
+            fill_column(records.weight, start, 0.0 if odds else 1.0)
+
+        def clear_classes(classes: Classes&) -> void can[Abort.Panic]:
+            fill_column(classes.keys, 0, -1.i64())
+            fill_column(classes.counts, 0, 0.i64())
+            classes.used[0] <- 0
 
         def well_formed(settings: Settings&, records: Records&, classes: Classes&) -> bool:
             aligned(records) and valid_table(settings, classes)
@@ -198,22 +230,17 @@ module RelevanceState:
         for index in start..<column.len |column|:
             column[index] <- initial
 
-    def initialize_records(records: Records&, start: usize, odds: bool) -> void can[Abort.Panic]:
-        fill_column(records.alive, start, 1.u8())
-        fill_column(records.predicted, start, 0.u8())
-        fill_column(records.contradicted, start, 0.i64())
-        fill_column(records.right, start, 0.i64())
-        fill_column(records.weight, start, 0.0 if odds else 1.0)
+    def recorded(records: Records&, action: i64, sets: usize) -> bool can[Abort.Panic]:
+        return action.usize() < records.alive.len / sets if records.contexts.len == 0
+        action.usize() < records.contexts.len and records.contexts[action.usize()].usize() < records.alive.len / sets
+
+    def context_of(records: Records&, action: i64) -> usize can[Abort.Panic]:
+        action.usize() if records.contexts.len == 0 else records.contexts[action.usize()].usize()
 
     # Fresh caller storage becomes readable only after the whole batch fits.
     def initialize(settings: Settings&, records: Records&, classes: Classes&) -> void can[Abort.Panic]:
         initialize_records(records, 0, settings.odds)
         clear_classes(classes)
-
-    def clear_classes(classes: Classes&) -> void can[Abort.Panic]:
-        fill_column(classes.keys, 0, -1.i64())
-        fill_column(classes.counts, 0, 0.i64())
-        classes.used[0] <- 0
 
     def slots(settings: Settings&, classes: Classes&) -> usize:
         classes.keys.len / (2 + settings.largest)
@@ -303,14 +330,14 @@ module RelevanceState:
         misses > 0 and (settings.keep == 0.0 or pow(settings.keep, (misses - least).f64()) < settings.negligible)
 
     def voted(settings: Settings&, records: Records&, classes: Classes&, members: view[i64], ends: view[i64], sets: usize, query: view[i64], action: i64) -> (good: f64, bad: f64) can[Memory.Allocate, Abort.Panic]:
-        return (0.0, 0.0) if action < 0 or action.usize() >= records.alive.len / sets
-        for set in 0..<sets |good: f64 = 0.0, bad: f64 = 0.0| -> (good, bad):
-            continue if records.alive[action.usize() * sets + set] == 0
+        return (0.0, 0.0) if action < 0 or not recorded(records, action, sets)
+        for set in 0..<sets |first: usize = context_of(records, action) * sets, good: f64 = 0.0, bad: f64 = 0.0| -> (good, bad):
+            continue if records.alive[first + set] == 0
             share: (good: f64, bad: f64) =
                 slot: usize =
                     query_key: Key = Key{members: members[ends[set].usize()..<ends[set + 1].usize()], row: query, set: set.i64(), action: action}
                     place_of(settings, classes, query_key)
-                vote(records.weight[action.usize() * sets + set], classes.counts[2 * slot], classes.counts[2 * slot + 1])
+                vote(records.weight[first + set], classes.counts[2 * slot], classes.counts[2 * slot + 1])
             good <- good + share.good
             bad <- bad + share.bad
 
