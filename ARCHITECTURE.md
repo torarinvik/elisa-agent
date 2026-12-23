@@ -734,7 +734,8 @@ are internal: they move and change without notice, and no package includes them.
   `channel_store.elisa`, named channels of bytes in a file, written step by step. `package_objects.elisa`
   makes and reads the objects that packages consist of, whose bytes and references are those of `nca.objects`,
   `package_stores.elisa` keeps them by reference and in a folder, `package_folders.elisa` writes and reads
-  folders of packages with their `agent.lock` and blobs, and `canonical_values.elisa` writes the JSON in the
+  folders of packages with their `agent.lock` and blobs, `package_scopes.elisa` lists what installing objects
+  takes, each part once and after what it needs, and `canonical_values.elisa` writes the JSON in the
   objects, each value in its one spelling.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may

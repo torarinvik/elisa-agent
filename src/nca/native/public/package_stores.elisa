@@ -100,12 +100,23 @@ module PackageStores:
         # An object with all that it refers to, and what those refer to: each once, after everything it needs.
         def needed(store: PackageStore&, number: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
             requires number < count(store)
-            reached(store, number, false)
+            reached(store, [number], ObjectParts.All)
 
         # The experts among an object's members and their members, each once, in the order they are first named.
         def experts(store: PackageStore&, number: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
             requires number < count(store)
-            [one for one in reached(store, number, true) if decoded(store, one).kind == ObjectKind.Expert]
+            [one for one in reached(store, [number], ObjectParts.Members) if decoded(store, one).kind == ObjectKind.Expert]
+
+        # What installing some objects takes: experts, composites and constructors, each once after all that it is made of.
+        def installed(store: PackageStore&, roots: view[usize]) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            requires all root in roots where root < count(store)
+            reached(store, roots.clone(), ObjectParts.Installed)
+
+        # What an expert depends on or a composite consists of, in the order that it says; nothing for another object.
+        def parts(store: PackageStore&, number: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            requires number < count(store)
+            object: ArtifactObject = decoded(store, number)
+            [(get find(store, reference) else 0) for reference in followed(&object, ObjectParts.Installed)]
 
         # The first reference in an object's encoding to something that is not here, or null.
         def missing(store: PackageStore&, bytes: view[u8]) -> darray[u8]? can[Abort.Panic, Memory.Allocate]:
@@ -213,26 +224,39 @@ module PackageStores:
                 constructor: ArtifactObject = decoded(store, get find(store, use.reference) else raise PackageError.Missing)
                 try ArtifactStore::applied(&constructor, use.arguments)
 
+        # What of an object to follow.
+        enum ObjectParts:
+            All
+            # The dependencies of experts and the members of composites.
+            Installed
+            # The members of composites alone.
+            Members
+
+        def followed(object: ArtifactObject&, parts: ObjectParts) -> darray[sview] can[Abort.Panic, Memory.Allocate]:
+            match parts:
+                ObjectParts.All: references_of(object)
+                ObjectParts.Installed: ArtifactObjects::named(object) if object.kind == ObjectKind.Composite or object.kind == ObjectKind.Expert else []
+                ObjectParts.Members: ArtifactObjects::named(object) if object.kind == ObjectKind.Composite else []
+
         # An object that is entered, or left once everything below it was.
         struct Visit:
             number: usize
             leaves: bool
 
-        def reached(store: PackageStore&, root: usize, members_only: bool) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
-            while pending.count > 0 |order: mutable darray[usize] = [], pending: mutable darray[Visit] = [Visit{number: root, leaves: false}], seen: mutable darray[bool] = [false for _ in store.encodings]| -> order:
+        def reached(store: PackageStore&, roots: darray[usize], parts: ObjectParts) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            while pending.count > 0 |order: mutable darray[usize] = [], pending: mutable darray[Visit] = [Visit{number: roots[roots.count - 1 - place], leaves: false} for place in 0..<roots.count], seen: mutable darray[bool] = [false for _ in store.encodings]| -> order:
                 visit: Visit = pending.pop()
                 if visit.leaves:
                     order.push(visit.number)
                 elif not seen[visit.number]:
                     seen[visit.number] <- true
                     pending.push(Visit{number: visit.number, leaves: true})
-                    pending.extend(entered(store, visit.number, members_only))
+                    pending.extend(entered(store, visit.number, parts))
 
         # Visits to what an object refers to, from the last to the first, as a stack takes them.
-        def entered(store: PackageStore&, number: usize, members_only: bool) -> darray[Visit] can[Abort.Panic, Memory.Allocate]:
+        def entered(store: PackageStore&, number: usize, parts: ObjectParts) -> darray[Visit] can[Abort.Panic, Memory.Allocate]:
             object: ArtifactObject = decoded(store, number)
-            return [] if members_only and object.kind != ObjectKind.Composite
-            references: darray[sview] = ArtifactObjects::named(&object) if members_only else references_of(&object)
+            references: darray[sview] = followed(&object, parts)
             [Visit{number: (get find(store, references[references.count - 1 - place]) else 0), leaves: false} for place in 0..<references.count]
 
         def refusal(reason: PackageError) -> PackageStoreError:
