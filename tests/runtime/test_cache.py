@@ -1,13 +1,15 @@
 """Results of pure, identified experts reused by content (§28.5)."""
 
+from random import Random
 from typing import Any
 
 import numpy as np
 import pytest
+import results_reference
 import torch
 
 from nca.abi import Choice, Contract, Manifest, Message, Request
-from nca.cache import Checks, ResultCache, value_digest
+from nca.cache import CacheStats, Checks, ResultCache, value_digest
 from nca.planner import Apply, Given
 from nca.runtime import BudgetExceeded, execute
 from nca.workspace import Workspace
@@ -36,12 +38,45 @@ def test_values_without_a_canonical_encoding_have_no_digest(value: Any) -> None:
 
 def test_cache_evicts_the_least_recently_used_entry() -> None:
     cache = ResultCache(limit=2)
-    cache.store("a", 1)
-    cache.store("b", 2)
-    assert cache.lookup("a") == (True, 1)
-    cache.store("c", 3)
-    assert cache.lookup("b") == (False, None)
-    assert len(cache) == 2 and cache.stats.hits == 1 and cache.stats.misses == 1
+    first, second, third = (("expert", (value_digest(number),)) for number in range(3))
+    cache.store(first, 1)
+    cache.store(second, 2)
+    assert cache.lookup(first) == (True, 1)
+    cache.store(third, 3)
+    assert cache.lookup(second) == (False, None)
+    assert len(cache) == 2 and cache.stats == CacheStats(hits=1, misses=1, stored=3)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_results_are_kept_as_the_reference_keeps_them(seed: int) -> None:
+    random = Random(seed)
+    limit = random.choice((None, 0, 1, 3, 8))
+    refuted = random.sample("abcd", random.randint(0, 1))
+    cache, reference = ResultCache(limit, refuted=refuted), results_reference.ResultCache(limit, refuted)
+    digests = [value_digest(number) or "" for number in range(4)]
+    for step in range(400):
+        key = random.choice(("a", "b", "c", "é" * 9)), tuple(random.choices(digests, k=random.randint(0, 2)))
+        match random.random():
+            case draw if draw < .5:
+                assert cache.lookup(key) == reference.lookup(key)
+            case draw if draw < .98:
+                cache.store(key, step)
+                reference.store(key, step)
+            case draw:
+                alike = draw < .99
+                assert cache.check(key, 1, 1 if alike else 2) == reference.check(key, alike)
+        assert len(cache) == len(reference)
+    assert (cache.stats, cache.checks, cache.refuted) == (reference.stats, reference.checks, reference.refuted)
+    assert all(cache.refutes(expert) == (expert in reference.refuted) for expert in ("a", "b", "c", "é" * 9, "never"))
+
+
+def test_the_share_of_results_checked_is_the_rate_and_follows_the_seed() -> None:
+    draws = [[cache.sample() for _ in range(20000)] for cache in (ResultCache(check_rate=.3, seed=seed) for seed in (1, 1, 2))]
+    assert draws[0] == draws[1] != draws[2] and abs(sum(draws[0]) / 20000 - .3) < .015
+    assert not any(ResultCache().sample() for _ in range(100)) and all(ResultCache(check_rate=1.0).sample() for _ in range(100))
+    for rate in (-.1, 1.1, float("nan")):
+        with pytest.raises(ValueError):
+            ResultCache(check_rate=rate)
 
 
 class Counting:

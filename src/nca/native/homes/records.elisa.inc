@@ -63,14 +63,30 @@ module RecordTexts:
             0 if one == other else (-1 if CanonicalJson::before(one[:], other[:]) else 1)
 
 module PackageRecords:
-    private:
-        const Version: f64 = 1.0
-        const Largest: f64 = 9007199254740992.0
-
+    public:
         # The text of a field, or nothing where there is none.
         def text[@r](object: JsonValueHandle[r], key: sview) -> sview @r:
             value: JsonValueHandle[r] = try json_handle_get(object, key) else return ""
             try json_handle_as_string(value) else return ""
+
+        # How many bytes a file of a sound record has.
+        def size[@r](blob: JsonValueHandle[r]) -> i64:
+            number(blob, "bytes").i64()
+
+        # Whether a file may be left out.
+        def optional[@r](blob: JsonValueHandle[r]) -> bool:
+            stated: JsonValueHandle[r] = try json_handle_get(blob, "optional") else return false
+            try json_handle_as_bool(stated) else return false
+
+        # The address that a source of a file names, or nothing if it names none.
+        def address_of[@r](source: JsonValueHandle[r]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            return told([text(source, "url")][:]) if text(source, "url").len > 0
+            return [] if RecordTexts::parts(text(source, "huggingface")) != 2 or not RecordTexts::commit(text(source, "revision")) or RecordTexts::parts(text(source, "file")) == 0
+            told(["https://huggingface.co/", text(source, "huggingface"), "/resolve/", text(source, "revision"), "/", text(source, "file")][:])
+
+    private:
+        const Version: f64 = 1.0
+        const Largest: f64 = 9007199254740992.0
 
         def number[@r](object: JsonValueHandle[r], key: sview) -> f64:
             value: JsonValueHandle[r] = try json_handle_get(object, key) else return -1.0
@@ -95,12 +111,6 @@ module PackageRecords:
         def https(address: sview) -> bool:
             address.len >= 8 and address[0:8] == "https://"
 
-        # The address that a source of a file names, or nothing if it names none.
-        def address_of[@r](source: JsonValueHandle[r]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            return told([text(source, "url")][:]) if text(source, "url").len > 0
-            return [] if RecordTexts::parts(text(source, "huggingface")) != 2 or not RecordTexts::commit(text(source, "revision")) or RecordTexts::parts(text(source, "file")) == 0
-            told(["https://huggingface.co/", text(source, "huggingface"), "/resolve/", text(source, "revision"), "/", text(source, "file")][:])
-
         def source_problem[@r](source: JsonValueHandle[r]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             address: darray[u8] = address_of(source)
             return told(["a blob source is neither a url nor a huggingface repository with an exact revision and file"][:]) if address.count == 0
@@ -111,10 +121,6 @@ module PackageRecords:
             size: f64 = number(blob, "bytes")
             optional: JsonValueHandle[r] = try json_handle_get(blob, "optional") else return false
             json_handle_is_bool(optional) and RecordTexts::digest(text(blob, "sha256")) and size > 0.0 and size <= Largest and size.i64().f64() == size and is_row(blob, "sources")
-
-        def optional[@r](blob: JsonValueHandle[r]) -> bool:
-            stated: JsonValueHandle[r] = try json_handle_get(blob, "optional") else return false
-            try json_handle_as_bool(stated) else return false
 
         def blob_problem[@r](blob: JsonValueHandle[r]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             return told(["package record: a blob name is missing or malformed"][:]) if RecordTexts::parts(text(blob, "name")) == 0

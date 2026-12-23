@@ -30,6 +30,19 @@ module PackageListings:
         def reference(listing: PackageListing&, package: usize) -> sview can[Abort.Panic]:
             text(listing, package, 3).sview()
 
+        # The packages of a lock whose document is read already.
+        def listed[@r](lock: JsonValueHandle[r]) -> PackageListing error[JsonAccessError] can[Abort.Panic, Memory.Allocate]:
+            raise JsonAccessError.WrongType if not unrepeated(lock) or (try json_handle_as_number(try json_handle_get(lock, "elisa-agent-lock"))) != Version
+            packages: JsonValueHandle[r] = try json_handle_get(lock, "packages")
+            raise JsonAccessError.WrongType if not json_handle_is_array(packages)
+            for index in 0..<json_handle_array_len(packages) |texts: mutable darray[u8] = [], ends: mutable darray[i64] = []| -> PackageListing{texts: texts, ends: ends}:
+                package: JsonValueHandle[r] = try json_handle_at(packages, index)
+                raise JsonAccessError.WrongType if not unrepeated(package)
+                columns: darray[sview] = ["name", "distribution", "version", "ref"]
+                for column in columns |texts, ends|:
+                    texts.extend(try column_of(package, column))
+                    ends.push(texts.count.i64())
+
     private:
         const Version: f64 = 1.0
 
@@ -42,18 +55,6 @@ module PackageListings:
                     listing
                 error reason:
                     raise PackageError.Listing
-
-        def listed[@r](lock: JsonValueHandle[r]) -> PackageListing error[JsonAccessError] can[Abort.Panic, Memory.Allocate]:
-            raise JsonAccessError.WrongType if not unrepeated(lock) or (try json_handle_as_number(try json_handle_get(lock, "elisa-agent-lock"))) != Version
-            packages: JsonValueHandle[r] = try json_handle_get(lock, "packages")
-            raise JsonAccessError.WrongType if not json_handle_is_array(packages)
-            for index in 0..<json_handle_array_len(packages) |texts: mutable darray[u8] = [], ends: mutable darray[i64] = []| -> PackageListing{texts: texts, ends: ends}:
-                package: JsonValueHandle[r] = try json_handle_at(packages, index)
-                raise JsonAccessError.WrongType if not unrepeated(package)
-                columns: darray[sview] = ["name", "distribution", "version", "ref"]
-                for column in columns |texts, ends|:
-                    texts.extend(try column_of(package, column))
-                    ends.push(texts.count.i64())
 
         # A text of a package. Only a distribution and a version may be null.
         def column_of[@r](package: JsonValueHandle[r], column: sview) -> sview @r error[JsonAccessError]:

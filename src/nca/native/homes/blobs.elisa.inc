@@ -33,12 +33,6 @@ module HomeBlobs:
                     raise HomeError.File if ferror(source) != 0
                     break
 
-        def read(path: view[u8]) -> darray[u8] error[HomeError] can[Blocking.IO, Abort.Panic, Memory{Allocate,Release}, Unsafe.PointerCast]:
-            stream: mutable heap void& = get fopen(&path[0], "rb") else raise HomeError.File
-            defer block:
-                _ = fclose(stream)
-            try hashed(stream)
-
         # Copies a file to one made for it.
         def copied(source: view[u8], staged: mutable view[u8]) -> void error[HomeError] can[Blocking.IO, Abort.Panic, Memory{Allocate,Release}, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen(&source[0], "rb") else raise HomeError.File
@@ -52,8 +46,8 @@ module HomeBlobs:
 
         def settled(source: view[u8], digits: view[u8], staged: mutable view[u8], place: view[u8]) -> void error[HomeError] can[Blocking.IO, Abort.Panic, Memory{Allocate,Release}, Unsafe.PointerCast]:
             try copied(source, staged)
-            raise HomeError.Changed if (try read(staged))[:].sview() != digits.sview()
-            raise HomeError.File if chmod(HomeFiles::named(staged), HomeFiles::Sealed) != 0 or not PosixFile::replace(HomeFiles::named(staged), HomeFiles::named(place))
+            raise HomeError.Changed if (try digest(staged))[:].sview() != digits.sview()
+            try placed(staged, place)
 
         def kept(source: view[u8], digits: view[u8], place: view[u8]) -> void error[HomeError] can[Blocking.IO, Abort.Panic, Memory{Allocate,Release}, Unsafe.PointerCast]:
             try HomeFiles::folder(HomeFiles::ended(place[:place.len - DigestFiles::Digits - 2])[:])
@@ -65,6 +59,17 @@ module HomeBlobs:
                     raise reason
 
     public:
+        # The digits of the digest of the file at a path with its nought.
+        def digest(path: view[u8]) -> darray[u8] error[HomeError] can[Blocking.IO, Abort.Panic, Memory{Allocate,Release}, Unsafe.PointerCast]:
+            stream: mutable heap void& = get fopen(&path[0], "rb") else raise HomeError.File
+            defer block:
+                _ = fclose(stream)
+            try hashed(stream)
+
+        # Gives a file that stands beside its place, and that holds what it should, its name. Nobody may write it any more.
+        def placed(staged: view[u8], place: view[u8]) -> void error[HomeError] can[Blocking.IO, Unsafe.PointerCast]:
+            raise HomeError.File if chmod(HomeFiles::named(staged), HomeFiles::Sealed) != 0 or not PosixFile::replace(HomeFiles::named(staged), HomeFiles::named(place))
+
         # The path, with its nought, of the blob of a digest.
         def path(home: view[u8], digits: view[u8]) -> darray[u8] error[HomeError] can[Memory.Allocate, Abort.Panic]:
             raise HomeError.Name if digits.len != DigestFiles::Digits or (any digit in digits where CanonicalJson::nibble(digit) < 0)
@@ -74,7 +79,7 @@ module HomeBlobs:
 
         # Keeps a copy of the file at a path with its nought, and answers its digest. What is kept already stays.
         def admitted(home: view[u8], source: view[u8]) -> darray[u8] error[HomeError] can[Blocking.IO, Abort.Panic, Memory{Allocate,Release}, Unsafe.PointerCast]:
-            digits: darray[u8] = try read(source)
+            digits: darray[u8] = try digest(source)
             _ =
                 place: darray[u8] = try path(home, digits[:])
                 if not HomeFiles::there(place[:]):

@@ -79,3 +79,14 @@ handler static AskedPython(asked: AskedObjects) for ActingCaller:
         catch AskedLabels::worth(asked, goal, state, said):
             _: true
             error _: false
+
+# The number of a state of the caller's. What Python raised is left as it is.
+def numbered(asked: AskedObjects, state: py::Object) -> i64 error[ActingError]:
+    catch AskedLabels::state_number(asked, state):
+        number: number
+        error _: raise ActingError.Stopped
+
+def objects(asked: py::Object) -> AskedObjects error[ActingError]:
+    catch AskedLabels::of(asked):
+        found: found
+        error _: raise ActingError.Stopped

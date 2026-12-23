@@ -7,6 +7,9 @@ is only made if the others suffice.
 An expert is known by its name and by a number of its own, its owner, since two definitions may bear one name. Only one of
 them is held or pinned at a time. A place is the host's number for what it loaded, and is used again after that is given up.
 """
+include "./named_places.elisa.inc"
+include "./use_order.elisa.inc"
+
 error HoldingError:
     # The budget would be less than what is held.
     Held
@@ -28,11 +31,6 @@ error HoldingError:
 struct HeldExpert:
     owner: mutable i64
     size: mutable i64
-    hash: u64
-    # The next place whose name has the same hash, and the neighbours in the order of use. Below nought there is none.
-    collision: mutable i64
-    earlier: mutable i64
-    later: mutable i64
     held: mutable bool
     pinned: mutable bool
     # How many pins of the route before this one still name the place.
@@ -52,12 +50,10 @@ struct HoldingCounts:
     peak_bytes: mutable i64
 
 struct HeldExperts:
-    names: mutable darray[darray[u8]]
+    names: mutable NamedPlaces
     experts: mutable darray[HeldExpert]
-    vacant: mutable darray[i64]
-    heads: mutable dict[u64, i64]
-    oldest: mutable i64
-    newest: mutable i64
+    # The experts held, by their last use.
+    uses: mutable UseOrder
     bytes: mutable i64
     # Below nought there is no limit.
     budget: mutable i64
@@ -85,83 +81,28 @@ module JoinedNames:
 module Holding:
     private:
         const Most: i64 = 9223372036854775807
-
-        def hashed(name: view[u8]) -> u64:
-            ((hash ^ byte.u64()) * 1099511628211 for byte in name with hash: u64 = 14695981039346656037)
-
-        def place_of(state: HeldExperts&, name: view[u8]) -> i64 can[Abort.Panic]:
-            while place >= 0 |place: i64 = get state.heads[hashed(name)] else -1| -> place:
-                break if state.names[place][:].sview() == name.sview()
-                place <- state.experts[place].collision
-
-        def unlinked(state: mutable HeldExperts&, place: i64) -> void can[Abort.Panic]:
-            earlier: i64 = state.experts[place].earlier
-            later: i64 = state.experts[place].later
-            if earlier < 0:
-                state.oldest <- later
-            else:
-                state.experts[earlier].later <- later
-            if later < 0:
-                state.newest <- earlier
-            else:
-                state.experts[later].earlier <- earlier
-
-        def appended(state: mutable HeldExperts&, place: i64) -> void can[Abort.Panic]:
-            state.experts[place].earlier <- state.newest
-            state.experts[place].later <- -1
-            if state.newest < 0:
-                state.oldest <- place
-            else:
-                state.experts[state.newest].later <- place
-            state.newest <- place
-
-        def written(target: mutable darray[u8]&, name: view[u8]) -> void can[Memory.Allocate]:
-            target.clear()
-            target.extend(name)
+        const Unknown: HeldExpert = HeldExpert{owner: 0, size: 0, held: false, pinned: false, former: 0}
 
         # A place for a name that has none.
         def entered(state: mutable HeldExperts&, name: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            place: i64 = state.experts.count.i64() if state.vacant.count == 0 else state.vacant[state.vacant.count - 1]
-            entry: HeldExpert = HeldExpert{owner: 0, size: 0, hash: hashed(name), collision: get state.heads[hashed(name)] else -1, earlier: -1, later: -1, held: false, pinned: false, former: 0}
-            if state.vacant.count == 0:
-                state.experts.push(entry)
-                state.names.push(name.clone())
-            else:
-                _ = state.vacant.pop()
-                state.experts[place] <- entry
-                written(&state.names[place], name)
-            state.heads <- state.heads.put(entry.hash, place) can Global{Read,Write}
+            place: i64 = Places::entered(&state.names, name) can Global{Read,Write}
+            state.experts.push(Unknown) if place == state.experts.count.i64()
+            state.experts[place] <- Unknown
             place
-
-        # Takes a place out of those of its hash.
-        def detached(state: mutable HeldExperts&, place: i64) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            hash: u64 = state.experts[place].hash
-            next: i64 = state.experts[place].collision
-            first: i64 = get state.heads[hash] else -1
-            if first != place:
-                before: i64 =
-                    while state.experts[before].collision != place |before: i64 = first| -> before:
-                        before <- state.experts[before].collision
-                state.experts[before].collision <- next
-            elif next < 0:
-                state.heads <- state.heads.remove(hash) can Global{Read,Write}
-            else:
-                state.heads <- state.heads.put(hash, next) can Global{Read,Write}
 
         # Lets a place go once it is neither held nor pinned, now or by the route before.
         def released(state: mutable HeldExperts&, place: i64) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             if not (state.experts[place].held or state.experts[place].pinned or state.experts[place].former > 0):
-                detached(state, place) can Global{Read,Write}
-                state.vacant.push(place)
+                Places::left(&state.names, place) can Global{Read,Write}
 
         # Those used least recently that free so many bytes and are not pinned.
         def victims(state: HeldExperts&, needed: i64) -> darray[i64] error[HoldingError] can[Memory.Allocate, Abort.Panic]:
-            while freed < needed |place: i64 = state.oldest, victims: darray[i64] = [], freed: i64 = 0| -> victims:
+            while freed < needed |place: i64 = state.uses.oldest, victims: darray[i64] = [], freed: i64 = 0| -> victims:
                 raise HoldingError.Room if place < 0
                 if not state.experts[place].pinned:
                     victims.push(place)
                     freed <- freed + state.experts[place].size
-                place <- state.experts[place].later
+                place <- UseOrders::later(&state.uses, place)
 
         # Gives up as few as leave room for so many bytes, but nothing if the pinned ones leave too little.
         def roomed(state: mutable HeldExperts&, size: i64) -> void error[HoldingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -171,7 +112,7 @@ module Holding:
                 state.experts[place].held <- false
                 state.counts.evictions <- state.counts.evictions + 1
                 state.dropped.push(place)
-                unlinked(state, place)
+                UseOrders::left(&state.uses, place)
                 released(state, place) can Global{Read,Write}
 
         def pinned_bytes(state: HeldExperts&) -> i64 can[Abort.Panic]:
@@ -203,7 +144,7 @@ module Holding:
 
         # The place of a name, a new one if it has none.
         def placed(state: mutable HeldExperts&, name: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            place: i64 = place_of(state, name)
+            place: i64 = Places::of(&state.names, name)
             place if place >= 0 else (entered(state, name) can Global{Read,Write})
 
         # Pins the experts of a route, and answers which of them are not held.
@@ -224,19 +165,24 @@ module Holding:
             raise HoldingError.Conflict if state.experts[place].owner != owner
             state.experts[place].held
 
-        # Makes what is held at a place the most recently used.
-        def used(state: mutable HeldExperts&, place: i64) -> i64 can[Abort.Panic]:
-            if state.newest != place:
-                unlinked(state, place)
-                appended(state, place)
+        # Makes the expert at a place the one used last if it is held, and answers its place, or below nought.
+        def used(state: mutable HeldExperts&, place: i64, owner: i64) -> i64 error[HoldingError] can[Memory.Allocate, Abort.Panic]:
+            return -1 if not (try holds(state, place, owner))
+            UseOrders::used(&state.uses, place)
             place
+
+        # Makes room for an expert that the host then loads.
+        def readied(state: mutable HeldExperts&, size: i64) -> void error[HoldingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            raise HoldingError.Large if (state.budget >= 0 and size > state.budget) or size > Most - state.bytes
+            try roomed(state, size) can Global{Read,Write}
+            state.loading <- true
 
         # What a route takes, once none of its experts has a definition that conflicts with another.
         def required(state: HeldExperts&, names: view[u8], ends: view[i64], owners: view[i64], sizes: view[i64]) -> i64 error[HoldingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             for index in 0..<ends.len |sum: i64 = 0, seen: dict[sview, i64] = {}| -> sum:
                 name: view[u8] = JoinedNames::at(names, ends, index)
                 known: i64 = get seen[name.sview()] else -1
-                raise HoldingError.Conflict if conflicting(state, place_of(state, name), owners[index]) or (known >= 0 and known != owners[index])
+                raise HoldingError.Conflict if conflicting(state, Places::of(&state.names, name), owners[index]) or (known >= 0 and known != owners[index])
                 if known < 0:
                     raise HoldingError.Route if sizes[index] > Most - sum
                     seen <- seen.put(name.sview(), owners[index]) can Global{Read,Write}
@@ -244,7 +190,7 @@ module Holding:
 
     public:
         def empty(budget: i64) -> HeldExperts can[Memory.Allocate]:
-            HeldExperts{names: [], experts: [], vacant: [], heads: {}, oldest: -1, newest: -1, bytes: 0, budget: budget, loading: false, pins: [], former: [], dropped: [], counts: HoldingCounts{loads: 0, evictions: 0, loaded_bytes: 0, peak_bytes: 0}}
+            HeldExperts{names: Places::none(), experts: [], uses: UseOrders::empty(), bytes: 0, budget: budget, loading: false, pins: [], former: [], dropped: [], counts: HoldingCounts{loads: 0, evictions: 0, loaded_bytes: 0, peak_bytes: 0}}
 
         def limited(state: mutable HeldExperts&, budget: i64) -> void error[HoldingError] can[Abort.Panic]:
             raise HoldingError.Loading if state.loading
@@ -257,11 +203,10 @@ module Holding:
         def acquired(state: mutable HeldExperts&, name: view[u8], owner: i64, size: i64) -> i64 error[HoldingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             raise HoldingError.Loading if state.loading
             raise HoldingError.Shape if size < 0
-            return used(state, held(state, name)) if try holds(state, place_of(state, name), owner)
-            raise HoldingError.Large if (state.budget >= 0 and size > state.budget) or size > Most - state.bytes
-            try roomed(state, size) can Global{Read,Write}
-            state.loading <- true
-            -1
+            place: i64 = try used(state, Places::of(&state.names, name), owner)
+            if place < 0:
+                try readied(state, size) can Global{Read,Write}
+            place
 
         # Takes in what the host loaded after `acquired`, and answers its place.
         def loaded(state: mutable HeldExperts&, name: view[u8], owner: i64, size: i64) -> i64 error[HoldingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -271,7 +216,7 @@ module Holding:
             state.experts[place].owner <- owner
             state.experts[place].size <- size
             state.experts[place].held <- true
-            appended(state, place)
+            UseOrders::entered(&state.uses, place)
             state.bytes <- state.bytes + size
             state.counts.loads <- state.counts.loads + 1
             state.counts.loaded_bytes <- state.counts.loaded_bytes + size
@@ -320,17 +265,12 @@ module Holding:
 
         # The place of an expert that is held, or -1. This is no use of it.
         def held(state: HeldExperts&, name: view[u8]) -> i64 can[Abort.Panic]:
-            place: i64 = place_of(state, name)
+            place: i64 = Places::of(&state.names, name)
             place if place >= 0 and state.experts[place].held else -1
 
         # The names of those held, in the order of their use, or of those pinned.
         def names(state: HeldExperts&, pinned: bool) -> (names: darray[u8], ends: darray[i64]) can[Memory.Allocate, Abort.Panic]:
-            places: darray[i64] = state.pins.clone() if pinned else in_order(state)
+            places: darray[i64] = state.pins.clone() if pinned else UseOrders::listed(&state.uses)
             for place in places |names: darray[u8] = [], ends: darray[i64] = []| -> (names, ends):
-                names.extend(state.names[place][:])
+                names.extend(Places::name(&state.names, place))
                 ends.push(names.count.i64())
-
-        def in_order(state: HeldExperts&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            while place >= 0 |place: i64 = state.oldest, places: darray[i64] = []| -> places:
-                places.push(place)
-                place <- state.experts[place].later

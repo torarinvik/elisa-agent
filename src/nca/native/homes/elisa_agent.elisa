@@ -1,9 +1,7 @@
-"""
-The program `elisa-agent`, which manages named agents without a host language. Its home is `ELISA_AGENT_HOME`, else `agent`
-in `ELISAPKG_HOME`, else `~/.elisapkg/agent`. `commands.elisa.inc` says where it finds packages.
-"""
+"""The program `elisa-agent`, which manages named agents without a host language. `places.elisa.inc` says where they are."""
 include "./commands.elisa.inc"
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe{PointerCast,UncheckedIndex}]:
     words: darray[sview] = [word[:] for word in Program::arguments(argc, argv)[1:]]
-    AgentCommands::run(words[:]) can Global{Read,Write}
+    place: AgentPlace = AgentPlaces::stated()
+    AgentCommands::run(words[:], &place) can Global{Read,Write}

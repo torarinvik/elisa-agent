@@ -1,40 +1,13 @@
-"""
-What the commands of `elisa-agent` do. The packages installed are those of the package folders in `ELISA_AGENT_PACKAGES`,
-whose paths a colon separates.
-"""
+"""What the commands of `elisa-agent` do."""
 include "./requests.elisa.inc"
-include "./hosts.elisa.inc"
+include "./places.elisa.inc"
 include "./offers.elisa.inc"
-include "std:elisacore_program.elisa"
+include "./adding.elisa.inc"
 
 extern write(descriptor: i32, bytes: void&, count: usize) -> isize can[Blocking.IO]
 
-# The home and the folders of packages.
-struct AgentPlace:
-    home: darray[u8]
-    folders: darray[u8]
-
 module AgentCommands:
     private:
-        def below(folder: mutable darray[u8], path: sview) -> darray[u8] can[Memory.Allocate]:
-            folder <- folder.extend(path[:])
-            folder
-
-        def home() -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            stated: darray[u8] = Program::variable("ELISA_AGENT_HOME")
-            stated if stated.count > 0 else shared()
-
-        def shared() -> darray[u8] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            stated: darray[u8] = Program::variable("ELISAPKG_HOME")
-            below(stated, "/agent") if stated.count > 0 else below(Program::variable("HOME"), "/.elisapkg/agent")
-
-        # What the environment names.
-        def place() -> AgentPlace can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            folders: darray[u8] =
-                stated: darray[u8] = Program::variable("ELISA_AGENT_PACKAGES")
-                HomeFiles::ended(stated[:]) if stated.count > 0 else []
-            AgentPlace{home: home(), folders: [(0 if byte == 58 else byte) for byte in folders]}
-
         def said(descriptor: i32, parts: view[sview]) -> void can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             text: darray[u8] =
                 for part in parts |text: darray[u8] = []| -> text:
@@ -51,11 +24,6 @@ module AgentCommands:
         def known(text: view[u8]) -> sview:
             text.sview() if text.len > 0 else "None"
 
-        def decimal(number: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            text: mutable darray[u8] = decimal(number / 10) if number >= 10 else []
-            text <- text.push(48 + (number % 10).u8())
-            text
-
         def packages(place: AgentPlace&) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             listing: PackageListing = try AgentOffers::listed(place.folders[:]) can Global{Read,Write}
             for package in 0..<PackageListings::count(&listing):
@@ -71,8 +39,8 @@ module AgentCommands:
         def agents(place: AgentPlace&) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             names: darray[u8] = try AgentHomes::names(place.home[:])
             for name in HomeFiles::separated(names[:]):
-                listing: PackageListing = try AgentLocks::read((try lock_of(place, name))[:]) can Global{Read,Write}
-                said(1, [name, "  ", decimal(PackageListings::count(&listing))[:].sview(), " packages\n"][:])
+                lock: AgentLock = try AgentLocks::read((try lock_of(place, name))[:]) can Global{Read,Write}
+                said(1, [name, "  ", HomePrograms::decimal(PackageListings::count(&lock.packages))[:].sview(), " packages\n"][:])
 
         def exported(place: AgentPlace&, name: sview) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             content: darray[u8] = try DigestFiles::contents((try lock_of(place, name))[:]) else raise HomeError.File
@@ -80,7 +48,7 @@ module AgentCommands:
 
         def created(place: AgentPlace&, name: sview) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             count: usize = try AgentOffers::created(place.home[:], place.folders[:], name[:]) can Global{Read,Write}
-            said(1, ["created agent ", name, " with ", decimal(count)[:].sview(), " packages\n"][:])
+            said(1, ["created agent ", name, " with ", HomePrograms::decimal(count)[:].sview(), " packages\n"][:])
 
         def unmatched(reasons: view[u8]) -> i32 can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             said(2, ["error: this environment does not match the lock:\n"][:])
@@ -97,47 +65,72 @@ module AgentCommands:
         def installed(place: AgentPlace&, lock: sview, name: sview) -> i32 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             taken: TakenLock = try AgentOffers::installed(place.home[:], place.folders[:], HomeFiles::ended(lock[:])[:], name[:]) can Global{Read,Write}
             return unmatched(taken.reasons[:]) if taken.reasons.count > 0
-            told(["installed agent ", name, " with ", decimal(taken.packages)[:].sview(), " packages\n"][:])
+            told(["installed agent ", name, " with ", HomePrograms::decimal(taken.packages)[:].sview(), " packages\n"][:])
 
-        def hosted(place: AgentPlace&, asked: AgentRequest&) -> i32 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            taken: TakenLock = try AgentOffers::taken(place.home[:], place.folders[:], (try lock_of(place, asked.name))[:]) can Global{Read,Write}
-            unmatched(taken.reasons[:]) if taken.reasons.count > 0 else try ran(place, asked)
+        def hosted(place: AgentPlace&, name: sview, instance: i64, host: view[u8]) -> i32 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            ended: HostedAgent = try AgentOffers::hosted(place.home[:], place.folders[:], name[:], instance, host) can Global{Read,Write}
+            unmatched(ended.reasons[:]) if ended.reasons.count > 0 else ended.status.i32()
 
-        def ran(place: AgentPlace&, asked: AgentRequest&) -> i32 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            raise HomeError.NoInstance if asked.action == AgentAction.Resume and asked.instance == 0
-            (try AgentHosts::run(place.home[:], asked.name[:], asked.instance, asked.host[:])).i32()
+        def added(place: AgentPlace&, package: RequestedPackage) -> i32 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            added: AddedPackage = try AgentAdding::added(place.home[:], wanted(place, package)) can Global{Read,Write}
+            if added.problem.count > 0:
+                said(2, ["error: ", added.problem[:].sview(), "\n"][:])
+                1
+            else:
+                welcomed(package.name, &added)
 
-        def done(place: AgentPlace&, asked: AgentRequest&) -> i32 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            match asked.action:
-                AgentAction.Help: said(1, AgentRequests::usage()[:])
-                AgentAction.Packages: try packages(place) can Global{Read,Write}
-                AgentAction.List: try agents(place) can Global{Read,Write}
-                AgentAction.Create: try created(place, asked.name) can Global{Read,Write}
-                AgentAction.Export: try exported(place, asked.name)
-                AgentAction.Install: return try installed(place, asked.lock, asked.name) can Global{Read,Write}
-                AgentAction.Spawn: return try hosted(place, asked) can Global{Read,Write}
-                AgentAction.Resume: return try hosted(place, asked) can Global{Read,Write}
+        def wanted(place: AgentPlace&, package: RequestedPackage) -> WantedPackage:
+            python: sview = package.python if package.python.len > 0 else place.python[:].sview()
+            WantedPackage{location: place.index[:].sview(), name: package.name, version: package.version, files: package.files[:], python: python, protocols: HomeDownloads::Secure}
+
+        # Tells what was added, and what there is to know of it.
+        def welcomed(name: sview, added: AddedPackage&) -> i32 can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            if added.warning.count > 0:
+                said(2, ["warning: ", added.warning[:].sview(), "\n"][:])
+            said(1, ["added ", name, " ", added.version[:].sview(), " at ", added.commit[:12].sview(), "\n"][:])
+            for notice in lines(added.notices[:]):
+                said(1, ["  ", notice, "\n"][:])
+            0
+
+        def done(place: AgentPlace&, asked: AgentRequest) -> i32 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            match asked:
+                AgentRequest.Help: said(1, AgentRequests::usage()[:])
+                AgentRequest.Packages: try packages(place) can Global{Read,Write}
+                AgentRequest.List: try agents(place) can Global{Read,Write}
+                AgentRequest.Add(package): return try added(place, package) can Global{Read,Write}
+                AgentRequest.Create(name): try created(place, name) can Global{Read,Write}
+                AgentRequest.Export(name): try exported(place, name)
+                AgentRequest.Install(lock, name): return try installed(place, lock, name) can Global{Read,Write}
+                AgentRequest.Spawn(name, host): return try hosted(place, name, 0, host[:]) can Global{Read,Write}
+                AgentRequest.Resume(name, instance, host):
+                    raise HomeError.NoInstance if instance == 0
+                    return try hosted(place, name, instance, host[:]) can Global{Read,Write}
             0
 
         # What a refusal is about.
-        def about(asked: AgentRequest&, refusal: HomeError) -> sview:
-            return "ELISA_AGENT_PACKAGES" if refusal == HomeError.Packages
-            return asked.lock if refusal == HomeError.Lock and asked.lock.len > 0
-            asked.name if asked.name.len > 0 else "the agent home"
+        def about(asked: AgentRequest, refusal: HomeError) -> darray[u8] can[Memory.Allocate]:
+            name: sview = AgentRequests::name(asked)
+            lock: sview = AgentRequests::lock(asked)
+            match refusal:
+                HomeError.Packages: "what is offered"[:].clone()
+                HomeError.Lock: lock[:].clone() if lock.len > 0 else HomePrograms::joined(["agent ", name][:])
+                _: HomePrograms::joined(["agent ", name][:]) if name.len > 0 else "the agent home"[:].clone()
 
         def misused(reason: UsageError) -> i32 can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             said(2, [AgentRequests::usage()[0], "elisa-agent: error: ", AgentRequests::reason(reason), "\n"][:])
             2
 
     public:
-        # Does what a line of arguments, without the program's name, asks for, and answers the status to end with.
-        def run(words: view[sview]) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+        # Does what a line of arguments, without the program's name, asks for at a place, and answers the status to end with.
+        def run(words: view[sview], place: AgentPlace&) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             asked: AgentRequest = catch AgentRequests::read(words):
                 asked: asked
                 error reason: return misused(reason)
-            here: AgentPlace = place()
-            catch (done(&here, &asked) can Global{Read,Write}):
+            if place.home.count == 0:
+                said(2, ["error: state the agent home in ELISA_AGENT_HOME, for this user has none\n"][:])
+                return 1
+            catch (done(place, asked) can Global{Read,Write}):
                 status: status
                 error refusal:
-                    said(2, ["error: ", about(&asked, refusal), " ", HomeFiles::reason(refusal), "\n"][:])
+                    said(2, ["error: ", about(asked, refusal)[:].sview(), " ", HomeFiles::reason(refusal), "\n"][:])
                     1
