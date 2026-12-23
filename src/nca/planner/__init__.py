@@ -35,7 +35,6 @@ from nca.planner.route_planner import (
     RouteRequests as RouteRequests,
 )
 from nca.planner.terms import (
-    assignments as assignments,
     Given as Given,
     Apply as Apply,
     Map as Map,

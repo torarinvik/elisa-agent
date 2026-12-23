@@ -19,7 +19,8 @@ from typing import Sequence, Union
 from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, Var, VarName, elem_type, format_type,
                      parse_type, resolve, seq_type, type_variables, variables_of, unify)
 from nca.index import rename_apart
-from nca.planner.terms import Apply, Given, Map, Plan, assignments, slot_goals
+from nca.planner.terms import Apply, Given, Map, Plan, slot_goals
+from reference.assignments_reference import assignments
 from reference.index_reference import ProducerIndex
 
 

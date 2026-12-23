@@ -110,7 +110,7 @@
 6 13 src/nca/planner/looking.py
 5 15 src/nca/planner/requests.py
 29 125 src/nca/planner/route_planner.py
-15 72 src/nca/planner/terms.py
+4 31 src/nca/planner/terms.py
 6 40 src/nca/planner/wanting.py
 36 277 src/nca/prefix/__init__.py
 14 38 src/nca/prefix/vocabulary.py
