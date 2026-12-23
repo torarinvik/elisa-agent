@@ -24,12 +24,22 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import accumulate, batched, chain
 from random import Random
+from types import ModuleType
 from typing import Any
 
 from nca import native
 from nca.abi import Contract, Manifest, Module
 
 Word = tuple[Hashable, ...]
+_NOTHING, _ANSWER = 0, 2
+"""What a native learner wants: nothing more, or the answer to a sequence; else a sequence to compare on."""
+
+
+def _machines() -> ModuleType:
+    kernel = native.load("machines")
+    if kernel is None:
+        raise RuntimeError("learning a machine requires the compiled machines extension")
+    return kernel
 
 
 @dataclass(frozen=True)
@@ -62,9 +72,7 @@ def composed(paid: Sequence[tuple[Word, Any]], refused: Sequence[tuple[Word, Any
     Returns nothing where no such machine fits, as for answers a longer sequence can take apart again
     (``NCA.side_of_a_sum_is_not_carried``), or where ``budget`` tables are tried without one fitting.
     """
-    kernel = native.load("machines")
-    if kernel is None:
-        raise RuntimeError("composing a machine requires the compiled machines extension")
+    kernel = _machines()
     codes: dict[Hashable, int] = {}
     states = {answer: index for index, answer in enumerate(dict.fromkeys(answer for _, answer in paid), 1)}
 
@@ -80,7 +88,7 @@ def composed(paid: Sequence[tuple[Word, Any]], refused: Sequence[tuple[Word, Any
 
 
 class _Exhausted(Exception):
-    """A query or state limit was reached, or the answers contradict each other."""
+    """The limit on queries was reached."""
 
 
 def learn_machine(query: Callable[[Word], Any], alphabet: Sequence[Hashable], sample: Sequence[tuple[Word, Any]], *,
@@ -104,55 +112,32 @@ def learn_machine(query: Callable[[Word], Any], alphabet: Sequence[Hashable], sa
             known[word] = query(word)
         return known[word]
 
-    suffixes: list[Word] = [()]
-    prefixes: list[Word] = [()]
-    first_limit = len({label for _, label in sample}) + 1
+    kernel = _machines()
+    symbols = list(dict.fromkeys(alphabet))
+    numbers = {symbol: number for number, symbol in enumerate(symbols)}
+    codes: dict[Hashable, int] = {}
 
-    def row(word: Word) -> tuple[Any, ...]:
-        return tuple(ask(word + suffix) for suffix in suffixes)
+    def code(answer: Any) -> int:
+        return codes.setdefault(answer, len(codes))
 
+    cases = [([numbers[symbol] for symbol in word], code(label)) for word, label in sample if numbers.keys() >= set(word)]
+    quest = kernel.quest(len(symbols), max_states, len({label for _, label in sample}) + 1, max(checks, 0),
+                         list(chain.from_iterable(word for word, _ in cases)),
+                         list(accumulate(len(word) for word, _ in cases)), [label for _, label in cases])
+    wanted = kernel.wanted(quest)
     try:
-        while True:
-            limit = min(max_states, first_limit) if len(suffixes) == 1 else max_states
-            index = {row(prefix): position for position, prefix in enumerate(prefixes)}
-            pending = list(prefixes)
-            while pending:
-                prefix = pending.pop()
-                for symbol in alphabet:
-                    extended = (*prefix, symbol)
-                    if row(extended) not in index:
-                        if len(prefixes) >= limit:
-                            raise _Exhausted
-                        index[row(extended)] = len(prefixes)
-                        prefixes.append(extended)
-                        pending.append(extended)
-            machine = Machine({(position, symbol): index[row((*prefix, symbol))]
-                               for position, prefix in enumerate(prefixes) for symbol in alphabet},
-                              tuple(ask(prefix) for prefix in prefixes))
-            known_symbols = set(alphabet)
-            wrong = next((word for word, label in sample
-                          if known_symbols.issuperset(word) and machine.run(word) != label), None)
-            if wrong is None:
-                for _ in range(checks):
-                    word = tuple(rng.choice(alphabet) for _ in range(rng.randint(0, max_length)))
-                    if machine.run(word) != ask(word):
-                        wrong = word
-                        break
-            if wrong is None:
-                return machine
-            previous = ask(wrong)
-            for cut in range(1, len(wrong) + 1):
-                answer = ask(prefixes[machine.state(wrong[:cut])] + wrong[cut:])
-                if answer != previous:
-                    if wrong[cut:] in suffixes:
-                        raise _Exhausted
-                    suffixes.append(wrong[cut:])
-                    break
-                previous = answer
+        while wanted["kind"] != _NOTHING:
+            if wanted["kind"] == _ANSWER:
+                wanted = kernel.told(quest, code(ask(tuple(map(symbols.__getitem__, wanted["word"])))))
             else:
-                raise _Exhausted
+                wanted = kernel.drawn(quest, [numbers[rng.choice(alphabet)] for _ in range(rng.randint(0, max_length))])
     except _Exhausted:
         return None
+    learned = kernel.learned(quest)
+    answers_held = list(codes)
+    return Machine({(place // len(symbols), symbols[place % len(symbols)]): target
+                    for place, target in enumerate(learned["targets"])},
+                   tuple(answers_held[answer] for answer in learned["outputs"])) if learned["outputs"] else None
 
 
 UNBOUNDED = 1 << 62

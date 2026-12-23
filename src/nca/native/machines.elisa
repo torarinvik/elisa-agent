@@ -1,4 +1,5 @@
 include "./learning/machine_composition.elisa.inc"
+include "./learning/machine_quest.elisa.inc"
 
 # A machine right on every sequence paid for and wrong on those refused (MachineComposition): 1, then the state, the
 # symbol and the target of each move, or 0 where none was found.
@@ -9,5 +10,43 @@ def composed(symbols: view[i64], ends: view[i64], answers: view[i64], refused_sy
         laid.push(move_made.symbol)
         laid.push(move_made.target)
 
+# A learner of machines (MachineQuests) with labelled cases, its symbols numbered from zero.
+def quest(alphabet: i64, states: i64, first_states: i64, checks: i64, cases: view[i64], ends: view[i64], labels: view[i64]) -> MachineQuest error[QuestError] can[Memory.Allocate, Abort.Panic]:
+    raise QuestError.Setting if alphabet < 1 or states < 1 or first_states < 1 or checks < 0
+    try MachineQuests::opened(QuestRules{alphabet: alphabet.usize(), states: states.usize(), first_states: first_states.usize(), checks: checks.usize()}, cases, ends, labels)
+
+# What the learner wants: nothing more (0), a sequence to compare on (1), or the answer to `word` (2).
+struct Wanted:
+    kind: i64
+    word: darray[i64]
+
+def wanted(learner: MachineQuest&) -> Wanted can[Memory.Allocate, Abort.Panic]:
+    match MachineQuests::wants(learner.state):
+        QuestWant.Nothing: Wanted{kind: 0, word: []}
+        QuestWant.Draw: Wanted{kind: 1, word: []}
+        QuestWant.Answer: Wanted{kind: 2, word: MachineQuests::word(learner.state).clone()}
+
+def told(learner: mutable MachineQuest&, reply: i64) -> Wanted error[QuestError] can[Memory.Allocate, Abort.Panic]:
+    try MachineQuests::told(&learner.state, reply)
+    wanted(learner)
+
+def drawn(learner: mutable MachineQuest&, word: view[i64]) -> Wanted error[QuestError] can[Memory.Allocate, Abort.Panic]:
+    try MachineQuests::drawn(&learner.state, word)
+    wanted(learner)
+
+# What each state answers, or nothing where no machine was learned, and the state each goes to by each symbol.
+struct LearnedMachine:
+    outputs: darray[i64]
+    targets: darray[i64]
+
+def learned(learner: MachineQuest&) -> LearnedMachine can[Memory.Allocate, Abort.Panic]:
+    LearnedMachine{outputs: MachineQuests::outputs(learner.state), targets: MachineQuests::targets(learner.state)}
+
 export pymodule machines:
+    class MachineQuest = MachineQuest
     fn composed
+    fn quest
+    fn wanted
+    fn told
+    fn drawn
+    fn learned
