@@ -1,61 +1,57 @@
-# Ordered row selection in a packed caller-supplied integer record table.
-def select_equal(values: view[i64], width: i64, column: i64, needle: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    return [] if width <= 0 or column < 0 or column >= width
-    return [] if values.len.i64() % width != 0
-    rows: i64 = values.len.i64() / width
-    count: i64 =
-        for row in 0..<rows |count: i64 = 0| -> count:
-            count += 1 if values[row * width + column] == needle
-    result: mutable darray[i64] = [0 for _ in 0..<count]
-    filled: darray[i64] =
-        for row in 0..<rows |cursor: i64 = 0, result| -> result:
-            if values[row * width + column] == needle:
-                result[cursor] <- row
-                cursor += 1
-    return filled
+module RecordTables:
+    private:
+        # Whether the pair at `a` goes before the pair at `b`, by group and then by category.
+        def pair_less(values: view[i64], a: i64, b: i64) -> bool can[Abort.Panic]:
+            values[2 * a] < values[2 * b] or (values[2 * a] == values[2 * b] and values[2 * a + 1] < values[2 * b + 1])
 
-def pair_less(values: view[i64], a: i64, b: i64) -> bool:
-    return values[2 * a] < values[2 * b] or (values[2 * a] == values[2 * b] and values[2 * a + 1] < values[2 * b + 1])
+        def swap(order: mutable view[i64], a: i64, b: i64) -> void can[Abort.Panic]:
+            saved: i64 = order[a]
+            order[a] <- order[b]
+            order[b] <- saved
 
-def sift_pairs(values: view[i64], order: mutable view[i64], root: i64, end: i64) -> i64 can[Abort.Panic]:
-    return for _ in 0..<end |here: i64 = root, order| -> here:
-        break if here >= end / 2
-        left: i64 = 2 * here + 1
-        child: i64 = left + 1 if left + 1 < end and pair_less(values, order[left], order[left + 1]) else left
-        break if not pair_less(values, order[here], order[child])
-        saved: i64 = order[here]
-        order[here] <- order[child]
-        order[child] <- saved
-        here <- child
+        def sift(values: view[i64], order: mutable view[i64], root: i64, end: i64) -> void can[Abort.Panic]:
+            for _ in 0..<end |order, here: i64 = root|:
+                break if here >= end / 2
+                child: i64 =
+                    left: i64 = 2 * here + 1
+                    left + 1 if left + 1 < end and pair_less(values, order[left], order[left + 1]) else left
+                break if not pair_less(values, order[here], order[child])
+                swap(order, here, child)
+                here <- child
 
-# Exact modal contingency score of packed (group, category) pairs. Sort an
-# index permutation, then sum each group's largest equal-category run.
-# Values are arbitrary signed identifiers; no dense table or pair packing.
-def modal_score(values: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
-    return -1 if values.len.i64() % 2 != 0
-    n: i64 = values.len.i64() / 2
-    return 0 if n == 0
-    order: mutable darray[i64] = [i for i in 0..<n]
-    for step in 0..<(n / 2):
-        sift_pairs(values, order[0:order.count], n / 2 - step - 1, n)
-    for step in 0..<(n - 1):
-        end: i64 = n - step - 1
-        saved: i64 = order[0]
-        order[0] <- order[end]
-        order[end] <- saved
-        sift_pairs(values, order[0:order.count], 0, end)
-    total, best =
-        for i in 0..<n |total: i64 = 0, best: i64 = 0, run: i64 = 0| -> (total, best):
-            at: i64 = order[i]
-            if i == 0 or values[2 * at] != values[2 * order[i - 1]]:
-                total += best
-                best <- 0
-                run <- 1
-            else:
-                run <- run + 1 if values[2 * at + 1] == values[2 * order[i - 1] + 1] else 1
-            best <- run if run > best else best
-    return total + best
+        # The places of the pairs in ascending order, found by heap sort.
+        def sorted_places(values: view[i64], count: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            order: mutable darray[i64] = [place for place in 0..<count]
+            for step in 0..<(count / 2) |order|:
+                sift(values, order[:], count / 2 - step - 1, count)
+            for step in 0..<(count - 1) |order|:
+                swap(order[:], 0, count - step - 1)
+                sift(values, order[:], 0, count - step - 1)
+            order
+
+    public:
+        # The rows of a packed table whose COLUMN holds NEEDLE, in order.
+        def select_equal(values: view[i64], width: i64, column: i64, needle: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            return [] if width <= 0 or column < 0 or column >= width or values.len.i64() % width != 0
+            [row for row in 0..<values.len.i64() / width if values[row * width + column] == needle]
+
+        # Exact modal contingency score of packed (group, category) pairs: the sum over the groups of how often each
+        # group's commonest category occurs. Values are arbitrary signed identifiers; no dense table or pair packing.
+        def modal_score(values: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            return -1 if values.len % 2 != 0
+            return 0 if values.len == 0
+            total, best =
+                order: darray[i64] = sorted_places(values, values.len.i64() / 2)
+                for position, at in order.enumerate() |total: i64 = 0, best: i64 = 0, run: i64 = 0| -> (total, best):
+                    if position == 0 or values[2 * at] != values[2 * order[position - 1]]:
+                        total += best
+                        best <- 0
+                        run <- 1
+                    else:
+                        run <- run + 1 if values[2 * at + 1] == values[2 * order[position - 1] + 1] else 1
+                    best <- run if run > best else best
+            total + best
 
 export pymodule records:
-    fn select_equal
-    fn modal_score
+    fn select_equal = RecordTables::select_equal
+    fn modal_score = RecordTables::modal_score

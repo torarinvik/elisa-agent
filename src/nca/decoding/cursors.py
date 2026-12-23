@@ -30,7 +30,6 @@ class Split:
             raise ValueError("requires rows of finite or negative-infinite weights over nonnegative arities")
         m = len(self.log_probs)
         self.arities = _api._native_format_symbols(alphabet, m)
-        self._arities_ordered = bool(np.all(self.arities[:-1] <= self.arities[1:]))
         self.arities.flags.writeable = False
         self._trace_indices: np.ndarray | None = None
         position = np.arange(m + 1)
@@ -63,7 +62,7 @@ class Split:
         size = int(self.offsets[-1])
         self._native = (_api._NATIVE if all(getattr(_api._NATIVE, name, None) is not None
                                      for name in ("advance_ragged_log", "retreat_ragged_log",
-                                                  "scores_ragged_log", "trace_ragged"))
+                                                  "scores_ragged_log", "trace_ragged_indexed"))
                         else None)
         self.forward = np.full(size, -np.inf)
         self.backward = np.full(size, -np.inf)
@@ -166,13 +165,9 @@ class Split:
         self._retreat(k + 1)
         if self._native is not None:
             log_row = np.ascontiguousarray(row, dtype=np.float64)
-            args = (self.forward, self.forward_max, self.backward, self.backward_max,
-                    self.arities, self.low, self.high, self.offsets, k, log_row)
-            ordered_score = getattr(self._native, "scores_ragged_with_order", None)
-            if ordered_score is None:
-                log_z, log_x = self._native.scores_ragged_log(*args)
-            else:
-                log_z, log_x = ordered_score(*args, self._arities_ordered)
+            log_z, log_x = self._native.scores_ragged_log(
+                self.forward, self.forward_max, self.backward, self.backward_max,
+                self.arities, self.low, self.high, self.offsets, k, log_row)
             if math.isnan(log_z) or math.isnan(log_x):
                 raise ValueError("format decoding arithmetic is not finite")
             return float(log_z), float(log_x)
@@ -202,20 +197,13 @@ class Split:
         self._advance(k)
         self._retreat(k + 1)
         if self._native is not None:
-            args = (self.forward_max, self.backward_max, self.log_probs.reshape(-1),
-                    self.arities, self.low, self.high, self.offsets, k)
-            ordered_trace = getattr(self._native, "trace_ragged_with_order", None)
-            indexed_trace = getattr(self._native, "trace_ragged_indexed", None)
-            if not self._arities_ordered and indexed_trace is not None:
-                if self._trace_indices is None:
-                    self._trace_indices = np.ascontiguousarray(
-                        np.argsort(self.arities, kind="stable"), dtype=np.int64)
-                    self._trace_indices.flags.writeable = False
-                out = np.asarray(indexed_trace(*args, self._trace_indices))
-            elif ordered_trace is None:
-                out = np.asarray(self._native.trace_ragged(*args))
-            else:
-                out = np.asarray(ordered_trace(*args, self._arities_ordered))
+            if self._trace_indices is None:
+                self._trace_indices = np.ascontiguousarray(
+                    np.argsort(self.arities, kind="stable"), dtype=np.int64)
+                self._trace_indices.flags.writeable = False
+            out = np.asarray(self._native.trace_ragged_indexed(
+                self.forward_max, self.backward_max, self.log_probs.reshape(-1),
+                self.arities, self.low, self.high, self.offsets, k, self._trace_indices))
             if np.isnan(out[0]):
                 raise ValueError("format decoding arithmetic is not finite")
             return float(out[0]), tuple(int(a) for a in out[1:])

@@ -1,140 +1,22 @@
 # Incremental selected/alternative path partitions for weighted automata.
 # Every table row describes the prefixes before the corresponding input row.
 include "./decoding_parts/log_weights.elisa.inc"
-
-# Find the earliest changed input row without allocating a comparison array.
-def first_change(rows: view[f64], old_rows: view[f64], selected: view[i64], old_selected: view[i64], width: i64) -> i64:
-    for k in 0..<selected.len.i64():
-        return k if selected[k] != old_selected[k]
-        for j in 0..<width:
-            return k if rows[k * width + j] != old_rows[k * width + j]
-    return selected.len.i64()
+include "./decoding_parts/errors.elisa.inc"
+include "./decoding_parts/formats.elisa.inc"
+include "./decoding_parts/selections.elisa.inc"
+include "./decoding_parts/cursors.elisa.inc"
+include "./decoding_parts/automata.elisa.inc"
+include "./decoding_parts/partitions.elisa.inc"
 
 # Mutates rows after `start`; the caller must supply a valid prefix at `start`.
 # Empty output signals arithmetic failure; otherwise returns selected and other log mass.
 def update(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], prior: view[f64], final: view[f64], selected: view[i64], alternatives: mutable view[f64], bounds: mutable view[i64], matched_states: mutable view[i64], matched_weights: mutable view[f64], start: i64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    width: i64 = alphabet.len.i64()
-    states: i64 = final.len.i64()
-    m: i64 = selected.len.i64()
-    unreachable: f64 = log(0.0)
-    active: mutable darray[i64] = [0 for _ in 0..<width]
-    indexed: bool =
-        if width >= 16 and m - start >= 16:
-            for j in 0..<width |valid: bool = true| -> valid:
-                if alphabet[j] != j:
-                    valid <- false
-                    break
-        else:
-            false
-    for k in start..<m:
-        if matched_weights[k] == unreachable and bounds[k * 2] > bounds[k * 2 + 1]:
-            # Every later prefix is empty; clear old suffix envelopes so a
-            # later update may safely reuse any of them.
-            for row in (k + 1)..<(m + 1):
-                for state in bounds[row * 2]..<(bounds[row * 2 + 1] + 1):
-                    alternatives[row * states + state] <- unreachable
-                bounds[row * 2] <- states
-                bounds[row * 2 + 1] <- -1
-                matched_states[row] <- matched_states[k]
-                matched_weights[row] <- unreachable
-            return [unreachable, unreachable]
-        here: i64 = k * states
-        next: i64 = (k + 1) * states
-        # Cells outside the previous destination envelope are already unreachable.
-        for state in bounds[(k + 1) * 2]..<(bounds[(k + 1) * 2 + 1] + 1):
-            alternatives[next + state] <- unreachable
-        match_state: i64 = matched_states[k]
-        match_weight: f64 = matched_weights[k]
-        low: i64 = match_state if match_weight != unreachable and match_state < bounds[k * 2] else bounds[k * 2]
-        high: i64 = match_state if match_weight != unreachable and match_state > bounds[k * 2 + 1] else bounds[k * 2 + 1]
-        bounds[(k + 1) * 2] <- states
-        bounds[(k + 1) * 2 + 1] <- -1
-        # Sampling selects an optimization only; every column remains eligible.
-        filtered: bool = width >= 16 and high > low and (log_probs[k * width + width / 2] == unreachable or log_probs[k * width + width - 1] == unreachable)
-        active_count, found_column =
-            if filtered:
-                for j in 0..<width |count: i64 = 0, column: i64 = -1, active| -> (count, column):
-                    if not indexed and match_weight != unreachable and column < 0 and alphabet[j] == selected[k]:
-                        column <- j
-                    if log_probs[k * width + j] != unreachable:
-                        active[count] <- j
-                        count += 1
-            else:
-                (width, -1)
-        for state in low..<(high + 1):
-            source: f64 = alternatives[here + state]
-            same: bool = state == match_state and match_weight != unreachable
-            continue if source == unreachable and not same
-            for index in 0..<active_count:
-                j: i64 = active[index] if filtered else index
-                edge: i64 = state * width + j
-                target: i64 = transitions[edge]
-                continue if target < 0
-                reading: f64 = log_probs[k * width + j]
-                edge_weight: f64 = prior[edge]
-                continue if reading == unreachable or edge_weight == unreachable
-                continue if source == unreachable and (not same or alphabet[j] == selected[k])
-                weight: f64 = partition_log_product(reading, edge_weight)
-                return [] if weight != weight
-                if source != unreachable:
-                    through: f64 = partition_log_product(source, weight)
-                    return [] if through != through
-                    combined: f64 = partition_log_add(alternatives[next + target], through)
-                    return [] if combined != combined
-                    alternatives[next + target] <- combined
-                if same and alphabet[j] != selected[k]:
-                    through: f64 = partition_log_product(match_weight, weight)
-                    return [] if through != through
-                    combined: f64 = partition_log_add(alternatives[next + target], through)
-                    return [] if combined != combined
-                    alternatives[next + target] <- combined
-                bounds[(k + 1) * 2] <- target if target < bounds[(k + 1) * 2] else bounds[(k + 1) * 2]
-                bounds[(k + 1) * 2 + 1] <- target if target > bounds[(k + 1) * 2 + 1] else bounds[(k + 1) * 2 + 1]
-        matched_states[k + 1] <- match_state
-        matched_weights[k + 1] <- unreachable
-        if match_weight != unreachable:
-            chosen: i64 =
-                if indexed:
-                    selected[k] if selected[k] >= 0 and selected[k] < width else -1
-                elif filtered:
-                    found_column
-                else:
-                    for j in 0..<width |found: i64 = -1| -> found:
-                        if alphabet[j] == selected[k]:
-                            found <- j
-                            break
-            if chosen >= 0:
-                edge: i64 = match_state * width + chosen
-                target: i64 = transitions[edge]
-                reading: f64 = log_probs[k * width + chosen]
-                edge_weight: f64 = prior[edge]
-                if target >= 0 and reading != unreachable and edge_weight != unreachable:
-                    weight: f64 = partition_log_product(reading, edge_weight)
-                    return [] if weight != weight
-                    value: f64 = partition_log_product(match_weight, weight)
-                    return [] if value != value
-                    matched_states[k + 1] <- target
-                    matched_weights[k + 1] <- value
-    match_state: i64 = matched_states[m]
-    match_weight: f64 = matched_weights[m]
-    chosen: f64 =
-        if match_weight == unreachable or final[match_state] == unreachable:
-            unreachable
-        else:
-            value: f64 = partition_log_product(match_weight, final[match_state])
-            return [] if value != value
-            value
-    other: f64 =
-        for state in bounds[m * 2]..<(bounds[m * 2 + 1] + 1) |total: f64 = unreachable| -> total:
-            prefix: f64 = alternatives[m * states + state]
-            continue if prefix == unreachable or final[state] == unreachable
-            value: f64 = partition_log_product(prefix, final[state])
-            return [] if value != value
-            combined: f64 = partition_log_add(total, value)
-            return [] if combined != combined
-            total <- combined
-    return [chosen, other]
+    summed: (chosen: f64, others: f64) =
+        automaton = Automaton{alphabet: alphabet, transitions: transitions, weights: prior, final: final, start: 0}
+        tables = PartitionTables{others: alternatives, bounds: bounds, states: matched_states, weights: matched_weights}
+        get IncrementalPartition::updated(ReadRows{weights: log_probs, alphabet: alphabet}, automaton, selected, tables, start) else return []
+    [summed.chosen, summed.others]
 
 export pymodule partition:
     fn update
-    fn first_change
+    fn first_change = IncrementalPartition::first_change

@@ -1,415 +1,136 @@
-def decode(log_probs: view[f64], alphabet: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    width: i64 = alphabet.len.i64()
-    return [FLOOR] if width == 0 or log_probs.len.i64() % width != 0
-    m: i64 = log_probs.len.i64() / width
-    return [FLOOR] if m == 0
-    for j in 0..<width:
-        return [FLOOR] if alphabet[j] < 0
-    max_arity: i64 =
-        for j in 0..<width |largest: i64 = 0| -> largest:
-            largest <- alphabet[j] if alphabet[j] > largest and alphabet[j] < m else largest
-    row_size: i64 = m + 1
-    offsets: darray[i64] =
-        for k in 0..<(m + 1) |offsets: darray[i64] = [0 for _ in 0..<(m + 2)]| -> offsets:
-            offsets[k + 1] <- offsets[k] + live(k, m, max_arity) + 1
-    # Subnormal weights lose relative precision, and finite weights may vanish.
-    # Signal the caller to rerun the whole calculation in log space.
-    weights: darray[f64] = [0.0 for _ in 0..<(m * width)]
-    for k in 0..<m:
-        for j in 0..<width:
-            continue if alphabet[j] >= m - k
-            i: i64 = k * width + j
-            weight: f64 = exp(log_probs[i])
-            return [FLOOR] if log_probs[i] != log(0.0) and weight < 2.2250738585072014e-308
-            return [FLOOR] if weight == -log(0.0)
-            weights[i] <- weight
-    forward, best, choice, totals, log_z =
-        for k in 0..<m |forward: darray[f64] = [1.0 if i == offsets[0] + 1 else 0.0 for i in 0..<offsets[m + 1]], best: darray[f64] = [0.0 if i == 1 else FLOOR for i in 0..<(2 * row_size)], choice: darray[i64] = [0 for _ in 0..<offsets[m + 1]], totals: darray[f64] = [1.0 for _ in 0..<(m + 1)], log_z: f64 = 0.0| -> (forward, best, choice, totals, log_z):
-            best_here: i64 = (k % 2) * row_size
-            best_next: i64 = ((k + 1) % 2) * row_size
-            best[best_here] <- FLOOR
-            total: f64 = |forward, best, choice|
-                next_row: i64 = offsets[k + 1]
-                next_top: i64 = live(k + 1, m, max_arity)
-                for n in 1..<(live(k, m, max_arity) + 1) |forward, best, choice|:
-                    here_best: f64 = best[best_here + n]
-                    # The consumed row becomes the empty destination two steps later.
-                    best[best_here + n] <- FLOOR
-                    continue if here_best <= FLOOR
-                    here: f64 = forward[offsets[k] + n] / totals[k]
-                    for j in 0..<width |forward, best, choice|:
-                        continue if alphabet[j] > next_top
-                        target: i64 = n - 1 + alphabet[j]
-                        continue if target > next_top or (target == 0 and k + 1 < m)
-                        cell: i64 = next_row + target
-                        weight: f64 = weights[k * width + j]
-                        contribution: f64 = here * weight
-                        return [FLOOR] if here > 0.0 and weight > 0.0 and contribution < 2.2250738585072014e-308
-                        forward[cell] <- forward[cell] + contribution
-                        candidate: f64 = here_best + log_probs[k * width + j]
-                        choice[cell] <- j if candidate > best[best_next + target] or (candidate == best[best_next + target] and j < choice[cell]) else choice[cell]
-                        best[best_next + target] <- candidate if candidate > best[best_next + target] else best[best_next + target]
-                for n in 0..<(next_top + 1) |total: f64 = 0.0| -> total:
-                    total += forward[next_row + n]
-            totals[k + 1] <- 1.0 if total <= 0.0 else total
-            log_z <- FLOOR if total <= 0.0 or log_z <= FLOOR else log_z + log(total)
-    return [FLOOR] if log_z <= FLOOR or best[(m % 2) * row_size] <= FLOOR
-    decoded: darray[f64] =
-        for step in 0..<m |decoded: darray[f64] = [log_z if i == 0 else 0.0 for i in 0..<(1 + m + m * width)], state: i64 = 0| -> decoded:
-            arity: i64 = alphabet[choice[offsets[m - step] + state]]
-            decoded[m - step] <- arity.f64()
-            state <- state + 1 - arity
-    result: darray[f64] =
-        for step in 0..<m |result: darray[f64] = decoded, backward: darray[f64] = [1.0 if i == (m % 2) * row_size else 0.0 for i in 0..<(2 * row_size)]| -> result:
-            k: i64 = m - 1 - step
-            here_row: i64 = offsets[k]
-            backward_here: i64 = (k % 2) * row_size
-            backward_next: i64 = ((k + 1) % 2) * row_size
-            next_top: i64 = live(k + 1, m, max_arity)
-            for n in 0..<(live(k, m, max_arity) + 1) |backward|:
-                backward[backward_here + n] <- 0.0
-            for j in 0..<width |result, backward|:
-                continue if alphabet[j] > next_top
-                through_total: f64 = |backward|
-                    weight: f64 = weights[k * width + j] / totals[k + 1]
-                    return [FLOOR] if weight == -log(0.0)
-                    for n in 1..<(live(k, m, max_arity) + 1) |backward, through_total: f64 = 0.0| -> through_total:
-                        continue if forward[here_row + n] == 0.0
-                        through: f64 =
-                            target: i64 = n - 1 + alphabet[j]
-                            continue if target > next_top or (target == 0 and k + 1 < m)
-                            weight * backward[backward_next + target]
-                        return [FLOOR] if through == -log(0.0) or through != through
-                        backward[backward_here + n] <- backward[backward_here + n] + through
-                        return [FLOOR] if backward[backward_here + n] == -log(0.0)
-                        through_total += forward[here_row + n] * through
-                result[1 + m + k * width + j] <- through_total / totals[k]
-    return result
+# The weight of one chosen sequence under an automaton, and that of all others, summed apart (THEORY §27.2, Theorem
+# 27.16). What is known before a position: the state the chosen sequence has reached and its log weight, and between
+# which states the others' log masses lie.
+struct SplitWeight:
+    state: i64
+    weight: f64
+    others: StateRun
 
-# Product of prior edge and final weights, in log space (NCA.prior, §27).
-def prior_log_weight(alphabet: view[i64], transitions: view[i64], weights: view[f64], final: view[f64], start: i64, selected: view[i64]) -> f64 can[Memory.Allocate, Abort.Panic]:
-    width: i64 = alphabet.len.i64()
-    indexed: bool =
-        for j in 0..<width |valid: bool = true| -> valid:
-            if alphabet[j] != j:
-                valid <- false
-                break
-    ordered: bool = selected.len.i64() >= 16 and width >= 16 and not indexed and ordered_alphabet(alphabet)
-    lookup: darray[i64] = alphabet_columns(alphabet, width) if selected.len.i64() >= 16 and width >= 16 and not indexed and not ordered else []
-    state, total, failed =
-        for k in 0..<selected.len.i64() |state: i64 = start, total: f64 = 0.0, failed: bool = false| -> (state, total, failed):
-            symbol: i64 = selected[k]
-            column: i64 =
-                if indexed:
-                    symbol if symbol >= 0 and symbol < width else -1
-                elif lookup.count > 0 and symbol >= 0 and symbol < width:
-                    lookup[symbol]
-                elif ordered:
-                    ordered_column(alphabet, symbol, true)
-                else:
-                    for j in 0..<width |found: i64 = -1| -> found:
-                        if alphabet[j] == symbol:
-                            found <- j
-                            break
-            return log(0.0) if column < 0
-            reading =
-                edge = state * width + column
-                state <- transitions[edge]
-                return log(0.0) if state < 0
-                weights[edge]
-            return log(0.0) if reading == log(0.0)
-            if not failed:
-                total <- partition_log_product(total, reading)
-                failed <- total != total
-    return log(0.0) if final[state] == log(0.0)
-    return log(-1.0) if failed
-    return partition_log_product(total, final[state])
+module PriorPartition:
+    private:
+        def widened(run: StateRun, state: i64) -> StateRun:
+            StateRun{first: state if state < run.first else run.first, last: state if state > run.last else run.last}
 
-# Construct checked tilted edges: 0 success, 1 overflow, 2 precision loss, 3 shape error.
-def tilt_weights_checked(weights: view[f64], factors: view[f64], output: mutable view[f64]) -> i64 can[Abort.Panic]:
-    width: i64 = factors.len.i64()
-    return 3 if width == 0 or weights.len.i64() != output.len.i64()
-    return 3 if weights.len.i64() % width != 0
-    for state in 0..<(weights.len.i64() / width):
-        for symbol in 0..<width:
-            index: i64 = state * width + symbol
-            weight: f64 = weights[index]
-            if weight == log(0.0):
-                output[index] <- weight
-            else:
-                value: f64 = weight + factors[symbol]
-                if not LogWeights::product_accurate(weight, factors[symbol], PARTITION_TOLERANCE):
-                    return 1 if value - value != 0.0 else 2
-                output[index] <- value
-    return 0
+        # Whether a class stands for the same symbol as COLUMN, the chosen one, which is -1 where there is none.
+        @inline(always)
+        def chosen(alphabet: view[i64], class_index: i64, column: i64) -> bool can[Abort.Panic]:
+            column >= 0 and alphabet[class_index] == alphabet[column]
 
-struct TailScale:
-    total: f64
-    correction: f64
+        # The chosen sequence's state and weight after reading class COLUMN, or null where a sum loses precision.
+        def followed(rows: ReadRows, automaton: Automaton, k: i64, column: i64, state: i64, weight: f64) -> (state: i64, weight: f64)? can[Abort.Panic]:
+            return (state, UNREACHABLE) if weight == UNREACHABLE or column < 0
+            edge: i64 = state * Rows::width(rows) + column
+            reached: f64 =
+                reading: f64 = rows.weights[k * Rows::width(rows) + column]
+                return (state, UNREACHABLE) if automaton.transitions[edge] < 0 or reading == UNREACHABLE or automaton.weights[edge] == UNREACHABLE
+                partition_log_product(weight, partition_log_product(reading, automaton.weights[edge]))
+            return null if reached != reached
+            (automaton.transitions[edge], reached)
 
-@inline(always)
-def add_tail_scale(scale: TailScale, excess: f64) -> TailScale:
-    adjusted = excess - scale.correction
-    next = scale.total + adjusted
-    TailScale{total: next, correction: (next - scale.total) - adjusted}
+    public:
+        def begun(automaton: Automaton) -> SplitWeight:
+            SplitWeight{state: automaton.start, weight: 0.0, others: StateRun{first: automaton.final.len.i64(), last: -1}}
 
-# Sum off-reference masses and log(max(1, row mass)) without cancellation.
-@inline(always)
-def tail_rows(log_probs: view[f64], reference: view[i64], width: i64) -> (log_off: f64, log_scale: f64) can[Abort.Panic]:
-    requires width > 0 and log_probs.len.i64() == reference.len.i64() * width
-    # A singleton has no alternative and needs no logarithmic reduction.
-    if width == 1:
-        scale =
-            for value in log_probs |scale: TailScale = TailScale{total: 0.0, correction: 0.0}| -> scale:
-                scale <- add_tail_scale(scale, value if value > 0.0 else 0.0)
-        return (log(0.0), scale.total)
-    off, scale =
-        for k, selected in reference.enumerate() |off: f64 = log(0.0), scale: TailScale = TailScale{total: 0.0, correction: 0.0}| -> (off, scale):
-            row =
-                weights = log_probs[k.i64() * width:(k.i64() + 1) * width]
-                other = LogWeights::excluding(weights, selected.usize())
-                off <- LogWeights::add(off, other)
-                LogWeights::add(weights[selected], other)
-            scale <- add_tail_scale(scale, row if row > 0.0 else 0.0)
-    (off, scale.total)
+        # Whether nothing has weight any more, so that nothing later can have any.
+        def ended(split: SplitWeight) -> bool:
+            split.weight == UNREACHABLE and split.others.first > split.others.last
 
-def tail_mass_summary(log_probs: view[f64], reference: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    if reference.len == 0:
-        return [log(0.0), 0.0] if log_probs.len == 0 else []
-    return [] if log_probs.len % reference.len != 0
-    off, scale =
-        width = (log_probs.len / reference.len).i64()
-        return [] if width == 0 or (any selected in reference where selected < 0 or selected >= width)
-        tail_rows(log_probs, reference, width)
-    [off, scale]
+        # Read position K, where the chosen sequence reads class COLUMN, or a symbol outside the alphabet at -1. The
+        # others' masses move from TABLE at HERE to TABLE at NEXT, which must be empty. ACTIVE has room for the
+        # alphabet. What has ended stays so. Null where a sum loses precision.
+        def read(rows: ReadRows, automaton: Automaton, k: i64, column: i64, split: SplitWeight, table: mutable view[f64], here: i64, next: i64, active: mutable view[i64]) -> SplitWeight? can[Abort.Panic]:
+            return split if ended(split)
+            others: StateRun =
+                on_path: i64 = split.state if split.weight != UNREACHABLE else -1
+                count: i64 = Rows::active_classes(rows, k, active)
+                scanned: StateRun = split.others if on_path < 0 else widened(split.others, on_path)
+                for state in scanned.first..<(scanned.last + 1) |table, reached: StateRun = StateRun{first: automaton.final.len.i64(), last: -1}| -> reached:
+                    source: f64 = table[here + state]
+                    continue if source == UNREACHABLE and state != on_path
+                    for position in 0..<count |table, reached|:
+                        target: i64 = automaton.transitions[state * Rows::width(rows) + active[position]]
+                        _ =
+                            weight: f64 =
+                                edge_weight: f64 = automaton.weights[state * Rows::width(rows) + active[position]]
+                                UNREACHABLE if target < 0 or edge_weight == UNREACHABLE or (source == UNREACHABLE and chosen(automaton.alphabet, active[position], column)) else partition_log_product(rows.weights[k * Rows::width(rows) + active[position]], edge_weight)
+                            continue if weight == UNREACHABLE
+                            return null if weight != weight
+                            # What is not a number stays so through every sum.
+                            if source != UNREACHABLE:
+                                table[next + target] <- partition_log_add(table[next + target], partition_log_product(source, weight))
+                            if state == on_path and not chosen(automaton.alphabet, active[position], column):
+                                table[next + target] <- partition_log_add(table[next + target], partition_log_product(split.weight, weight))
+                        return null if table[next + target] != table[next + target]
+                        reached <- widened(reached, target)
+            path: (state: i64, weight: f64) = get followed(rows, automaton, k, column, split.state, split.weight) else return null
+            SplitWeight{state: path.state, weight: path.weight, others: others}
 
-# Refresh one block, or every block for index -1, then combine their summaries.
-# The caller owns a pair of f64 values per block: log off-mass and log scale.
-def tail_block_summary(log_probs: view[f64], reference: view[i64], blocks: mutable view[f64], block_size: i64, index: i64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    _ =
-        m: i64 = reference.len.i64()
-        return [] if m == 0 or block_size <= 0 or index < -1 or index >= m
-        return [] if log_probs.len.i64() % m != 0
-        width: i64 = log_probs.len.i64() / m
-        return [] if width == 0
-        count: i64 = (m - 1) / block_size + 1
-        return [] if blocks.len.i64() / 2 != count or blocks.len.i64() % 2 != 0
-        first: i64 = 0 if index == -1 else index / block_size
-        end: i64 = count if index == -1 else first + 1
-        # Check every affected reference before publishing the first block.
-        _ =
-            lower = first * block_size
-            upper = m if end == count else end * block_size
-            return [] if any selected in reference[lower:upper] where selected < 0 or selected >= width
-        for b in first..<end |blocks|:
-            off, block_scale =
-                start = b * block_size
-                stop = m if b + 1 == count else start + block_size
-                tail_rows(log_probs[start * width:stop * width], reference[start:stop], width)
-            blocks[b * 2] <- off
-            blocks[b * 2 + 1] <- block_scale
-    total, scale =
-        for b in 0..<(blocks.len.i64() / 2) |total: f64 = log(0.0), scale: TailScale = TailScale{total: 0.0, correction: 0.0}| -> (total, scale):
-            total <- LogWeights::add(total, blocks[b * 2])
-            scale <- add_tail_scale(scale, blocks[b * 2 + 1])
-    [total, scale.total]
+        # The log weights of the chosen sequence and of the others, once every position is read.
+        def finished(automaton: Automaton, split: SplitWeight, table: view[f64], here: i64) -> (chosen: f64, others: f64)? can[Abort.Panic]:
+            matched: f64 = UNREACHABLE if split.weight == UNREACHABLE or automaton.final[split.state] == UNREACHABLE else partition_log_product(split.weight, automaton.final[split.state])
+            others: f64 =
+                for state in split.others.first..<(split.others.last + 1) |total: f64 = UNREACHABLE| -> total:
+                    continue if table[here + state] == UNREACHABLE or automaton.final[state] == UNREACHABLE
+                    total <- partition_log_add(total, partition_log_product(table[here + state], automaton.final[state]))
+                    return null if total != total
+            return null if matched != matched
+            (matched, others)
 
-# Search only through the number of positions; beyond it the tail is empty.
-def initial_band_changes_scaled(log_off: f64, log_factor: f64, log_slack: f64, length: i64) -> i64:
-    # Reserve a representable sentinel for a tail beyond the final position.
-    return -1 if length < 0 or length == 9223372036854775807
-    return 1 if log_off == log(0.0)
-    return 1 if length == 0
-    first: f64 = log_off + log_factor
-    return -1 if first == log(0.0) or first == -log(0.0) or first != first
-    return 1 if first <= log_slack
-    # Above a threshold below one, C*S^j/j! is first increasing and then
-    # decreasing. Since j=1 failed, its qualifying indices form a suffix.
-    for _ in 0..<64 |low: i64 = 1, high: i64 = length + 1|:
-        return high if high - low <= 1
-        j: i64 = low + (high - low) / 2
-        estimate: f64 = j.f64() * log_off - lgamma((j + 1).f64()) + log_factor
-        return -1 if estimate == log(0.0) or estimate == -log(0.0) or estimate != estimate
-        high <- j if estimate <= log_slack else high
-        low <- j if estimate > log_slack else low
-    return length + 1
+        # Both weights, keeping two rows of states. Null where a sum loses precision.
+        def summed(rows: ReadRows, automaton: Automaton, selected: view[i64]) -> (chosen: f64, others: f64)? can[Memory.Allocate, Abort.Panic]:
+            states: i64 = automaton.final.len.i64()
+            split, table =
+                columns: SymbolColumns = Columns::prepared(automaton.alphabet, selected.len)
+                for index, symbol in selected.enumerate() |split: SplitWeight = begun(automaton), table: mutable darray[f64] = [UNREACHABLE for _ in 0..<(2 * states)], before: StateRun = StateRun{first: states, last: -1}, active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> (split, table):
+                    return (UNREACHABLE, UNREACHABLE) if ended(split)
+                    k: i64 = index.i64()
+                    # The row to fill still holds what lay before the previous position.
+                    for state in before.first..<(before.last + 1) |table|:
+                        table[((k + 1) % 2) * states + state] <- UNREACHABLE
+                    before <- split.others
+                    split <- get read(rows, automaton, k, Columns::column(&columns, symbol), split, table[:], (k % 2) * states, ((k + 1) % 2) * states, active[:]) else return null
+            finished(automaton, split, table[:], (selected.len.i64() % 2) * states)
 
-# Separate the selected format path from all different accepted paths.
-def format_partition(log_probs: view[f64], alphabet: view[i64], selected: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    m: i64 = selected.len.i64()
-    count: i64 = alphabet.len.i64()
-    return [] if not matrix_shape(log_probs.len.i64(), m, count)
-    width: i64 = m + 2
-    missing: f64 = log(0.0)
-    for j in 0..<count:
-        return [] if alphabet[j] < 0
-    alternatives: darray[f64] = [missing for _ in 0..<(2 * width)]
-    matched: darray[f64] = [0.0]
-    state: darray[i64] = [1]
-    active: mutable darray[i64] = [0 for _ in 0..<count]
-    bounds: darray[i64] = [width, -1, width, -1]
-    for k in 0..<m:
-        here_bound: i64 = (k % 2) * 2
-        next_bound: i64 = ((k + 1) % 2) * 2
-        return [missing, missing] if matched[0] == missing and bounds[here_bound] > bounds[here_bound + 1]
-        active_count: i64 =
-            for j in 0..<count |found: i64 = 0, active| -> found:
-                if log_probs[k * count + j] != missing and alphabet[j] <= m - k - 1:
-                    active[found] <- j
-                    found += 1
-        return [missing, missing] if active_count == 0
-        here: i64 = (k % 2) * width
-        next: i64 = ((k + 1) % 2) * width
-        for n in bounds[next_bound]..<(bounds[next_bound + 1] + 1):
-            alternatives[next + n] <- missing
-        bounds[next_bound] <- width
-        bounds[next_bound + 1] <- -1
-        first: i64 = state[0] if matched[0] != missing and state[0] >= 1 and state[0] <= m - k and state[0] < bounds[here_bound] else bounds[here_bound]
-        last: i64 = state[0] if matched[0] != missing and state[0] >= 1 and state[0] <= m - k and state[0] > bounds[here_bound + 1] else bounds[here_bound + 1]
-        low: i64 = 1 if first < 1 else first
-        high: i64 = m - k if last > m - k else last
-        matched_state: i64 = state[0] if matched[0] != missing else -1
-        for n in low..<(high + 1):
-            source: f64 = alternatives[here + n]
-            same: bool = n == matched_state
-            continue if source == missing and not same
-            for position in 0..<active_count:
-                j: i64 = active[position]
-                arity: i64 = alphabet[j]
-                target: i64 = n - 1 + arity
-                continue if target > m - k - 1
-                reading: f64 = log_probs[k * count + j]
-                if source != missing:
-                    through: f64 = partition_log_product(source, reading)
-                    return [] if through == missing or through == -missing or through != through
-                    combined: f64 = partition_log_add(alternatives[next + target], through)
-                    return [] if combined != combined
-                    alternatives[next + target] <- combined
-                    bounds[next_bound] <- target if target < bounds[next_bound] else bounds[next_bound]
-                    bounds[next_bound + 1] <- target if target > bounds[next_bound + 1] else bounds[next_bound + 1]
-                if same and arity != selected[k]:
-                    through: f64 = partition_log_product(matched[0], reading)
-                    return [] if through == missing or through == -missing or through != through
-                    combined: f64 = partition_log_add(alternatives[next + target], through)
-                    return [] if combined != combined
-                    alternatives[next + target] <- combined
-                    bounds[next_bound] <- target if target < bounds[next_bound] else bounds[next_bound]
-                    bounds[next_bound + 1] <- target if target > bounds[next_bound + 1] else bounds[next_bound + 1]
-        chosen: i64 =
-            for j in 0..<count |found: i64 = -1| -> found:
-                if alphabet[j] == selected[k]:
-                    found <- j
-                    break
-        if chosen < 0 or selected[k] < 0 or selected[k] > m - k - 1 or state[0] < 1:
-            matched[0] <- missing
-        else:
-            state[0] <- state[0] - 1 + selected[k]
-            reading: f64 = log_probs[k * count + chosen]
-            if state[0] > m - k - 1 or matched[0] == missing or reading == missing:
-                matched[0] <- missing
-            else:
-                value: f64 = partition_log_product(matched[0], reading)
-                return [] if value == missing or value == -missing or value != value
-                matched[0] <- value
-    return [matched[0] if state[0] == 0 else missing, alternatives[(m % 2) * width]]
+# The same weights with every position's masses kept, so that a later reading is summed from the first position that
+# changed (THEORY §27.2, Theorem 27.19). The caller owns the rows: `others` a row of states before each position and
+# after the last, `bounds` the first and last state of each such row, and the chosen sequence's states and weights.
+struct PartitionTables:
+    others: mutable view[f64]
+    bounds: mutable view[i64]
+    states: mutable view[i64]
+    weights: mutable view[f64]
 
-# Exact format decoding in log space, used when linear-space paths underflow.
-def decode_log(log_probs: view[f64], alphabet: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    alphabet_size: i64 = alphabet.len.i64()
-    return [] if alphabet_size == 0 or log_probs.len.i64() % alphabet_size != 0
-    m: i64 = log_probs.len.i64() / alphabet_size
-    return [] if m == 0
-    max_arity: i64 =
-        for j in 0..<alphabet_size |largest: i64 = 0| -> largest:
-            return [] if alphabet[j] < 0
-            largest <- alphabet[j] if alphabet[j] > largest and alphabet[j] < m else largest
-    offsets: darray[i64] =
-        for k in 0..<(m + 1) |offsets: darray[i64] = [0 for _ in 0..<(m + 2)]| -> offsets:
-            offsets[k + 1] <- offsets[k] + live(k, m, max_arity) + 1
-    width: i64 = m + 2
-    unreachable: f64 = log(0.0)
-    completable: darray[bool] = [i == offsets[m] for i in 0..<offsets[m + 1]]
-    for step in 0..<m:
-        k: i64 = m - 1 - step
-        here_top: i64 = live(k, m, max_arity)
-        next_top: i64 = live(k + 1, m, max_arity)
-        for j in 0..<alphabet_size:
-            arity: i64 = alphabet[j]
-            continue if arity > next_top or log_probs[k * alphabet_size + j] == unreachable
-            limit: i64 = next_top + 1 - arity
-            top: i64 = limit if limit < here_top else here_top
-            for state in 1..<(top + 1):
-                target: i64 = state - 1 + arity
-                if completable[offsets[k + 1] + target]:
-                    completable[offsets[k] + state] <- true
-    return [] if not completable[1]
-    forward: darray[f64] = [0.0 if i == 1 else unreachable for i in 0..<offsets[m + 1]]
-    best: darray[f64] = [0.0 if i == 1 else unreachable for i in 0..<(2 * width)]
-    choice: darray[i64] = [0 for _ in 0..<offsets[m + 1]]
-    for k in 0..<m:
-        here_top: i64 = live(k, m, max_arity)
-        next_top: i64 = live(k + 1, m, max_arity)
-        best_source: i64 = (k % 2) * width
-        best_target: i64 = ((k + 1) % 2) * width
-        for state in 0..<(next_top + 1):
-            best[best_target + state] <- unreachable
-        for j in 0..<alphabet_size:
-            arity: i64 = alphabet[j]
-            continue if arity > next_top
-            step: f64 = log_probs[k * alphabet_size + j]
-            limit: i64 = next_top + 1 - arity
-            top: i64 = limit if limit < here_top else here_top
-            for state in 1..<(top + 1):
-                target: i64 = state - 1 + arity
-                continue if not completable[offsets[k + 1] + target]
-                cell: i64 = offsets[k + 1] + target
-                source: f64 = forward[offsets[k] + state]
-                through: f64 = source + step
-                return [log(-1.0)] if source != unreachable and step != unreachable and (through == unreachable or through == -unreachable or through != through)
-                forward[cell] <- LogWeights::add(forward[cell], through)
-                candidate: f64 = best[best_source + state] + step
-                return [log(-1.0)] if best[best_source + state] != unreachable and step != unreachable and (candidate == unreachable or candidate == -unreachable or candidate != candidate)
-                if candidate > best[best_target + target]:
-                    best[best_target + target] <- candidate
-                    choice[cell] <- j
-    log_z: f64 = forward[offsets[m]]
-    return [] if log_z == unreachable
-    result: darray[f64] = [0.0 for _ in 0..<(1 + m + m * alphabet_size)]
-    result[0] <- log_z
-    trace: darray[i64] = [0]
-    for step in 0..<m:
-        k: i64 = m - step
-        arity: i64 = alphabet[choice[offsets[k] + trace[0]]]
-        result[k] <- arity.f64()
-        trace[0] <- trace[0] + 1 - arity
-    backward: mutable darray[f64] = [0.0 if i == (m % 2) * width else unreachable for i in 0..<(2 * width)]
-    for step in 0..<m:
-        k: i64 = m - 1 - step
-        here_top: i64 = live(k, m, max_arity)
-        next_top: i64 = live(k + 1, m, max_arity)
-        backward_here: i64 = (k % 2) * width
-        backward_next: i64 = ((k + 1) % 2) * width
-        for state in 0..<(here_top + 1):
-            backward[backward_here + state] <- unreachable
-        for j in 0..<alphabet_size:
-            arity: i64 = alphabet[j]
-            continue if arity > next_top
-            reading: f64 = log_probs[k * alphabet_size + j]
-            limit: i64 = next_top + 1 - arity
-            top: i64 = limit if limit < here_top else here_top
-            marginal: f64 =
-                for state in 1..<(top + 1) |backward, total: f64 = unreachable| -> total:
-                    target: i64 = state - 1 + arity
-                    source: f64 = forward[offsets[k] + state]
-                    continue if source == unreachable
-                    suffix: f64 = backward[backward_next + target]
-                    through: f64 = reading + suffix
-                    return [log(-1.0)] if reading != unreachable and suffix != unreachable and (through == unreachable or through == -unreachable or through != through)
-                    backward[backward_here + state] <- LogWeights::add(backward[backward_here + state], through)
-                    weighted: f64 = source + through
-                    return [log(-1.0)] if source != unreachable and through != unreachable and (weighted == unreachable or weighted == -unreachable or weighted != weighted)
-                    total <- LogWeights::add(total, weighted)
-            result[1 + m + k * alphabet_size + j] <- exp(marginal - log_z)
-    return result
+module IncrementalPartition:
+    private:
+        def known_before(tables: PartitionTables, k: i64) -> SplitWeight can[Abort.Panic]:
+            SplitWeight{state: tables.states[k], weight: tables.weights[k], others: StateRun{first: tables.bounds[2 * k], last: tables.bounds[2 * k + 1]}}
 
-# Sum-product only, retaining two state rows; no maximum or marginal tables.
+        def put(tables: PartitionTables, k: i64, split: SplitWeight) -> void can[Abort.Panic]:
+            tables.states[k] <- split.state
+            tables.weights[k] <- split.weight
+            tables.bounds[2 * k] <- split.others.first
+            tables.bounds[2 * k + 1] <- split.others.last
+
+        # Empty the row before position K. Cells outside its old bounds are empty already.
+        def clear_row(tables: PartitionTables, k: i64, states: i64) -> void can[Abort.Panic]:
+            for state in tables.bounds[2 * k]..<(tables.bounds[2 * k + 1] + 1):
+                tables.others[k * states + state] <- UNREACHABLE
+
+    public:
+        # Find the earliest changed input row without allocating a comparison array.
+        def first_change(rows: view[f64], old_rows: view[f64], selected: view[i64], old_selected: view[i64], width: i64) -> i64 can[Abort.Panic]:
+            for k in 0..<selected.len.i64():
+                return k if selected[k] != old_selected[k] or any place in k * width..<(k + 1) * width where rows[place] != old_rows[place]
+            selected.len.i64()
+
+        # Sum anew from position START, before which the tables must be current. Null where a sum loses precision,
+        # after which the tables may not be used until they are begun anew.
+        def updated(rows: ReadRows, automaton: Automaton, selected: view[i64], tables: PartitionTables, start: i64) -> (chosen: f64, others: f64)? can[Memory.Allocate, Abort.Panic]:
+            states: i64 = automaton.final.len.i64()
+            split: SplitWeight =
+                columns: SymbolColumns = Columns::prepared(automaton.alphabet, selected.len - start.usize())
+                for k in start..<selected.len.i64() |split: SplitWeight = known_before(tables, start), active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> split:
+                    clear_row(tables, k + 1, states)
+                    split <- get PriorPartition::read(rows, automaton, k, Columns::column(&columns, selected[k]), split, tables.others, k * states, (k + 1) * states, active[:]) else return null
+                    put(tables, k + 1, split)
+            PriorPartition::finished(automaton, split, tables.others, selected.len.i64() * states)

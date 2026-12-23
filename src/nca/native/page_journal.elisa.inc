@@ -409,9 +409,10 @@ module PageJournal:
                             defer block:
                                 _ = sqlite3_reset(statement)
                             if (try next_row(statement)) and visible(memory, page, statement):
-                                first: usize = payload.count
-                                payload <- try append_blob(database, statement, payload, byte_capacity)
-                                cache <- PageResidency::remember(cache, page, PageSpan{first: first, end: payload.count}, budget) can Global{Read,Write}
+                                cache <- |payload|
+                                    first: usize = payload.count
+                                    payload <- try append_blob(database, statement, payload, byte_capacity)
+                                    PageResidency::remember(cache, page, PageSpan{first: first, end: payload.count}, budget) can Global{Read,Write}
                                 true
                             else:
                                 false

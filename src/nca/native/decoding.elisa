@@ -1,33 +1,31 @@
-# Decoding of prefix-term arity sequences by the counter automaton (THEORY §21).
+# Decoding of sequences by the counter automaton of prefix terms (THEORY §21) and by weighted automata (§27).
 #
-# The state is the number of subterms still awaited, starting at 1; a symbol of arity a
-# read while n >= 1 are awaited leaves n - 1 + a, and a sequence is accepted when none
-# remain at its end. For maximum arity A, before symbol k the counter is at most
-# 1 + k * max(A - 1, 0), and it must be at most m - k to be completable.
-#
-# The sums run in linear space. Forward row k is stored unscaled and read divided by its
-# total c(k), so every step works on a row of total 1 and log Z = Σ log c(k). The backward
-# rows are divided by the same totals, so a marginal is
-# F(k, n) / c(k) · q(k, a) · B(k + 1, n - 1 + a) / c(k + 1). The most probable sequence is
-# found in log space, where it needs only additions.
-
+# The state of the counter automaton is the number of subterms still awaited, starting at 1; a symbol of arity a read
+# while n >= 1 are awaited leaves n - 1 + a, and a sequence is accepted when none remain at its end.
 include "./decoding_parts/log_weights.elisa.inc"
-extern lgamma(x: f64) -> f64
+extern fma(x: f64, y: f64, z: f64) -> f64
 extern nextafter(x: f64, y: f64) -> f64
 
+include "./decoding_parts/errors.elisa.inc"
 include "./decoding_parts/weights.elisa.inc"
-include "./decoding_parts/partitions.elisa.inc"
-include "./decoding_parts/priors.elisa.inc"
-include "./decoding_parts/cursors.elisa.inc"
+include "./decoding_parts/formats.elisa.inc"
+include "./decoding_parts/log_formats.elisa.inc"
+include "./decoding_parts/selections.elisa.inc"
 include "./decoding_parts/decisions.elisa.inc"
+include "./decoding_parts/trees.elisa.inc"
+include "./decoding_parts/cursors.elisa.inc"
+include "./decoding_parts/tails.elisa.inc"
+include "./decoding_parts/automata.elisa.inc"
+include "./decoding_parts/partitions.elisa.inc"
 include "./decoding_parts/batches.elisa.inc"
-
 include "./decoding_parts/calibration.elisa.inc"
+include "./decoding_parts/packed.elisa.inc"
 
 export pymodule decoding:
-    fn posterior_rows_valid
-    fn calibrated_risk_rows_into
-    fn calibrated_integer_risk_rows_into
+    fn posterior_rows_valid = NormalizedRows::posterior
+    fn normalized_rows_fast = NormalizedRows::fast
+    fn calibrated_risk_rows_into = CalibratedRisk::rows_into
+    fn calibrated_integer_risk_rows_into = CalibratedRisk::integer_rows_into
     fn calibrated_columns_into
     fn calibrated_columns_f32_into
     fn calibrated_probabilities_f32_into
@@ -35,63 +33,59 @@ export pymodule decoding:
     fn scaled_logit_rows_into
     fn shifted_integer_logits_into
     fn shifted_integer_rows_into
-    fn calibration_subset
+    fn calibration_subset = CalibrationSubset::matched
     fn calibration_loss_grid
     fn calibration_loss_grid_stable
-    fn weighted_decision_risk
-    fn changed_rows
-    fn tilt_weights_checked
-    fn nonnegative_arities
-    fn clamp_format_symbols
-    fn clamp_unsigned_format_symbols
-    fn observation_logs
-    fn observation_logs_into
-    fn upper_sum
-    fn lower_sum
-    fn detection_floors
-    fn pair_shares
-    fn markov_shares
-    fn combine_shares
-    fn prior_partition
-    fn valid_log_weights = LogWeights::valid
-    fn symbols_in_alphabet
-    fn normalized_rows_fast
-    fn decode
-    fn decode_log
-    fn decode_many
-    fn tail_mass_summary
-    fn tail_block_summary
-    fn initial_band_changes_scaled
-    fn format_partition
-    fn banded_format
-    fn decode_prior
-    fn prior_log_weight
-    fn prior_normalizer
-    fn prior_best
-    fn advance_ragged_log
-    fn retreat_ragged_log
-    fn scores_ragged_log
-    fn scores_ragged_with_order
-    fn trace_ragged
-    fn trace_ragged_with_order
-    fn trace_ragged_indexed
-    fn parse_tree
-    fn parse_tree_generic
-    fn valid_prefix
-    fn row_argmax
-    fn ranked_argmax_checked
-    fn ranked_argmax_indices_checked
-    fn partition_group_ids
-    fn grouped_argmax
-    fn grouped_masses
-    fn risk_shares
-    fn risk_shares_checked
-    fn risk_shares_covering
-    fn sequence_log_weight
-    fn accepted_log_weight
+    fn weighted_decision_risk = WeightedRisk::of_selected
     fn calibrated_groups
     fn calibrated_log_groups
-    fn calibrated_risk
-    fn calibrated_risk_at
-    fn calibrated_risk_for_reading
-    fn calibrated_risk_for_reading_checked
+    fn calibrated_risk = CalibratedRisk::of_largest
+    fn calibrated_risk_at = CalibratedRisk::of_class
+    fn calibrated_risk_for_reading = CalibratedRisk::of_reading
+    fn calibrated_risk_for_reading_checked = CalibratedRisk::of_reading
+    fn changed_rows = FormatSymbols::changed_rows
+    fn nonnegative_arities = FormatSymbols::nonnegative
+    fn clamp_format_symbols = FormatSymbols::clamp
+    fn clamp_unsigned_format_symbols = FormatSymbols::clamp_unsigned
+    fn observation_logs = Observations::logs
+    fn observation_logs_into = Observations::logs_into
+    fn upper_sum = RoundedSums::upper_sum
+    fn lower_sum = RoundedSums::lower_sum
+    fn detection_floors = RoundedSums::detection_floors
+    fn pair_shares = RoundedSums::pair_shares
+    fn markov_shares = RoundedSums::markov_shares
+    fn combine_shares = RoundedSums::combine_shares
+    fn valid_log_weights = LogWeights::valid
+    fn symbols_in_alphabet = SelectedSequence::in_alphabet
+    fn sequence_log_weight = SelectedSequence::log_weight
+    fn accepted_log_weight = SelectedSequence::accepted_packed
+    fn decode = Packed::format_linear
+    fn decode_log = Packed::format_log
+    fn decode_many = FormatBatch::decoded
+    fn tail_mass_summary = Packed::tail_mass
+    fn tail_block_summary = Packed::tail_blocks
+    fn initial_band_changes_scaled = Packed::initial_changes
+    fn format_partition = Packed::format_partition
+    fn banded_format = Packed::banded_format
+    fn decode_prior = Packed::weighed
+    fn prior_log_weight = Packed::prior_log_weight
+    fn prior_normalizer = Packed::prior_normalizer
+    fn prior_partition = Packed::prior_partition
+    fn prior_best = Packed::prior_best
+    fn tilt_weights_checked = Packed::tilted
+    fn advance_ragged_log = Packed::advanced
+    fn retreat_ragged_log = Packed::retreated
+    fn scores_ragged_log = Packed::scored
+    fn trace_ragged = Packed::traced_in_order
+    fn trace_ragged_indexed = Packed::traced
+    fn parse_tree = PrefixTerms::binary
+    fn parse_tree_generic = PrefixTerms::children
+    fn valid_prefix = PrefixTerms::valid
+    fn row_argmax = Decisions::row_argmax
+    fn ranked_argmax_checked = Decisions::ranked_argmax_checked
+    fn ranked_argmax_indices_checked = Decisions::ranked_argmax_indices_checked
+    fn partition_group_ids = Decisions::partition_group_ids
+    fn grouped_argmax = Decisions::grouped_argmax
+    fn grouped_masses = Decisions::grouped_masses
+    fn risk_shares = RiskShares::covering
+    fn risk_shares_covering = RiskShares::covering

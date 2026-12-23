@@ -1603,23 +1603,14 @@ def test_banded_split_falls_back_with_older_native_kernel(monkeypatch: pytest.Mo
 
 
 @pytest.mark.parametrize("alphabet", [(0, 1, 3, 10**100), (10**100, 3, 0, 1)])
-def test_split_cached_order_matches_legacy_native_kernels(alphabet: tuple[int, ...]) -> None:
+def test_split_kernels_match_the_reference_on_huge_arities(alphabet: tuple[int, ...]) -> None:
     native = decoding._NATIVE
-    if (getattr(native, "scores_ragged_with_order", None) is None
-            or getattr(native, "trace_ragged_with_order", None) is None):
-        pytest.skip("native cached-order kernels are not built")
-
-    class OlderNative:
-        def __getattr__(self, name: str) -> Any:
-            if name in ("scores_ragged_with_order", "trace_ragged_with_order", "trace_ragged_indexed"):
-                raise AttributeError(name)
-            return getattr(native, name)
-
+    if native is None:
+        pytest.skip("native decoding kernel is not built")
     rng = np.random.default_rng(291)
     rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=13))
     cursor = decoding.Split(rows, alphabet)
     assert not cursor.arities.flags.writeable
-    assert cursor._arities_ordered == (alphabet[0] == 0)
     with pytest.raises(ValueError):
         cursor.arities[0] = 0
     for k in (0, 6, 12):
@@ -1627,12 +1618,13 @@ def test_split_cached_order_matches_legacy_native_kernels(alphabet: tuple[int, .
         cursor.climb(k, rows[k])
         actual = cursor.scores(k, rows[k])
         actual_best = cursor.best(k)
-        cursor._native = OlderNative()
+        cursor._native = None
         expected = cursor.scores(k, rows[k])
         expected_best = cursor.best(k)
         cursor._native = native
         assert actual == pytest.approx(expected)
-        assert actual_best == expected_best
+        assert actual_best[0] == pytest.approx(expected_best[0])
+        assert actual_best[1] == expected_best[1]
 
 
 def test_indexed_trace_preserves_full_legacy_path_on_ties() -> None:
@@ -1649,9 +1641,9 @@ def test_indexed_trace_preserves_full_legacy_path_on_ties() -> None:
                 cursor = decoding.Split(rows, alphabet)
                 for k in {0, m // 2, m - 1}:
                     actual = cursor.best(k)
-                    expected = native.trace_ragged_with_order(
+                    expected = native.trace_ragged(
                         cursor.forward_max, cursor.backward_max, cursor.log_probs.reshape(-1),
-                        cursor.arities, cursor.low, cursor.high, cursor.offsets, k, False)
+                        cursor.arities, cursor.low, cursor.high, cursor.offsets, k)
                     assert actual == (float(expected[0]), tuple(int(a) for a in expected[1:]))
 
 

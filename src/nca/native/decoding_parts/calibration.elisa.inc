@@ -10,97 +10,93 @@ error LogitRowError:
 def rows_tile(count: usize, output: usize, width: i64) -> void error[LogitRowError]:
     raise LogitRowError.InvalidShape if width <= 0 or count == 0 or output != count or count.i64() % width != 0
 
+# The largest weight of a row, which must hold some positive mass and nothing beyond it.
+def largest_logit(row: view[f64]) -> f64 error[LogitRowError] can[Abort.Panic]:
+    maximum: f64 =
+        for value in row |maximum: f64 = UNREACHABLE| -> maximum:
+            raise LogitRowError.NoPositiveMass if value != value or value == -UNREACHABLE
+            maximum <- value if value > maximum else maximum
+    raise LogitRowError.NoPositiveMass if maximum == UNREACHABLE
+    maximum
+
 # Scale finite-or-negative-infinite rows into caller-owned binary64 storage.
 def scaled_logit_rows_into(values: view[f64], output: mutable view[f64], width: i64, temperature: f64) -> void error[LogitRowError] can[Abort.Panic]:
     try rows_tile(values.len, output.len, width)
-    raise LogitRowError.InvalidTemperature if temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
-    for row in 0..<(values.len.i64() / width):
-        base: i64 = row * width
-        maximum: f64 =
-            for j in 0..<width |maximum: f64 = log(0.0)| -> maximum:
-                value: f64 = values[base + j]
-                raise LogitRowError.NoPositiveMass if value != value or value == -log(0.0)
-                maximum <- value if value > maximum else maximum
-        raise LogitRowError.NoPositiveMass if maximum == log(0.0)
-        for j in 0..<width:
-            output[base + j] <- Temperature::difference(values[base + j], maximum, temperature)
+    raise LogitRowError.InvalidTemperature if temperature <= 0.0 or not finite(temperature)
+    for row in 0..<(values.len.i64() / width) |output|:
+        maximum: f64 = try largest_logit(values[row * width:(row + 1) * width])
+        for place in row * width..<(row + 1) * width |output|:
+            output[place] <- Temperature::difference(values[place], maximum, temperature)
+
+# Whether one integer exceeds another, both taken as unsigned where UNSIGNED says so.
+@inline(always)
+def exceeds(value: i64, other: i64, unsigned: bool) -> bool:
+    (value < 0 and other >= 0) or ((value < 0) == (other < 0) and value > other) if unsigned else value > other
+
+# How far below a row's largest integer another one lies, as a binary64 number that is zero or negative.
+@inline(always)
+def shifted_integer(value: i64, maximum: i64, unsigned: bool) -> f64:
+    minimum: i64 = -9223372036854775807 - 1
+    if unsigned and maximum < 0 and value >= 0:
+        0.0 - ((maximum - minimum).f64() + (9223372036854775807 - value).f64() + 1.0)
+    elif not unsigned and maximum > 0 and value < minimum + maximum:
+        value.f64() - maximum.f64()
+    else:
+        (value - maximum).f64()
 
 # Shift integer logits by their maximum before converting to binary64.
 # Unsigned inputs are passed as their bitwise-identical signed representation.
 def shifted_integer_rows_into(values: view[i64], output: mutable view[f64], width: i64, unsigned: bool) -> void error[LogitRowError] can[Abort.Panic]:
     try rows_tile(values.len, output.len, width)
-    minimum: i64 = -9223372036854775807 - 1
-    for row in 0..<(values.len.i64() / width):
-        base: i64 = row * width
+    for row in 0..<(values.len.i64() / width) |output|:
         maximum: i64 =
-            for j in 1..<width |maximum: i64 = values[base]| -> maximum:
-                value: i64 = values[base + j]
-                larger: bool = (value < 0 and maximum >= 0) or ((value < 0) == (maximum < 0) and value > maximum) if unsigned else value > maximum
-                maximum <- value if larger else maximum
-        for j in 0..<width:
-            value: i64 = values[base + j]
-            if unsigned and maximum < 0 and value >= 0:
-                distance: f64 = (maximum - minimum).f64() + (9223372036854775807 - value).f64() + 1.0
-                output[base + j] <- 0.0 - distance
-            elif not unsigned and maximum > 0 and value < minimum + maximum:
-                output[base + j] <- value.f64() - maximum.f64()
-            else:
-                output[base + j] <- (value - maximum).f64()
+            for value in values[row * width:(row + 1) * width] |maximum: i64 = values[row * width]| -> maximum:
+                maximum <- value if exceeds(value, maximum, unsigned) else maximum
+        for place in row * width..<(row + 1) * width |output|:
+            output[place] <- shifted_integer(values[place], maximum, unsigned)
 
 def shifted_integer_logits_into(values: view[i64], output: mutable view[f64], unsigned: bool) -> void error[LogitRowError] can[Abort.Panic]:
     try shifted_integer_rows_into(values, output, values.len.i64(), unsigned)
 
-# Find the group of a label in a small validated class list.
-def calibration_small_group(label: i64, classes: view[i64], groups: view[i64]) -> i64 can[Abort.Panic]:
-    return
-        for i in 0..<classes.len.i64() |group: i64 = -1| -> group:
-            group <- groups[i] if classes[i] == label else group
+# Which decision group each label belongs to.
+struct ClassGroups:
+    classes: view[i64]
+    groups: view[i64]
+    # The group of every label below the width, or -1; missing where there are so few classes that a search is cheaper.
+    table: darray[i64]
 
-def calibration_subset_sparse(labels: view[i64], classes: view[i64], groups: view[i64], width: i64, entries: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    for i in 0..<classes.len.i64():
-        return [-1] if classes[i] < 0 or classes[i] >= width or groups[i] < 0 or groups[i] >= entries
-        for j in 0..<i:
-            return [-1] if classes[i] == classes[j]
-    count: i64 =
-        for i in 0..<labels.len.i64() |count: i64 = 0| -> count:
-            count += 1 if calibration_small_group(labels[i], classes, groups) >= 0 else 0
-    return [-1] if count > 4611686018427387903
-    result: darray[i64] = [0 for _ in 0..<(count * 2)]
-    for i in 0..<labels.len.i64() |next: i64 = 0|:
-        group: i64 = calibration_small_group(labels[i], classes, groups)
-        if group >= 0:
-            result[next] <- i
-            result[count + next] <- group
-            next += 1
-    return result
+module CalibrationSubset:
+    private:
+        # The group of a label, or -1.
+        @inline(always)
+        def group_of(known: ClassGroups&, label: i64) -> i64 can[Abort.Panic]:
+            if known.table.count > 0:
+                known.table[label] if label >= 0 and label < known.table.count.i64() else -1
+            else:
+                column: i64 = Rows::column_of(known.classes, label)
+                known.groups[column] if column >= 0 else -1
 
-# Match held-out labels to decision groups, returning row indices followed by
-# their group labels. A single -1 reports invalid mapping metadata.
-def calibration_subset(labels: view[i64], classes: view[i64], groups: view[i64], width: i64, entries: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    return [-1] if width <= 0 or entries <= 0 or classes.len.i64() != groups.len.i64()
-    return [] if classes.len.i64() == 0
-    return calibration_subset_sparse(labels, classes, groups, width, entries) if width > 4096 and classes.len.i64() <= 16 and labels.len.i64() <= width / (2 * classes.len.i64())
-    lookup: darray[i64] = [-1 for _ in 0..<width]
-    for i in 0..<classes.len.i64():
-        index: i64 = classes[i]
-        return [-1] if index < 0 or index >= width or groups[i] < 0 or groups[i] >= entries
-        return [-1] if lookup[index] >= 0
-        lookup[index] <- groups[i]
-    count: i64 =
-        for i in 0..<labels.len.i64() |count: i64 = 0| -> count:
-            label: i64 = labels[i]
-            count += 1 if label >= 0 and label < width and lookup[label] >= 0 else 0
-    return [-1] if count > 4611686018427387903
-    result: darray[i64] = [0 for _ in 0..<(count * 2)]
-    for i in 0..<labels.len.i64() |next: i64 = 0|:
-        label: i64 = labels[i]
-        if label >= 0 and label < width and lookup[label] >= 0:
-            result[next] <- i
-            result[count + next] <- lookup[label]
-            next += 1
-    return result
+        # Null where a class or a group does not exist or a class comes twice.
+        def prepared(labels: usize, classes: view[i64], groups: view[i64], width: i64, entries: i64) -> ClassGroups? can[Memory.Allocate, Abort.Panic]:
+            return null if (any index in classes where index < 0 or index >= width) or any group in groups where group < 0 or group >= entries
+            if width > 4096 and classes.len <= 16 and labels.i64() <= width / (2 * classes.len.i64()):
+                return null if any column in 0..<classes.len where Rows::column_of(classes, classes[column]) != column.i64()
+                return ClassGroups{classes: classes, groups: groups, table: []}
+            for index, column in classes.enumerate() |table: darray[i64] = [-1 for _ in 0..<width]| -> ClassGroups{classes: classes, groups: groups, table: table}:
+                return null if table[column] >= 0
+                table[column] <- groups[index]
 
-# Preserve the decoder ABI. An empty result requests reference evaluation.
+    public:
+        # Match held-out labels to decision groups, returning row indices followed by
+        # their group labels. A single -1 reports invalid mapping metadata.
+        def matched(labels: view[i64], classes: view[i64], groups: view[i64], width: i64, entries: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            return [-1] if width <= 0 or entries <= 0 or classes.len != groups.len
+            return [] if classes.len == 0
+            known: ClassGroups = get prepared(labels.len, classes, groups, width, entries) else return [-1]
+            rows: darray[i64] = [row.i64() for row, label in labels.enumerate() if group_of(&known, label) >= 0]
+            [rows[place] if place < rows.count else group_of(&known, labels[rows[place - rows.count]]) for place in 0..<(2 * rows.count)]
+
+# The loss at each temperature. An empty result requests reference evaluation.
 def calibration_loss_grid(logits: view[f64], labels: view[i64], groups: view[i64], entries: i64, temperatures: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
     catch (Temperature::losses(logits, labels, groups, entries, temperatures, false) can[Memory.Allocate, Abort.Panic]):
         losses: losses
@@ -111,32 +107,34 @@ def calibration_loss_grid_stable(logits: view[f64], labels: view[i64], groups: v
         losses: losses
         error _: []
 
-# Risk of a selected entry under nonnegative, not necessarily normalized weights.
-# A negative result signals invalid weights, group ids or a selected index.
-def weighted_decision_risk(weights: view[f64], groups: view[i64], entries: i64, selected: i64) -> f64 can[Abort.Panic]:
-    return -1.0 if weights.len.i64() == 0 or weights.len.i64() != groups.len.i64() or entries <= 0 or selected < -1 or selected >= weights.len.i64()
-    largest, top =
-        for i in 0..<weights.len.i64() |largest: f64 = 0.0, top: i64 = 0| -> (largest, top):
-            value: f64 = weights[i]
-            return -1.0 if value != value or value < 0.0 or value == -log(0.0) or groups[i] < 0 or groups[i] >= entries
-            top <- i if value > largest else top
-            largest <- value if value > largest else largest
-    return -1.0 if largest == 0.0
-    chosen: i64 = groups[top if selected == -1 else selected]
-    total, outside =
-        for i in 0..<weights.len.i64() |total: f64 = 0.0, outside: f64 = 0.0| -> (total, outside):
-            total += weights[i]
-            outside += weights[i] if groups[i] != chosen else 0.0
-    if total != -log(0.0):
-        value: f64 = outside / total
-        return nextafter(0.0, 1.0) if value == 0.0 and outside > 0.0 else value
-    scaled_total, scaled_outside =
-        for i in 0..<weights.len.i64() |total: f64 = 0.0, outside: f64 = 0.0| -> (total, outside):
-            scaled: f64 = weights[i] / largest
-            total += scaled
-            outside += scaled if groups[i] != chosen else 0.0
-    value: f64 = (outside / largest) / scaled_total if outside != -log(0.0) else scaled_outside / scaled_total
-    return nextafter(0.0, 1.0) if value == 0.0 and outside > 0.0 else value
+module WeightedRisk:
+    private:
+        # A share of zero that some weight stands behind stays distinguishable from none.
+        def visible(share: f64, outside: f64) -> f64:
+            nextafter(0.0, 1.0) if share == 0.0 and outside > 0.0 else share
+
+        # All weight over SCALE, and the part of it outside group CHOSEN.
+        def summed(weights: view[f64], groups: view[i64], chosen: i64, scale: f64) -> (total: f64, outside: f64) can[Abort.Panic]:
+            for index, weight in weights.enumerate() |total: f64 = 0.0, outside: f64 = 0.0| -> (total, outside):
+                total += weight / scale
+                outside += weight / scale if groups[index] != chosen else 0.0
+
+    public:
+        # Risk of a selected entry under nonnegative, not necessarily normalized weights.
+        # A negative result signals invalid weights, group ids or a selected index.
+        def of_selected(weights: view[f64], groups: view[i64], entries: i64, selected: i64) -> f64 can[Abort.Panic]:
+            return -1.0 if weights.len == 0 or weights.len != groups.len or entries <= 0 or selected < -1 or selected >= weights.len.i64()
+            return -1.0 if (any weight in weights where weight != weight or weight < 0.0 or weight == -UNREACHABLE) or any group in groups where group < 0 or group >= entries
+            largest, top =
+                for index, weight in weights.enumerate() |largest: f64 = 0.0, top: i64 = 0| -> (largest, top):
+                    largest, top <- (weight, index.i64()) if weight > largest else (largest, top)
+            return -1.0 if largest == 0.0
+            plain, scaled =
+                chosen: i64 = groups[top if selected == -1 else selected]
+                plain: (total: f64, outside: f64) = summed(weights, groups, chosen, 1.0)
+                (plain, plain if plain.total != -UNREACHABLE else summed(weights, groups, chosen, largest))
+            return visible(plain.outside / plain.total, plain.outside) if plain.total != -UNREACHABLE
+            visible((plain.outside / largest) / scaled.total if plain.outside != -UNREACHABLE else scaled.outside / scaled.total, plain.outside)
 
 # Batched grouped probabilities or log probabilities in caller-owned storage.
 def calibrated_group_rows_into(logits: view[f64], groups: view[i64], output: mutable view[f64], entries: i64, temperature: f64, logarithmic: bool) -> i64 can[Memory.Allocate, Abort.Panic]:
@@ -171,91 +169,70 @@ def calibrated_groups(logits: view[f64], groups: view[i64], entries: i64, temper
 def calibrated_log_groups(logits: view[f64], groups: view[i64], entries: i64, temperature: f64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
     grouped_row(logits, groups, entries, temperature, true) can[Memory.Allocate, Abort.Panic]
 
-def risk_at_offset(logits: view[f64], groups: view[i64], base: i64, width: i64, chosen: i64, temperature: f64, largest: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    probability, possible = Temperature::outside_group(logits[base:base + width], groups, chosen, temperature, largest) can Abort.Panic
-    # Keep a possible mistake distinguishable from certain success.
-    nextafter(0.0, 1.0) if possible and probability == 0.0 else probability
+module CalibratedRisk:
+    private:
+        # The risk that the true class lies outside group CHOSEN.
+        def outside(logits: view[f64], groups: view[i64], chosen: i64, temperature: f64, largest: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            probability, possible = Temperature::outside_group(logits, groups, chosen, temperature, largest) can Abort.Panic
+            # Keep a possible mistake distinguishable from certain success.
+            nextafter(0.0, 1.0) if possible and probability == 0.0 else probability
 
-def risk_at_anchor(logits: view[f64], groups: view[i64], chosen: i64, temperature: f64, largest: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    return risk_at_offset(logits, groups, 0, logits.len.i64(), chosen, temperature, largest)
-
-# Calibrated decision risk per row, selected from the caller's reading.
-def calibrated_risk_rows_into(logits: view[f64], reading: view[f64], groups: view[i64], output: mutable view[f64], width: i64, entries: i64, temperature: f64) -> i64 can[Memory.Allocate, Abort.Panic]:
-    return -1 if width <= 0 or entries <= 0 or logits.len.i64() % width != 0
-    return -1 if groups.len.i64() != width and groups.len.i64() != 0
-    return -1 if groups.len.i64() == 0 and entries != width
-    return -1 if reading.len.i64() != logits.len.i64() or output.len.i64() != logits.len.i64() / width
-    return -1 if temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
-    for j in 0..<groups.len.i64():
-        return -1 if groups[j] < 0 or groups[j] >= entries
-    for row in 0..<output.len.i64():
-        base: i64 = row * width
-        largest, top =
-            for j in 0..<width |largest: f64 = log(0.0), top: i64 = 0| -> (largest, top):
-                value: f64 = logits[base + j]
-                order: f64 = reading[base + j]
-                return -1 if value != value or value == -log(0.0) or order != order or order < 0.0 or order == -log(0.0)
+        def largest_of(logits: view[f64]) -> f64 can[Abort.Panic]:
+            for value in logits |largest: f64 = UNREACHABLE| -> largest:
                 largest <- value if value > largest else largest
-                top <- j if order > reading[base + top] else top
-        return -1 if largest == log(0.0)
-        chosen: i64 = top if groups.len.i64() == 0 else groups[top]
-        output[row] <- risk_at_offset(logits, groups, base, width, chosen, temperature, largest)
-    return 0
 
-# Select each row using exact signed or unsigned integer weights.
-def calibrated_integer_risk_rows_into(logits: view[f64], reading: view[i64], groups: view[i64], output: mutable view[f64], width: i64, entries: i64, temperature: f64, unsigned: bool) -> i64 can[Memory.Allocate, Abort.Panic]:
-    return -1 if width <= 0 or entries <= 0 or logits.len.i64() % width != 0
-    return -1 if groups.len.i64() != width and groups.len.i64() != 0
-    return -1 if groups.len.i64() == 0 and entries != width
-    return -1 if reading.len.i64() != logits.len.i64() or output.len.i64() != logits.len.i64() / width
-    return -1 if temperature <= 0.0 or temperature != temperature or temperature == -log(0.0)
-    for j in 0..<groups.len.i64():
-        return -1 if groups[j] < 0 or groups[j] >= entries
-    for row in 0..<output.len.i64():
-        base: i64 = row * width
-        largest, top =
-            for j in 0..<width |largest: f64 = log(0.0), top: i64 = 0| -> (largest, top):
-                value: f64 = logits[base + j]
-                order: i64 = reading[base + j]
-                return -1 if value != value or value == -log(0.0) or (not unsigned and order < 0)
-                largest <- value if value > largest else largest
-                current: i64 = reading[base + top]
-                larger: bool = (order < 0 and current >= 0) or ((order < 0) == (current < 0) and order > current) if unsigned else order > current
-                top <- j if larger else top
-        return -1 if largest == log(0.0)
-        chosen: i64 = top if groups.len.i64() == 0 else groups[top]
-        output[row] <- risk_at_offset(logits, groups, base, width, chosen, temperature, largest)
-    return 0
+        # Whether rows of WIDTH logits and their readings fill OUTPUT, and every class has a group.
+        def formed(logits: usize, reading: usize, groups: view[i64], output: usize, width: i64, entries: i64, temperature: f64) -> bool can[Abort.Panic]:
+            return false if width <= 0 or entries <= 0 or logits.i64() % width != 0 or reading != logits or output.i64() != logits.i64() / width
+            return false if (groups.len.i64() != width and groups.len != 0) or (groups.len == 0 and entries != width)
+            temperature > 0.0 and finite(temperature) and all group in groups where group >= 0 and group < entries
 
-# Risk for a caller-selected class in a caller-declared partition.
-def calibrated_risk_at(logits: view[f64], groups: view[i64], entries: i64, temperature: f64, top: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    return log(-1.0) if top < 0 or top >= logits.len.i64() or groups.len.i64() != logits.len.i64()
-    largest: f64 =
-        for k in 0..<logits.len.i64() |largest: f64 = log(0.0)| -> largest:
-            largest <- logits[k] if logits[k] > largest else largest
-    return risk_at_anchor(logits, groups, groups[top], temperature, largest)
+        # The first largest entry of a reading, or -1 where it holds what is no weight.
+        def first_largest(reading: view[f64]) -> i64 can[Abort.Panic]:
+            for index, weight in reading.enumerate() |top: i64 = 0| -> top:
+                return -1 if weight < 0.0 or not finite(weight)
+                top <- index.i64() if weight > reading[top] else top
 
-# Choose from the caller's actual reading and charge its selected group.
-def calibrated_risk_for_reading_checked(logits: view[f64], reading: view[f64], groups: view[i64], entries: i64, temperature: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    return log(-1.0) if logits.len.i64() == 0 or reading.len.i64() != logits.len.i64() or groups.len.i64() != logits.len.i64()
-    return log(-1.0) if reading[0] != reading[0] or reading[0] < 0.0 or reading[0] == -log(0.0)
-    top: i64 =
-        for k in 1..<reading.len.i64() |top: i64 = 0| -> top:
-            return log(-1.0) if reading[k] != reading[k] or reading[k] < 0.0 or reading[k] == -log(0.0)
-            top <- k if reading[k] > reading[top] else top
-    largest: f64 =
-        for k in 0..<logits.len.i64() |largest: f64 = log(0.0)| -> largest:
-            largest <- logits[k] if logits[k] > largest else largest
-    return risk_at_anchor(logits, groups, groups[top], temperature, largest)
+        def first_largest_integer(reading: view[i64], unsigned: bool) -> i64 can[Abort.Panic]:
+            for index, weight in reading.enumerate() |top: i64 = 0| -> top:
+                return -1 if not unsigned and weight < 0
+                top <- index.i64() if exceeds(weight, reading[top], unsigned) else top
 
-# Retain the existing export for clients built against earlier kernels.
-def calibrated_risk_for_reading(logits: view[f64], reading: view[f64], groups: view[i64], entries: i64, temperature: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    return calibrated_risk_for_reading_checked(logits, reading, groups, entries, temperature)
+        # The risk of the entry TOP of one row, or null where the row holds no logits.
+        def row_risk(logits: view[f64], groups: view[i64], top: i64, temperature: f64) -> f64? can[Memory.Allocate, Abort.Panic]:
+            return null if top < 0 or any value in logits where value != value or value == -UNREACHABLE
+            largest: f64 = largest_of(logits)
+            return null if largest == UNREACHABLE
+            outside(logits, groups, top if groups.len == 0 else groups[top], temperature, largest)
 
-# The legacy path selects the first largest individual logit.
-def calibrated_risk(logits: view[f64], groups: view[i64], entries: i64, temperature: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
-    return log(-1.0) if logits.len.i64() == 0 or groups.len.i64() != logits.len.i64()
-    top: i64 =
-        for k in 0..<logits.len.i64() |top: i64 = 0| -> top:
-            top <- k if logits[k] > logits[top] else top
-    return risk_at_anchor(logits, groups, groups[top], temperature, logits[top])
+    public:
+        # Calibrated decision risk per row, selected from the caller's reading.
+        def rows_into(logits: view[f64], reading: view[f64], groups: view[i64], output: mutable view[f64], width: i64, entries: i64, temperature: f64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            return -1 if not formed(logits.len, reading.len, groups, output.len, width, entries, temperature)
+            for row in 0..<output.len.i64() |output|:
+                output[row] <- get row_risk(logits[row * width:(row + 1) * width], groups, first_largest(reading[row * width:(row + 1) * width]), temperature) else return -1
+            0
+
+        # Select each row using exact signed or unsigned integer weights.
+        def integer_rows_into(logits: view[f64], reading: view[i64], groups: view[i64], output: mutable view[f64], width: i64, entries: i64, temperature: f64, unsigned: bool) -> i64 can[Memory.Allocate, Abort.Panic]:
+            return -1 if not formed(logits.len, reading.len, groups, output.len, width, entries, temperature)
+            for row in 0..<output.len.i64() |output|:
+                output[row] <- get row_risk(logits[row * width:(row + 1) * width], groups, first_largest_integer(reading[row * width:(row + 1) * width], unsigned), temperature) else return -1
+            0
+
+        # Risk for a caller-selected class in a caller-declared partition.
+        def of_class(logits: view[f64], groups: view[i64], entries: i64, temperature: f64, top: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return log(-1.0) if top < 0 or top >= logits.len.i64() or groups.len != logits.len
+            outside(logits, groups, groups[top], temperature, largest_of(logits))
+
+        # Choose from the caller's actual reading and charge its selected group.
+        def of_reading(logits: view[f64], reading: view[f64], groups: view[i64], entries: i64, temperature: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            return log(-1.0) if logits.len == 0 or reading.len != logits.len
+            of_class(logits, groups, entries, temperature, first_largest(reading))
+
+        # The risk of the first largest individual logit.
+        def of_largest(logits: view[f64], groups: view[i64], entries: i64, temperature: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            top: i64 =
+                for index, value in logits.enumerate() |top: i64 = 0| -> top:
+                    top <- index.i64() if value > logits[top] else top
+            of_class(logits, groups, entries, temperature, top)
