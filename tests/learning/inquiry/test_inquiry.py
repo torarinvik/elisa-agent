@@ -636,7 +636,8 @@ def test_indexed_session_retains_native_state_and_returns_owned_results() -> Non
         assert np.all(first.votes == -1)
         assert np.all(first.view == -1)
         # What was answered holds on to nothing of the learner.
-        assert getrefcount(learner._handle) == holders
+        left = getrefcount(learner._handle)
+        assert left == holders
 
     learner.close()
     with pytest.raises(RuntimeError, match="closed"):
