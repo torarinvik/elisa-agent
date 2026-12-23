@@ -245,14 +245,14 @@ class Lesson:
 def hindsight(accesses: Iterable[Access], end: int) -> Iterator[Lesson]:
     """The lessons of a log that ends at step ``end`` (§85.2), one for each stretch between an entry's writing or
     reading and its next reading. Entries the log does not show written are taken up at their first read."""
-    uses: dict[tuple[str, int], Use] = {}
+    kernel = native.required("residency")
+    channels: dict[str, int] = {}
+    log = array("q")
     for access in accesses:
-        key = access.channel, access.address
-        use = uses.get(key)
-        if access.wrote or use is None:
-            uses[key] = Use(access.address) if access.wrote else Use(access.address).read(access.step)
-            continue
-        yield Lesson(use, use.touched, access.step - use.touched, True)
-        uses[key] = use.read(access.step)
-    for use in uses.values():
-        yield Lesson(use, use.touched, end - use.touched, False)
+        log.extend((access.step, channels.setdefault(access.channel, len(channels)), access.address, access.wrote))
+    try:
+        numbers = iter(kernel.lessons_of(log, end))
+    except kernel.LessonError as error:
+        raise ValueError("a log goes forward in time and not beyond its end") from error
+    for written, reads, *last, since, wait, known in zip(*[numbers] * 9, strict=True):
+        yield Lesson(Use(written, reads, tuple(last[:min(reads, RECALLED)])), since, wait, bool(known))

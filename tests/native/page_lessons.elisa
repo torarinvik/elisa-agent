@@ -1,0 +1,35 @@
+"""
+An Elisa program that draws lessons for keeping pages from a log, without Python. It exits with the number of the first check
+that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/public/memory/lessons.elisa"
+
+def touched(step: i64, written: i64, wrote: bool) -> PageTouch:
+    PageTouch{step: step, channel: 0, written: written, wrote: wrote}
+
+def is_lesson(lesson: PageLesson, written: i64, reads: i64, since: i64, wait: i64, known: bool) -> bool:
+    lesson.use.written == written and lesson.use.reads == reads and lesson.since == since and lesson.wait == wait and lesson.known == known
+
+# Page one is written, read at four and seven, and written again. Page two is first seen when it is read.
+def lessons_hold() -> i32 error[LessonError] can[Memory.Allocate, Abort.Panic]:
+    lessons: darray[PageLesson] =
+        log: PageTouch[5] = [touched(1, 1, true), touched(4, 1, false), touched(4, 2, false), touched(7, 1, false), touched(8, 1, true)]
+        try PageLessons::drawn(log[:], 10)
+    return 1 if lessons.count != 4
+    return 2 if not is_lesson(lessons[0], 1, 0, 1, 3, true) or not is_lesson(lessons[1], 1, 1, 4, 3, true)
+    0 if is_lesson(lessons[2], 1, 0, 1, 9, false) and is_lesson(lessons[3], 2, 1, 4, 6, false) else 3
+
+def refuses(first: i64, second: i64, end: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    log: PageTouch[2] = [touched(first, 1, true), touched(second, 1, false)]
+    catch PageLessons::drawn(log[:], end):
+        _: false
+        error _: true
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch lessons_hold():
+        failed: failed if failed != 0 else refusals_hold()
+        error _: 4
+
+def refusals_hold() -> i32 can[Memory.Allocate, Abort.Panic]:
+    0 if refuses(2, 1, 5) and refuses(1, 6, 5) and not refuses(1, 5, 5) else 5

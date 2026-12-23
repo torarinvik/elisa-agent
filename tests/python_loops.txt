@@ -73,7 +73,7 @@
 7 37 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py
 20 148 src/nca/memory/indexed_records.py
-8 30 src/nca/memory/keeping.py
+8 29 src/nca/memory/keeping.py
 3 16 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
 6 57 src/nca/memory/replay.py

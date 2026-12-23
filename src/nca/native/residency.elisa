@@ -1,4 +1,5 @@
 include "./residency.elisa.inc"
+include "./public/memory/lessons.elisa"
 
 def capture_compact(points: view[i64], sizes: view[i64], accesses: view[i64], output: mutable view[i32]) -> void error[ResidencyError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
     try Residency::capture_compact(points, sizes, accesses, output) can Global{Read,Write}
@@ -25,6 +26,17 @@ def lessons(written: view[i64], steps: view[i64], trace: view[i64], end: i64, ou
 @python_release_gil
 def lessons_compact(written: view[i64], steps: view[i64], trace: view[i32], end: i64, output: mutable view[i64]) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
     try Hindsight::lessons_compact(written, steps, trace, end, output)
+
+# The lessons of a log whose rows are a step, a channel, the step the page was written at and whether this wrote it. Each lesson
+# is a row as `lessons` writes it.
+@python_release_gil
+def lessons_of(log: view[i64], end: i64) -> darray[i64] error[LessonError] can[Memory.Allocate, Abort.Panic]:
+    lessons: darray[PageLesson] =
+        touches: darray[PageTouch] = [PageTouch{step: log[4 * row], channel: log[4 * row + 1], written: log[4 * row + 2], wrote: log[4 * row + 3] != 0} for row in 0..<log.len / 4]
+        try PageLessons::drawn(touches[:], end)
+    for lesson in lessons |rows: darray[i64] = []| -> rows:
+        row: i64[9] = [lesson.use.written, lesson.use.reads, lesson.use.last[0], lesson.use.last[1], lesson.use.last[2], lesson.use.last[3], lesson.since, lesson.wait, 1 if lesson.known else 0]
+        rows.extend(row[:])
 
 @python_release_gil
 def read_groups(steps: view[i64], trace: view[i64], output: mutable view[i64], partners: i64, share: f64, least: i64, items: i64, together: i64) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
@@ -124,5 +136,6 @@ export pymodule residency:
     fn read_groups
     fn lessons
     fn lessons_compact
+    fn lessons_of
     fn replay
     fn replay_compact

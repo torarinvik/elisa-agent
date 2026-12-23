@@ -1,0 +1,54 @@
+"""
+What a rule for keeping pages should have foretold (THEORY §85.2), drawn from a log of what was read and written, with no
+judgement or payment. From each writing or reading of a page to its next reading lies a wait, which is a lesson: how the page
+had been used, and how long it was to wait. Where the log ends first the wait was at least that long.
+"""
+include "./uses.elisa"
+include "../internal/memory.elisa"
+
+error LessonError:
+    # The log goes back in time, or on after its end.
+    Time
+
+# One reading or writing of a page, which is named by its channel and the step it was written at.
+struct PageTouch:
+    step: i64
+    channel: i64
+    written: i64
+    wrote: bool
+
+struct PageLesson:
+    channel: i64
+    use: PageUse
+    # The step from which the page waited, and for how many steps.
+    since: i64
+    wait: i64
+    # Whether it was then read. Otherwise the log ended.
+    known: bool
+
+module PageLessons:
+    public:
+        # The waits that ended in a reading, in the order of the readings, and then those that the end at step `end` cuts short,
+        # in the order in which the log first shows the pages. A page that the log does not show written is taken up at its
+        # first reading, and one written again begins anew.
+        def drawn(touches: view[PageTouch], end: i64) -> darray[PageLesson] error[LessonError] can[Memory.Allocate, Abort.Panic]:
+            ledger, ended =
+                for touch in touches |ledger: PageLedger = PageLedgers::empty(), lessons: darray[PageLesson] = [], before: i64 = -9223372036854775808| -> (ledger, lessons):
+                    raise LessonError.Time if touch.step < before or touch.step > end
+                    before <- touch.step
+                    row: i64 = PageLedgers::held_row(&ledger, touch.channel, touch.written)
+                    if row < 0:
+                        held: i64 = PageLedgers::hold(&ledger, touch.channel, touch.written, 0)
+                        PageLedgers::read(&ledger, held, touch.step) if not touch.wrote
+                    elif touch.wrote:
+                        ledger.rows[row].use <- PageUses::written_at(touch.written)
+                    else:
+                        lessons.push(lesson_of(ledger.rows[row], touch.step, true))
+                        PageLedgers::read(&ledger, row, touch.step)
+            for row in ledger.rows |lessons: darray[PageLesson] = ended| -> lessons:
+                lessons.push(lesson_of(row, end, false))
+
+    private:
+        def lesson_of(row: LedgerRow, stop: i64, known: bool) -> PageLesson can[Abort.Panic]:
+            since: i64 = PageUses::touched(row.use)
+            PageLesson{channel: row.channel, use: row.use, since: since, wait: stop - since, known: known}

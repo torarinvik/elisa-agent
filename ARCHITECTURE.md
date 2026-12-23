@@ -798,6 +798,8 @@ are internal: they move and change without notice, and no package includes them.
   adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
   `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
   A program includes one as `learned/experts.elisa`.
+  [`public/memory`](src/nca/native/public/memory) has how the pages of a memory were used (`uses.elisa`) and what a
+  rule for keeping them should have foretold (`lessons.elisa`).
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
   support, `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
@@ -4149,7 +4151,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `asking.elisa` | `asking`: the record of askings and what it says they are worth, what is learned from one's own askings and from names, and which asking an inquiry sets beside its answers (§76.13–76.23). Elisa and C callers number places, askings and sources themselves |
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
 | `wayfinding.elisa` | `planner.dynamics`, `planner.waypoints`: shortest ways over predictions, ways through learned waypoints, and what is kept of the way followed |
-| `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight_into` extracts observed and censored waits. |
+| `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight` draws the lessons of a log (`PageLessons` in `public/memory/lessons.elisa`), and `memory.hindsight_into` writes those of a packed trace. |
 | `old_stores.elisa` | `memory.legacy`: imports memory stores of the earlier format, SQLite databases of versions 1 to 4. It alone links with the system SQLite library, and is built only by name |
 | `acting.elisa` | `planner.agency`, `planner.wanting`, `planner.asked`, `planner.looking`: goals weighed by moves seen, finite-horizon worths, meaningful choice, floors with their price, and where to look. A world's functions are asked once for each question |
 | `adaptive.elisa` | `planner.horizon.AdaptivePlanner`: horizon selection, contingent search, audits and closed-loop simulation |
