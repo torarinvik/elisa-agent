@@ -25,7 +25,7 @@ def choose_test(book: HypothesisBook&, caller: py::Object, wanted: py::Object, t
         catch PythonHypotheses::test_number(caller, wanted):
             number: number
             error _: raise TestingError.Stopped
-    can TestCaller with AskedTests(tests):
+    can TestPricing with AskedTests(tests):
         return try Testing::chosen(book, wanted_number, numbers[:], now, opportunities, risk_limit)
 
 export pymodule hypotheses:

@@ -1,0 +1,206 @@
+"""
+Thinking (THEORY §76): concepts asked in turn for hypotheses and risks, until one is put out, the step is settled or the
+budget would be passed.
+
+A concept is whatever the program makes of what it knows. Asked at a step it gives an opinion: hypotheses, each with the chance
+that taking it now is right, and, where it reads them, the risk of going on and that of putting out now. A hypothesis that is
+taken is put out, unless it is an asking that can be served: then the concepts are asked again from the first with its answer.
+The program has the concepts and what a hypothesis means, and handles `Concepts`.
+"""
+
+error ThinkingError:
+    # A count or a number of the program's is out of range, or the budget is not a number from 0 on.
+    Rule
+    # The program can't go on.
+    Stopped
+    # A concept costs less than nothing or no number.
+    Cost
+    # A chance or a risk does not lie between 0 and 1.
+    Risk
+    # An opinion has no chance, or not one for each hypothesis.
+    Chances
+    # What an asking costs or may harm is not a finite number from 0 on.
+    AskingCost
+
+# Something that could be done now, by a number of the program's: to put out an answer, or to ask for something first.
+enum Hypothesis:
+    Answer(number: i64)
+    Asking(number: i64)
+
+struct Supposed:
+    hypothesis: Hypothesis
+    # The chance that taking it now is right.
+    chance: f64
+
+# What a concept holds. What it does not read stays as the concepts before it said.
+struct Opinion:
+    supposed: darray[Supposed]
+    # Whether it reads any hypotheses. One that does has at least one.
+    reads: bool = true
+    # The risk of going on and that of putting out now.
+    wait: f64? = null
+    act: f64? = null
+    # That no later concept would change what is done at this step.
+    settled: bool = false
+
+struct ThinkingRule:
+    # The risk of going on where no concept reads it.
+    wait: f64 = 1.0
+    budget: f64
+    # The most askings served in a step, and the most traversals of the concepts.
+    rounds: i64 = 4
+    passes: i64 = 1
+
+# How a step stands, with the first of the likeliest hypotheses of the last concept that read any.
+struct ThinkingState:
+    best: mutable Hypothesis?
+    chance: mutable f64
+    wait: mutable f64
+    act: mutable f64
+    asked: mutable i64
+    cost: mutable f64
+    asks: mutable i64
+    # Whether the best hypothesis is put out, and whether a concept read the risk of putting out now.
+    taken: mutable bool
+    given: mutable bool
+
+# The least chance, and a bound on the risk of going on as a multiple of that of putting out now.
+struct ThinkingBounds:
+    chance: f64 = 0.0
+    ratio: f64 = 1.0
+    # The ratio must be at most the bound, and not at least.
+    greatest: bool = false
+
+effect Concepts:
+    # What it costs to ask the concept of a place in the program's order, or null where there is none.
+    def cost(place: usize) -> f64? error[ThinkingError]
+    # Ask that concept.
+    def opinion(place: usize) -> Opinion error[ThinkingError]
+    # The bounds that a hypothesis has to meet as the step stands.
+    def bounds(state: ThinkingState&) -> ThinkingBounds error[ThinkingError]
+    # Whether a hypothesis is an asking that can be served.
+    def servable(hypothesis: Hypothesis) -> bool error[ThinkingError]
+    # Serve it with what is left of the budget, keep its answer for the concepts, and say what it cost.
+    def serve(hypothesis: Hypothesis, left: f64) -> f64 error[ThinkingError]
+
+module Thinking:
+    private:
+        # How asking a concept ended.
+        const enum Traversed of i8:
+            Asked = 0
+            Missing = 1
+            Unaffordable = 2
+
+        def fresh(state: mutable ThinkingState&) -> void:
+            state.best <- null
+            state.chance <- 0.0
+            state.act <- 1.0
+            state.taken <- false
+            state.given <- false
+
+        # A risk as a concept reads it, or as it stood.
+        def risk(read: f64?, before: f64) -> f64 error[ThinkingError]:
+            if read is value:
+                raise ThinkingError.Risk if not between(value)
+                value
+            else:
+                before
+
+        def take_hypotheses(state: mutable ThinkingState&, supposed: view[Supposed]) -> void error[ThinkingError] can[Abort.Panic]:
+            raise ThinkingError.Chances if supposed.len == 0
+            state.chance <- -1.0
+            for one in supposed |state|:
+                raise ThinkingError.Risk if not between(one.chance)
+                continue if one.chance <= state.chance
+                state.best <- one.hypothesis
+                state.chance <- one.chance
+
+        def take_risks(state: mutable ThinkingState&, opinion: Opinion&) -> void error[ThinkingError]:
+            state.wait <- try risk(opinion.wait, state.wait)
+            state.act <- try risk(opinion.act, state.act)
+            state.given <- state.given or opinion.act != null
+
+        # Asks the concept of a place and sums up the step. True where no other concept is to be asked.
+        def ended_by(state: mutable ThinkingState&, place: usize) -> bool error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
+            opinion: Opinion = try Concepts.opinion(place)
+            try take_risks(state, &opinion)
+            if opinion.reads:
+                try take_hypotheses(state, opinion.supposed[:])
+            state.act <- state.act if state.given or state.best == null else 1.0 - state.chance
+            state.taken <- state.best != null and meets(state.chance, state.wait, state.act, try Concepts.bounds(state))
+            state.taken or opinion.settled
+
+        # What is spent once the concept of a place is asked too, or why it is not.
+        def charged(state: mutable ThinkingState&, budget: f64, place: usize) -> Traversed error[ThinkingError] can[Concepts]:
+            state.cost <-
+                cost: f64 = get (try Concepts.cost(place)) else return Traversed.Missing
+                raise ThinkingError.Cost if not (cost >= 0.0)
+                return Traversed.Unaffordable if state.cost + cost > budget
+                state.cost + cost
+            state.asked <- state.asked + 1
+            Traversed.Asked
+
+        # Asks the concepts once each. True if there were any and all were asked, so that a further traversal may change
+        # the step.
+        def traverse(state: mutable ThinkingState&, budget: f64) -> bool error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
+            while true |state, place: usize = 0| -> false:
+                _ = |state|
+                    asked: Traversed = try charged(state, budget, place)
+                    return asked == Traversed.Missing and place > 0 if asked != Traversed.Asked
+                return false if try ended_by(state, place)
+                place <- place + 1
+
+        # Goes through the concepts while that may change the step, and gives how many traversals are left with the last.
+        def traverse_all(state: mutable ThinkingState&, budget: f64, passes: i64) -> i64 error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
+            while try traverse(state, budget) |state, left: i64 = passes| -> left:
+                break if left <= 1
+                left <- left - 1
+
+        # The hypothesis taken where it is an asking that can be served.
+        def asking(state: ThinkingState&) -> Hypothesis? error[ThinkingError] can[Concepts]:
+            taken: Hypothesis = get state.best else return null
+            return null if not state.taken or not (try Concepts.servable(taken))
+            taken
+
+        def cost_of(request: Hypothesis, left: f64) -> f64 error[ThinkingError] can[Concepts]:
+            cost: f64 = try Concepts.serve(request, left)
+            raise ThinkingError.AskingCost if not (cost >= 0.0) or cost - cost != 0.0
+            cost
+
+        # Serves the asking that was taken. False where none was, or no more may be served, and then nothing is put out.
+        def served(state: mutable ThinkingState&, rule: ThinkingRule) -> bool error[ThinkingError] can[Concepts]:
+            state.cost <- |state|
+                request: Hypothesis = get (try asking(state)) else return false
+                state.taken <- state.asks < rule.rounds
+                return false if not state.taken
+                state.cost + (try cost_of(request, rule.budget - state.cost))
+            state.asks <- state.asks + 1
+            fresh(state)
+            true
+
+        def think_on(state: mutable ThinkingState&, rule: ThinkingRule) -> ThinkingState error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
+            left: i64 = try traverse_all(state, rule.budget, rule.passes)
+            while try served(state, rule) |state, passes: i64 = left| -> state[0]:
+                passes <- try traverse_all(state, rule.budget, passes)
+
+    public:
+        # Whether a chance and the two risks meet the bounds.
+        def meets(chance: f64, wait: f64, act: f64, bounds: ThinkingBounds) -> bool:
+            return false if chance < bounds.chance
+            return act > 0.0 and wait <= bounds.ratio * act if bounds.greatest
+            wait >= bounds.ratio * act
+
+        def between(value: f64) -> bool:
+            value >= 0.0 and value <= 1.0
+
+        # An opinion that reads nothing.
+        def silent() -> Opinion can[Memory.Allocate]:
+            Opinion{supposed: [], reads: false}
+
+        # Thinks a step through. A hypothesis taken that is an asking is served, and the concepts are asked again from the
+        # first; past the rounds allowed it is not, and nothing is put out.
+        def think(rule: ThinkingRule) -> ThinkingState error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
+            raise ThinkingError.Rule if rule.rounds < 0 or rule.passes < 1 or not (rule.budget >= 0.0)
+            raise ThinkingError.Risk if not between(rule.wait)
+            state: mutable ThinkingState = ThinkingState{best: null, chance: 0.0, wait: rule.wait, act: 1.0, asked: 0, cost: 0.0, asks: 0, taken: false, given: false}
+            try think_on(&state, rule)
