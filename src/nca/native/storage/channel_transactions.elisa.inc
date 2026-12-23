@@ -4,6 +4,8 @@ struct ChannelStep:
     clock: u64
     batches: darray[ChannelBatch]
 
+include "./step_runs.elisa.inc"
+
 struct ChannelTransaction:
     original: PageDirectory
     clock: u64
@@ -32,8 +34,18 @@ extend IndexedPages:
                 scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
                 scan.directory
             try check_predecessor(&original, expected, shared)
+            try staged_steps(stream, original, steps, budget, staging_bytes)
+
+        # The steps on a snapshot already read, whose file the caller holds under the shared lock.
+        def staged_steps(stream: mutable void&, original: PageDirectory, steps: darray[ChannelStep]&, budget: usize, staging_bytes: usize) -> ChannelTransaction error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            initial: ChannelCatalog = try channel_catalog(stream, &original)
+            _ = |stream|
+                merged: darray[ChannelStep] = try merged_steps(stream, &original, initial, steps, budget, staging_bytes)
+                return try staged_each(stream, original, initial, &merged, budget, staging_bytes) if merged.count > 0
+            try staged_each(stream, original, initial, steps, budget, staging_bytes)
+
+        def staged_each(stream: mutable void&, original: PageDirectory, initial: ChannelCatalog, steps: darray[ChannelStep]&, budget: usize, staging_bytes: usize) -> ChannelTransaction error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             current, pending = |stream|
-                initial: ChannelCatalog = try channel_catalog(stream, &original)
                 for step in steps |stream, directory: mutable PageDirectory = original, spare: mutable darray[PageExtent] = [], catalog: mutable ChannelCatalog = initial, data: mutable darray[u8] = []| -> (directory, data):
                     raise RootError.Conflict if step.clock < directory.clock
                     frame: ChannelFrame = try planned_frame(stream, directory, catalog, &step.batches, budget, data[0:data.count])
@@ -103,24 +115,27 @@ extend IndexedPages:
             try write_frames(path, expected, transaction, &steps, budget, staging_bytes)
 
         def advance_channels_encoded(path: cstr, expected: PageReceipt, transaction: u64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8], budget: usize, staging_bytes: usize, shared: bool = false) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Conflict if not JournalLayout::valid_steps(expected.clock.i64(), names.count, limits, sizes, payload)
-            steps: darray[ChannelStep] =
-                count: usize = sizes.len / 2 / names.count
-                raise RootError.Exhausted if count > staging_bytes / 72
-                for step in 0..<count |steps: mutable darray[ChannelStep] = [], cursor: mutable i64 = 0| -> steps:
-                    clock: u64 = expected.clock + step.u64() + 1
-                    batches: darray[ChannelBatch] = |cursor|
-                        for index, limit in limits.enumerate() |changes: mutable darray[ChannelBatch] = [], cursor| -> changes:
-                            writes: darray[ChannelWrite] = |cursor|
-                                pair: usize = 2 * (step * names.count + index)
-                                size: i64 = sizes[pair]
-                                if size == -1:
-                                    []
-                                else:
-                                    key: i64 = sizes[pair + 1]
-                                    first: i64 = cursor
-                                    cursor += size + (key if key >= 0 else 0)
-                                    [ChannelWrite{address: clock - 1, bytes: payload[first:first + size], keyed: key >= 0, key: payload[first + size:cursor]}]
-                            changes.push(ChannelBatch{name: names[index][:], writes: writes, before: clock.i64() - limit + 1 if limit > 0 else 0})
-                    steps.push(ChannelStep{clock: clock, batches: batches})
+            steps: darray[ChannelStep] = try encoded_steps(expected.clock, names, limits, sizes, payload, staging_bytes)
             try write_frames(path, expected, transaction, &steps, budget, staging_bytes, shared)
+
+        # The steps after CLOCK, one for each row of length pairs, as `advance_channels_encoded` takes them.
+        def encoded_steps(clock: u64, names: darray[sview]&, limits: view[i64], sizes: view[i64], payload: view[u8], staging_bytes: usize) -> darray[ChannelStep] error[RootError] can[Memory.Allocate, Abort.Panic]:
+            raise RootError.Conflict if not JournalLayout::valid_steps(clock.i64(), names.count, limits, sizes, payload)
+            count: usize = sizes.len / 2 / names.count
+            raise RootError.Exhausted if count > staging_bytes / 72
+            for step in 0..<count |steps: mutable darray[ChannelStep] = [], cursor: mutable i64 = 0| -> steps:
+                following: u64 = clock + step.u64() + 1
+                batches: darray[ChannelBatch] = |cursor|
+                    for index, limit in limits.enumerate() |changes: mutable darray[ChannelBatch] = [], cursor| -> changes:
+                        writes: darray[ChannelWrite] = |cursor|
+                            pair: usize = 2 * (step * names.count + index)
+                            size: i64 = sizes[pair]
+                            if size == -1:
+                                []
+                            else:
+                                key: i64 = sizes[pair + 1]
+                                first: i64 = cursor
+                                cursor += size + (key if key >= 0 else 0)
+                                [ChannelWrite{address: following - 1, bytes: payload[first:first + size], keyed: key >= 0, key: payload[first + size:cursor]}]
+                        changes.push(ChannelBatch{name: names[index][:], writes: writes, before: following.i64() - limit + 1 if limit > 0 else 0})
+                steps.push(ChannelStep{clock: following, batches: batches})

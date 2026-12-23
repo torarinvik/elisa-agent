@@ -1,0 +1,183 @@
+"""
+The C interface of routed batches that a store keeps, from which the compiler also generates `elisa_agent_batches.h`.
+The library is that of `elisa_agent.h`, which describes the statuses and the rules on ownership, errors and threads.
+
+`elisa_agent_batches_create` makes a store with a configuration, a record as told below. `elisa_agent_batches_add` puts a
+batch behind the others, before a run or between two: observations end to end, where each ends, and the feedback for
+each, -1 where there is none. `number` receives the batch's number, from nought.
+
+`elisa_agent_batches_run` finds the expert libraries that the configuration names, runs the batches that wait after those
+already done, in order, at most `limit` of them unless it is negative, and gives in `done` how many the store then holds
+the results of. For each batch it chooses and asks experts for every observation, learns from the feedback, and writes the
+results and what was learned in one transaction, which is on the disk before the next batch begins. So a run that was
+stopped or killed goes on after the last batch it saved, and learns from none twice. After a refusal the batches before
+it stay done.
+
+`elisa_agent_batches_result` reads the results of a batch. `counts` receives what was spent, how many experts were asked
+and how many answers were taken, then how many observations there were and the bytes of all answers. If a buffer is too
+small for these, which must be exactly the last two, the call answers 162 and fills `counts` alone. `choices` receives the
+expert whose answer was taken for each observation, in the order of the configuration, or -1, and `lengths` that of its
+answer. Every observation has equally many of the bytes in `answers`.
+
+The configuration is little-endian. A text or a list has its length before it in four bytes, and whole and real numbers
+have eight. It holds the letters `NCAR` and a 1 of four bytes, then:
+
+    the texts of the folder of expert libraries and of the describer's library, the width of a description, the sharpness
+        of keys, the list of signals of doubt (0 given, 1 seldom, 2 stale) and how long a look lasts;
+    the list of experts, each the texts of its identity and version, its group, the group it leads to or -1, the list of
+        its given signals and the list of its keys;
+    the list of explorings, each the list of its groups and the list of rate, cap, start, trust, floor, pace and
+        opportunities;
+    the texts of the input and the output type, the list of the budget, the budget of one observation or -1, the bytes of
+        an answer, those a router may write or -1, and how many experts a group offers or -1, and last the confidence at
+        which an answer is taken.
+"""
+include "../runner/common.elisa.inc"
+include "../storage/directory.elisa.inc"
+include "../runner/indexed.elisa.inc"
+include "../runner/runtime.elisa.inc"
+include "./store_statuses.elisa.inc"
+
+# What a batch gave, as its record in the store holds it.
+struct BatchResult:
+    spent: i64
+    asked: i64
+    taken: i64
+    choices: darray[i64]
+    lengths: darray[i64]
+    answers: darray[u8]
+
+module BatchRecords:
+    # Records are built with method calls on the bytes packed so far.
+    using Packing
+
+    private:
+        const Budget: usize = 67108864
+        const Newest: u64 = 0xffffffffffffffff
+
+        # Whether each end is none before the last and the final one is that of all observations.
+        def covers(ends: view[i64], size: i64) -> bool:
+            for stop in ends |start: i64 = 0| -> start == size:
+                return false if stop < start or stop > size
+                start <- stop
+
+        def saved(path: cstr) -> PageSnapshot error[RootError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try IndexedPages::snapshot(path, Budget)
+
+        # The number behind the last batch, and behind every batch already done.
+        def following(path: cstr, store: PageSnapshot&) -> u64 error[RootError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            last: PageExtent = get (try IndexedPages::lookup(path, store, BatchChannel.Batches.u64(), Newest)) else return store.clock
+            last.address + 1 if last.address >= store.clock else store.clock
+
+    public:
+        def record_of(observations: view[u8], ends: view[i64], feedback: view[f64]) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+            raise RunnerError.Usage if feedback.len != ends.len or not covers(ends, observations.len.i64())
+            raise RunnerError.Batch if observations.len >= Packing::CountLimit or ends.len >= Packing::CountLimit
+            Packing::header(Configurations::BatchMagic).text(observations).integers(ends).numbers(feedback)
+
+        # Put a batch's record behind the others and give its number.
+        def appended(path: cstr, record: view[u8]) -> i64 error[RootError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            store: PageSnapshot = try saved(path)
+            number: u64 = try following(path, &store)
+            changes: darray[PageChange] = [PageChange{channel: BatchChannel.Batches.u64(), address: number, bytes: record}]
+            _ = try IndexedPages::advance(path, &store, store.root.transaction + 1, store.clock, &changes, Budget)
+            number.i64()
+
+        def result(path: cstr, number: u64) -> darray[u8]? error[RootError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            page: PageExtent =
+                store: PageSnapshot = try saved(path)
+                get (try IndexedPages::lookup(path, &store, BatchChannel.Results.u64(), number)) else return null
+            return null if page.address != number
+            try IndexedPages::fetched(path, page, Saving::PageBudget)
+
+        def unpacked(bytes: view[u8]) -> BatchResult error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+            spent: Unpacking::Read[i64] = try Unpacking::integer_from(bytes, try Unpacking::header_from(bytes, Saving::ResultsMagic))
+            asked: Unpacking::Read[i64] = try Unpacking::integer_from(bytes, spent.next)
+            taken: Unpacking::Read[i64] = try Unpacking::integer_from(bytes, asked.next)
+            choices: Unpacking::Read[darray[i64]] = try Unpacking::integers_from(bytes, taken.next)
+            lengths: Unpacking::Read[darray[i64]] = try Unpacking::integers_from(bytes, choices.next)
+            answers: Unpacking::Read[view[u8]] = try Unpacking::text_from(bytes, lengths.next)
+            try Unpacking::ended(bytes, answers.next)
+            raise RunnerError.Malformed if choices.value.count != lengths.value.count
+            BatchResult{spent: spent.value, asked: asked.value, taken: taken.value, choices: choices.value, lengths: lengths.value, answers: darray[u8](answers.value)}
+
+module BatchesInterface:
+    private:
+        const Shape: i32 = 20
+        const Absent: i32 = 161
+        const Small: i32 = 162
+        const Budget: usize = 67108864
+
+        def status(reason: RunnerError) -> i32:
+            match reason:
+                RunnerError.Usage: Shape
+                RunnerError.Store: 4
+                RunnerError.Malformed: 180
+                RunnerError.Configuration: 30
+                RunnerError.Folder: 31
+                RunnerError.UnknownExpert: 181
+                RunnerError.State: 182
+                RunnerError.Batch: 183
+                RunnerError.Uncertain: 5
+                RunnerError.Conflict: 3
+
+        def told(found: BatchResult, counts: mutable view[i64], choices: mutable view[i64], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 can[Abort.Panic]:
+            requires counts.len == 5
+            given: i64[5] = [found.spent, found.asked, found.taken, found.choices.count.i64(), found.answers.count.i64()]
+            for place in 0..<5:
+                counts[place] <- given[place]
+            return Small if choices.len != found.choices.count or lengths.len != choices.len or answers.len != found.answers.count
+            for place in 0..<choices.len:
+                choices[place] <- found.choices[place]
+                lengths[place] <- found.lengths[place]
+            for byte, place in found.answers.enumerate():
+                answers[byte] <- place
+            0
+
+    public:
+        def create(store: cstr, identity: u64, configuration: view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch Configurations::read(configuration):
+                _: 0
+                error reason: return status(reason)
+            changes: darray[PageChange] = [PageChange{channel: BatchChannel.Configuration.u64(), address: 0, bytes: configuration}]
+            catch IndexedPages::create(store, identity, 1, 0, &changes, Budget):
+                _: 0
+                error reason: StoreStatuses::of(reason)
+
+        def add(store: cstr, observations: view[u8], ends: view[i64], feedback: view[f64], number: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if number.len != 1
+            catch BatchRecords::record_of(observations, ends, feedback):
+                record:
+                    catch BatchRecords::appended(store, record[:]):
+                        place:
+                            number[0] <- place
+                            0
+                        error reason:
+                            StoreStatuses::of(reason)
+                error reason:
+                    status(reason)
+
+        def run(store: cstr, limit: i64, done: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Shape if done.len != 1
+            catch (Runner::run(store, limit) can Global{Read,Write}):
+                count:
+                    done[0] <- count
+                    0
+                error reason:
+                    status(reason)
+
+        def result(store: cstr, number: i64, counts: mutable view[i64], choices: mutable view[i64], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if number < 0 or counts.len != 5
+            catch BatchRecords::result(store, number.u64()):
+                page:
+                    record: darray[u8] = get page else return Absent
+                    catch BatchRecords::unpacked(record[:]):
+                        found: told(found, counts, choices, lengths, answers)
+                        error reason: status(reason)
+                error reason:
+                    StoreStatuses::of(reason)
+
+export fn elisa_agent_batches_create(store: cstr, identity: u64, configuration: view[u8]) -> i32 = BatchesInterface::create
+export fn elisa_agent_batches_add(store: cstr, observations: view[u8], ends: view[i64], feedback: view[f64], number: mutable view[i64]) -> i32 = BatchesInterface::add
+export fn elisa_agent_batches_run(store: cstr, limit: i64, done: mutable view[i64]) -> i32 = BatchesInterface::run
+export fn elisa_agent_batches_result(store: cstr, number: i64, counts: mutable view[i64], choices: mutable view[i64], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 = BatchesInterface::result

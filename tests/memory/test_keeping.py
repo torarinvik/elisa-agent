@@ -88,7 +88,8 @@ def test_an_old_entry_that_is_still_read_stays_resident_under_a_rule_that_counts
                 memory.at("seen", 0)
             memory.advance()
         misses[name] = memory.paging.misses
-        assert memory._uses.get(("seen", 0), memory._gone.get(("seen", 0))).reads == 9
+        used = memory.use("seen", 0)
+        assert used is not None and used.reads == 9
     assert misses["counting"] <= 2 < misses["recent"] == 9
 
 
@@ -172,10 +173,11 @@ def test_groups_give_partners_by_share_and_an_item_may_be_in_many() -> None:
     groups.together(["e"])
     assert set(groups.of("a")) == {"b", "c", "d"} == set(groups.of("a"))
     assert set(groups.of("b")) == {"a", "c"} and groups.of("d") == ("a",) and groups.of("e") == () == groups.of("x")
-    bounded: Groups[int] = Groups(items=10)
-    for item in range(100):
+    bounded: Groups[int] = Groups(items=10, least=1, share=0.0)
+    for item in range(4000):
         bounded.together([item, item + 1])
-    assert len(bounded._uses) == 10 and len(bounded._with) <= 10
+    assert [item for item in range(4001) if bounded.of(item)] == list(range(3991, 4001))
+    assert len(bounded._labels) <= 1100
 
 
 def test_hindsight_gives_every_wait_the_log_shows_and_marks_those_it_cuts_short(tmp_path: Path) -> None:

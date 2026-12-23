@@ -24,6 +24,17 @@ export pymodule stats:
     fn evidence_failure_bound
     fn evidence_verifier_rates
     fn evidence_verified_risk
+    fn vote_risk_independent
+    fn vote_risk_dependent
+    class Explanations = KeptExplanations
+    fn open_explanations
+    fn explanation_weights
+    fn explanation_best
+    fn explanations_spread
+    fn explanations_observe
+    fn explanations_propose
+    fn explanations_lightest
+    fn explanations_drop
     fn trust_verifies
     fn calibration_temperature
     fn ladder_begin

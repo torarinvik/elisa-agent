@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
+from nca.retention.reference import kernel
+
 
 @dataclass(frozen=True)
 class ScreenResult:
@@ -52,6 +54,12 @@ def _disjoint_pairs(cases: Sequence[tuple[Any, Any]], keys: Sequence[Hashable],
             if not bucket:
                 del pending[keys[i]]
     return pairs
+
+
+def _binary64(value: Fraction, side: float) -> float:
+    """The nearest number to a rational, or the next on the given side of it where that is not its own."""
+    nearest = float(value)
+    return nearest if Fraction(nearest) == value or (nearest < value) == (side < value) else math.nextafter(nearest, side)
 
 
 class FeasibilityScreen:
@@ -98,9 +106,9 @@ class FeasibilityScreen:
             raise ValueError("screen decision indices must increase without reuse")
         level = self.confidence / ((index + 1) * (index + 2))
         self.decisions = index + 1
-        epsilon = Fraction(tolerance)
-        threshold = next((r for r in range(1, n // 2 + 1)
-                          if math.comb(n, r) * epsilon ** r <= level), None)
+        needed = kernel().contradictions_needed(n, _binary64(Fraction(tolerance), 1.0), _binary64(self.confidence, 0.0),
+                                               index)
+        threshold = None if needed < 0 else needed
         keys = [self.key(value) for value, _ in cases]
         pairs = _disjoint_pairs(cases, keys, self.separates)
         # Runtime certificate check: endpoints are distinct and each pair

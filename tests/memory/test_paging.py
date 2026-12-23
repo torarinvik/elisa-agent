@@ -11,6 +11,7 @@ import pytest
 from nca import native
 from nca.effects import effect_scope, expert_scope
 from nca.memory import Codec, Guarded, IndexedStore, MemoryFull, MemoryRecord, Recent, Store, StoreConflict, WorkingMemory
+from nca.memory.channels import IndexedChannels
 
 JSON = Codec(lambda item: json.dumps(item).encode(), json.loads)
 BOTH = frozenset({"read", "write"})
@@ -91,8 +92,7 @@ def test_the_resident_budget_bounds_ram_and_everything_is_still_read(tmp_path: P
     assert [entry.step for entry in memory.recent("seen", 50)] == list(range(451, 501))[:-1]
 
 
-def test_failed_range_read_preserves_residency_and_pending_writes(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_range_read_preserves_residency_and_pending_writes(tmp_path: Path) -> None:
     memory = paged(tmp_path / "m.sqlite", resident=6)
     store = memory.store
     assert isinstance(store, Store)
@@ -104,15 +104,13 @@ def test_failed_range_read_preserves_residency_and_pending_writes(
         assert memory.at("seen", 0) == "x"
         counters = (memory.paging.disk_reads, memory.paging.misses)
 
-        def fail(channel: str, first: int, last: int | None = None) -> list[tuple[int, bytes]]:
-            raise OSError("range read failed")
-
-        with monkeypatch.context() as failing:
-            failing.setattr(store, "read", fail)
-            with pytest.raises(OSError, match="range read failed"):
-                memory.recent("seen", 3)
-            assert memory.paging.resident_bytes == 3 and memory.paging.resident_entries == 1
-            assert memory.at("seen", 0) == "x"
+        path = tmp_path / "m.sqlite"
+        path.rename(tmp_path / "away")
+        with pytest.raises(OSError):
+            memory.recent("seen", 3)
+        assert memory.paging.resident_bytes == 3 and memory.paging.resident_entries == 1
+        assert memory.at("seen", 0) == "x"
+        (tmp_path / "away").rename(path)
         assert memory.at("seen", 2) == "pending"
         assert (memory.paging.disk_reads, memory.paging.misses) == counters
     finally:
@@ -301,7 +299,7 @@ def test_paged_snapshots_pins_duplicate_writes_and_resident_limit(tmp_path: Path
     again.store.close()
 
 
-def test_key_index_tracks_only_live_plain_entries_and_paged_drafts(tmp_path: Path) -> None:
+def test_a_key_finds_a_pinned_entry_until_it_is_released(tmp_path: Path) -> None:
     memory = paged(tmp_path / "m.sqlite", capacity=2)
     assert isinstance(memory.store, Store)
     for channel in ("seen", "plain"):
@@ -312,12 +310,10 @@ def test_key_index_tracks_only_live_plain_entries_and_paged_drafts(tmp_path: Pat
         for channel in ("seen", "plain"):
             memory.write(channel, step, key=b"k" if step == 1 else bytes([step]))
         memory.advance()
-    assert not memory._keys["seen"] and len(memory._keys["plain"]) == 2
     for channel in ("seen", "plain"):
         assert memory.newest(channel, b"k") == 0
         memory.release(channel, 0)
         assert memory.newest(channel, b"k") is None
-    assert len(memory._key_at) == 1
     memory.store.close()
 
 
@@ -331,8 +327,9 @@ def test_empty_pages_obey_the_entry_limit(tmp_path: Path, slots: int) -> None:
             memory.write("seen", b"")
             memory.advance()
             assert memory.at("seen", 0) == b""
-            assert len(memory._uses) == len(memory._resident) == memory.paging.resident_entries <= slots
-            assert memory.paging.resident_bytes == 0 and len(memory._gone) <= 4
+            recalled = sum(memory.use("seen", past) is not None for past in range(step + 1))
+            assert memory.paging.resident_entries <= slots and memory.paging.resident_bytes == 0
+            assert recalled <= memory.paging.resident_entries + 4
         assert memory.at("seen", 79) == b""
     finally:
         store.close()
@@ -500,21 +497,21 @@ def test_prefetch_reads_distinct_points_from_one_directory(tmp_path: Path, monke
     store = Store(tmp_path / "pages", capacity_bytes=100)
     store.write([("seen", 0, b"", None), ("seen", 2, b"two", b"k"), ("seen", 9, b"nine", None)], 9)
     calls: list[int] = []
-    select = store.store._kernel.read_selection
+    select = store._kernel.read_selection
 
     def counted(*args: object) -> object:
         calls.append(1)
         return select(*args)
 
-    monkeypatch.setattr(store.store._kernel, "read_selection", counted)
+    monkeypatch.setattr(store._kernel, "read_selection", counted)
     assert store.read_some("seen", []) == []
     assert store.read_some("seen", [9, -1, 0, 1, 9, 5]) == [(0, b""), (9, b"nine")]
     assert calls == [1]
     with pytest.raises(ValueError):
         store.read_some("seen", [0, 1 << 63])
-    old = store.store.inspect()
+    exact = IndexedChannels(store.store)
     store.write([("seen", 10, b"ten", None)], 10)
     with pytest.raises(StoreConflict):
-        store.store._read_some(old, "seen", [9, 10])
+        exact.read_some("seen", [9, 10])
     assert store.read_some("seen", [10, 2]) == [(2, b"two"), (10, b"ten")]
     store.close()

@@ -195,6 +195,10 @@ extend IndexedPages:
                     try StoreRecovery::matched(stream, requested, transaction, payload)
                 else:
                     try StoreRecovery::verified_base(stream)
+            try directory_header(stream, base, budget)
+
+        # The directory of a root whose manifest is whole.
+        def directory_header(stream: mutable void&, base: CheckpointBase, budget: usize) -> DirectoryHeader error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             root: StoreRoot = base.root
             raise RootError.Corrupt if root.length < 16
             raise RootError.Exhausted if root.length > budget.u64()

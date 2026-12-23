@@ -38,6 +38,15 @@ empty=$(kept '{"effects":[],"exports":null,"kind":"composite","members":[],"name
 for value in 1 2; do
     kept "{\"claim\":{\"value\":$value},\"claim_kind\":\"claim\",\"issuer\":\"ed25519:$key\",\"kind\":\"attestation\",\"signature\":\"$signature\",\"subject\":\"$empty\"}" > /dev/null
 done
+# What issuers say of the first expert: how it did on a benchmark, that it never fails, and that an output was refuted.
+says() {
+    kept "{\"claim\":{$3},\"claim_kind\":\"$1\",\"issuer\":\"$2\",\"kind\":\"attestation\",\"signature\":\"\",\"subject\":\"$first\"}" > /dev/null
+}
+says evaluation examiner "\"benchmark\":\"example.benchmark\",\"identity\":\"$first\",\"outcomes\":\"1101\""
+says evaluation agreeing "\"benchmark\":\"example.benchmark\",\"identity\":\"$first\",\"outcomes\":\"1101\""
+says evaluation rival "\"benchmark\":\"example.benchmark\",\"identity\":\"$first\",\"outcomes\":\"1111\""
+says exact prover "\"identity\":\"$first\",\"reason\":\"by construction\""
+says purity examiner "\"checked\":9,\"identity\":\"$first\",\"mismatches\":1"
 cat > "$folder/agent.lock" <<LOCK
 {
   "elisa-agent-lock": 1,

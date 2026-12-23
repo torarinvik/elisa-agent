@@ -42,6 +42,10 @@ message and the signature, whose ends are in `ends`. Believe a claim of another
 scheme only if you have verified its signature yourself. Where a text is too small these calls
 answer 21 and still tell its size.
 
+The `memory` calls keep an agent's working memory, in a store or without one, and are
+described in `memory.elisa.inc`. The `record` calls keep records with their sources in a store, and `store_check`
+and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says.
+
 Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
 described in the files of those names beside this one, and statistics for
 reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
@@ -49,11 +53,13 @@ reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
 The `loop` calls run an agent and the `route` calls find and follow routes, as
 `loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
 the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
-its decoding of sequences and priors over them, and `elisa_agent_causes.h` its
-causal models.
+its decoding of sequences and priors over them, `elisa_agent_causes.h` its
+causal models, `elisa_agent_choosing.h` which experts to ask in what order, and
+`elisa_agent_retention.h` what governs whether something may change; `elisa_agent_batches.h` runs routed batches
+that a store keeps, and `elisa_agent_blocks.h` keeps blocks and vectors in folders.
 
-Ownership. The library keeps memory between calls only for an opened learner or
-space of programs, until it is closed, and for expert libraries it has loaded,
+Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
+learner, until it is closed, and for expert libraries it has loaded,
 as many as `experts_keep` allows. It keeps no other open file. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
@@ -72,8 +78,8 @@ success. Running out of memory ends the process, as everywhere in Elisa.
 
 Threads. Calls on different stores and notes may run at the same time on any
 threads. Several processes and threads may use one store, which receipts and a
-file lock keep consistent. A note, a learner, a space of programs and a
-loop take one call at a time each. Calls that load or ask expert libraries
+file lock keep consistent. A note, a memory, a learner, a space of programs and
+a loop take one call at a time each. Calls that load or ask expert libraries
 wait for each other within a process.
 
 Compatibility. `elisa_agent_abi_version` is 1 for every library with this
@@ -85,8 +91,12 @@ include "../storage/channel_writes.elisa.inc"
 include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
+include "./store_statuses.elisa.inc"
+include "./memory.elisa.inc"
+include "./records.elisa.inc"
 include "./statistics.elisa.inc"
 include "./judgement.elisa.inc"
+include "./evaluations.elisa.inc"
 include "./ladder.elisa.inc"
 include "./asking.elisa.inc"
 include "../packages/interface.elisa.inc"
@@ -115,18 +125,7 @@ module AgentInterface:
         const Budget: usize = 0x7fffffffffffffff
 
         def storing(reason: RootError) -> i32:
-            match reason:
-                RootError.Corrupt: 1
-                RootError.Unsupported: 2
-                RootError.Conflict: 3
-                RootError.Storage: 4
-                RootError.Uncertain: 5
-                RootError.Exhausted: 6
-                RootError.Capacity: 7
-                RootError.RetainedParent: 8
-                RootError.MissingParent: 9
-                RootError.DigestMismatch: 10
-                RootError.SupersessionType: 11
+            StoreStatuses::of(reason)
 
         def noting(reason: ChannelError) -> i32:
             match reason:
@@ -224,6 +223,26 @@ module AgentInterface:
                 129: "no sequence of this length has any weight"
                 130: "the sums are too large to be compared"
                 131: "the weights are too large, and what they share cannot be taken off exactly"
+                160: "the channel has an entry at this step already, or holds records"
+                161: "the memory holds nothing there"
+                162: "the memory lent is too small: the sizes say what is needed"
+                163: "the scratchpad holds as many notes as it may"
+                164: "the name is taken, and what is recorded under one is not changed"
+                165: "nothing has this name"
+                166: "an expert reads the block"
+                167: "the folder's log holds a line that no library wrote"
+                168: "a name is not UTF-8"
+                170: "a trusted case was given with another answer before"
+                171: "there is no room for so many cases"
+                172: "no number of cases is known to show so small a chance"
+                173: "no explanation, not even the open one, allows the observation"
+                174: "no trusted issuer evaluated this expert on this benchmark"
+                175: "trusted evaluations of this expert on this benchmark differ"
+                176: "the folder of objects could not be read, or holds what no store writes"
+                180: "a record is cut short, or of another kind or version"
+                181: "a configured expert is not in the folder, or cannot be asked for this"
+                182: "what the store learned belongs to another configuration, or its numbers do not follow"
+                183: "a batch failed: an expert was not available or broke its contract"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

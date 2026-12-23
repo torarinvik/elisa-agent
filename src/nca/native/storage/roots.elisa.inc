@@ -19,6 +19,8 @@ error RootError:
     MissingParent
     DigestMismatch
     SupersessionType
+    # A page was meant for a channel of records, or for an address that has one.
+    Refused
 
 struct StoreRoot:
     store: u64

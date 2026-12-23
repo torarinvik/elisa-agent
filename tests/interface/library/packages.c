@@ -7,7 +7,8 @@
 
 #include "elisa_agent.h"
 
-enum { REFERENCE = 71, SHAPE = 20, FULL = 21, FOLDER = 60, FILES = 61, DIGEST = 62, MISSING = 65, LISTING = 67, KIND = 68, MANIFEST = 70, UNSIGNED = 71 };
+enum { REFERENCE = 71, SHAPE = 20, FULL = 21, FOLDER = 60, FILES = 61, DIGEST = 62, MISSING = 65, LISTING = 67, KIND = 68, MANIFEST = 70, UNSIGNED = 71,
+       SMALL = 162, UNKNOWN = 174, DIFFER = 175 };
 
 #define REQUIRE(condition)                                          \
     do {                                                            \
@@ -46,6 +47,27 @@ static void damaged(const char *path, const char *folder, int32_t expected) {
     ANSWERS(0, listed(folder, texts, sizeof texts, rows, counts));
 }
 
+/* What issuers say of an expert, in the claims that package.sh writes. */
+static void evaluated(const char *folder, const uint8_t *expert) {
+#define BENCHMARK BYTES("example.benchmark")
+    char store[1024];
+    uint8_t outcomes[4];
+    uint64_t size;
+    uint32_t held[2];
+    snprintf(store, sizeof store, "%s/store", folder);
+    ANSWERS(0, elisa_agent_evidence_outcomes(store, expert, REFERENCE, BENCHMARK, BYTES("examiner\0agreeing\0"), 0, outcomes, 4, &size, 1));
+    REQUIRE(size == 4 && memcmp(outcomes, "\1\1\0\1", 4) == 0);
+    ANSWERS(SMALL, elisa_agent_evidence_outcomes(store, expert, REFERENCE, BENCHMARK, BYTES("examiner\0"), 0, outcomes, 3, &size, 1));
+    ANSWERS(DIFFER, elisa_agent_evidence_outcomes(store, expert, REFERENCE, BENCHMARK, BYTES("examiner\0rival\0"), 0, outcomes, 4, &size, 1));
+    ANSWERS(UNKNOWN, elisa_agent_evidence_outcomes(store, expert, REFERENCE, BYTES("another"), BYTES("examiner\0"), 0, outcomes, 4, &size, 1));
+    ANSWERS(UNKNOWN, elisa_agent_evidence_outcomes(store, expert, REFERENCE, BENCHMARK, BYTES("examiner\0"), 1, outcomes, 4, &size, 1));
+    ANSWERS(SHAPE, elisa_agent_evidence_outcomes(store, expert, REFERENCE, BENCHMARK, BYTES("examiner"), 0, outcomes, 4, &size, 1));
+    ANSWERS(0, elisa_agent_evidence_attested(store, expert, REFERENCE, BYTES("examiner\0"), 0, held, 2));
+    REQUIRE(held[0] == 0 && held[1] == 1);
+    ANSWERS(0, elisa_agent_evidence_attested(store, expert, REFERENCE, BYTES("prover\0"), 0, held, 2));
+    REQUIRE(held[0] == 1 && held[1] == 0);
+}
+
 int main(int count, char **arguments) {
     REQUIRE(count == 2);
     const char *folder = arguments[1];
@@ -55,7 +77,7 @@ int main(int count, char **arguments) {
     uint64_t counts[3], size, ends[4];
 
     ANSWERS(0, listed(folder, texts, sizeof texts, rows, counts));
-    REQUIRE(counts[0] == 1 && counts[1] == 7 + 0 + 1 + REFERENCE && counts[2] == 7);
+    REQUIRE(counts[0] == 1 && counts[1] == 7 + 0 + 1 + REFERENCE && counts[2] == 12);
     REQUIRE(rows[0] == 0 && rows[1] == 7 && rows[2] == 7 && rows[3] == 8 && rows[4] == 8 + REFERENCE);
     REQUIRE(memcmp(texts, "example1sha256:", 15) == 0);
     memcpy(package, texts + 8, REFERENCE);
@@ -70,6 +92,7 @@ int main(int count, char **arguments) {
     ANSWERS(0, elisa_agent_package_experts(folder, package, REFERENCE, experts, sizeof experts, &size, 1));
     REQUIRE(size == sizeof experts);
     ANSWERS(SHAPE, elisa_agent_package_experts(folder, package, REFERENCE, experts, sizeof experts, &size, 0));
+    evaluated(folder, experts);
     ANSWERS(0, elisa_agent_package_object(folder, experts, REFERENCE, data, sizeof data, &size, 1));
     REQUIRE(size > 0 && memcmp(data, "{\"arguments\":", 13) == 0);
     ANSWERS(MISSING, elisa_agent_package_object(folder, BYTES("sha256:../../agent.lock"), data, sizeof data, &size, 1));

@@ -1,0 +1,247 @@
+"""
+Choosing for Python: keys and chances, the allowance for exploring, the experts that wait to be asked, and what is
+remembered of each. Experts, actions and things are numbers here, whose names Python keeps.
+"""
+include "./choosing/keys.elisa.inc"
+include "./choosing/allowances.elisa.inc"
+include "./choosing/waiting.elisa.inc"
+include "./choosing/tallies.elisa.inc"
+
+struct KeptKeys:
+    memory: owned region
+    state: mutable KeyBook @memory
+
+struct KeptAllowance:
+    memory: owned region
+    state: mutable AllowanceBook @memory
+
+struct KeptLine:
+    memory: owned region
+    state: mutable WaitingLine @memory
+
+struct KeptPay:
+    memory: owned region
+    state: mutable PayBook @memory
+
+struct KeptLooks:
+    memory: owned region
+    state: mutable LookBook @memory
+
+struct KeptScores:
+    memory: owned region
+    state: mutable ScoreBook @memory
+
+struct KeptPractice:
+    memory: owned region
+    state: mutable PracticeBook @memory
+
+error ChoosingError:
+    # Numbers that are not finite, or not as many as the others.
+    Shape
+    # A proposal gives up more than the allowance covers.
+    Allowance
+
+module ChoosingRows:
+    public:
+        const Columns: usize = 5
+
+        # The actions of rows of usefulness, knowledge, cost, risk and harm.
+        def offers(rows: view[f64]) -> darray[ActionOffer] error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+            raise ChoosingError.Shape if rows.len % Columns != 0
+            for place in 0..<(rows.len / Columns) |offers: darray[ActionOffer] = []| -> offers:
+                row: view[f64] = rows[Columns * place:Columns * (place + 1)]
+                offers.push(ActionOffer{usefulness: row[0], knowledge: row[1], cost: row[2], risk: row[3], harm: row[4]})
+
+def open_keys(sharpness: f64) -> KeptKeys can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptKeys{memory: move memory, state: KeyBooks::empty(sharpness)}
+
+def add_key(kept: mutable KeptKeys&, owner: i64, key: view[f64]) -> void error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    raise ChoosingError.Shape if owner < 0 or not KeyBooks::fits(&kept.state, key)
+    KeyBooks::added(&kept.state, owner, key)
+
+def key_count(kept: KeptKeys&) -> usize:
+    kept.state.owners.count
+
+# The chance of each expert, -1 being one without a key.
+def chances(kept: KeptKeys&, experts: view[i64], description: view[f64]) -> darray[f64] error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    raise ChoosingError.Shape if not KeyBooks::fits(&kept.state, description)
+    KeyBooks::chances(&kept.state, experts, description)
+
+def open_allowance(rate: f64, cap: f64, floor: f64, pace: f64, start: f64, trust: f64, signals: usize) -> KeptAllowance can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptAllowance{memory: move memory, state: Allowances::empty(AllowanceTerms{rate: rate, cap: cap, floor: floor, pace: pace}, start, trust, signals)}
+
+# What is left, what was given up in all, and how far each signal is trusted.
+def allowance_state(kept: KeptAllowance&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+    for trust in kept.state.trust |state: darray[f64] = [kept.state.allowance, kept.state.given_up]| -> state:
+        state.push(trust)
+
+def offer_worth(usefulness: f64, knowledge: f64, cost: f64, risk: f64, harm: f64, opportunities: f64) -> f64:
+    Allowances::worth(ActionOffer{usefulness: usefulness, knowledge: knowledge, cost: cost, risk: risk, harm: harm}, opportunities)
+
+def worthiest(rows: view[f64], opportunities: f64, risk_limit: f64) -> i64 error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    offers: darray[ActionOffer] = try ChoosingRows::offers(rows)
+    Allowances::worthiest(offers[:], opportunities, risk_limit)
+
+def propose(kept: KeptAllowance&, rows: view[f64], signals: view[f64], opportunities: f64, risk_limit: f64) -> ActionChoice error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    offers: darray[ActionOffer] = try ChoosingRows::offers(rows)
+    raise ChoosingError.Shape if signals.len != offers.count * kept.state.trust.count
+    Allowances::proposed(&kept.state, offers[:], signals, opportunities, risk_limit)
+
+def covers(kept: KeptAllowance&, gap: f64) -> bool:
+    Allowances::covers(&kept.state, gap)
+
+def commit(kept: mutable KeptAllowance&, gap: f64) -> void error[ChoosingError]:
+    raise ChoosingError.Allowance if not Allowances::covers(&kept.state, gap)
+    Allowances::committed(&kept.state, gap)
+
+def pay_signals(kept: mutable KeptAllowance&, gap: f64, estimate: f64, shares: view[f64], payment: f64) -> void error[ChoosingError] can[Abort.Panic]:
+    raise ChoosingError.Shape if shares.len != kept.state.trust.count
+    Allowances::paid(&kept.state, gap, estimate, shares, payment)
+
+def open_line() -> KeptLine can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptLine{memory: move memory, state: WaitingLines::empty()}
+
+# The places of experts in the order of asking.
+def ranked(chances: view[f64], costs: view[f64]) -> darray[i64] error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    raise ChoosingError.Shape if chances.len != costs.len
+    WaitingLines::ranked(chances, costs)
+
+# For experts in the order of asking, what each is worth asked first instead, as rows of offers, and the costs it saves.
+def out_of_turn(chances: view[f64], costs: view[f64], rows: mutable view[f64], saved: mutable view[f64]) -> void error[ChoosingError] can[Abort.Panic]:
+    raise ChoosingError.Shape if chances.len != costs.len or saved.len != chances.len or rows.len != ChoosingRows::Columns * chances.len
+    WaitingLines::out_of_turn(chances, costs, rows, saved)
+
+def clear_line(kept: mutable KeptLine&) -> void can[Memory.Allocate]:
+    WaitingLines::cleared(&kept.state)
+
+def lead(kept: mutable KeptLine&, chance: f64, situation: i64, names: view[i64], chances: view[f64], costs: view[f64], proposed: bool) -> i64 error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    raise ChoosingError.Shape if chances.len != names.len or costs.len != names.len
+    offers: darray[WaitingOffer] = [WaitingOffer{name: name, chance: chances[place], cost: costs[place]} for place, name in names.enumerate()]
+    WaitingLines::led(&kept.state, chance, situation, offers[:], proposed)
+
+# Whose turn it is.
+def next_turn(kept: mutable KeptLine&) -> darray[OfferTurn] can[Memory.Allocate, Abort.Panic]:
+    [WaitingLines::following(&kept.state)]
+
+# Ask the offer that a branch proposed out of turn. Gives whether its expert was not asked in this situation yet.
+def take_turn(kept: mutable KeptLine&, branch: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    WaitingLines::taken(&kept.state, branch)
+
+def open_pay() -> KeptPay can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptPay{memory: move memory, state: PayBooks::empty()}
+
+def note_paid(kept: mutable KeptPay&, number: i64, paid: f64) -> void can[Memory.Allocate, Abort.Panic]:
+    PayBooks::noted(&kept.state, number, paid)
+
+def belief(kept: KeptPay&, number: i64) -> f64 can[Abort.Panic]:
+    PayBooks::belief(&kept.state, number)
+
+def judge_step(kept: mutable KeptPay&, paid: f64) -> void:
+    PayBooks::judged(&kept.state, paid)
+
+def found_worth(kept: KeptPay&, share: f64, saved: f64, cost: f64, opportunities: f64) -> f64:
+    PayBooks::found_worth(&kept.state, share, saved, cost, opportunities)
+
+def open_looks() -> KeptLooks can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptLooks{memory: move memory, state: LookBooks::empty()}
+
+def note_look(kept: mutable KeptLooks&, number: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    LookBooks::noted(&kept.state, number)
+
+def look_step(kept: KeptLooks&) -> i64:
+    kept.state.step
+
+# How often each thing was looked at and when it last was, one after another.
+def look_rows(kept: KeptLooks&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for row in kept.state.rows |columns: darray[i64] = []| -> columns:
+        columns.push(row.times)
+        columns.push(row.last)
+
+def seldom(kept: KeptLooks&, number: i64) -> f64 can[Abort.Panic]:
+    LookBooks::seldom(&kept.state, number)
+
+def stale(kept: KeptLooks&, number: i64, lasting: f64) -> f64 can[Abort.Panic]:
+    LookBooks::stale(&kept.state, number, lasting)
+
+def open_scores(width: usize) -> KeptScores can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptScores{memory: move memory, state: ScoreBooks::empty(width)}
+
+def note_score(kept: mutable KeptScores&, number: i64, score: f64) -> void can[Memory.Allocate, Abort.Panic]:
+    ScoreBooks::noted(&kept.state, number, score)
+
+# Below nought where a thing has too few scores.
+def progress(kept: KeptScores&, number: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
+    ScoreBooks::progress(&kept.state, number)
+
+def open_practice() -> KeptPractice can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptPractice{memory: move memory, state: PracticeBooks::empty()}
+
+def begin_turn(kept: mutable KeptPractice&, back: i64) -> bool:
+    PracticeBooks::begun(&kept.state, back)
+
+def practice_turn(kept: KeptPractice&) -> i64:
+    kept.state.turn
+
+def neglected(kept: KeptPractice&, numbers: view[i64]) -> usize can[Abort.Panic]:
+    PracticeBooks::neglected(&kept.state, numbers)
+
+def fastest(speeds: view[f64], costs: view[f64]) -> usize can[Abort.Panic]:
+    PracticeBooks::fastest(speeds, costs)
+
+def practised(kept: mutable KeptPractice&, number: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    PracticeBooks::practised(&kept.state, number)
+
+export pymodule choosing:
+    class Keys = KeptKeys
+    class Allowance = KeptAllowance
+    class Line = KeptLine
+    class Pay = KeptPay
+    class Looks = KeptLooks
+    class Scores = KeptScores
+    class Practice = KeptPractice
+    fn open_keys
+    fn add_key
+    fn key_count
+    fn chances
+    fn open_allowance
+    fn allowance_state
+    fn offer_worth
+    fn worthiest
+    fn propose
+    fn covers
+    fn commit
+    fn pay_signals
+    fn open_line
+    fn ranked
+    fn out_of_turn
+    fn clear_line
+    fn lead
+    fn next_turn
+    fn take_turn
+    fn open_pay
+    fn note_paid
+    fn belief
+    fn judge_step
+    fn found_worth
+    fn open_looks
+    fn note_look
+    fn look_step
+    fn look_rows
+    fn seldom
+    fn stale
+    fn open_scores
+    fn note_score
+    fn progress
+    fn open_practice
+    fn begin_turn
+    fn practice_turn
+    fn neglected
+    fn fastest
+    fn practised

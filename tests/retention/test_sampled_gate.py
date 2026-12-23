@@ -57,13 +57,13 @@ def test_seeded_admission_order_survives_withdrawal_and_replay(
         stream.shuffle(incoming)
         expected.extend(incoming)
         sampled.add((claim,))
-        assert sampled._pools["route"] == expected
+        assert list(sampled.record_refs(drawn=False)) == [key for key, _ in expected]
     sampled.withdraw(refs[::3])
     expected = [case for case in expected if case[0] not in refs[::3]]
     incoming = [(key, "1") for key in refs[::3]]
     stream.shuffle(incoming)
     sampled.add((retained("route", refs, (True,) * len(refs)),))
-    assert sampled._pools["route"] == expected + incoming
+    assert list(sampled.record_refs(drawn=False)) == [key for key, _ in expected + incoming]
 
 
 def test_required_cases_preserves_minimal_sizes_on_ordinary_levels() -> None:
@@ -210,12 +210,12 @@ def test_sample_size_covers_extreme_binary64_levels_and_exact_ceiling(
     from decimal import Decimal, localcontext
     from fractions import Fraction
     from nca.native import load
-    from nca.retention import sampled
 
     kernel = getattr(load("stats"), "negative_log_upper", None)
-    if native and kernel is None:
+    if native and (kernel is None or load("retaining") is None):
         pytest.skip("native logarithm helper unavailable or disabled")
-    monkeypatch.setattr(sampled, "_LOG_UPPER", kernel if native else None)
+    if not native:
+        monkeypatch.setenv("NCA_NATIVE", "0")
     levels = (math.nextafter(1.0, 0.0), 0.05, 1e-300, 1e-320, math.ulp(0.0))
     tolerances = (math.nextafter(1.0, 0.0), 0.05, 1e-320, math.ulp(0.0))
     pairs = [(tolerance, level) for tolerance in tolerances for level in levels]
@@ -289,29 +289,19 @@ def test_decision_indices_must_be_nonnegative_integers(index: object) -> None:
         decision_level(0.05, cast(int, index))
 
 
-def test_sampled_routes_use_conservative_family_allocation(
-        memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sampled_routes_use_conservative_family_allocation(memory: Memory) -> None:
     from fractions import Fraction
-    from nca.retention import sampled as module
     from nca.stats import family_audit_alpha
 
     store, refs = memory
     claims = tuple(retained(str(i), refs[40*i:40*(i+1)], (True,) * 40) for i in range(3))
     instance = SampledGate(store, claims, {"lab"}, tolerance=0.5, confidence=0.05,
                            seed=7, max_cases=1000)
-    seen: list[float] = []
-    original = module.required_cases
-
-    def capture(tolerance: float, level: float) -> int:
-        seen.append(level)
-        return original(tolerance, level)
-
-    monkeypatch.setattr(module, "required_cases", capture)
-    for index in range(2):
-        assert instance.decide(["0", "1", "2"], lambda identity, record, baseline: False).accepted
-        exact = Fraction(0.05) / ((index + 1) * (index + 2))
-        assert 3 * Fraction(seen[index]) <= exact
-        assert seen[index] == family_audit_alpha(decision_level(0.05, index), 3)
+    seen = [family_audit_alpha(decision_level(0.05, index), 3) for index in range(2)]
+    for index, level in enumerate(seen):
+        decision = instance.decide(["0", "1", "2"], lambda identity, record, baseline: False)
+        assert decision.accepted and decision.index == index and decision.cases == required_cases(0.5, level)
+        assert 3 * Fraction(level) <= Fraction(0.05) / ((index + 1) * (index + 2))
     assert seen[1] < decision_level(0.05, 1) / 3  # Raw division rounds this witness upward.
 
 

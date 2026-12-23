@@ -12,6 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
+from nca.retention.reference import kernel
 from nca.retention.sampled import required_cases
 from nca.stats import certified_cutoff
 
@@ -78,24 +79,25 @@ def loss_test(sample: Callable[[int], Sequence[T] | None], agree: Callable[[T], 
     validate_batch_limit(batch_limit)
     if type(max_errors) is not int or not 0 <= max_errors < cases:
         raise ValueError("error cutoff must be an integer from zero through cases minus one")
-    tested, batch, drawn, errors = 0, 1, 0, 0
+    native = kernel()
+    test = native.open_test(cases, max_errors, batch_limit or 0)
     kept: list[T] = []
-    while tested < cases:
-        count = min(batch, cases - tested)
-        if batch_limit is not None:
-            count = min(count, batch_limit)
+
+    def ended(passed: bool | None) -> LossTestResult[T]:
+        drawn, errors = native.test_counts(test)
+        return LossTestResult(passed, drawn, tuple(kept), errors)
+
+    while count := native.test_wanted(test):
         held = sample(count)
-        if held is not None:
-            drawn += len(held)
-        if held is None or len(held) != count:
-            return LossTestResult(None, drawn, tuple(kept), errors)
+        if not native.test_came(test, 0 if held is None else len(held)):
+            return ended(None)
+        assert held is not None
         kept.extend(held[:max(0, retain - len(kept))])
         for case in held:
-            errors += int(not agree(case))
-            if errors > max_errors:
-                return LossTestResult(False, drawn, tuple(kept), errors)
-        tested, batch = tested + count, 2 * count
-    return LossTestResult(True, drawn, tuple(kept), errors)
+            if not native.test_noted(test, bool(agree(case))):
+                return ended(False)
+        native.test_finished(test)
+    return ended(True)
 
 
 def zero_loss_test(sample: Callable[[int], Sequence[T] | None], agree: Callable[[T], bool], *,

@@ -64,8 +64,13 @@ module RecordCodec:
                 matches_decimal(text, parsed.value)
 
         def matches_decimal(text: sview, value: f64) -> bool can[Abort.Panic, Memory.Allocate]:
-            # Record references hash the shortest decimal spelling, including
-            # signed zero and scientific notation outside exponents -4..15.
+            spelling: darray[u8] = decimal(value)
+            spelling.as_sview() == text
+
+    public:
+        # Record references hash the shortest decimal spelling, including
+        # signed zero and scientific notation outside exponents -4..15.
+        def decimal(value: f64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             spelling: darray[u8] =
                 output: mutable darray[u8] = []
                 scientific: bool =
@@ -77,7 +82,9 @@ module RecordCodec:
                 else:
                     f64_push_shortest_json(&output, value)
                     output
-            spelling.as_sview() == text
+            spelling
+
+    private:
 
         def check_number(body: view[u8], span: RecordSpan, confidence: bool) -> void error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Corrupt if:

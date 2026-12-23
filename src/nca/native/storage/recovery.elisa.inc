@@ -78,7 +78,29 @@ module StoreRecovery:
             else:
                 raise RootError.Corrupt
 
+        # The roots of the file whose descriptors are whole and lie in it, the newest first. The caller holds a lock.
+        def kept_roots(stream: mutable void&) -> darray[CheckpointBase] error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Storage if fseek(stream, 0, FILEIO_SEEK_END) != 0
+            size: i64 = ftell(stream)
+            raise RootError.Storage if size < 0
+            roots: darray[StoreRoot] =
+                for parity in 0..<2 |stream, roots: darray[StoreRoot] = []| -> roots:
+                    slot: mutable u8[64] = []
+                    raise RootError.Storage if fseek(stream, 0 if parity == 0 else StoreRoots::SlotBytes.isize(), FILEIO_SEEK_SET) != 0
+                    continue if fread((&slot[0]).cast[mutable void&], 1, 64, stream) != 64
+                    if (try whole_root(slot[0:64] if parity == 0 else slot[0:0], slot[0:0] if parity == 0 else slot[0:64], size.u64())) is root:
+                        roots.push(root)
+            newest: usize = 1 if roots.count == 2 and roots[1].generation > roots[0].generation else 0
+            [CheckpointBase{root: roots[(newest + place) % roots.count], append_offset: size.u64()} for place in 0..<roots.count]
+
     private:
+        def whole_root(even: view[u8], odd: view[u8], size: u64) -> StoreRoot? error[RootError] can[Abort.Panic]:
+            catch StoreRoots::selected(even, odd, size):
+                root: root
+                error failure:
+                    raise failure if failure != RootError.Corrupt
+                    null
+
         def predecessor(version: CheckpointVersion) -> (store: u64, generation: u64, retained: StoreRoot?):
             match version:
                 CheckpointVersion.Generation(identity, number): (identity, number, null)
@@ -101,6 +123,7 @@ module StoreRecovery:
                 try StoreRoots::selected(even[0:64], odd[0:64], size.u64())
             CheckpointBase{root: root, append_offset: size.u64()}
 
+    public:
         def manifest_checksum(stream: mutable void&, root: StoreRoot) -> u64 error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Storage if fseek(stream, root.offset.isize(), FILEIO_SEEK_SET) != 0
             while remaining > 0 |remaining: mutable u64 = root.length, checksum: mutable u64 = 0, buffer: mutable u8[4096] = []| -> checksum:

@@ -7,9 +7,21 @@ it is expected to add to each later opportunity, its cost and its risk, in one u
 """
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable
+from array import array
+from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import dataclass
+from functools import cache
 from math import isfinite
+from types import ModuleType
+
+from nca import native
+
+
+@cache
+def kernel() -> ModuleType:
+    """The compiled functions of choosing and exploring, or the same ones in Python."""
+    from nca.exploring import reference
+    return native.load("choosing") or reference
 
 
 @dataclass(frozen=True)
@@ -45,7 +57,7 @@ class Weighing:
 
     def worth(self, offer: Offer) -> float:
         """``u + N·g − c − ρ·h``."""
-        return offer.usefulness + self.opportunities * offer.knowledge - offer.cost - offer.risk * offer.harm
+        return kernel().offer_worth(*_terms(offer), self.opportunities)
 
     def permitted(self, offers: Iterable[Offer]) -> list[Offer]:
         """The offers within the limit on risk, in the order given."""
@@ -53,4 +65,15 @@ class Weighing:
 
     def choose(self, offers: Iterable[Offer]) -> Offer | None:
         """The permitted offer of greatest worth, the first of those that tie; nothing where none is permitted."""
-        return max(self.permitted(offers), key=self.worth, default=None)
+        offers = list(offers)
+        place = kernel().worthiest(rows(offers), self.opportunities, self.risk_limit)
+        return None if place < 0 else offers[place]
+
+
+def _terms(offer: Offer) -> tuple[float, float, float, float, float]:
+    return offer.usefulness, offer.knowledge, offer.cost, offer.risk, offer.harm
+
+
+def rows(offers: Sequence[Offer]) -> array[float]:
+    """The five terms of each offer, one offer after another."""
+    return array("d", [term for offer in offers for term in _terms(offer)])
