@@ -3587,6 +3587,26 @@ package; its dependencies are then installed by hash with nothing resolved,
 and no version the environment holds is changed
 (`tests/objects/test_catalog_lock.py`). The index copy only fast-forwards and
 is not yet signed.
+
+Both are bindings of `native/homes.elisa`, and the program `elisa-agent`
+(`native/homes/elisa_agent.elisa`) is the same command without Python:
+`homes/commands.elisa.inc` reads, does and prints for either. The modules in
+`native/homes/` keep the home (`agents`, `blobs`, `locks`, `files`), run host
+programs (`hosts`), take packages from package folders (`offers`), and follow
+the index and add from it (`indexes`, `records`, `downloads`, `environments`,
+`adding`). A package folder has an `agent.lock` with the objects and blobs it
+names. A Python caller's packages come from entry points, so
+`agents.write_package_folder` first writes them as such a folder.
+
+`add` starts other programs with a list of arguments, never through a shell.
+`git` fetches the index and the code. `curl` fetches blobs: over `https` alone,
+also after a redirect, with the certificate checked, without the user's
+settings and with limits on size, time and redirects. The file stays private
+until its size and digest match and is removed otherwise. The Python
+interpreter that a package is installed for says what its environment holds,
+and `uv`, or its `pip` where there is no `uv`, installs. A lock must be a regular
+file of the commit itself (`tests/objects/test_downloads.py`,
+`tests/objects/test_catalog.py`, `tests/interface/test_command.py`).
 Fetching the packages a lock names is future work.
 `benchmarks/check_packages.py --packages <directory>` installs the core and every
 checkout in that directory into a throwaway environment and runs all their tests.
@@ -4241,6 +4261,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight_into` extracts observed and censored waits. |
 | `page_journal.elisa` | `memory.PageJournal`: atomic durable frames, snapshot range reads and bounded point residency through the system SQLite library |
 | `adaptive.elisa` | `planner.horizon.AdaptivePlanner`: horizon selection, contingent search, audits and closed-loop simulation |
+| `homes.elisa` | `agents`, `catalog`: named agents, their locks, blobs, instances and hosts, packages added from an index, and the command `elisa-agent` |
 | `horizon.elisa` | `planner.horizon.HorizonBatch`: persistent depth selection and audit updates |
 | `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
 | `forecasting.elisa` | `planner.foretelling.ForecastBatch`: sealed fixed-share scoring for complete episodes |
