@@ -307,6 +307,10 @@ module AgentInterface:
                 302: "a folder of packages lacks something, or holds what it should not"
                 303: "the folders do not offer what the lock names"
                 304: "a program that was needed refused or failed"
+                305: "inputs that must be used go with a single missing expert and no medium"
+                306: "a worth is no number, or there is not one for each contract"
+                307: "the expert has another contract than the one asked for"
+                308: "nothing was asked that this answers"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

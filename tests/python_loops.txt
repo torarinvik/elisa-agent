@@ -1,13 +1,13 @@
 # loops, statements of the functions that hold them, file: see test_python_loops.py
 16 33 src/nca/abi/__init__.py
 8 77 src/nca/abi/types.py
-12 70 src/nca/agents.py
+9 37 src/nca/agents.py
 8 46 src/nca/asking/readings.py
 12 62 src/nca/asking/record.py
 37 123 src/nca/asking/reference.py
 9 84 src/nca/asking/unsure.py
-3 22 src/nca/cache.py
-7 66 src/nca/catalog.py
+3 15 src/nca/cache.py
+1 8 src/nca/catalog.py
 15 100 src/nca/choosing/__init__.py
 14 105 src/nca/choosing/native.py
 32 119 src/nca/compile.py
@@ -117,13 +117,13 @@
 2 19 src/nca/planner/agency.py
 10 50 src/nca/planner/branching.py
 10 60 src/nca/planner/foretelling.py
-31 136 src/nca/planner/gaps.py
+7 38 src/nca/planner/gaps.py
 6 49 src/nca/planner/graph_witness.py
 14 50 src/nca/planner/horizon.py
 4 75 src/nca/planner/inverse.py
 6 13 src/nca/planner/looking.py
 16 80 src/nca/planner/requests.py
-26 93 src/nca/planner/route_planner.py
+25 95 src/nca/planner/route_planner.py
 15 72 src/nca/planner/terms.py
 6 40 src/nca/planner/wanting.py
 36 277 src/nca/prefix/__init__.py

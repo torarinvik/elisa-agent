@@ -119,7 +119,7 @@ def run_plan(plan: Plan, given: tuple[Message, ...], workspace: Workspace, budge
                 raise BudgetExceeded(f"cost budget of {cost_budget} exhausted")
             funds -= manifest.cost
         spend()
-        workspace.spent += manifest.cost
+        workspace.spend(manifest.cost)
         fillings = [filling(sub, inputs, manifest.ref, chain, demand)
                     for sub, (inputs, _) in zip(node.slots, contract.slots, strict=True)]
         payload = effect_call(manifest.effects, node.module.invoke,

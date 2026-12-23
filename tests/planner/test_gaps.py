@@ -7,11 +7,11 @@ from typing import Any
 
 import pytest
 
+from reference import gaps_reference
 from nca.abi import Contract, Manifest, Message, Module, Request
 from nca.kernel import Kernel
 from nca.planner import Apply, Map, Plan, plan, plan_task
-from nca.planner.gaps import (_reference_fewest_missing, _reference_gaps, fewest_missing, gaps, medium,
-                              repair)
+from nca.planner.gaps import Repaired, fewest_missing, gaps, medium, repair
 from nca.runtime import execute
 from nca.workspace import Workspace
 
@@ -127,7 +127,7 @@ def outline(route: Plan) -> object:
     return route
 
 
-def test_the_native_search_for_what_is_missing_agrees_with_the_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_native_search_for_what_is_missing_agrees_with_the_reference() -> None:
     """The same contracts in the same order with the same routes, and the same connectors, also around refusals and
     among experts with slots, sequences or variables."""
     rng = random.Random(11)
@@ -146,15 +146,81 @@ def test_the_native_search_for_what_is_missing_agrees_with_the_reference(monkeyp
         refused = frozenset((rng.choice(types), rng.choice(types)) for _ in range(6))
         found = gaps(library, available, goal, 4, 2, required=required)
         path = fewest_missing(library, available, goal, 2, refused)
-        with monkeypatch.context() as reference:
-            reference.setenv("NCA_NATIVE", "0")
-            expected = _reference_gaps(library, available, goal, 4, 2, required)
+        expected = gaps_reference.gaps(library, available, goal, 4, 2, required)
         assert [(gap.contract, outline(gap.route)) for gap in found] == [
             (gap.contract, outline(gap.route)) for gap in expected]
-        assert path == _reference_fewest_missing(library, available, goal, 2, refused)
+        assert path == gaps_reference.fewest_missing(library, available, goal, 2, refused)
         counts[0] += len(found)
         counts[1] += bool(path)
     assert min(counts) > 20
+
+
+def test_the_native_repair_agrees_with_the_reference() -> None:
+    """The same experts asked for in the same order, and the same route, with refusals, companions, priorities, inputs that
+    must be used, media and few attempts."""
+    rng = random.Random(5)
+    types = ["a", "b", "c", "d", "e", "seq[a]"]
+    outcomes = [0, 0, 0, 0]
+    for case in range(300):
+        library: list[Module] = [Step(tuple(rng.sample(types, rng.randint(1, 2))), rng.choice(types))
+                                 for _ in range(rng.randint(0, 4))]
+        available, goal = tuple(rng.choices(types, k=rng.randint(1, 2))), rng.choice(types)
+        willing = rng.choice([0.1, 0.4, 0.9])
+        required = frozenset({0} if rng.random() < 0.2 else ())
+        media = rng.sample(types, 3) if not required and rng.random() < 0.4 else None
+        if media is not None and rng.random() < 0.3:
+            library += medium(rng.choice(types))[1:]
+        options: dict[str, Any] = {
+            "attempts": rng.choice([0, 1, 3, 60]) if media is None else 60, "missing": 1 if required else rng.randint(1, 3),
+            "fuel": rng.randint(1, 5), "media": media, "arity": rng.randint(1, 2), "required": required,
+            "priority": (lambda contract: len(contract.output) - len(contract.inputs)) if rng.random() < 0.3 else None}
+
+        def repaired(search: Any) -> tuple[Repaired | None, list[Contract]]:
+            asked: list[Contract] = []
+
+            def acquire(contract: Contract) -> Module | tuple[Module, ...] | None:
+                asked.append(contract)
+                draw = random.Random(f"{case} {contract}")
+                if draw.random() >= willing:
+                    return None
+                expert = Step(contract.inputs, contract.output)
+                return expert if draw.random() < 0.7 else (expert, Step((contract.output,), draw.choice(types)))
+
+            return search(library, available, goal, acquire, **options), asked
+
+        (found, asked), (expected, wanted) = repaired(repair), repaired(gaps_reference.repair)
+        assert asked == wanted, (case, options)
+        assert (found is None) == (expected is None)
+        outcomes[0] += found is None
+        if found is not None and expected is not None:
+            assert found.requests == expected.requests == len(asked)
+            assert outline(found.route) == outline(expected.route)
+            assert [m.manifest.contract for m in found.acquired] == [m.manifest.contract for m in expected.acquired]
+            outcomes[1] += len(found.acquired) == 1
+            outcomes[2] += len(found.acquired) > 1
+            outcomes[3] += media is not None and len(found.acquired) > 2
+    assert min(outcomes) > 10, outcomes
+
+
+def test_a_priority_orders_gaps_and_must_be_finite() -> None:
+    plain = gaps(LIBRARY, ("s",), "g")
+    worth = {gap.contract: float(place % 3) for place, gap in enumerate(plain)}
+    ordered = gaps(LIBRARY, ("s",), "g", priority=worth.__getitem__)
+    assert [gap.contract for gap in ordered] == sorted(worth, key=lambda contract: -worth[contract])
+    with pytest.raises(ValueError, match="finite"):
+        gaps(LIBRARY, ("s",), "g", priority=lambda contract: float("nan"))
+    with pytest.raises(ValueError, match="finite"):
+        repair(LIBRARY, ("s",), "g", lambda contract: None, 5, priority=lambda contract: float("inf"))
+
+
+def test_a_medium_grows_within_the_attempts() -> None:
+    asked: list[Contract] = []
+
+    def acquire(contract: Contract) -> None:
+        asked.append(contract)
+
+    assert repair([], ("s",), "g", acquire, attempts=2, media=["x", "y", "z"]) is None
+    assert [contract.inputs for contract in asked] == [("x",), ("y",)]
 
 
 def test_founding_a_medium_changes_no_reachability() -> None:

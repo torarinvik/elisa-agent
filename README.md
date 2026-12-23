@@ -137,6 +137,9 @@ runtime object and Elisa Learn's sources, and the kernels that this builds:
 The last kernel needs SQLite, whose headers and library are in the package
 `libsqlite3-dev` on Debian and Ubuntu.
 
+To run several test processes side by side, name an empty folder in
+`ELISA_AGENT_LIBRARY`: they then build the C library once, in it.
+
 `tests/python_loops.txt` lists the Python that still loops, and a test fails
 when it grows: recurring work belongs in Elisa. `tests/published_interface.txt`
 lists the C functions that were published, and a test fails when one is lost or
@@ -145,6 +148,10 @@ tested where Python can neither start nor load by
 
     make -C src/nca/native/interface test-without-python \
         ELISA_LEARN_SOURCES=path/to/elisa-learn/src BUILD=/tmp/elisa-agent
+
+On Debian and Ubuntu `python-free-build` does so as root in a folder that holds
+no Python at all, and `python-free-run` runs there what was built outside,
+without any compiler.
 
 A released core is installed from `requirements.lock`, which pins every
 dependency and the build backend by hash. It is generated from `uv.lock`, and

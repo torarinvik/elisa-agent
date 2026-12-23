@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Sequence, Set
+from dataclasses import dataclass
 from itertools import accumulate, chain, count, islice
 from types import ModuleType
 from typing import Any, overload
@@ -293,9 +294,7 @@ class RoutePlanner:
         ``stand_in`` of the contract in it."""
         twin = RoutePlanner(self.kernel, twin_of=self)
         found = twin._ask(self.kernel.gaps, available, goal, fuel, required, arity)
-        starts = [0, *found["ends"]]
-        contracts = [Contract(tuple([twin.type_name(term) for term in found["inputs"][first:stop]]), twin.type_name(output))
-                     for first, stop, output in zip(starts, starts[1:], found["outputs"])]
+        contracts = twin.contracts(found)
         twin._stand_ins = dict(zip(found["experts"], map(stand_in, contracts)))
         plans = twin.decoded(found["nodes"])
         return [(contract, plans[plan]) for contract, plan in zip(contracts, found["plans"])]
@@ -308,6 +307,18 @@ class RoutePlanner:
         if found == [-1]:
             return None
         return [(self.type_name(source), self.type_name(target)) for source, target in zip(found[::2], found[1::2])]
+
+    def contracts(self, turn: dict[str, list[int]]) -> list[Contract]:
+        """The contracts whose inputs stand row after row."""
+        starts = [0, *turn["ends"]]
+        return [Contract(tuple(map(self.type_name, turn["inputs"][first:stop])), self.type_name(output))
+                for first, stop, output in zip(starts, starts[1:], turn["outputs"])]
+
+    def repairing(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int], attempts: int, missing: int,
+                  arity: int, ranked: bool, media: Sequence[TypeId] | None, hubs: Sequence[TypeId]) -> Repairing:
+        """A repair of this library for a request; ``media`` allows a medium, unless one of ``hubs`` leads to the goal."""
+        return Repairing(self, self._ask(self.kernel.begin_repair, available, goal, fuel, required, attempts, missing, arity,
+                                         ranked, media is not None, "\n".join(media or ()).encode(), "\n".join(hubs).encode()))
 
     def refusal(self, index: int, status: int) -> Exception:
         """Why request ``index`` was refused, as an error to raise."""
@@ -362,6 +373,67 @@ class RoutePlanner:
         if number >= len(self._types):
             self._types += self.kernel.type_names(self.native, len(self._types)).decode().split()
         return self._types[number]
+
+
+@dataclass(frozen=True)
+class Reached:
+    """There is a route now, after so many requests."""
+
+    route: Plan
+    requests: int
+
+
+@dataclass(frozen=True)
+class Wanted:
+    """An expert with this contract is asked for."""
+
+    contract: Contract
+
+
+@dataclass(frozen=True)
+class Ranking:
+    """Each of these contracts would complete the route alone, and is to be given its worth."""
+
+    contracts: Sequence[Contract]
+
+
+class Founding:
+    """A medium is to be founded on the goal."""
+
+
+class Repairing:
+    """A repair as the kernel goes on with it. Each turn but the last is answered before the next one is asked for."""
+
+    def __init__(self, planner: RoutePlanner, native: Any) -> None:
+        self._planner, self._native = planner, native
+
+    def next(self) -> Reached | Wanted | Ranking | Founding | None:
+        """What the repair says next, or ``None`` if there is no route to be had."""
+        turn = self._planner.asked(self._planner.kernel.next_step, self._native)
+        match turn["kind"]:
+            case 0:
+                return Reached(self._planner.decoded(turn["nodes"])[turn["plan"]], turn["requests"])
+            case 1:
+                return Wanted(self._planner.contracts(turn)[0])
+            case 2:
+                return Ranking(self._planner.contracts(turn))
+            case 3:
+                return Founding()
+        return None
+
+    def supplied(self) -> None:
+        """The first expert installed since is the one wanted."""
+        self._planner.kernel.supplied(self._planner.native, self._native)
+
+    def refused(self) -> None:
+        self._planner.kernel.refused(self._native)
+
+    def ranked(self, worths: Sequence[float]) -> None:
+        self._planner.kernel.ranked(self._native, worths)
+
+    def founded(self, hub: TypeId) -> None:
+        """The type ``hub`` is joined to the goal both ways by experts installed since."""
+        self._planner.asked(self._planner.kernel.founded, self._native, hub.encode())
 
 
 def plan_batch(modules: Sequence[Module], requests: Iterable[tuple[Sequence[TypeId], TypeId]] | RouteRequests, *,

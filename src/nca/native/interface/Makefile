@@ -135,3 +135,17 @@ WITHOUT_PYTHON := $(ELISA_LEARN_SOURCES)/../scripts/without_python.sh
 test-without-python:
 	"$(WITHOUT_PYTHON)" --self-test
 	ELISA_ALLOW_STALE_STAGE1=1 "$(WITHOUT_PYTHON)" $(MAKE) --always-make test
+
+# Debian and Ubuntu, as root: the same tests in a root folder that holds no Python at all. The first target also builds
+# there, with the compiler installed in COMPILER, and so shows what building needs. The second runs what was built
+# outside, in a root folder without any compiler, and so shows what running needs.
+COMPILER ?= $(HOME)/.elisac
+PYTHON_FREE_ROOT := $(ELISA_LEARN_SOURCES)/../scripts/python_free_root.sh
+IN_ROOT = make -j4 -C "$(CURDIR)" test ELISA_LEARN_SOURCES="$(shell cd "$(ELISA_LEARN_SOURCES)" && pwd)" \
+	BUILD="$(shell mkdir -p "$(BUILD)" && cd "$(BUILD)" && pwd)"
+.PHONY: python-free-build python-free-run
+python-free-build:
+	"$(PYTHON_FREE_ROOT)" "$(COMPILER)" . "$(ELISA_LEARN_SOURCES)" "$(BUILD)" -- $(IN_ROOT)
+
+python-free-run: test
+	"$(PYTHON_FREE_ROOT)" none . "$(ELISA_LEARN_SOURCES)" "$(BUILD)" -- $(IN_ROOT)
