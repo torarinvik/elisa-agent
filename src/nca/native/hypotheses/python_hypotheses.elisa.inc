@@ -421,12 +421,8 @@ module PythonTests:
             harmful: (risk: f64, harm: f64) = try risk_of(tests, test)
             (try price(tests, test), harmful.risk, harmful.harm)
 
-handler static AskedTests(tests: py::Object) for TestCaller:
-    def terms(test: i64, cost: mutable f64&, risk: mutable f64&, harm: mutable f64&) -> i64:
-        catch PythonTests::terms(tests, test):
-            told:
-                cost <- told.cost
-                risk <- told.risk
-                harm <- told.harm
-                0
-            error _: -1
+handler static AskedTests(tests: py::Object) for TestPricing:
+    def terms(place: usize, test: i64) -> TestTerms error[TestingError]:
+        catch PythonTests::terms(tests, place.i64()):
+            told: TestTerms{cost: told.cost, risk: told.risk, harm: told.harm}
+            error _: raise TestingError.Stopped

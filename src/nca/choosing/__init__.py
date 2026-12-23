@@ -32,7 +32,7 @@ import math
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Final, Protocol, runtime_checkable
+from typing import Final, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -202,7 +202,9 @@ class Chooser:
         """Which expert to ask first by its worth so, if any. The kernel asks this."""
         if self.exploring is None:
             return None
-        taken = self.exploring.propose(map(Offer, names, worths))
+        terms = array("d", bytes(40 * len(names)))  # usefulness, knowledge, cost, risk and harm of each
+        terms[::5] = array("d", worths)
+        taken = self.exploring.weigh(names, terms, lambda place: Offer(names[place], usefulness=worths[place]))
         return None if taken is None else ((self.exploring, taken), names.index(taken.offer.name))
 
     def judge(self, choice: Choice, thought: Thought, paid: float) -> tuple[str, ...] | None:
@@ -250,8 +252,8 @@ class Choice:
     def __iter__(self) -> Iterator[Concept]:
         self._kernel.restart_step(self._step)
         self._lead(self._chooser, self._memory, -1)
-        while (turn := self._kernel.next_turn(self._step, self._host, self._chooser._pay))["branch"] >= 0:
-            yield _Asked(self, turn)
+        while (turn := self._kernel.next_turn(self._step, self._host, self._chooser._pay, told := [])) >= 0:
+            yield _Asked(self, turn, *told)
 
     def _lead(self, chooser: Chooser, memory: WorkingMemory, router: int) -> None:
         """Let the experts a chooser offers in a situation wait to be asked, to whom a router led when it was asked."""
@@ -263,12 +265,10 @@ class _Asked:
     """An expert of a choice, which notes that it was asked, follows where it leads if it is a router, and holds its
     chances to its record if not."""
 
-    def __init__(self, choice: Choice, turn: dict[str, Any]) -> None:
-        self._choice, self._turn, branch = choice, turn, turn["branch"]
-        self._chooser = choice._choosers[choice._kernel.chooser_of(choice._step, branch)]
-        self._memory = choice._situations[choice._kernel.situation_of(choice._step, branch)]
-        self._name = choice._names[turn["expert"]]
-        self._expert = self._chooser.experts[self._name]
+    def __init__(self, choice: Choice, turn: int, chooser: Chooser, memory: WorkingMemory, name: str) -> None:
+        self._choice, self._turn = choice, turn
+        self._chooser, self._memory, self._name = chooser, memory, name
+        self._expert = chooser.experts[name]
         self.cost = self._expert.cost
 
     def think(self, memory: WorkingMemory) -> Opinion:
