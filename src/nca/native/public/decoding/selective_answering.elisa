@@ -10,7 +10,7 @@ decision a reading serves. By `RefinementHost` it asks the experts, and may char
 floor, stop early or score what to read next.
 
     can SelectionHost with World():
-        selection: Selection = get SelectiveAnswers::chosen(readers) else return nothing_to_read()
+        selection: Selection = get (try SelectiveAnswers::chosen(readers)) else return nothing_to_read()
         places: darray[LadderPlace] = SelectiveAnswers::ladders_of(&selection, ladders[:])
         can RefinementHost with Readers(&selection):
             refinement: Refinement = try SelectiveAnswers::solve(&selection, places[:], rungs[:], costs[:], targets[:], rule)
@@ -33,9 +33,9 @@ module SelectiveAnswers:
             rung
 
         # What is read of the first candidate of which the answer reads anything, or null where there is none.
-        def chosen(readers: i64) -> Selection? can[SelectionHost, Memory.Allocate, Abort.Panic]:
+        def chosen(readers: i64) -> Selection? error[SelectionError] can[SelectionHost, Memory.Allocate, Abort.Panic]:
             requires readers > 0
-            Selective::chosen(readers)
+            try Selective::chosen(readers)
 
         # The ladder of each reading, where reader r climbs `ladders[r]`.
         def ladders_of(selection: Selection&, ladders: view[LadderPlace]) -> darray[LadderPlace] can[Memory.Allocate, Abort.Panic]:

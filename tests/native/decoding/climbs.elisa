@@ -1,0 +1,92 @@
+"""
+A program that climbs two ladders of its own (see test_decoding_programs.py). It exits with the number of the first check that
+fails.
+
+Item 0 errs with chance 1/2, 1/4 and 1/8 at its rungs, for costs 1, 2 and 4; item 1 with 1/4 and 1/16, for costs 1 and 8.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/decoding/ladder_climbs.elisa"
+
+const Heights: i64[2] = [3, 2]
+const Costs: f64[5] = [1.0, 2.0, 4.0, 1.0, 8.0]
+const Risks: f64[5] = [0.5, 0.25, 0.125, 0.25, 0.0625]
+
+# How the items are charged: by themselves, by an account of the first alone, or not at all since the second cannot be read.
+enum Charging:
+    Alone
+    FirstOnly
+    Broken
+
+handler static Readings(charging: Charging, floor_told: f64, levels: mutable view[i64], states: mutable view[i64]) for ClimbHost:
+    def read(item: i64, rung: i64) -> void error[ClimbError]:
+        raise ClimbError.Host if charging is Charging.Broken and item == 1
+        levels[item] <- rung
+
+    def charge(item: i64) -> f64 error[ClimbError]:
+        Risks[3 * item + levels[item]]
+
+    def account(account: mutable HostAccount&) -> AccountState error[ClimbError]:
+        return AccountState.Undetermined if levels[0] == 0
+        account.items.push(0)
+        account.charges.push(Risks[levels[0]])
+        AccountState.Settled
+
+    def reached(state: RefinementState) -> void error[ClimbError]:
+        states[0] <- states[0] + 1
+
+    def floor(settled: view[i64]) -> f64 error[ClimbError]:
+        floor_told
+
+    # The first policy never stops, the second once the bound is at most 1/2.
+    def stops(policy: i64, state: RefinementState) -> bool error[ClimbError]:
+        policy == 1 and state.bound <= 0.5
+
+    # The second item first.
+    def score(candidate: ClimbCandidate) -> f64 error[ClimbError]:
+        candidate.item.f64()
+
+# What a climb is told besides its ladders.
+struct Habits:
+    order: ClimbOrder
+    certified: bool
+    floored: bool
+
+def climbed(plan: ClimbPlan, charging: Charging, targets: view[f64], policies: usize, levels: mutable view[i64], met: mutable view[i64]) -> darray[RefinementAnswer] error[ClimbError] can[Memory.Allocate, Abort.Panic]:
+    can ClimbHost with Readings(charging, 0.3, levels, met):
+        return try LadderClimbs::answers(plan, targets) if policies == 0 else try LadderClimbs::answers_until(plan, targets[0], policies)
+
+# Whether the last of the answers rests on these rungs, bound and cost, after so many states.
+def ends(habits: Habits, charging: Charging, targets: view[f64], policies: usize, expected: f64[4], states: i64) -> bool error[ClimbError] can[Memory.Allocate, Abort.Panic]:
+    met: mutable i64[1] = []
+    last: RefinementAnswer = |met|
+        answers: darray[RefinementAnswer] =
+            levels: mutable i64[2] = []
+            plan: ClimbPlan = ClimbPlan{heights: Heights[:], costs: Costs[:], start: 0, order: habits.order, certified: habits.certified, early: false, floored: habits.floored}
+            try climbed(plan, charging, targets, policies, levels[:], met[:])
+        answers[answers.count - 1]
+    last.levels[0].f64() == expected[0] and last.levels[1].f64() == expected[1] and last.state.bound == expected[2] and last.state.spent == expected[3] and met[0] == states
+
+def checked(targets: view[f64]) -> i32 error[ClimbError] can[Memory.Allocate, Abort.Panic]:
+    # Both targets from one climb; the last answer rests on the first state that meets one half.
+    return 1 if not (try ends(Habits{order: ClimbOrder.ByCharge, certified: false, floored: false}, Charging.Alone, targets[:], 0, [1.0, 0.0, 0.5, 4.0], 4))
+    return 2 if not (try ends(Habits{order: ClimbOrder.ByCharge, certified: false, floored: false}, Charging.Alone, targets[0:1], 0, [2.0, 1.0, 0.1875, 16.0], 4))
+    return 3 if not (try ends(Habits{order: ClimbOrder.ByCharge, certified: false, floored: false}, Charging.Alone, targets[0:1], 2, [1.0, 0.0, 0.5, 4.0], 4))
+    return 4 if not (try ends(Habits{order: ClimbOrder.ByScore, certified: false, floored: false}, Charging.Alone, targets[1:2], 0, [1.0, 1.0, 0.3125, 12.0], 3))
+    # The account has no sum before the first item climbs.
+    return 5 if not (try ends(Habits{order: ClimbOrder.ByCharge, certified: true, floored: false}, Charging.FirstOnly, targets[0:1], 0, [2.0, 0.0, 0.125, 8.0], 3))
+    # The floor of 0.3 lies above the target.
+    return 6 if not (try ends(Habits{order: ClimbOrder.ByCharge, certified: false, floored: true}, Charging.Alone, targets[0:1], 0, [0.0, 0.0, 0.75, 2.0], 1))
+    0
+
+# A host that cannot read ends the climb.
+def refused() -> bool can[Memory.Allocate, Abort.Panic]:
+    targets: f64[1] = [0.2]
+    catch ends(Habits{order: ClimbOrder.ByCharge, certified: false, floored: false}, Charging.Broken, targets[:], 0, [0.0, 0.0, 0.0, 0.0], 0):
+        _: false
+        error reason: reason == ClimbError.Host
+
+def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    return 60 if not refused()
+    targets: f64[2] = [0.2, 0.5]
+    try checked(targets[:]) else 50

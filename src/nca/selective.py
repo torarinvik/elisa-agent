@@ -48,7 +48,8 @@ import torch
 from nca.abi import NOTHING, Contract, Message, Module, SequenceDemand, TypeId
 from nca.effects import effect_call, invoke_scoped
 from nca.ladder import (Certificate, ClimbPriority, Decision, Distribution, Floor,
-                        RankedReading, Reading, Refinement, Rung, State, Stop, ladder, refine)
+                        RankedReading, Reading, Refinement, Rung, State, Stop, _kernel, ladder)
+from nca.ladder.engine import climbed
 from nca.planner import Apply, Given, Map, Plan
 from nca.runtime import execute
 from nca.workspace import Workspace
@@ -111,8 +112,13 @@ def solve(route: Plan, ladders: dict[TypeId, list[Rung]], value: Any, delta: flo
     ``trace`` are passed to ``refine``. ``priority`` optionally ranks the
     open items; the default chooses the largest current charge.
     """
-    return _solve_targets(route, ladders, value, [delta], start, floors, stop, trace,
-                          priority=priority)[0]
+    def traced(state: State) -> bool:
+        if trace is not None:
+            trace.append(state)
+        return stop is not None and bool(stop(state))
+
+    return _solve_targets(route, ladders, value, [delta], start, floors,
+                          None if stop is None and trace is None else [traced], priority=priority)[0]
 
 
 def solve_many(route: Plan, ladders: dict[TypeId, list[Rung]], value: Any,
@@ -146,12 +152,10 @@ def solve_stops(route: Plan, ladders: dict[TypeId, list[Rung]], value: Any, delt
 
 def _solve_targets(route: Plan, ladders: dict[TypeId, list[Rung]], value: Any,
                    targets: Sequence[float], start: int = 0, floors: bool = False,
-                   stop: Stop | None = None, trace: list[State] | None = None,
                    stops: Sequence[Stop | None] | None = None,
                    priority: ClimbPriority | None = None) -> list[Answer]:
     if any(math.isnan(target) or target < 0 for target in targets):
         raise ValueError("targets must be nonnegative and not NaN")
-    delta = min(targets)
     chain, mapped = split_route(route)
     owners = chain
     chain = []
@@ -164,53 +168,40 @@ def _solve_targets(route: Plan, ladders: dict[TypeId, list[Rung]], value: Any,
     fuse = None if experts == [body] else body.module
     assert isinstance(source, Apply) and isinstance(source.args[0], Given)
     producer = source.module
-    candidates = getattr(producer, "alternatives", lambda v: iter([invoke_scoped(producer, v)]))
+    candidates = iter(getattr(producer, "alternatives", lambda v: iter([invoke_scoped(producer, v)]))(value))
     declared = getattr(consumer, "demand", None)
-    for elements in candidates(value):
-        demand = declared(0, None) if declared is not None else None
-        reads = [demand.element(i, len(elements)) if isinstance(demand, SequenceDemand)
-                 else demand for i in range(len(elements))]
-        if any(r != NOTHING for r in reads):
-            break
-    else:
-        return [Answer(None, 0.0, 1.0, True) for _ in (stops if stops is not None else targets)]
     declare = getattr(fuse, "decides", getattr(fuse, "demand", None))
-    items = [(i, k) for i, read in enumerate(reads) if read != NOTHING
-             for k in range(len(experts))
-             if declare is None or declare(k, read) != NOTHING]
+    elements: Sequence[Any] = ()
+    reads: list[Any] = []
+
+    def taken(candidate: int, _: int) -> int:
+        """Take the next way to take the value apart, and say how many elements it has, or -1 if there is none."""
+        nonlocal elements, reads
+        for elements in candidates:
+            demand = declared(0, None) if declared is not None else None
+            reads = [demand.element(i, len(elements)) if isinstance(demand, SequenceDemand)
+                     else demand for i in range(len(elements))]
+            return len(elements)
+        return -1
+
+    chosen = _kernel("decoding").chosen_reads(len(experts), (
+        taken, lambda candidate, element: -1 if reads[element] == NOTHING else element,
+        lambda reader, element: 0 if declare is None or declare(reader, reads[element]) != NOTHING else -1))
+    if chosen["candidate"] < 0:
+        return [Answer(None, 0.0, 1.0, True) for _ in (stops if stops is not None else targets)]
+    items = list(zip(chosen["elements"], chosen["readers"], strict=True))
     types = [r.module.manifest.contract.output for r in experts]
     ranges = getattr(fuse, "decision_classes", lambda k, d: None)
     certificate = element_certificate(consumer, items, len(elements))
     assert certificate is None or fuse is None, "certificates are declared on direct readings"
     floor = element_floor(consumer, items, len(elements)) if floors else None
-    selected: dict[float, Refinement] = {}
-    stopped: dict[int, Refinement] = {}
-    latest: Refinement | None = None
-
-    def observe(state: Refinement) -> None:
-        nonlocal latest
-        latest = state
-        for target in targets:
-            if target not in selected and state.available and state.bound <= target:
-                selected[target] = state
-
-    def stop_shared(state: State) -> bool:
-        assert stops is not None and latest is not None
-        for i, policy in enumerate(stops):
-            if i not in stopped and policy is not None and policy(state):
-                stopped[i] = latest
-        return len(stopped) == len(stops)
-
     ranked_for = getattr(fuse, "ranked_readings_for", None)
     ranked = (ranked_for(consumer) if ranked_for is not None else
               getattr(consumer if fuse is None else fuse, "ranked_readings", False))
 
-    refined = refine([elements[i] for i, _ in items], [ladders[types[k]] for _, k in items],
-                     delta, start, [ranges(k, reads[i]) for i, k in items], certificate,
-                     floor, floors, stop_shared if stops is not None else stop, trace,
-                     observe if len(targets) > 1 or stops is not None else None,
-                     priority=priority,
-                     ranked=ranked)
+    refined = climbed([elements[i] for i, _ in items], [ladders[types[k]] for _, k in items],
+                      targets, start, [ranges(k, reads[i]) for i, k in items], certificate,
+                      floor, floors, stops if stops is not None else (), priority=priority, ranked=ranked)
 
     def answer(state: Refinement, target: float) -> Answer:
         inputs: list[list[Any]] = [[None] * len(experts) for _ in elements]
@@ -228,9 +219,8 @@ def _solve_targets(route: Plan, ladders: dict[TypeId, list[Rung]], value: Any,
         return Answer(result, state.cost, state.bound,
                       not state.available or state.bound > target)
 
-    if stops is not None:
-        return [answer(stopped.get(i, refined), delta) for i in range(len(stops))]
-    return [answer(selected.get(target, refined), target) for target in targets]
+    return [answer(state, target) for state, target in
+            zip(refined, targets if stops is None else [min(targets)] * len(stops), strict=True)]
 
 
 @dataclass(frozen=True)

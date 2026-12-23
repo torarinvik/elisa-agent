@@ -559,7 +559,9 @@ first state that meets its target. `Selective` in
 decision each reading serves. The caller gives readings, accounts, floors and scores through the effects `RefinementHost`
 and `SelectionHost`, and computes the answer from the chances that it rests on.
 Programs include `native/public/decoding/selective_answering.elisa`; `tests/native/decoding/selective_answers.elisa` is one.
-The Python functions `refine` and `solve` still have loops of their own.
+`Climbs` in [`ladder/climbs.elisa.inc`](src/nca/native/ladder/climbs.elisa.inc) is the same climb for rungs that the caller
+reads and charges by the effect `ClimbHost`; programs include `native/public/decoding/ladder_climbs.elisa`. The Python
+functions `refine` and `solve` pass their rungs and callbacks to it.
 
 An expert whose contract has slots (§20.2) implements ABI version 3:
 version 2 with a `SlotCalls` table, declared with `Slots::call` in

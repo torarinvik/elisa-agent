@@ -2787,3 +2787,14 @@ def test_batched_risks_decide_by_the_reading_that_is_not_written_down(seed: int,
         spoilt[-1, int(draw.integers(width))] = wrong
         with pytest.raises(ValueError, match="finite log weights"):
             rung.risk_batch(spoilt, decision)
+
+
+@pytest.mark.parametrize("place", ["certificate", "floor", "stop", "priority", "observe"])
+def test_what_a_callback_of_a_climb_raises_comes_through(place: str) -> None:
+    rungs = [Rung(constant(f"raising-{cost}", (0.4, 0.6), float(cost))) for cost in (1, 2)]
+
+    def raises(*_: Any) -> Any:
+        raise KeyError(place)
+
+    with pytest.raises(KeyError, match=place):
+        refine([0, 0], [rungs, rungs], 0.1, **{place: raises})
