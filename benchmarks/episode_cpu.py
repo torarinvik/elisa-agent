@@ -358,11 +358,11 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "evict_text_summary", "--entry", "append_bound_records"), ()),
     ("indexed record native forced eviction", "page_journal:native_forced_eviction", "indexed_pages",
      ("--entry", "evict_text_summary", "--entry", "append_record_columns", "--entry", "valid_text_evidence",
-      "--entry", "lookup_record_runs", "--with", "gating:merge_evaluations:2", "--with", "replaying:retain_columns:1", "--with", "replaying:pack_retained:1",
+      "--entry", "next_records", "--with", "gating:merge_evaluations:2", "--with", "replaying:retain_columns:1", "--with", "replaying:pack_retained:1",
       "--with", "replaying:add_attested:1", "--with", "replaying:record_standing:1", "--with", "replaying:forget_records:1"), ()),
     ("indexed record payload forced eviction", "page_journal:payload_forced_eviction", "indexed_pages",
      ("--entry", "evict_text_summary", "--entry", "append_record_columns", "--entry", "valid_text_evidence",
-      "--entry", "lookup_text_payloads", "--with", "gating:merge_evaluations:2", "--with", "replaying:retain_columns:1", "--with", "replaying:pack_retained:1",
+      "--entry", "next_payloads", "--with", "gating:merge_evaluations:2", "--with", "replaying:retain_columns:1", "--with", "replaying:pack_retained:1",
       "--with", "replaying:add_attested:1", "--with", "replaying:record_standing:1", "--with", "replaying:forget_records:1"), ()),
     ("indexed record sliced forced eviction", "page_journal:sliced_forced_eviction", "indexed_pages",
      ("--entry", "evict_text_summary", "--entry", "append_record_columns", "--entry", "valid_text_evidence",
@@ -381,9 +381,9 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "history_refused"), ()),
     ("acquisition history replay", "learning.testing:history_replay", "indexed_pages", ("--entry", "history_refuses"), ()),
     ("indexed record mixed records", "page_journal:mixed_records", "indexed_pages",
-     ("--entry", "lookup_record_runs", "--calls-per-batch", "5"), ()),
+     ("--entry", "next_records", "--calls-per-batch", "5"), ()),
     ("indexed record mixed payloads", "page_journal:mixed_payloads", "indexed_pages",
-     ("--entry", "lookup_text_payloads", "--calls-per-batch", "5"), ()),
+     ("--entry", "next_payloads", "--calls-per-batch", "5"), ()),
     ("indexed record mixed columns", "page_journal:mixed_columns", "indexed_pages",
      ("--entry", "lookup_columns", "--calls-per-batch", "5"), ()),
     ("indexed record turnover", "page_journal:record_turnover", "indexed_pages",
@@ -722,7 +722,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     inquiry_entries = ("judge", "votes", "votes_viewed", "costs", "resumed", "run", "step", "replay", "close", "matched_labels")
     branching_entries = ("retain", "decision", "actions_after", "tree", "decide")
     parser.add_argument("--entry", choices=(*vector_entries, "fit_trust", "fresh", "reachable", "rung_temperature", "rung_shares", "rung_log_shares_f32", "rung_shares_f32", *episode_entries, *causal_entries, *branching_entries, *inquiry_entries, *relevance_entries, "replay", "replay_compact", "replay_encoded", "record_answers", "consolidate_version", "consolidate_selected", "consolidate_fitted", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice",
-                                            "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "history_refuses", "history_refused", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
+                                            "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "next_records", "next_payloads", "replay_page", "history_refuses", "history_refused", "read_records", "decode_record", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
                                             "routes", "programs", "priced", "prices", "subset_prices", "witnesses", "offers", "shallow", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
@@ -744,7 +744,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     owned = {"vectors": vector_entries, "asking": ("fit_trust",), "goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "loss_test", "loss_tests", "score"),
              "replaying": ("replay_encoded", "record_answers", "consolidate_version", "consolidate_selected", "consolidate_fitted"), "causal": causal_entries, "branching": branching_entries, "inquiry": inquiry_entries, "relevance": relevance_entries,
              "residency": ("replay", "replay_compact", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many", "rung_temperature", "rung_shares", "rung_log_shares_f32", "rung_shares_f32"),
-             "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "history_refuses", "history_refused", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
+             "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "next_records", "next_payloads", "replay_page", "history_refuses", "history_refused", "read_records", "decode_record", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
              "working_memory": ("advance_encoded", "read_encoded_into", "read_and_replay_into")}
     claimed = {entry for names in owned.values() for entry in names}
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed

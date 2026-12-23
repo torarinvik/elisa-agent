@@ -25,13 +25,6 @@ Result = TypeVar("Result")
 ROOM = 64 << 20
 
 
-def transaction_id(receipt: PageReceipt) -> int:
-    transaction = randbits(64)
-    while not transaction or transaction == receipt["transaction"]:
-        transaction = randbits(64)
-    return transaction
-
-
 def _packed_names(names: Iterable[str]) -> tuple[bytes, array[int]]:
     encoded = [name.encode() for name in names]
     return b"".join(encoded), array("q", accumulate(map(len, encoded)))

@@ -23,12 +23,6 @@ struct RecordBatch:
     missing: bool
     next_window: usize
 
-struct GroupedRecordBatch:
-    values: darray[darray[u8]]
-    runs: darray[RecordMetadataRun]
-    missing: bool
-    next_window: usize
-
 struct RecordPayloadBatch:
     values: darray[darray[u8]]
     missing: bool
@@ -176,13 +170,6 @@ extend IndexedPages:
                 can RecordCodec::Projection[RecordValue] with RecordCodec::FullRecord():
                     values, missing, next_window = try lookup_ordered[RecordValue](path, name, references.count, budget, payload_bytes)
                     return RecordBatch{values: values, missing: missing, next_window: next_window}
-
-        def lookup_record_runs(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> GroupedRecordBatch error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            runs: mutable darray[RecordMetadataRun] = []
-            can RecordReferenceSource with TextReferences(references[:]):
-                can RecordCodec::Projection[darray[u8]] with RecordCodec::GroupedPayloads(&runs):
-                    values, missing, next_window = try lookup_ordered[darray[u8]](path, name, references.count, budget, payload_bytes)
-                    return GroupedRecordBatch{values: values, runs: runs, missing: missing, next_window: next_window}
 
         def lookup_text_payloads(path: cstr, name: view[u8], references: darray[sview]&, budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             can RecordReferenceSource with TextReferences(references[:]):

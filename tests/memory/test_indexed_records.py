@@ -431,18 +431,22 @@ def test_written_texts_count_by_what_they_say(store: IndexedStore) -> None:
         assert channel.replay(limit=9)[1:][0][2] == child
 
 
-def test_a_page_builds_the_records_that_are_asked_for(store: IndexedStore, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca.memory import _record_codec
-
+def test_a_page_makes_the_records_that_are_asked_for(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
-    channel, built, build = records(store), [], _record_codec.record
+    channel = records(store)
     items = [MemoryRecord("item", bytes([place]), "source", place) for place in range(4)]
+    rows = tuple((place + 1, item.ref, item) for place, item in enumerate(items))
     with expert_scope(BOTH):
         channel.append_many(items)
-        monkeypatch.setattr(_record_codec, "record", lambda *given: built.append(1) or build(*given))
         page = channel.replay(limit=4)
-        assert len(page) == 4 and not built
-        assert page[-1][2] == items[-1] and len(built) == 1
+        channel.remove(items[0].ref)
+    assert len(page) == 4 and page[-1] == rows[-1] and page[-4] == rows[0]
+    assert page == rows and tuple(page) == rows
+    assert page[1:3] == rows[1:3] and page[::-2] == rows[::-2] and page[1:][1:][0] == rows[2] and page[4:] == ()
+    assert page[0][2] is not page[0][2]
+    for place in (4, -5):
+        with pytest.raises(IndexError):
+            page[place]
 
 
 def test_a_parent_that_is_no_reference_has_no_encoding() -> None:
@@ -541,8 +545,6 @@ def test_validation_only_rejects_bad_hex_before_publication(store: IndexedStore,
         ])
         # The first page stops before decoding the damaged second body.
         assert channel.replay(limit=1) == ((1, first.ref, first),)
-        with pytest.raises(ValueError, match="damaged"):
-            list(channel._replay_payloads("other", "other", after=0, limit=2))
         with pytest.raises(ValueError, match="damaged"):
             AcquisitionHistory(channel, context="ctx", type_id="other", producer="other", entries=2).refused(b"key")
         with pytest.raises(ValueError, match="damaged"):
@@ -804,26 +806,6 @@ def test_native_codec_identity(store: IndexedStore, monkeypatch: pytest.MonkeyPa
             assert repr(result.confidence) == repr(confidence)
 
 
-def test_selected_replay_charges_skipped_rows_and_matches_decoded_producers(store: IndexedStore) -> None:
-    store.create_channels(1, 1, capacity_bytes=50000)
-    producer = 'λ"\n\x00'
-    other = MemoryRecord("item", b"unrelated", "other", 1)
-    empty = MemoryRecord("item", b"", producer, 2)
-    wrong = MemoryRecord("other", b"wrong", producer, 3)
-    channel = records(store)
-    with pytest.raises(EffectDenied):
-        list(channel._replay_payloads("item", producer, after=0, limit=3))
-    with expert_scope(BOTH):
-        channel.append_many((other, empty, wrong))
-        assert list(channel._replay_payloads("item", producer, after=0, limit=3)) == [
-            (2, empty.ref, b""), (3, None, b"")]
-        small = store.records(read_effect="read", write_effect="write", payload_bytes=len(other.encode()))
-        assert list(small._replay_payloads("item", producer, after=0, limit=3)) == [(1, None, b"")]
-        channel.close()
-        with pytest.raises(RuntimeError, match="closed"):
-            list(channel._replay_payloads("item", producer, after=0, limit=3))
-
-
 def test_verified_ancestry_preserves_order_duplicates_and_empty_rows(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=50000)
     channel = records(store)
@@ -878,7 +860,7 @@ def test_native_projection_rejects_noncanonical_types(store: IndexedStore, type_
     assert error.value.code == 1
 
 
-def test_record_runs_compare_all_metadata_and_preserve_missing_prefix(store: IndexedStore) -> None:
+def test_records_that_share_metadata_keep_all_of_their_own(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=50000)
     channel = records(store)
     first, second = (MemoryRecord("item", bytes([i]), "source", i) for i in range(2))
@@ -895,15 +877,14 @@ def test_record_runs_compare_all_metadata_and_preserve_missing_prefix(store: Ind
     with expert_scope(BOTH):
         channel.append_many((first, second, *items))
         refs = tuple(item.ref for item in items)
-        page = store._kernel.lookup_record_runs(
-            store._path, b"records", (*refs, "missing", refs[0]), store._budget, 50000)
-        assert page["missing"]
-        assert [run["length"] for run in page["runs"]] == [2, 1, 1, 2, 1]
-        assert list(page["values"]) == [item.payload for item in items]
+        found = channel.get_many((*refs, "missing", refs[0]))
+        assert tuple(next(found) for _ in items) == items
+        with pytest.raises(KeyError, match="missing"):
+            next(found)
         assert tuple(record.ref for record in channel.get_many(refs)) == refs
 
 
-def test_record_runs_own_escaped_metadata_across_growth(store: IndexedStore) -> None:
+def test_records_keep_escaped_metadata_across_growth(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=500000)
     channel = records(store)
     roots = tuple(MemoryRecord("item", bytes([i]), "source", i) for i in range(8))
@@ -915,9 +896,6 @@ def test_record_runs_own_escaped_metadata_across_growth(store: IndexedStore) -> 
     with expert_scope(BOTH):
         channel.append_many((*roots, *items))
         refs = tuple(item.ref for item in items)
-        page = store._kernel.lookup_record_runs(
-            store._path, b"records", refs, store._budget, 500000)
-        assert [run["length"] for run in page["runs"]] == [2] * 64
         assert tuple(channel.get_many(refs)) == items
 
 
@@ -1233,101 +1211,30 @@ def test_shifted_record_runs_survive_compaction_and_checkpoint(store: IndexedSto
         assert [row[2] for row in reopened.replay(limit=128)] == items
 
 
-def test_text_and_byte_lookup_share_order_and_missing_prefix(store: IndexedStore) -> None:
-    store.create_channels(1, 1, capacity_bytes=5000)
-    channel = store.records(read_effect="read", write_effect="write")
-    with expert_scope(BOTH):
-        ref = channel.append(MemoryRecord("item", b"\x00a", "source", 1.0))
-    kernel = store._kernel
-    for text, binary in ((kernel.lookup_text_records, kernel.lookup_records),
-                         (kernel.lookup_text_payloads, kernel.lookup_payloads)):
-        for keys in ((), (ref,), (ref, ref), (ref, ref + "\x00", ref), ("ø", ref), ("",)):
-            expected = binary(store._path, b"records", [key.encode() for key in keys], store._budget, 4096)
-            assert text(store._path, b"records", keys, store._budget, 4096) == expected
-
-
-@pytest.mark.parametrize("operation", ["get", "get_many", "get_payloads", "payload_pages", "columns"])
-def test_reference_encoding_can_close_channel_before_lookup(store: IndexedStore, operation: str) -> None:
+def test_a_reference_counts_by_what_it_says(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = records(store)
-    item = MemoryRecord("item", b"data", "source", 1.0)
-
-    class ClosingReference(str):
-        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
-            channel.close()
-            return super().encode(encoding, errors)
-
-    key = ClosingReference(item.ref)
-    with expert_scope(BOTH):
-        channel.append(item)
-        with pytest.raises(RuntimeError, match="record channel is closed"):
-            if operation == "get":
-                channel.get(key)
-            elif operation == "columns":
-                next(channel._payload_columns((key,), slice(None), slice(None), 0, 0))
-            else:
-                next(getattr(channel, operation)((key,)))
-
-
-@pytest.mark.parametrize("operation", ["remove", "evict"])
-def test_closed_during_packing_does_not_publish(store: IndexedStore, operation: str) -> None:
-    store.create_channels(1, 1, capacity_bytes=5000)
-    channel = records(store)
-    first = MemoryRecord("item", b"first", "source", 1.0)
-
-    class ClosingText(str):
-        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
-            channel.close()
-            return super().encode(encoding, errors)
-
-    key = ClosingText(first.ref)
-    with expert_scope(BOTH):
-        channel.append(first)
-        before = store.inspect()
-        with pytest.raises(RuntimeError, match="record channel is closed"):
-            if operation == "remove":
-                channel.remove(key)
-            else:
-                channel.evict_into([key, "short"], bytes(2), 1, array("Q", [0, 0]))
-        assert store.inspect() == before
-        assert records(store).get(first.ref) == first
-
-
-def test_empty_encoded_reference_never_selects_a_scan(store: IndexedStore) -> None:
-    store.create_channels(1, 1, capacity_bytes=5000)
-    channel = records(store)
-
-    class EmptyEncoding(str):
-        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
-            return b""
-
-    with expert_scope(BOTH):
-        channel.append(MemoryRecord("item", b"first", "source", 1.0))
-        key = EmptyEncoding("missing")
-        with pytest.raises(KeyError):
-            channel.get(key)
-        with pytest.raises(KeyError):
-            next(channel.get_many((key,)))
-
-
-def test_ordered_lookup_matches_scalar_reference_encoding(store: IndexedStore) -> None:
-    store.create_channels(1, 1, capacity_bytes=5000)
-    channel = store.records(read_effect="read", write_effect="write")
     first, second = (MemoryRecord("item", bytes([i]), "source", i) for i in range(2))
 
     class Reference(str):
         def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
-            return second.ref.encode(encoding, errors)
+            raise ValueError("another encoding")
 
     with expert_scope(BOTH):
         channel.append_many([first, second])
-        keys = (first.ref, Reference(first.ref))
+        keys = (first.ref, Reference(second.ref))
         assert list(channel.get_many(keys)) == [channel.get(key) for key in keys] == [first, second]
         assert list(channel.get_payloads(keys)) == [first.payload, second.payload]
         page, = channel._payload_columns(keys, slice(None), slice(None), 5, 5)
-        assert page is not None
-        assert page[0] == page[2] == first.payload + second.payload
-        assert list(page[1]) == list(page[3]) == [6, 7]
+        assert page is not None and page[0] == page[2] == first.payload + second.payload
+        freed = array("Q", [0, 0])
+        assert channel.evict_into(keys, bytes([1, 0]), 1, freed) == 2 and not freed[0] and freed[1]
+        assert channel.remove(Reference(first.ref)) == len(first.encode()) + 71
+        for key in ("", "ø", first.ref, first.ref + "\x00"):
+            with pytest.raises(KeyError):
+                channel.get(key)
+            with pytest.raises(KeyError):
+                channel.remove(key)
 
 
 @pytest.mark.parametrize(("left", "right"), [

@@ -366,7 +366,7 @@ def test_graph_registration_reuse_checks_new_plans_and_budget(port_library: Path
         assert replay.gate(cases, cases, b"\0").accepted
         assert tuple(list(column) for column in replay.outcomes()) == ([0], [1])
         scoped.setenv("NCA_NATIVE", "0")
-        with pytest.raises(RuntimeError, match="requires a native episodes extension"):
+        with pytest.raises(RuntimeError, match=r"needs the native kernel nca\.native\.graphs"):
             binding.compile(twice, (flip,), ("input",), budget=2, cost_budget=2)
 
     replacement = Version("flip", ("input",), "input")

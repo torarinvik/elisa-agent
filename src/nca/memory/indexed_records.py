@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterator, Sequence
+from operator import itemgetter
 from pathlib import Path
 from secrets import randbits
-from typing import Literal, TypedDict, TypeVar, overload
+from typing import Any, TypedDict, TypeVar, overload
 
 from nca.effects import require_effect
-from nca.memory import _record_codec as codec
-from nca.memory.channels import provision, transaction_id
+from nca.memory.channels import provision
 from nca.memory.indexed import IndexedStore, PageReceipt
 from nca.memory.records import MemoryRecord
 from nca.objects import Ref
@@ -45,13 +45,18 @@ class _Snapshot(TypedDict):
 
 
 class _Replayed(Sequence[tuple[int, Ref, MemoryRecord]]):
-    """A page of records with their positions and references, each built when it is asked for."""
+    """A page of records with their positions and references, each made when it is asked for."""
 
-    def __init__(self, rows: Sequence[codec.Replayed]) -> None:
-        self._rows, self._metadata = rows, codec.PageMetadata()
+    def __init__(self, kernel: Any, page: Any, places: range) -> None:
+        self._kernel, self._page, self._places = kernel, page, places
+
+    def _rows(self, first: int, end: int) -> list[tuple[int, Ref, MemoryRecord]]:
+        rows: list[tuple[int, Ref, MemoryRecord]] = []
+        self._kernel.page_rows(self._page, MemoryRecord, first, end, rows)
+        return rows
 
     def __len__(self) -> int:
-        return len(self._rows)
+        return len(self._places)
 
     @overload
     def __getitem__(self, place: int) -> tuple[int, Ref, MemoryRecord]: ...
@@ -61,9 +66,14 @@ class _Replayed(Sequence[tuple[int, Ref, MemoryRecord]]):
 
     def __getitem__(self, place: int | slice) -> tuple[int, Ref, MemoryRecord] | _Replayed:
         if isinstance(place, slice):
-            return _Replayed(self._rows[place])
-        row = self._rows[place]
-        return row["position"], row["reference"].decode("ascii"), codec.record(row["value"], self._metadata)
+            return _Replayed(self._kernel, self._page, self._places[place])
+        row = self._places[place]
+        return self._rows(row, row + 1)[0]
+
+    def __iter__(self) -> Iterator[tuple[int, Ref, MemoryRecord]]:
+        if self._places.step == 1:
+            return iter(self._rows(self._places.start, self._places.stop) if self._places else ())
+        return (self[place] for place in range(len(self)))
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Sequence) and tuple(self) == tuple(other)
@@ -82,45 +92,26 @@ class IndexedRecords:
         self.read_effect, self.write_effect = read_effect, write_effect
         self._budget = payload_bytes
         self._closed = False
-        while True:
-            snapshot = self._read(self.channel.encode())
-            if self._ensure_channel(snapshot["receipt"]):
-                break
+        self._stored(store._kernel.claim_records, store._path, channel.encode(), store._budget, payload_bytes)
 
     def close(self) -> None:
         self._closed = True
 
-    def _read(self, name: bytes, reference: bytes = b"", *, after: int = 0, limit: int = 0) -> _Snapshot:
-        query = dict(name=name, reference=reference, after=after, limit=limit)
-        try:
-            result: _Snapshot = self.store._kernel.read_records(
-                self.store._path, query, self.store._budget, self._budget)
-        except self.store._kernel.RootError as error:
-            self.store._raise(error.variant)
-            raise
+    def _read(self, *, after: int = 0, limit: int = 0) -> _Snapshot:
+        query = dict(name=self._reader_name(), reference=b"", after=after, limit=limit)
+        result: _Snapshot = self._stored(
+            self.store._kernel.read_records, self.store._path, query, self.store._budget, self._budget)
         return result
-
-    def _ensure_channel(self, receipt: PageReceipt) -> bool:
-        change = dict(name=self.channel.encode(), reference=b"", encoded=b"", remove=0)
-        try:
-            self.store._kernel.change_record(self.store._path, receipt, transaction_id(receipt),
-                                             change, self.store._budget, self._budget)
-        except self.store._kernel.RootError as error:
-            if error.variant == "Conflict" and self.store.inspect() != receipt:
-                return False
-            self.store._raise(error.variant)
-            raise
-        return True
 
     def usage(self) -> tuple[int, int]:
         require_effect(self.read_effect)
-        snapshot = self._read(self._reader_name())
+        snapshot = self._read()
         return snapshot["used"], snapshot["entries"]
 
     def scan(self, *, after: int = 0, limit: int) -> tuple[tuple[int, Ref], ...]:
         require_effect(self.read_effect)
         _check_window(after, limit)
-        rows = self._read(self._reader_name(), after=after, limit=limit)["rows"]
+        rows = self._read(after=after, limit=limit)["rows"]
         return tuple((row["position"], row["reference"].decode("ascii")) for row in rows)
 
     def replay(self, *, after: int = 0, limit: int) -> Sequence[tuple[int, Ref, MemoryRecord]]:
@@ -132,8 +123,9 @@ class IndexedRecords:
         self._check_reader()
         _check_window(after, limit)
         query = dict(name=self._reader_name(), reference=b"", after=after, limit=limit)
-        return _Replayed(self._stored(self.store._kernel.replay_records, self.store._path, query, self.store._budget,
-                                      self._budget))
+        kernel = self.store._kernel
+        page = self._stored(kernel.replay_page, self.store._path, query, self.store._budget, self._budget)
+        return _Replayed(kernel, page, range(kernel.page_size(page)))
 
     def _stored(self, function: Callable[..., _Projection], *arguments: object) -> _Projection:
         try:
@@ -141,25 +133,6 @@ class IndexedRecords:
         except self.store._kernel.RootError as error:
             self.store._raise(error.variant)
             raise
-
-    def _selected_page(self, project: Callable[..., _Projection], type_id: str, producer: str,
-                       after: int, limit: int, *extra: bytes) -> _Projection:
-        self._check_reader()
-        _check_window(after, limit)
-        query = dict(name=self._reader_name(), reference=b"", after=after, limit=limit)
-        try:
-            return project(
-                self.store._path, query, type_id, producer, *extra, self.store._budget, self._budget)
-        except self.store._kernel.RootError as error:
-            self.store._raise(error.variant)
-            raise
-
-    def _replay_payloads(self, type_id: str, producer: str, *, after: int,
-                         limit: int) -> Iterator[tuple[int, Ref | None, bytes]]:
-        """Read a verified page. A final skipped row advances the cursor without a payload."""
-        rows = self._selected_page(self.store._kernel.replay_payloads, type_id, producer, after, limit)
-        for row in rows:
-            yield row["position"], row["reference"].decode("ascii") if row["matched"] else None, row["payload"]
 
     def _check_reader(self) -> None:
         require_effect(self.read_effect)
@@ -196,23 +169,39 @@ class IndexedRecords:
         bytes. A missing reference raises KeyError at its position. A later
         page may see newer commits. Keep the request sequence stable.
         """
-        for page in self._lookup_pages(references, payloads=False):
-            for record in page:
+        kernel = self.store._kernel
+        for page in self._pages(references, kernel.next_records, kernel.page_missing):
+            records: list[MemoryRecord] = []
+            kernel.page_records(page, MemoryRecord, 0, kernel.page_size(page), records)
+            for record in records:
                 yield record
                 self._check_reader()
 
     def get_payloads(self, references: Sequence[Ref]) -> Iterator[bytes]:
         """Read verified payloads in get_many order with the same page limits."""
-        for page in self._lookup_pages(references, payloads=True):
+        for page in self.payload_pages(references):
             for value in page:
                 yield value
                 self._check_reader()
 
     def payload_pages(self, references: Sequence[Ref]) -> Iterator[Sequence[bytes]]:
         """Yield verified payloads in bounded pages, checking read access on each resume."""
-        for page in self._lookup_pages(references, payloads=True):
-            yield page
+        for page in self._pages(references, self.store._kernel.next_payloads, itemgetter("missing")):
+            if page["values"]:
+                yield page["values"]
+                self._check_reader()
+
+    def _pages(self, references: Sequence[Ref], read: Callable[[object], _Projection],
+               missing: Callable[[_Projection], bool]) -> Iterator[_Projection]:
+        """What the kernel reads for a request, page after page, until it is done or a reference is missing."""
+        name, wanted, kernel = self._reader_name(), tuple(references), self.store._kernel
+        request = kernel.ask_records(self.store._path, name.decode(), wanted, self.store._budget, self._budget)
+        while kernel.request_open(request):
             self._check_reader()
+            page = self._stored(read, request)
+            yield page
+            if missing(page):
+                raise KeyError(wanted[kernel.request_place(request)])
 
     def _payload_columns(self, references: tuple[Ref, ...], left: slice, right: slice, left_start: int,
                          right_start: int) -> Iterator[tuple[bytes, array[int], bytes, array[int]] | None]:
@@ -225,19 +214,12 @@ class IndexedRecords:
         second = _payload_window(right, right_start)
         shared = first == second
         start, window = 0, len(references)
-        plain_tuple = False
         while start < len(references):
             keys = references[start:start + window]
-            requested: tuple[str, ...] | tuple[bytes, ...]
-            if plain_tuple or all(type(key) is str for key in keys):
-                plain_tuple = plain_tuple or (type(references) is tuple and keys is references)
-                requested = keys
-            else:
-                requested = tuple(key.encode() for key in keys)
             left_ends = array("q", [0]) * len(keys)
             right_ends = array("q") if shared else array("q", [0]) * len(keys)
             try:
-                page = kernel.lookup_columns(self.store._path, self._reader_name(), requested,
+                page = kernel.lookup_columns(self.store._path, self._reader_name(), keys,
                                              first, second, left_ends, right_ends, self.store._budget, self._budget)
             except kernel.RootError as error:
                 self.store._raise(error.variant)
@@ -263,71 +245,8 @@ class IndexedRecords:
             window = page["next_window"]
             del page
 
-    @overload
-    def _lookup_pages(self, references: Sequence[Ref], *, payloads: Literal[True]) -> Iterator[Sequence[bytes]]: ...
-
-    @overload
-    def _lookup_pages(self, references: Sequence[Ref], *, payloads: Literal[False]) -> Iterator[Iterator[MemoryRecord]]: ...
-
-    def _lookup_pages(self, references: Sequence[Ref], *, payloads: bool) -> Iterator[Sequence[bytes] | Iterator[MemoryRecord]]:
-        self._check_reader()
-        kernel = self.store._kernel
-        start, window = 0, len(references)
-        plain_tuple = False
-        while start < len(references):
-            keys = tuple(references[start:start + window])
-            # Scalar reads call encode(), which a string subclass can override.
-            requested: tuple[str, ...] | tuple[bytes, ...]
-            # A full slice of a plain tuple covers every later request window.
-            if plain_tuple or all(type(key) is str for key in keys):
-                plain_tuple = plain_tuple or (type(references) is tuple and keys is references)
-                lookup = kernel.lookup_text_payloads if payloads else kernel.lookup_record_runs
-                requested = keys
-            else:
-                lookup = kernel.lookup_payloads if payloads else kernel.lookup_records
-                requested = tuple(key.encode() for key in keys)
-            try:
-                page = lookup(
-                    self.store._path, self._reader_name(), requested, self.store._budget, self._budget)
-            except self.store._kernel.RootError as error:
-                self.store._raise(error.variant)
-                raise
-            window = len(page["values"])
-            if window:
-                if payloads:
-                    yield page["values"]
-                elif "runs" in page:
-                    yield codec.run_records(page["values"], page["runs"])
-                else:
-                    metadata = codec.PageMetadata()
-                    yield (codec.record(value, metadata) for value in page["values"])
-            start += window
-            if page["missing"]:
-                raise KeyError(references[start])
-            if not window or not page["next_window"]:
-                raise RuntimeError("native record lookup made no progress")
-            window = page["next_window"]
-            del page
-
     def get(self, reference: Ref) -> MemoryRecord:
-        require_effect(self.read_effect)
-        if not reference:
-            raise KeyError(reference)
-        self._check_reader()
-        key = reference.encode()
-        # Empty references select a metadata scan in the native protocol.
-        if not key:
-            raise KeyError(reference)
-        snapshot = self._read(self._reader_name(), key, limit=1)
-        if not snapshot["rows"]:
-            raise KeyError(reference)
-        row = snapshot["rows"][0]
-        try:
-            value = self.store._kernel.decode_record(row["encoded"])
-        except self.store._kernel.RootError as error:
-            self.store._raise(error.variant)
-            raise
-        return codec.record(value, codec.PageMetadata())
+        return next(self.get_many((reference,)))
 
     def append(self, record: MemoryRecord) -> Ref:
         return self.append_position(record)[1]
@@ -391,14 +310,10 @@ class IndexedRecords:
             # This never reads the store, so it needs no authority.
             return len(references)
         self._check_writer()
-        # Keep custom encoders. Fixed-width references travel as their underlying text even with one.
-        fixed = all(len(ref) == 71 and ref.isascii() for ref in references)
-        keys = (references if all(type(ref) is str for ref in references)
-                else tuple(str.encode(ref) if fixed else ref.encode() for ref in references))
         target = _MOST_BYTES if needed < 0 else needed
         try:
             summary = self.store._kernel.evict_text_summary(
-                self.store._path, self._writer_name(), randbits(62) or 1, keys, guarded, target, False, freed,
+                self.store._path, self._writer_name(), randbits(62) or 1, references, guarded, target, False, freed,
                 self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.variant)
@@ -408,19 +323,9 @@ class IndexedRecords:
         return int(summary["processed"])
 
     def remove(self, reference: Ref) -> int:
-        require_effect(self.write_effect)
-        if not reference:
-            raise KeyError(reference)
-        if self._closed:
-            raise RuntimeError("record channel is closed")
-        key = reference.encode()
-        try:
-            released: int = self.store._kernel.remove_record(
-                self.store._path, self._writer_name(), key, randbits(64) or 1,
-                self.store._budget, self._budget)
-        except self.store._kernel.RootError as error:
-            self.store._raise(error.variant)
-            raise
+        self._check_writer()
+        released: int = self._stored(self.store._kernel.remove_record, self.store._path, self._writer_name(),
+                                     str.encode(reference), randbits(64) or 1, self.store._budget, self._budget)
         if not released:
             raise KeyError(reference)
         return released
