@@ -12,16 +12,6 @@ struct RecordValue:
     confidence: darray[u8]
     supersedes: darray[u8]
 
-# A run covers consecutive payloads with exactly the same verified metadata.
-struct RecordMetadataRun:
-    length: mutable usize
-    type_id: darray[u8]
-    producer: darray[u8]
-    observed_at: darray[u8]
-    parents: darray[darray[u8]]
-    confidence: darray[u8]
-    supersedes: darray[u8]
-
 # Batch ingestion borrows UTF-8 and payload bytes for the duration of the call.
 struct RecordInput:
     type_id: sview
@@ -259,26 +249,6 @@ module RecordCodec:
         def owned_parents(references: view[u8]) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
             [darray[u8](references[index * 74 + 1:index * 74 + 72]) for index in 0..<parent_count(references)]
 
-        def same_metadata(run: RecordMetadataRun&, body: view[u8], fields: RecordFields, producer: view[u8], references: view[u8], supersedes: view[u8]) -> bool can[Abort.Panic]:
-            return false if:
-                run.type_id[:].sview() != body[fields.type_start:body.len - 2].sview()
-                run.producer[:].sview() != producer.sview()
-                run.observed_at[:].sview() != body[fields.observed.start:fields.observed.end].sview()
-                run.confidence[:].sview() != body[fields.confidence.start:fields.confidence.end].sview()
-                run.supersedes[:].sview() != supersedes.sview() or run.parents.count != parent_count(references)
-            all index in 0..<run.parents.count where run.parents[index][:].sview() == references[index * 74 + 1:index * 74 + 72].sview()
-
-        def append_run[@owner](runs: mutable darray[RecordMetadataRun]& @owner, body: view[u8], fields: RecordFields, producer: view[u8], references: view[u8], supersedes: view[u8]) -> void can[Abort.Panic, Memory.Allocate]:
-            runs.push(RecordMetadataRun{
-                length: 1,
-                type_id: darray[u8](body[fields.type_start:body.len - 2]),
-                producer: darray[u8](producer),
-                observed_at: darray[u8](body[fields.observed.start:fields.observed.end]),
-                parents: owned_parents(references),
-                confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
-                supersedes: darray[u8](supersedes)
-            })
-
     public:
         effect Projection[Value]:
             def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> Value error[RootError]
@@ -294,18 +264,6 @@ module RecordCodec:
                     confidence: darray[u8](body[fields.confidence.start:fields.confidence.end]),
                     supersedes: darray[u8](supersedes)
                 }
-
-        # Compare verified fields in place. Only the first item of each run
-        # needs owned metadata, even when its producer required unescaping.
-        handler static GroupedPayloads(runs: mutable darray[RecordMetadataRun]&) for Projection[darray[u8]]:
-            def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> darray[u8] error[RootError]:
-                _ = |runs|
-                    count = runs.count
-                    if count > 0 and same_metadata(&runs[count - 1], body, fields, producer, references, supersedes):
-                        runs[count - 1].length <- runs[count - 1].length + 1
-                    else:
-                        append_run(runs, body, fields, producer, references, supersedes)
-                decode_payload(text)
 
         handler static SelectedPayload(position: u64, reference: view[u8], type_id: sview, source: sview) for Projection[ReplayPayload]:
             def project(body: view[u8], fields: RecordFields, text: view[u8], producer: view[u8], references: view[u8], supersedes: view[u8]) -> ReplayPayload error[RootError]:

@@ -68,11 +68,10 @@
 3 22 src/nca/learning/version_space.py
 10 46 src/nca/learning/witness.py
 12 48 src/nca/loader.py
-2 9 src/nca/memory/_record_codec.py
 13 59 src/nca/memory/blocks.py
-7 37 src/nca/memory/channels.py
+6 32 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py
-20 143 src/nca/memory/indexed_records.py
+11 88 src/nca/memory/indexed_records.py
 8 29 src/nca/memory/keeping.py
 3 16 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py

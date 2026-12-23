@@ -4579,27 +4579,22 @@ For exact and sampled retained replay, `IndexedRecords.get_many`
 scans one directory per page. A single request uses direct reference
 lookup. Larger batches group requests by checksum in Elisa.
 Static `RecordReferenceSource` handlers share the lookup algorithm
-between byte arrays and borrowed UTF-8 text. The Python adapter supplies
-a tuple of strings for each page, avoiding per-reference byte objects.
+between byte arrays and borrowed UTF-8 text. For a Python caller the kernel
+keeps the request: its references and which of them come next. A reference
+counts by its text, also one of a subclass with an encoder of its own.
 Full comparisons distinguish collisions and preserve repeated requests.
 The shared Elisa decoder rejects empty producers and requires a superseded
 reference to occur among the parents before returning a record. The same
 checks apply to replay, payload projection and column extraction.
-For plain string references, `lookup_record_runs` groups consecutive
-records on each page. The static `GroupedPayloads` handler compares verified
-fields in place and copies metadata only at the start of each run. A run shares the type, producer, exact numeric tokens,
-ordered parents and supersession reference. Each request retains its own
-payload and receives a distinct frozen Python record. The Python adapter
-fills named slots directly from verified projections. `vars(record)` returns
+A page is read without Python's lock and kept in the kernel, which makes
+records of it when they are asked for (`PythonRecordPages`). Consecutive records
+share the objects of what they have in common. Each request receives a distinct
+frozen Python record with its own payload. `vars(record)` returns
 a snapshot of the public fields. Weak references, named pickle state and
-canonical record bytes are preserved. Byte references use the ungrouped
-projection.
+canonical record bytes are preserved.
 Record lookups and writes recheck permissions and channel state after
-encoding references, fields and channel names. A custom encoder that closes
-the channel prevents the pending storage call. Ordered lookup iterators
+reading fields and channel names. Ordered lookup iterators
 also check access on resume.
-A reference that encodes to empty bytes is missing. Scalar lookup rejects it
-before the native reader can interpret it as a metadata scan.
 The iterator yields decoded records in request order and raises `KeyError`
 at the first missing reference. Each page has a single snapshot and a
 shared encoded body budget. Subsequent pages may see newer commits.
@@ -4610,8 +4605,7 @@ request size. When all requested keys fit, Elisa doubles the window.
 This lets record and column reads recover after a large body fills a
 page. Elisa enforces the same byte limit on every request.
 The request index takes space proportional to the number of requested
-references. Python still constructs public records and runs the caller's
-case decoder. Single-record reads continue to open the file separately.
+references. Python runs the caller's case decoder.
 
 Elisa computes references with the standard library's `Sha256::digest`.
 The native entry verifies each submitted body against its reference
@@ -4626,17 +4620,16 @@ producer text and SHA-256 reference lists. The native decoder checks the
 entire numeric token, including finiteness and the confidence range.
 It compares floating-point spellings with the shortest decimal encoding
 and preserves integer digits without rounding them through binary64.
-Booleans remain valid, and only confidence accepts null. The Python API
-converts UTF-8 and numeric tokens and checks float spelling against Python.
-For point reads, ordered lookups and replay, the private adapter populates
-a fresh frozen record directly from the verified native projection. This
+Booleans remain valid, and only confidence accepts null.
+A number becomes a Python object of the kind that its spelling has.
+Records of a page are filled directly from the verified projection. This
 relies on the native codec enforcing the public constructor invariants.
 Direct Python construction still validates all fields independently.
 Within each page, consecutive identical type, producer,
 timestamp or confidence tokens reuse their immutable Python values. Each
 field is compared separately by encoded bytes, preserving signed zero
-and distinguishing booleans, integers and floats. Records in the same
-page can reuse the last nonempty parent tuple when all reference bytes
+and distinguishing booleans, integers and floats. A record
+reuses the parent tuple of the one before it when all reference bytes
 match in order, including duplicates. A superseded reference shares the
 first matching parent string. Each request receives
 an independent record. Low-level Elisa writers must supply canonical
@@ -4686,8 +4679,8 @@ The native wrapper holds the key sequence
 alive through the call. A static `EvictionSource` handler borrows each
 plain string as a read-only byte view with its own UTF-8 length. The host
 does no width scan or concatenation for these keys. Elisa validates the
-protection flags and count before removal. Structured candidates support
-custom encoders and a packed handler accepts contiguous 71-byte keys.
+protection flags and count before removal. Structured candidates have a
+handler of their own, and a packed handler accepts contiguous 71-byte keys.
 All three sources share
 one prefix loop. Static Elisa handlers select ordinary
 protection or forced withdrawal. Both policies retain parents of live
@@ -4754,7 +4747,7 @@ invoking any projection, including custom handlers that ignore the payload.
 and supersession membership directly in the encoded body. Projections
 borrow the validated parent list (including quotes and commas) and the
 unquoted supersession reference (empty when absent). `FullRecord` copies
-these references per record and `GroupedPayloads` once per run. The layout scan records the
+these references per record. The layout scan records the
 length of the producer's unescaped prefix. Projection handlers borrow
 decoded UTF-8 bytes from the record for plain names and from temporary
 storage for escaped names. A full record owns its own copy in both cases.

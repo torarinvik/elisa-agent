@@ -2,7 +2,7 @@ include "./storage/directory.elisa.inc"
 include "./storage/channel_writes.elisa.inc"
 include "./storage/channel_points.elisa.inc"
 include "./storage/records.elisa.inc"
-include "./storage/python_records.elisa.inc"
+include "./storage/python_record_pages.elisa.inc"
 include "./storage/columns.elisa.inc"
 include "./retention/refusal_history.elisa.inc"
 include "./retention/indexed_graph_replay_binding.elisa.inc"
@@ -99,6 +99,10 @@ def read_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: u
     try IndexedPages::read_records(path, query, budget, payload_bytes)
 
 @python_release_gil
+def claim_records(path: cstr, name: view[u8], budget: usize, payload_bytes: usize) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try IndexedPages::claim_records(path, name, budget, payload_bytes)
+
+@python_release_gil
 def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: RecordChange, budget: usize, payload_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::change_record(path, expected, transaction, change, budget, payload_bytes)
 
@@ -127,35 +131,54 @@ def replay_records_into(path: cstr, query: RecordQuery, rows: mutable view[u64],
     try IndexedPages::replay_records_into(path, query, rows, references, payload, budget, payload_bytes)
 
 @python_release_gil
-def replay_records(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> darray[ReplayRecord] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::replay_records(path, query, budget, payload_bytes)
-
-@python_release_gil
-def replay_payloads(path: cstr, query: RecordQuery, type_id: sview, source: sview, budget: usize, payload_bytes: usize) -> darray[ReplayPayload] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::replay_payloads(path, query, type_id, source, budget, payload_bytes)
-
-@python_release_gil
-def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]], budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::lookup_records(path, name, &references, budget, payload_bytes)
-
-@python_release_gil
-def lookup_payloads(path: cstr, name: view[u8], references: darray[darray[u8]], budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::lookup_payloads(path, name, &references, budget, payload_bytes)
-
-@python_release_gil
-def lookup_text_records(path: cstr, name: view[u8], references: darray[sview], budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::lookup_text_records(path, name, &references, budget, payload_bytes)
-
-@python_release_gil
-def lookup_record_runs(path: cstr, name: view[u8], references: darray[sview], budget: usize, payload_bytes: usize) -> GroupedRecordBatch error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::lookup_record_runs(path, name, &references, budget, payload_bytes)
-
-def lookup_text_payloads(path: cstr, name: view[u8], references: darray[sview], budget: usize, payload_bytes: usize) -> RecordPayloadBatch error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::lookup_text_payloads(path, name, &references, budget, payload_bytes)
-
-@python_release_gil
 def lookup_columns(path: cstr, name: view[u8], references: darray[sview], left: PayloadWindow, right: PayloadWindow, left_ends: mutable view[i64], right_ends: mutable view[i64], budget: usize, payload_bytes: usize) -> PayloadColumns error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::lookup_columns(path, name, references[:], left, right, left_ends, right_ends, budget, payload_bytes)
+
+def ask_records(path: cstr, channel: sview, references: darray[sview], budget: usize, payload_bytes: usize) -> KeptRequest can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptRequest{memory: move memory, store: RecordStores::named(path, channel, budget, payload_bytes), references: [reference[:].clone() for reference in references], window: RecordStores::first(references.count)}
+
+def request_open(request: KeptRequest&) -> bool:
+    request.window.next < request.references.count
+
+# The place of the reference that comes next.
+def request_place(request: KeptRequest&) -> usize:
+    request.window.next
+
+@python_release_gil
+def next_records(request: mutable KeptRequest&) -> KeptPage error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    region memory(4096)
+    KeptPage{memory: move memory, read: try RecordRequests::records(request)}
+
+@python_release_gil
+def next_payloads(request: mutable KeptRequest&) -> PageBytes error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try RecordRequests::payloads(request)
+
+@python_release_gil
+def replay_page(path: cstr, query: RecordQuery, budget: usize, payload_bytes: usize) -> KeptPage error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    region memory(4096)
+    KeptPage{memory: move memory, read: try RecordRequests::replayed(path, query, budget, payload_bytes)}
+
+def page_size(page: KeptPage&) -> usize:
+    page.read.values.count
+
+def page_missing(page: KeptPage&) -> bool:
+    page.read.missing
+
+# Adds the page's records from a place to before another to the list RECORDS, as objects of the class.
+def page_records(page: KeptPage&, class_of: py::Object, first: usize, end: usize, records: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    requires first <= end and end <= page.read.values.count
+    try PythonRecordPages::add_records(page.read.values[first:end], class_of, records)
+
+# The same with the place and the reference of each.
+def page_rows(page: KeptPage&, class_of: py::Object, first: usize, end: usize, rows: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    requires first <= end and end <= page.read.places.count
+    records: py::Object = get PyList_New(0) else raise NumberingError.Raised
+    defer block:
+        Py_DecRef(records)
+    try PythonRecordPages::add_records(page.read.values[first:end], class_of, records)
+    for index in first..<end:
+        try PythonCalls::append_new(rows, try PythonRecordPages::row(page.read.places[index], page.read.references[index][:], try PythonCalls::listed(records, (index - first).i64())))
 
 # Records that a Python caller gave, which borrow from the objects in the list that they were read with.
 struct KeptMemories:
@@ -278,6 +301,18 @@ export pymodule indexed_pages:
     fn keep_libraries
     fn replay_indexed_graphs
     fn admit_indexed_graph
+    class RecordRequest = KeptRequest
+    class RecordPages = KeptPage
+    fn ask_records
+    fn request_open
+    fn request_place
+    fn next_records
+    fn next_payloads
+    fn replay_page
+    fn page_size
+    fn page_missing
+    fn page_records
+    fn page_rows
     class GivenRecords = KeptMemories
     fn read_memories
     fn bind_records
@@ -290,20 +325,14 @@ export pymodule indexed_pages:
     fn evict_records
     fn replace_records
     fn remove_record
-    fn lookup_records
-    fn lookup_payloads
-    fn lookup_text_records
-    fn lookup_record_runs
-    fn lookup_text_payloads
     fn lookup_columns
-    fn replay_records
-    fn replay_payloads
     fn replay_records_into
     fn decode_record
     fn encode_record
     fn valid_text_evidence
     fn valid_record_evidence
     fn record_reference
+    fn claim_records
     fn change_record
     fn read_records
     fn read_working_into
