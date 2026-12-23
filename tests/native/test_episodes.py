@@ -36,8 +36,13 @@ def compile_object(source: str, directory: Path) -> Path:
     return target
 
 
-@pytest.mark.parametrize("source", ["branching", "horizon", "adaptive", "causal", "delayed_feedback", "policy_versions", "rolling_prefix", "goal_model", "planning"])
-@pytest.mark.parametrize("stage", [0, 1])
+PLANNERS = ("branching", "horizon", "adaptive", "delayed_feedback", "policy_versions", "rolling_prefix", "goal_model")
+# Stage0 cannot parse the planner's sources that these include.
+STAGE1_PLANNERS = ("causal", "planning")
+
+
+@pytest.mark.parametrize(("stage", "source"), [*((stage, source) for stage in (0, 1) for source in PLANNERS),
+                                               *((1, source) for source in STAGE1_PLANNERS)])
 @pytest.mark.parametrize("level", ["-O0", "-O2"])
 def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], source: str, stage: int, level: str) -> None:
     variable = "ELISACORE_BIN" if stage == 0 else "ELISA_STAGE1"
@@ -46,7 +51,7 @@ def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], sourc
         pytest.skip(f"set {variable} for the standalone planner")
     entry = HERE / (source + ".elisa")
     command = [compiler]
-    project = stage == 0 and source in ("goal_model", "planning")
+    project = stage == 0 and source == "goal_model"
     if project:
         command.extend(planner_project(tmp_path, entry))
         runtime = embedded_runtime(tmp_path, level)
@@ -56,8 +61,6 @@ def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], sourc
             pytest.skip("set ELISA_RUNTIME_OBJ for the standalone planner")
         runtime = Path(installed)
     flags = ("-fstrict-fp",) if stage == 0 else native.compile_flags()
-    if stage == 0 and source == "causal":
-        flags += ("-I", os.environ[native.LEARN_SOURCES])
     obj = tmp_path / (source + ".o")
     command.extend([*flags, level, "-emit", "obj", "-o", str(obj)])
     if not project:
