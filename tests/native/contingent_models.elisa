@@ -1,0 +1,76 @@
+"""
+Plans that branch on what is seen, with no Python in the process (THEORY §89.2). Behind one of two doors is something good and
+behind the other something bad. A listener may first listen, which tells the door wrongly now and then.
+"""
+include "planning/contingent_models.elisa"
+
+extern fabs(x: f64) -> f64
+
+const Listen: i64 = 0
+const Nothing: i64 = 2
+
+# What is behind door 0 in state 0 is good, and behind door 1 in state 1. Action 1 opens door 0 and action 2 door 1.
+handler static Doors(right: f64) for PossibleSteps:
+    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ModelError]:
+        return [PossibleStep{after: state, observation: Nothing, reward: 1.0 if action - 1 == state else -1.0}] if action != Listen
+        return [PossibleStep{after: state, observation: state, reward: 0.0}] if right == 1.0
+        [PossibleStep{after: state, observation: state, reward: 0.0, probability: right}, PossibleStep{after: state, observation: 1 - state, reward: 0.0, probability: 1.0 - right}]
+
+handler static Broken() for PossibleSteps:
+    def steps(state: i64, action: i64) -> darray[PossibleStep] error[ModelError]:
+        [PossibleStep{after: 5, observation: 0, reward: 0.0}]
+
+def doors(right: f64) -> ContingentModel error[ModelError] can[Memory.Allocate, Abort.Panic]:
+    leaves: f64[2] = [0.0, 0.0]
+    can PossibleSteps with Doors(right):
+        return try ContingentModels::made(ModelTerms{states: 2, actions: 3, noisy: right < 1.0, discount: 0.8}, leaves[:])
+
+# Listens first, and then opens the door that it heard of.
+def listens(model: ContingentModel&, worth: f64) -> bool error[ModelError] can[Memory.Allocate, Abort.Panic]:
+    belief: f64[2] = [0.5, 0.5]
+    plan: BranchPolicy = try ContingentModels::plan(model, belief[:], 2, SearchLimits{})
+    decision: BranchDecision = try ContingentModels::decide(model, belief[:], 2, SearchLimits{})
+    return false if decision.action != Listen or fabs(decision.worth - worth) > 1.0e-12 or decision.worth != plan.values[0]
+    heard: i64[2] = [0, 1]
+    first: i64 = get (try ContingentModels::action_after(&plan, heard[0:0])) else return false
+    left: i64 = get (try ContingentModels::action_after(&plan, heard[0:1])) else return false
+    right: i64 = get (try ContingentModels::action_after(&plan, heard[1:2])) else return false
+    # The plan has no branch for a second word.
+    first == Listen and left == 1 and right == 2 and (try ContingentModels::action_after(&plan, heard[:])) == null
+
+def checked() -> i32 error[ModelError] can[Memory.Allocate, Abort.Panic]:
+    certain: ContingentModel = try doors(1.0)
+    return 1 if not (try listens(&certain, 0.8))
+    noisy: ContingentModel = try doors(0.75)
+    return 2 if not (try listens(&noisy, 0.4))
+    image: darray[u8] = ContingentModelImages::saved(&noisy)
+    opened: ContingentModel = get ContingentModelImages::opened(image[:]) else return 3
+    return 4 if not (try listens(&opened, 0.4))
+    damaged: darray[u8] = [byte ^ 1 if place == 30 else byte for place, byte in image.enumerate()]
+    0 if ContingentModelImages::opened(damaged[:]) == null else 5
+
+def refused() -> i32 can[Memory.Allocate, Abort.Panic]:
+    leaves: f64[2] = [0.0, 0.0]
+    can PossibleSteps with Broken():
+        catch ContingentModels::made(ModelTerms{states: 2, actions: 1}, leaves[:]):
+            _: return 11
+            error _: return 0
+
+# A search that may take too few steps says so.
+def limited() -> i32 can[Memory.Allocate, Abort.Panic]:
+    model: ContingentModel = try doors(1.0) else return 21
+    belief: f64[2] = [0.5, 0.5]
+    catch ContingentModels::decide(&model, belief[:], 2, SearchLimits{steps: 3}):
+        _: 22
+        error _: 0
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    check() if status == 0 else status
+
+def first() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch checked():
+        status: status
+        error _: 9
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    first().and_then(refused).and_then(limited)
