@@ -8,10 +8,9 @@ from __future__ import annotations
 import math
 from array import array
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from itertools import accumulate, chain
-from operator import attrgetter
-from typing import TYPE_CHECKING, Any
+from functools import cache, partial
+from itertools import chain
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from nca import native
 
@@ -19,18 +18,19 @@ if TYPE_CHECKING:
     from nca.ladder import Rung
 
 
-@dataclass(frozen=True)
-class State:
+@cache
+def _kernel() -> Any:
+    """The compiled functions, looked up once."""
+    return native.required("policies")
+
+
+class State(NamedTuple):
     """Refinement after a step: the bound, the summed charges of items that
     can still climb, and the cost spent so far."""
 
     bound: float
     open_charge: float
     cost: float
-
-
-_NUMBERS = attrgetter("bound", "open_charge", "cost")
-"""What the kernels take of a state."""
 
 
 Stop = Callable[[State], bool]
@@ -55,18 +55,16 @@ def charge_per_cost(index: int, charge: float, cost: float) -> float:
 
 def _ratio_greater(a: float, b: float, c: float, d: float) -> bool:
     """Compare a/b > c/d exactly for finite nonnegative a,c and positive b,d."""
-    return bool(native.required("policies").ratio_above(a, b, c, d))
+    return bool(_kernel().ratio_above(a, b, c, d))
 
 
 def _cost_aware_choice(open_: Sequence[int], charges: dict[int, float],
                        ladders: Sequence[Sequence[Rung]], levels: Sequence[int]) -> int:
     """First maximum ratio; only rounded ties need exact integer arithmetic."""
-    kernel = native.required("policies")
-    costs = array("d", [ladders[item][levels[item] + 1].cost for item in open_])
-    try:
-        return open_[kernel.choose_item(array("d", map(charges.__getitem__, open_)), costs)]
-    except kernel.PolicyError:
-        raise ValueError("charges must not be negative, and next invocation costs finite and nonnegative") from None
+    chosen: int = _kernel().next_item(open_, charges, ladders, levels, "cost")
+    if chosen < 0:
+        raise ValueError("charges must not be negative, and next invocation costs finite and nonnegative")
+    return chosen
 
 
 def stopping_rule(runs: Sequence[tuple[Sequence[State], bool, float]], delta: float,
@@ -91,16 +89,10 @@ def stopping_rule(runs: Sequence[tuple[Sequence[State], bool, float]], delta: fl
     if not math.isfinite(lam) or lam < 0:
         raise ValueError("cost weight must be nonnegative and finite")
 
-    kernel = native.required("policies")
-    traces, answered, costs = zip(*runs, strict=True) if runs else ((), (), ())
-    states = array("d", chain.from_iterable(map(_NUMBERS, chain.from_iterable(traces))))
-    rule = kernel.fit_stopping(states, array("q", accumulate(map(len, traces))), array("d", answered), array("d", costs),
-                               delta, lam, width, open_charge)
-
-    def stop(state: State) -> bool:
-        return bool(kernel.stops(rule, state.bound, state.open_charge, state.cost))
-
-    return stop
+    kernel = _kernel()
+    rule = kernel.open_stopping(delta, lam, width, open_charge)
+    kernel.learn_runs(rule, tuple(runs))
+    return partial(kernel.stops, rule)
 
 
 def certification_possible(budget: int, delta: float, alpha: float) -> bool:
@@ -151,7 +143,7 @@ def _below(level: float) -> float:
 
 def _audited(function: str, candidates: Sequence[tuple[int, int]], *arguments: Any) -> Any:
     """What a kernel's function says of audits."""
-    kernel = native.required("policies")
+    kernel = _kernel()
     try:
         return getattr(kernel, function)(array("q", chain.from_iterable(candidates)), *arguments)
     except kernel.PolicyError:
