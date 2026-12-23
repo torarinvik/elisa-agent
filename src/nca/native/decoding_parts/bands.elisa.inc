@@ -37,7 +37,7 @@ module BandShapes:
 
         # The likeliest class at each position, the first where several are.
         def reference(rows: ReadRows) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            Decisions::row_argmax(rows.weights, Rows::width(rows))
+            Decisions::row_argmax(rows.weights, SequenceRows::width(rows))
 
         def around(rows: ReadRows, reference: view[i64]) -> BandShape can[Memory.Allocate, Abort.Panic]:
             centre: darray[i64] =
@@ -58,7 +58,7 @@ module BandShapes:
 
         # Whether rows hold log probabilities whose sum is at most one.
         def probable(rows: ReadRows) -> bool can[Abort.Panic]:
-            all k in 0..<Rows::length(rows) where probable_row(rows.weights[k * Rows::width(rows):(k + 1) * Rows::width(rows)])
+            all k in 0..<SequenceRows::length(rows) where probable_row(rows.weights[k * SequenceRows::width(rows):(k + 1) * SequenceRows::width(rows)])
 
         def probable_row(row: view[f64]) -> bool can[Abort.Panic]:
             total: f64 =
@@ -66,6 +66,11 @@ module BandShapes:
                     return false if not (value <= 0.0)
                     total += exp(value)
             total <= 1.0 + 1.0e-12
+
+# How many changes from a reference a band excludes at least, and a bound on the weight of what has as many.
+struct ExcludedChanges:
+    changes: i64
+    weight: f64
 
 module BandDecoder:
     private:
@@ -102,6 +107,18 @@ module BandDecoder:
             return try SequenceRisk::of_counted(rows, selected) if risk == 0.0
             risk
 
+        # The fewest changes from REFERENCE that carry at most SLACK of the weight, or one more than there are rows, where
+        # nothing is left. A bound too small for a number above zero is the least such number. This is no bound on rounding.
+        def excluded(rows: ReadRows, reference: view[i64], slack: f64) -> ExcludedChanges error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Malformed if not (slack > 0.0 and slack < 1.0) or not BandShapes::probable(rows)
+            return ExcludedChanges{changes: 1, weight: 0.0} if reference.len == 0
+            changes, log_tail =
+                mass: TailMass = get FormatTail::of_sequence(rows, reference) else raise DecodingError.Shape
+                changes: i64 = try initial(mass, slack, reference.len.i64())
+                (changes, FormatTail::log_bound(mass, changes) if changes <= reference.len.i64() else UNREACHABLE)
+            raise DecodingError.Overflow if log_tail != log_tail
+            ExcludedChanges{changes: changes, weight: exp(log_tail) if log_tail == UNREACHABLE or exp(log_tail) > 0.0 else nextafter(0.0, 1.0)}
+
         # Decode within a band that widens until what lies outside is at most SLACK times the weight inside. Null where
         # no prefix term has any weight. Rows must hold log probabilities over distinct arities.
         def decoded(rows: ReadRows, slack: f64) -> BandAnswer? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
@@ -111,7 +128,7 @@ module BandDecoder:
                 reference: darray[i64] = BandShapes::reference(rows)
                 mass: TailMass = get FormatTail::of_sequence(rows, reference[:]) else raise DecodingError.Shape
                 (BandShapes::around(rows, reference[:]), mass)
-            for changes in (try initial(mass, slack, Rows::length(rows)))..<(Rows::length(rows) + 2) |answer: BandAnswer? = null| -> answer:
-                log_tail: f64 = try tail_weight(mass, &shape, changes, Rows::length(rows))
+            for changes in (try initial(mass, slack, SequenceRows::length(rows)))..<(SequenceRows::length(rows) + 2) |answer: BandAnswer? = null| -> answer:
+                log_tail: f64 = try tail_weight(mass, &shape, changes, SequenceRows::length(rows))
                 answer <- try within(rows, &shape, log_tail, slack, changes)
                 break if answer != null or log_tail == UNREACHABLE

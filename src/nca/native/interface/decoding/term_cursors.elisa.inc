@@ -60,13 +60,13 @@ module TermCursorInterface:
 
         def traced(best: BestInBand, arities: mutable view[i64], log_weight: mutable view[f64]) -> i32 can[Abort.Panic]:
             return DecodingStatus::Empty if best.arities.count == 0
-            Rows::copied(best.arities[:], arities)
+            SequenceRows::copied(best.arities[:], arities)
             DecodingStatus::told(best.log_weight, log_weight)
 
         def certified(result: BandAnswer?, arities: mutable view[i64], numbers: mutable view[f64], counts: mutable view[i64]) -> i32 can[Abort.Panic]:
             found: BandAnswer = get result else return DecodingStatus::Empty
             return Shape if arities.len != found.arities.count
-            Rows::copied(found.arities[:], arities)
+            SequenceRows::copied(found.arities[:], arities)
             counts[0] <- 1 if found.exact else 0
             counts[1] <- found.changes
             counts[2] <- found.half

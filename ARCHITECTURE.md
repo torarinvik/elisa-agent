@@ -280,11 +280,14 @@ row's remaining log mass without subtracting nearly equal totals.
 Both native summaries return an empty result for malformed row shapes or
 out-of-range references in the requested span. A block refresh validates
 that span before changing any cache entry.
-Python reference implementations support validation and fallback.
+The Python packages `decoding` and `priors` check and convert what they are
+given and call the kernel. Independent versions in NumPy stand in
+`tests/reference`, where the tests compare the kernel with them. Elisa programs
+decode with `native/public/decoding.elisa` and choose among priors with
+`native/public/prior_selection.elisa`, whose state can be saved.
 
-`decoding.cursors` implements the incremental `Split` and `CertifiedSplit`
-tables; the `decoding` package retains whole-sequence passes, band selection,
-shared backend selection and the public cursor exports. `prefix.vocabulary`
+`decoding.cursors` holds the incremental `Split` and `CertifiedSplit` cursors
+of the kernel. `prefix.vocabulary`
 owns ranked vocabulary declarations and readout helpers; the `prefix` package
 retains correction state, evaluation and its public vocabulary exports. Each
 package initializes shared definitions before loading its implementation module.

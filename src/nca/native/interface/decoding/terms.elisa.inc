@@ -6,7 +6,7 @@ followed by as many subterms as its arity and nothing is left over.
 term's arities, the log of all terms' weight, and where `shares` has room for as many numbers as `log_weights` holds,
 what share of that weight each class has at each position. `terms_decode_many` decodes many sequences in one call.
 Their rows follow one another, each sequence's ending at its `row_ends`. Each leaves in `statuses` 0, 1 where no
-term has weight, or 2 where it must be decoded by `terms_decode`, which can say why or try again.
+term has weight, or 2 where it was refused, for which `terms_decode` gives the reason.
 
 `terms_decode_banded` wants rows of log probabilities and decodes only near the likeliest class at each position. The
 band widens until all weight outside is at most `slack` times that inside. `numbers` receives a bound on the risk that
@@ -28,8 +28,8 @@ module TermInterface:
 
         def written(result: Decoding?, arities: mutable view[i64], shares: mutable view[f64], log_total: mutable view[f64]) -> i32 can[Abort.Panic]:
             found: Decoding = get result else return DecodingStatus::Empty
-            Rows::copied(found.symbols[:], arities)
-            Rows::copied(found.marginals[:], shares)
+            SequenceRows::copied(found.symbols[:], arities)
+            SequenceRows::copied(found.marginals[:], shares)
             DecodingStatus::told(found.log_z, log_total)
 
         def checked(log_weights: view[f64], alphabet: view[i64], length: i64) -> Decoding? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
@@ -38,7 +38,7 @@ module TermInterface:
 
         def certified(result: BandAnswer?, arities: mutable view[i64], numbers: mutable view[f64], counts: mutable view[i64]) -> i32 can[Abort.Panic]:
             found: BandAnswer = get result else return DecodingStatus::Empty
-            Rows::copied(found.arities[:], arities)
+            SequenceRows::copied(found.arities[:], arities)
             counts[0] <- 1 if found.exact else 0
             counts[1] <- found.changes
             counts[2] <- found.half
@@ -88,8 +88,8 @@ module TermInterface:
             return Shape if arities.len == 0 or offsets.len != arities.len + 1 or children.len + 1 != arities.len
             slots: darray[i64] = PrefixTerms::children(arities)
             return DecodingStatus::refused(DecodingError.Rejected) if slots.count == 0
-            Rows::copied(slots[:], offsets)
-            Rows::copied(slots[offsets.len:], children)
+            SequenceRows::copied(slots[:], offsets)
+            SequenceRows::copied(slots[offsets.len:], children)
             Success
 
 export fn elisa_agent_terms_decode(log_weights: view[f64], alphabet: view[i64], arities: mutable view[i64], shares: mutable view[f64], log_total: mutable view[f64]) -> i32 = TermInterface::decode

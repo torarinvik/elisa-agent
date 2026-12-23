@@ -66,7 +66,7 @@ module BandedFormat:
         # Null where no accepted path stays in the band. Raises where finite weights have no finite sum.
         def passed(rows: ReadRows, low: view[i64], high: view[i64]) -> BandPass? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             length: i64 = low.len.i64() - 1
-            return null if high.len != low.len or not matrix_shape(rows.weights.len.i64(), length, Rows::width(rows))
+            return null if high.len != low.len or not matrix_shape(rows.weights.len.i64(), length, SequenceRows::width(rows))
             return null if low[0] > 1 or high[0] < 1 or low[length] > 0 or high[length] < 0 or any arity in rows.alphabet where arity < 0
             sums, maxima, choices =
                 band: RaggedRows = RaggedRows{low: low, high: high, offsets: low[0:0]}
@@ -76,8 +76,8 @@ module BandedFormat:
                     for state in low[k + 1]..<(high[k + 1] + 1) |sums, maxima|:
                         sums[next + state] <- UNREACHABLE
                         maxima[next + state] <- UNREACHABLE
-                    for j in 0..<Rows::width(rows) |sums, maxima, choices|:
-                        step: f64 = rows.weights[k * Rows::width(rows) + j]
+                    for j in 0..<SequenceRows::width(rows) |sums, maxima, choices|:
+                        step: f64 = rows.weights[k * SequenceRows::width(rows) + j]
                         continue if step == UNREACHABLE
                         run: StateRun = Bands::moves(band, k, rows.alphabet[j])
                         for state in run.first..<(run.last + 1) |sums, maxima, choices|:
@@ -124,7 +124,7 @@ module RaggedCursor:
                         # Later arities lead to still lower states.
                         break if n < 1 or n < band.low[i]
                         continue if n > band.high[i]
-                        candidate: f64 = maxima[Bands::place(band, i, n)] + rows.weights[i * Rows::width(rows) + j]
+                        candidate: f64 = maxima[Bands::place(band, i, n)] + rows.weights[i * SequenceRows::width(rows) + j]
                         if candidate > best or (candidate == best and candidate != UNREACHABLE and j < chosen):
                             best, source, chosen <- (candidate, n, j)
                 arities[k - 1 - back] <- rows.alphabet[chosen] if chosen >= 0 else 0
@@ -139,7 +139,7 @@ module RaggedCursor:
                         # Later arities lead to still higher states.
                         break if after < 1 or rows.alphabet[j] > band.high[i + 1] or n > band.high[i + 1]
                         continue if n < band.low[i + 1]
-                        candidate: f64 = rows.weights[i * Rows::width(rows) + j] + maxima[Bands::place(band, i + 1, n)]
+                        candidate: f64 = rows.weights[i * SequenceRows::width(rows) + j] + maxima[Bands::place(band, i + 1, n)]
                         if candidate > best or (candidate == best and candidate != UNREACHABLE and j < chosen):
                             best, target, chosen <- (candidate, n, j)
                 arities[i] <- rows.alphabet[chosen] if chosen >= 0 else 0
@@ -156,9 +156,9 @@ module RaggedCursor:
                         maxima[cell] <- UNREACHABLE
                     active: StateRun = Bands::support(sums, maxima, band, i)
                     continue if active.first > active.last
-                    for j in 0..<Rows::width(rows) |sums, maxima|:
+                    for j in 0..<SequenceRows::width(rows) |sums, maxima|:
                         break if ordered and rows.alphabet[j] > band.high[i + 1] + 1 - (active.first if active.first > 1 else 1)
-                        step: f64 = rows.weights[i * Rows::width(rows) + j]
+                        step: f64 = rows.weights[i * SequenceRows::width(rows) + j]
                         continue if step == UNREACHABLE
                         run: StateRun = Bands::shared(Bands::moves(band, i, rows.alphabet[j]), active)
                         for n in run.first..<(run.last + 1) |sums, maxima|:
@@ -182,10 +182,10 @@ module RaggedCursor:
                         maxima[cell] <- UNREACHABLE
                     active: StateRun = Bands::support(sums, maxima, band, i + 1)
                     continue if active.first > active.last
-                    for j in 0..<Rows::width(rows) |sums, maxima|:
+                    for j in 0..<SequenceRows::width(rows) |sums, maxima|:
                         arity: i64 = rows.alphabet[j]
                         break if ordered and arity > active.last + 1 - (band.low[i] if band.low[i] > 1 else 1)
-                        step: f64 = rows.weights[i * Rows::width(rows) + j]
+                        step: f64 = rows.weights[i * SequenceRows::width(rows) + j]
                         continue if step == UNREACHABLE
                         run: StateRun = Bands::shared(Bands::moves(band, i, arity), StateRun{first: active.first + 1 - arity, last: active.last + 1 - arity})
                         for n in run.first..<(run.last + 1) |sums, maxima|:
@@ -235,7 +235,7 @@ module RaggedCursor:
                 left: StateRun = Bands::support(before, before, band, k)
                 right: StateRun = Bands::support(after, after, band, k + 1)
                 for j, arity in rows.alphabet.enumerate() |log_x: f64 = UNREACHABLE, state: i64 = 0, chosen: i64 = 0| -> (log_x, state, chosen):
-                    reading: f64 = rows.weights[k * Rows::width(rows) + j.i64()]
+                    reading: f64 = rows.weights[k * SequenceRows::width(rows) + j.i64()]
                     continue if reading == UNREACHABLE
                     run: StateRun = linked(band, k, arity, left, right)
                     for n in run.first..<(run.last + 1) |log_x, state, chosen|:
