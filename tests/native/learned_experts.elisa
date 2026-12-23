@@ -2,9 +2,9 @@
 Experts that are learned, added, kept in a folder, loaded from it and run with no Python in the process (THEORY §36). The folder
 `learned-experts` is made where the program runs.
 """
-include "../../src/nca/native/learned/keeping.elisa.inc"
-include "../../src/nca/native/learned/loading.elisa.inc"
-include "../../src/nca/native/learned/fitting.elisa.inc"
+include "../../src/nca/native/public/learned_keeping.elisa"
+include "../../src/nca/native/public/learned_loading.elisa"
+include "../../src/nca/native/public/learned_fitting.elisa"
 
 struct Values:
     kept: mutable darray[darray[f64]]
@@ -51,10 +51,10 @@ handler static Host(learned: LearnedParts&, values: mutable Values&) for ExpertH
             return LearnedHost.run(expert, cases, answers, asks)
     def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64:
         can LearnedHost with HeldValues(values):
-            return LearnedWorks::work(learned, operation, cases, answers)
+            return LearnedExperts::work(learned, operation, cases, answers)
     def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64:
         can LearnedHost with HeldValues(values):
-            return LearnedWorks::choose(learned, operation, cases, choices)
+            return LearnedExperts::choose(learned, operation, cases, choices)
 
 # Whether an expert answers the cases (1, 2), (3, 4) and (5, 0) so, at this cost in all.
 def answers_so(learned: mutable LearnedParts&, catalog: mutable CatalogState&, made: Learned, expected: view[f64], cost: f64) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -140,9 +140,8 @@ def learns() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsa
     said.extend(keys_of(&values, second[:])[:])
     features: ExpertNumber[2] = [expert(0), expert(1)]
     costs: f64[2] = [1.0, 2.0]
-    limits: TreeLimits = TreeLimits{nodes: 20, ahead: 1, parts: 0, proposing: false}
     tree: Learned =
-        catch LearnedFitting::tree(FeatureAnswers{features: features[:], costs: costs[:], said: said[:], labels: labels[:]}, &limits):
+        catch LearnedFitting::tree(FeatureAnswers{features: features[:], costs: costs[:], said: said[:], labels: labels[:]}, TreeGrowth{nodes: 20}):
             tree: tree
             error _: return 31
     return 32 if right_once_added(&learned, &catalog, &values, given[:], labels[:], tree) != 16

@@ -2,9 +2,22 @@
 Learns experts from what others say of cases whose labels are known (THEORY §36.4, §36.6, §36.14). A learner gives what was
 learned as values and adds nothing to a catalog. It learns from the cases that it is given and judges nothing.
 """
-include "./types.elisa.inc"
-include "../discovery/trees.elisa.inc"
-include "../intervals/fitting.elisa.inc"
+include "./learned_values.elisa"
+include "./internal_fitting.elisa"
+
+# Where a cut between two neighbouring numbers is put: at the upper one or in the middle.
+const enum CutPlacing of i8:
+    Upper = 0
+    Middle = 1
+
+# How far a tree grows.
+struct TreeGrowth:
+    # The most nodes, leaves included.
+    nodes: usize
+    # How many splits follow on each other in judging one.
+    ahead: usize = 1
+    # The most parts that are worked out in looking ahead.
+    parts: usize = 0
 
 error LearningError:
     # There are no cases, a label or an answer is missing, or a limit is nought.
@@ -144,24 +157,25 @@ module LearnedFitting:
 
         # Cuts measured numbers into at most `most` intervals, one cut after another where it gives the most cases their label,
         # and gives each interval its commonest label.
-        def intervals(measured: view[f64], labels: view[ValueKey], most: usize, placing: BoundaryPlacing = BoundaryPlacing.Upper) -> LearnedCode error[LearningError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
+        def intervals(measured: view[f64], labels: view[ValueKey], most: usize, placing: CutPlacing = CutPlacing.Upper) -> LearnedCode error[LearningError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
             raise LearningError.Cases if measured.len == 0 or measured.len != labels.len or most == 0
             boundaries: mutable darray[f64] = [0.0 for _ in 0..<min(most, measured.len)]
             rows: mutable darray[i64] = [0 for _ in boundaries]
             classes: darray[i64] = numbered(labels)
-            count: usize = try cut(measured, classes[:], placing, boundaries[:], rows[:])
+            count: usize = try cut(measured, classes[:], BoundaryPlacing.Upper if placing == CutPlacing.Upper else BoundaryPlacing.Middle, boundaries[:], rows[:])
             entries: darray[Keyed[ValueKey]] =
                 for interval in 0..<count |entries: darray[Keyed[ValueKey]] = []| -> entries:
                     entries.push(Keyed[ValueKey]{key: (try code_key(interval)), target: labels[rows[interval]]})
             LearnedCode{code: LearnedWork.Cuts(boundaries[0:count - 1].clone()), head: LearnedWork.Table(entries, labels[rows[0]])}
 
-        # Grows a tree that asks one feature after another. `limits.proposing` is for callers that have features made.
-        def tree(answers: FeatureAnswers, limits: TreeLimits&) -> Learned error[LearningError] can[Memory.Allocate, Abort.Panic]:
+        # Grows a tree that asks one feature after another, as far as it tells labels apart.
+        def tree(answers: FeatureAnswers, growth: TreeGrowth) -> Learned error[LearningError] can[Memory.Allocate, Abort.Panic]:
             cases: usize = answers.labels.len
-            raise LearningError.Cases if cases == 0 or answers.said.len != answers.features.len * cases or answers.costs.len != answers.features.len or limits.proposing
+            raise LearningError.Cases if cases == 0 or answers.said.len != answers.features.len * cases or answers.costs.len != answers.features.len or growth.nodes == 0
             columns: darray[i64] = [number for feature in 0..<answers.features.len for number in numbered(answers.said[feature * cases:(feature + 1) * cases])]
             classes: darray[i64] = numbered(answers.labels)
+            limits: TreeLimits = TreeLimits{nodes: growth.nodes.i64(), ahead: growth.ahead.i64(), parts: growth.parts.i64(), proposing: false}
             can FeatureCaller with GivenAnswers(columns[:], answers.costs, cases.i64()):
-                catch FeatureTrees::grown(classes[:], answers.features.len.i64(), limits):
+                catch FeatureTrees::grown(classes[:], answers.features.len.i64(), &limits):
                     grown: return tree_value(&grown, answers)
                     error reason: raise told_of_tree(reason)

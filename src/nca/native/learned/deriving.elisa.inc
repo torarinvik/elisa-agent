@@ -3,6 +3,7 @@ What the manifest of a learned expert has to say, from the arguments of its obje
 §28.5, §36.34). Whoever keeps an expert writes this, and whoever loads one compares with it.
 """
 include "./declaring.elisa.inc"
+include "./trees.elisa.inc"
 
 const enum LearnedEntry of i8:
     Decoder = 0
@@ -183,7 +184,7 @@ module DerivedManifests:
                 contract: CanonicalValue = try contract_of(manifest)
                 return false if contract.spelling[:].sview() != wanted.spelling[:].sview()
             costs: darray[f64] = [try Declarations::cost(&feature) for feature in features]
-            (try Declarations::cost(manifest)) >= LearnedExperts::tree_cost(costs[:], nodes)
+            (try Declarations::cost(manifest)) >= DecisionTrees::cost(costs[:], nodes)
 
     public:
         # What a tree declares beside its cost, from the features that its nodes ask.
@@ -222,7 +223,7 @@ module DerivedManifests:
             return false if entry is not LearnedEntry.Decoder and not same(manifest, try Spellings::field(arguments, "manifest"))
             expected: darray[CanonicalField] =
                 if expert is Learned.Tree(features, nodes):
-                    raise LearnedObjectError.Malformed if not LearnedExperts::sound(nodes[:], features.count)
+                    raise LearnedObjectError.Malformed if not DecisionTrees::sound(nodes[:], features.count)
                     return false if not (try tree_agrees(&manifest, manifests, nodes[:]))
                     try of_tree(manifests, nodes[:])
                 else:

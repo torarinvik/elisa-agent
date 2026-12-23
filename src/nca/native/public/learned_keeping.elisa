@@ -1,7 +1,11 @@
 """
-Keeps learned experts as objects of a store (THEORY §36.11, §36.16, §36.34).
+Keeps learned experts as objects of a store of packages (THEORY §36.11, §36.16, §36.34), from which `learned_loading.elisa` brings
+them back in any other program. The program handles `LearnedKeeper` to name the objects of its own experts, to declare what an
+expert takes, gives and costs besides its parts, and to spell the values that keys stand for.
 """
-include "./deriving.elisa.inc"
+include "./learned_experts.elisa"
+include "./learned_objects.elisa"
+include "./internal_learned_objects.elisa"
 
 # An object that others name.
 struct NamedObject:
@@ -220,7 +224,7 @@ module LearnedKeeping:
                 declared: darray[CanonicalValue] = manifests(features)
                 cost: CanonicalValue =
                     costs: darray[f64] = [try Declarations::cost(&feature) for feature in declared]
-                    try Spellings::real((try Spellings::number(&declaration.overhead)) + LearnedExperts::tree_cost(costs[:], nodes))
+                    try Spellings::real((try Spellings::number(&declaration.overhead)) + DecisionTrees::cost(costs[:], nodes))
                 fields: mutable darray[CanonicalField] = [CanonicalField{name: "contract", value: declaration.contract}, CanonicalField{name: "cost", value: cost}]
                 fields.extend((try DerivedManifests::of_tree(declared[:], nodes))[:])
                 try new_manifest("learned-feature-tree", fields)
@@ -274,7 +278,7 @@ module LearnedKeeping:
         # knows is not put again. An error leaves the parts there that were put before.
         def keep(kept: mutable KeptExperts&, learned: LearnedParts&, store: mutable PackageStore&, expert: ExpertNumber) -> usize error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
             requires expert.number >= 0
-            if LearnedExperts::noted(&kept.objects, expert.number) is known:
+            if LearnedWorks::noted(&kept.objects, expert.number) is known:
                 known.usize()
             else:
                 object: usize = |kept, store|

@@ -1,7 +1,7 @@
 """
 Runs experts of which some are learned. The caller handles `LearnedHost`: its own experts and its values.
 """
-include "./experts.elisa.inc"
+include "../public/learned_experts.elisa"
 
 module LearnedRuns:
     private:
@@ -11,10 +11,10 @@ module LearnedRuns:
                 LearnedHost.run(expert, cases, answers, asks)
 
             def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[LearnedHost]:
-                LearnedWorks::work(learned, operation, cases, answers)
+                LearnedExperts::work(learned, operation, cases, answers)
 
             def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64 can[LearnedHost]:
-                LearnedWorks::choose(learned, operation, cases, choices)
+                LearnedExperts::choose(learned, operation, cases, choices)
 
     public:
         # As `Dispatch::run`.

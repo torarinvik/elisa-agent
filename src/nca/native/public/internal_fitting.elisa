@@ -1,0 +1,7 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Growing trees and cutting numbers into intervals, for learners.
+"""
+include "../discovery/trees.elisa.inc"
+include "../intervals/fitting.elisa.inc"

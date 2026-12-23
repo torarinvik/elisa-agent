@@ -2,7 +2,7 @@
 Learned experts written as the steps of a composite (THEORY §36). An operand is an input of the case by its place, or the
 result of a step by the arity and the place of that step.
 """
-include "../runtime/expert_catalog.elisa.inc"
+include "../public/learned_values.elisa"
 
 # A node of a tree, whose operation `label` gives its answer.
 enum TreeSteps:

@@ -1,7 +1,7 @@
 """
 The learned work of composites (THEORY §36): what tables, directions, cuts and centers make of the host's values.
 """
-include "./types.elisa.inc"
+include "../public/learned_values.elisa"
 include "../planner/rows.elisa.inc"
 include "../vectors/directions.elisa.inc"
 include "estimation/polynomial.elisa"
@@ -31,10 +31,6 @@ struct LearnedState:
     tables: mutable darray[NumberMap]
     numbers: mutable darray[f64]
     bases: mutable darray[Monomials]
-
-struct LearnedParts:
-    memory: owned region
-    state: mutable LearnedState @memory
 
 module LearnedWorks:
     private:
@@ -107,11 +103,15 @@ module LearnedWorks:
             state.operations[place] if place >= 0 else null
 
     public:
-        # Whether an operation is one of these, and not of a composite that the caller wrote. Others stop at once.
-        def does(learned: LearnedParts&, operation: OperationNumber) -> bool can[Abort.Panic]:
-            NumberMaps::holds(&learned.state.places_of_operations, operation.number)
+        def knows(state: LearnedState&, operation: OperationNumber) -> bool can[Abort.Panic]:
+            NumberMaps::holds(&state.places_of_operations, operation.number)
 
-        # What `work` does, for a handler that holds what was learned.
+        # What was noted for a number, or null.
+        def noted(notes: NumberMap&, number: i64) -> i64? can[Abort.Panic]:
+            place: i64 = NumberMaps::found(notes, number, -1)
+            place if place >= 0 else null
+
+        # Does the work of an operation on each case, and says how many it has done.
         def done(state: LearnedState&, operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[LearnedHost, Memory.Allocate, Abort.Panic]:
             requires answers.len.i64() == cases.count
             known: LearnedOperation = get known_as(state, operation) else return 0
@@ -125,11 +125,3 @@ module LearnedWorks:
             for case in 0..<cases.count |choices, done: i64 = 0| -> done:
                 choices[case] <- get way(state, known, cases.values[case]) else break
                 done <- case + 1
-
-        # For `ExpertHost.work`: writes what the operation makes of each case, and says how many cases it has done.
-        def work(learned: LearnedParts&, operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[LearnedHost, Memory.Allocate, Abort.Panic]:
-            done(&learned.state, operation, cases, answers)
-
-        # The same for `ExpertHost.choose`.
-        def choose(learned: LearnedParts&, operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64 can[LearnedHost, Abort.Panic]:
-            chosen(&learned.state, operation, cases, choices)

@@ -2,9 +2,12 @@
 Loads learned experts from the objects of a store (THEORY §36.11, §36.16, §36.34).
 
 An object says how an expert is made. What the expert takes, gives, costs and may do follows from the experts that it is made of,
-and an object whose manifest says something else is refused.
+and an object whose manifest says something else is refused. The program handles `LearnedLoader` to say which of its own experts an
+object stands for, and which key a value has.
 """
-include "./deriving.elisa.inc"
+include "./learned_experts.elisa"
+include "./learned_objects.elisa"
+include "./internal_learned_objects.elisa"
 
 struct LoadedExperts:
     # The expert of each object that was loaded, by its number in the store.
@@ -155,7 +158,7 @@ module LearnedLoading:
         # that were added before.
         def load(loaded: mutable LoadedExperts&, learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, object: usize) -> ExpertNumber error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
             raise LearnedObjectError.Unknown(object) if object >= PackageStores::count(store)
-            if LearnedExperts::noted(&loaded.experts, object.i64()) is known:
+            if LearnedWorks::noted(&loaded.experts, object.i64()) is known:
                 ExpertNumber{number: known}
             else:
                 value: CanonicalValue = CanonicalValue{spelling: PackageStores::encoding(store, object).clone()}
