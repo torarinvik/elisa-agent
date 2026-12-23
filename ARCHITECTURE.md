@@ -556,7 +556,8 @@ their charges meet every target, the caller's policy stops, or no reading can he
 first state that meets its target. `Selective` in
 [`ladder/selective.elisa.inc`](src/nca/native/ladder/selective.elisa.inc) finds what an answer reads of a value and which
 decision each reading serves. The caller gives readings, accounts, floors and scores through the effects `RefinementHost`
-and `SelectionHost`, and computes the answer from the chances that it rests on. `tests/native/selective.elisa` checks it.
+and `SelectionHost`, and computes the answer from the chances that it rests on. Programs include `native/public/selective_answering.elisa`;
+`tests/native/decoding/selective_answers.elisa` is one.
 The Python functions `refine` and `solve` still have loops of their own.
 
 An expert whose contract has slots (§20.2) implements ABI version 3:

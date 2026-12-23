@@ -1,6 +1,6 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../src/nca/native/ladder/selective.elisa.inc"
+include "../../../src/nca/native/public/selective_answering.elisa"
 
 """
 Selective answering over a small world. An answer reads nothing of candidate 0, and elements 0 and 2 of candidate 1: element 0
@@ -89,7 +89,7 @@ handler static Readers(selection: Selection&, scenario: Scenario) for Refinement
 # The risk that the first item's reading errs about its class.
 def first_risk(seen: SeenReadings&, ladders: view[LadderPlace], rungs: mutable view[RungState]) -> f64? can[Memory.Allocate, Memory.Release, Abort.Panic]:
     nothing: i64[1] = [0]
-    catch Refining::risk(seen, ladders[0], rungs, 0, AskedDecision{classes: nothing[0:0], sizes: nothing[0:0]}):
+    catch SelectiveAnswers::risk(seen, ladders[0], rungs, 0, AskedDecision{classes: nothing[0:0], sizes: nothing[0:0]}):
         found: found
         error _: null
 
@@ -106,26 +106,26 @@ def as_expected(refinement: Refinement&, expected: Expected) -> bool can[Abort.P
 
 # The chances that the first and the last answer have of the class that the first reader finds in element 0.
 def chances_kept(selection: Selection&, refinement: Refinement&) -> bool can[Abort.Panic]:
-    return false if Selective::chances(selection, refinement, 0, 1, 0) != null or Selective::chances(selection, refinement, 0, 0, 1) != null
-    first: view[f64] = get Selective::chances(selection, refinement, 0, 0, 0) else return false
-    last: view[f64] = get Selective::chances(selection, refinement, refinement.answers.count - 1, 0, 0) else return false
+    return false if SelectiveAnswers::chances(selection, refinement, 0, 1, 0) != null or SelectiveAnswers::chances(selection, refinement, 0, 0, 1) != null
+    first: view[f64] = get SelectiveAnswers::chances(selection, refinement, 0, 0, 0) else return false
+    last: view[f64] = get SelectiveAnswers::chances(selection, refinement, refinement.answers.count - 1, 0, 0) else return false
     near(first[1], 0.75) and near(last[1], 0.9375)
 
 def solved(scenario: Scenario) -> Refinement error[RefinementError, ClimbError, RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
-    rungs: mutable darray[RungState] = [Rungs::empty() for _ in 0..<3]
+    rungs: mutable darray[RungState] = [SelectiveAnswers::uncalibrated() for _ in 0..<3]
     costs: f64[3] = [1.0, 4.0, 2.0]
     ladders: LadderPlace[2] = [LadderPlace{first: 0, height: 2}, LadderPlace{first: 2, height: 1}]
     rule: RefinementRule = RefinementRule{start: scenario.start, order: scenario.order, certified: scenario.accounting != Accounting.Risks, floored: scenario.floor != null, early: scenario.early, ranked: false}
     can SelectionHost with World():
-        selection: Selection = get Selective::chosen(2) else raise RefinementError.Shape
+        selection: Selection = get SelectiveAnswers::chosen(2) else raise RefinementError.Shape
         raise RefinementError.Shape if selection.candidate != 1 or selection.items.count != 3
-        places: darray[LadderPlace] = Selective::ladders_of(&selection, ladders[:])
+        places: darray[LadderPlace] = SelectiveAnswers::ladders_of(&selection, ladders[:])
         can RefinementHost with Readers(&selection, scenario):
             refinement: Refinement =
                 if scenario.stopping:
-                    try Selective::solve_until(&selection, places[:], rungs[:], costs[:], scenario.targets[0], scenario.count, rule)
+                    try SelectiveAnswers::solve_until(&selection, places[:], rungs[:], costs[:], scenario.targets[0], scenario.count, rule)
                 else:
-                    try Selective::solve(&selection, places[:], rungs[:], costs[:], scenario.targets[0:scenario.count], rule)
+                    try SelectiveAnswers::solve(&selection, places[:], rungs[:], costs[:], scenario.targets[0:scenario.count], rule)
             raise RefinementError.Shape if refinement.answers[scenario.count - 1].levels[0] == 1 and refinement.answers[0].levels[0] == 0 and not chances_kept(&selection, &refinement)
             return refinement
 
@@ -171,6 +171,16 @@ def refusals(plain: Scenario) -> i32 can[Memory.Allocate, Memory.Release, Abort.
     return 22 if not refused(Scenario{..plain, count: 0})
     0
 
+# An expert that gives its class three chances in four, and is right so often, is read as it speaks: with the
+# temperature nearest to one of those tried, which lie a factor of 1.037 apart.
+def calibrated() -> bool error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    rung: RungState =
+        logs: f64[8] = [log(0.75), log(0.25), log(0.75), log(0.25), log(0.75), log(0.25), log(0.75), log(0.25)]
+        labels: i64[4] = [0, 0, 1, 0]
+        try SelectiveAnswers::calibrated(HeldOut{logs: logs[:], width: 2, labels: labels[:]})
+    rung.temperatures.count == 1 and rung.temperatures[0] > 1.0 / 1.037 and rung.temperatures[0] < 1.037
+
 def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    return 30 if not (try calibrated() else false)
     status: i32 = scenarios(plain())
     status if status != 0 else refusals(plain())

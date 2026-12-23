@@ -18,8 +18,8 @@ def built(name: str, output: Path) -> Path:
     return output
 
 
-@pytest.mark.parametrize("name", ["sequences", "evaluation"])
-def test_a_program_reads_sequences_and_evaluates_them(name: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["sequences", "evaluation", "selective_answers"])
+def test_a_program_reads_evaluates_and_answers_selectively(name: str, tmp_path: Path) -> None:
     assert subprocess.run([built(name, tmp_path / name)], check=False, timeout=30).returncode == 0
 
 
