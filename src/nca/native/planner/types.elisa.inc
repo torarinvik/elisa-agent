@@ -22,6 +22,8 @@ error PlannerError:
     Unknown
     # A price or an error rate is not a number, or a length is negative.
     Price
+    # A plan has a map or an expert that what is to run it cannot call.
+    Unsupported
 
 struct TypeTable:
     # Names by their bytes, terms by their words, and roots by a constructor and its arity.

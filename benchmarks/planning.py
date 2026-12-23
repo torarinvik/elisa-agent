@@ -181,43 +181,43 @@ def binding_installation() -> Callable[[], int]:
 
 
 def batched_installation() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Plan the installation control's scopes 64 at a time, each grounded as its own installation."""
-    return _installation_batch(decode=False)
+    """Install the library and plan 256 distinct scopes, whose requests are written once, in one call."""
+    return _installation_batch(256, decode=False)
 
 
 def decoded_installation() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Include construction of all Python plans in the timed batch."""
-    return _installation_batch(decode=True)
+    """Write 256 requests, plan them and build all Python plans in the timed batch."""
+    return _installation_batch(256, decode=True)
 
 
-def distinct_installation() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Decode every result with a different binding in each of 64 scopes."""
-    return _installation_batch(decode=True, distinct=True)
+def route_batch() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Answer 256 written requests again over a library that is kept."""
+    return _installation_batch(256, decode=False, kept=True)
 
 
-def _installation_batch(*, decode: bool, distinct: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
-    from nca.planner import plan_batch
+def _installation_batch(count: int, *, decode: bool, kept: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+    from nca.planner import PlannedRoutes, RouteRequests, plan
+    from nca.planner.route_planner import RoutePlanner
 
     modules = _joins()
-    scopes = _paired_scopes() * 8
-    if distinct:
-        scopes = [tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(first, first + 7))
-                  for first in range(64)]
-    requests = [(scope, "goal") for scope in scopes]
-    expected = [GroundPlanner(modules, scope, goals=(goal,), specialization_fuel=3).shallow(goal, fuel=3)
-                for scope, goal in requests]
-    if distinct and any(plan is None or plan in expected[:i] for i, plan in enumerate(expected)):
+    requests = [(tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(first, first + 7)), "goal")
+                for first in range(count)]
+    expected = [plan(modules, *request, fuel=3) for request in requests]
+    if any(plan is None or plan in expected[max(0, i - 8):i] for i, plan in enumerate(expected)):
         raise RuntimeError("expected a distinct witness for each scope")
-    latest: list[Any] = []
+    written, planner = RouteRequests(requests), RoutePlanner.available(modules)
+    latest: list[PlannedRoutes] = []
 
     def run() -> int:
-        plans = plan_batch(modules, requests, fuel=3)
-        latest[:] = [list(plans) if decode else plans]
-        return len(requests)
+        library = planner if kept else RoutePlanner.available(modules)
+        latest[:] = [library.routes(RouteRequests(requests) if decode else written, 3)]
+        if decode:
+            list(latest[0])
+        return count
 
     def check() -> None:
         if list(latest[0]) != expected:
-            raise RuntimeError("batched installation disagrees with installing each scope")
+            raise RuntimeError("the batch disagrees with planning each request alone")
 
     return run, check
 

@@ -1,10 +1,10 @@
 """
 The cheapest plan, and the plans that no other beats in both cost and error bound (THEORY §13,
-Theorems 13.4 to 13.9). A plan costs what the rules in it cost, a filling as often as its rule calls
-the slot and the body of a map once for each element of the sequence, and error bounds add up alike.
-Among equal plans the first in the order of the search stays.
+Theorems 13.4 to 13.9), over the ways to meet a request. A plan costs what the rules in it cost, a filling as
+often as its rule calls the slot and the body of a map once for each element of the sequence, and error bounds
+add up alike. Among equal plans the first in the order of the search stays.
 """
-include "./patterns.elisa.inc"
+include "./graphs.elisa.inc"
 
 extern fabs(x: f64) -> f64
 
@@ -17,32 +17,37 @@ struct Pricing:
     compensated: bool
     rates: view[f64]
 
+# One request priced for each row of `masks`, which has a byte for each input in `optional`, zero where it is missing.
+struct SubsetRows:
+    optional: view[i64]
+    masks: view[u8]
+    lengths: view[i64]
+    expected: bool
+    compensated: bool
+
 struct PricedPlan:
     plan: i64
     cost: f64
     risk: f64
 
-# The plans kept for each goal asked, up to its `ends`, the cheapest first and the most reliable last.
-struct PricedPlans:
-    asked: mutable WordTable
+# The least cost of each node priced and its way with that cost, or -1 where it has none.
+struct NodePrices:
+    costs: mutable darray[f64]
+    ways: mutable darray[i64]
+
+# The plans kept for node n are `plans[starts[n]:ends[n]]`, the cheapest first and the most reliable last.
+struct NodeFrontiers:
+    starts: mutable darray[i64]
     ends: mutable darray[i64]
     plans: mutable darray[PricedPlan]
 
-# A rule at known types. `parts` has the numbers of the goals of its slots and then those of its arguments.
-struct PricedRule:
-    rule: i64
-    values: view[i64]
-    parts: view[i64]
+# Room for the prices of a graph's nodes, kept so that each pricing need not make it again.
+struct PriceRoom:
+    prices: mutable NodePrices
+    frontiers: mutable NodeFrontiers
 
 module Prices:
     public:
-        def empty() -> PricedPlans can[Memory.Allocate]:
-            PricedPlans{asked: WordTables::empty(), ends: [], plans: []}
-
-        # The plans kept for a goal, none for goal -1.
-        def row[@storage](prices: PricedPlans& @storage, goal: i64) -> view[PricedPlan] @storage can[Abort.Panic]:
-            prices.plans[0:0] if goal < 0 else prices.plans[(prices.ends[goal - 1] if goal > 0 else 0):prices.ends[goal]]
-
         # Whether one of the plans is as good in both. They come in the order of their costs.
         def beaten(kept: view[PricedPlan], cost: f64, risk: f64) -> bool can[Abort.Panic]:
             any other in kept where other.cost <= cost and other.risk <= risk
@@ -53,158 +58,142 @@ module Prices:
             for other in kept[place:] |found: darray[PricedPlan] = kept[0:place].clone().push(plan)| -> found:
                 found <- found.push(other) if other.risk < plan.risk
 
-        # The sum as Python's `sum` gives it: where `compensated`, what rounding drops is kept and added last.
-        def summed(values: view[f64], compensated: bool) -> f64:
-            sum = (step(sum, value) for value in values with sum: (whole: f64, dropped: f64) = (0.0, 0.0))
-            sum.whole + sum.dropped if compensated and sum.dropped - sum.dropped == 0.0 else sum.whole
-
         def calls(calls: SlotCharge, pricing: Pricing) -> f64:
             calls.expected_fixed + calls.expected_rate * pricing.length.f64() if pricing.expected else calls.fixed + calls.rate * pricing.length.f64()
 
-        # Goes to the next way to choose a plan for every part, the last part's changing fastest. False after the last.
-        def advances(prices: PricedPlans&, parts: view[i64], choice: mutable darray[i64]&) -> bool can[Abort.Panic]:
-            for back in 1..<parts.len + 1 |choice| -> false:
-                choice[parts.len - back] <- choice[parts.len - back] + 1
-                return true if choice[parts.len - back] < row(prices, parts[parts.len - back]).len.i64()
-                choice[parts.len - back] <- 0
+        # How often each slot of the rules is called.
+        def charges(rules: RuleTable&, pricing: Pricing) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            [calls(charge, pricing) for charge in rules.prices.calls]
+
+        # What a way adds up to: a map its body once for each element and its source, and a rule its own share, its
+        # slots as often as they are called and its arguments. `values` has the share of each of `parts`.
+        def total(rules: RuleTable&, pricing: Pricing, charges: view[f64], kind: i64, own: f64, parts: view[i64], values: view[f64]) -> f64 can[Abort.Panic]:
+            if kind == Planner::Mapped:
+                pricing.length.f64() * values[parts[0]] + values[parts[1]]
+            else:
+                first, stop = Rules::slots_of(rules, kind)
+                slots = (step(sum, charges[first + slot.i64()] * values[part]) for slot, part in parts[0:stop - first].enumerate() with sum: (whole: f64, dropped: f64) = (0.0, 0.0))
+                arguments = (step(sum, values[part]) for part in parts[stop - first:] with sum: (whole: f64, dropped: f64) = (0.0, 0.0))
+                own + rounded(slots, pricing.compensated) + rounded(arguments, pricing.compensated)
 
     private:
+        # Sums as Python's `sum` gives them: where `compensated`, what rounding drops is kept and added last.
         def step(sum: (whole: f64, dropped: f64), value: f64) -> (whole: f64, dropped: f64):
             next = sum.whole + value
             larger = sum.whole if fabs(sum.whole) >= fabs(value) else value
             smaller = value if fabs(sum.whole) >= fabs(value) else sum.whole
             (next, sum.dropped + ((larger - next) + smaller))
 
-extend Planner:
+        def rounded(sum: (whole: f64, dropped: f64), compensated: bool) -> f64:
+            sum.whole + sum.dropped if compensated and sum.dropped - sum.dropped == 0.0 else sum.whole
+
+module NodePricing:
     private:
-        # The values of its variables a rule may be used at for the goal, each a list of types, in the order of the search.
-        def usable_values(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, rule: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            values: mutable darray[i64] = [-1 for _ in 0..<Rows::size(&rules.variables, rule)]
-            return [] if not TypeTerms::matches(&search.tables.types, rules.outputs[rule], goal.term, values[:])
-            return [] if not promising(rules, search, chosen, goal, Closures::reached(rules, &search.tables, chosen, goal.list), rule, substituted_row(search, &rules.inputs, rule, values[:])[:])
-            return [WordTables::intern(&search.tables.lists, values[:])] if not rules.free[rule]
-            mark: OpenMark = OpenSearches::marked(search)
-            first: usize = search.open.seen.count
-            listed(search, mark, first, try rule_solved(rules, search, chosen, goal, rule, values[:], Frame.Listing(first)))
+        # Whether a way can be taken: its input is there where that is optional, and all its parts have a price.
+        def open_to(graph: WayGraph&, way: i64, present: view[u8], prices: NodePrices&) -> bool can[Abort.Panic]:
+            input: i64 = graph.rows.ways[way].input
+            (input < 0 or present[input] != 0) and (all part in Rows::row(&graph.rows.parts, way) where prices.ways[part] >= 0)
 
-        # What a listing frame met from `first` on, once its search is done.
-        def listed(search: mutable RouteSearch&, mark: OpenMark, first: usize, over: bool) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            met: darray[i64] = search.open.seen[first:search.open.seen.count].clone()
-            _ = concluded(search, mark, first, over)
-            met
+        def cost_of(rules: RuleTable&, graph: WayGraph&, way: i64, pricing: Pricing, charges: view[f64], costs: view[f64]) -> f64 can[Abort.Panic]:
+            kind: i64 = graph.rows.ways[way].kind
+            return 0.0 if kind == Planner::Given
+            Prices::total(rules, pricing, charges, kind, rules.prices.costs[kind] if kind >= 0 else 0.0, Rows::row(&graph.rows.parts, way), costs)
 
-        # The elements of the sequences a map from the goal's list may run over.
-        def map_elements(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            sources: MapSources = map_sources(rules, search, chosen, goal.list)
-            more: darray[i64] = |search|
-                if not Elements::generic_sequences(rules, chosen):
-                    []
-                elif sources.inside >= 0:
-                    others: i64 = Elements::others(&search.tables, &search.elements, sources.inside, sources.row)
-                    Rows::row(&search.elements.listed, others).clone()
-                else:
-                    try open_elements(rules, search, chosen, goal, sources.row)
-            for element in more |found: darray[i64] = Rows::row(&search.elements.listed, sources.row).clone()| -> found:
-                found <- found.push(element)
+        def cheapest(rules: RuleTable&, graph: WayGraph&, node: i64, pricing: Pricing, charges: view[f64], present: view[u8], prices: NodePrices&) -> (cost: f64, way: i64) can[Abort.Panic]:
+            first, stop = WayGraphs::ways_of(graph, node)
+            for way in first..<stop |least: f64 = 0.0, best: i64 = -1| -> (least, best):
+                continue if not open_to(graph, way, present, prices)
+                cost: f64 = cost_of(rules, graph, way, pricing, charges, prices.costs[:])
+                least, best <- (cost, way) if best < 0 or cost < least
 
-        def open_elements(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, row: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            mark: OpenMark = OpenSearches::marked(search)
-            first: usize = search.open.seen.count
-            slot: i64 = Unification::fresh(&search.tables.bindings, 1)
-            listed(search, mark, first, try sources_solved(rules, search, chosen, goal.list, goal.depth, slot, framed(search, Frame.ListingSources(slot, first, row))))
-
-        def frontier(rules: RuleTable&, search: mutable RouteSearch&, prices: mutable PricedPlans&, chosen: Selection, pricing: Pricing, goal: Goal) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            _ = |search|
-                direct: i64 = given(search, goal)
-                return [PricedPlan{plan: direct, cost: 0.0, risk: 0.0}] if direct >= 0
-            made: darray[PricedPlan] = try with_rules(rules, search, prices, chosen, pricing, goal)
-            return made if search.tables.types.elements[goal.term] < 0
-            for element in try map_elements(rules, search, chosen, goal) |search, prices, kept: darray[PricedPlan] = made| -> kept:
-                kept <- try with_map(rules, search, prices, chosen, pricing, goal, element, kept)
-
-        def with_rules(rules: RuleTable&, search: mutable RouteSearch&, prices: mutable PricedPlans&, chosen: Selection, pricing: Pricing, goal: Goal) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            at: mutable RuleCursor = cursor(rules, &search.tables.types, goal.term)
-            while rule >= 0 |search, prices, at, rule: i64 = next_rule(rules, chosen, &at), kept: darray[PricedPlan] = []| -> kept:
-                if pricing.rates.len == 0 or pricing.rates[rule] == pricing.rates[rule]:
-                    for values in try usable_values(rules, search, chosen, goal, rule) |search, prices, kept|:
-                        kept <- try with_rule(rules, search, prices, chosen, pricing, goal, rule, WordTables::entry(&search.tables.lists, values).clone()[:], kept)
-                rule <- next_rule(rules, chosen, &at)
-
-        # `kept` with the plans that end in the rule at these values.
-        def with_rule(rules: RuleTable&, search: mutable RouteSearch&, prices: mutable PricedPlans&, chosen: Selection, pricing: Pricing, goal: Goal, rule: i64, values: view[i64], kept: mutable darray[PricedPlan]) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            first, stop = Rules::slots_of(rules, rule)
-            slots: darray[i64] =
-                for slot in first..<stop |search, prices, parts: darray[i64] = []| -> parts:
-                    parts.push(try priced(rules, search, prices, chosen, pricing, slot_goal(rules, search, slot, values, goal.depth - 1)))
-                    return kept if Prices::row(prices, parts[parts.count - 1]).len == 0
-            inputs: darray[i64] = substituted_row(search, &rules.inputs, rule, values)
-            positions: darray[i64] = WordTables::entry(&search.tables.lists, goal.required).clone()
-            walk: mutable AssignmentWalk = Sharing::begun(positions.count, inputs.count.i64())
-            while Sharing::advances(&walk) |search, prices, walk, kept| -> kept:
-                parts: darray[i64] =
-                    for argument, term in inputs.enumerate() |search, prices, parts: darray[i64] = slots.clone()| -> parts:
-                        parts.push(try priced(rules, search, prices, chosen, pricing, Goal{list: goal.list, term: term, depth: goal.depth - 1, required: shared(search, positions[:], &walk, argument.i64())}))
-                kept <- try with_choices(rules, search, prices, pricing, PricedRule{rule: rule, values: values, parts: parts[:]}, kept)
-
-        # `kept` with the rule applied to every choice of plans for its parts.
-        def with_choices(rules: RuleTable&, search: mutable RouteSearch&, prices: PricedPlans&, pricing: Pricing, applying: PricedRule, kept: mutable darray[PricedPlan]) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            return kept if any part in applying.parts where Prices::row(prices, part).len == 0
-            choice: mutable darray[i64] = [0 for _ in applying.parts]
+        # The plans that choose a kept plan for every part of a way, joined to `kept`.
+        def with_choices(rules: RuleTable&, search: mutable RouteSearch&, graph: WayGraph&, way: i64, pricing: Pricing, charges: view[f64], frontiers: NodeFrontiers&, kept: mutable darray[PricedPlan]) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            taken: Way = graph.rows.ways[way]
+            return Prices::joined(kept[:], PricedPlan{plan: taken.detail, cost: 0.0, risk: 0.0}) if taken.kind == Planner::Given
+            return kept if taken.kind >= 0 and pricing.rates[taken.kind] != pricing.rates[taken.kind]
+            parts: view[i64] = Rows::row(&graph.rows.parts, way)
+            return kept if any part in parts where row(frontiers, part).len == 0
+            places: darray[i64] = [place.i64() for place in 0..<parts.len]
+            choice: mutable darray[i64] = [0 for _ in parts]
             while true |search, choice, kept| -> kept:
-                try counted(&search.cost)
+                try Planner::counted(&search.cost)
                 kept <- |search|
-                    plans: darray[PricedPlan] = [Prices::row(prices, part)[choice[place]] for place, part in applying.parts.enumerate()]
-                    cost: f64 = total_cost(rules, pricing, applying.rule, plans[:])
-                    risk: f64 = total_risk(rules, pricing, applying.rule, plans[:]) if pricing.rates.len > 0 else 0.0
-                    kept if Prices::beaten(kept[:], cost, risk) else Prices::joined(kept[:], PricedPlan{plan: chosen_plan(rules, search, applying, plans[:]), cost: cost, risk: risk})
-                break if not Prices::advances(prices, applying.parts, &choice)
+                    chosen: darray[PricedPlan] = [row(frontiers, part)[choice[place]] for place, part in parts.enumerate()]
+                    cost: f64 =
+                        costs: darray[f64] = [plan.cost for plan in chosen]
+                        Prices::total(rules, pricing, charges, taken.kind, rules.prices.costs[taken.kind] if taken.kind >= 0 else 0.0, places[:], costs[:])
+                    risk: f64 =
+                        risks: darray[f64] = [plan.risk for plan in chosen]
+                        Prices::total(rules, pricing, charges, taken.kind, pricing.rates[taken.kind] if taken.kind >= 0 else 0.0, places[:], risks[:])
+                    if Prices::beaten(kept[:], cost, risk):
+                        kept
+                    else:
+                        nodes: darray[i64] = [plan.plan for plan in chosen]
+                        Prices::joined(kept[:], PricedPlan{plan: Planner::made(rules, search, taken, nodes[:]), cost: cost, risk: risk})
+                break if not advances(frontiers, parts, &choice)
 
-        def total_cost(rules: RuleTable&, pricing: Pricing, rule: i64, plans: view[PricedPlan]) -> f64 can[Memory.Allocate, Abort.Panic]:
-            costs: darray[f64] = [plan.cost for plan in plans]
-            totalled(rules, pricing, rule, rules.prices.costs[rule], costs[:])
-
-        def total_risk(rules: RuleTable&, pricing: Pricing, rule: i64, plans: view[PricedPlan]) -> f64 can[Memory.Allocate, Abort.Panic]:
-            risks: darray[f64] = [plan.risk for plan in plans]
-            totalled(rules, pricing, rule, pricing.rates[rule], risks[:])
-
-        # What a rule adds and what its parts do, the slots' as often as they are called.
-        def totalled(rules: RuleTable&, pricing: Pricing, rule: i64, own: f64, parts: view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
-            first, stop = Rules::slots_of(rules, rule)
-            charged: f64 =
-                slots: darray[f64] = [Prices::calls(rules.prices.calls[slot], pricing) * parts[slot - first] for slot in first..<stop]
-                Prices::summed(slots[:], pricing.compensated)
-            own + charged + Prices::summed(parts[stop - first:], pricing.compensated)
-
-        def chosen_plan(rules: RuleTable&, search: mutable RouteSearch&, applying: PricedRule, plans: view[PricedPlan]) -> i64 can[Memory.Allocate, Abort.Panic]:
-            nodes: darray[i64] = [plan.plan for plan in plans]
-            first, stop = Rules::slots_of(rules, applying.rule)
-            applied(search, applying.rule, nodes[stop - first:], nodes[0:stop - first], applying.values)
-
-        # `kept` with the maps over sequences of the element.
-        def with_map(rules: RuleTable&, search: mutable RouteSearch&, prices: mutable PricedPlans&, chosen: Selection, pricing: Pricing, goal: Goal, element: i64, kept: mutable darray[PricedPlan]) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            body: i64 = try priced(rules, search, prices, chosen, pricing, Goal{list: single(search, element), term: search.tables.types.elements[goal.term], depth: goal.depth - 1, required: NoPositions})
-            return kept if Prices::row(prices, body).len == 0
-            source: i64 = try priced(rules, search, prices, chosen, pricing, Goal{list: goal.list, term: TypeTerms::sequence_of(&search.tables.types, element), depth: goal.depth - 1, required: goal.required})
-            for inner in Prices::row(prices, body) |search, kept| -> kept:
-                for outer in Prices::row(prices, source) |search, kept|:
-                    try counted(&search.cost)
-                    cost: f64 = pricing.length.f64() * inner.cost + outer.cost
-                    risk: f64 = pricing.length.f64() * inner.risk + outer.risk
-                    continue if Prices::beaten(kept[:], cost, risk)
-                    kept <- Prices::joined(kept[:], PricedPlan{plan: mapped(search, element, inner.plan, outer.plan), cost: cost, risk: risk})
+        # Goes to the next way to choose a plan for every part, the last part's changing fastest. False after the last.
+        def advances(frontiers: NodeFrontiers&, parts: view[i64], choice: mutable darray[i64]&) -> bool can[Abort.Panic]:
+            for back in 1..<parts.len + 1 |choice| -> false:
+                choice[parts.len - back] <- choice[parts.len - back] + 1
+                return true if choice[parts.len - back] < row(frontiers, parts[parts.len - back]).len.i64()
+                choice[parts.len - back] <- 0
 
     public:
-        # The number of a goal in `prices`, whose plans no other within its depth beats, or -1 at depth 0.
-        def priced(rules: RuleTable&, search: mutable RouteSearch&, prices: mutable PricedPlans&, chosen: Selection, pricing: Pricing, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            return -1 if goal.depth <= 0
-            known: i64 = WordTables::find(&prices.asked, key_of(chosen, goal)[:])
-            if known >= 0:
-                known
+        def no_room() -> PriceRoom can[Memory.Allocate]:
+            PriceRoom{prices: NodePrices{costs: [], ways: []}, frontiers: NodeFrontiers{starts: [], ends: [], plans: []}}
+
+        # Makes room for every node of the graph.
+        def fit(room: mutable PriceRoom&, graph: WayGraph&) -> void can[Memory.Allocate, Abort.Panic]:
+            return if room.prices.costs.count >= graph.ends.count
+            room.prices.costs.resize(graph.ends.count)
+            room.prices.ways.resize(graph.ends.count)
+            room.frontiers.starts.resize(graph.ends.count)
+            room.frontiers.ends.resize(graph.ends.count)
+
+        def row[@storage](frontiers: NodeFrontiers& @storage, node: i64) -> view[PricedPlan] @storage can[Abort.Panic]:
+            requires node >= 0
+            frontiers.plans[frontiers.starts[node]:frontiers.ends[node]]
+
+        # Prices the nodes one after the other. `present` tells for each optional input whether it is there.
+        def settle(rules: RuleTable&, graph: WayGraph&, nodes: view[i64], pricing: Pricing, charges: view[f64], present: view[u8], prices: mutable NodePrices&) -> void can[Abort.Panic]:
+            for node in nodes |prices|:
+                cost, way = cheapest(rules, graph, node, pricing, charges, present, prices)
+                prices.costs[node] <- cost
+                prices.ways[node] <- way
+
+        # Finds the plans of each of the nodes that no other beats in both cost and error bound.
+        def weigh(rules: RuleTable&, search: mutable RouteSearch&, graph: WayGraph&, nodes: view[i64], pricing: Pricing, charges: view[f64], frontiers: mutable NodeFrontiers&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            frontiers.plans.resize(0)
+            for node in nodes |search, frontiers|:
+                frontiers.starts[node] <- frontiers.plans.count.i64()
+                _ = |search, frontiers|
+                    first, stop = WayGraphs::ways_of(graph, node)
+                    kept: darray[PricedPlan] =
+                        for way in first..<stop |search, plans: darray[PricedPlan] = []| -> plans:
+                            plans <- try with_choices(rules, search, graph, way, pricing, charges, frontiers, plans)
+                    for plan in kept |frontiers|:
+                        frontiers.plans.push(plan)
+                frontiers.ends[node] <- frontiers.plans.count.i64()
+
+extend Planner:
+    public:
+        # The plan that goes a way whose parts have these plans.
+        def made(rules: RuleTable&, search: mutable RouteSearch&, way: Way, plans: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            if way.kind == Given:
+                way.detail
+            elif way.kind == Mapped:
+                mapped(search, way.detail, plans[0], plans[1])
             else:
-                try stepped(&search.cost)
-                for plan in try frontier(rules, search, prices, chosen, pricing, goal) |prices|:
-                    prices.plans.push(plan)
-                search.cost.nested <- search.cost.nested - 1
-                prices.ends.push(prices.plans.count.i64())
-                WordTables::append(&prices.asked, key_of(chosen, goal)[:])
-                prices.ends.count.i64() - 1
+                first, stop = Rules::slots_of(rules, way.kind)
+                values: darray[i64] = WordTables::entry(&search.tables.lists, way.detail).clone()
+                applied(search, way.kind, plans[stop - first:], plans[0:stop - first], values[:])
+
+        # The cheapest plan of a priced node. `known` has the plans of nodes already made.
+        def cheapest_plan(rules: RuleTable&, search: mutable RouteSearch&, graph: WayGraph&, prices: NodePrices&, known: mutable NumberMap&, node: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            if not NumberMaps::holds(known, node):
+                plans: darray[i64] =
+                    for part in Rows::row(&graph.rows.parts, prices.ways[node]) |search, known, found: darray[i64] = []| -> found:
+                        found.push(cheapest_plan(rules, search, graph, prices, known, part))
+                NumberMaps::put(known, node, made(rules, search, graph.rows.ways[prices.ways[node]], plans[:]))
+            NumberMaps::found(known, node, -1)

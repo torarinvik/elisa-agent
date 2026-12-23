@@ -533,12 +533,12 @@ encoded plan. Compilation depth therefore depends on available storage.
 During execution, nested ABI 3 callbacks still consume native stack.
 
 Planned batches reach the runtime without decoding a plan.
-[ScopedBatch::slotted](src/nca/native/planning_parts/slotted_programs.elisa.inc)
-compiles every encoded plan of a batch into a program in one call: given
+[`RouteCompiler::programs`](src/nca/native/planner/programs.elisa.inc)
+compiles every plan of a batch into a program in one call: given
 nodes become argument codes, an application its arguments' codes and its
 call, and each slot a later body over the slot's input patterns grounded
 under the application's binding. A map, or a module without a call, gives
-the request the status `unsupported`. `SlotCalls` builds the call columns of
+the request the status `Unsupported`. `SlotCalls` builds the call columns of
 a library and its implementations once, `SlotObservations` packs a batch of
 observations for each request once, and `SlotPrograms.run_all` runs every
 program in one call of `run_slotted_programs`, which checks every program
@@ -1290,6 +1290,30 @@ types are malformed or have variables, where a price or length is not a
 number the kernel takes, and in `plan_pareto` where a module has an `assess`
 method of its own.
 
+Prices come from a graph of every way to meet the request, worked out once
+([`graphs.elisa.inc`](src/nca/native/planner/graphs.elisa.inc)). Its nodes are goals at a
+depth, each after those its ways use, so one pass prices them all
+([`prices.elisa.inc`](src/nca/native/planner/prices.elisa.inc)). The graph is kept, and other
+lengths, error rates or missing inputs cost another pass and no search.
+
+Many requests go in one call. `RouteRequests` writes them once, to be asked
+again and of other libraries. A kept `RoutePlanner` answers them with
+
+- `routes`, the plan of each, shallow or stable; `plan_batch` does the same
+  for a library used once;
+- `prices`, the cheapest plan of each for every length, or with the modules'
+  error rates every plan worth its cost, or the cheapest within an error
+  bound;
+- `subset_prices`, the cheapest cost of one request for each row of a mask
+  that tells which of its inputs are there.
+
+Each request has its own steps and its own status, so a refused one leaves
+the others their plans. Python plans are built when the first is read, one
+object for equal plans, and the slotted runner takes a batch without any
+being built. `subset_prices` looks for ways with every input there. Where the
+output of a module is a bare variable, that can find a way which the request
+for a subset alone does not: 9 of 406,800 random subsets.
+
 From C the same planner is a handle, declared in `elisa_agent_planning.h` and
 described in [`planner.elisa.inc`](src/nca/native/interface/planner.elisa.inc).
 Contracts and requests are text, as in `image seq[text] -> label`.
@@ -1299,8 +1323,10 @@ Contracts and requests are text, as in `image seq[text] -> label`.
 | `elisa_agent_planner_open`, `_close` | a planner with its limits |
 | `elisa_agent_planner_add`, `_add_folder` | modules from contracts and prices, or from the described libraries of a folder; all or none |
 | `elisa_agent_planner_route` | the shallowest or the stable route |
+| `elisa_agent_planner_routes` | the routes of many requests, one a line, with a status for each |
 | `elisa_agent_planner_call` | the call of one named module, with routes for its slots |
 | `elisa_agent_planner_price` | the cheapest route, or every one that none beats in both cost and error bound |
+| `elisa_agent_planner_prices`, `_subsets` | the same for many requests and lengths, and costs for subsets of a request's inputs |
 | `elisa_agent_planner_gaps`, `_connectors` | what the library lacks for a request |
 | `elisa_agent_planner_type` | a type's name |
 
@@ -1314,7 +1340,8 @@ The proofs concern the search as a mathematical model: Theorems 2.4 to 2.10
 (instances and unification), 3.3 (stability), 12.17 to 12.20 (closures),
 13.4 to 13.9 (cheapest and undominated plans), 20.11 and 20.12 (gaps and
 repairs). That the Elisa code agrees with the model rests on tests: on random
-libraries [`test_route_planner.py`](tests/planner/test_route_planner.py) and
+libraries [`test_route_planner.py`](tests/planner/test_route_planner.py),
+[`test_route_batches.py`](tests/planner/test_route_batches.py) and
 [`test_gaps.py`](tests/planner/test_gaps.py) compare its routes, prefixes, prices,
 frontiers, gaps and refusals with the reference, ties included, and
 [`planner.c`](tests/interface/library/planner.c) runs the C functions without
@@ -1742,31 +1769,8 @@ and such rounds, and the candidate premise, rest on
 `tests/planner/test_slot_grounding.py`, which compares the native plans
 with the reference searches. The installed columns matched the Python
 packing they replaced on every request of the gate below at fuel 0 to 4.
-[ScopedBatch::shallow](src/nca/native/planning_parts/scoped_batch.elisa.inc)
-answers many shallow requests over one library in one call: for each it
-installs the scoped graph, expands input positions where a scope supplies a
-type an instance takes twice, runs `Shallow::plan` and writes the witness as
-an encoded plan of givens, maps and applications with their grounded
-bindings. Its buffers grow up to the request budgets and are reused from
-request to request; a request that exhausts one gets a status of its own
-and the rest are still answered.
-Use [nca.planner.plan_batch](src/nca/planner/scoped_batch.py) for a sequence
-of ground requests over an input-determined library. For example,
-`plan_batch(modules, [(available, goal), (other_inputs, other_goal)], fuel=3)`
-packs both requests. To reuse the encoding, pass `ScopedRequests(modules, requests)`
-and rebuild it when a manifest changes. The planner grounds each request
-and returns `ScopedPlans`, which builds a plan's terms when it is read and
-raises `MemoryError` for an exhausted request, as `GroundPlanner.shallow`
-does. `tests/planner/test_slot_grounding.py` compares every plan of a batch
-with the reference search.
-Run `python benchmarks/episode_cpu.py grounding.scopes:batched --kernel
-planning --entry scoped_shallow` to time batches of 64 requests over
-changing givens with every plan read back. On 13 December 2026 a request
-took 2.6 ms and 0.05–0.07% of the process CPU was outside Elisa;
-`grounding.scopes:installation` times the single-request planner.
-`ScopedRequests` packs requests once for batches planned again.
 `execution.slots:planned` plans 64 requests, compiles their plans and runs
-each program on 256 observations, every batch anew in three native calls.
+each program on 256 observations in three native calls.
 For repeated batches, `SlotPrograms.run_all` accepts a `SlotWorkspace` with
 the same request count, step count and output capacity. It reuses row
 boundaries, counters and output buffers across different plans. Read
@@ -3182,18 +3186,7 @@ views of a single writable buffer. When a request requires input-position
 expansion, only the columns that grow are copied into resizable arrays.
 The control includes native growth and graph construction and excludes
 solving. One installation a crossing spends about half its CPU outside
-Elisa (51% on 20 December 2026). Its sustained form,
-`planning:batched_installation --kernel planning --entry scoped_shallow`,
-grounds the same eight scopes 64 at a time, each with the budgets of its
-own installation, times packing the scopes and keeps the plans packed for
-a native consumer: 2.7%. Its check decodes every plan and compares it with
-a planner installed for that scope. The companion control
-`planning:decoded_installation` includes conversion to a Python list in
-each timed batch. Within one traversal, identical encoded witnesses share
-an immutable plan tree. Each request keeps its own status.
-`planning:distinct_installation` shifts the seven input pairs for each
-request and checks that all 64 decoded witnesses differ. This control
-includes Python result construction even when no tree can be shared.
+Elisa (51% on 20 December 2026).
 Pricing, minimum depth and earliest prefix share one traversal of input
 masks. It verifies that optional vertices are distinct installed givens,
 preserves fixed givens and replaces every optional bit on each row. Static

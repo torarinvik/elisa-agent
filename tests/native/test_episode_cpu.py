@@ -307,6 +307,7 @@ def test_every_other_form_names_a_native_control() -> None:
         "learning.acquisition:polynomial_snapshots", "learning.acquisition:centered_projection",
         "residency:fresh", "residency:labeled", "page_journal:mixed_records",
         "planning:fresh_watching", "planning:changing_watching", "planning:all_subsets",
+        "planning:decoded_installation", "grounding.scopes:batched",
         "adaptive:visits", "causal:queries", "causal:learning",
         "horizon:decisions", "branching:stochastic_policies",
     }

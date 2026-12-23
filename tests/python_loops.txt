@@ -112,9 +112,8 @@
 5 17 src/nca/planner/looking.py
 4 23 src/nca/planner/positions.py
 14 73 src/nca/planner/requests.py
-18 49 src/nca/planner/route_planner.py
+24 79 src/nca/planner/route_planner.py
 21 109 src/nca/planner/scoped.py
-8 105 src/nca/planner/scoped_batch.py
 88 485 src/nca/planner/specialize.py
 15 72 src/nca/planner/terms.py
 34 141 src/nca/planner/wanting.py

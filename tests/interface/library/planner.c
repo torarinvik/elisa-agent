@@ -118,6 +118,73 @@ static void prices(void) {
     REQUIRE(sizes[0] == 2);
 }
 
+/* Many requests in one call, the third written wrong and the last without a route. */
+static void batches(void) {
+    const char *requests = "image -> words\nword word -> number\nimage ->\nimage -> seq[number]\nnumber -> image";
+    const int64_t required[] = {1}, ends[] = {0, 1, 1, 1, 1};
+    int64_t runs[5], plans[5];
+    int32_t statuses[5];
+#define ROUTES(expected, stable, room, ...) \
+    ANSWERS(expected, elisa_agent_planner_routes(planner, TEXT(requests), ALL(required), __VA_ARGS__, NONE, 8, stable, ALL(runs), ALL(plans), ALL(statuses), nodes, room, found + 2, 1))
+    ROUTES(0, 1, WORDS, ALL(ends));
+    REQUIRE(statuses[0] == 0 && runs[0] == 1 && node(plans[0])[0] == 0);
+    REQUIRE(statuses[1] == 0 && runs[1] == 3 && node(node(plans[1])[1])[2] == 1);
+    REQUIRE(statuses[2] == MALFORMED && plans[2] == -1);
+    REQUIRE(statuses[3] == 0 && runs[3] == 3 && node(plans[3])[0] == MAPPED);
+    REQUIRE(statuses[4] == 0 && plans[4] == -1);
+    /* The nodes of the first plan are among those of the fourth, listed once. */
+    int first = 0;
+    for (int64_t at = 0; at < found[2]; at += 2 + nodes[at + 1]) first += nodes[at] == plans[0];
+    REQUIRE(first == 1);
+    ROUTES(0, 0, WORDS, ALL(ends));
+    REQUIRE(runs[3] == 5 && node(plans[3])[0] == 4);
+    const int64_t words = found[2];
+    ROUTES(SMALL, 0, (size_t)words - 1, ALL(ends));
+    REQUIRE(found[2] == words);
+    ROUTES(SHAPE, 0, WORDS, ends, 4);
+    ANSWERS(SHAPE, elisa_agent_planner_routes(planner, TEXT("image -> words"), NONE, NONE, NONE, 8, 0, ALL(runs), ALL(plans), ALL(statuses), ALL(nodes), found + 2, 1));
+}
+
+/* Many requests priced in one call, and one for subsets of its inputs. */
+static void price_batches(void) {
+    const char *requests = "image -> seq[number]\n?a -> number\nword -> number";
+    const int64_t lengths[] = {2, 5};
+    const double rates[] = {0.01, 0, 0.001, 0, 0.5, 0.01, 0, 0.001, 0, 0.5};
+    int64_t ends[6], plans[8], sizes[2];
+    double costs[8], risks[8];
+    int32_t statuses[3];
+#define PRICES(expected, limit, room, ...) \
+    ANSWERS(expected, elisa_agent_planner_prices(planner, TEXT(requests), NONE, NONE, NONE, 8, ALL(lengths), __VA_ARGS__, limit, 0, ALL(ends), plans, room, costs, room, risks, room, ALL(statuses), ALL(nodes), ALL(sizes)))
+    PRICES(0, -1, 8, NONE);
+    REQUIRE(statuses[0] == 0 && statuses[1] == OPEN && statuses[2] == 0 && sizes[0] == 4);
+    REQUIRE(ends[0] == 1 && ends[1] == 2 && ends[2] == 2 && ends[3] == 2 && ends[5] == 4);
+    REQUIRE(costs[0] == 1 + 2 + 2 * 4 && costs[1] == 16 && costs[2] == 4 && costs[3] == 4);
+    found[2] = sizes[1];
+    REQUIRE(node(plans[0])[0] == MAPPED && node(plans[1])[0] == 4 && plans[2] == plans[3]);
+    /* With error rates every plan worth its cost, and with a limit the cheapest within it. */
+    PRICES(0, -1, 8, ALL(rates));
+    REQUIRE(ends[0] == 1 && ends[1] == 3 && costs[1] == 16 && risks[1] == 0.5 && costs[2] == 23);
+    PRICES(0, 0.25, 8, ALL(rates));
+    REQUIRE(ends[0] == 1 && ends[1] == 2 && costs[1] == 23);
+    PRICES(SMALL, -1, 3, NONE);
+    REQUIRE(sizes[0] == 4);
+    PRICES(SHAPE, -1, 8, rates, 5);
+
+    const int64_t optional[] = {1, 0}, both[] = {2, 2, 5, 2};
+    const uint8_t masks[] = {1, 1, 0, 1, 0, 1, 1, 0};
+    double subsets[4];
+#define SUBSETS(expected, required, places, ...) \
+    ANSWERS(expected, elisa_agent_planner_subsets(planner, TEXT("image seq[number] -> seq[number]"), required, places, NONE, 8, ALL(optional), __VA_ARGS__, ALL(both), 0, ALL(subsets)))
+    SUBSETS(0, NULL, 0, ALL(masks));
+    REQUIRE(subsets[0] == 0 && subsets[1] == 1 + 2 + 2 * 4 && subsets[2] == 16 && subsets[3] == 0);
+    const uint8_t nothing[8] = {0};
+    SUBSETS(0, NULL, 0, ALL(nothing));
+    REQUIRE(isnan(subsets[0]) && isnan(subsets[3]));
+    /* An input that must be used cannot be missing. */
+    SUBSETS(UNKNOWN, optional, 1, ALL(masks));
+    SUBSETS(SHAPE, NULL, 0, masks, 7);
+}
+
 /* Calls of one expert that the request names. */
 static void calls(void) {
     int64_t plan[2];
@@ -227,6 +294,8 @@ int main(int count, char **arguments) {
     ANSWERS(0, elisa_agent_planner_open(1000000, 1000, &planner, 1));
     routes();
     prices();
+    batches();
+    price_batches();
     calls();
     missing();
     refusals();

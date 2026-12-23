@@ -33,11 +33,11 @@ from typing import Sequence, Union
 from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, Var, VarName, elem_type, format_type,
                      parse_type, resolve, seq_type, type_variables, variables_of, unify)
 from nca.index import ProducerIndex, rename_apart
-from nca.planner.route_planner import RoutePlanner
-from nca.planner.scoped_batch import (
+from nca.planner.route_planner import (
     plan_batch as plan_batch,
-    ScopedPlans as ScopedPlans,
-    ScopedRequests as ScopedRequests,
+    PlannedRoutes as PlannedRoutes,
+    RoutePlanner,
+    RouteRequests as RouteRequests,
 )
 from nca.planner.specialize import (
     CoverageBatch as CoverageBatch,

@@ -8,9 +8,10 @@ and plans, which it returns as rows of numbers, become ``Plan`` objects.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Sequence, Set
+from array import array
+from collections.abc import Callable, Iterable, Sequence, Set
 from types import ModuleType
-from typing import Any
+from typing import Any, overload
 
 from nca import native
 from nca.abi import Contract, Module, TypeId
@@ -23,8 +24,14 @@ MOST_STEPS = 1 << 24
 MOST_NESTED = 2000
 """How many goals may nest in one request. Each takes about 2 KB of the thread's stack."""
 
+_COMPENSATED = sys.version_info >= (3, 12)
+"""Whether Python's ``sum`` makes good what rounding loses, as the reference's prices then do."""
+
 _UNSUPPORTED = {"Malformed": "malformed request types", "Open": "open request types",
                 "Price": "a price is not a number or a length no count"}
+
+_REASONS = ("Malformed", "Open", "Exceeded", "Unknown", "Price", "Unsupported")
+"""Why a request of a batch was refused, numbered from 1."""
 
 
 def contract_text(contract: Contract) -> str:
@@ -41,6 +48,107 @@ def _calls(module: Module) -> list[float]:
             for number in ((calls[slot].fixed, calls[slot].per_element) if slot < len(calls) else (0.0, 0.0))]
 
 
+class RouteRequests:
+    """Requests ``(available, goal)`` as the native planner reads them, to be asked of any library and
+    again without writing them again. ``required`` has for each the positions its plan must use, or is
+    empty where none must use any."""
+
+    def __init__(self, requests: Iterable[tuple[Sequence[TypeId], TypeId]],
+                 required: Sequence[Set[int]] = ()) -> None:
+        rows = list(requests)
+        lines = [" ".join((*available, "->", goal)) for available, goal in rows]
+        self.text = "\n".join(lines).encode()
+        if self.text.count(b"\n") >= len(lines) > 0:
+            # A line of its own would shift the requests after it.
+            self.text = "\n".join(["-" if "\n" in line else line for line in lines]).encode()
+        self.inputs = array("q", [len(available) for available, _ in rows])
+        self.required, self.required_ends = array("q"), array("q")
+        if required and len(required) != len(rows):
+            raise ValueError("give the required positions of every request or of none")
+        for positions in required:
+            self.required.extend(sorted(positions))
+            self.required_ends.append(len(self.required))
+
+    def __len__(self) -> int:
+        return len(self.inputs)
+
+
+class PlannedRoutes(Sequence[Plan | None]):
+    """Each request's plan, or ``None`` where it has none. Plans are built when the first is read.
+
+    Reading the plan of a refused request raises what asking for it alone raises."""
+
+    def __init__(self, planner: RoutePlanner, batch: Any) -> None:
+        kernel = planner.kernel
+        self.planner, self._batch = planner, batch
+        self._numbers: memoryview = kernel.batch_plans(batch)
+        self.runs: memoryview = kernel.batch_runs(batch)
+        """How many of the modules installed first each plan is from."""
+        self.statuses: memoryview = kernel.batch_statuses(batch)
+        """0 for each request that was answered."""
+        self._plans: dict[int, Plan] | None = None
+
+    def programs(self, calls: Sequence[int]) -> tuple[memoryview, memoryview, memoryview]:
+        """Each plan as a program of the slotted runner (THEORY §20.27).
+
+        ``calls[rule]`` is the runner's call for each module, or -1 for one it cannot call.
+        Gives the programs' words, where each one ends, and each request's status. A request
+        without a plan has no words, and a plan with a map or a module without a call is
+        unsupported."""
+        kernel = self.planner.kernel
+        made = kernel.programs(self.planner.native, self._batch, calls)
+        return kernel.program_words(made), kernel.program_ends(made), kernel.program_statuses(made)
+
+    def __len__(self) -> int:
+        return len(self._numbers)
+
+    @overload
+    def __getitem__(self, index: int) -> Plan | None: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[Plan | None]: ...
+
+    def __getitem__(self, index: int | slice) -> Plan | None | Sequence[Plan | None]:
+        if isinstance(index, slice):
+            return [self[item] for item in range(*index.indices(len(self)))]
+        number = self._numbers[index]
+        if status := self.statuses[index]:
+            raise self.planner.refusal(index, status)
+        if self._plans is None:
+            self._plans = self.planner.decoded(self.planner.kernel.batch_nodes(self._batch).tolist())
+        return self._plans.get(number)
+
+
+class PlannedPrices:
+    """The plans of each request for each query, the cheapest first.
+
+    ``costs`` and ``risks`` have them one after the other, those of cell ``c`` up to ``ends[c]``. The cells
+    go through the requests and fastest through the queries."""
+
+    def __init__(self, planner: RoutePlanner, batch: Any, queries: int) -> None:
+        kernel = planner.kernel
+        self.planner, self._batch, self._queries = planner, batch, queries
+        self._numbers: memoryview = kernel.price_plans(batch)
+        self._plans: dict[int, Plan] | None = None
+        self.ends: memoryview = kernel.price_ends(batch)
+        self.costs: memoryview = kernel.price_costs(batch)
+        self.risks: memoryview = kernel.price_risks(batch)
+        self.statuses: memoryview = kernel.price_statuses(batch)
+        """0 for each request that was answered."""
+
+    def options(self, request: int, query: int = 0) -> list[tuple[Plan, float, float]]:
+        """The plans of one request for one query with their costs and error bounds. A refused request raises
+        what asking for it alone raises."""
+        if status := self.statuses[request]:
+            raise self.planner.refusal(request, status)
+        cell = range(len(self.statuses))[request] * self._queries + range(self._queries)[query]
+        if self._plans is None:
+            self._plans = self.planner.decoded(self.planner.kernel.price_nodes(self._batch).tolist())
+        first = self.ends[cell - 1] if cell else 0
+        return [(self._plans[self._numbers[place]], self.costs[place], self.risks[place])
+                for place in range(first, self.ends[cell])]
+
+
 class RoutePlanner:
     """The native planner with ``modules`` installed in order."""
 
@@ -48,8 +156,8 @@ class RoutePlanner:
                  twin_of: RoutePlanner | None = None) -> None:
         """``twin_of`` is a planner to start from, which stays as it is."""
         self.modules: list[Module] = [] if twin_of is None else list(twin_of.modules)
-        self._kernel = kernel
-        self._planner = kernel.create(MOST_STEPS, MOST_NESTED) if twin_of is None else kernel.twin(twin_of._planner)
+        self.kernel = kernel
+        self.native: Any = kernel.create(MOST_STEPS, MOST_NESTED) if twin_of is None else kernel.twin(twin_of.native)
         self._types: list[TypeId] = []
         self._plans: dict[int, Plan] = {}
         self._stand_ins: dict[int, Module] = {}
@@ -66,73 +174,121 @@ class RoutePlanner:
     def install(self, modules: Sequence[Module]) -> None:
         """Install further modules after the others. No route found before changes (Theorem 3.3)."""
         if modules:
-            self._kernel.install(
-                self._planner, "\n".join([contract_text(m.manifest.contract) for m in modules]).encode(),
+            self.kernel.install(
+                self.native, "\n".join([contract_text(m.manifest.contract) for m in modules]).encode(),
                 [float(m.manifest.cost) for m in modules], [calls for m in modules for calls in _calls(m)])
             self.modules += modules
 
     def shallow(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int]) -> Plan | None:
         """The first plan at the least depth."""
-        found = self._ask(self._kernel.shallow, available, goal, fuel, required)
-        return self._decoded(found["nodes"]).get(found["plan"])
+        found = self._ask(self.kernel.shallow, available, goal, fuel, required)
+        return self.decoded(found["nodes"]).get(found["plan"])
 
     def stable(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int],
                ) -> tuple[int, Plan | None]:
         """The plan of the shortest prefix of the modules that has one and that prefix's length, or the
         number of modules and ``None``."""
-        found = self._ask(self._kernel.stable, available, goal, fuel, required)
-        return found["run"], self._decoded(found["nodes"]).get(found["plan"])
+        found = self._ask(self.kernel.stable, available, goal, fuel, required)
+        return found["run"], self.decoded(found["nodes"]).get(found["plan"])
+
+    def routes(self, requests: RouteRequests, fuel: int, *, stable: bool = False) -> PlannedRoutes:
+        """The plan of every request in one call: the first at the least depth, or with ``stable`` the one
+        of the shortest prefix of the modules that has any. Each request has its own steps."""
+        return PlannedRoutes(self, self.kernel.routes(
+            self.native, requests.text, requests.inputs, fuel, requests.required, requests.required_ends, stable))
 
     def bound(self, module: Module, inputs: Sequence[TypeId], output: TypeId, fuel: int) -> Plan | None:
         """The plan that calls ``module``, an installed one, on ``inputs`` in their order."""
         expert = [*map(id, self.modules)].index(id(module))
-        found = self._ask(self._kernel.bound, inputs, output, fuel, (), expert)
-        return self._decoded(found["nodes"]).get(found["plan"])
+        found = self._ask(self.kernel.bound, inputs, output, fuel, (), expert)
+        return self.decoded(found["nodes"]).get(found["plan"])
 
     def priced(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int], length: int,
                expected: bool, errors: Sequence[float] = ()) -> list[tuple[Plan, float, float]]:
         """The cheapest plan with its cost and 0. With each module's error rate, not a number where it is
         unknown, every plan no other beats in cost and error bound, with both."""
         count = length if type(length) is int and length < 1 << 63 else -1
-        found = self._ask(self._kernel.priced, available, goal, fuel, required, count, expected,
-                          sys.version_info >= (3, 12), errors)
-        plans = self._decoded(found["nodes"])
+        found = self._ask(self.kernel.priced, available, goal, fuel, required, count, expected, _COMPENSATED, errors)
+        plans = self.decoded(found["nodes"])
         return [(plans[plan], cost, risk) for plan, cost, risk in zip(found["plans"], found["costs"], found["risks"])]
+
+    def prices(self, requests: RouteRequests, lengths: Sequence[int], fuel: int, *, expected: bool = False,
+               rates: Sequence[float] = (), max_error: float | None = None) -> PlannedPrices:
+        """The cheapest plan of every request for a query of each length, in one call.
+
+        ``rates`` has a row for each query with each module's error rate, not a number where that is unknown.
+        A query then gets every plan no other beats in cost and error bound, or with ``max_error`` the
+        cheapest whose bound is at most that."""
+        if max_error is not None and not max_error >= 0:
+            raise ValueError("an error bound is not negative")
+        return PlannedPrices(self, self.kernel.prices(
+            self.native, requests.text, requests.inputs, fuel, requests.required, requests.required_ends, lengths,
+            rates, -1.0 if max_error is None else max_error, expected, _COMPENSATED), len(lengths))
+
+    def subset_prices(self, available: Sequence[TypeId], goal: TypeId, optional: Sequence[int],
+                      masks: Sequence[int] | bytes | bytearray | memoryview, lengths: Sequence[int], fuel: int, *,
+                      required: Set[int] = frozenset(), expected: bool = False,
+                      costs: array[float] | memoryview | None = None) -> array[float] | memoryview:
+        """The cost of the cheapest plan for each subset of the inputs, not a number where it has none.
+
+        ``masks`` has a row for each entry of ``lengths``, and in it a byte for each input at a place in
+        ``optional``, 0 where that is missing. The costs go into ``costs`` where it is given. The ways to
+        meet the goal are worked out once, with every input there."""
+        if len(masks) != len(optional) * len(lengths):
+            raise ValueError("give a mask of the optional inputs for each length")
+        if costs is None:
+            costs = array("d", bytes(8 * len(lengths)))
+        self._ask(self.kernel.subset_prices, available, goal, fuel, required, optional, masks, lengths, expected,
+                  _COMPENSATED, costs)
+        return costs
 
     def gaps(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int], arity: int,
              stand_in: Callable[[Contract], Module]) -> list[tuple[Contract, Plan]]:
         """Every contract with up to ``arity`` inputs that would give the request a route, and that route, with
         ``stand_in`` of the contract in it."""
-        twin = RoutePlanner(self._kernel, twin_of=self)
-        found = twin._ask(self._kernel.gaps, available, goal, fuel, required, arity)
+        twin = RoutePlanner(self.kernel, twin_of=self)
+        found = twin._ask(self.kernel.gaps, available, goal, fuel, required, arity)
         starts = [0, *found["ends"]]
         contracts = [Contract(tuple([twin._type(term) for term in found["inputs"][first:stop]]), twin._type(output))
                      for first, stop, output in zip(starts, starts[1:], found["outputs"])]
         twin._stand_ins = dict(zip(found["experts"], map(stand_in, contracts)))
-        plans = twin._decoded(found["nodes"])
+        plans = twin.decoded(found["nodes"])
         return [(contract, plans[plan]) for contract, plan in zip(contracts, found["plans"])]
 
     def connectors(self, available: Sequence[TypeId], goal: TypeId, most: int,
                    refused: Set[tuple[TypeId, TypeId]]) -> list[tuple[TypeId, TypeId]] | None:
         """The new connectors on a way to the goal that needs the fewest, at most ``most``, or ``None``."""
         pairs = "\n".join([f"{source} -> {target}" for source, target in sorted(refused)]).encode()
-        found = [int(term) for term in self._ask(self._kernel.connectors, available, goal, 1, (), most, pairs)]
+        found = [int(term) for term in self._ask(self.kernel.connectors, available, goal, 1, (), most, pairs)]
         if found == [-1]:
             return None
         return [(self._type(source), self._type(target)) for source, target in zip(found[::2], found[1::2])]
 
+    def refusal(self, index: int, status: int) -> Exception:
+        """Why request ``index`` was refused, as an error to raise."""
+        reason = _REASONS[status - 1]
+        if reason in _UNSUPPORTED:
+            return UnsupportedContract(f"request {index}: {_UNSUPPORTED[reason]}")
+        error = self.kernel.PlannerError(f"request {index}: PlannerError.{reason}")
+        error.code, error.variant = status, reason
+        return error
+
     def _ask(self, search: Any, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int] | tuple[()],
              *rest: Any) -> Any:
-        request = " ".join((*available, "->", goal)).encode()
+        return self.asked(search, " ".join((*available, "->", goal)).encode(), len(available), fuel,
+                          sorted(required), *rest)
+
+    def asked(self, search: Any, *question: Any) -> Any:
+        """What a native function answers for this planner. What it cannot search raises ``UnsupportedContract``."""
         try:
-            return search(self._planner, request, len(available), fuel, sorted(required), *rest)
-        except self._kernel.PlannerError as error:
+            return search(self.native, *question)
+        except self.kernel.PlannerError as error:
             reason = _UNSUPPORTED.get(error.variant)
             if reason is None:
                 raise
             raise UnsupportedContract(reason) from error
 
-    def _decoded(self, words: list[int]) -> dict[int, Plan]:
+    def decoded(self, words: list[int]) -> dict[int, Plan]:
         """The plans found so far by their numbers, with those ``words`` describes."""
         plans, at = self._plans, 0
         while at < len(words):
@@ -158,5 +314,16 @@ class RoutePlanner:
 
     def _type(self, number: int) -> TypeId:
         if number >= len(self._types):
-            self._types += self._kernel.type_names(self._planner, len(self._types)).decode().split()
+            self._types += self.kernel.type_names(self.native, len(self._types)).decode().split()
         return self._types[number]
+
+
+def plan_batch(modules: Sequence[Module], requests: Iterable[tuple[Sequence[TypeId], TypeId]] | RouteRequests, *,
+               fuel: int = 8, required: Sequence[Set[int]] = (), stable: bool = False) -> PlannedRoutes:
+    """Plan many requests over one library in one native call, each as ``plan`` or, with ``stable``,
+    ``plan_stable`` does. Keep a ``RoutePlanner`` and use its ``routes`` to ask a library again."""
+    if not isinstance(requests, RouteRequests):
+        requests = RouteRequests(requests, required)
+    elif required:
+        raise ValueError("written requests have their required positions already")
+    return RoutePlanner.available(modules).routes(requests, fuel, stable=stable)

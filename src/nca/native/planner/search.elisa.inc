@@ -56,10 +56,6 @@ module Planner:
             generic: mutable i64
             open: mutable usize
 
-        # The first place of the type in a list, or -1.
-        def first_place(list: view[i64], term: i64) -> i64 can[Abort.Panic]:
-            (place.i64() if found < 0 and other == term else found for place, other in list.enumerate() with found: i64 = -1)
-
         # The plan that takes an input as it is, or -1.
         def given(search: mutable RouteSearch&, goal: Goal) -> i64 can[Memory.Allocate, Abort.Panic]:
             place: i64 = |search|
@@ -227,10 +223,6 @@ module Planner:
             terms: i64[1] = [term]
             WordTables::intern(&search.tables.lists, terms[:])
 
-        def counted(cost: mutable SearchCost&) -> void error[PlannerError]:
-            raise PlannerError.Exceeded if cost.steps >= cost.most_steps
-            cost.steps <- cost.steps + 1
-
         # Counts a step others nest in, which gives its nesting back when it is done.
         def stepped(cost: mutable SearchCost&) -> void error[PlannerError]:
             raise PlannerError.Exceeded if cost.nested >= cost.most_nested
@@ -251,6 +243,15 @@ module Planner:
         const Mapped: i64 = -2
         # The list without positions, which is also the one without types: the first interned.
         const NoPositions: i64 = 0
+
+        # Counts a step of a request, which may take only so many.
+        def counted(cost: mutable SearchCost&) -> void error[PlannerError]:
+            raise PlannerError.Exceeded if cost.steps >= cost.most_steps
+            cost.steps <- cost.steps + 1
+
+        # The first place of the type in a list, or -1.
+        def first_place(list: view[i64], term: i64) -> i64 can[Abort.Panic]:
+            (place.i64() if found < 0 and other == term else found for place, other in list.enumerate() with found: i64 = -1)
 
         def empty(most_steps: i64, most_nested: i64) -> RouteSearch can[Memory.Allocate, Abort.Panic]:
             tables: mutable SearchTables = Closures::empty()
