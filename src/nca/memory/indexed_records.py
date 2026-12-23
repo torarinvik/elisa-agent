@@ -46,6 +46,31 @@ class _Snapshot(TypedDict):
     rows: list[_Row]
 
 
+class _Replayed(Sequence[tuple[int, Ref, MemoryRecord]]):
+    """A page of records with their positions and references, each built when it is asked for."""
+
+    def __init__(self, rows: Sequence[codec.Replayed]) -> None:
+        self._rows, self._metadata = rows, codec.PageMetadata()
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    @overload
+    def __getitem__(self, place: int) -> tuple[int, Ref, MemoryRecord]: ...
+
+    @overload
+    def __getitem__(self, place: slice) -> _Replayed: ...
+
+    def __getitem__(self, place: int | slice) -> tuple[int, Ref, MemoryRecord] | _Replayed:
+        if isinstance(place, slice):
+            return _Replayed(self._rows[place])
+        row = self._rows[place]
+        return row["position"], row["reference"].decode("ascii"), codec.record(row["value"], self._metadata)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Sequence) and tuple(self) == tuple(other)
+
+
 class IndexedRecords:
     """An interactive record channel. The native store opens a file per operation."""
 
@@ -100,22 +125,24 @@ class IndexedRecords:
         rows = self._read(self._reader_name(), after=after, limit=limit)["rows"]
         return tuple((row["position"], row["reference"].decode("ascii")) for row in rows)
 
-    def replay(self, *, after: int = 0, limit: int) -> tuple[tuple[int, Ref, MemoryRecord], ...]:
+    def replay(self, *, after: int = 0, limit: int) -> Sequence[tuple[int, Ref, MemoryRecord]]:
         """Read one verified snapshot page, bounded by count and total encoded body bytes.
 
+        A row becomes a ``MemoryRecord`` when it is asked for.
         Resume after the last position returned. An oversized first body raises BufferError.
         """
         self._check_reader()
         _check_window(after, limit)
         query = dict(name=self._reader_name(), reference=b"", after=after, limit=limit)
+        return _Replayed(self._stored(self.store._kernel.replay_records, self.store._path, query, self.store._budget,
+                                      self._budget))
+
+    def _stored(self, function: Callable[..., _Projection], *arguments: object) -> _Projection:
         try:
-            rows = self.store._kernel.replay_records(self.store._path, query, self.store._budget, self._budget)
+            return function(*arguments)
         except self.store._kernel.RootError as error:
             self.store._raise(error.variant)
             raise
-        metadata = codec.PageMetadata()
-        return tuple((row["position"], row["reference"].decode("ascii"), codec.record(row["value"], metadata))
-                     for row in rows)
 
     def _selected_page(self, project: Callable[..., _Projection], type_id: str, producer: str,
                        after: int, limit: int, *extra: bytes) -> _Projection:
@@ -308,46 +335,22 @@ class IndexedRecords:
         return self.append_position(record)[1]
 
     def append_position(self, record: MemoryRecord) -> tuple[int, Ref]:
-        self._check_writer()
-        value = codec.value(record)
-        try:
-            result = self.store._kernel.append_record(
-                self.store._path, self._writer_name(), randbits(64) or 1, value, self.store._budget, self._budget)
-        except self.store._kernel.RootError as error:
-            self.store._raise(error.variant)
-            raise
-        return result["position"], result["reference"].decode("ascii")
+        return self.append_many((record,))[0]
 
     def append_many(self, records: Sequence[MemoryRecord]) -> tuple[tuple[int, Ref], ...]:
-        """Pack first, then admit in order. Each fresh record commits independently."""
+        """Read all of the records first, then admit them in order. Each fresh record commits independently."""
         self._check_writer()
-        # Borrow plain UTF-8 fields and payloads. Custom encoders retain
-        # their scalar semantics, including failures before publication.
-        values = [
-            {"type_id": item.type_id, "payload": item.payload, "producer": item.producer,
-             "observed_at": codec.number_token(item.observed_at),
-             "parents": [parent.encode() for parent in item.parents] if item.parents else (),
-             "confidence": codec.number_token(item.confidence),
-             "supersedes": item.supersedes.encode() if item.supersedes else b""}
-            if type(item.type_id) is str and type(item.producer) is str else codec.value(item)
-            for item in records
-        ]
-        try:
-            results = self.store._kernel.append_record_columns(
-                self.store._path, self._writer_name(), randbits(63) or 1, values,
-                self.store._budget, self._budget)
-        except self.store._kernel.RootError as error:
-            self.store._raise(error.variant)
-            raise
-        return tuple(zip(results["positions"], map(bytes.decode, results["references"]), strict=True))
+        held: list[object] = []
+        given = self.store._kernel.read_memories(tuple(records), held)
+        added = self._stored(self.store._kernel.append_record_columns, self.store._path, self._writer_name(),
+                             randbits(63) or 1, given, self.store._budget, self._budget)
+        return tuple(zip(added["positions"], map(bytes.decode, added["references"]), strict=True))
 
     def bind_append(self, records: Sequence[MemoryRecord]) -> Callable[[], tuple[tuple[int, Ref], ...]]:
         """Encode fixed inputs once. Each call verifies and admits them against the live store."""
-        try:
-            batch = self.store._kernel.bind_records([codec.value(item) for item in records], self._budget)
-        except self.store._kernel.RootError as error:
-            self.store._raise(error.variant)
-            raise
+        held: list[object] = []
+        given = self.store._kernel.read_memories(tuple(records), held)
+        batch = self._stored(self.store._kernel.bind_records, given, self._budget)
         ends = array("Q", batch["ends"])
         keys: bytes = batch["references"]
         payload: bytes = batch["payload"]
@@ -355,13 +358,8 @@ class IndexedRecords:
 
         def append() -> tuple[tuple[int, Ref], ...]:
             self._check_writer()
-            try:
-                positions = self.store._kernel.append_bound_records(
-                    self.store._path, self._writer_name(), randbits(63) or 1, ends, keys, payload,
-                    self.store._budget, self._budget)
-            except self.store._kernel.RootError as error:
-                self.store._raise(error.variant)
-                raise
+            positions = self._stored(self.store._kernel.append_bound_records, self.store._path, self._writer_name(),
+                                     randbits(63) or 1, ends, keys, payload, self.store._budget, self._budget)
             return tuple(zip(positions, references, strict=True))
 
         return append
@@ -370,22 +368,17 @@ class IndexedRecords:
         """Remove then append in order, returning released bytes, position and reference.
 
         Each operation publishes separately. On failure earlier publications remain,
-        including a removal if its following append fails. Packing precedes all edits.
+        including a removal if its following append fails. All are read before any edit.
         """
         self._check_writer()
-        packed: list[codec.Replacement] = [
-            {"previous": previous.encode(), "value": codec.value(item)} for previous, item in requests
-        ]
-        try:
-            results = self.store._kernel.replace_records(
-                self.store._path, self._writer_name(), randbits(63) or 1, packed,
-                self.store._budget, self._budget)
-        except self.store._kernel.RootError as error:
-            self.store._raise(error.variant)
-            raise
-        if len(results) < len(packed):
-            raise KeyError(packed[len(results)]["previous"].decode())
-        return tuple((row["released"], row["position"], row["reference"].decode("ascii")) for row in results)
+        previous, records = tuple(zip(*requests, strict=True)) or ((), ())
+        held: list[object] = []
+        given = self.store._kernel.read_memories(records, held)
+        made = self._stored(self.store._kernel.replace_records, self.store._path, self._writer_name(), randbits(63) or 1,
+                            previous, given, self.store._budget, self._budget)
+        if len(made["released"]) < len(previous):
+            raise KeyError(str(previous[len(made["released"])]))
+        return tuple(zip(made["released"], made["positions"], map(bytes.decode, made["references"]), strict=True))
 
     def evict_ordered(self, references: Sequence[Ref], guard: frozenset[Ref], *,
                       forced: bool, needed: int | None) -> tuple[tuple[Ref, ...], int, tuple[Ref, ...]]:

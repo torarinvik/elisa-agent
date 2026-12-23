@@ -7,7 +7,8 @@ import math
 from dataclasses import dataclass, fields
 
 from nca.abi import TypeId, canonical_type
-from nca.objects import Ref, canonical
+from nca.native import required
+from nca.objects import Ref
 
 
 class MemoryFull(RuntimeError):
@@ -75,10 +76,12 @@ class MemoryRecord(_RecordState):
 
     def encode(self) -> bytes:
         """Canonical transport encoding; no interpretation of payload contents."""
-        return canonical({"type": self.type_id, "payload": self.payload.hex(),
-                          "producer": self.producer, "observed_at": self.observed_at,
-                          "parents": self.parents, "confidence": self.confidence,
-                          "supersedes": self.supersedes})
+        kernel = required("indexed_pages")
+        try:
+            held: list[object] = []
+            return bytes(kernel.bind_records(kernel.read_memories((self,), held), (1 << 63) - 1)["payload"])
+        except kernel.RootError as error:
+            raise ValueError("the parents of a memory record must be references of records") from error
 
     @property
     def ref(self) -> Ref:

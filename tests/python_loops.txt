@@ -13,7 +13,6 @@
 32 119 src/nca/compile.py
 2 15 src/nca/cost.py
 28 251 src/nca/decoding/__init__.py
-17 132 src/nca/decoding/cursor_reference.py
 5 28 src/nca/decoding/cursors.py
 14 144 src/nca/episodes.py
 44 215 src/nca/evidence/__init__.py
@@ -84,11 +83,11 @@
 16 44 src/nca/learning/wholes.py
 10 46 src/nca/learning/witness.py
 12 48 src/nca/loader.py
-3 12 src/nca/memory/_record_codec.py
+2 9 src/nca/memory/_record_codec.py
 13 59 src/nca/memory/blocks.py
 7 37 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py
-26 180 src/nca/memory/indexed_records.py
+20 148 src/nca/memory/indexed_records.py
 3 27 src/nca/memory/journal.py
 8 30 src/nca/memory/keeping.py
 2 6 src/nca/memory/legacy.py

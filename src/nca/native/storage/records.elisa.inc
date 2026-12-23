@@ -204,8 +204,8 @@ struct EncodedRecords:
     payload: darray[u8]
 
 struct RecordReplacement:
-    previous: darray[u8]
-    value: RecordValue
+    previous: view[u8]
+    value: RecordInput
 
 struct RecordReplacementResult:
     released: u64
@@ -489,12 +489,12 @@ extend IndexedPages:
             can AppendSource with BorrowedRecords(values):
                 return try append_batch(path, name, transaction, values.count, budget, payload_bytes)
 
-        def bind_records(values: darray[RecordValue]&, payload_bytes: usize) -> EncodedRecords error[RootError] can[Abort.Panic, Memory.Allocate]:
+        def bind_records(values: darray[RecordInput]&, payload_bytes: usize) -> EncodedRecords error[RootError] can[Abort.Panic, Memory.Allocate]:
             raise RootError.Exhausted if values.count > 0x7fffffffffffffff / 71
             ends, references, payload =
                 for value in values[:] |ends: mutable darray[u64] = [], references: mutable darray[u8] = [], payload: mutable darray[u8] = []| -> (ends, references, payload):
                     _ =
-                        encoded: darray[u8] = try RecordCodec::encode(&value, payload_bytes)
+                        encoded: darray[u8] = try RecordCodec::encode_input(&value, payload_bytes)
                         raise RootError.Exhausted if encoded.count > 0x7fffffffffffffff - payload.count
                         references.extend((try reference_bytes(encoded[:]))[:])
                         payload.extend(encoded[:])
@@ -531,9 +531,9 @@ extend IndexedPages:
                 results <-
                     released, added =
                         sequence: u64 = transaction + 2 * index.u64()
-                        released: u64 = try remove_record(path, name, request.previous[:], sequence, budget, payload_bytes)
+                        released: u64 = try remove_record(path, name, request.previous, sequence, budget, payload_bytes)
                         return results if released == 0
-                        (released, try append_record(path, name, sequence + 1, &request.value, budget, payload_bytes))
+                        (released, try append_encoded_record(path, name, sequence + 1, (try RecordCodec::encode_input(&request.value, payload_bytes))[:], budget, payload_bytes))
                     results.push(RecordReplacementResult{released: released, position: added.position, reference: added.reference})
 
         def change_record(path: cstr, expected: PageReceipt, transaction: u64, change: RecordChange, budget: usize, payload_bytes: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
