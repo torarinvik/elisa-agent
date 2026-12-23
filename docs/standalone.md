@@ -26,24 +26,30 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Retained cases, gates and consolidation of a learner | Native from C; the Python classes still hold their own state | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
 | Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; reading trusted evaluations from a store is Python | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
 | Calibration, trust in signed claims, ladders and asking | Native; Python keeps the evaluations it reads from its store | yes | `make -C src/nca/native/interface test`, `tests/evidence` |
+| Decoding symbols from readings, partitions, prefixes, priors, exact limits and tails of counts | Native; Python keeps sessions whose risk, meaning or evaluation is a function of the caller | yes | `make -C src/nca/native/interface test`, `tests/decoding` |
 | Finding, checking and opening installed packages | Native; Python calls it too, and writes packages itself | yes | `make -C src/nca/native/interface test`, `tests/objects` |
 | **Learn** | | | |
 | Square-root ridge learner: train, predict, score, save, resume | Native | yes | `make test-library` |
-| Kalman and belief estimation, experts, objectives, row training, matrices | Kernel, with Elisa tests | no | `make test-native-*` |
+| Kalman filters, beliefs, particles, noise, calibration, change detection, least squares | Native; the Python classes keep their own state and call kernels | yes | `make test-library` |
+| Mixtures and teams of experts with a router | Native; the Python classes keep their own loop | yes | `make test-library`, `make test-native-experts` |
+| Objectives, row training, matrices | Native for Elisa programs; kernels from Python | no | `make test-native-objectives`, `test-native-rows`, `test-native-matrices` |
 | Dense networks and populations of them on the CPU: train, fit in many passes with callbacks, scores and checkpoints, predict, score, save, resume | Native | yes | `make test-library` |
 | Learned feedback and time constants, plasticity, learning-rate scales on the CPU | Native | yes | `make test-library` |
 | Block and Gauss–Newton training on the CPU and Metal | Native; the loops of `MultilayerGLE` and `GLEPopulation` on a GPU are Python | yes | `make test-library` |
 | The same on CUDA and ROCm | Written, never run | yes | none |
-| Policies, planning, prediction, exploration, plasticity, world models | Kernel | no | `make test` |
+| Policies: actor and critic for many environments or one, critics of all outcomes, learning from whole rollouts | Native; on a GPU, Python runs the loop | yes | `make test-library` |
+| Predictions of what follows, contexts, corrections, goals, world models, plans and searches | Native; Python holds the loop of contingent plans and of the predictors on a GPU | yes | `make test-library` |
+| Exploration: bandits, curiosity, progress | Native | yes | `make test-library` |
 | Learning-rate schedules | Native | yes | `make test-library` |
 | Metrics, held-out scores, choosing samples, drawing weights | Native | yes | `make test-library` |
-| Batching, tables, fitting histories | Python | no | `make test` |
+| Data sets, tables, fitting histories | Python | no | `make test` |
 | **Distributed** | | | |
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
-| Ridge fits on many processes: retry, cancel, resume, merge | Native; not on Windows | yes | `make test-native` |
+| Ridge fits on many processes: retry, cancel, resume, merge | Native | yes | `make test-native` |
 | Fits of populations shared out among processes, on the CPU | Native; Python runs the passes where a callback, score or checkpoint comes between them | yes | `make test-native` |
-| One network trained by many processes, on Metal | Native, not yet for the CPU; Python runs the blocks for a `before_step` hook or a damping floor below 0.001 | yes | `make test-native` |
-| The launcher for other programs | Native; Python on Windows | not a library | `make test` |
+| One network trained by many processes, on the CPU or Metal | Native; on Metal, Python runs the blocks for a `before_step` hook or a damping floor below 0.001 | yes | `make test-native` |
+| The launcher for other programs | Native | not a library | `make test-native` |
+| All of the above on Windows 11 | Native, tested in a virtual machine; the Python package is untested there | yes | `make windows-folder`, run on Windows |
 | **Conversation package** | | | |
 | Reasoner, continual learner, their supervisor and trace | Native | no, programs | its live pressure runs |
 | Paced driver, audit of its trace, session over the standard streams | Native | no, programs | its tests |
@@ -59,13 +65,37 @@ Learn does not need Distributed. Distributed's ridge trainer compiles against Le
 | No Python needed at run time | Met by the *Native* rows only. |
 | No algorithm or lasting state held by Python | Open: every *Kernel* and *Python* row. |
 | Agent's event loop without Python in each turn | Met from C and Elisa, and for the conversation's reasoner, learner and driver. |
-| Learn trains, infers, scores, saves and resumes natively | Met for ridge models and dense networks on the CPU and, for blocks, on Metal. Open for policies, prediction and exploration. |
-| Distributed recovers from lost workers natively | Met for ridge models on one machine. A network's group stops when it loses a process, and resumes from a checkpoint. Tested with up to 8 containers that have an address each, not with separate computers. |
+| Learn trains, infers, scores, saves and resumes natively | Met for ridge models, dense networks, policies, predictors, exploration, estimation and experts on the CPU and, for networks trained in blocks, on Metal. Open for policies and predictors on a GPU, and for objectives, which have no C functions. |
+| Distributed recovers from lost workers natively | Met for ridge models on one machine. A network's group stops when it loses a process, and resumes from a checkpoint. Tested with up to 8 containers that have an address each, and on Windows 11 in a virtual machine, not with separate computers. |
 | Versioned C interface with a generated header | Met for the rows marked *yes*. |
 | The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, for dense networks, whose weights and losses agree bit for bit, and for reading a store written from C. |
-| Python at most 10% of CPU in each sustained workload | Met by the ridge binding for blocks of 384 features (0.07–0.4%). Missed for small ones: 13% for 16 rows of 64 features, 64% for one row of 16. Met by fits of dense networks over many passes (0.003–0.06% for 20 to 200 passes), but not by a single short pass (10–45%). Met by a network that two processes train for 2,000 steps (0.2–1.4%), but not by one process with 16 samples (20%) nor by small calls of `ridge.fit` (6–42%). Met by measures of 10,000 rows (0.4–7%), missed by those of few (20–76%). |
+| Python at most 10% of CPU in each sustained workload | Met where one call carries much work, missed where it carries little; see [below](#pythons-share). |
 | Builds and runs with Python blocked | Met on macOS: `make test-without-python` builds and tests the C libraries of all three while Python can neither start nor load. |
 | Checks against Python creeping back | The same command also stops a child process or a loaded library that is Python, and `tests/test_python_loops.py` fails when a Python file gains loops. Workflows for hosted CI are written and have never run. |
 
-Fitting blocks of rows, rather than one row per call, is how a Python caller stays under the 10% limit. C and
-Elisa callers have no such cost.
+## Python's share
+
+Shares of the CPU time that Python takes, from calls that carry little work to calls that carry much, on an ARM64 Mac:
+
+| Workload | Little work per call | Much work per call |
+|---|---|---|
+| Ridge learner | 64%: one row of 16 features; 13%: 16 rows of 64 | 0.07–0.4%: blocks of 384 features |
+| Small calls of Distributed's `ridge.fit` | 6–42% | |
+| Fit of a dense network | 10–45%: one short pass | 0.003–0.06%: 20 to 200 passes |
+| One network trained by two processes | 20%: one process, 16 samples | 0.2–1.4%: 2,000 steps |
+| Fit on Metal, blocks of 1 sample / 16 samples | | 0.6–1.1% / 7.5–11% |
+| Actor and critic, one step / many steps a call | 14–52%: width 8 | 0.2–1.2% |
+| Learning from rollouts | 23–40%: one rollout of 8×16 | 6%: 50 rollouts |
+| Critic of all outcomes | 25%: 32×16 | 6%: 256×64 |
+| Learning feedback signals | 43–53%: one small block | 0.2–3%: 50 blocks |
+| Fitting rows | 9% | 1.4% |
+| Measures | 20–76%: a few rows | 0.4–7%: 10,000 rows |
+| Stable route in a library | 15%: 60 experts | 4%: 300 experts |
+| Cheapest route, all best routes, a new library | 40–52%: 60 experts | |
+| What a library lacks for a request | 21%: 60 experts | |
+| Decoding a reading | 37%: small | 0%: large |
+| Step of a decoding cursor | 30%: small | 9%: large |
+| Step of a decoding session | 70%: small | 18%: large |
+
+Many rows or steps in one call is how a Python caller stays under the limit of 10%. Sessions of decoding miss it at any
+size, because the risk they weigh is a function of the caller. C and Elisa callers have no such cost.
