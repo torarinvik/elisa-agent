@@ -41,13 +41,35 @@ def _refused(error: Any) -> NoReturn:
     raise ValueError(_REFUSALS[error.variant]) from error
 
 
-@dataclass(frozen=True, eq=False)
+_EARLIER = ("this chooser state was saved in an earlier form that is no longer read; "
+            "take a new snapshot of the chooser and save that")
+
+
+def __getattr__(name: str) -> NoReturn:
+    # States pickled in the earlier form name this class before their own.
+    if name == "_RoutingIdentity":
+        raise ValueError(_EARLIER)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+@dataclass(frozen=True, eq=False, init=False)
 class ChooserState:
     """What a ``NativeChooser`` has learned: its records, its explorings' allowances and trusts, and how often and
     when each expert was asked, with the digest of the configuration that gave them their meaning."""
 
     image: bytes
     """The state as ``ChooserStates::saved`` writes it."""
+
+    def __init__(self, image: bytes, *earlier: object) -> None:
+        if earlier or not isinstance(image, bytes):
+            raise ValueError(_EARLIER)
+        object.__setattr__(self, "image", image)
+
+    def __reduce__(self) -> tuple[type[ChooserState], tuple[bytes]]:
+        return ChooserState, (self.image,)
+
+    def __setstate__(self, state: object) -> NoReturn:
+        raise ValueError(_EARLIER)
 
     def __eq__(self, other: object) -> bool:
         """Whether both learned the same values, though experts of another kind may have taught them."""
@@ -69,6 +91,19 @@ class _Steps:
         if type(length) is not int:
             raise TypeError(f"a hosted step returns the length of its answer, not {type(length).__name__}")
         return length
+
+
+class _Fixed:
+    """A setting that a chooser keeps, since what it learned has its meaning only with it."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    def __get__(self, chooser: object, owner: type | None = None) -> Any:
+        return self if chooser is None else chooser.__dict__[self.name]
+
+    def __set__(self, chooser: object, value: object) -> NoReturn:
+        raise AttributeError(f"a chooser's {self.name} cannot be changed; make a new chooser with the other {self.name}")
 
 
 class NativeChooser:
@@ -93,6 +128,8 @@ class NativeChooser:
     step when it asks it (§93.5).
     """
 
+    width, sharpness, signals = _Fixed(), _Fixed(), _Fixed()
+
     def __init__(self, describer: Path, *, width: int, sharpness: float = 14.0, signals: Sequence[str] = (),
                  lasting: float = 50.0) -> None:
         if type(width) is not int or width <= 0:
@@ -100,7 +137,7 @@ class NativeChooser:
         if any(signal not in SIGNALS for signal in signals):
             raise ValueError(f"signals are among {SIGNALS}")
         self._kernel = native.required("episodes")
-        self.width, self.sharpness, self.signals = width, sharpness, tuple(signals)
+        self.__dict__.update(width=width, sharpness=sharpness, signals=tuple(signals))
         self._steps = _Steps()
         # A registered path denotes one immutable artifact for this chooser, so its file is read once.
         self._digests: dict[bytes, bytes] = {}

@@ -15,6 +15,7 @@ from test_episodes import compile_object
 
 from nca import objects
 from nca.choosing import Chooser, Keys, NativeChooser, Records, Routed
+from nca.choosing.native import ChooserState
 from nca.episodes import Expert, HostedExpert, Packed, Step, Workspace
 from nca.exploring import Counts, Exploring, Weighing
 from nca.memory.working import WorkingMemory
@@ -578,12 +579,43 @@ def test_a_python_expert_is_charged_its_cost(libraries: dict[str, Path]) -> None
     assert (result.spent, result.attempts, result.accepted) == (6, 2, 0)
 
 
-def test_an_elisa_program_chooses_and_takes_up_what_it_learned(tmp_path: Path, libraries: dict[str, Path]) -> None:
+class _Earlier:
+    """Pickles as a state did when it was nine arrays and the identity of a configuration."""
+
+    def __init__(self, *arguments: object) -> None:
+        self.arguments = arguments
+
+    def __reduce__(self) -> tuple[type[ChooserState], tuple[object, ...]]:
+        return ChooserState, self.arguments
+
+
+def test_an_earlier_state_says_that_the_form_has_changed() -> None:
+    arrays = [array(kind) for kind in "qddddqqqd"]
+    for arguments in (arrays, [*arrays, None]):
+        with pytest.raises(ValueError, match="earlier form.*new snapshot"):
+            pickle.loads(pickle.dumps(_Earlier(*arguments)))
+    # The identity's class is looked up first.
+    with pytest.raises(ValueError, match="earlier form.*new snapshot"):
+        pickle.loads(b"cnca.choosing.native\n_RoutingIdentity\n.")
+
+
+@pytest.mark.parametrize(("name", "value"), [("width", 4), ("sharpness", 7.0), ("signals", ())])
+def test_a_choosers_settings_cannot_be_changed(libraries: dict[str, Path], name: str, value: object) -> None:
+    chooser = NativeChooser(libraries["describer"], width=WIDTH, signals=("seldom",))
+    before = getattr(chooser, name)
+    with pytest.raises(AttributeError, match="make a new chooser"):
+        setattr(chooser, name, value)
+    assert getattr(chooser, name) == before
+
+
+@pytest.mark.parametrize("level", ["-O0", "-O2"])
+def test_an_elisa_program_chooses_and_takes_up_what_it_learned(tmp_path: Path, libraries: dict[str, Path],
+                                                                    level: str) -> None:
     learn = os.getenv("ELISA_LEARN_SOURCES")
     if not learn:
         pytest.skip("set ELISA_LEARN_SOURCES to build the program")
     source, program = Path(__file__).with_name("routed_choosing.elisa"), tmp_path / "choosing"
-    subprocess.run([os.environ["ELISA_STAGE1"], "-O2", "-Wnever-leak=strict", "-I", learn, "-emit", "exe", "-o", program,
+    subprocess.run([os.environ["ELISA_STAGE1"], level, "-Wnever-leak=strict", "-I", learn, "-emit", "exe", "-o", program,
                     source], check=True, timeout=120)
     (tmp_path / "describer.so").write_bytes(libraries["describer"].read_bytes())
     assert subprocess.run([program], cwd=tmp_path, check=False, timeout=30).returncode == 0
