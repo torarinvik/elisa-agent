@@ -1301,17 +1301,23 @@ plans and modules are kept for good. What was worked out on the way to them
 is dropped before a request once it passes four million words, which held
 planners of 300 modules at 250 to 560 MB over 16,000 different requests.
 
-Python's own search is the reference and runs with `NCA_NATIVE=0`. It also
-answers, with a warning, where the extension is missing, where a request's
-types are malformed or have variables, where a price or length is not a
-number the kernel takes, and in `plan_pareto` where a module has an `assess`
-method of its own.
+A request whose types are malformed or have variables is refused with
+`UnsupportedContract`, and so is a price that is no number or a length that is
+none the kernel takes. The search that Python once made for itself is in
+[`tests/reference`](tests/reference), where the tests compare the two.
 
 Prices come from a graph of every way to meet the request, worked out once
 ([`graphs.elisa.inc`](src/nca/native/planner/graphs.elisa.inc)). Its nodes are goals at a
 depth, each after those its ways use, so one pass prices them all
 ([`prices.elisa.inc`](src/nca/native/planner/prices.elisa.inc)). The graph is kept, and other
 lengths, error rates or missing inputs cost another pass and no search.
+
+What the slots of an expert add need not be their sum: a second filling may run
+only where the first is unsure. A caller in Elisa says so with a handler for
+the effect `FillingJudge`, and in Python an expert has a method `assess`, which
+`plan_pareto` asks. Both get the plans in the slots with their costs and error
+bounds. The answer must not fall when a filling costs more or errs more, since
+only the fillings that no other beats are tried. The proofs of §13 cover sums.
 
 Many requests go in one call. `RouteRequests` writes them once, to be asked
 again and of other libraries. A kept `RoutePlanner` answers them with
@@ -1325,6 +1331,30 @@ again and of other libraries. A kept `RoutePlanner` answers them with
   that tells which of its inputs are there;
 - `offers`, what the modules can be asked given each row of evidence, a list
   of types: a module, the type it would give and the evidence it would take.
+
+An expert that asks the kernel for something waits for the answer, and is left
+out of the search for it, so that it never waits for itself.
+[`resolving.elisa.inc`](src/nca/native/planner/resolving.elisa.inc) finds which experts wait
+by the names of their modules and gives the stable route without them, or the
+call of the one expert that the request names. One planner serves every chain
+of waiting experts: a route that needs only modules before the first of them is
+theirs too. `nca.kernel.Kernel` keeps that planner. The types of a request cross
+one by one, and [`spellings.elisa.inc`](src/nca/native/planner/spellings.elisa.inc) reads each
+spelling once. The answer is the number of a plan, which keeps its meaning as long
+as the planner lives, so a repeated request is one crossing.
+
+A plan that somebody else wrote is checked before it is used.
+[`checking.elisa.inc`](src/nca/native/planner/checking.elisa.inc) finds the type that it makes
+(`NCA.infer`), once for each part and each list of types the part starts from.
+`nca.router.infer` hands it the nodes and says `None` where a part does not fit.
+
+Where the library has no route, a repair looks for the experts that would give
+one ([`repairs.elisa.inc`](src/nca/native/planner/repairs.elisa.inc)). It goes step by step and
+its host answers: `Repairs::next` tells of a route it reached, of an expert it
+wants by its contract, of candidates to be given a worth, or that a medium may
+be founded, and the host supplies an expert, refuses, ranks or founds one. The
+host decides where experts come from; `nca.planner.gaps.repair` passes on the
+functions `acquire` and `priority` of its caller and founds media with `medium`.
 
 With `called`, a request of `RouteRequests` names the module that its plan must
 call, as `bound_route` does for one. `RequestTemplates.candidates` reads the
@@ -1378,13 +1408,17 @@ Contracts and requests are text, as in `image seq[text] -> label`.
 | `elisa_agent_planner_price` | the cheapest route, or every one that none beats in both cost and error bound |
 | `elisa_agent_planner_prices`, `_subsets` | the same for many requests and lengths, and costs for subsets of a request's inputs |
 | `elisa_agent_planner_gaps`, `_connectors` | what the library lacks for a request |
+| `elisa_agent_repair_open`, `_next`, `_close` | the steps of a repair |
+| `elisa_agent_repair_supplied`, `_refused`, `_ranked`, `_founded` | the host's answers to them |
 | `elisa_agent_planner_type` | a type's name |
 
 A refused call answers 100 for malformed text, 101 for a request with a type
 variable, 102 past the limits, 103 for a module or position there is not and
 104 for a price, count or length that is not a number to add; 7 means too
 little room, 20 a buffer of the wrong shape and 31 a folder that cannot be
-read.
+read. A repair also answers 305 to 308 for an answer that does not fit its
+step. C has no functions yet for assessments of slots and for the chains of
+waiting experts.
 
 The proofs concern the search as a mathematical model: Theorems 2.4 to 2.10
 (instances and unification), 3.3 (stability), 12.17 to 12.20 and 12.23 (closures and the

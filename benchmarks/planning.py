@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import sys
 from array import array
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 from dataclasses import dataclass
 from itertools import pairwise
+from pathlib import Path
 
 from nca.abi import Calls, Contract, Manifest, Module, Slot
-from nca.optimize import _reference_min
 from nca.planner import Plan
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from reference import planning_reference, pricing_reference, requests_reference  # noqa: E402
 
 if TYPE_CHECKING:
     from nca.planner.wanting import Watching
@@ -67,7 +71,7 @@ def _priced(available: tuple[str, ...], required: frozenset[int], count: int, *,
     goal = "t24[pair[a,b]]" if generic else "t24"
     lengths = array("q", range(1, count + 1))
     expected = [[(reference[0], reference[1], 0.)] for length in lengths
-                if (reference := _reference_min(modules, available, goal, length, 12, required=required))]
+                if (reference := pricing_reference.plan_min(modules, available, goal, length, 12, required=required))]
     return _price_batch(modules, [(available, goal)], lengths, [expected], required=[required])
 
 
@@ -102,7 +106,7 @@ def single() -> Callable[[], int]:
     modules = library()
     requests = []
     for length in range(1, 33):
-        reference = _reference_min(modules, ("t0",), "t24", length, 12)
+        reference = pricing_reference.plan_min(modules, ("t0",), "t24", length, 12)
         if reference is None:
             raise RuntimeError("missing reference plan")
         requests.append((length, reference[1]))
@@ -120,13 +124,11 @@ def single() -> Callable[[], int]:
 
 def pareto() -> tuple[Callable[[], int], Callable[[], None]]:
     """Find every plan worth its cost at eight lengths with fixed error rates."""
-    from nca.optimize import _reference_pareto
-
     modules = library()
     errors = {m.manifest.ref: (1, 6, 2)[i % 3] / 128 for i, m in enumerate(modules)}
     lengths = array("q", range(1, 9))
     fronts = [[(option.plan, option.cost, option.error) for option in
-               _reference_pareto(modules, ("t0",), "t24", length, errors, fuel=12)] for length in lengths]
+               pricing_reference.plan_pareto(modules, ("t0",), "t24", length, errors, fuel=12)] for length in lengths]
     rates = array("d", errors.values()) * len(lengths)
     return _price_batch(modules, [(("t0",), "t24")], lengths, [fronts], rates=lambda: rates)
 
@@ -222,7 +224,7 @@ def competing() -> tuple[Callable[[], int], Callable[[], None]]:
     modules: list[Module] = [Declaration(Manifest(str(i), "1", Contract(args, out), cost))
                              for i, (args, out, cost) in enumerate(rules)]
     lengths = array("q", range(1, 33))
-    winner = _reference_min(modules, (), "goal", 1, 12)
+    winner = pricing_reference.plan_min(modules, (), "goal", 1, 12)
     if winner is None:
         raise RuntimeError("missing reference plan")
     return _price_batch(modules, [((), "goal")], lengths, [[[(*winner, 0.)]] * len(lengths)])
@@ -241,9 +243,9 @@ def changing_risk() -> tuple[Callable[[], int], Callable[[], None]]:
 def _within(modules: list[Module], lengths: Sequence[int], rows: Iterable[Mapping[str, float]],
             limit: float) -> list[list[tuple[Plan, float, float]]]:
     """The reference's cheapest plan for ``t24`` within the limit at each length."""
-    from nca.optimize import _reference_pareto, cheapest_within
+    from nca.optimize import cheapest_within
 
-    chosen = [cheapest_within(_reference_pareto(modules, ("t0",), "t24", length, rates, fuel=12), limit)
+    chosen = [cheapest_within(pricing_reference.plan_pareto(modules, ("t0",), "t24", length, rates, fuel=12), limit)
               for length, rates in zip(lengths, rows, strict=True)]
     return [[] if option is None else [(option.plan, option.cost, option.error)] for option in chosen]
 
@@ -318,13 +320,11 @@ def _route_batch(modules: list[Module], requests: list[tuple[tuple[str, ...], st
                  required: Sequence[frozenset[int]] = (), stable: bool = False,
                  ) -> tuple[Callable[[], int], Callable[[], None]]:
     """Install the library and plan the written requests in one call, with the plans at each."""
-    from nca.index import ProducerIndex
-    from nca.planner import PlannedRoutes, RoutePlanner, RouteRequests, _plan
+    from nca.planner import PlannedRoutes, RoutePlanner, RouteRequests
 
-    index = ProducerIndex(modules)
-    expected = [next((_plan(index, run, available, goal, depth, required=places)
-                      for run in (range(index.size + 1) if stable else (index.size,)) for depth in range(1, fuel + 1)
-                      if _plan(index, run, available, goal, depth, required=places) is not None), None)
+    index = planning_reference.ProducerIndex(modules)
+    expected = [planning_reference.plan_stable(index, available, goal, fuel, places)[1] if stable
+                else planning_reference._shallow(index, index.size, available, goal, fuel, places)
                 for (available, goal), places in zip(requests, required or [frozenset[int]()] * len(requests))]
     written = RouteRequests(requests, required)
     latest: list[PlannedRoutes] = []
@@ -402,8 +402,9 @@ def offers() -> tuple[Callable[[], int], Callable[[], None]]:
         + [Declaration(Manifest(f"t{i}", "1", Contract(("?a", f"s{i}"), "tag[?a]"))) for i in range(8)])
     rows = [[f"box[s{(row + i) % 8}]" for i in range(3)] + [f"s{row % 8}"] for row in range(256)]
     expected = [[(found.request.type_id, tuple(place for _, place in found.request.inputs))
-                 for found in templates._reference_candidates(
-                     [Message(kind, place, "observed") for place, kind in enumerate(row)], None)] for row in rows]
+                 for found in requests_reference.candidates(
+                     templates, [Message(kind, place, "observed") for place, kind in enumerate(row)], None)]
+                for row in rows]
     latest: list[PlannedOffers] = []
 
     def run() -> int:
@@ -435,13 +436,12 @@ def _scoped_source_workload() -> tuple[list[Module], list[tuple[tuple[str, ...],
 
 def indexed_source_batch() -> Callable[[], int]:
     """Accept changing typed request buffers and check the packed witnesses."""
-    from nca.index import ProducerIndex
-    from nca.planner import MapPlanner, _shallow
+    from nca.planner import MapPlanner
 
     modules, requests = _scoped_source_workload()
     registered = tuple(t for root, goal, _ in requests for t in (*root, goal))
     planner = MapPlanner(modules, registered)
-    producer_index = ProducerIndex(modules)
+    producer_index = planning_reference.ProducerIndex(modules)
     scenarios: list[tuple[array[int], array[int], bytes]] = []
     for group in (requests, requests[8:] + requests[:8]):
         givens = array("q", (planner.type_handle(root[0]) for root, _, _ in group))
@@ -449,7 +449,7 @@ def indexed_source_batch() -> Callable[[], int]:
         bounds = array("q", (value for row, (_, goal, depth) in enumerate(group)
                              for value in (row + 1, planner.type_handle(goal), depth)))
         reference = planner.run(givens, bounds).tobytes()
-        expected = [_shallow(producer_index, producer_index.size, root, goal, depth)
+        expected = [planning_reference._shallow(producer_index, producer_index.size, root, goal, depth)
                     for root, goal, depth in group]
         if any(planner.result(i) != route for i, route in enumerate(expected)):
             raise RuntimeError("indexed source witnesses differ from recursive search")

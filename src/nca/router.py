@@ -2,8 +2,7 @@
 
 ``infer`` mirrors ``NCA.infer`` (``lean/NCA/Types/Check.lean``), proved to accept
 exactly the well-typed plans; slot fillings are checked against the slots'
-inputs alone, as in ``NCA.HTyped``, and must use the inputs the slot declares
-relevant. ``Router`` mirrors ``NCA.route`` and
+inputs alone, as in ``NCA.HTyped``. ``Router`` mirrors ``NCA.route`` and
 ``NCA.upgrade`` (``lean/NCA/Planning/Upgrade.lean``): pins override stable planning,
 an upgrade pins a checked plan for one goal, and upgrades are proved local,
 reversible, and stable under module installation.
@@ -13,64 +12,32 @@ reversible, and stable under module installation.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Lock
 from types import MappingProxyType
-from fractions import Fraction
 from typing import TYPE_CHECKING, Sequence
 
-from nca.abi import Module, TypeId, canonical_type, seq_type, variables_of
+from nca import native
+from nca.abi import Module, TypeId
 from nca.effects import effect_scope
-from nca.native import load
-from nca.planner import Apply, Given, Plan, output_type, plan_stable, slot_goals, uses
+from nca.planner import Apply, Plan, RoutePlanner, output_type, plan_stable
+from nca.planner.terms import plan_postorder
 
 if TYPE_CHECKING:
     from nca.retention.routes import GuardedUpdate, ReplayContext, RouteCatalog
 
 RouteKey = tuple[tuple[TypeId, ...], TypeId]
-_STATS = load("stats")
 
 
 def infer(modules: Sequence[Module], available: Sequence[TypeId], node: Plan) -> TypeId | None:
     """The type ``node`` produces, or ``None`` if it is not well-typed."""
-    if isinstance(node, Given):
-        if node.position is None:
-            return node.type_id if node.type_id in available else None
-        in_range = 0 <= node.position < len(available)
-        return node.type_id if in_range and available[node.position] == node.type_id else None
-    if isinstance(node, Apply):
-        if not any(m is node.module for m in modules) or not _instantiates(node):
-            return None
-        contract = node.contract
-        arg_types = [infer(modules, available, arg) for arg in node.args]
-        if len(node.slots) != len(contract.slots) or any(
-            infer(modules, inputs, filling) != output or not required <= uses(filling, inputs)
-            for filling, (inputs, output, required) in zip(node.slots, slot_goals(contract))
-        ):
-            return None
-        return contract.output if tuple(arg_types) == contract.inputs else None
-    body = infer(modules, (node.element,), node.body)
-    source = infer(modules, available, node.source)
-    if body is None or source != seq_type(node.element):
+    nodes = tuple(plan_postorder(node))
+    called = {id(part.module): part.module for part in nodes if isinstance(part, Apply)}
+    if not called.keys() <= set(map(id, modules)):
         return None
-    return seq_type(body)
-
-
-def _instantiates(node: Apply) -> bool:
-    """Whether ``node.binding`` binds exactly the variables of the module's
-    contract, free ones included, each to a ground type in canonical form."""
-    names = [name for name, _ in node.binding]
-    if frozenset(names) != node.module.manifest.contract.variables or len(names) != len(set(names)):
-        return False
-    try:
-        return all(
-            canonical_type(t) == t and not variables_of(t) for _, t in node.binding
-        )
-    except ValueError:
-        return False
+    return RoutePlanner.available(tuple(called.values())).made_by(nodes, available)
 
 
 class ReplayRejected(RuntimeError):
@@ -298,31 +265,14 @@ def sign_test(
     Among samples where the routes disagree in correctness, ``wins`` are those
     only the candidate gets right. Under the null hypothesis that neither route
     is better, ``wins ~ Binomial(discordant, 1/2)``. Returns whether to accept
-    the candidate and the p-value ``P(X >= wins)``.
+    the candidate and the p-value ``P(X >= wins)``. ``alpha`` lies between 0 and 1.
     """
     if len(current) != len(candidate):
         raise ValueError("paired outcomes must have equal lengths")
-    if _STATS is not None and 0.0 < alpha < 1.0:
-        tested = _STATS.evidence_sign_test(outcome_flags(current), outcome_flags(candidate), alpha)
-        return tested["accepted"], tested["chance"]
-    probability = sign_probability(current, candidate)
-    return probability < alpha, float(probability)
+    tested = native.required("stats").evidence_sign_test(outcome_flags(current), outcome_flags(candidate), alpha)
+    return tested["accepted"], tested["chance"]
 
 
 def outcome_flags(outcomes: Sequence[bool]) -> bytes:
     """One byte per outcome, nonzero for a success, as the native decisions take them."""
     return bytes(map(bool, outcomes))
-
-
-def sign_probability(current: Sequence[bool], candidate: Sequence[bool]) -> Fraction:
-    """Exact paired sign-test tail, retaining ordering below float range.
-
-    Both sequences must be aligned. Integer arithmetic avoids underflow in
-    decisions; converting the returned fraction to float may still yield zero.
-    """
-    if len(current) != len(candidate):
-        raise ValueError("paired outcomes must have equal lengths")
-    wins = sum(c and not o for o, c in zip(current, candidate, strict=True))
-    losses = sum(o and not c for o, c in zip(current, candidate, strict=True))
-    n = wins + losses
-    return Fraction(sum(math.comb(n, k) for k in range(wins, n + 1)), 2**n)

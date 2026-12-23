@@ -5,6 +5,7 @@ often as its rule calls the slot and the body of a map once for each element of 
 add up alike. Among equal plans the first in the order of the search stays.
 """
 include "./graphs.elisa.inc"
+include "./plan_nodes.elisa.inc"
 
 extern fabs(x: f64) -> f64
 
@@ -44,6 +45,22 @@ struct PriceRoom:
     prices: mutable NodePrices
     frontiers: mutable NodeFrontiers
 
+# What the slots of a rule add to a plan that calls it.
+struct SlotShare:
+    cost: f64
+    risk: f64
+
+# What goes into the slots of a rule may come to something else than its sum, for example where the second is only called
+# when the first is unsure. Whoever weighs plans asks its caller before it adds up.
+effect FillingJudge:
+    # What the slots of a rule add with these plans in them, or null for each one's price as often as it is called. It must
+    # not fall when a plan in a slot costs more or errs more: the plans that no other beats are found only then.
+    def share(rules: RuleTable&, search: RouteSearch&, rule: i64, fillings: view[PricedPlan]) -> SlotShare? error[PlannerError]
+
+handler static SlotsAddUp() for FillingJudge:
+    def share(rules: RuleTable&, search: RouteSearch&, rule: i64, fillings: view[PricedPlan]) -> SlotShare? error[PlannerError]:
+        null
+
 module Prices:
     public:
         # Whether one of the plans is as good in both. They come in the order of their costs.
@@ -73,6 +90,10 @@ module Prices:
                 slots = (step(sum, charges[first + slot.i64()] * values[part]) for slot, part in parts[0:stop - first].enumerate() with sum: (whole: f64, dropped: f64) = (0.0, 0.0))
                 arguments = (step(sum, values[part]) for part in parts[stop - first:] with sum: (whole: f64, dropped: f64) = (0.0, 0.0))
                 own + rounded(slots) + rounded(arguments)
+
+        # What a rule adds up to whose slots come to `share`: that, its own share and its arguments.
+        def with_share(own: f64, share: f64, arguments: view[f64]) -> f64:
+            own + share + rounded((step(sum, value) for value in arguments with sum: (whole: f64, dropped: f64) = (0.0, 0.0)))
 
     private:
         # What rounding drops from a sum is kept and added last. A plan's total then does not hang on the order of its
@@ -107,30 +128,52 @@ module NodePricing:
                 cost: f64 = cost_of(rules, graph, way, pricing, charges, prices.costs[:])
                 least, best <- (cost, way) if best < 0 or cost < least
 
+        # What the caller says that the slots of a way's rule come to, or null where they add up.
+        def judged(rules: RuleTable&, search: RouteSearch&, rule: i64, chosen: view[PricedPlan]) -> SlotShare? error[PlannerError] can[FillingJudge, Abort.Panic]:
+            return null if rule < 0
+            first, stop = Rules::slots_of(rules, rule)
+            share: SlotShare? = try FillingJudge.share(rules, search, rule, chosen[0:stop - first])
+            if share is said:
+                raise PlannerError.Price if not (said.cost - said.cost == 0.0 and said.risk - said.risk == 0.0)
+            share
+
+        # Whether the choice of plans for the arguments of a rule starts over, so that its slots have new ones.
+        def starts_over(rules: RuleTable&, rule: i64, choice: view[i64]) -> bool can[Abort.Panic]:
+            return false if rule < 0
+            first, stop = Rules::slots_of(rules, rule)
+            all place in choice[stop - first:] where place == 0
+
+        # A way's plan with a chosen plan for each of its parts, not made yet, and what it comes to.
+        def weighed(rules: RuleTable&, kind: i64, pricing: Pricing, charges: view[f64], chosen: view[PricedPlan], share: SlotShare?) -> SlotShare can[Memory.Allocate, Abort.Panic]:
+            costs: darray[f64] = [plan.cost for plan in chosen]
+            risks: darray[f64] = [plan.risk for plan in chosen]
+            own: SlotShare = SlotShare{cost: rules.prices.costs[kind], risk: pricing.rates[kind]} if kind >= 0 else SlotShare{cost: 0.0, risk: 0.0}
+            if share is slots:
+                first, stop = Rules::slots_of(rules, kind)
+                SlotShare{cost: Prices::with_share(own.cost, slots.cost, costs[stop - first:]), risk: Prices::with_share(own.risk, slots.risk, risks[stop - first:])}
+            else:
+                places: darray[i64] = [place.i64() for place in 0..<chosen.len]
+                SlotShare{cost: Prices::total(rules, pricing, charges, kind, own.cost, places[:], costs[:]), risk: Prices::total(rules, pricing, charges, kind, own.risk, places[:], risks[:])}
+
         # The plans that choose a kept plan for every part of a way, joined to `kept`.
-        def with_choices(rules: RuleTable&, search: mutable RouteSearch&, graph: WayGraph&, way: i64, pricing: Pricing, charges: view[f64], frontiers: NodeFrontiers&, kept: mutable darray[PricedPlan]) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def with_choices(rules: RuleTable&, search: mutable RouteSearch&, graph: WayGraph&, way: i64, pricing: Pricing, charges: view[f64], frontiers: NodeFrontiers&, kept: mutable darray[PricedPlan]) -> darray[PricedPlan] error[PlannerError] can[FillingJudge, Memory.Allocate, Abort.Panic]:
             taken: Way = graph.rows.ways[way]
             return Prices::joined(kept[:], PricedPlan{plan: taken.detail, cost: 0.0, risk: 0.0}) if taken.kind == Planner::Given
             return kept if taken.kind >= 0 and not (pricing.rates[taken.kind] >= 0.0)
             parts: view[i64] = Rows::row(&graph.rows.parts, way)
             return kept if any part in parts where row(frontiers, part).len == 0
-            places: darray[i64] = [place.i64() for place in 0..<parts.len]
             choice: mutable darray[i64] = [0 for _ in parts]
-            while true |search, choice, kept| -> kept:
+            while true |search, choice, kept, share: SlotShare? = null| -> kept:
                 try Planner::counted(&search.cost)
-                kept <- |search|
+                kept <- |search, share|
                     chosen: darray[PricedPlan] = [row(frontiers, part)[choice[place]] for place, part in parts.enumerate()]
-                    cost: f64 =
-                        costs: darray[f64] = [plan.cost for plan in chosen]
-                        Prices::total(rules, pricing, charges, taken.kind, rules.prices.costs[taken.kind] if taken.kind >= 0 else 0.0, places[:], costs[:])
-                    risk: f64 =
-                        risks: darray[f64] = [plan.risk for plan in chosen]
-                        Prices::total(rules, pricing, charges, taken.kind, pricing.rates[taken.kind] if taken.kind >= 0 else 0.0, places[:], risks[:])
-                    if Prices::beaten(kept[:], cost, risk):
+                    share <- try judged(rules, search, taken.kind, chosen[:]) if starts_over(rules, taken.kind, choice[:]) else share
+                    price: SlotShare = weighed(rules, taken.kind, pricing, charges, chosen[:], share)
+                    if Prices::beaten(kept[:], price.cost, price.risk):
                         kept
                     else:
                         nodes: darray[i64] = [plan.plan for plan in chosen]
-                        Prices::joined(kept[:], PricedPlan{plan: Planner::made(rules, search, taken, nodes[:]), cost: cost, risk: risk})
+                        Prices::joined(kept[:], PricedPlan{plan: Planner::made(rules, search, taken, nodes[:]), cost: price.cost, risk: price.risk})
                 break if not advances(frontiers, parts, &choice)
 
         # Goes to the next way to choose a plan for every part, the last part's changing fastest. False after the last.
@@ -164,7 +207,7 @@ module NodePricing:
                 prices.ways[node] <- way
 
         # Finds the plans of each of the nodes that no other beats in both cost and error bound.
-        def weigh(rules: RuleTable&, search: mutable RouteSearch&, graph: WayGraph&, nodes: view[i64], pricing: Pricing, charges: view[f64], frontiers: mutable NodeFrontiers&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def weigh(rules: RuleTable&, search: mutable RouteSearch&, graph: WayGraph&, nodes: view[i64], pricing: Pricing, charges: view[f64], frontiers: mutable NodeFrontiers&) -> void error[PlannerError] can[FillingJudge, Memory.Allocate, Abort.Panic]:
             frontiers.plans.resize(0)
             for node in nodes |search, frontiers|:
                 frontiers.starts[node] <- frontiers.plans.count.i64()

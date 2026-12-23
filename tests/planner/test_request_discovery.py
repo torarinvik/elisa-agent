@@ -6,13 +6,14 @@ import pytest
 
 from nca import native
 from nca.abi import Contract, Manifest, Message, Request
-from nca.index import ProducerIndex
 from nca.kernel import Kernel
 from nca.memory import WorkingMemory
 from nca.planner import RoutePlanner, RouteRequests
-from nca.planner.requests import RequestTemplates, _reference_bound_route, bound_route
+from nca.planner.requests import RequestTemplates, bound_route
+from nca.planner.terms import UnsupportedContract
 from nca.thinking import Opinion, Thought, think, through
 from nca.workspace import Workspace
+from reference import planning_reference, requests_reference
 
 
 def test_live_template_index_binds_values_and_respects_type_variable_agreement() -> None:
@@ -125,15 +126,18 @@ def test_bound_request_cannot_load_weights_after_budget_refusal() -> None:
     assert store.stats.loads == 1
 
 
-def test_slotless_bound_requests_defer_the_library_planning_index() -> None:
+def test_a_bound_request_calls_the_expert_it_names_unless_that_waits_itself() -> None:
     module = SimpleNamespace(manifest=Manifest("direct", "1", Contract(("?a",), "box[?a]")))
     kernel = Kernel([module])
     args = (("sample", 4),)
     assert kernel.plan(Request("box[sample]", args, provider=module.manifest.ref)).module is module
     assert kernel.plan(Request("box[sample]", args, provider=module.manifest.ref), ("direct",)) is None
-    assert not kernel._indexes
     assert kernel.plan(Request("box[sample]", args)).module is module
-    assert kernel._indexes
+    assert kernel.plan(Request("box[sample]", args, provider="absent@1")) is None
+    # A reference that two experts have names neither.
+    kernel.install([SimpleNamespace(manifest=module.manifest)])
+    assert kernel.plan(Request("box[sample]", args, provider=module.manifest.ref)) is None
+    assert kernel.plan(Request("box[sample]", args)).module is module
 
 
 def test_bound_request_with_a_slot_still_uses_the_chain_filtered_index() -> None:
@@ -174,7 +178,7 @@ def test_native_discovery_finds_what_the_reference_finds() -> None:
         rows = [[Message(_type(rng, 2, ""), place, "observed") for place in range(rng.randint(0, 4))] for _ in range(3)]
         for work in (None, 0, rng.randint(1, 30)):
             for evidence in rows:
-                expected = list(templates._reference_candidates(evidence, work))
+                expected = list(requests_reference.candidates(templates, evidence, work))
                 assert list(templates.candidates(evidence, work=work)) == expected
                 offered += len(expected)
         for module in modules[2:]:
@@ -192,16 +196,16 @@ def test_native_discovery_finds_what_the_reference_finds() -> None:
             assert place == found.place_ends[row]
             assert answers == [
                 (candidate.request.type_id, tuple(payload for _, payload in candidate.request.inputs), candidate.providers)
-                for candidate in templates._reference_candidates(rows[row], work)][:most]
+                for candidate in requests_reference.candidates(templates, rows[row], work)][:most]
             first = stop
     assert offered > 1000
 
 
 @pytest.mark.skipif(native.load("planner") is None, reason="needs the planner extension")
 @pytest.mark.parametrize("kind", ["?a", "box[?a]", "box[", "a\nb"])
-def test_evidence_that_is_no_ground_type_is_left_to_the_reference(kind: str) -> None:
+def test_evidence_that_is_no_ground_type_is_refused(kind: str) -> None:
     templates = RequestTemplates(_library(random.Random(9)))
-    with pytest.warns(RuntimeWarning, match="Python search"), pytest.raises(ValueError):
+    with pytest.raises(UnsupportedContract):
         next(templates.candidates([Message(kind, 0, "observed")]))
     with pytest.raises(ValueError):
         templates.offers([[kind]])
@@ -212,7 +216,7 @@ def test_a_batch_of_calls_gives_what_each_call_gives_alone() -> None:
     rng, answered = random.Random(8), 0
     for _ in range(300):
         modules = _library(rng)[:-1]
-        index, fuel = ProducerIndex(modules), rng.randint(0, 4)
+        index, fuel = planning_reference.ProducerIndex(modules), rng.randint(0, 4)
         called = [rng.randrange(len(modules)) for _ in range(6)]
         requests, expected = [], []
         for place in called:
@@ -220,7 +224,7 @@ def test_a_batch_of_calls_gives_what_each_call_gives_alone() -> None:
             instance = contract.instance(tuple((name, rng.choice(["a", "b", "seq[a]"]))
                                                for name in sorted(contract.variables)))
             requests.append((instance.inputs if rng.random() < .8 else ("a",), instance.output))
-            expected.append(_reference_bound_route(modules[place], *requests[-1], index, fuel))
+            expected.append(requests_reference.bound_route(modules[place], *requests[-1], index, fuel))
             if not contract.slots:
                 assert bound_route(modules[place], *requests[-1], None, fuel) == expected[-1]
         routes = RoutePlanner.available(modules).routes(RouteRequests(requests, called=called), fuel)

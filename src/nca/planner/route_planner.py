@@ -1,21 +1,22 @@
 """The Elisa planner over installed modules (``nca/native/planner``).
 
-It finds what the reference search of ``nca.planner`` and ``nca.optimize`` finds, for every library
-and ground request, and keeps its results as modules are added. Here contracts are written as text,
+It keeps its results as modules are added. Here contracts are written as text,
 and plans, which it returns as rows of numbers, become ``Plan`` objects.
 """
 
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Iterable, Iterator, Sequence, Set
+import sys
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence, Set
 from dataclasses import dataclass
+from functools import partial
 from itertools import accumulate, chain, count, islice
 from types import ModuleType
 from typing import Any, overload
 
 from nca import native
-from nca.abi import Contract, Module, TypeId
+from nca.abi import Contract, Module, Request, TypeId
 from nca.planner.terms import Apply, Given, Map, Plan, UnsupportedContract
 
 MOST_STEPS = 1 << 24
@@ -43,6 +44,9 @@ def _calls(module: Module) -> list[float]:
     expected = manifest.calls if manifest.expected_calls is None else manifest.expected_calls
     return [number for slot in range(len(manifest.contract.slots)) for calls in (manifest.calls, expected)
             for number in ((calls[slot].fixed, calls[slot].per_element) if slot < len(calls) else (0.0, 0.0))]
+
+
+Judge = Callable[[Module, Iterable[tuple[Plan, float, float]]], tuple[float, float]]
 
 
 class RouteRequests:
@@ -185,11 +189,8 @@ class RoutePlanner:
 
     @classmethod
     def available(cls, modules: Sequence[Module] = ()) -> RoutePlanner:
-        """A planner, or ``UnsupportedContract`` without the compiled extension."""
-        kernel = native.load("planner")
-        if kernel is None:
-            raise UnsupportedContract("missing planner extension")
-        return cls(kernel, modules)
+        """A planner of the compiled kernel."""
+        return cls(native.required("planner"), modules)
 
     def install(self, modules: Sequence[Module]) -> None:
         """Install further modules after the others. No route found before changes (Theorem 3.3)."""
@@ -211,6 +212,50 @@ class RoutePlanner:
         number of modules and ``None``."""
         found = self._ask(self.kernel.stable, available, goal, fuel, required)
         return found["run"], self.decoded(found["nodes"]).get(found["plan"])
+
+    def resolved(self, names: Any, request: Request, fuel: int, chain: Sequence[str]) -> Plan | None:
+        """The stable plan without the modules that ``chain`` names, or one that calls the module that the request names on
+        its types in their order. ``names`` are the kernel's, of every installed module."""
+        number = self.asked(self.kernel.resolve, names, request.types, request.type_id, fuel,
+                            tuple(request.required), chain, request.provider)
+        if number >= 0 and number not in self._plans:
+            self.decoded(self.kernel.described(self.native, number))
+        return self._plans.get(number)
+
+    def made_by(self, nodes: Sequence[Plan], available: Sequence[TypeId]) -> TypeId | None:
+        """The type that a plan of installed modules makes, or ``None`` if a part of it does not fit. ``nodes`` are all of
+        its nodes, each after those that it is made of."""
+        types, places, rows, words, ends = list(available), {}, {}, array("q"), array("q")
+
+        def place(type_id: TypeId) -> int:
+            if type_id not in places:
+                places[type_id] = len(types)
+                types.append(type_id)
+            return places[type_id]
+
+        for row, node in enumerate(nodes):
+            rows[id(node)] = row
+            if isinstance(node, Given):
+                # A position below nought is none that there is, and -1 says that the plan names none.
+                position = -1 if node.position is None else node.position if node.position >= 0 else sys.maxsize
+                words.extend((-1, place(node.type_id), position))
+            elif isinstance(node, Map):
+                words.extend((-2, place(node.element), rows[id(node.body)], rows[id(node.source)]))
+            else:
+                contract, binding = node.module.manifest.contract, dict(node.binding)
+                if (len(node.args) != len(contract.inputs) or len(node.slots) != len(contract.slots)
+                        or len(binding) != len(node.binding) or binding.keys() != contract.variables):
+                    return None
+                words.extend((self.places[id(node.module)], *(rows[id(part)] for part in (*node.args, *node.slots)),
+                              *(place(binding[name]) for name in sorted(binding))))
+            ends.append(len(words))
+        try:
+            made = self.kernel.plan_type(self.native, types, len(available), words, ends)
+        except self.kernel.PlannerError as error:
+            if error.variant not in ("Malformed", "Open"):
+                raise
+            return None
+        return None if made < 0 else self.type_name(made)
 
     def routes(self, requests: RouteRequests, fuel: int, *, stable: bool = False) -> PlannedRoutes:
         """The plan of every request in one call: the first at the least depth, or with ``stable`` the one
@@ -248,13 +293,27 @@ class RoutePlanner:
             most = min(4 * most, 2048)
 
     def priced(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int], length: int,
-               expected: bool, errors: Sequence[float] = ()) -> list[tuple[Plan, float, float]]:
+               expected: bool, errors: Sequence[float] = (), *, judged: Sequence[int] = (),
+               judge: Judge | None = None) -> list[tuple[Plan, float, float]]:
         """The cheapest plan with its cost and 0. With each module's error rate, negative or not a number
-        where it is unknown, every plan no other beats in cost and error bound, with both."""
+        where it is unknown, every plan no other beats in cost and error bound, with both.
+
+        ``judge`` says what the slots of the modules at the places ``judged``, in rising order, come to with the plans in
+        them, each with its cost and its error bound, where that is not their sum."""
         count = length if type(length) is int and length < 1 << 63 else -1
-        found = self._ask(self.kernel.priced, available, goal, fuel, required, count, expected, errors)
+        if judged:
+            assert judge is not None
+            found = self._ask(self.kernel.priced_by, available, goal, fuel, required, count, expected, errors, judged,
+                              partial(self._judged, judge), len(self._types))
+        else:
+            found = self._ask(self.kernel.priced, available, goal, fuel, required, count, expected, errors)
         plans = self.decoded(found["nodes"])
         return [(plans[plan], cost, risk) for plan, cost, risk in zip(found["plans"], found["costs"], found["risks"])]
+
+    def _judged(self, judge: Judge, place: int, types: str, nodes: tuple[int, ...], plans: tuple[int, ...],
+                costs: tuple[float, ...], errors: tuple[float, ...]) -> tuple[float, float]:
+        self._types += types.split()
+        return judge(self.modules[place], zip(map(self.decoded(nodes).__getitem__, plans), costs, errors))
 
     def prices(self, requests: RouteRequests, lengths: Sequence[int], fuel: int, *, expected: bool = False,
                rates: Sequence[float] = (), max_error: float | None = None) -> PlannedPrices:
@@ -344,7 +403,7 @@ class RoutePlanner:
                 raise
             raise UnsupportedContract(reason) from error
 
-    def decoded(self, words: list[int]) -> dict[int, Plan]:
+    def decoded(self, words: Sequence[int]) -> dict[int, Plan]:
         """The plans found so far by their numbers, with those ``words`` describes."""
         plans, at = self._plans, 0
         while at < len(words):
@@ -373,6 +432,46 @@ class RoutePlanner:
         if number >= len(self._types):
             self._types += self.kernel.type_names(self.native, len(self._types)).decode().split()
         return self._types[number]
+
+
+class ProducerIndex:
+    """A library to which modules may be added between requests. The routes found for it stay (Theorem 12.18)."""
+
+    def __init__(self, modules: Sequence[Module] = ()) -> None:
+        self.modules: list[Module] = list(modules)
+        self._planner: RoutePlanner | None = None
+
+    @property
+    def size(self) -> int:
+        return len(self.modules)
+
+    @property
+    def planner(self) -> RoutePlanner:
+        """The native planner over the modules, made when it is first asked."""
+        if self._planner is None:
+            self._planner = RoutePlanner.available()
+        self._planner.install(self.modules[len(self._planner.modules):])
+        return self._planner
+
+    def append(self, module: Module) -> None:
+        """Install a module after the others."""
+        self.modules.append(module)
+
+    def extend(self, modules: Sequence[Module]) -> None:
+        """Install modules, in this order after the others."""
+        self.modules += modules
+
+    def replace(self, position: int, module: Module) -> None:
+        """Swap the module at ``position`` for one with the same contract. Routes name modules, so they are found anew."""
+        old = self.modules[position]
+        if old.manifest.contract != module.manifest.contract:
+            raise ValueError(f"contract mismatch replacing {old.manifest.module_id}")
+        self.modules[position] = module
+        self._planner = None
+
+    def without(self, positions: Collection[int]) -> ProducerIndex:
+        """An index of the modules other than those at ``positions``."""
+        return ProducerIndex([module for place, module in enumerate(self.modules) if place not in positions])
 
 
 @dataclass(frozen=True)

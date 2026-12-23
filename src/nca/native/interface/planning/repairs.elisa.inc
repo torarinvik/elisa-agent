@@ -53,6 +53,7 @@ module RepairInterface:
                 PlannerError.Unknown: 103
                 PlannerError.Price: 104
                 PlannerError.Unsupported: 105
+                PlannerError.Stopped: 309
 
         def at(handle: uintptr) -> mutable HostRepair& can[Unsafe.PointerCast]:
             requires handle != 0
@@ -165,6 +166,7 @@ module RepairInterface:
                 PlannerError.Unknown: refusal_of_planner(PlannerError.Unknown)
                 PlannerError.Price: refusal_of_planner(PlannerError.Price)
                 PlannerError.Unsupported: refusal_of_planner(PlannerError.Unsupported)
+                PlannerError.Stopped: refusal_of_planner(PlannerError.Stopped)
                 RepairError.Required: refusal(RepairError.Required)
                 RepairError.Rank: refusal(RepairError.Rank)
                 RepairError.Another: refusal(RepairError.Another)
