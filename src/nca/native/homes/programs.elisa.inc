@@ -30,6 +30,18 @@ module HomePrograms:
             ToldProgram{status: status, text: trimmed(written[:])}
 
     public:
+        # An empty folder of its own that only this user may use, by its path without a nought.
+        def workshop() -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            name: darray[u8] = try scratch()
+            _ = unlink(&name[0])
+            raise HomeError.File if not (try HomeFiles::made(name[:], HomeFiles::Private))
+            name[:name.count - 1].clone()
+
+        # Leaves a text that says why, for whoever is told that something was refused.
+        def refuse(said: mutable darray[u8]&, parts: view[sview]) -> void error[HomeError] can[Memory.Allocate]:
+            said.extend(joined(parts)[:])
+            raise HomeError.Refused
+
         def joined(parts: view[sview]) -> darray[u8] can[Memory.Allocate]:
             for part in parts |text: darray[u8] = []| -> text:
                 text.extend(part[:])
@@ -42,6 +54,14 @@ module HomePrograms:
         # Runs a program, and answers what it wrote without the space at its end.
         def told(arguments: view[sview]) -> ToldProgram error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             try told_within(arguments, AgentHosts::unlimited())
+
+        # Runs a program that has to succeed. Otherwise what it wrote as an error follows PARTS.
+        def needed(said: mutable darray[u8]&, arguments: view[sview], parts: view[sview]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            done: ToldProgram = try told(arguments)
+            if done.status != 0:
+                said.extend(joined(parts)[:])
+                try refuse(said, [done.text[:].sview()][:])
+            done.text
 
         # The same with a file that the program may not let outgrow a limit.
         def told_within(arguments: view[sview], limit: FileLimit) -> ToldProgram error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:

@@ -2,16 +2,18 @@
 
 import hashlib
 import json
-import os
 import subprocess
-from importlib import metadata
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from installers import Installers
+
 from nca import agents, catalog
 
+REAL = sys.executable
 WEIGHTS = b"weights" * 5000
 COMMIT = "a" * 40
 
@@ -39,27 +41,23 @@ def publish(index: Path, *records: dict[str, Any]) -> None:
         subprocess.run(["git", "-C", str(index), *command], check=True)
 
 
-def serve(programs: Path, content: bytes) -> None:
-    """A ``curl`` that gives this content for every address."""
-    programs.mkdir(exist_ok=True)
-    (programs / "content").write_bytes(content)
-    (programs / "curl").write_text('#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\n'
-                                   f'exec /bin/cat "{programs}/content" > "$2"\n')
-    (programs / "curl").chmod(0o700)
+@pytest.fixture
+def installers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installers:
+    made = Installers(tmp_path / "programs")
+    made.serve(WEIGHTS)
+    made.offers("other", "reader")
+    monkeypatch.setenv("PATH", made.path)
+    monkeypatch.setattr(sys, "executable", str(made.python))
+    return made
 
 
 @pytest.fixture
-def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def root(tmp_path: Path, installers: Installers, monkeypatch: pytest.MonkeyPatch) -> Path:
     index = tmp_path / "index-origin"
     index.mkdir()
     publish(index, record("1.2.0"), record("1.10.0"))
     monkeypatch.setenv("ELISA_AGENT_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("ELISA_AGENT_INDEX", str(index))
-    monkeypatch.setattr(catalog, "_install_code", lambda git, commit: None)
-    serve(tmp_path / "programs", WEIGHTS)
-    monkeypatch.setenv("PATH", f"{tmp_path / 'programs'}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(metadata, "entry_points",
-                        lambda group: [metadata.EntryPoint("reader", "x:y", group)])
     return tmp_path / "home"
 
 
@@ -79,9 +77,9 @@ def test_add_takes_the_highest_version_and_only_required_blobs(
 
 
 def test_a_blob_that_does_not_match_its_record_is_never_admitted(
-        root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        root: Path, installers: Installers, capsys: pytest.CaptureFixture[str]) -> None:
     for served in (WEIGHTS[:-1], WEIGHTS + b"x", WEIGHTS[:-1] + b"X"):
-        serve(tmp_path / "programs", served)
+        installers.serve(served)
         assert agents.main(["add", "reader"]) == 1
         said = capsys.readouterr().err
         assert "do not match the record" in said or "larger than" in said
@@ -130,32 +128,52 @@ def test_a_local_index_may_name_code_by_local_path() -> None:
 
 
 def test_a_package_installed_from_a_working_checkout_is_never_replaced(
-        root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    installs: list[str] = []
-    monkeypatch.setattr(catalog, "_install_code", lambda git, commit: installs.append(commit))
-    monkeypatch.setattr(catalog, "_editable", lambda distribution: distribution == "reader")
+        root: Path, installers: Installers, capsys: pytest.CaptureFixture[str]) -> None:
+    installers.holds("reader==0.1", checkout=True)
     assert agents.main(["add", "reader"]) == 1
     assert "working checkout" in capsys.readouterr().err
-    assert not installs and not (root / "blobs").exists()
+    assert not installers.installs and not (root / "blobs").exists()
 
 
-def test_editable_installs_are_read_from_their_direct_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Installed:
-        def __init__(self, direct: str | None) -> None:
-            self.direct = direct
+def test_a_package_that_does_not_contribute_what_it_says_is_refused(
+        root: Path, installers: Installers, capsys: pytest.CaptureFixture[str]) -> None:
+    installers.offers("read", "readers")
+    assert agents.main(["add", "reader"]) == 1
+    assert "was installed but does not contribute reader" in capsys.readouterr().err
+    assert not (root / "blobs").exists() and not (root / "added").exists()
 
-        def read_text(self, name: str) -> str | None:
-            return self.direct
 
-    kinds = {"checkout": Installed('{"url": "file:///x", "dir_info": {"editable": true}}'),
-             "built": Installed('{"url": "https://x", "vcs_info": {"vcs": "git"}}'),
-             "indexed": Installed(None)}
+def test_a_package_for_a_newer_core_is_refused(root: Path, tmp_path: Path, installers: Installers,
+                                               capsys: pytest.CaptureFixture[str]) -> None:
+    publish(tmp_path / "index-origin", record("3.0.0", requires={"core": ">=99.1"}))
+    assert agents.main(["add", "reader"]) == 1
+    assert f"reader 3.0.0 needs core >=99.1, this is {agents.core_version()}" in capsys.readouterr().err
+    assert not installers.installs
 
-    def distribution(name: str) -> Installed:
-        if name not in kinds:
-            raise metadata.PackageNotFoundError(name)
-        return kinds[name]
 
-    monkeypatch.setattr(metadata, "distribution", distribution)
-    assert [catalog._editable(name) for name in ("checkout", "built", "indexed", "absent")] == [
-        True, False, False, False]
+def test_a_missing_interpreter_is_named(root: Path, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="absent cannot be started, and it is the interpreter to install for"):
+        catalog.add(root, "reader", python=str(tmp_path / "absent"))
+
+
+@pytest.mark.parametrize("kind, direct, status", [
+    ("checkout", '{"url": "file:///x", "dir_info": {"editable": true}}', 1),
+    ("folder", '{"url": "file:///x", "dir_info": {}}', 0),
+    ("built", '{"url": "https://x", "vcs_info": {"vcs": "git"}}', 0), ("indexed", None, 0), ("absent", None, 0)])
+def test_an_environment_tells_how_a_package_was_installed(
+        kind: str, direct: str | None, status: int, root: Path, tmp_path: Path, installers: Installers) -> None:
+    site = tmp_path / "site"
+    if kind != "absent":
+        information = site / "reader-0.1.dist-info"
+        information.mkdir(parents=True)
+        (information / "METADATA").write_text("Metadata-Version: 2.1\nName: reader\nVersion: 0.1\n")
+        if direct is not None:
+            (information / "direct_url.json").write_text(direct)
+    # The questions go to a real interpreter that sees this folder too, and the installs to the stand-in.
+    question = f"import sys; sys.path.insert(0, {str(site)!r})\n"
+    installers.program("python", f"""case "$3" in
+*entry_points*) echo reader ;;
+*) exec "{REAL}" -I -c "{question}$3" "$4" ;;
+esac""")
+    assert agents.main(["add", "reader"]) == status
+    assert bool(installers.installs) == (status == 0)

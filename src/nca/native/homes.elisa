@@ -1,8 +1,7 @@
 """Named agents, their locks, blobs and instances, for a Python caller. Paths and names come as bytes without a nought."""
 include "./homes/hosts.elisa.inc"
 include "./homes/blobs.elisa.inc"
-include "./homes/indexes.elisa.inc"
-include "./homes/downloads.elisa.inc"
+include "./homes/adding.elisa.inc"
 
 # The version of the core, and the texts of the packages with where each ends.
 struct LockedPackages:
@@ -55,6 +54,12 @@ def fetch_blob(home: view[u8], digits: view[u8], bytes: i64, addresses: view[u8]
     raise HomeError.File if bytes < 1
     try HomeDownloads::admitted(home, PromisedFile{digits: digits.sview(), bytes: bytes}, HomeFiles::separated(addresses)[:], protocols.sview())
 
+# Adds a package from the index at a location. The names of the files wanted beside those required have a nought each.
+@python_release_gil
+def add_package(home: view[u8], location: view[u8], name: view[u8], version: view[u8], files: view[u8], python: view[u8], protocols: view[u8]) -> AddedPackage error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+    wanted = WantedPackage{location: location.sview(), name: name.sview(), version: version.sview(), files: HomeFiles::separated(files)[:], python: python.sview(), protocols: protocols.sview()}
+    try AgentAdding::added(home, wanted) can Global{Read,Write}
+
 def version_before(left: sview, right: sview) -> bool can[Abort.Panic]:
     RecordTexts::before(left, right)
 
@@ -74,4 +79,5 @@ export pymodule homes:
     fn find_record
     fn refresh_index
     fn fetch_blob
+    fn add_package
     fn version_before

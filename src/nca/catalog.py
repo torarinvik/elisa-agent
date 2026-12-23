@@ -30,21 +30,15 @@ publish a new version. The local copy only ever moves forward.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
 import os
-import shutil
-import subprocess
 import sys
-import tempfile
 from collections.abc import Sequence
-from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from nca import agents, native
-from nca.packages import GROUP
+from nca import native
 
 PUBLIC_INDEX = "https://github.com/torarinvik/elisa-agent-index"
 
@@ -60,13 +54,6 @@ def _asked(function: str, *arguments: object) -> Any:
     except kernel.HomeError as error:
         raise RuntimeError("git cannot be started" if error.variant == "Program" else
                            "the index cannot be read or written") from error
-
-
-def _git(*arguments: str) -> str:
-    done = subprocess.run(["git", *arguments], capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        raise RuntimeError(f"git {arguments[0]} failed: {done.stderr.strip()}")
-    return done.stdout.strip()
 
 
 def refresh(root: Path, location: str) -> Path:
@@ -107,137 +94,19 @@ def find(index: Path, name: str, version: str | None, *, local: bool) -> dict[st
     return json.loads(found["record"])
 
 
-def _editable(distribution: str) -> bool:
-    """Whether ``distribution`` is installed from a working checkout."""
-    try:
-        direct = metadata.distribution(distribution).read_text("direct_url.json")
-    except metadata.PackageNotFoundError:
-        return False
-    return bool(direct) and json.loads(direct).get("dir_info", {}).get("editable") is True
-
-
-def fetch_blob(blob: dict[str, Any]) -> str:
-    """Admit the blob a record describes, fetching it with ``curl`` when it is absent.
-
-    Each source is tried in turn. A file of another length or digest is discarded, never admitted.
-    """
-    addresses = b"".join(source_url(source).encode() + b"\0" for source in blob["sources"])
-    if problems := _asked("fetch_blob", os.fsencode(agents.home()), blob["sha256"].encode(), blob["bytes"], addresses,
-                          b"=https"):
-        raise RuntimeError(f"blob {blob['name']} could not be fetched:\n  "
-                           + "\n  ".join(problems.decode(errors="replace").splitlines()))
-    return f"sha256:{blob['sha256']}"
-
-
-def _installer() -> tuple[str, list[str]]:
-    """The interpreter of the running environment and the command that
-    installs into it: uv when it is on the path, else pip."""
-    python = sys.executable
-    return python, (["uv", "pip", "install", "--python", python] if shutil.which("uv")
-                    else [python, "-m", "pip", "install"])
-
-
-def _install_code(git: str, commit: str) -> None:
-    """Install the distribution at ``commit`` into the running environment."""
-    requirement = f"git+{git if '://' in git else Path(git).as_uri()}@{commit}"
-    done = subprocess.run([*_installer()[1], requirement], check=False)
-    if done.returncode != 0:
-        raise RuntimeError(f"installing {requirement} failed")
-
-
-def _held(python: str) -> str:
-    """Every distribution the environment of ``python`` holds, as one
-    ``NAME==VERSION`` constraint a line."""
-    listing = ("from importlib import metadata\n"
-               "for held in metadata.distributions():\n"
-               "    if held.metadata['Name']:\n"
-               "        print(f\"{held.metadata['Name']}=={held.version}\")")
-    done = subprocess.run([python, "-I", "-c", listing], capture_output=True, text=True,
-                          check=False)
-    if done.returncode != 0:
-        raise RuntimeError(f"listing what the environment holds failed: {done.stderr.strip()}")
-    return "\n".join(sorted(set(done.stdout.splitlines()))) + "\n"
-
-
-def pinned_commands(installer: Sequence[str], held: Path, lock: Path,
-                    source: Path) -> tuple[list[str], list[str]]:
-    """The two commands that install a locked package with ``installer``.
-
-    The first installs what ``lock`` pins: every file must match a hash in
-    it, nothing is built from source, and ``held`` constrains each
-    distribution already present to its version. The second builds the
-    package in ``source`` with what the environment then holds, resolving
-    and downloading nothing.
-    """
-    alone = ["--offline", "--no-sources"] if installer[0] == "uv" else ["--no-index"]
-    return ([*installer, "--require-hashes", "--only-binary", ":all:", "--constraint", str(held),
-             "--requirement", str(lock)],
-            [*installer, *alone, "--no-deps", "--no-build-isolation", str(source)])
-
-
-def _install_pinned(name: str, code: dict[str, Any], lock: dict[str, Any]) -> None:
-    """Install ``name`` at its recorded commit with exactly what its lock pins."""
-    python, installer = _installer()
-    with tempfile.TemporaryDirectory() as scratch:
-        source, held = Path(scratch) / "source", Path(scratch) / "held.txt"
-        _git("init", "--quiet", str(source))
-        _git("-C", str(source), "fetch", "--quiet", "--depth", "1", "--", code["git"],
-             code["commit"])
-        _git("-C", str(source), "checkout", "--quiet", "--detach", code["commit"])
-        pinned = source / lock["file"]
-        inside = pinned.resolve().is_relative_to(source.resolve()) and pinned.is_file()
-        if not inside or hashlib.sha256(pinned.read_bytes()).hexdigest() != lock["sha256"]:
-            raise ValueError(f"the lock file of {name} does not match the SHA-256 in its "
-                             "record; nothing was installed")
-        held.write_text(_held(python))
-        dependencies, package = pinned_commands(installer, held, pinned, source)
-        if subprocess.run(dependencies, check=False).returncode != 0:
-            raise RuntimeError(
-                f"the pinned dependencies of {name} were not installed: a file that differs "
-                "from its hash is refused, and so is a pin that would change a version this "
-                "environment already holds")
-        if subprocess.run(package, check=False).returncode != 0:
-            raise RuntimeError(
-                f"building {name} from its fetched files failed; what builds it must already "
-                "be installed, as it is where the core was installed from its own lock")
-
-
-def add(root: Path, name: str, version: str | None = None,
-        wanted: Sequence[str] = ()) -> dict[str, Any]:
-    """Install package ``name`` from the index with its required blobs and
-    the optional blobs named in ``wanted``. Returns its record."""
-    location = index_location()
-    local = "://" not in location
-    record = find(refresh(root, location), name, version, local=local)
-    core = agents.core_version()
-    if _asked("version_before", core, record.get("requires", {}).get("core", ">=0")[2:]):
-        raise ValueError(f"{name} {record['version']} needs core {record['requires']['core']}, "
-                         f"this is {core}")
-    optional = {blob["name"] for blob in record["blobs"] if blob["optional"]}
-    if unknown := sorted(set(wanted) - optional):
-        raise ValueError(f"{name} {record['version']} has no optional blob named "
-                         + ", ".join(unknown))
-    if _editable(name):
-        raise ValueError(f"{name} is installed here from a working checkout (editable); adding "
-                         "the published version would replace that work. Use another "
-                         "environment, or uninstall it first")
-    if "lock" in record:
-        _install_pinned(name, record["code"], record["lock"])
-    else:
-        print(f"warning: {name} {record['version']} has no lock, so its dependencies are "
-              "not pinned", file=sys.stderr)
-        _install_code(record["code"]["git"], record["code"]["commit"])
+def add(root: Path, name: str, version: str | None = None, wanted: Sequence[str] = (), *,
+        python: str | None = None) -> dict[str, Any]:
+    """Install package ``name`` from the index, for the interpreter ``python`` or else the running one, with its
+    required blobs and the optional blobs named in ``wanted``. Returns its record."""
+    added = _asked("add_package", os.fsencode(root), os.fsencode(index_location()), name.encode(errors="replace"),
+                   (version or "").encode(errors="replace"), b"".join(blob.encode() + b"\0" for blob in wanted),
+                   os.fsencode(python or sys.executable), b"=https")
+    if added["problem"]:
+        raise ValueError(added["problem"].decode(errors="replace"))
+    if added["warning"]:
+        print(f"warning: {added['warning'].decode()}", file=sys.stderr)
     importlib.invalidate_caches()
-    contributed = {entry.name for entry in metadata.entry_points(group=GROUP)}
-    if missing := sorted(set(record["contributes"]) - contributed):
-        raise RuntimeError(f"{name} was installed but does not contribute " + ", ".join(missing))
-    for blob in record["blobs"]:
-        if not blob["optional"] or blob["name"] in wanted:
-            fetch_blob(blob)
-    added = root / "added"
-    added.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (added / f"{name}.json").write_text(json.dumps(record, indent=2) + "\n")
-    return record
+    return json.loads(added["record"])
 
 
 def notices(record: dict[str, Any]) -> list[str]:
