@@ -1,6 +1,8 @@
 """Durable scoped refusal replay and unique statistical spending (§20.17)."""
 
 import json
+import random
+from collections import OrderedDict
 from collections.abc import Hashable, Sequence
 from fractions import Fraction
 from pathlib import Path
@@ -374,3 +376,48 @@ def test_refusal_batch_reads_a_page_for_each_key_when_history_is_behind(tmp_path
         assert log.refused_many((b"c", b"a", b"b")) == (True, False, False)
         assert list(log.refusals.items()) == [(b"c", last)]
         assert log.position == 3
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_the_refusal_used_longest_ago_is_forgotten_first(tmp_path: Path, seed: int) -> None:
+    draw = random.Random(seed)
+    entries, names = draw.choice([1, 3, 10]), [b"", b"a", b"ab", b"b", b"c"]
+    log = history(tmp_path / "history", entries=entries)
+    stored: OrderedDict[str, bytes] = OrderedDict()
+    unread: list[str] = []
+    known: OrderedDict[bytes, str] = OrderedDict()
+
+    def note(reference: str) -> None:
+        known[stored[reference]] = reference
+        known.move_to_end(stored[reference])
+        if len(known) > entries:
+            known.popitem(last=False)
+
+    with authority():
+        for step in range(60):
+            choice = draw.random()
+            if choice < 0.35:
+                key = draw.choice(names)
+                body = b'{"kind":"refusal","key":"%s"}' % key.hex().encode()
+                reference = log.memory.append(MemoryRecord("record", body, "host", step))
+                stored[reference] = key
+                unread.append(reference)
+            elif choice < 0.5 and stored:
+                gone = draw.choice(list(stored))
+                log.memory.remove(gone)
+                del stored[gone]
+                unread = [reference for reference in unread if reference != gone]
+            else:
+                keys = draw.choices(names, k=draw.randrange(1, 4))
+                # Each key pays for one page, and all are answered after the last.
+                page, unread = unread[:entries * len(keys)], unread[entries * len(keys):]
+                for reference in page:
+                    note(reference)
+                expected = tuple(known.get(key) in stored for key in keys)
+                assert log.refused_many(keys) == expected
+                for key, stands in zip(keys, expected, strict=True):
+                    if stands:
+                        known.move_to_end(key)
+                    else:
+                        known.pop(key, None)
+            assert list(log.refusals.items()) == list(known.items())
