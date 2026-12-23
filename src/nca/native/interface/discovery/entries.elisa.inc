@@ -29,9 +29,13 @@ module HypothesisEntryInterface:
         const Malformed: i32 = 200
         const Stopped: i32 = 202
 
-        handler static CalledTests(entry: void&, context: uintptr) for TestCaller:
-            def terms(test: i64, cost: mutable f64&, risk: mutable f64&, harm: mutable f64&) -> i64:
-                entry.call_as[fn(uintptr, i64, mutable f64&, mutable f64&, mutable f64&) -> i64](context, test, cost, risk, harm) can[Unsafe.PointerCast]
+        handler static CalledTests(entry: void&, context: uintptr) for TestPricing:
+            def terms(place: usize, test: i64) -> TestTerms error[TestingError]:
+                cost: mutable f64 = 0.0
+                risk: mutable f64 = 0.0
+                harm: mutable f64 = 0.0
+                raise TestingError.Stopped if (entry.call_as[fn(uintptr, i64, mutable f64&, mutable f64&, mutable f64&) -> i64](context, place.i64(), &cost, &risk, &harm) can[Unsafe.PointerCast]) < 0
+                TestTerms{cost: cost, risk: risk, harm: harm}
 
         def given(bytes: view[u8], entry: mutable view[u8], size: mutable view[i64]) -> i32 can[Abort.Panic]:
             size[0] <- bytes.len.i64()
@@ -58,7 +62,7 @@ module HypothesisEntryInterface:
                 spans[2 * part + 1] <- entry.document.nodes[place].end.i64()
 
         def chosen(book: HypothesisBook&, wanted: i64, tests: view[i64], now: f64, opportunities: f64, limit: f64, terms: void&, context: uintptr) -> i64 error[TestingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            can TestCaller with CalledTests(terms, context):
+            can TestPricing with CalledTests(terms, context):
                 return try Testing::chosen(book, wanted, tests, now, opportunities, limit)
 
     public:

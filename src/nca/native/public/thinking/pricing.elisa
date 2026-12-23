@@ -1,0 +1,19 @@
+"""What a test costs and risks, as the program says it, before the test is weighed against an answer now (THEORY §87.6)."""
+
+error TestingError:
+    # The program can't go on.
+    Stopped
+    # A price or a harm is not finite.
+    Infinite
+    # A price or a harm is below nought, or the risk is no chance.
+    Unsound
+
+struct TestTerms:
+    cost: f64 = 0.0
+    # The chance that the test does harm, and the harm.
+    risk: f64 = 0.0
+    harm: f64 = 0.0
+
+effect TestPricing:
+    # The terms of a test, given its place among those that could be made too.
+    def terms(place: usize, test: i64) -> TestTerms error[TestingError]

@@ -1,0 +1,115 @@
+"""
+Askings that a `Kernel` serves for the thinking frame (`steps.elisa`, THEORY §76.6).
+
+A program whose hypotheses may be askings has a kernel of experts find a plan for one and run it, with no more than is left of
+the step's budget. It takes the step in turns, serves the asking that a turn ends with, and keeps the answer for its concepts:
+
+    turns: mutable ThinkingTurns = try Thinking::turns(rule)
+    ...
+    turn: ThinkingTurn = try Thinking::turn(&turns)
+    served: ServedAsking = try KernelAskings::serve(&kernel, request, limits, Thinking::left(&turns))
+    try Thinking::charge(&turns, KernelAskings::cost(served))
+
+Where the experts have no answer, the concepts are asked again all the same and may go on without it. A program that keeps
+messages of its own types asks through `HostedAskings`.
+"""
+include "./steps.elisa"
+include "../hosted_kernel.elisa"
+
+# What is asked for, from what. An answer has to use the values at the places `required`.
+struct KernelRequest:
+    given: view[Kernels::Value]
+    output: sview
+    required: view[i64]? = null
+
+struct HostedRequest:
+    given: view[Kernels::Message]
+    output: sview
+    required: view[i64]? = null
+
+# What any one asking may take, and which experts serve it.
+struct AskingLimits:
+    allowed: Allowance = Allowance{}
+    granted: Kernels::Granted = Kernels::Granted.Everything
+    scope: Kernels::ScopeNumber = Kernels::ScopeNumber{number: 0}
+
+# What came of an asking.
+enum ServedAsking:
+    Answered(answer: Kernels::Answer)
+    # No experts lead to an answer, one of them had none, or more was needed than the asking may take. The cost is that of the
+    # experts asked by then.
+    Unanswered(reason: KernelError, cost: f64)
+
+enum HostedServed:
+    Answered(answer: Kernels::HostedAnswer)
+    Unanswered(reason: KernelError, cost: f64)
+
+module KernelAskings:
+    private:
+        def answered(attempt: Kernels::Attempt) -> ServedAsking error[KernelError]:
+            match attempt:
+                Kernels::Attempt.Answered(answer): ServedAsking.Answered(answer)
+                Kernels::Attempt.Stopped(reason, _, cost): ServedAsking.Unanswered(try AskingPlans::unanswered(reason), cost)
+
+        def types(request: KernelRequest) -> darray[sview] can[Memory.Allocate]:
+            [value.type_name for value in request.given]
+
+    public:
+        # Serves an asking with the experts of libraries, within its limits and what is left of the step's budget. Raises what
+        # is no matter of having an answer, such as an expert that failed or a type that is none.
+        def serve(kernel: mutable Kernel&, request: KernelRequest, limits: AskingLimits, left: f64) -> ServedAsking error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            allowed: Allowance = try AskingPlans::within(limits.allowed, left)
+            plan: Kernels::PlanNumber = get (try (AskingPlans::found(kernel, types(request), request.output, request.required, limits.scope) can Global{Read,Write})) else return ServedAsking.Unanswered(KernelError.Unreachable(request.output), 0.0)
+            try answered(Kernels::attempt(kernel, plan, request.given, allowed, limits.granted) can Global{Read,Write})
+
+        # The same where some experts are the program's own, which handles `OwnExperts`.
+        def serve_with(kernel: mutable Kernel&, request: KernelRequest, limits: AskingLimits, left: f64) -> ServedAsking error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            allowed: Allowance = try AskingPlans::within(limits.allowed, left)
+            plan: Kernels::PlanNumber = get (try (AskingPlans::found(kernel, types(request), request.output, request.required, limits.scope) can Global{Read,Write})) else return ServedAsking.Unanswered(KernelError.Unreachable(request.output), 0.0)
+            try answered(Kernels::attempt_with(kernel, plan, request.given, allowed, limits.granted) can Global{Read,Write})
+
+        # What an asking cost, answered or not.
+        def cost(served: ServedAsking) -> f64:
+            match served:
+                ServedAsking.Answered(answer): answer.cost
+                ServedAsking.Unanswered(_, cost): cost
+
+module HostedAskings:
+    private:
+        def answered(attempt: Kernels::HostedAttempt) -> HostedServed error[KernelError]:
+            match attempt:
+                Kernels::HostedAttempt.Answered(answer): HostedServed.Answered(answer)
+                Kernels::HostedAttempt.Stopped(reason, _, cost): HostedServed.Unanswered(try AskingPlans::unanswered(reason), cost)
+
+    public:
+        def serve(kernel: mutable Kernel&, request: HostedRequest, limits: AskingLimits, left: f64) -> HostedServed error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            allowed: Allowance = try AskingPlans::within(limits.allowed, left)
+            types: darray[sview] = [message.type_name for message in request.given]
+            plan: Kernels::PlanNumber = get (try (AskingPlans::found(kernel, types, request.output, request.required, limits.scope) can Global{Read,Write})) else return HostedServed.Unanswered(KernelError.Unreachable(request.output), 0.0)
+            try answered(HostedKernels::attempt(kernel, plan, request.given, allowed, limits.granted))
+
+        def cost(served: HostedServed) -> f64:
+            match served:
+                HostedServed.Answered(answer): answer.cost
+                HostedServed.Unanswered(_, cost): cost
+
+# What both ways to serve an asking have in common.
+module AskingPlans:
+    public:
+        # An asking's own allowance, with no more funds than are left of the step's budget.
+        def within(allowed: Allowance, left: f64) -> Allowance error[KernelError]:
+            raise KernelError.Allowance if not Spending::sound(allowed) or not (left >= 0.0)
+            funds: f64 = get allowed.funds else left
+            Allowance{calls: allowed.calls, funds: funds if funds < left else left}
+
+        def found(kernel: mutable Kernel&, types: darray[sview], output: sview, required: view[i64]?, scope: Kernels::ScopeNumber) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            nothing: i64[1] = [0]
+            try (Kernels::plan(kernel, Kernels::Goal{inputs: types[:], output: output, required: get required else nothing[0:0]}, scope) can Global{Read,Write})
+
+        # Gives back why there is no answer, or raises what thinking can't go on from.
+        def unanswered(reason: KernelError) -> KernelError error[KernelError]:
+            match reason:
+                KernelError.Calls: reason
+                KernelError.Funds: reason
+                KernelError.Abstained(_): reason
+                _: raise reason

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterable, Iterator, Sequence
+from dataclasses import replace
 from itertools import tee
 
 from nca.abi import Request
@@ -120,3 +121,18 @@ def think(concepts: Iterable[Concept], memory: WorkingMemory, thresholds: Thresh
         spent, asks = spent + answer.cost, asks + 1
         best, chance, acting, given, taken = None, 0.0, 1.0, None, None
         hypotheses = None
+
+
+def thinking(concepts: Iterable[Concept], memory: WorkingMemory, thresholds: Thresholds | Adapting = Thresholds(), *,
+             wait: float = 1.0, budget: float = math.inf, rounds: int = 4,
+             passes: int = 1) -> Generator[Request, object, Thought]:
+    """``think`` that yields each asking taken, and asks the concepts again with what is sent back."""
+    asked, spent, asks = 0, 0.0, 0
+    concepts = _Replay(concepts) if isinstance(concepts, Iterator) else concepts
+    while True:
+        thought = think(concepts, memory, thresholds, wait=wait, budget=budget - spent, rounds=0, passes=passes)
+        asked, spent, out = asked + thought.asked, spent + thought.cost, thought.out
+        if not isinstance(out, Request) or asks == rounds:
+            return replace(thought, out=None if isinstance(out, Request) else out, asked=asked, cost=spent, asks=asks)
+        memory.scratch.note(out.type_id, (yield out), life=1)
+        asks += 1

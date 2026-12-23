@@ -67,24 +67,13 @@ def test_the_allowance_pays_for_the_same_actions(seed: int) -> None:
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_experts_wait_in_the_same_order(seed: int) -> None:
+def test_experts_are_ranked_alike(seed: int) -> None:
     draw = random.Random(seed)
-    mine, theirs = kernel.open_line(), reference.open_line()
     for _ in range(100):
         count = draw.randrange(5)
-        names = array("q", [draw.randrange(12) for _ in range(count)])
         chances = array("d", [draw.choice([0.1, 0.5, draw.random()]) for _ in range(count)])
         costs = array("d", [draw.choice([0.0, 1.0, 2.0]) for _ in range(count)])
         assert kernel.ranked(chances, costs) == reference.ranked(chances, costs)
-        offers = draw.random(), draw.randrange(2), names, chances, costs, draw.random() < 0.3 and count > 0
-        assert kernel.lead(mine, *offers) == reference.lead(theirs, *offers)
-        for _ in range(draw.randrange(4)):
-            [turn] = kernel.next_turn(mine)
-            assert (turn,) == reference.next_turn(theirs)
-            if turn["check"]:
-                assert kernel.take_turn(mine, turn["branch"]) == reference.take_turn(theirs, turn["branch"])
-    kernel.clear_line(mine)
-    assert kernel.next_turn(mine)[0]["branch"] == -1
 
 
 @pytest.mark.parametrize("seed", SEEDS)

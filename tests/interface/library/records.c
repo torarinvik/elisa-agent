@@ -45,7 +45,7 @@ int main(int count, char **words) {
     ANSWERS(0, append("concluded", first, 1, 0.25, NULL, &place, second));
     memcpy(references, first, REFERENCE);
     memcpy(references + REFERENCE, second, REFERENCE);
-    ANSWERS(MISSING, append("corrected", first, 1, 1.0, second, &place, third));
+    ANSWERS(SHAPE, append("corrected", first, 1, 1.0, second, &place, third));
     ANSWERS(0, append("corrected", references, 2, 1.0, second, &place, third));
     REQUIRE(place == 3);
     memset(same + 7, 'f', REFERENCE - 7);

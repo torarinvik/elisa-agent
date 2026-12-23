@@ -1,0 +1,9 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+The records of a store, as more than one public module needs them.
+"""
+include "./storage.elisa"
+include "../../storage/transactions.elisa.inc"
+include "../../storage/records.elisa.inc"
+include "../../packages/canonical.elisa.inc"
