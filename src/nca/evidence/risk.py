@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import sys
 from array import array
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -123,7 +122,7 @@ class RiskProgram:
             out = array("d", [0.]) * size
         if out is bounds or out is lengths:
             raise ValueError("output must be disjoint from inputs")
-        written = self._evaluate(*self._graph, lengths, bounds, sys.version_info >= (3, 12), out)
+        written = self._evaluate(*self._graph, lengths, bounds, out)
         if written != size:
             raise RuntimeError("incomplete native route charges")
         return out
@@ -133,7 +132,7 @@ class RiskProgram:
         if self._size != 1:
             raise ValueError("counts requires one route")
         out = array("d", [0.]) * len(self.identities)
-        self._counts(*self._graph, length, sys.version_info >= (3, 12), out)
+        self._counts(*self._graph, length, out)
         return out
 
 

@@ -99,7 +99,7 @@ def test_native_charge_validation_and_empty_graph() -> None:
         output = array("d", [7.])
         with pytest.raises(kernel.PlanningError):
             kernel.route_bounds(width, [source], [0], [len(inputs)], inputs, [0.] * len(inputs),
-                                [0.] * len(inputs), [0], [1], bounds, True, output)
+                                [0.] * len(inputs), [0], [1], bounds, output)
         assert list(output) == [7.]
     with pytest.raises(kernel.PlanningError):
         program.evaluate([-1], [])

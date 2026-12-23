@@ -3,11 +3,11 @@ include "./route_risk.elisa.inc"
 include "./inverse.elisa.inc"
 include "./choice.elisa.inc"
 
-def route_bounds(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], lengths: view[i64], bounds: view[f64], compensated: bool, result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    RouteRisk::evaluate(width, sources, splits, ends, inputs, fixed, rates, roots, lengths, bounds, compensated, result)
+def route_bounds(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], lengths: view[i64], bounds: view[f64], result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    RouteRisk::evaluate(width, sources, splits, ends, inputs, fixed, rates, roots, lengths, bounds, result)
 
-def route_counts(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], length: i64, compensated: bool, result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    RouteRisk::counts(width, sources, splits, ends, inputs, fixed, rates, roots, length, compensated, result)
+def route_counts(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], length: i64, result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
+    RouteRisk::counts(width, sources, splits, ends, inputs, fixed, rates, roots, length, result)
 
 def audit_levels(beta: f64, weights: mutable view[f64]) -> void error[PlanningError] can[Abort.Panic]:
     try RouteRisk::allocate(beta, weights)
