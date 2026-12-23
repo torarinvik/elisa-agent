@@ -5,7 +5,7 @@ The rows read a sum of two leaves, 2 0 0, with some doubt about every position.
 """
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../../src/nca/native/public/decoding.elisa"
+include "../../../src/nca/native/public/decoding/decoding.elisa"
 
 # The shares of arities 0, 1 and 2 at each position.
 const Shares: f64[9] = [0.1, 0.2, 0.7, 0.6, 0.3, 0.1, 0.8, 0.1, 0.1]

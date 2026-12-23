@@ -1,4 +1,5 @@
 import itertools
+from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from random import Random
@@ -12,9 +13,10 @@ import shares_reference
 torch = pytest.importorskip("torch")
 
 from nca.abi import Contract, Manifest
-from nca import native, prefix
+from nca import native
 from nca import shares as nca_shares
-from nca.ladder import Decision, ladder, refine
+from nca.ladder import Decision, _lower_values, ladder, refine
+from nca.ladder.engine import _above
 
 KERNEL: Any = native.load("decoding")
 
@@ -64,15 +66,23 @@ def test_pair_risk_upper_avoids_cancellation_and_underflow(reference: bool) -> N
     assert np.isnan(share_module.pair_risk_upper([-0.1, 0.2]))
 
 
+def above(risks: Sequence[Any]) -> np.ndarray:
+    return np.array([_above(risk) for risk in risks], dtype=np.float64)
+
+
+def below(risks: Sequence[Any]) -> np.ndarray:
+    return np.array(_lower_values(risks), dtype=np.float64)
+
+
 @pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize("mixed", [False, True])
 def test_combine_shares_preserves_precise_mixed_inputs(reference: bool, mixed: bool) -> None:
-    share_module = shares_reference if reference else nca_shares
     additions = [np.float16(0.5), np.float32(0.25), np.float64(0.125), 0.0625]
     if mixed:
         additions.extend([Fraction(1, 3), 2**53 + 1])
     shares = [1e-18] * len(additions)
-    combined = share_module._combine_shares(shares, additions)
+    combined = (shares_reference._combine_shares(shares, additions) if reference else
+                KERNEL.combine_shares(np.array(shares), above(additions)))
     for actual, addition in zip(combined, additions, strict=True):
         exact = Fraction.from_float(float(addition)) if isinstance(addition, np.floating) else Fraction(addition)
         assert Fraction.from_float(actual) >= exact + Fraction.from_float(1e-18)
@@ -84,24 +94,12 @@ def test_shares_match_the_reference_for_numbers_of_every_kind() -> None:
         risks = [random.choice((random.random(), 0, 1, 1e-300, np.float32(random.random()), Fraction(random.randint(0, 9), 9),
                                 2**53 + 1)) for _ in range(random.randint(0, 9))]
         within = [random.choice((0.0, random.random(), Fraction(1, 3))) for _ in risks]
-        shares = nca_shares._markov_shares(risks)
+        shares = KERNEL.markov_shares(above(risks))
         assert shares == shares_reference._markov_shares(risks)
-        assert nca_shares._pair_shares(risks) == shares_reference._pair_shares(risks)
-        assert nca_shares._combine_shares(shares, within) == shares_reference._combine_shares(shares, within)
-        assert nca_shares._detection_floors(risks) == shares_reference._detection_floors(risks)
+        assert KERNEL.pair_shares(above(risks)) == shares_reference._pair_shares(risks)
+        assert KERNEL.combine_shares(np.array(shares), above(within)) == shares_reference._combine_shares(shares, within)
+        assert KERNEL.detection_floors(below(risks)) == list(shares_reference._detection_floors(risks))
         assert nca_shares.pair_risk_upper(risks) == pytest.approx(shares_reference.pair_risk_upper(risks), rel=1e-14)
-
-
-def test_changed_rows_matches_numpy_for_layouts_and_special_values() -> None:
-    current = np.array([[0.0, -0.0, np.inf], [np.nan, 1.0, -np.inf],
-                        [3.0, 4.0, 5.0], [6.0, 7.0, 8.0]])
-    previous = current.copy()
-    previous[2, 1] = 9.0
-    for left, right in ((current, previous), (current[::2], previous[::2]),
-                        (current.astype(np.float32), previous.astype(np.float32))):
-        expected = tuple(int(k) for k in np.flatnonzero(np.any(left != right, axis=1)))
-        assert prefix._changed_rows(left, right) == expected
-    assert prefix._changed_rows(np.empty((0, 3)), np.empty((0, 3))) == ()
 
 
 def test_native_prefix_validity_matches_general_parser() -> None:

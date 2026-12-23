@@ -207,9 +207,9 @@ def test_answers_as_the_python_kernel(answers: Any, installed: tuple[Path, list[
     assert seen["answers"] > 50 and min(seen.values()) > 0, seen
 
 
-def run_program(name: str, folder: Path) -> None:
+def run_program(name: str, folder: Path, level: str = "-O2") -> None:
     compiler, runtime = tools()
-    subprocess.run([compiler, *native.compile_flags(), "-emit", "obj", "-o", folder / f"{name}.o", HERE / f"{name}.elisa"],
+    subprocess.run([compiler, *native.compile_flags(), level, "-emit", "obj", "-o", folder / f"{name}.o", HERE / f"{name}.elisa"],
                    check=True, timeout=120, env=native.object_environment())
     subprocess.run(["cc", folder / f"{name}.o", runtime, "-ldl", "-lm", "-o", folder / name], check=True, timeout=30)
     subprocess.run([folder / name], cwd=folder, check=True, timeout=20)
@@ -228,3 +228,8 @@ def test_a_program_without_python(tmp_path: Path) -> None:
 
 def test_values_of_a_program_never_become_bytes(tmp_path: Path) -> None:
     run_program("hosted", tmp_path)
+
+
+@pytest.mark.parametrize("level", ("-O0", "-O2"))
+def test_a_kernel_that_changes_places_with_its_experts(tmp_path: Path, level: str) -> None:
+    run_program("moved", tmp_path, level)

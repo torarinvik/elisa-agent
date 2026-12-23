@@ -188,19 +188,6 @@ module Corrections:
             SequenceRows::copied(divided[:], shares)
             risk
 
-        # The same once, keeping nothing. The caller has checked the automaton.
-        def once(rows: ReadRows, automaton: Automaton?, arities: view[i64], shares: mutable view[f64]) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Shape if arities.len == 0 or shares.len != arities.len or rows.weights.len != arities.len * rows.alphabet.len
-            raise DecodingError.Malformed if not LogWeights::valid(rows.weights)
-            raise DecodingError.Rejected if any arity in arities where Readings::place_in(rows.alphabet, arity) < 0
-            divided, risk =
-                priorities: darray[f64] = try doubts(rows, automaton, arities)
-                return null if priorities.count == 0
-                risk: f64 = try risk_among(rows, automaton, arities)
-                (RiskShares::covering(risk, priorities[:]), risk)
-            SequenceRows::copied(divided[:], shares)
-            risk
-
     private:
         # Rows that are refused may have changed some of what was kept already.
         def refused(state: mutable TermCorrection&, reason: DecodingError) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:

@@ -33,7 +33,7 @@ error KernelError:
     # An expert may have an effect that is not granted, or does not say what it does.
     Denied(expert: ExpertNumber)
     Undescribed(expert: ExpertNumber)
-    # The kernel has no such plan.
+    # The kernel has no such plan, scope or expert.
     Unknown
     # A library did not let go.
     Release
@@ -61,6 +61,10 @@ module Kernels:
         enum Granted:
             Everything
             Only(effects: view[sview])
+
+        # A set of experts that plans may use. The shared scope has the number 0.
+        struct ScopeNumber:
+            number: i64
 
         # A plan that a kernel keeps. It stays as it is while experts are added.
         struct PlanNumber:

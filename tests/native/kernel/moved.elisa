@@ -1,0 +1,61 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/kernel.elisa"
+
+"""
+A program whose Kernel changes places with experts in it: a function installs some and returns the Kernel, and its caller
+installs many more and plans with the first and the last of them. In the second part the Kernel stays and gets more scopes.
+"""
+
+const Few: i64 = 50
+const Many: i64 = 2000
+
+# The name of a type, `t` and four digits.
+def named(place: i64) -> u8[5]:
+    [116, (48 + place / 1000 % 10).u8(), (48 + place / 100 % 10).u8(), (48 + place / 10 % 10).u8(), (48 + place % 10).u8()]
+
+# Installs experts from the type of each number to that of the next, under the name of the first.
+def chained(kernel: mutable Kernel&, first: i64, stop: i64) -> void error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    for place in first..<stop |kernel|:
+        input: u8[5] = named(place)
+        output: u8[5] = named(place + 1)
+        _ = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: input[:].sview(), version: "1", inputs: [input[:].sview()], output: output[:].sview(), effects: []}) can Global{Read,Write})
+
+def made() -> Kernel error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    _ = |kernel|
+        try (chained(&kernel, 0, Few) can Global{Read,Write})
+    move kernel
+
+def leads(kernel: mutable Kernel&, input: sview, output: sview) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = [input]
+    nothing: i64[1] = [0]
+    (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: output, required: nothing[0:0]}) can Global{Read,Write})) != null
+
+# Whether the kernel knows its first and last experts and plans with them.
+def whole(kernel: mutable Kernel&) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    return false if Kernels::expert(kernel, "t0000@1") == null or Kernels::expert(kernel, "t2049@1") == null or Kernels::expert(kernel, "t2050@1") != null
+    first: bool = try (leads(kernel, "t0000", "t0002") can Global{Read,Write})
+    last: bool = try (leads(kernel, "t2048", "t2050") can Global{Read,Write})
+    none: bool = try (leads(kernel, "t2048", "t0000") can Global{Read,Write})
+    first and last and not none
+
+def returned() -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = try (made() can Global{Read,Write})
+    _ = |kernel|
+        try (chained(&kernel, Few, Few + Many) can Global{Read,Write})
+    try (whole(&kernel) can Global{Read,Write})
+
+def widened() -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    _ = |kernel|
+        try (chained(&kernel, 0, Few) can Global{Read,Write})
+        for _ in 0..<20 |kernel|:
+            _ = Kernels::scope(&kernel)
+        try (chained(&kernel, Few, Few + Many) can Global{Read,Write})
+    try (whole(&kernel) can Global{Read,Write})
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    after_return: bool = try (returned() can Global{Read,Write}) else false
+    after_scopes: bool = try (widened() can Global{Read,Write}) else false
+    (0 if after_return else 1) + (0 if after_scopes else 2)
