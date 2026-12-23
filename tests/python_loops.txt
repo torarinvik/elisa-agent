@@ -72,7 +72,7 @@
 13 59 src/nca/memory/blocks.py
 7 37 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py
-20 148 src/nca/memory/indexed_records.py
+20 143 src/nca/memory/indexed_records.py
 8 29 src/nca/memory/keeping.py
 3 16 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
@@ -111,7 +111,7 @@
 2 23 src/nca/retention/certification.py
 3 27 src/nca/retention/consolidation.py
 5 37 src/nca/retention/ensembles.py
-5 37 src/nca/retention/eviction.py
+1 8 src/nca/retention/eviction.py
 13 95 src/nca/retention/graph.py
 2 8 src/nca/retention/history.py
 12 77 src/nca/retention/native.py

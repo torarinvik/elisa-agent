@@ -6,6 +6,7 @@ Tests make old files with it and compare with it what an import reads. ``nca.mem
 from __future__ import annotations
 
 import sqlite3
+from array import array
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -333,6 +334,17 @@ class SqliteRecords:
             self.store._count(self.channel, -charge, -1)
             self._db.execute("UPDATE store_meta SET used=used-?", (charge,))
         return charge
+
+    def evict_into(self, references: Sequence[Ref], guarded: bytes, needed: int, freed: array[int]) -> int:
+        for place, reference in enumerate(references):
+            if 0 <= needed <= sum(freed):
+                return place
+            if not guarded[place]:
+                try:
+                    freed[place] = self.remove(reference)
+                except ValueError:
+                    continue
+        return len(references)
 
 
 def sqlite_records(path: str | Path, *, capacity_bytes: int, read_effect: str = "read", write_effect: str = "write",

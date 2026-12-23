@@ -63,18 +63,6 @@ module KeptEvidence:
                     counts[key] <- counts[key] + 1.0
             [(1.0 if flag != 0 else totals[key] / counts[key] if counts[key] > 0.0 else 0.0) for key, flag in refuted.enumerate()]
 
-        # The order in which records may be evicted: those of DRAWN, then those of STORED, each once and none of GUARD.
-        # A record is its place among the drawn ones and then the stored ones.
-        def eviction_order(drawn: view[sview], stored: view[sview], guard: view[sview]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            seen: mutable dict[sview, bool] =
-                for name in guard |seen: dict[sview, bool] = {}| -> seen:
-                    seen.put(name, true)
-            for place in 0..<drawn.len + stored.len |order: darray[i64] = [], seen| -> order:
-                name: sview = drawn[place] if place < drawn.len else stored[place - drawn.len]
-                if not seen.contains(name):
-                    order.push(place.i64())
-                    seen.put(name, true)
-
     private:
         # Where each route's kept cases start, and after the last route how many there are.
         def route_starts(kept: view[i64], routes: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

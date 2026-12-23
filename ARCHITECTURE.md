@@ -805,7 +805,8 @@ are internal: they move and change without notice, and no package includes them.
   `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
   A program includes one as `learned/experts.elisa`.
   [`public/memory`](src/nca/native/public/memory) has how the pages of a memory were used (`uses.elisa`) and what a
-  rule for keeping them should have foretold (`lessons.elisa`).
+  rule for keeping them should have foretold (`lessons.elisa`). `eviction.elisa` chooses which records leave a full
+  memory and tells the evidence of each; the program answers for its store and its gates.
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
   support, `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
@@ -4650,10 +4651,11 @@ references from the canonical attestations. Inherited snapshots share this
 index. Public attestation reads still produce fresh objects. Ordinary
 eviction combines the catalog references with pending and unused records.
 Forced eviction validates the same evidence and skips constructing the
-guard. Both deduplicate candidates in request order. Backends can provide
-the `evict_ordered_into` capability.
-`IndexedRecords` submits up to 128 candidates per call and carries the
-remaining byte target across calls. The native wrapper holds the key sequence
+guard. `Evictions::evicted` in `public/memory/eviction.elisa` drops repeated
+candidates, asks the store to remove the others in order, withdraws what is
+gone and names the routes that lost evidence. `retention.eviction.evict`
+gives it the backend's `evict_into` and the sampler's `withdraw_records`.
+The native wrapper holds the key sequence
 alive through the call. A static `EvictionSource` handler borrows each
 plain string as a read-only byte view with its own UTF-8 length. The host
 does no width scan or concatenation for these keys. Elisa validates the
@@ -4669,9 +4671,7 @@ are independent publications. Elisa writes positive charges into a bounded
 caller buffer only for confirmed deletions. For text references,
 `evict_text_summary` returns counts of processed and removed records and
 the bytes released, including any excess over the target. The total
-saturates at the maximum u64. Python sums the exact charges at that
-boundary. When all processed records were removed, the caller takes the
-whole prefix without inspecting individual charges. The retention layer withdraws
+saturates at the maximum u64. The policy withdraws
 those records from the sampler even if a later candidate fails. An uncertain
 publication still requires inspection. A successful forced eviction also
 reports the affected routes.

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterator, Sequence
-from itertools import compress
-from operator import not_
 from pathlib import Path
 from secrets import randbits
 from typing import Literal, TypedDict, TypeVar, overload
@@ -380,46 +378,34 @@ class IndexedRecords:
             raise KeyError(str(previous[len(made["released"])]))
         return tuple(zip(made["released"], made["positions"], map(bytes.decode, made["references"]), strict=True))
 
-    def evict_ordered(self, references: Sequence[Ref], guard: frozenset[Ref], *,
-                      forced: bool, needed: int | None) -> tuple[tuple[Ref, ...], int, tuple[Ref, ...]]:
-        """Process distinct candidates in order, preserving individual commits.
+    def evict_into(self, references: Sequence[Ref], guarded: bytes, needed: int, freed: array[int]) -> int:
+        """Remove distinct records in order until ``needed`` bytes are free, all of them if it is negative.
 
-        Stop at the byte target or first missing reference. A protected-only
-        request needs no write authority because it never accesses storage.
+        A record whose flag is set stays, and so does one that another names as its parent. ``freed`` starts with
+        zeros and takes the bytes of each removal, also of those before a failure: each is published by itself. The
+        result is how many records it came to. A missing one raises KeyError.
         """
-        removed: list[Ref] = []
-        freed, kept = self.evict_ordered_into(references, guard, removed, forced=forced, needed=needed)
-        return tuple(removed), freed, kept
-
-    def evict_ordered_into(self, references: Sequence[Ref], guard: frozenset[Ref], removed: list[Ref], *,
-                           forced: bool, needed: int | None) -> tuple[int, tuple[Ref, ...]]:
-        """Append confirmed removals to the caller's list even if a later candidate fails."""
-        requested = tuple(references)
-        flags = bytes(map(guard.__contains__, requested)) if guard else bytes(len(requested))
-        if not requested or needed is not None and needed <= 0:
-            return 0, ()
-        if not forced and all(flags):
-            return 0, requested
+        if not references or needed == 0:
+            return 0
+        if all(guarded):
+            # This never reads the store, so it needs no authority.
+            return len(references)
         self._check_writer()
         # Keep custom encoders. Fixed-width references travel as their underlying text even with one.
-        fixed = all(len(ref) == 71 and ref.isascii() for ref in requested)
-        keys = (requested if all(type(ref) is str for ref in requested)
-                else tuple(str.encode(ref) if fixed else ref.encode() for ref in requested))
-        target = _MOST_BYTES if needed is None else min(needed, _MOST_BYTES)
-        charges = array("Q", [0]) * len(requested)
+        fixed = all(len(ref) == 71 and ref.isascii() for ref in references)
+        keys = (references if all(type(ref) is str for ref in references)
+                else tuple(str.encode(ref) if fixed else ref.encode() for ref in references))
+        target = _MOST_BYTES if needed < 0 else needed
         try:
             summary = self.store._kernel.evict_text_summary(
-                self.store._path, self._writer_name(), randbits(62) or 1, keys, flags, target, forced, charges,
+                self.store._path, self._writer_name(), randbits(62) or 1, keys, guarded, target, False, freed,
                 self.store._budget, self._budget)
         except self.store._kernel.RootError as error:
             self.store._raise(error.variant)
             raise
-        finally:
-            removed.extend(compress(requested, charges))
-        processed = summary["processed"]
-        if processed < len(requested) and summary["released"] < target:
-            raise KeyError(requested[processed])
-        return summary["released"], tuple(compress(requested[:processed], map(not_, charges)))
+        if summary["processed"] < len(references) and summary["released"] < target:
+            raise KeyError(references[summary["processed"]])
+        return int(summary["processed"])
 
     def remove(self, reference: Ref) -> int:
         require_effect(self.write_effect)
