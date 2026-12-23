@@ -4,6 +4,7 @@ Readings of values that Elisa holds itself: truth values, whole and real numbers
 A table gives each value a number, which is that of its reading. The types count: whole 1, real 1.0 and true are three values,
 and there is no step or order between values of two types. The table keeps every value it has met.
 """
+include "std:collections.elisa"
 include "./reading.elisa.inc"
 include "./turning.elisa.inc"
 

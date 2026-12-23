@@ -1,18 +1,28 @@
 """Acquire typed bridges from paired expert observations (§36.17)."""
 
 import math
-from collections import Counter, deque
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import replace
-from itertools import chain, combinations, islice
 from typing import Any, Protocol
 
+from nca import native
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
 from nca.learning.discovery import Decoded, Decoder, JointFeature, Proposal, fit_decoder
-from nca.learning.categorical import modal_score
-from nca.objects import Constructor, canonical, digest
-from nca.value_codec import encode_value
+from nca.objects import Constructor, canonical
+from nca.value_codec import KINDS, REFUSED
+
+
+_MOST = 1 << 62
+"""More than any count, for limits beyond the kernel's numbers."""
+
+
+def _cases(contract: Contract, rows: Sequence[tuple[Any, ...]], refusal: str) -> tuple[tuple[Any, ...], ...]:
+    """The rows as tuples, where there are some and each has a value for every slot and input."""
+    given: list[tuple[tuple[Any, ...], ...]] = []
+    if not native.required("discovery").level_rows(rows, len(contract.slots) + len(contract.inputs), given):
+        raise ValueError(refusal)
+    return given[0]
 
 
 class AdapterFitter(Protocol):
@@ -36,12 +46,12 @@ def fit_interface_bridge(source: Module, teacher: Module, rows: Sequence[tuple[A
     contract = teacher.manifest.contract
     if replace(source.manifest.contract, output=contract.output) != contract:
         raise ValueError("paired experts must preserve external inputs, slots and relevance")
-    if not rows or any(len(row) != len(contract.slots) + len(contract.inputs) for row in rows):
-        raise ValueError("training rows must supply slot fillings followed by inputs")
-    pairs = [(invoke_scoped(source, *row), invoke_scoped(teacher, *row)) for row in rows]
+    said: list[Any] = []
+    taught: list[Any] = []
+    native.required("discovery").observe_pairs(invoke_scoped, source, teacher, _cases(
+        contract, rows, "training rows must supply slot fillings followed by inputs"), said, taught)
     adapter_contract = Contract((source.manifest.contract.output,), contract.output)
-    adapter = fit(adapter_contract, tuple(a for a, _ in pairs), tuple(b for _, b in pairs),
-                  cost=adapter_cost)
+    adapter = fit(adapter_contract, tuple(said), tuple(taught), cost=adapter_cost)
     if adapter.manifest.contract != adapter_contract:
         raise ValueError("fitted adapter must preserve the requested interface contract")
     return Decoded(source, adapter, contract)
@@ -104,36 +114,20 @@ def propose_adapters(incumbent: Module, sources: Sequence[Proposal], teachers: S
     if not math.isfinite(decoder_cost) or decoder_cost < 0:
         raise ValueError("decoder cost must be finite and nonnegative")
     contract = incumbent.manifest.contract
-    if not rows or any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
-        raise ValueError("training rows must supply slot fillings followed by inputs")
-    sources, teachers, consumers = tuple(sources), tuple(teachers), tuple(consumers)
+    cases = _cases(contract, rows, "training rows must supply slot fillings followed by inputs")
     family = tuple(fitters) if fitters is not None else (fit,)
-    proposals = []
-    for source in sources:
-        if replace(source.expert.manifest.contract, output=contract.output) != contract:
-            continue
-        for teacher in teachers:
-            if replace(teacher.expert.manifest.contract, output=contract.output) != contract:
-                continue
-            expected = Contract((teacher.expert.manifest.contract.output,), contract.output)
-            for fitter in family:
-                bridge: Decoded | None = None
-                for consumer in consumers:
-                    if consumer.manifest.contract != expected:
-                        continue
-                    if share_alignment:
-                        if bridge is None:
-                            bridge = fit_interface_bridge(source.expert, teacher.expert, rows,
-                                                           adapter_cost=decoder_cost, fit=fitter)
-                        proposal = Proposal(Decoded(bridge, consumer, contract))
-                    else:
-                        proposal = propose_adapter(incumbent, source.expert, teacher.expert, consumer,
-                                                    rows, decoder_cost=decoder_cost, fit=fitter)
-                    proposals.append(replace(proposal,
-                        constructors=source.constructors + teacher.constructors))
-                    if len(proposals) == max_candidates:
-                        return proposals
-    return proposals
+
+    def fitted(source: Proposal, teacher: Proposal, way: int) -> Decoded:
+        return fit_interface_bridge(source.expert, teacher.expert, cases, adapter_cost=decoder_cost, fit=family[way])
+
+    def completed(source: Proposal, teacher: Proposal, bridge: Decoded, consumer: Module) -> Proposal:
+        return Proposal(Decoded(bridge, consumer, contract), source.constructors + teacher.constructors)
+
+    routes: list[Proposal] = []
+    # In the order in which the kernel reads them (`BridgesHeld`).
+    native.required("discovery").bridge_routes(contract, len(family), min(max_candidates, _MOST), share_alignment, {}, (
+        tuple(sources), tuple(teachers), tuple(consumers), fitted, completed, [], routes))
+    return routes
 
 
 class HeadProposer(Protocol):
@@ -182,43 +176,31 @@ def propose_heads(incumbent: Module, features: Sequence[Proposal], fit: HeadProp
     if not rows or len(rows) != len(labels):
         raise ValueError("head training needs nonempty aligned rows and labels")
     contract = incumbent.manifest.contract
-    if any(len(row) != len(contract.slots) + len(contract.inputs) for row in rows):
-        raise ValueError("rows must supply slot fillings followed by inputs")
-    features = tuple(features[:max_features])
-    if any(replace(p.expert.manifest.contract, output=contract.output) != contract for p in features):
+    cases = _cases(contract, rows, "rows must supply slot fillings followed by inputs")
+    kernel, targets, given = native.required("discovery"), tuple(labels), tuple(features[:max_features])
+    if not kernel.all_preserve(given, contract):
         raise ValueError("features must preserve inputs, slots and relevance")
-    targets = tuple(labels)
-    proposals = []
-    pending = deque(features)
-    admitted, refinement_calls = len(features), 0
-    while pending:
-        feature = pending.popleft()
-        observations = tuple(invoke_scoped(feature.expert, *row) for row in rows)
-        head_contract = Contract((feature.expert.manifest.contract.output,), contract.output)
-        heads = tuple(fit(head_contract, observations, targets, max_heads)[:max_heads])
-        for head in heads:
-            if head.expert.manifest.contract != head_contract:
-                raise ValueError("fitted heads must preserve the requested unary contract")
-            proposals.append(Proposal(Decoded(feature.expert, head.expert, contract),
-                                      feature.constructors + head.constructors))
-        remaining = max_features - admitted
-        if refine is not None and correct is not None and remaining and (
-                refinement_calls < max_refinements):
-            scores = [(sum(bool(correct(invoke_scoped(head.expert, value), target))
-                           for value, target in zip(observations, targets, strict=True)), head)
-                      for head in heads]
-            successes, seed = (min(scores, key=lambda item: (-item[0], item[1].expert.manifest.cost))
-                               if scores else (0, None))
-            if successes < len(rows):
-                refinement_calls += 1
-                extra = tuple(refine(feature, None if seed is None else seed.expert,
-                                     tuple(rows), targets, remaining)[:remaining])
-                if any(replace(p.expert.manifest.contract, output=contract.output) != contract
-                       for p in extra):
-                    raise ValueError("refined features must preserve inputs, slots and relevance")
-                pending.extend(extra)
-                admitted += len(extra)
-    return proposals
+
+    def fitted(feature: Proposal, observations: tuple[Any, ...], most: int) -> tuple[Proposal, ...]:
+        return tuple(fit(Contract((feature.expert.manifest.contract.output,), contract.output), observations, targets, most)[:most])
+
+    def composed(feature: Proposal, head: Proposal) -> Proposal:
+        if head.expert.manifest.contract != Contract((feature.expert.manifest.contract.output,), contract.output):
+            raise ValueError("fitted heads must preserve the requested unary contract")
+        return Proposal(Decoded(feature.expert, head.expert, contract), feature.constructors + head.constructors)
+
+    def refined(feature: Proposal, head: Proposal | None, most: int) -> tuple[Proposal, ...]:
+        assert refine is not None
+        extra = tuple(refine(feature, None if head is None else head.expert, tuple(rows), targets, most)[:most])
+        if not kernel.all_preserve(extra, contract):
+            raise ValueError("refined features must preserve inputs, slots and relevance")
+        return extra
+
+    routes: list[Proposal] = []
+    # In the order in which the kernel reads them (`HeadsHeld`).
+    kernel.search_heads(max_features, max_heads, 0 if refine is None else max_refinements, None, (
+        list(given), cases, targets, invoke_scoped, fitted, composed, correct, refined, [None, None], routes))
+    return routes
 
 
 def propose_joint_refinements(feature: Proposal, companions: Sequence[Proposal],
@@ -257,48 +239,19 @@ def propose_joint_refinements(feature: Proposal, companions: Sequence[Proposal],
     if not rows or len(rows) != len(labels):
         raise ValueError("joint refinement needs nonempty aligned rows and labels")
     contract = feature.expert.manifest.contract
-    if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
-        raise ValueError("rows must supply slot fillings followed by inputs")
-    companions = tuple(companions[:max_candidates])
-    if any(replace(p.expert.manifest.contract, output=contract.output) != contract
-           for p in companions):
+    cases = _cases(contract, rows, "rows must supply slot fillings followed by inputs")
+    kernel, tried = native.required("discovery"), tuple(companions[:max_candidates])
+    if not kernel.all_preserve(tried, contract):
         raise ValueError("companion features must preserve inputs, slots and relevance")
 
-    keys = tuple(invoke_scoped(feature.expert, *row) for row in rows)
-    baseline = modal_score(keys, labels)
-    if early_stop and baseline == len(rows):
-        return []
-    observations: dict[int, tuple[Hashable, ...]] = {}
+    def joined(left: Proposal, right: Proposal) -> Proposal:
+        return Proposal(JointFeature(left.expert, right.expert, pair_cost), left.constructors + right.constructors)
 
-    def observe(index: int) -> tuple[Hashable, ...]:
-        if index not in observations:
-            observations[index] = tuple(invoke_scoped(companions[index].expert, *row) for row in rows)
-        return observations[index]
-
-    if not early_stop:
-        for index in range(len(companions)):
-            observe(index)
-    subsets = chain.from_iterable(combinations(range(len(companions)), size)
-                                  for size in range(1, min(max_companions, len(companions)) + 1))
-    ranked = []
-    perfect = 0
-    for subset in islice(subsets, max_joint_candidates):
-        joint_keys = keys
-        for index in subset:
-            joint_keys = tuple(zip(joint_keys, observe(index), strict=True))
-        successes = modal_score(joint_keys, labels)
-        if successes > baseline:
-            joined = feature.expert
-            constructors = feature.constructors
-            for index in subset:
-                joined = JointFeature(joined, companions[index].expert, pair_cost)
-                constructors += companions[index].constructors
-            ranked.append((successes, Proposal(joined, constructors)))
-            perfect += int(successes == len(rows))
-            if early_stop and perfect >= limit:
-                break
-    ranked.sort(key=lambda item: -item[0])
-    return [proposal for _, proposal in ranked[:limit]]
+    found: list[Proposal] = []
+    # In the order in which the kernel reads them (`CompanionsHeld`).
+    kernel.join_companions(min(max_companions, _MOST), min(max_joint_candidates, _MOST), min(limit, _MOST), early_stop, (
+        feature, tried, cases, tuple(labels), invoke_scoped, joined, found))
+    return found
 
 
 def fit_categorical_partition(measurement: Module, rows: Sequence[tuple[Any, ...]],
@@ -306,7 +259,7 @@ def fit_categorical_partition(measurement: Module, rows: Sequence[tuple[Any, ...
     """Learn a typed quotient of observed keys by modal target category (§36.48).
 
     Keys must be stable hashable JSON scalars/tuples; category names need only
-    stable hashing/equality. Codes follow canonical key order, making the learned
+    stable hashing/equality. Codes follow the byte order of the keys as canonical JSON, making the learned
     partition invariant to a bijective category renaming with unchanged modal
     choices. Modal ties retain training occurrence order. Unseen keys use a code
     for the global modal category, possibly absent among observed key modes.
@@ -320,26 +273,15 @@ def fit_categorical_partition(measurement: Module, rows: Sequence[tuple[Any, ...
     if not rows or len(rows) != len(labels):
         raise ValueError("categorical partition needs nonempty aligned rows and labels")
     contract = measurement.manifest.contract
-    if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
-        raise ValueError("rows must supply slot fillings followed by inputs")
-    counts: dict[Hashable, Counter[Hashable]] = {}
-    for row, label in zip(rows, labels, strict=True):
-        counts.setdefault(invoke_scoped(measurement, *row), Counter())[label] += 1
-    ordered = sorted(counts, key=lambda key: canonical(encode_value(key)))
+    cases = _cases(contract, rows, "rows must supply slot fillings followed by inputs")
     codes: dict[Hashable, int] = {}
-
-    def code(label: Hashable) -> int:
-        if label not in codes:
-            codes[label] = len(codes)
-        return codes[label]
-
-    table = {key: code(counts[key].most_common(1)[0][0]) for key in ordered}
-    fallback = code(Counter(labels).most_common(1)[0][0])
-    definition = {"table": [[encode_value(key), table[key]] for key in ordered],
-                  "fallback": fallback}
+    fallback: list[int] = []
+    # In the order in which the kernel reads them (`QuotientHeld`).
+    partition = native.required("discovery").fit_quotient(KINDS, (
+        measurement, cases, tuple(labels), invoke_scoped, codes, fallback, tuple(REFUSED.values()))).hex()
     constructor = Constructor("learned-categorical-partition", "1", 0,
-        canonical({"source": contract.output, "partition": digest(definition),
+        canonical({"source": contract.output, "partition": f"sha256:{partition}",
                    "meaning": "empirical key partition with an unseen-key fallback"}).decode())
-    head = Decoder(Contract((contract.output,), constructor.type()), table, fallback, encoding_cost)
-    return Proposal(Decoded(measurement, head, replace(contract, output=constructor.type())),
-                    (constructor,))
+    partitioned = constructor.type()
+    head = Decoder(Contract((contract.output,), partitioned), codes, fallback[0], encoding_cost)
+    return Proposal(Decoded(measurement, head, replace(contract, output=partitioned)), (constructor,))

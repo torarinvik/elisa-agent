@@ -47,7 +47,6 @@
 14 46 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py
 3 7 src/nca/learning/behaviour_table.py
-3 16 src/nca/learning/categorical.py
 26 63 src/nca/learning/correspondence.py
 40 175 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
@@ -57,7 +56,7 @@
 8 40 src/nca/learning/gaze.py
 2 9 src/nca/learning/hub.py
 57 398 src/nca/learning/inquiry.py
-34 170 src/nca/learning/interfaces.py
+3 62 src/nca/learning/interfaces.py
 22 75 src/nca/learning/native_search.py
 8 23 src/nca/learning/numeric.py
 5 30 src/nca/learning/passing.py
