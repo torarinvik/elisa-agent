@@ -469,7 +469,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("consolidation, selection", "learning.consolidation:selecting", "replaying",
      ("--entry", "consolidate_selected"), ("EXPERT", "HESITANT")),
     ("acquisition", "learning.testing:acquiring", "episodes",
-     ("--entry", "loss_test", "--with", "stats:decision_cutoffs:1/16"), ("EXPERT", "JUDGE")),
+     ("--entry", "loss_test"), ("EXPERT", "JUDGE")),
     ("acquisition, native learner", "learning.testing:acquiring_fitted", "episodes", ("--entry", "acquire_fitted"),
      ("LEARNER", "JUDGE")),
     ("acquisition, native source", "learning.testing:acquiring_sourced", "episodes", ("--entry", "acquire_sourced"),

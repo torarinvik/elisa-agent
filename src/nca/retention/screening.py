@@ -1,4 +1,5 @@
-"""Optional impossibility screen for deterministic acquisition (§20.16).
+"""Optional impossibility screen for deterministic acquisition (§20.16), decided in Elisa
+(``native/retention/certifying/screening.elisa.inc``).
 
 Equal keys must mean equal predictor inputs. ``separates(a, b)`` must imply
 that no prediction agrees with both labels under the acquirer's agreement
@@ -11,11 +12,10 @@ past requests. This screen cannot establish learnability when it passes.
 from __future__ import annotations
 
 import math
-from array import array
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Any
+from typing import Any, NoReturn
 
 from nca.native import required
 
@@ -32,24 +32,15 @@ class ScreenResult:
         return self.threshold is not None and len(self.pairs) >= self.threshold
 
 
-def _disjoint_pairs(cases: Sequence[tuple[Any, Any]], keys: Sequence[Hashable],
-                    separates: Callable[[Any, Any], bool]) -> list[tuple[int, int]]:
-    """Greedy maximal matching, retaining every unmatched observation.
+def certification_failed(error: Any) -> NoReturn:
+    """Raise what a decision's error means to a Python caller. What a caller's function raised comes by itself."""
+    raise ValueError(_FAILURES.get(error.variant, "a case is an input and its label")) from error
 
-    For pure callbacks, no incompatible pair remains among final unmatched
-    observations. This is not maximum matching. A bucket may require quadratic
-    callback work; arbitrary semantic separation cannot be replaced by label
-    equality or interpreted inside a numerical kernel.
-    """
-    numbers: dict[Hashable, int] = {}
-    native = required("gating")
-    matching = native.open_pairing(array("q", (numbers.setdefault(key, len(numbers)) for key in keys)))
-    contradicts = False
-    while compared := native.next_pair(matching, contradicts):
-        earlier, later = compared
-        contradicts = bool(separates(cases[earlier][1], cases[later][1]))
-    found = iter(native.pairs_found(matching))
-    return list(zip(found, found, strict=True))
+
+_FAILURES = {"Setting": "invalid screen size, tolerance or test",
+             "Exhausted": "audit confidence allocation underflow",
+             "Reused": "screen decision indices must increase without reuse",
+             "Impure": "invalid contradiction certificate"}
 
 
 def _binary64(value: Fraction, side: float) -> float:
@@ -79,8 +70,32 @@ class FeasibilityScreen:
             raise ValueError("screen confidence must be between zero and one")
         self.cases, self.confidence = cases, Fraction(confidence)
         self.key, self.separates = key, separates
-        self.decisions = self.rejections = 0
-        self.last: ScreenResult | None = None
+        self._kernel = required("retaining")
+        self._kept = self._kernel.open_screen(cases, _binary64(self.confidence, 0.0))
+
+    @property
+    def decisions(self) -> int:
+        """The index of the next decision."""
+        return int(self._kernel.screen_counts(self._kept)[0])
+
+    @property
+    def rejections(self) -> int:
+        """The contracts refused."""
+        return int(self._kernel.screen_counts(self._kept)[1])
+
+    @property
+    def last(self) -> ScreenResult | None:
+        """What the last screening found."""
+        row = self._kernel.screen_result(self._kept)
+        if not row["cases"]:
+            return None
+        ends = iter(row["pairs"])
+        return ScreenResult(row["cases"], tuple(zip(ends, ends, strict=True)),
+                            None if row["threshold"] < 0 else row["threshold"], Fraction(row["level"].decode()))
+
+    def _asked(self, cases: list[tuple[Any, Any]]) -> tuple[Any, ...]:
+        """What the kernel asks of the screen's caller, `ScreenHeld`."""
+        return cases, self.key, self.separates, {}
 
     def reject(self, cases: Sequence[tuple[Any, Any]], tolerance: float, *,
                index: int | None = None) -> bool:
@@ -94,27 +109,12 @@ class FeasibilityScreen:
         An external ``index`` must come from a durable, non-reused reservation
         committed before drawing these cases; it can skip unused levels.
         """
-        n = len(cases)
-        if not 2 <= n <= self.cases or not 0 < tolerance < 1:
+        if not 0 < tolerance < 1:
             raise ValueError("invalid screen size or tolerance")
-        index = self.decisions if index is None else index
-        if isinstance(index, bool) or not isinstance(index, int) or index < self.decisions:
+        if index is not None and (isinstance(index, bool) or not isinstance(index, int) or index < 0):
             raise ValueError("screen decision indices must increase without reuse")
-        level = self.confidence / ((index + 1) * (index + 2))
-        self.decisions = index + 1
-        needed = required("retaining").contradictions_needed(n, _binary64(Fraction(tolerance), 1.0), _binary64(self.confidence, 0.0),
-                                               index)
-        threshold = None if needed < 0 else needed
-        keys = [self.key(value) for value, _ in cases]
-        pairs = _disjoint_pairs(cases, keys, self.separates)
-        # Runtime certificate check: endpoints are distinct and each pair
-        # really witnesses an incompatible target for an identical input.
-        used: set[int] = set()
-        for a, b in pairs:
-            if a in used or b in used or a == b or keys[a] != keys[b] \
-                    or not self.separates(cases[a][1], cases[b][1]):
-                raise ValueError("invalid contradiction certificate")
-            used.update((a, b))
-        self.last = ScreenResult(n, tuple(pairs), threshold, level)
-        self.rejections += self.last.rejected
-        return self.last.rejected
+        try:
+            return bool(self._kernel.screen_cases(self._kept, self._asked(list(cases)), len(cases),
+                                                  _binary64(Fraction(tolerance), 1.0), -1 if index is None else index))
+        except self._kernel.CertificationError as error:
+            certification_failed(error)

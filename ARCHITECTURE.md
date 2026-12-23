@@ -2134,9 +2134,18 @@ stream whose place the training draws and the tests both advance, so no case
 is read twice. Validation cases stay packed unless a rejection leaves a
 later training stage that can use them. Only its bounded training prefix
 is decoded. `tests/native/test_native_acquisition.py` checks that it
-admits, refuses and spends labels as the Python path does. Fitting,
-screening and the durable history still run as Python orchestration, once a
-decision.
+admits, refuses and spends labels as the Python path does.
+
+The decision itself, its stages, ranked candidates, screen, levels and counts,
+is `CertifiedAcquirers::acquired` (`retention/certifying/acquisition.elisa.inc`). An Elisa
+program gives it a learner, a sampler and a judge through the effect
+`Acquiring`, a screen through `Screening`, and keeps spent levels and refusals
+in an `AcquisitionHistory` with `AttemptLogs::acquired`
+(`retention/certifying/attempt_logs.elisa.inc`). `AcquirerImages` saves an acquirer or a
+screen as bytes. The Python class holds one and passes its caller's functions
+on. `tests/native/acquiring.elisa` learns, certifies and reopens its record
+without Python, and `tests/retention/test_native_decisions.py` compares random
+decisions with the plain Python ones.
 
 Agent plans a fixed-size test (`validation_plan`). Its `stats.certified_cutoff`
 asks Learn's `BinomialBound::lower_cutoff` for a verified error count.
@@ -2169,8 +2178,8 @@ Python bisection; the bound's soundness rests on IEEE rounding of single
 operations, not on a Lean proof.
 
 `learning.testing:acquiring` measures four training cases, a Python fit,
-the plan and a native test of 16,384 fresh cases. `DecisionPlans` refills
-16 decisions per `stats.decision_cutoffs` call. The downward-rounded
+the plan and a native test of 16,384 fresh cases. `DecisionPlans` plans
+16 decisions ahead per `stats.decision_cutoffs` call. The downward-rounded
 `audit_share` quotients produce nonincreasing levels. Agent reserves the zero-level
 suffix for exact arithmetic (−2) and passes the positive prefix to
 Learn's `BinomialBound::lower_cutoffs`. For any shared bisection interval, the levels above its midpoint CDF bound form a prefix.
@@ -2180,11 +2189,8 @@ that numerical CDF bounds increase with the count. The zero-error check
 and the exact-arithmetic fallback for small shares still apply individually.
 `tests/native/test_stats.py` compares table entries with scalar decisions.
 
-Measure both entries with `--kernel episodes --entry loss_test --with
-stats:decision_cutoffs:1/16`. At 32 decisions this accounts for 32 tests
-and two refills. The Python fitter, sampler and candidate loop still
-exceed the CPU budget. The native learner control below measures a
-different interface.
+Measure it with `--kernel episodes --entry loss_test`, which times the test
+alone. The native learner control below measures a different interface.
 
 `retention.native_acquisition.NativeAcquirer` takes a whole decision with
 a native learner (the learner ABI of `consolidate_fitted`) in one Elisa call
