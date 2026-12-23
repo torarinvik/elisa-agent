@@ -5,6 +5,7 @@ include "./learning/inquiry_worlds.elisa.inc"
 include "./learning/inquiry_image.elisa.inc"
 include "./learning/indexed_inquiry.elisa.inc"
 include "./learning/python_catalog.elisa.inc"
+include "./learning/inquired_wholes.elisa.inc"
 
 def described(probes: i64, largest: i64, keep: f64, price: f64, limit: i64, shortlist: i64, actions: i64, ways: InquiryWays) -> InquirySettings error[EpisodeError]:
     raise EpisodeError.InvalidContract if probes < 0 or largest < 0
@@ -148,6 +149,22 @@ def replay(learner: mutable InquiryLearner&, rows: view[i64], actions: view[i64]
     output: mutable IndexedInquiries::ScheduleVotes = IndexedInquiries::ScheduleVotes{probes: probes, lengths: lengths, tallies: tallies}
     (try IndexedInquiries::replay(&learner.state, schedule, &output)).i64()
 
+# Wholes whose parts this learner serves alone, as `InquiredWholes` judges them.
+def wholes_weigh(learner: mutable InquiryLearner&, names: view[i64], ends: view[i64], codes: view[i64], actions: view[i64], against: mutable view[f64]) -> void error[PartError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    learners: uintptr[1] = [learner.cast[uintptr] can Unsafe.PointerCast]
+    sorts: darray[i64] = [0 for _ in names]
+    try InquiredWholes::weigh(learners[:], sorts[:], names, ends, codes, actions, against)
+
+def wholes_correct(learner: mutable InquiryLearner&, names: view[i64], ends: view[i64], codes: view[i64], action: i64, together: i64) -> void error[PartError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    learners: uintptr[1] = [learner.cast[uintptr] can Unsafe.PointerCast]
+    sorts: darray[i64] = [0 for _ in names]
+    try InquiredWholes::correct(learners[:], sorts[:], names, ends, codes, action, together)
+
+def wholes_study(learner: mutable InquiryLearner&, names: view[i64], ends: view[i64], codes: view[i64], right: i64, action: i64) -> void error[PartError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    learners: uintptr[1] = [learner.cast[uintptr] can Unsafe.PointerCast]
+    sorts: darray[i64] = [0 for _ in names]
+    try InquiredWholes::study(learners[:], sorts[:], names, ends, codes, right, action)
+
 export pymodule inquiry:
     class InquiryLearner = InquiryLearner
     fn create
@@ -175,3 +192,6 @@ export pymodule inquiry:
     fn replay
     fn encoded_labels = PythonCatalog::encoded
     fn matched_labels = PythonCatalog::matched
+    fn wholes_weigh
+    fn wholes_correct
+    fn wholes_study

@@ -1,5 +1,16 @@
-# Single-writer selection among immutable resident policy bundles.
-# Zero denotes no prior bundle. A revision identifies a publication, even on rollback.
+"""
+Which of several immutable policy bundles is in use, how it is replaced once it was reviewed, and how it is taken back.
+
+One owner writes a selection. A bundle is a number, nought for none, and a revision is the number of a publication,
+which a rollback makes as well. `publish` and `rollback` answer a new selection and leave the old one as it was, so a
+refusal changes nothing.
+
+Of a selection made by `initial`, `publish` or `rollback`, `valid` always holds, which each of them requires and
+leaves behind it: no bundle published is newer than `newest`, and the one in use is `newest` itself unless a rollback
+put an older one back. A rollback goes one step back, so after it there is no `prior`. Bundles are published in rising
+order and none twice, and each publication raises the revision by one. A history made by `history` has slots, and holds the last
+publications of the replies that `remember` counted, reply n in slot n modulo their number.
+"""
 error PolicyChangeError:
     InvalidState
     StaleReview
@@ -52,6 +63,16 @@ module PolicyVersions:
             retained: LossWindow
             fresh: LossWindow
 
+        # Whether a selection is one that the functions here could have made.
+        def valid(current: Selection) -> bool:
+            return false if:
+                current.required == 0 or current.lineage == 0 or current.revision == 0 or current.active == 0
+                current.newest < current.active or current.prior >= current.active
+                current.prior != 0 and current.active != current.newest
+            true
+
+        # What the losses say of a trial: the candidate must be better on decisions made after it was fitted, and on those
+        # made before worse by no more than the allowance.
         def review_losses(trial: LossTrial, compatible: bool, allowance: f64) -> Review error[PolicyChangeError]:
             raise PolicyChangeError.InvalidEvidence if:
                 not measured(trial.retained) or not measured(trial.fresh)
@@ -62,7 +83,9 @@ module PolicyVersions:
                     fresh: trial.fresh.candidate < trial.fresh.baseline,
                     retained: within_allowance(trial.retained, allowance)}
 
+        # The first publication of a lineage, whose bundle has a component in each of the `required` slots.
         def initial(lineage: u64, bundle: u64, required: usize, components: view[Component]) -> Selection error[PolicyChangeError] can[Abort.Panic]:
+            ensure valid(result) and result.active == bundle and result.prior == 0 and result.revision == 1
             raise PolicyChangeError.InvalidState if lineage == 0 or bundle == 0
             try validate(lineage, bundle, required, components) can Abort.Panic
             Selection{required: required, lineage: lineage, revision: 1, active: bundle, prior: 0, newest: bundle}
@@ -70,11 +93,14 @@ module PolicyVersions:
         # The host supplies one bundle identity per required slot, in manifest order.
         # Check the entire resident set before returning a new selection to the caller.
         def publish(current: Selection, review: Review, components: view[Component]) -> Selection error[PolicyChangeError] can[Abort.Panic]:
+            ensure valid(result) and result.revision == current.revision + 1 and result.active == review.candidate and result.prior == current.active
             try approve(current, review, components) can Abort.Panic
             raise PolicyChangeError.StaleReview if review.candidate <= current.newest
             Selection{required: current.required, lineage: current.lineage, revision: current.revision + 1, active: review.candidate, prior: current.active, newest: review.candidate}
 
+        # Go back to the bundle before, once: afterwards there is none to go back to until the next publication.
         def rollback(current: Selection, review: Review, components: view[Component]) -> Selection error[PolicyChangeError] can[Abort.Panic]:
+            ensure valid(result) and result.revision == current.revision + 1 and result.active == current.prior and result.newest == current.newest
             try approve(current, review, components) can Abort.Panic
             raise PolicyChangeError.InvalidState if current.prior == 0
             raise PolicyChangeError.StaleReview if review.candidate != current.prior
@@ -88,6 +114,7 @@ module PolicyVersions:
             prior_origin: u64
 
         def initial_slot(owner: Selection, slot: usize) -> SlotVersion error[PolicyChangeError]:
+            ensure result.origin.bundle == owner.active and result.origin.slot == slot and result.prior_origin == 0
             raise PolicyChangeError.InvalidState if:
                 not valid(owner) or owner.revision != 1 or owner.prior != 0
                 owner.newest != owner.active or slot >= owner.required
@@ -97,6 +124,7 @@ module PolicyVersions:
         # Stage with the approved selection before installing either. A
         # carried origin asserts identical contents and compatible semantics.
         def advance_slot(current: SlotVersion, selected: Selection, source: Component) -> SlotVersion error[PolicyChangeError]:
+            ensure result.origin.slot == current.origin.slot and (result.prior_origin == 0) == (selected.prior == 0)
             _ =
                 previous = current.owner
                 raise PolicyChangeError.InvalidState if:
@@ -131,7 +159,9 @@ module PolicyVersions:
             latest: mutable u64
             slots: mutable darray[Publication]
 
+        # The history of a selection's replies, of which it can name the last `capacity`. Reply nought is the selection.
         def history(initial_selection: Selection, capacity: usize) -> History error[PolicyChangeError] can[Memory.Allocate, Abort.Panic]:
+            ensure result.latest == 0 and result.slots.count == capacity
             raise PolicyChangeError.InvalidState if capacity == 0 or not valid(initial_selection)
             slots: darray[Publication] =
                 first = Publication{revision: initial_selection.revision, bundle: initial_selection.active}
@@ -141,6 +171,7 @@ module PolicyVersions:
 
         # The owner records each admitted selection exactly once per reply.
         def remember(log: mutable History&, selected: Selection) -> u64 error[PolicyChangeError] can[Abort.Panic]:
+            ensure result == log.latest and log.newest == selected.newest and log.prior == selected.prior
             raise PolicyChangeError.InvalidState if:
                 log.slots.count == 0 or not valid(selected)
                 log.lineage != selected.lineage or log.required != selected.required
@@ -160,6 +191,7 @@ module PolicyVersions:
             log.latest <- sequence
             sequence
 
+        # What was in use for a reply, unless too many came after it.
         def publication(log: History&, lineage: u64, sequence: u64) -> Publication error[PolicyChangeError] can[Abort.Panic]:
             raise PolicyChangeError.InvalidState if log.slots.count == 0 or log.lineage == 0
             raise PolicyChangeError.UnknownPublication if:
@@ -191,13 +223,6 @@ module PolicyVersions:
 
         def measured(window: LossWindow) -> bool:
             window.first < window.stop and finite_loss(window.baseline) and finite_loss(window.candidate)
-
-        def valid(current: Selection) -> bool:
-            return false if:
-                current.required == 0 or current.lineage == 0 or current.revision == 0 or current.active == 0
-                current.newest < current.active or current.prior >= current.active
-                current.prior != 0 and current.active != current.newest
-            true
 
         def approve(current: Selection, review: Review, components: view[Component]) -> void error[PolicyChangeError] can[Abort.Panic]:
             raise PolicyChangeError.InvalidState if not valid(current)

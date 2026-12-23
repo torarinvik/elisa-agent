@@ -15,12 +15,16 @@ looking from.
 """
 
 from collections.abc import Hashable, Mapping, Sequence
-from itertools import chain, permutations, product
+from itertools import chain
 
 from nca import native
 
 Position = tuple[int, ...]
 Probe = tuple[Hashable, ...]
+_AT, _BESIDE, _TOWARD, _HEAD = 0, 1, 2, 4
+"""The kinds of the kernel's rows of probes (``SceneProbes``), and the numbers before a row's position."""
+_REFUSALS = {"Shape": "a pool holds probes of this module that fit the number of axes",
+             "TooLarge": "turns are found for at most 6 axes, and pools and turns of at most 134,217,728 numbers"}
 
 
 def _blocks(cells: Mapping[Position, Hashable]) -> dict[Hashable, Position | None]:
@@ -66,9 +70,13 @@ def toward(origin: Hashable, goal: Hashable, axis: int) -> Probe:
 
 def pool(values: Sequence[Hashable], reach: int, dimensions: int) -> tuple[Probe, ...]:
     """Every offset within ``reach`` of every value, and every way from one value to another."""
-    offsets = [offset for offset in product(range(-reach, reach + 1), repeat=dimensions) if any(offset)]
-    return (*(beside(value, offset) for value in values for offset in offsets),
-            *(toward(origin, goal, axis) for origin, goal in permutations(values, 2) for axis in range(dimensions)))
+    kernel, width = native.required("anchors"), _HEAD + dimensions
+    try:
+        rows = kernel.pool(len(values), max(reach, 0), dimensions)
+    except kernel.PoolError as error:
+        raise ValueError(_REFUSALS[error.variant]) from error
+    return tuple([beside(values[rows[row + 1]], tuple(rows[row + _HEAD:row + width])) if rows[row] == _BESIDE
+                  else toward(values[rows[row + 1]], values[rows[row + 2]], rows[row + 3]) for row in range(0, len(rows), width)])
 
 
 def turns(probes: Sequence[Probe], dimensions: int) -> tuple[tuple[int, ...], ...]:
@@ -79,25 +87,35 @@ def turns(probes: Sequence[Probe], dimensions: int) -> tuple[tuple[int, ...], ..
     axis, reversed where the axis is. Fixed positions stay. The first turn
     leaves every probe in place. A turn that would carry a probe out of the
     pool is left out.
+
+    A scene of d axes has up to 2^d * d! turns, and each is tried: 46,080 for 6 axes. More axes, or an answer of
+    more than 134,217,728 numbers, are refused with ``ValueError``.
     """
-    index = {probe: place for place, probe in enumerate(probes)}
-    found = []
-    for axes in permutations(range(dimensions)):
-        for signs in product((1, -1), repeat=dimensions):
-            def turned(probe: Probe, axes: tuple[int, ...] = axes, signs: tuple[int, ...] = signs) -> Probe:
-                if probe[0] == "beside":
-                    offset = [0] * dimensions
-                    for axis, step in enumerate(probe[2]):
-                        offset[axes[axis]] = signs[axis] * step
-                    return beside(probe[1], tuple(offset))
-                if probe[0] == "toward":
-                    ends = probe[1:3] if signs[probe[3]] > 0 else probe[2:0:-1]
-                    return toward(*ends, axes[probe[3]])
-                return probe
-            places = [index.get(turned(probe)) for probe in probes]
-            if None not in places:
-                found.append(tuple(places))
-    return tuple(sorted(found, key=lambda places: places != tuple(range(len(probes)))))
+    kernel, numbers = native.required("anchors"), {}  # type: tuple[Any, dict[Hashable, int]]
+    rows = [number for probe in probes for number in _row(probe, dimensions, numbers)]
+    try:
+        found = kernel.turns(rows, dimensions)
+    except (kernel.PoolError, OverflowError) as error:
+        raise ValueError(_REFUSALS[getattr(error, "variant", "Shape")]) from error
+    return tuple([tuple(found[start:start + len(probes)]) for start in range(0, len(found), len(probes))]) if probes else (
+        ((),) * kernel.turn_count(dimensions))
+
+
+def _row(probe: Probe, dimensions: int, numbers: dict[Hashable, int]) -> tuple[int, ...]:
+    """A probe as the kernel reads it, its values numbered in ``numbers``."""
+    kind, *read = probe
+    if kind == "toward" and len(read) == 3:
+        first, second, axis = read
+        row = (_TOWARD, numbers.setdefault(first, len(numbers)), numbers.setdefault(second, len(numbers)), axis, *(0,) * dimensions)
+    elif kind == "beside" and len(read) == 2:
+        row = (_BESIDE, numbers.setdefault(read[0], len(numbers)), 0, 0, *read[1])
+    elif kind == "at" and len(read) == 1:
+        row = (_AT, 0, 0, 0, *read[0])
+    else:
+        row = ()
+    if len(row) != _HEAD + dimensions:
+        raise ValueError(_REFUSALS["Shape"])
+    return row
 
 
 def read(scene: Scene, probe: Probe) -> Hashable:

@@ -48,9 +48,9 @@ and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` 
 such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says,
 under keys that `history_key` makes, as `attempt_keys.elisa.inc` says.
 
-Learners, inquiries, relevance, scenes, sameness of structures and programs (`learner`, `inquiry`,
-`relevance`, `scene`, `structures` and `programs` calls) are described in `learner`, `inquiry`,
-`relevance`, `scene`, `correspondence` and `programs` in the folder `learning`, and statistics for
+Learners, inquiries, relevance, scenes, wholes of parts, sameness of structures and programs (`learner`,
+`inquiry`, `relevance`, `scene`, `wholes`, `structures` and `programs` calls) are described in `learner`,
+`inquiry`, `relevance`, `scene`, `wholes`, `correspondence` and `programs` in the folder `learning`, and statistics for
 reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
 
 The `loop` calls run an agent and the `route` calls find and follow routes, as
@@ -113,6 +113,7 @@ include "./learning/inquiry.elisa.inc"
 include "./learning/relevance.elisa.inc"
 include "./learning/correspondence.elisa.inc"
 include "./learning/scene.elisa.inc"
+include "./learning/wholes.elisa.inc"
 include "./learning/programs.elisa.inc"
 include "./running/loop.elisa.inc"
 include "./running/routes.elisa.inc"

@@ -1,11 +1,16 @@
-"""Sameness under a renaming (THEORY §58), the words between names (§62.1) and the places values mark (§54.6) as plain
-Python, which the native searches are compared with."""
+"""Sameness under a renaming (THEORY §58), the words between names (§62.1), the places values mark (§54.6) and wholes
+judged by their parts (§57) as plain Python, which the native forms are compared with."""
 
 from collections import Counter
 from collections.abc import Hashable, Mapping, Sequence
+from itertools import permutations, product
 from math import prod
+from random import Random
+from typing import Any
 
+from nca.learning.anchors import Probe, beside, toward
 from nca.learning.correspondence import Doubt, Structure, readings
+from nca.learning.wholes import Whole
 
 
 def _near(structure: Structure) -> list[set[int]]:
@@ -110,3 +115,77 @@ def reference_anchors(cells: Mapping[tuple[int, ...], Hashable]) -> dict[Hashabl
              for value, positions in held.items()}
     return {value: tuple(low for low, _ in box) if prod(high - low + 1 for low, high in box) == len(held[value]) else None
             for value, box in boxes.items()}
+
+
+class ReferenceWhole(Whole):
+    """What ``nca.learning.wholes.Whole`` asks and tells its learners (§57)."""
+
+    def against(self, situation: Any, action: Hashable) -> tuple[int, float]:
+        count, weight = 0, 0.0
+        for sort, seen in self.parts(situation).values():
+            good, bad = self.learners[sort].votes(seen, action)
+            count, weight = count + (bad > good), weight + bad - good
+        return count, weight
+
+    def choose(self, pairs: Sequence[tuple[Any, Hashable]], guesses: Random) -> int:
+        scores = [self.against(situation, action) for situation, action in pairs]
+        return guesses.choice([index for index, score in enumerate(scores) if score == min(scores)])
+
+    def correct(self, proposed: Any, right: Any, action: Hashable) -> None:
+        mine, theirs = self.parts(proposed), self.parts(right)
+        for sort, seen in theirs.values():
+            self.learners[sort].judge(seen, action, True)
+        differing = [part for name, part in mine.items() if name in theirs and theirs[name] != part]
+        votes = [self.learners[sort].votes(seen, action) for sort, seen in differing]
+        grounds = [good - bad for good, bad in votes]
+        least = min(grounds, default=0.0) + 1e-9 * max(1.0, abs(min(grounds, default=0.0)))
+        lowest = [part for part, ground in zip(differing, grounds, strict=True) if ground <= least]
+        unmet = [self.learners[sort].unmet(seen, action, self.together) for sort, seen in lowest]
+        for (sort, seen), count in zip(lowest, unmet, strict=True):
+            if count == max(unmet):
+                self.learners[sort].judge(seen, action, False)
+
+    def study(self, wholes: Sequence[Any], right: int, action: Hashable) -> None:
+        theirs = self.parts(wholes[right])
+        for sort, seen in theirs.values():
+            good, bad = self.learners[sort].votes(seen, action)
+            if not good > bad:
+                self.learners[sort].judge(seen, action, True)
+        told: list[tuple[Hashable, Any]] = []
+        for place, whole in enumerate(wholes):
+            for name, part in self.parts(whole).items() if place != right else ():
+                if name not in theirs or theirs[name] == part or (name, part) in told:
+                    continue
+                told.append((name, part))
+                good, bad = self.learners[part[0]].votes(part[1], action)
+                if not bad > good:
+                    self.learners[part[0]].judge(part[1], action, False)
+
+
+def reference_pool(values: Sequence[Hashable], reach: int, dimensions: int) -> tuple[Probe, ...]:
+    """What ``nca.learning.anchors.pool`` gives (§54.6)."""
+    offsets = [offset for offset in product(range(-reach, reach + 1), repeat=dimensions) if any(offset)]
+    return (*(beside(value, offset) for value in values for offset in offsets),
+            *(toward(origin, goal, axis) for origin, goal in permutations(values, 2) for axis in range(dimensions)))
+
+
+def reference_turns(probes: Sequence[Probe], dimensions: int) -> tuple[tuple[int, ...], ...]:
+    """What ``nca.learning.anchors.turns`` gives (§54.8)."""
+    index = {probe: place for place, probe in enumerate(probes)}
+    found = []
+    for axes in permutations(range(dimensions)):
+        for signs in product((1, -1), repeat=dimensions):
+            def turned(probe: Probe, axes: tuple[int, ...] = axes, signs: tuple[int, ...] = signs) -> Probe:
+                if probe[0] == "beside":
+                    offset = [0] * dimensions
+                    for axis, step in enumerate(probe[2]):
+                        offset[axes[axis]] = signs[axis] * step
+                    return beside(probe[1], tuple(offset))
+                if probe[0] == "toward":
+                    ends = probe[1:3] if signs[probe[3]] > 0 else probe[2:0:-1]
+                    return toward(*ends, axes[probe[3]])
+                return probe
+            places = [index.get(turned(probe)) for probe in probes]
+            if None not in places:
+                found.append(tuple(places))
+    return tuple(sorted(found, key=lambda places: places != tuple(range(len(probes)))))

@@ -38,7 +38,7 @@
 13 75 src/nca/ladder/engine.py
 9 43 src/nca/ladder/rungs.py
 4 25 src/nca/learning/amending.py
-13 43 src/nca/learning/anchors.py
+7 34 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py
 3 7 src/nca/learning/behaviour_table.py
 16 21 src/nca/learning/correspondence.py
@@ -81,7 +81,7 @@
 5 25 src/nca/learning/state_machine.py
 18 62 src/nca/learning/takeover.py
 3 22 src/nca/learning/version_space.py
-16 44 src/nca/learning/wholes.py
+13 14 src/nca/learning/wholes.py
 10 46 src/nca/learning/witness.py
 12 48 src/nca/loader.py
 3 12 src/nca/memory/_record_codec.py
