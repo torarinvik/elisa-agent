@@ -75,10 +75,39 @@ def join_names(ones: view[i64], twos: view[i64], first: i64, last: i64, most: i6
         numbers.push(Rows::size(&words, word))
         numbers.extend(Rows::row(&words, word))
 
+module PythonCuts:
+    private:
+        # A tuple of the slots at `count` places of the cut in hand, by the caller's tuple of slots.
+        def line(cutting: Cutting&, slots: py::Object, start: i64, count: i64) -> py::Object error[NumberingError] can[Abort.Panic]:
+            made: py::Object = get PyTuple_New(count.isize()) else raise NumberingError.Raised
+            for at in 0..<count:
+                slot: py::Object = try PythonValues::item(slots, Cuts::slot(cutting, start + at).isize())
+                Py_IncRef(slot)
+                raise NumberingError.Raised if PyTuple_SetItem(made, at.isize(), slot) != 0
+            made
+
+        # The lines of the cut in hand and the slots before the last.
+        def in_hand(cutting: Cutting&, slots: py::Object) -> py::Object error[NumberingError] can[Abort.Panic]:
+            lines: py::Object = get PyTuple_New(cutting.lines.isize()) else raise NumberingError.Raised
+            for number in 0..<cutting.lines:
+                made: py::Object = try line(cutting, slots, number * cutting.long, cutting.long)
+                raise NumberingError.Raised if PyTuple_SetItem(lines, number.isize(), made) != 0
+            before: py::Object = try line(cutting, slots, cutting.lines * cutting.long, cutting.long - 1)
+            defer block:
+                Py_DecRef(lines)
+                Py_DecRef(before)
+            try PythonCalls::pair(lines, before)
+
+    public:
+        # Adds the next cuts to a list, no more than `most`.
+        def next(cutting: mutable Cutting&, slots: py::Object, most: i64, cuts: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            for _ in 0..<most |cutting|:
+                return if not Cuts::next(cutting)
+                try PythonCalls::append_new(cuts, (try in_hand(cutting, slots)))
+
 export pymodule relations:
     fn continue_line
     fn join_names
     class Cutting = Cutting
     fn cutting = Cuts::opened
-    fn next_cut = Cuts::next
-    fn cut_in_hand = Cuts::in_hand
+    fn next_cuts = PythonCuts::next

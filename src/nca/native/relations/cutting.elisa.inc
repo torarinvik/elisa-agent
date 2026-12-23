@@ -124,6 +124,6 @@ module Cuts:
             cutting.ended <- not chosen_next(cutting)
             not cutting.ended
 
-        # The cut in hand: the slots of each line in their order, and then those before the last.
-        def in_hand(cutting: Cutting&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            [cutting.cut[place / cutting.long * cutting.long + cutting.order[place]] if place < cutting.lines * cutting.long else cutting.cut[place] for place in 0..<cutting.cut.count.i64()]
+        # The slot at a place of the cut in hand: the slots of each line in their order, and then those before the last.
+        def slot(cutting: Cutting&, place: i64) -> i64 can[Abort.Panic]:
+            cutting.cut[place / cutting.long * cutting.long + cutting.order[place]] if place < cutting.lines * cutting.long else cutting.cut[place]

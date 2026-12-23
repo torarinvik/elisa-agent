@@ -89,8 +89,8 @@ module RelationInterface:
 
         def next_cut(cutting: uintptr, cut: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return 0 if cutting == 0 or cut.len.i64() < Handles::at[Cutting](cutting).slots or not Cuts::next(Handles::at[Cutting](cutting))
-            write(Cuts::in_hand(Handles::at[Cutting](cutting))[:], cut)
-            1
+            for place in 0..<Handles::at[Cutting](cutting).slots |cut| -> 1:
+                cut[place] <- Cuts::slot(Handles::at[Cutting](cutting), place)
 
         def close_cuts(cutting: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
             Handles::closed[Cutting](cutting)

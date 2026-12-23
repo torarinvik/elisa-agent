@@ -76,7 +76,7 @@
 33 185 src/nca/learning/references/takeover.py
 18 142 src/nca/learning/references/witness.py
 46 163 src/nca/learning/regional.py
-74 153 src/nca/learning/relations.py
+73 153 src/nca/learning/relations.py
 33 215 src/nca/learning/relevance.py
 19 134 src/nca/learning/retention/acquisition_objects.py
 3 16 src/nca/learning/retention/export_objects.py

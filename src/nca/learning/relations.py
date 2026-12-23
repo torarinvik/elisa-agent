@@ -38,6 +38,8 @@ from nca import native
 Probe = tuple[Hashable, ...]
 _MOST = 1 << 62
 """More than any count, for limits beyond the kernel's numbers."""
+_AT_ONCE = 64
+"""How many cuts are taken from the kernel in one call."""
 
 
 def value(slot: Hashable) -> Probe:
@@ -257,12 +259,13 @@ def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple
     if long < 1:
         raise ValueError("a line has at least one slot")
     kernel = native.kernel("relations")
-    rest = [slot for slot in slots if slot != last]
+    rest = tuple([slot for slot in slots if slot != last])
     cutting = kernel.cutting(len(rest), long)
-    while kernel.next_cut(cutting):
-        held = tuple(map(rest.__getitem__, kernel.cut_in_hand(cutting)))
-        whole = len(held) - (long - 1)
-        yield tuple([held[start:start + long] for start in range(0, whole, long)]), held[whole:]
+    found: list[tuple[tuple[tuple[Hashable, ...], ...], tuple[Hashable, ...]]] = [((), ())]
+    while found:
+        found = []
+        kernel.next_cuts(cutting, rest, _AT_ONCE, found)
+        yield from found
 
 
 def melds(lines: Iterable[tuple[Hashable, Hashable, Hashable]]) -> tuple[Probe, ...]:
