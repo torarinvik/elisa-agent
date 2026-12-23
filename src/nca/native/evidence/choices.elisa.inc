@@ -100,13 +100,10 @@ module ExpertChoices:
             sort[Ranked](rows, before)
             [row.place for row in rows]
 
-        # Keep each of COUNT with chance RATE, by the draws of Python's generator in this state.
-        def sampled(state: view[u32], rate: f64, count: usize) -> darray[u8] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
-            raise EvidenceError.Setting if state.len != MT_N + 1 or state[MT_N] > MT_N.u32() or not (rate >= 0.0 and rate <= 1.0)
-            generator: mutable MT19937 =
-                for index in 0..<MT_N |generator: MT19937 = MT19937{mt: [], mti: state[MT_N].usize()}| -> generator:
-                    generator.mt[index] <- state[index]
-            [1.u8() if mt_random_res53(&generator) < rate else 0.u8() for _ in 0..<count]
+        # Which of COUNT are kept, each with chance RATE, by coins of the caller's generator.
+        def sampled(generator: mutable Xoshiro256&, rate: f64, count: usize) -> darray[usize] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Setting if not (rate >= 0.0 and rate <= 1.0)
+            [place for place in 0..<count if xoshiro256_next_f64(generator) < rate]
 
 module AnswerChoices:
     private:

@@ -17,7 +17,7 @@
 5 28 src/nca/decoding/cursors.py
 1 8 src/nca/effects.py
 14 144 src/nca/episodes.py
-44 218 src/nca/evidence/__init__.py
+44 215 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 10 42 src/nca/evidence/attestations.py
 88 297 src/nca/evidence/causes.py

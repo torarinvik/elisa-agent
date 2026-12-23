@@ -13,6 +13,22 @@ enum { SHAPE = 20, SETTING = 23 };
 
 static int near(double left, double right) { return fabs(left - right) < 1e-12; }
 
+/* The seed alone decides what is kept. */
+static void sampled(void) {
+    enum { TOTAL = 1000 };
+    int64_t kept[TOTAL], again[TOTAL], count, second;
+    ANSWERS(0, elisa_agent_sampled_places(7, 0.25, TOTAL, ALL(kept), &count, 1));
+    ANSWERS(0, elisa_agent_sampled_places(7, 0.25, TOTAL, ALL(again), &second, 1));
+    REQUIRE(count > 180 && count < 320 && count == second && memcmp(kept, again, count * sizeof *kept) == 0);
+    for (int64_t place = 1; place < count; place++) REQUIRE(kept[place - 1] < kept[place] && kept[place] < TOTAL);
+    ANSWERS(0, elisa_agent_sampled_places(7, 1, TOTAL, ALL(kept), &count, 1));
+    REQUIRE(count == TOTAL && kept[TOTAL - 1] == TOTAL - 1);
+    ANSWERS(0, elisa_agent_sampled_places(7, 0, TOTAL, ALL(kept), &count, 1));
+    REQUIRE(count == 0);
+    ANSWERS(SETTING, elisa_agent_sampled_places(7, 1.5, TOTAL, ALL(kept), &count, 1));
+    ANSWERS(SHAPE, elisa_agent_sampled_places(7, 0.5, TOTAL + 1, ALL(kept), &count, 1));
+}
+
 /* Experts 0, 2 and 3 have one contract. Expert 3 is right where 0 is wrong, eleven times of twelve. */
 static void exchanged(void) {
     const int64_t contracts[4] = {7, 8, 7, 7}, starts[4] = {0, -1, 12, 24}, lengths[4] = {12, 0, 12, 12};
@@ -81,6 +97,7 @@ static void asked(void) {
 }
 
 int main(void) {
+    sampled();
     exchanged();
     answered();
     asked();
