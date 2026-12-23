@@ -206,6 +206,19 @@ module LearnedExperts:
                     forget(&learned.state, before)
                     raise reason
 
+        # Adds work behind an expert, each on what the one before gives, and gives the last. Where one is refused those before it
+        # stay.
+        def add_after(learned: mutable LearnedParts&, catalog: mutable CatalogState&, measurement: ExpertNumber, works: view[LearnedWork]) -> ExpertNumber error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            for work in works |last: ExpertNumber = measurement, learned, catalog| -> last:
+                last <- try add(learned, catalog, Learned.Measured(last, work), Price.Parts)
+
+        # Adds the answers of all of these as one value, the first two as a pair, this and the third as another and so on, and
+        # gives the last. Where one is refused those before it stay.
+        def add_joint(learned: mutable LearnedParts&, catalog: mutable CatalogState&, experts: view[ExpertNumber]) -> ExpertNumber error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            requires experts.len > 0
+            for expert in experts[1:] |last: ExpertNumber = experts[0], learned, catalog| -> last:
+                last <- try add(learned, catalog, Learned.Joint(last, expert), Price.Parts)
+
         # How an expert is made, or null for one that was not added here.
         def made(learned: LearnedParts&, expert: ExpertNumber) -> Learned? can[Memory.Allocate, Abort.Panic]:
             requires expert.number >= 0

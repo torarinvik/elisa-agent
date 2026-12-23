@@ -174,7 +174,7 @@ module DerivedManifests:
 
         # The one in use and the specialists, without the feature between them.
         def same_experts(manifests: view[CanonicalValue]) -> bool error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            experts: darray[CanonicalValue] = [manifests[place] for place in 0..<manifests.len if place != 1]
+            experts: darray[CanonicalValue] = [manifest for place, manifest in manifests.enumerate() if place != 1]
             try alike(experts[:], true)
 
         # A tree takes what its features take, and costs at least what its dearest way does.
@@ -195,7 +195,7 @@ module DerivedManifests:
                         if node is DecisionNode.Asks(feature, answer, children):
                             raise LearnedObjectError.Malformed if feature >= features.len
                             asked[feature] <- true
-                [features[place] for place in 0..<features.len if asked[place]]
+                [feature for place, feature in features.enumerate() if asked[place]]
             declared: darray[CanonicalField] = try Declarations::combined(used[:], 0.0, false)
             [field for field in declared if field.name != "cost"]
 

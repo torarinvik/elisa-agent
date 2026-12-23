@@ -1,7 +1,10 @@
 """
 Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
 
-Growing trees and cutting numbers into intervals, for learners.
+Growing trees, cutting numbers into intervals, correcting experts and fitting directions and prototypes, for learners.
 """
+include "../learned/cases.elisa.inc"
 include "../discovery/trees.elisa.inc"
-include "../intervals/fitting.elisa.inc"
+include "../discovery/corrections.elisa.inc"
+include "../vectors/directions.elisa.inc"
+include "../vectors/regressions.elisa.inc"

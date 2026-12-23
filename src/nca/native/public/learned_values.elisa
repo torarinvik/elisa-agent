@@ -71,6 +71,31 @@ error LearnedError:
     # Numbers are not finite, cuts do not rise, lengths do not fit the dimension, or there are more products than there may be.
     Numbers
 
+error LearningError:
+    # There are no cases, a label or an answer is missing, or a limit is nought.
+    Cases
+    # A measured number, or a cost, is not finite, or a cost is below nought.
+    Numbers
+    # The host has no key for a code.
+    Codes
+    # Splits are looked ahead further than can be gone through.
+    Deep
+    # There are more prototypes or products than there may be.
+    Crowded
+    # No finite solution of least squares was found.
+    Unfitted
+
+# Where a cut between two neighbouring numbers is put: at the upper one or in the middle.
+const enum CutPlacing of i8:
+    Upper = 0
+    Middle = 1
+
+# An expert that tells cases apart, and the head that gives the label for what it says: add the first as `Learned.Measured`, and
+# then the head on it.
+struct LearnedCode:
+    code: LearnedWork
+    head: LearnedWork
+
 # The host's own experts and its values. One effect, since a handler of both changes the same values. Null stops the case.
 effect LearnedHost:
     # As `ExpertHost.run`, for the experts that the host runs.
