@@ -106,6 +106,17 @@ module Kernels:
             cost: f64 = 1.0
             effects: darray[sview]?
 
+        # What an expert is that runs a plan, from the inputs of its goal to the output. Each time it is asked, the plan spends
+        # at most `allowed`, and no more than the run around it has left. Its cost is the plan's where every sequence has
+        # `length` elements, and its effects are those of all experts in the plan.
+        struct PlanExpert:
+            identity: sview
+            version: sview
+            inputs: darray[sview]
+            output: sview
+            allowed: Allowance
+            length: f64 = 1.0
+
         # That a value of one type is also one of another.
         struct Refinement:
             identity: sview

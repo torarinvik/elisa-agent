@@ -233,3 +233,7 @@ def test_values_of_a_program_never_become_bytes(tmp_path: Path) -> None:
 @pytest.mark.parametrize("level", ("-O0", "-O2"))
 def test_a_kernel_that_changes_places_with_its_experts(tmp_path: Path, level: str) -> None:
     run_program("moved", tmp_path, level)
+
+
+def test_experts_that_are_plans_of_the_kernel(tmp_path: Path) -> None:
+    run_program("exported", tmp_path)

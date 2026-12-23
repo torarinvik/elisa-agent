@@ -52,18 +52,18 @@ extend Native:
             can MessageHost with ByteHost(store):
                 return try HostedRuns::followed(run, experts, by, following)
 
-        # Keeps what an expert of the program's own answers to these messages.
-        def own_answer(store: mutable ByteMessages&, expert: ExpertNumber, inputs: view[ValueNumber]) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic]:
+        # Keeps what an expert of the program's own answers to these messages. Where it does not, `responsible` is named.
+        def own_answer(store: mutable ByteMessages&, expert: ExpertNumber, responsible: ExpertNumber, inputs: view[ValueNumber]) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic]:
             answer: OwnAnswer =
                 given: darray[view[u8]] = [store.values.bytes[store.values.bounds[input.number]:store.values.bounds[input.number + 1]] for input in inputs]
                 OwnExperts.invoke(expert, given[:])
             match answer:
                 OwnAnswer.Value(bytes, confidence):
-                    raise HostedError.Failed(expert) if bytes.count == 0 or not (confidence >= 0.0 and confidence <= 1.0)
+                    raise HostedError.Failed(responsible) if bytes.count == 0 or not (confidence >= 0.0 and confidence <= 1.0)
                     store.confidence <- min(store.confidence, confidence)
                     message_kept(&store.values, bytes[:])
-                OwnAnswer.Abstained: raise HostedError.Abstained(expert)
-                OwnAnswer.Failed: raise HostedError.Failed(expert)
+                OwnAnswer.Abstained: raise HostedError.Abstained(responsible)
+                OwnAnswer.Failed: raise HostedError.Failed(responsible)
 
         def last_message(run: mutable PlanRun&, experts: view[ExpertNumber], by: view[Answers], store: mutable ByteMessages&) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             following: mutable Following =
@@ -74,7 +74,7 @@ extend Native:
                 if HostedRuns::wanted(run, &following) is place:
                     message: ValueNumber = |store|
                         inputs: darray[ValueNumber] = HostedRuns::inputs(run, &following)
-                        try own_answer(store, experts[place], inputs[:])
+                        try own_answer(store, experts[place], HostedRuns::responsible(run, experts, experts[place]), inputs[:])
                     try HostedRuns::answered(run, &following, message)
 
         def kept_copy(values: mutable ByteValues&, start: i64, stop: i64) -> void can[Memory.Allocate, Abort.Panic]:

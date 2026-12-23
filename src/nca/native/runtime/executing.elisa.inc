@@ -30,8 +30,9 @@ struct PlanExpert:
     # Whether it says what it reads of each argument, and whether an open question among them matters to it.
     reads: bool
     weighs: bool
-    # The node that ends the plan which runs in its place, or -1.
+    # The node that ends the plan which runs in its place, or -1, and what that run may spend at most, if that is limited.
     inside: i64
+    allowed: mutable Allowance?
 
 struct RunMessage:
     kind: i64
@@ -79,6 +80,8 @@ const enum TaskStep of u8:
     Answered
     # The end of a run or of a slot's call.
     Ending
+    # The end of a plan that ran in the place of an expert within an allowance.
+    Limited
 
 struct RunTask:
     step: TaskStep
@@ -95,6 +98,12 @@ struct RunSpending:
     funds: mutable f64
     # What the experts asked cost.
     paid: mutable f64
+
+# What may still be spent in the course of one expert that is a plan.
+struct RunLimit:
+    expert: i64
+    calls: mutable i64
+    funds: mutable f64
 
 error RunError:
     # Numbers that do not belong together, or an answer that nothing waited for.
@@ -116,6 +125,8 @@ struct PlanRun:
     tasks: mutable darray[RunTask]
     values: mutable darray[i64]
     spending: mutable RunSpending
+    # The experts that are plans, with an allowance each, whose plans are running, the innermost last.
+    limits: mutable darray[RunLimit]
     # Whether the host keeps results of experts.
     cached: bool
     # What the host is told: an action and its numbers. The array is filled again each time.
@@ -280,15 +291,33 @@ module PlanRuns:
             for place in task.base..<run.values.count |run|:
                 run.bound.push(run.values[place])
             run.values.resize(task.base)
-            _ = run.tasks.pop()
+            if run.experts[run.nodes[task.node].detail].allowed is allowed:
+                run.limits.push(RunLimit{expert: run.nodes[task.node].detail, calls: calls_of(allowed), funds: funds_of(allowed)})
+                moved(run, TaskStep.Limited, 0)
+            else:
+                _ = run.tasks.pop()
             begun(run, TaskStep.Visit, inside, RunScope{first: first, count: run.bound.count.i64() - first, chain: task.scope.chain, demand: task.scope.demand, decision: task.scope.decision, checked: task.scope.checked}, 0)
 
-        def spend(run: mutable PlanRun&, cost: f64) -> void error[RunError]:
-            raise RunError.Cost if cost > run.spending.funds
-            raise RunError.Calls if run.spending.calls == 0
+        def calls_of(allowed: Allowance) -> i64:
+            get allowed.calls else 9223372036854775807
+
+        def funds_of(allowed: Allowance) -> f64:
+            get allowed.funds else 1.0 / 0.0
+
+        # The end of a plan that ran within an allowance: its message is the expert's.
+        def unlimited(run: mutable PlanRun&) -> bool can[Memory.Allocate, Abort.Panic]:
+            _ = run.limits.pop()
+            finished(run, taken(run))
+
+        def spend(run: mutable PlanRun&, cost: f64) -> void error[RunError] can[Abort.Panic]:
+            raise RunError.Cost if cost > run.spending.funds or (any limit in run.limits where cost > limit.funds)
+            raise RunError.Calls if run.spending.calls == 0 or (any limit in run.limits where limit.calls == 0)
             run.spending.funds <- run.spending.funds - cost
             run.spending.paid <- run.spending.paid + cost
             run.spending.calls <- run.spending.calls - 1
+            for place in 0..<run.limits.count |run|:
+                run.limits[place].funds <- run.limits[place].funds - cost
+                run.limits[place].calls <- run.limits[place].calls - 1
 
         def invoked(run: mutable PlanRun&, task: RunTask) -> bool error[RunError] can[Memory.Allocate, Abort.Panic]:
             node: PlanNode = run.nodes[task.node]
@@ -395,6 +424,7 @@ module PlanRuns:
                 TaskStep.Waiting: raise RunError.Shape
                 TaskStep.Answered: answered(run, task)
                 TaskStep.Ending: ending(run, task)
+                TaskStep.Limited: unlimited(run)
 
         def fits(columns: PlanColumns, root: i64, links: i64, nodes: i64) -> bool can[Abort.Panic]:
             return false if columns.nodes.len % NodeColumns != 0 or columns.experts.len != ExpertColumns * columns.costs.len or root < 0 or root >= nodes
@@ -418,7 +448,7 @@ module PlanRuns:
                 run.links.push(child + node)
             for place, cost in columns.costs.enumerate() |run|:
                 inside: i64 = columns.experts[ExpertColumns * place + 1]
-                run.experts.push(PlanExpert{cost: cost, reads: columns.experts[ExpertColumns * place] % 2 != 0, weighs: columns.experts[ExpertColumns * place] / 2 % 2 != 0, inside: inside + node if inside >= 0 else -1})
+                run.experts.push(PlanExpert{cost: cost, reads: columns.experts[ExpertColumns * place] % 2 != 0, weighs: columns.experts[ExpertColumns * place] / 2 % 2 != 0, inside: inside + node if inside >= 0 else -1, allowed: null})
             node
 
         def add_nodes(run: mutable PlanRun&, columns: view[i64], link: i64, expert: i64) -> void can[Memory.Allocate, Abort.Panic]:
@@ -451,7 +481,7 @@ module PlanRuns:
 
         def empty(allowed: Allowance, cached: bool) -> PlanRun error[RunError] can[Memory.Allocate]:
             raise RunError.Shape if not Spending::sound(allowed)
-            PlanRun{nodes: [], links: [], experts: [], messages: [], bound: [], chains: [], tasks: [], values: [], spending: RunSpending{calls: get allowed.calls else 9223372036854775807, funds: get allowed.funds else 1.0 / 0.0, paid: 0.0}, cached: cached, told: []}
+            PlanRun{nodes: [], links: [], experts: [], messages: [], bound: [], chains: [], tasks: [], values: [], spending: RunSpending{calls: calls_of(allowed), funds: funds_of(allowed), paid: 0.0}, limits: [], cached: cached, told: []}
 
         # Begin the run of a plan that ends at ROOT on inputs of these types, the first messages the host has.
         def opened(run: mutable PlanRun&, columns: PlanColumns, root: i64, kinds: view[i64], checked: bool) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
@@ -460,6 +490,15 @@ module PlanRuns:
             inputs: RunScope = with_inputs(run, kinds, -1, Everything, checked)
             _ = begun(run, TaskStep.Ending, -1, inputs, 0)
             _ = begun(run, TaskStep.Visit, root, inputs, 0)
+
+        # Lets the plan that runs in the place of an expert spend no more than this, each time.
+        def limited(run: mutable PlanRun&, expert: i64, allowed: Allowance) -> void error[RunError] can[Abort.Panic]:
+            raise RunError.Shape if expert < 0 or expert >= run.experts.count.i64() or run.experts[expert].inside < 0 or not Spending::sound(allowed)
+            run.experts[expert].allowed <- allowed
+
+        # The expert within whose plan the run is, the outermost if there are several, or null.
+        def outermost(run: PlanRun&) -> i64? can[Abort.Panic]:
+            run.limits[0].expert if run.limits.count > 0 else null
 
         # What the host is to do next, now that it was told or answered FIRST and SECOND: `told` holds it.
         def continued(run: mutable PlanRun&, first: i64, second: i64) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
@@ -488,11 +527,12 @@ module PlanRuns:
                 raise RunError.Shape if run.tasks.count == 0
                 task: RunTask = top(run)
                 _ = run.tasks.pop()
+                if task.step == TaskStep.Limited:
+                    _ = run.limits.pop()
                 if task.step == TaskStep.Ending:
                     run.values.resize(task.base)
                     return
 
         # An expert charges a step of its own.
         def charged(run: mutable PlanRun&) -> void error[RunError]:
-            raise RunError.Calls if run.spending.calls == 0
-            run.spending.calls <- run.spending.calls - 1
+            try spend(run, 0.0)
