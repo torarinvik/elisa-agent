@@ -111,9 +111,28 @@ These rules apply to all Elisa source in this repository.
   array starts as `[]`, zero-filled:
 
   ```elisa
-  for item in 0..<COUNT |values: f32[COUNT] = []| -> values:
-      values[item] <- source[item] * 2.0
+  for place, value in source.enumerate() |totals: f32[COUNT] = [], total: f32 = 0.0| -> totals:
+      total <- total + value
+      totals[place] <- total
   ```
+
+- Fill the elements of an array or view with one store into a slice, not with a
+  loop that stores at an index, wherever the store is the better form: for
+  copies, conversions, clearing, arithmetic on each element and updates in place:
+
+  ```elisa
+  output[0:places.len] <- places                            # copies
+  output[0:places.len] <- [place * 2 for place in places]   # computes each element
+  output[:] <- [0 for _ in output]                          # clears
+  sums[:] += [value * weight for value in values]           # adds to each element
+  ```
+
+  The store needs no memory of its own. Both lengths must agree, which is
+  checked once. Keep the loop where it does more or reads better: it carries a
+  value from one element to the next, as above, fills several arrays in one
+  pass, leaves elements out or stops early. A new array of its own is a
+  comprehension, and a plain copy of one is `clone()`. Until the installed
+  compiler accepts stores into slices, write the loop.
 
 - In `for` loops, iterate over a view, sview or container directly
   (`for item in collection:`) rather than by index. Use a range-based loop only
