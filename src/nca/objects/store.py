@@ -11,9 +11,8 @@ from threading import RLock
 
 from nca import objects as _api
 from nca.abi import Contract
-from nca.native import library_path, load
+from nca.native import library_path, required
 
-_ARTIFACTS = load("artifacts")
 _REFUSALS = {
     "Folder": "the folder cannot be read",
     "File": "a file cannot be read",
@@ -272,15 +271,16 @@ class Store:
     @classmethod
     def open(cls, directory: Path) -> Store:
         """Read every object in ``directory``, checking that each file is the canonical
-        encoding its name is the digest of. Elisa reads and admits them where its kernel is
-        built. It also refuses names, versions and other texts that are not strings."""
-        if _ARTIFACTS is None or not directory.is_dir():
-            return cls._open_reference(directory)
-        try:
-            found = _ARTIFACTS.admitted_objects(library_path(directory))
-        except _ARTIFACTS.PackageError as error:
-            raise refused(directory, error) from error
+        encoding its name is the digest of. Names, versions and other texts that are not
+        strings are refused. A folder that is not there holds nothing."""
         store = cls()
+        if not directory.is_dir():
+            return store
+        kernel = required("artifacts")
+        try:
+            found = kernel.admitted_objects(library_path(directory))
+        except kernel.PackageError as error:
+            raise refused(directory, error) from error
         references = _references(found["references"])
         start = 0
         for reference, end in zip(references, found["ends"], strict=True):
@@ -288,23 +288,6 @@ class Store:
             start = end
         for claim, subject in zip(found["claims"], _references(found["subjects"]), strict=True):
             store._about.setdefault(subject, []).append(references[claim])
-        return store
-
-    @classmethod
-    def _open_reference(cls, directory: Path) -> Store:
-        store = cls()
-        pending: dict[_api.Ref, _api.Object] = {}
-        for path in sorted(directory.glob("*.json")):
-            encoded = path.read_bytes()
-            if hashlib.sha256(encoded).hexdigest() != path.stem:
-                raise ValueError(f"{path.name} does not match its digest")
-            pending[f"sha256:{path.stem}"] = _decode(f"sha256:{path.stem}", encoded)
-        while pending:
-            ready = [ref for ref, obj in pending.items() if _ready(store, obj)]
-            if not ready:
-                raise ValueError("objects refer to references missing from the store")
-            for ref in ready:
-                store.put(pending.pop(ref))
         return store
 
 

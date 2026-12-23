@@ -13,7 +13,6 @@ import pytest
 from nca.abi import Contract, Manifest, Message
 from nca.compile import compile_route
 from nca.evidence import answer_within
-from nca.native import load
 from nca.planner import Apply, Given
 from nca.runtime import RiskLedger, execute
 from nca.runtime import ledger as accounting
@@ -33,12 +32,7 @@ class Reported:
         return self.report
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_upper_add_matches_exact_binary64_sums(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    kernel = getattr(load("stats"), "nonnegative_add_upper", None)
-    if native and kernel is None:
-        pytest.skip("native upward adder unavailable or disabled")
-    monkeypatch.setattr(accounting, "_ADD_UPPER", kernel if native else None)
+def test_upper_add_matches_exact_binary64_sums() -> None:
     edges = [0.0, math.ulp(0.0), 2.0 ** -1022, 2.0 ** -54, 0.5, 1.0,
              math.nextafter(math.inf, 0.0)]
     rng = random.Random(3716)

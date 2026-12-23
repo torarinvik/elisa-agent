@@ -19,7 +19,7 @@ from array import array
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import accumulate, combinations, product
+from itertools import accumulate, product
 from math import exp, fsum, isclose, isfinite, log, prod
 from types import MappingProxyType
 
@@ -253,9 +253,7 @@ def structures(variables: Sequence[Variable], most_parents: int, *,
         raise ValueError("require distinct variables and a nonnegative parent limit")
     if type(max_graphs) is not int or not 1 <= max_graphs < 1 << 63:
         raise ValueError("graph budget must be a positive i64")
-    kernel = native.load("causal")
-    if kernel is None:
-        return _reference_structures(names, most_parents, max_graphs)
+    kernel = native.required("causal")
     try:
         counts_and_parents: list[int] = kernel.enumerate_structures(
             len(names), min(most_parents, len(names)), max_graphs)
@@ -269,21 +267,6 @@ def structures(variables: Sequence[Variable], most_parents: int, *,
             graph[child] = tuple(names[next(records)] for _ in range(next(records)))
         graphs.append(graph)
     return graphs
-
-
-def _reference_structures(variables: Sequence[Variable], most_parents: int,
-                          max_graphs: int) -> list[dict[Variable, tuple[Variable, ...]]]:
-    choices = [[parents for size in range(min(most_parents, len(variables) - 1) + 1)
-                for parents in combinations([other for other in variables if other != variable], size)]
-               for variable in variables]
-    found: list[dict[Variable, tuple[Variable, ...]]] = []
-    for choice in product(*choices):
-        structure = dict(zip(variables, choice, strict=True))
-        if _acyclic(structure):
-            if len(found) == max_graphs:
-                raise ValueError("causal graph enumeration exceeds its resource budget")
-            found.append(structure)
-    return found
 
 
 class Structures:
