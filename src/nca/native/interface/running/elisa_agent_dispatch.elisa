@@ -8,7 +8,7 @@ is 0 does not say what effects it has, and `effects` is then empty.
 
 A composite has steps of six numbers each, zero where unused:
   0, expert, first, count: ask the expert.
-  1, operation, first, count: work of the composite's own, by a number of the caller's.
+  1, operation, first, count: work of the composite's own, by a number that `experts_operation` gave.
   2, operation, first, count, ways, many: decide where to go on. The caller answers with a number from 0 to `many` - 1, and
     the case goes on at the step that `targets[ways + answer]` names.
   3, operand: the case ends with this value.
@@ -74,6 +74,9 @@ module DispatchInterface:
                 CatalogError.Unreached(step): about(313, step, 0)
                 CatalogError.Missing(step, operand): about(314, step, operand)
                 CatalogError.Undeclared(expert, needed): about(315, expert.number, needed.number)
+                CatalogError.Undescribed(expert): about(315, expert.number, -1)
+                CatalogError.Operation(step): about(321, step, 0)
+                CatalogError.Depth: about(322, -1, 0)
                 CatalogError.Cost: about(216, 0, 0)
                 CatalogError.InUse(expert): about(316, expert.number, 0)
                 CatalogError.Change(expert): about(320, expert.number, 0)
@@ -83,6 +86,7 @@ module DispatchInterface:
                 DispatchError.Unknown(expert): about(310, expert.number, 0)
                 DispatchError.Shape: about(Shape, -1, 0)
                 DispatchError.Denied(expert, needed): about(317, expert.number, needed.number)
+                DispatchError.Undescribed(expert): about(317, expert.number, -1)
                 DispatchError.Stale(revision): about(318, -1, revision)
                 DispatchError.Allowed: about(319, -1, 0)
 
@@ -174,10 +178,11 @@ module DispatchInterface:
                 return try Dispatch::run_cases(&dispatcher.catalog, revision, experts, granted, allowed, values, value_ends, answers, ends)
 
         def allowance(calls: i64, funds: f64) -> Allowance:
-            Allowance{calls: calls, funds: funds, limited: not (funds < 0.0)}
+            Allowance{calls: calls, funds: null if funds < 0.0 else funds}
 
         def reported(report: DispatchReport, numbers: mutable view[i64], cost: mutable view[f64]) -> i32 can[Abort.Panic]:
-            told: i64[5] = [report.answered, report.calls, report.stopped, report.expert.number, report.step]
+            stop: DispatchStop = get report.stop else DispatchStop{end: CaseEnd.Answered, case: -1, expert: ExpertNumber{number: -1}, step: null}
+            told: i64[5] = [report.answered, report.calls, stop.case if stop.end == CaseEnd.Stopped else -1, stop.expert.number, get stop.step else -1]
             for place, number in told.enumerate() |numbers|:
                 numbers[place] <- number
             cost[0] <- report.cost
@@ -201,7 +206,7 @@ module DispatchInterface:
             allowed: Allowance
 
         def run_permitted(dispatcher: ExpertDispatcher&, asking: Asking, experts: view[ExpertNumber], payload: view[u8], byte_ends: view[i64], value_ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], ends: mutable view[i64], report: mutable view[i64], cost: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
-            catch (Native::prepared(dispatcher, experts, payload, byte_ends, ends.len, output.len) can Global{Read,Write}):
+            catch (Native::prepared(dispatcher, experts, false, payload, byte_ends, ends.len, output.len) can Global{Read,Write}):
                 ready:
                     run: mutable PortRun = ready
                     run_prepared(dispatcher, asking, experts, &run, value_ends, output, lengths, ends, report, cost) can Global{Read,Write}
@@ -209,11 +214,12 @@ module DispatchInterface:
 
         def run_prepared(dispatcher: ExpertDispatcher&, asking: Asking, experts: view[ExpertNumber], run: mutable PortRun&, value_ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], ends: mutable view[i64], report: mutable view[i64], cost: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
             came: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in ends]
-            catch Native::dispatched(dispatcher, asking.revision, experts, asking.granted, asking.allowed, run, value_ends, came[:]):
+            answers: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in ends]
+            catch Native::dispatched(dispatcher, asking.revision, experts, asking.granted, asking.allowed, run, value_ends, answers[:], came[:]):
                 done:
                     told_ends(came[:], ends)
                     _ = reported(done, report, cost)
-                    catch (Native::finished(run, output, lengths) can Global{Read,Write}):
+                    catch (Native::finished(run, answers[:], output, lengths) can Global{Read,Write}):
                         _: Success
                         error reason: Broken
                 error reason: nothing_ran(of_dispatch(reason), report, cost)
@@ -247,6 +253,11 @@ module DispatchInterface:
             catch composed(dispatcher_at(experts), arity, steps, operands, targets, known != 0, effects, price):
                 number: installed(number, found)
                 error reason: refused(of_catalog(reason), found)
+
+        def operation(experts: uintptr, found: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if experts == 0 or found.len != 1
+            found[0] <- Catalogs::operation(&dispatcher_at(experts).catalog).number
+            Success
 
         def redeclare(experts: uintptr, expert: i64, known: u32, effects: view[i64], cost: f64, found: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if experts == 0 or found.len != 2 or (known == 0 and effects.len > 0)
@@ -289,6 +300,7 @@ export fn elisa_agent_experts_revision(experts: uintptr) -> i64 = DispatchInterf
 export fn elisa_agent_experts_add(experts: uintptr, arity: i64, known: u32, effects: view[i64], cost: f64, found: mutable view[i64]) -> i32 = DispatchInterface::add
 export fn elisa_agent_experts_add_library(experts: uintptr, arity: i64, known: u32, effects: view[i64], cost: f64, path: view[u8], version: i32, capacity: i64, found: mutable view[i64]) -> i32 = DispatchInterface::add_library
 export fn elisa_agent_experts_compose(experts: uintptr, arity: i64, steps: view[i64], operands: view[i64], targets: view[i64], known: u32, effects: view[i64], whole: u32, cost: f64, found: mutable view[i64]) -> i32 = DispatchInterface::compose
+export fn elisa_agent_experts_operation(experts: uintptr, found: mutable view[i64]) -> i32 = DispatchInterface::operation
 export fn elisa_agent_experts_redeclare(experts: uintptr, expert: i64, known: u32, effects: view[i64], cost: f64, found: mutable view[i64]) -> i32 = DispatchInterface::redeclare
 export fn elisa_agent_experts_run(experts: uintptr, revision: i64, chosen: view[i64], scoped: u32, granted: view[i64], calls: i64, funds: f64, values: view[i64], value_ends: view[i64], answers: mutable view[i64], ends: mutable view[i64], report: mutable view[i64], cost: mutable view[f64], host: void&, context: uintptr) -> i32 = DispatchInterface::run
 export fn elisa_agent_experts_run_bytes(experts: uintptr, revision: i64, chosen: view[i64], scoped: u32, granted: view[i64], calls: i64, funds: f64, payload: view[u8], byte_ends: view[i64], value_ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], ends: mutable view[i64], report: mutable view[i64], cost: mutable view[f64]) -> i32 = DispatchInterface::run_bytes

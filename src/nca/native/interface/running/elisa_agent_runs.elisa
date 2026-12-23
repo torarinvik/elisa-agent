@@ -112,7 +112,7 @@ module HostRuns:
     private:
         def begun(columns: PlanColumns, root: i64, kinds: view[i64], calls: i64, funds: f64, options: u32) -> HostRun error[RunError] can[Memory.Allocate, Abort.Panic]:
             region memory(4096)
-            state: mutable PlanRun = try PlanRuns::empty(calls, funds, funds >= 0.0, options % 2 == 1)
+            state: mutable PlanRun = try PlanRuns::empty(Allowance{calls: calls, funds: funds if funds >= 0.0 else null}, options % 2 == 1)
             try PlanRuns::opened(&state, columns, root, kinds, options >= 2)
             HostRun{memory: move memory, state: state}
 

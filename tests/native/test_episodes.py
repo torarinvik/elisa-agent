@@ -520,6 +520,17 @@ def port_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return target
 
 
+def test_program_works_beside_library(port_library: Path) -> None:
+    runtime = os.environ.get("ELISA_RUNTIME_OBJ")
+    if not runtime:
+        pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
+    directory = port_library.parent
+    program = directory / "library_work"
+    subprocess.run(["cc", compile_object("library_work", directory), runtime, "-ldl", "-lm", "-o", program],
+                   check=True, timeout=10)
+    subprocess.run([program], cwd=directory, check=True, timeout=5)
+
+
 def test_standalone_graph(sequence_source_library: Path) -> None:
     runtime = os.environ.get("ELISA_RUNTIME_OBJ")
     if not runtime:

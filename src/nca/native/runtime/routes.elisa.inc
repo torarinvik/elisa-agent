@@ -80,7 +80,9 @@ error RouteError:
     Evidence
     # There are more cases than the replay may use, or a limit is below nought.
     Limits
-    # The host cannot give the values of a case, or an expert did not answer it.
+    # The host cannot give the values of the route's cases.
+    Valueless(route: i64)
+    # An expert did not answer a case.
     Unanswered(route: i64, case: i64)
 
 effect ReplayHost:
@@ -151,13 +153,13 @@ module Routes:
 
         # Whether the allowance of one case covers the dearest way through an expert, so that no case needs watching.
         def covers_dearest(allowed: Allowance, entry: InstalledExpert, count: i64) -> bool:
-            entry.most_calls <= allowed.calls and entry.most_calls <= 9223372036854775807 / max(count, 1) and (not allowed.limited or entry.most_funds <= allowed.funds)
+            entry.most_calls <= (get allowed.calls else 9223372036854775807 / max(count, 1)) and entry.most_calls <= 9223372036854775807 / max(count, 1) and entry.most_funds <= (get allowed.funds else entry.most_funds)
 
         # Runs an expert on cases that each have the allowance to themselves, and gives the first that it does not answer or -1.
         def unanswered(state: CatalogState&, revision: i64, expert: ExpertNumber, granted: DeclaredEffects, allowed: Allowance, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 error[DispatchError] can[ExpertHost, Memory.Allocate, Abort.Panic]:
             ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in answers]
             if covers_dearest(allowed, state.experts[expert.number], cases.count):
-                _ = try Dispatch::run(state, revision, expert, granted, Allowance{calls: state.experts[expert.number].most_calls * cases.count, funds: 0.0, limited: false}, cases, answers, ends[:])
+                _ = try Dispatch::run(state, revision, expert, granted, Allowance{calls: state.experts[expert.number].most_calls * cases.count}, cases, answers, ends[:])
             else:
                 for case in 0..<cases.count |answers, ends|:
                     _ = try Dispatch::run(state, revision, expert, granted, allowed, CaseTable{values: cases.values[case * cases.arity:(case + 1) * cases.arity], arity: cases.arity, count: 1}, answers[case:case + 1], ends[case:case + 1])
@@ -186,7 +188,7 @@ module Routes:
         def values_of(table: RouteTable&, route: RouteNumber) -> darray[ValueNumber] error[RouteError] can[ReplayHost, Memory.Allocate, Abort.Panic]:
             first, stop = cases_of(table, route.number)
             values: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in 0..<(stop - first) * table.arities[route.number]]
-            raise RouteError.Unanswered(route.number, -1) if not ReplayHost.values(route, table.cases[first:stop], values[:])
+            raise RouteError.Valueless(route.number) if not ReplayHost.values(route, table.cases[first:stop], values[:])
             values
 
         def compared(earlier: view[u8], later: view[u8]) -> Compared error[RouteError] can[Abort.Panic]:

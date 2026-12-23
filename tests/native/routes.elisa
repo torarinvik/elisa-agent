@@ -101,7 +101,7 @@ def granted(effects: view[EffectNumber], loud: bool) -> DeclaredEffects can[Abor
     DeclaredEffects{known: true, effects: effects[0:1 if loud else 0]}
 
 def limits(cases: i64, losses: i64, calls: i64) -> ReplayLimits:
-    ReplayLimits{cases: cases, losses: losses, allowed: Allowance{calls: calls, funds: 2.0, limited: true}}
+    ReplayLimits{cases: cases, losses: losses, allowed: Allowance{calls: calls, funds: 2.0}}
 
 def has_experts(table: RouteTable&, first: i64, second: i64) -> bool can[Abort.Panic]:
     Routes::expert(table, RouteNumber{number: 0}).number == first and Routes::expert(table, RouteNumber{number: 1}).number == second
@@ -247,7 +247,7 @@ def answered(catalog: CatalogState&, expert: ExpertNumber, swapped: bool) -> (an
     ends: mutable CaseEnd[1] = [CaseEnd.Waiting]
     effects: EffectNumber[1] = [EffectNumber{number: 0}]
     can ExpertHost with Mixing(swapped):
-        report: DispatchReport = try Dispatch::run(catalog, catalog.revision, expert, undeclared(effects[:]), Allowance{calls: 1000000, funds: 0.0, limited: false}, CaseTable{values: values[:], arity: 2, count: 1}, answers[:], ends[:])
+        report: DispatchReport = try Dispatch::run(catalog, catalog.revision, expert, undeclared(effects[:]), Allowance{}, CaseTable{values: values[:], arity: 2, count: 1}, answers[:], ends[:])
         return (answers[0].number, report.calls)
 
 # Four experts and seven composites, each of what was there before.

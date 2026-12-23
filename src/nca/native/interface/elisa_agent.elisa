@@ -331,6 +331,8 @@ module AgentInterface:
                 318: "the experts were chosen under another revision"
                 319: "an allowance is no number from nought on"
                 320: "an expert gives way only once, and to another that takes as many values"
+                321: "a step names an operation that was not given out"
+                322: "composites stand within one another too deep"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

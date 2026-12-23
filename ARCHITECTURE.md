@@ -514,9 +514,12 @@ one by one, so the answers, what was spent and where a run stopped are the same 
 `Catalogs` in [`runtime/expert_catalog.elisa.inc`](src/nca/native/runtime/expert_catalog.elisa.inc) holds the experts. A
 composite is a list of steps that ask an expert, do work of the composite's own, decide where to go on, or end the case.
 Steps lead only forward, so no composite runs forever, and `compose` refuses a value that some way to its use has not
-made. An Elisa program handles the effect `ExpertHost` to say how its experts run.
-[`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native libraries, and C
-programs pass a function (`elisa_agent_dispatch.elisa`).
+made. It also refuses composites more than 64 deep within one another, since a run follows them by calls of its own, and
+work under a number that `Catalogs::operation` did not give out. An Elisa program handles the effect `ExpertHost` to say
+how its experts run. [`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native
+libraries. A program that does composites' own work beside libraries handles the effect itself and calls `Native::asked` for
+the libraries, as `tests/native/library_work.elisa` does. C programs pass a function (`elisa_agent_dispatch.elisa`).
+Public modules reach all of this through `public/internal_dispatching.elisa`.
 
 **Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`

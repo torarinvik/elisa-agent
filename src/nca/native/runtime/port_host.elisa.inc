@@ -29,7 +29,7 @@ error PortError:
     Unavailable(expert: ExpertNumber)
     # An answer may have this many bytes, and there is less room for each.
     Room(needed: i64)
-    # A composite has work of its own, which no library does.
+    # A composite has work of its own, and the caller does none.
     Unhosted(expert: ExpertNumber)
     # A library is no text without zero bytes, its version is none, or its answers have no room.
     Library
@@ -42,18 +42,19 @@ struct ByteValues:
     bytes: mutable darray[u8]
     bounds: mutable darray[i64]
 
-# What a run works with: the values, the open library of each expert that it may ask, and which value answers each case.
+# Where the values of a library's ports begin and end while it is asked.
+struct PortRoom:
+    starts: mutable darray[i64]
+    stops: mutable darray[i64]
+
+# What a run works with: the values and the open library of each expert that it may ask.
 struct PortRun:
     values: mutable ByteValues
     steps: darray[BoundStep?]
-    answers: mutable darray[ValueNumber]
+    room: mutable PortRoom
 
 extend Native:
     private:
-        struct PortRoom:
-            starts: mutable darray[i64]
-            stops: mutable darray[i64]
-
         def used(values: ByteValues&) -> i64 can[Abort.Panic]:
             values.bounds[values.bounds.count - 1]
 
@@ -82,24 +83,25 @@ extend Native:
             values.bounds.push(used(values) + reply.length)
             ValueNumber{number: value_count(values) - 1}
 
-        handler static PortHost(ports: PortTable&, steps: view[BoundStep?], values: mutable ByteValues&, room: mutable PortRoom&) for ExpertHost:
+        handler static PortHost(ports: PortTable&, port_run: mutable PortRun&) for ExpertHost:
             def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
-                if steps[expert.number] is step:
-                    for case in 0..<cases.count:
-                        answer: ValueNumber = get port_answer(port_reply(step, ports.capacities[expert.number], cases.values[case * cases.arity:(case + 1) * cases.arity], values, room), values) else return case
-                        answers[case] <- answer
-                    return cases.count
-                0
+                asked_library(ports, port_run, expert, cases, answers)
 
-            # Composites with work of their own are refused before a run.
+            # `prepared` refuses composites with work of their own unless the caller handles `ExpertHost` itself.
             def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64:
                 0
 
             def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64:
                 0
 
-        # Opens the libraries of an expert and of all that it calls.
-        def open_steps(dispatcher: ExpertDispatcher&, expert: ExpertNumber, steps: darray[BoundStep?]) -> darray[BoundStep?] error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+        def asked_library(ports: PortTable&, run: mutable PortRun&, expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            step: BoundStep = get run.steps[expert.number] else return 0
+            for case in 0..<cases.count |run, answers|:
+                answers[case] <- get port_answer(port_reply(step, ports.capacities[expert.number], cases.values[case * cases.arity:(case + 1) * cases.arity], &run.values, &run.room), &run.values) else return case
+            cases.count
+
+        # Opens the libraries of an expert and of all that it calls. `works` says that the caller does composites' own work.
+        def open_steps(dispatcher: ExpertDispatcher&, expert: ExpertNumber, works: bool, steps: darray[BoundStep?]) -> darray[BoundStep?] error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
             entry: InstalledExpert = dispatcher.catalog.experts[expert.number]
             return steps if entry.steps == 0 and steps[expert.number] != null
             if entry.steps == 0:
@@ -108,9 +110,9 @@ extend Native:
                 opened
             else:
                 for step in dispatcher.catalog.steps[entry.first_step:entry.first_step + entry.steps] |opened: darray[BoundStep?] = steps| -> opened:
-                    raise PortError.Unhosted(expert) if step.kind == StepKind.Own or step.kind == StepKind.Branch
+                    raise PortError.Unhosted(expert) if not works and (step.kind == StepKind.Own or step.kind == StepKind.Branch)
                     if step.kind == StepKind.Call:
-                        opened <- (try open_steps(dispatcher, ExpertNumber{number: step.number}, opened) can Global{Read,Write})
+                        opened <- (try open_steps(dispatcher, ExpertNumber{number: step.number}, works, opened) can Global{Read,Write})
 
         def library_step(ports: PortTable&, expert: ExpertNumber) -> BoundStep error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
             path: cstr = (&ports.paths[ports.path_starts[expert.number]]).cast[cstr] can Unsafe.PointerCast
@@ -174,27 +176,49 @@ extend Native:
             path.len > 0 and version >= 1 and version <= 2 and capacity > 0 and not (any byte in path where byte == 0)
 
         # Opens the libraries that a run needs, once `Dispatch::permitted` allows it. Each of `count` cases has an equal share
-        # of `output` bytes for its answer.
-        def prepared(dispatcher: ExpertDispatcher&, experts: view[ExpertNumber], payload: view[u8], byte_ends: view[i64], count: usize, output: usize) -> PortRun error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+        # of `output` bytes for its answer. Composites with work of their own are refused unless the caller `works`: it then
+        # handles `ExpertHost` itself with a run of this kind, asking `asked` for experts, and reads and keeps the values of its
+        # own work with `value_bytes` and `value_kept`.
+        def prepared(dispatcher: ExpertDispatcher&, experts: view[ExpertNumber], works: bool, payload: view[u8], byte_ends: view[i64], count: usize, output: usize) -> PortRun error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
             values: ByteValues = try byte_values(payload, byte_ends)
             try room_checked(dispatcher, experts, &values, count, output)
             steps: darray[BoundStep?] =
                 for expert in experts |steps: darray[BoundStep?] = [null for _ in dispatcher.catalog.experts]| -> steps:
-                    steps <- (try open_steps(dispatcher, expert, steps) can Global{Read,Write})
-            PortRun{values: values, steps: steps, answers: [ValueNumber{number: -1} for _ in 0..<count]}
+                    steps <- (try open_steps(dispatcher, expert, works, steps) can Global{Read,Write})
+            PortRun{values: values, steps: steps, room: PortRoom{starts: [0 for _ in 0..<most_ports(&dispatcher.catalog)], stops: [0 for _ in 0..<most_ports(&dispatcher.catalog)]}}
+
+        # The numbers of the values that the cases were given.
+        def given_values(run: PortRun&) -> darray[ValueNumber] can[Memory.Allocate, Abort.Panic]:
+            [ValueNumber{number: number} for number in 0..<value_count(&run.values)]
+
+        # `ExpertHost.run` for an expert in a library.
+        def asked(dispatcher: ExpertDispatcher&, run: mutable PortRun&, expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            asked_library(&dispatcher.ports, run, expert, cases, answers)
+
+        # The bytes of a value, until another is kept.
+        def value_bytes[@storage](run: PortRun& @storage, value: ValueNumber) -> view[u8] @storage can[Abort.Panic]:
+            run.values.bytes[run.values.bounds[value.number]:run.values.bounds[value.number + 1]]
+
+        # Keeps a value of the caller's among those of the run.
+        def value_kept(run: mutable PortRun&, bytes: view[u8]) -> ValueNumber can[Memory.Allocate, Abort.Panic]:
+            _ = |run|
+                first: i64 = room_for(&run.values, bytes.len.i64())
+                for place, byte in bytes.enumerate() |run|:
+                    run.values.bytes[first + place.i64()] <- byte
+                run.values.bounds.push(first + bytes.len.i64())
+            ValueNumber{number: value_count(&run.values) - 1}
 
         # Runs an expert of its own on each case, or the only one on all of them.
-        def dispatched(dispatcher: ExpertDispatcher&, revision: i64, experts: view[ExpertNumber], granted: DeclaredEffects, allowed: Allowance, run: mutable PortRun&, value_ends: view[i64], ends: mutable view[CaseEnd]) -> DispatchReport error[DispatchError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise DispatchError.Shape if run.answers.count != ends.len
-            numbers: darray[ValueNumber] = [ValueNumber{number: number} for number in 0..<value_count(&run.values)]
-            room: mutable PortRoom = PortRoom{starts: [0 for _ in 0..<most_ports(&dispatcher.catalog)], stops: [0 for _ in 0..<most_ports(&dispatcher.catalog)]}
-            can ExpertHost with PortHost(&dispatcher.ports, run.steps[:], &run.values, &room):
-                return try Dispatch::run_cases(&dispatcher.catalog, revision, experts, granted, allowed, numbers[:], value_ends, run.answers[:], ends)
+        def dispatched(dispatcher: ExpertDispatcher&, revision: i64, experts: view[ExpertNumber], granted: DeclaredEffects, allowed: Allowance, run: mutable PortRun&, value_ends: view[i64], answers: mutable view[ValueNumber], ends: mutable view[CaseEnd]) -> DispatchReport error[DispatchError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise DispatchError.Shape if answers.len != ends.len
+            values: darray[ValueNumber] = given_values(run)
+            can ExpertHost with PortHost(&dispatcher.ports, run):
+                return try Dispatch::run_cases(&dispatcher.catalog, revision, experts, granted, allowed, values[:], value_ends, answers, ends)
 
         # Writes the answers of a run and lets go of what its experts hold. Fails where one does not let go.
-        def finished(run: PortRun&, output: mutable view[u8], lengths: mutable view[i64]) -> void error[PortError] can[Abort.Panic, Global{Read,Write}]:
-            requires lengths.len == run.answers.count
-            written_answers(&run.values, run.answers[:], output, lengths)
+        def finished(run: PortRun&, answers: view[ValueNumber], output: mutable view[u8], lengths: mutable view[i64]) -> void error[PortError] can[Abort.Panic, Global{Read,Write}]:
+            requires lengths.len == answers.len
+            written_answers(&run.values, answers, output, lengths)
             raise PortError.ReleaseFailed if not (settled() can Global{Read,Write})
 
     private:
