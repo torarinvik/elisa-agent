@@ -2,14 +2,14 @@
 judged by their parts (§57) as plain Python, which the native forms are compared with."""
 
 from collections import Counter
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Collection, Hashable, Iterator, Mapping, Sequence
 from itertools import permutations, product
 from math import prod
 from random import Random
 from typing import Any
 
 from nca.learning.anchors import Probe, beside, toward
-from nca.learning.correspondence import Doubt, Structure, readings
+from nca.learning.correspondence import Doubt, Structure
 from nca.learning.wholes import Whole
 
 
@@ -68,6 +68,18 @@ def reference_renaming(first: Structure, second: Structure) -> tuple[int, ...] |
     return tuple(paired[part] for part in range(len(mine))) if pair(0) else None
 
 
+def _joins(joins: Collection[tuple[int, int]]) -> set[tuple[int, int]]:
+    return {(min(join), max(join)) for join in joins}
+
+
+def reference_readings(structure: Structure, doubts: Sequence[Doubt]) -> Iterator[Structure]:
+    """The structures a structure read with doubts may be: the joins no doubt names with one way of each doubt."""
+    marks, joins = structure
+    sure = _joins(joins) - {join for doubt in doubts for way in doubt for join in _joins(way)}
+    for chosen in product(*doubts):
+        yield marks, sorted(sure.union(*map(_joins, chosen)))
+
+
 def reference_may_be_alike(first: Structure, second: Structure, mine: Sequence[Doubt] = (), theirs: Sequence[Doubt] = (),
                  most: int = 20_000) -> bool:
     def tally(structure: Structure) -> tuple[int, ...]:
@@ -75,7 +87,7 @@ def reference_may_be_alike(first: Structure, second: Structure, mine: Sequence[D
         return tuple(sorted(met[part] for part in range(len(structure[0]))))
 
     def ways(structure: Structure, doubts: Sequence[Doubt]) -> list[Structure]:
-        return list(readings(structure, doubts)) if prod(map(len, doubts)) <= most else [structure]
+        return list(reference_readings(structure, doubts)) if prod(map(len, doubts)) <= most else [structure]
 
     if len(first[0]) != len(second[0]):
         return False

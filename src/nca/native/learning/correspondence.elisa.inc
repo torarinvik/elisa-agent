@@ -206,10 +206,12 @@ module Correspondence:
                 continue if any doubted in 0..<doubts.joins.len / 2 where (doubts.joins[2 * doubted] == joins[2 * join] and doubts.joins[2 * doubted + 1] == joins[2 * join + 1]) or (doubts.joins[2 * doubted] == joins[2 * join + 1] and doubts.joins[2 * doubted + 1] == joins[2 * join])
                 kept.extend(joins[2 * join:2 * join + 2])
 
-        # Reading `number` of a structure: the joins that are sure with one way of each doubt.
+        # Reading `number` of a structure: the joins that are sure with one way of each doubt. The next number takes the next
+        # way of the last doubt.
         def read_as(marks: view[i64], certain: view[i64], doubts: StructureDoubts&, number: i64) -> JoinedParts can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
             joins: darray[i64] =
-                for doubt in 0..<doubts.doubts.len |joins: darray[i64] = certain.clone(), left: i64 = number| -> joins:
+                for back in 0..<doubts.doubts.len |joins: darray[i64] = certain.clone(), left: i64 = number| -> joins:
+                    doubt: usize = doubts.doubts.len - 1 - back
                     joins.extend(way_joins(doubts, (doubts.doubts[doubt] - ways_of(doubts, doubt) + left % ways_of(doubts, doubt)).usize()))
                     left <- left / ways_of(doubts, doubt)
             joined(marks, joins[:])
@@ -243,6 +245,23 @@ module Correspondence:
         def renaming(first: GivenStructure&, second: GivenStructure&) -> darray[i64]? error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
             raise StructureError.Shape if not joins_whole(first.joins, first.marks.len) or not joins_whole(second.joins, second.marks.len)
             renamed(joined(first.marks, first.joins), joined(second.marks, second.joins))
+
+        # How many readings a structure has, or the largest number where they are more.
+        def readings(given: GivenStructure&, doubts: StructureDoubts&) -> i64 error[StructureError] can[Abort.Panic]:
+            raise StructureError.Shape if not joins_whole(given.joins, given.marks.len) or not doubts_whole(doubts, given.marks.len)
+            count: i64 = reading_count(doubts, Largest)
+            count if count >= 0 else Largest
+
+        # The joins of reading `number`, each once with the lower part first, in order.
+        def reading(given: GivenStructure&, doubts: StructureDoubts&, number: i64) -> darray[i64] error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            raise StructureError.Shape if number < 0 or number >= try readings(given, doubts)
+            read: JoinedParts = read_as(given.marks, sure(given.joins, doubts)[:], doubts, number)
+            for part in 0..<given.marks.len |joins: darray[i64] = []| -> joins:
+                for other in neighbours(&read, part) |joins|:
+                    continue if other < part.i64()
+                    joins.extend([part.i64(), other])
+
+        const Largest: i64 = 0x7fffffffffffffff
 
         # Whether some reading of the first structure is the same as some reading of the second. One with more than
         # `most` readings is taken as it was given.
