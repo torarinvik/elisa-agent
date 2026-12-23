@@ -882,9 +882,9 @@ def test_band_changes_accepts_integer_reference_arrays(dtype: Any) -> None:
 
 
 @pytest.mark.parametrize("log_factor", [0.0, 0.1, 1e-8])
-def test_native_tail_search_matches_reference_at_rounding_boundaries(
-        log_factor: float,
-        monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_tail_search_is_right_within_rounding_at_the_boundaries(log_factor: float) -> None:
+    """Where a tail equals the slack but for its last digits, either side of it may be chosen: systems round the
+    logarithm of a factorial differently."""
     if getattr(decoding._NATIVE, "initial_band_changes_scaled", None) is None:
         pytest.skip("native band tail search is not built")
     for length in (2, 3, 10, 50):
@@ -899,11 +899,11 @@ def test_native_tail_search_matches_reference_at_rounding_boundaries(
                               math.nextafter(threshold, 1.0)):
                     if not 0 < slack < 1:
                         continue
-                    actual = decoding._initial_band_changes(log_off, slack, length, log_factor)
-                    with monkeypatch.context() as patch:
-                        patch.setattr(decoding, "_NATIVE", None)
-                        expected = decoding._initial_band_changes(log_off, slack, length, log_factor)
-                    assert actual == expected
+                    found = decoding._initial_band_changes(log_off, slack, length, log_factor)
+                    tails = [decoding._band_log_tail(log_off, tried, log_factor) for tried in range(1, found + 1)]
+                    rounding = 1e-15 * (found * abs(log_off) + math.lgamma(found + 1) + log_factor + 1)
+                    assert found > length or tails[-1] <= math.log(slack) + rounding
+                    assert all(tail > math.log(slack) - rounding for tail in tails[:-1])
 
 
 def test_native_tail_search_matches_linear_reference(monkeypatch: pytest.MonkeyPatch) -> None:
