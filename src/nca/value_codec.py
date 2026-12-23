@@ -1,9 +1,17 @@
 """Faithful immutable scalar/tuple values in canonical model data (§36.11)."""
 
-from collections.abc import Hashable
+from collections.abc import Hashable, Mapping
 from typing import Any
 
 from nca.objects import Json, canonical
+
+REFUSED: Mapping[str, tuple[type[Exception], str]] = {
+    "Unsupported": (TypeError, "model values must be JSON scalars or tuples"),
+    "Infinite": (ValueError, "canonical encoding needs finite numbers"),
+    "Deep": (RecursionError, "tuples lie in one another too deeply")}
+"""What is raised for each reason of the kernel's not to write a value."""
+KINDS = str, int, float, bool, type(None), tuple
+"""The types of the values that are kept, in the order in which the kernel knows them."""
 
 
 def encode_value(value: Any) -> Json:

@@ -50,7 +50,7 @@ module Joining:
         # At most `most` words, the shortest first and those of one length in the order of their statements. No more than
         # `reach` ways are followed.
         def words(ones: view[i64], twos: view[i64], first: i64, last: i64, most: i64, reach: i64) -> NumberRows error[RelationError] can[Memory.Allocate, Abort.Panic]:
-            raise RelationError.Malformed if ones.len != twos.len or first < 0 or last < 0
+            raise RelationError.Malformed if ones.len != twos.len or first < 0 or last < 0 or most < 0 or reach < 0
             raise RelationError.Malformed if any statement in 0..<ones.len where ones[statement] < 0 or twos[statement] < 0
             joins: ChainTable =
                 for statement in 0..<ones.len.i64() |joins: ChainTable = Chains::empty()| -> joins:

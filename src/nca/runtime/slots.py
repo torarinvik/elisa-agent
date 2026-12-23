@@ -298,7 +298,7 @@ class SlotPrograms:
             raise ValueError("give one batch of observations to each request")
         intermediate = capacity if intermediate_capacity is None else intermediate_capacity
         _counts(steps, capacity, budget, intermediate)
-        if self.statuses.count(0) != len(self.statuses):
+        if any(self.statuses):
             for index in range(len(self)):
                 self._span(index)
         count = len(self)
