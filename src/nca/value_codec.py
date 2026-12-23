@@ -11,10 +11,12 @@ REFUSED: Mapping[str, tuple[type[Exception], str]] = {
     "Infinite": (ValueError, "canonical encoding needs finite numbers"),
     "Deep": (RecursionError, "tuples lie in one another too deeply")}
 """What is raised for each reason of the kernel's not to write a value."""
-_UNREADABLE = {**REFUSED, "Unsupported": (ValueError, "invalid encoded model value")}
+UNREADABLE: Mapping[str, tuple[type[Exception], str]] = {**REFUSED, "Unsupported": (ValueError, "invalid encoded model value")}
+"""What is raised for each reason not to read one."""
 KINDS = str, int, float, bool, type(None), tuple
 """The types of the values that are kept, in the order in which the kernel knows them."""
-_STORED = (*KINDS, dict, list)
+STORED = (*KINDS, dict, list)
+"""Those types, and after them the ones that stored values have."""
 
 
 def encode_value(value: Any) -> Json:
@@ -25,7 +27,7 @@ def encode_value(value: Any) -> Json:
 def encode_values(values: Iterable[Any]) -> list[Json]:
     """What ``encode_value`` makes of each value."""
     stored: list[Json] = []
-    _called("store", REFUSED, tuple(values), _STORED, stored)
+    _called("store", REFUSED, tuple(values), STORED, stored)
     return stored
 
 
@@ -37,7 +39,7 @@ def decode_value(data: Json) -> Hashable:
 def decode_values(data: Iterable[Json]) -> list[Hashable]:
     """What ``decode_value`` makes of each stored value."""
     values: list[Hashable] = []
-    _called("restore", _UNREADABLE, tuple(data), _STORED, values)
+    _called("restore", UNREADABLE, tuple(data), STORED, values)
     return values
 
 

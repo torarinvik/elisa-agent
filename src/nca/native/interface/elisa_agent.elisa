@@ -66,7 +66,8 @@ and choosing among them.
 
 Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
 learner, until it is closed, and for expert libraries it has loaded,
-as many as `experts_keep` allows. It keeps no other open file. A store
+as many as `experts_keep` allows, 64 at first. A library whose file is replaced goes on running as it was until it
+closes: `experts_keep` with 0 closes all, and the next call opens the new file. No other file is kept open. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
 elements, borrowed for the call only. A written array must not overlap another
@@ -280,6 +281,9 @@ module AgentInterface:
                 225: "there are more prototypes, or more products of numbers, than allowed"
                 226: "no finite solution of least squares was found"
                 227: "a name is that of another hypothesis, or a test showed another outcome before"
+                228: "a learned part is made of itself, or a node of a tree has two parents or leads back"
+                229: "a table of a tree has no nodes or asks a feature that there is not"
+                230: "a number of the rule by which signs are learned, a hold or a first belief is out of range"
                 240: "no invocation is left to the run"
                 241: "what is left to the run does not pay for the expert"
                 242: "the plan reads an input that is not there"

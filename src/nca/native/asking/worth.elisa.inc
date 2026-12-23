@@ -12,6 +12,8 @@ error AskingError:
     Shape
     # A place, an option, a chance, a share or a count is out of range.
     Setting
+    # An asking that was recorded has no charge.
+    Charge
 
 struct AskingRecord:
     bands: usize

@@ -1,14 +1,15 @@
 """Asking while unsure as a concept of the thinking frame, and the record that grows by it (§76.13, §76.14)."""
 from __future__ import annotations
 
-import math
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from array import array
+from collections.abc import Hashable, Mapping
 
 import numpy as np
 
+from nca import native
 from nca.abi import Request
-from nca.asking.readings import Promise, Sureness, Trust
-from nca.asking.record import OVER, Askings, Inquiry, Worth
+from nca.asking.readings import Promise, Reading, Sureness, Trust
+from nca.asking.record import LIMIT, OVER, Askings, Inquiry, Worth, refusing, uses_of
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion
 
@@ -38,47 +39,47 @@ class Learning:
             raise ValueError("tries must be a nonnegative number of askings")
         if type(every) is not int or every < 1:
             raise ValueError("the worth is worked out again after a positive number of askings")
-        if limit and (not isinstance(charge, Mapping) or any(not rate >= 0.0 or asking not in charge for asking, rate in limit.items())):
+        if limit and not (isinstance(charge, Mapping) and limit.keys() <= charge.keys()):
             raise ValueError("a limited asking needs its own charge and a limit that is not negative")
         if not step > 0.0:
             raise ValueError("the price moves by a positive step")
         self.askings, self.charge, self.tries, self.every, self.sure = askings, charge, tries, every, sure
-        self.limit, self.step, self.told = dict(limit or {}), float(step), told
-        self.price: dict[Hashable, float] = dict.fromkeys(self.limit, 0.0)
-        self._made: dict[Hashable, int] = dict.fromkeys(self.limit, 0)
-        self._open = False
-        self.read: Callable[[np.ndarray], np.ndarray] | None = None
-        self._worth, self._at = self._worked(), askings.noted
+        self.limit, self.step, self.told, self.kernel = dict(limit or {}), float(step), told, askings.kernel
+        self.uses = uses_of(askings, charge, tries, every, self.step, told)
+        try:
+            self.kernel.set_shares(self.uses, askings.numbers, LIMIT, self.limit)
+        except self.kernel.AskerError as error:
+            raise ValueError("a limited asking needs its own charge and a limit that is not negative") from error
+        self.read: Reading | None = None
+        self._worth = self._worked()
+
+    @property
+    def price(self) -> dict[Hashable, float]:
+        """What is added to the charge of each limited asking now."""
+        return {asking: self.kernel.asking_price(self.uses, self.askings.numbers, asking) for asking in self.limit}
 
     def _worked(self) -> Worth:
         self.read = None if self.sure is None else self.sure.reading()  # one reading for the worth and the answers
-        return Worth(self.askings, self.charge, self.read, self.price, told=self.told)
+        return Worth(self.askings, self.charge, self.read, self.price, told=self.told, uses=self.uses)
 
     def begun(self) -> None:
         """An inquiry begins: the prices move by what the last one made of each limited asking."""
-        if self._open:
-            for asking, rate in self.limit.items():
-                self.price[asking] = max(0.0, self.price[asking] + self.step * (self._made[asking] - rate))
-                self._made[asking] = 0
-        self._open = True
+        self.kernel.begin_inquiry(self.uses)
 
     def made(self, asking: Hashable) -> None:
         """An asking was made and served in the inquiry in hand."""
-        if asking in self._made:
-            self._made[asking] += 1
+        self.kernel.make_asking(self.uses, self.askings.numbers, asking)
 
     @property
     def worth(self) -> Worth:
-        if self.askings.noted - self._at >= self.every:
-            self._worth, self._at = self._worked(), self.askings.noted
+        if self.kernel.is_due(self.uses, self.askings.book):
+            self._worth = self._worked()
         return self._worth
 
     def untried(self, place: Hashable, chance: float, asking: Hashable) -> bool:
         """Whether ``asking`` is still to be tried at ``place`` with the best chance at ``chance``."""
-        tries = self.tries.get(asking, 0) if isinstance(self.tries, Mapping) else self.tries
-        if tries > 0 and self.told is not None:
-            tries = max(tries, math.isqrt(int(self.askings.visits(place, chance))))
-        return tries > 0 and self.askings.seen(place, chance, asking) < tries
+        with refusing(self.kernel):
+            return self.kernel.is_untried(self.uses, self.askings.book, self.askings.numbers, place, chance, asking)
 
 
 class Unsure:
@@ -112,86 +113,65 @@ class Unsure:
     def __init__(self, inquiry: Inquiry, worth: Worth | Learning, cost: float = 0.0, trust: Trust | None = None,
                  promise: Promise | None = None) -> None:
         self.inquiry, self.worth, self.cost, self.trust, self.promise = inquiry, worth, cost, trust, promise
-        self._left: float | None = None  # the share left after the charges of the askings served so far
-        self._stood: tuple[Hashable, float] | None = None  # where the inquiry last stood, and its best chance
-        self._asked: tuple[Hashable, Request, Hashable, float, int, int] | None = None
-        self._tossed = trust is not None and trust.tossed()
-        self._passed: list[Mapping[Hashable, Sequence[float]]] = []
+        self._kernel = native.required("asking")
+        self._promised = self._kernel.open_promise() if promise is None else promise.book
+        self._stood: tuple[Hashable] | None = None  # the place where the inquiry last stood
+        self._asked: tuple[Hashable, Request, Hashable] | None = None  # the asking, its request and the place it was made at
+        self._state = self._kernel.open_inquiry(trust is not None and trust.tossed(), isinstance(worth, Learning))
         if isinstance(worth, Learning):
             worth.begun()
 
     def judged(self, paid: float) -> None:
         """The answer given where the inquiry last stood was paid the share ``paid``."""
         if isinstance(self.worth, Learning) and self._stood is not None:
-            self.worth.askings.judged(*self._stood, paid)
+            askings = self.worth.askings
+            with refusing(self._kernel):
+                self._kernel.judge_inquiry(self._state, askings.book, askings.numbers, *self._stood, paid)
 
     def over(self, paid: float = 0.0) -> None:
         """The inquiry ended while an asking was being served, with the share ``paid`` had."""
         if isinstance(self.worth, Learning) and self._asked is not None:
-            self.worth.askings.note(self._asked[2], self._asked[3], self._asked[0], OVER, paid)
-            self.worth.askings.judged(OVER, paid, paid)
-            self.worth.made(self._asked[0])
+            askings, (asking, _, place) = self.worth.askings, self._asked
+            with refusing(self._kernel):
+                self._kernel.end_inquiry(self._state, self.worth.uses, askings.book, askings.numbers, place, asking, OVER, paid)
         self._asked = None
 
+    def _served(self, memory: WorkingMemory) -> tuple[Hashable, Hashable] | None:
+        """The place and the asking whose answer the memory now has, once the inquiry has taken it."""
+        asked, self._asked = self._asked, None
+        if asked is None or asked[1].type_id not in memory.scratch:
+            return None
+        asking, request, place = asked
+        answer = memory.scratch.read(request.type_id)
+        self.inquiry.take(asking, answer)
+        memory.scratch.drop(request.type_id)
+        return None if answer is None else (place, asking)
+
     def think(self, memory: WorkingMemory) -> Opinion:
-        learning = self.worth if isinstance(self.worth, Learning) else None
-        answered = None
-        if self._asked is not None and self._asked[1].type_id in memory.scratch:
-            asking, request, place, before, held, among = self._asked
-            answer = memory.scratch.read(request.type_id)
-            self.inquiry.take(asking, answer)
-            memory.scratch.drop(request.type_id)
-            answered = (place, before, asking, held, among) if answer is not None else None
-        self._asked = None
-        standing = self.inquiry.standing()
-        chances = [float(chance) for chance in standing.chances]
-        if self.trust is not None and standing.said is not None:
-            if answered is not None and answered[2] == self.trust.namer and self.trust.namer in standing.said:
-                named = int(np.argmax(standing.said[self.trust.namer]))
-                for said in (self._passed if self._tossed else self._passed[-1:]):
-                    self.trust.note(said, named)
-            self._passed.append(standing.said)
-            chances = self.trust.chances(standing.said)
-        hypotheses = list(range(len(chances)) if standing.hypotheses is None else standing.hypotheses)
-        if not chances or len(hypotheses) != len(chances):
-            raise ValueError("a standing needs one chance for each of at least one answer")
-        best = max(chances)
-        self._stood = (standing.place, best)
-        if learning is not None and answered is not None:
-            place, before, asking, held, among = answered
-            learning.askings.note(place, before, asking, standing.place, best)
-            learning.made(asking)
-            if learning.sure is not None and among == len(chances) > 1:
-                learning.sure.note(before, chances[held])
-        worth = self.worth if learning is None else learning.worth
-        offer = worth.offer(standing.place, best, standing.open)
-        offers = [] if offer is None else [offer]
-        forced = self._tossed
-        if learning is not None:
-            untried = [asking for asking in standing.open if learning.untried(standing.place, best, asking)]
-            if untried:  # the one recorded least there is tried first
-                asking = min(untried, key=lambda one: learning.askings.seen(standing.place, best, one))
-                offers, forced = [(1.0, asking)], True
-        shown = chances if worth.read is None else [float(chance) for chance in worth.read(np.array(chances))]
-        held = worth.answer(standing.place, best)  # the best answer at what answering here is had (§76.20)
-        shown = [min(chance, held) for chance in shown]
-        shown[chances.index(best)] = held
-        if self._tossed and self.trust.namer in standing.open and all(value <= max(shown) for value, _ in offers):
-            offers = [(1.0, self.trust.namer)]  # an inquiry the coin chose is named before it is answered
-        if self.promise is not None:
-            if self._left is None:
-                self._left = 1.0
-                self.promise.begun(worth.had(standing.place, best))
-            elif answered is not None:
-                self._left *= 1.0 - worth.charged(answered[2])
-            if forced:
-                self.promise.void()
-            self.promise.holds(max(shown) * self._left)
-        if offers:
-            value, asking = max(offers, key=lambda offer: offer[0])
-            self._asked = (asking, standing.open[asking], standing.place, best, chances.index(best), len(chances))
-        chances = list(shown)
-        if offers:
-            chances.append(value)
-            hypotheses.append(standing.open[asking])
-        return Opinion(chances, hypotheses)
+        served, learning = self._served(memory), self.worth if isinstance(self.worth, Learning) else None
+        standing, trust, kernel = self.inquiry.standing(), self.trust, self._kernel
+        with refusing(kernel):
+            if trust is None or standing.said is None:
+                chances = array("d", standing.chances)
+            else:
+                chances = array("d", kernel.hear_sources(self._state, trust.book, trust.numbers, tuple(standing.said),
+                                                         tuple(standing.said.values()), served is not None and served[1] == trust.namer))
+            hypotheses = list(range(len(chances)) if standing.hypotheses is None else standing.hypotheses)
+            if not chances or len(hypotheses) != len(chances):
+                raise ValueError("a standing needs one chance for each of at least one answer")
+            if learning is not None and served is not None:
+                kernel.arrive(self._state, learning.uses, learning.askings.book, learning.askings.numbers, *served, standing.place, chances)
+                if learning.sure is not None:
+                    kernel.follow(self._state, learning.sure.book, chances)
+            worth = self.worth if learning is None else learning.worth
+            askings, open_here, shown = worth.askings, tuple(standing.open), array("d", chances)
+            readings = chances if worth.read is None else np.ascontiguousarray(worth.read(np.array(chances)), dtype=np.float64)
+            namer = open_here.index(trust.namer) if trust is not None and trust.namer in standing.open else -1
+            taken = kernel.decide(self._state, worth.uses, worth.worths, askings.book, self._promised, askings.numbers, standing.place,
+                                  open_here, () if served is None else served[1:], namer, chances, readings, shown)
+        self._stood = (standing.place,)
+        if taken["choice"] < 0:
+            return Opinion(shown.tolist(), hypotheses)
+        asking = open_here[taken["choice"]]
+        self._asked = (asking, standing.open[asking], standing.place)
+        return Opinion([*shown, taken["worth"]], [*hypotheses, standing.open[asking]])

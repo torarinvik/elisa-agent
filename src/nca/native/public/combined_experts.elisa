@@ -1,0 +1,37 @@
+"""
+What an expert that is made of others costs, how often it calls its slots and what it may do besides answering, from what its
+parts declare (THEORY §20.3, §28.5). Its identity, contract and entry points are its maker's to say.
+
+The parts have the slots of the whole or none of their own, and each runs once in an invocation. Nothing is assumed that a
+part leaves out: where one with slots declares no calls, the whole declares none, and where one declares no effects, neither
+does the whole.
+"""
+include "../abi/manifest.elisa"
+
+module CombinedExperts:
+    public:
+        # The costs of an expert with `slots` slots that runs each of `parts` once and spends `overhead` besides. Expected
+        # calls are those that a part declares, or else its worst case, and null where a part declares neither.
+        def costs(parts: view[ExpertManifest], slots: usize, overhead: f64) -> ManifestCosts can[Memory.Allocate, Abort.Panic]:
+            requires all part in parts where part.contract.slots.count == 0 or part.contract.slots.count == slots
+            cost: f64 = (sum + part.costs.cost for part in parts with sum: f64 = 0.0)
+            ManifestCosts{cost: cost + overhead, calls: get total(parts, slots, false) else [], expected: total(parts, slots, true)}
+
+        # What any of the parts may do, each effect once, in the order in which the parts name them.
+        def effects(parts: view[ExpertManifest]) -> darray[sview]? can[Memory.Allocate, Abort.Panic]:
+            for part in parts |found: darray[sview] = []| -> found:
+                for effect in (get part.effects else return null) |found|:
+                    found.push(effect) if not (any known in found where known == effect)
+
+    private:
+        # The calls to each slot by all parts together, or null where a part with slots does not say.
+        def total(parts: view[ExpertManifest], slots: usize, expected: bool) -> darray[ManifestCalls]? can[Memory.Allocate, Abort.Panic]:
+            for part in parts |sums: darray[ManifestCalls] = [ManifestCalls{fixed: 0.0, per_element: 0.0} for _ in 0..<slots]| -> sums:
+                continue if part.contract.slots.count == 0
+                calls: darray[ManifestCalls] = declared(part.costs, expected)
+                return null if calls.count != slots
+                for slot, counted in calls.enumerate() |sums|:
+                    sums[slot] <- ManifestCalls{fixed: sums[slot].fixed + counted.fixed, per_element: sums[slot].per_element + counted.per_element}
+
+        def declared(costs: ManifestCosts, expected: bool) -> darray[ManifestCalls]:
+            (get costs.expected else costs.calls) if expected else costs.calls

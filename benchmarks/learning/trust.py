@@ -1,6 +1,6 @@
 """Refit how far each source's word is believed over the names an asker has kept (§76.17).
 
-Run with ``benchmarks/episode_cpu.py learning.trust:fitting --kernel episodes
+Run with ``benchmarks/episode_cpu.py learning.trust:fitting --kernel asking
 --entry fit_trust`` and ``PYTHONPATH`` naming the ``benchmarks`` folder.
 ``fitting`` keeps 1,024 names from six sources over four answers, each source
 speaking at a standing with chance 0.7, and refits from where the last fit

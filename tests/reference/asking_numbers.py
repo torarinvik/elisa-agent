@@ -1,4 +1,4 @@
-"""The Python reference of the native asking kernel, used where the kernel is not built or disabled.
+"""The numbers of recorded askings as they were worked out in Python, to compare the ``asking`` kernel with.
 
 Its functions take what the kernel's take: flat tables, with places, options and ways as numbers in the order they
 were first recorded. An option is one asking at one place, and a way is an option with a place it led to. The

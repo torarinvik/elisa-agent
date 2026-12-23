@@ -8,15 +8,13 @@ module ExpertLibraries:
         # the library's initialisers. It is closed again, and nothing of it is kept.
         def confirmed(path: darray[u8], expert: ArtifactObject&) -> darray[u8] error[PackageError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires path.count > 0 and path[path.count - 1] == 0
-            handle: void& = get open_library((&path[0]).cast[cstr], NowAndLocal) else raise PackageError.Library
+            handle: void& = get open_library((&path[0]).cast[cstr]) else raise PackageError.Library
             defer block:
                 _ = close_library(handle)
             raise PackageError.Manifest if not (try described_by(handle, expert))
             path
 
     private:
-        # RTLD_NOW alone: symbols resolve at once and, unless the platform says otherwise, stay the library's own.
-        const NowAndLocal: i32 = 2
         # Room for a manifest before a library is asked again with as much as it needs.
         const Room: usize = 4096
 
