@@ -1,17 +1,19 @@
 """Acting on what is believed (THEORY §89): looking, branching plans, forecasts, waypoints and depth."""
 from array import array
-from collections.abc import Hashable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 import itertools
 import math
+import pickle
 from random import Random
 
 import pytest
+from reference.foretelling import ScoredForetelling
 
 from nca import native
 from nca.evidence.explanations import OPEN
 from nca.planner.branching import Belief, Branch, Branching, ContingentModel, Transition, narrowed, outcomes, rollout
 from nca.planner.dynamics import plan_actions
-from nca.planner.foretelling import Foretelling
+from nca.planner.foretelling import Forecast, Foretelling
 from nca.planner.horizon import AdaptivePlanner, DepthAudit, Horizon, hindsight
 from nca.planner.looking import Look, acting, after, best, look_worth, where_to_look
 from nca.planner.waypoints import Waypoints, plan_through
@@ -339,6 +341,75 @@ def test_forecasts_are_sealed_before_the_outcome_and_tell_models_apart() -> None
         foretelling.seen("heads" if random.random() < 0.9 else "tails")
     assert foretelling.best() == "loaded" and not foretelling.unforeseen(0.5)
     assert {forecast.model for forecast in foretelling.record} == {"fair", "loaded"}
+
+
+class Drawn:
+    """A model whose chances for each action are drawn from a seed, and may leave outcomes out."""
+
+    def __init__(self, seed: str) -> None:
+        self.seed = seed
+
+    def __call__(self, action: object) -> dict[Hashable, float]:
+        random = Random(f"{self.seed}{action}")
+        labels = random.sample("abcd", random.randint(0, 4))
+        parts = [random.choice([0.0, random.random()]) for _ in labels]
+        return {label: part / (sum(parts) or 1.0) for label, part in zip(labels, parts, strict=True)}
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_foretelling_is_scored_as_the_reference(seed: int) -> None:
+    random = Random(seed)
+    models: dict[Hashable, Drawn] = {f"m{place}": Drawn(f"{seed}/{place}") for place in range(random.randint(0, 4))}
+    broad, least, share = random.choice([-1.4, 0.0, -math.inf]), random.choice([1e-6, 1.0]), random.choice([0.0, 0.1])
+    reference = ScoredForetelling(models, open=broad, least=least, share=share)
+    kept = Foretelling(models, open=broad, least=least, share=share)
+    for step in range(20):
+        action, outcome = random.choice("xyz"), random.choice(["a", "b", "c", "d", "e", None])
+        assert {name: dict(row) for name, row in kept.foretell(action).items()} == {
+            name: dict(row) for name, row in reference.foretell(action).items()}
+        # A copy goes on between a forecast and its outcome.
+        kept = pickle.loads(pickle.dumps(kept))
+        try:
+            surprise = reference.seen(outcome)
+        except ValueError as error:
+            with pytest.raises(ValueError, match=str(error)):
+                kept.seen(outcome)
+            break
+        assert kept.seen(outcome) == surprise
+        assert kept.weights() == reference.beliefs.weights() and kept.best() == reference.beliefs.best()
+        if random.random() < 0.1:
+            newcomer = Drawn(f"{seed}n{step}")
+            kept.propose(f"n{step}", newcomer, 0.4)
+            reference.propose(f"n{step}", newcomer, 0.4)
+        if random.random() < 0.1 and reference.beliefs.named:
+            name = random.choice(list(reference.beliefs.named))
+            kept.drop(name)
+            reference.drop(name)
+
+    def rows(record: list[Forecast]) -> list[tuple[object, ...]]:
+        return [(row.model, row.action, dict(row.chances), row.outcome, row.score) for row in record if row.outcome is not None]
+
+    assert rows(kept.record) == rows(reference.record)
+
+
+def test_foretelling_refuses_what_it_cannot_score_and_changes_nothing() -> None:
+    models: dict[Hashable, Callable[[object], dict[Hashable, float]]] = {
+        "fine": lambda _: {"a": 1.0}, "odd": lambda action: {"a": 1.5 if action == "bad" else 0.5}}
+    foretelling = Foretelling(models, open=math.log(0.5))
+    before = foretelling.weights()
+    with pytest.raises(ValueError, match="outside"):
+        foretelling.foretell("bad")
+    foretelling.foretell("good")
+    for refused in (foretelling.take_record, lambda: foretelling.drop("odd"), lambda: foretelling.propose("new", lambda _: {})):
+        with pytest.raises(ValueError, match="has not been seen"):
+            refused()
+    assert foretelling.seen(None) == 0.0 and foretelling.weights() == before and not foretelling.record
+    foretelling.foretell("good")
+    foretelling.seen("a")
+    assert len(foretelling.take_record()) == 2 and not foretelling.record
+    for terms in ({"open": 0.1}, {"open": -1.0, "least": 0.0}, {"open": -1.0, "share": 1.0}):
+        with pytest.raises(ValueError):
+            Foretelling(models, **terms)
 
 
 def test_none_of_the_models_foretelling_well_calls_for_planning_again() -> None:

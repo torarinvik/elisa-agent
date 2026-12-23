@@ -1,0 +1,64 @@
+"""
+An Elisa program that learns how far to trust each alternative of an expert, keeps that as bytes and answers with it, without
+Python. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/public/beliefs/alternative_answers.elisa"
+
+# An expert that offers twice a case's number and that number plus one. The first is right for even cases, the second for odd
+# ones, which is the stratum. Doubling is certain, and for case three nothing bounds the risk of what went before.
+handler static Doubling(fails: bool) for AlternativeWork:
+    def offered(case: i64) -> OfferedAlternatives:
+        before: f64? = null if case == 3 else 0.0
+        OfferedAlternatives{stratum: case % 2, alternatives: 3, charge: before}
+
+    def followed(alternatives: view[Alternative], found: mutable view[FollowedAlternative]) -> bool:
+        for place, alternative in alternatives.enumerate() |found| -> not fails:
+            found[place] <- FollowedAlternative{answer: 2 * alternative.case + alternative.rank, charge: 0.01}
+
+# 400 labelled cases. The first alternative is right for even cases and the second for odd ones.
+def fitted() -> RankedRates error[AlternativeError] can[Memory.Allocate, Abort.Panic]:
+    strata: darray[i64] = [case % 2 for case in 0..<400]
+    right: darray[bool] = [cell / 2 % 2 == cell % 2 for cell in 0..<800]
+    try RankedAlternatives::fitted(strata[:], right[:], 2, 0.05)
+
+def rates_hold(table: RankedRates&) -> bool can[Abort.Panic]:
+    return false if (get RankedAlternatives::rate(table, 0, 0) else 0.0) < 0.95 or (get RankedAlternatives::rate(table, 1, 1) else 0.0) < 0.95
+    (get RankedAlternatives::rate(table, 0, 1) else 1.0) < 0.01 and (get RankedAlternatives::rate(table, 0, 2) else -1.0) == -1.0
+
+def answers(table: RankedRates&, fails: bool) -> darray[SupportedAnswer] error[AlternativeError] can[Memory.Allocate, Abort.Panic]:
+    can AlternativeWork with Doubling(fails):
+        return try AlternativeAnswers::answered(table, 4, 0.1)
+
+def chosen(table: RankedRates&) -> i32 error[AlternativeError] can[Memory.Allocate, Abort.Panic]:
+    _ =
+        found: darray[SupportedAnswer] = try answers(table, false)
+        return 2 if found.count != 4 or (get found[0].answer else -1) != 0 or (get found[1].answer else -1) != 3 or (get found[2].answer else -1) != 4
+        return 3 if found[1].bound > 0.1 or found[1].alternatives != 2 or (get found[3].answer else -1) != -1 or found[3].bound != 1.0
+    catch answers(table, true):
+        _: 4
+        error _: 0
+
+def kept(table: RankedRates&) -> i32 error[AlternativeError] can[Memory.Allocate, Abort.Panic]:
+    image: mutable darray[u8] = AlternativeImages::saved(table)
+    _ =
+        again: RankedRates = try AlternativeImages::opened(image[:])
+        return 5 if AlternativeImages::saved(&again)[:].sview() != image[:].sview()
+    image[24] <- image[24] ^ 1
+    catch AlternativeImages::opened(image[:]):
+        _: 6
+        error _: 0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch fitted():
+        table:
+            return 1 if not rates_hold(&table)
+            failed: i32 =
+                catch chosen(&table):
+                    failed: failed
+                    error _: 10
+            return failed if failed != 0
+            catch kept(&table):
+                failed: failed
+                error _: 20
+        error _: 30

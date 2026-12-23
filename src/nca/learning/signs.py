@@ -79,12 +79,6 @@ class Signed(Generic[X]):
     part does, and an expert is one way with the values it is offered for.
     """
 
-    def __new__(cls, *arguments: Any, **options: Any) -> Any:
-        if native.load("signs") is None:
-            from nca.learning.references.signs import Signed as Reference
-            return Reference(*arguments, **options)
-        return super().__new__(cls)
-
     def __init__(self, propose: Callable[[X], Iterable[tuple[Way, Hashable]]], signs: Callable[[X], Iterable[Hashable]],
                  made: Callable[[Part], Iterable[Hashable]] | None = None,
                  first: Callable[[Hashable], float] = lambda piece: 0.5,
@@ -95,7 +89,7 @@ class Signed(Generic[X]):
         self.propose, self.signs, self.made, self.first, self.under, self.lead = propose, signs, made, first, under, lead
         self.holds = (float(hold),) if isinstance(hold, int | float) else tuple(hold)
         self.rounds, self.unseen, self.sample, self.settled, self.most = rounds, unseen, sample, settled, most
-        self._native = native.load("signs")
+        self._native = native.required("signs")
         try:
             self._learner = self._native.sign_learner(rounds, most, settled, unseen, 0.5 if prior is None else prior, prior is None,
                                                       sample, under is not None, array("d", self.holds))
@@ -109,6 +103,18 @@ class Signed(Generic[X]):
         self._signs: dict[Hashable, int] = {}
         self._learned = (0, 0, 0, 0)
         self._credit: dict[str, dict[Any, float]] = {}
+
+    def __getstate__(self) -> dict[str, Any]:
+        """What is saved: the learner as bytes, and what the caller gave."""
+        return self.__dict__ | {"_native": None, "_learner": self._native.saved(self._learner), "_credit": {}}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        kernel = native.required("signs")
+        try:
+            learner = kernel.resumed(state["_learner"])
+        except kernel.SavedLearnerError as error:
+            raise ValueError("the saved learner is damaged") from error
+        self.__dict__.update(state, _native=kernel, _learner=learner)
 
     def _piece(self, piece: Hashable) -> int:
         if piece not in self._pieces:

@@ -3,12 +3,22 @@
 import os
 import sys
 import sysconfig
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
+from without_kernel import without_kernel
 
 from nca import native
+from nca.learning.apprentice import Apprentice
+from nca.learning.exchange import Proposed, least_met
+from nca.learning.gaze import Gaze
+from nca.learning.relevance import Relevance
+from nca.learning.rounds import doubling_rounds, first_of
+from nca.learning.signs import Signed
+from nca.learning.state_machine import Machine
+from nca.learning.takeover import merge_choices, merge_states, practise, teach
 
 
 def test_builder_finds_kernels_in_an_independently_installed_package(
@@ -222,27 +232,27 @@ def test_build_searches_elisa_learn_sources_for_shared_algorithms(
     assert native.compile_flags()[-2:] == ("-I", str(native.PUBLIC))
 
 
-def test_native_integer_record_selection_matches_exhaustive_reference() -> None:
-    from array import array
-    from itertools import product
+def _learning_without_kernels() -> Iterator[tuple[str, Callable[[], object]]]:
+    """A call of each binding of the learning code that once had a Python form, with the kernel it needs."""
+    session = object()
+    yield "searches", lambda: doubling_rounds([], 1)
+    yield "searches", lambda: first_of([])
+    yield "gaze", lambda: Gaze((2, 2), 1, reach=1)
+    yield "signs", lambda: Signed(lambda met: (), lambda met: ())
+    yield "credit", lambda: Proposed(lambda place, met: (), lambda way: .5)
+    yield "credit", lambda: least_met([], [], lambda one: (), 1)
+    yield "teaching", Apprentice
+    yield "teaching", lambda: merge_states([])
+    yield "teaching", lambda: merge_choices([])
+    yield "teaching", lambda: teach(lambda: session, lambda history: 0, clean=1, max_episodes=1)
+    yield "teaching", lambda: practise(lambda: session, lambda history: 0, Machine({}, (0,)), (), clean=1, max_episodes=1)
+    yield "relevance", lambda: Relevance(2, largest=1)
 
-    kernel = native.load("records")
-    if kernel is None:
-        pytest.skip("native record selector unavailable or disabled")
-    for length in range(7):
-        for values in product((-2, 0, 2), repeat=length):
-            packed = array("q", values)
-            for width in range(1, 4):
-                for column in range(width):
-                    for needle in (-2, 0, 2):
-                        expected = ([] if length % width else [
-                            row for row in range(length // width)
-                            if values[row * width + column] == needle])
-                        assert kernel.select_equal(packed, width, column, needle) == expected
-    extreme = array("q", [-(2 ** 63), 2 ** 63 - 1, -(2 ** 63)])
-    assert kernel.select_equal(extreme, 1, 0, -(2 ** 63)) == [0, 2]
-    for width, column in ((0, 0), (-1, 0), (1, -1), (1, 1), (3, 0)):
-        assert kernel.select_equal(array("q", [1, 2]), width, column, 1) == []
+
+def test_learning_without_its_kernel_says_what_to_build() -> None:
+    for kernel, call in _learning_without_kernels():
+        with without_kernel(kernel), pytest.raises(RuntimeError, match=rf"python -m nca\.native nca\.native\.{kernel}"):
+            call()
 
 
 def test_required_backend_distinguishes_absence_from_optional_execution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -324,7 +334,7 @@ def test_an_expert_using_the_standard_collections_links_beside_the_runtime(tmp_p
     assert [result.value(0), result.value(1)] == [b"\x01\x02\x03", b"\x09"]
 
 
-def test_sqlite_journal_requires_explicit_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_import_of_old_stores_requires_explicit_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     builds: list[list[Path]] = []
     monkeypatch.setattr(native, "build", lambda compiler, sources, learn=None: builds.append(sources))
     command = ["native", "--compiler", "/compiler"]
@@ -332,25 +342,21 @@ def test_sqlite_journal_requires_explicit_selection(monkeypatch: pytest.MonkeyPa
     native.main()
     assert any(source.stem == "indexed_pages" for source in builds[0])
     assert all("sqlite3" not in native.link_flags(source) for source in builds[0])
-    monkeypatch.setattr(sys, "argv", [*command, "page_journal"])
+    monkeypatch.setattr(sys, "argv", [*command, "old_stores"])
     native.main()
-    journal, = builds[1]
-    assert journal.stem == "page_journal"
-    assert native.link_flags(journal) == ("-l", "sqlite3")
+    old, = builds[1]
+    assert old.stem == "old_stores"
+    assert native.link_flags(old) == ("-l", "sqlite3")
 
 
-def test_residency_follows_the_loaded_kernel_and_respects_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_loading_follows_the_replaced_kernel_and_respects_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import ModuleType
 
     monkeypatch.setenv("NCA_NATIVE", "1")
-    calls: list[int] = []
-    for generation in (1, 2):
+    for _ in range(2):
         kernel = ModuleType("hypothetical.resident")
-        monkeypatch.setattr(kernel, "keep_libraries", calls.append, raising=False)
         monkeypatch.setitem(sys.modules, kernel.__name__, kernel)
         assert native.load("resident", "hypothetical") is kernel
-        assert native.load("resident", "hypothetical") is kernel
-        assert calls == [native.RESIDENT_LIBRARIES] * generation
     monkeypatch.setenv("NCA_NATIVE", "0")
     assert native.load("resident", "hypothetical") is None
     monkeypatch.setenv("NCA_NATIVE", "required")

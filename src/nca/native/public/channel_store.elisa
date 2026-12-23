@@ -13,7 +13,7 @@ A step is written as a whole. If the process ends while `advanced` runs, the fil
 it is after it, never as a mixture. `tests/native/stores` kills a writer again and again and checks this. After
 `Uncertain` it is not known which of the two holds: open the store again.
 """
-include "./internal_storage.elisa"
+include "./internal/storage.elisa"
 
 error StoreError:
     # The file is damaged.
@@ -34,6 +34,8 @@ error StoreError:
     Refused
     # The file is a store of another identity.
     OtherStore
+    # The file is a memory store of the earlier format, an SQLite database, which is to be imported.
+    EarlierFormat
 
 # Which state of the file a store stands for.
 struct StoreReceipt:
@@ -69,6 +71,22 @@ struct StoreReading:
     # How many entries were looked for in the file.
     fetches: usize
 
+# For the modules here: what an error of the storage is called.
+module StoreRefusals:
+    public:
+        def of(reason: RootError) -> StoreError:
+            match reason:
+                RootError.Unsupported: StoreError.Unsupported
+                RootError.Conflict: StoreError.Conflict
+                RootError.Storage: StoreError.Storage
+                RootError.Uncertain: StoreError.Uncertain
+                RootError.Exhausted: StoreError.Exhausted
+                RootError.Capacity: StoreError.Capacity
+                RootError.Refused: StoreError.Refused
+                RootError.EarlierFormat: StoreError.EarlierFormat
+                # The others are about links between records, which only a damaged file has wrong.
+                _: StoreError.Corrupt
+
 module ChannelStores:
     public:
         # The most memory that a call may take for the file's directory, and for a step.
@@ -81,7 +99,7 @@ module ChannelStores:
             requires identity > 0 and room <= Largest
             catch IndexedPages::create_channels(path, identity, 1, room, budget):
                 receipt: ChannelStore{path: owned(path), receipt: receipt_of(receipt)}
-                error reason: raise refusal(reason)
+                error reason: raise StoreRefusals::of(reason)
 
         # Open the store at `path`, which has to be the one made with `identity`.
         def opened(path: cstr, identity: u64, budget: usize = Budget) -> ChannelStore error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -89,7 +107,7 @@ module ChannelStores:
                 receipt:
                     raise StoreError.OtherStore if receipt.store != identity
                     ChannelStore{path: owned(path), receipt: receipt_of(receipt)}
-                error reason: raise refusal(reason)
+                error reason: raise StoreRefusals::of(reason)
 
         # How many steps the store has taken.
         def steps(store: ChannelStore&) -> u64:
@@ -110,7 +128,7 @@ module ChannelStores:
             receipt: PageReceipt = page_receipt(store.receipt)
             catch IndexedPages::advance_channels_encoded(spelled(store), receipt, receipt.transaction + 1, &names, limits[:], sizes[:], payload[:], budget, budget):
                 after: ChannelStore{path: store.path.clone(), receipt: receipt_of(after)}
-                error reason: raise refusal(reason)
+                error reason: raise StoreRefusals::of(reason)
 
         # Read the entries at `points` into `bytes`, one after another, all from one state of the file. `kept` has the
         # meaning it has in `advanced`. Where `bytes` is too small, or anything else fails, `bytes` stays as it was.
@@ -124,7 +142,7 @@ module ChannelStores:
             rows: mutable darray[i64] = [0 for _ in 0..<(3 * points.len)]
             catch (IndexedPages::read_working_into(spelled(store), page_receipt(store.receipt), &states, &names, places[:], rows[:], bytes, ResidentBudget{bytes: 0, entries: 0}, budget) can Global{Read,Write}):
                 result: StoreReading{found: found_in(rows[0:3 * result.rows.usize()], points.len), fetches: result.fetches.usize()}
-                error reason: raise refusal(reason)
+                error reason: raise StoreRefusals::of(reason)
 
         # Whether these are channels that a call takes: each with a name of its own and a count of steps to keep.
         def named(channels: view[sview], kept: view[u64?]) -> bool can[Abort.Panic]:
@@ -173,15 +191,3 @@ module ChannelStores:
 
         def page_receipt(receipt: StoreReceipt) -> PageReceipt:
             PageReceipt{store: receipt.identity, generation: receipt.generation, transaction: receipt.transaction, clock: receipt.steps, entries: receipt.entries}
-
-        def refusal(reason: RootError) -> StoreError:
-            match reason:
-                RootError.Unsupported: StoreError.Unsupported
-                RootError.Conflict: StoreError.Conflict
-                RootError.Storage: StoreError.Storage
-                RootError.Uncertain: StoreError.Uncertain
-                RootError.Exhausted: StoreError.Exhausted
-                RootError.Capacity: StoreError.Capacity
-                RootError.Refused: StoreError.Refused
-                # The others are about links between records, which channels of steps do not have.
-                _: StoreError.Corrupt

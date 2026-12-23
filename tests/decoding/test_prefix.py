@@ -9,7 +9,7 @@ pytest.importorskip("torch")
 
 import torch
 
-from nca import decoding, prefix, priors
+from nca import prefix
 from nca.abi import Contract, Manifest
 from nca.ladder import Distribution
 from nca.prefix import CorrectionState, PrefixEvaluator, RankedVocabulary
@@ -47,10 +47,7 @@ def test_vocabulary_groups_by_arity_position() -> None:
         RankedVocabulary(("a",), (-1,))
 
 
-@pytest.mark.parametrize("native", [True, False])
-def test_arity_masses_use_group_positions(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    if not native:
-        monkeypatch.setattr(prefix, "_NATIVE", None)
+def test_arity_masses_use_group_positions() -> None:
     rows = readings(["sum3", "one", "add", "two", "one", "two"], noise=0.1)
     masses = prefix.arity_masses(rows, TERMS)
     expected = [[r[0] + r[1], r[2], r[3]] for r in rows]
@@ -87,12 +84,7 @@ def test_without_a_certificate_rule_every_symbol_is_evaluated() -> None:
 
 @pytest.mark.parametrize("arities", [(0, 0, 2, 3), (0, 1, 2, 0)])
 @pytest.mark.parametrize("band_slack", [None, 1e-9])
-@pytest.mark.parametrize("native", [True, False])
-def test_a_correction_session_follows_changed_readings(native: bool, band_slack: float | None, arities: tuple[int, ...],
-                                                       monkeypatch: pytest.MonkeyPatch) -> None:
-    if not native:
-        for module in (prefix, decoding, priors):
-            monkeypatch.setattr(module, "_NATIVE", None)
+def test_a_correction_session_follows_changed_readings(band_slack: float | None, arities: tuple[int, ...]) -> None:
     vocabulary = RankedVocabulary(TERMS.symbols, arities)
     manifest = Manifest("test.terms", "1.0.0", Contract(("seq[test.symbol.v1]",), "test.int.v1"))
     terms = PrefixEvaluator(vocabulary, value, manifest, decode=True, band_slack=band_slack)
@@ -110,3 +102,40 @@ def test_a_correction_session_follows_changed_readings(native: bool, band_slack:
         k = int(generator.integers(9))
         rows[k], masses[k] = generator.dirichlet(np.full(4, 0.5)), generator.dirichlet(np.ones(3))
         versions[k] += 1
+
+
+@pytest.mark.parametrize("decode", [False, True])
+def test_what_a_caller_raises_comes_through_and_leaves_no_account_behind(decode: bool) -> None:
+    subject = evaluator(decode=decode)
+    rows = readings(["add", "one", "two"], 0.1)
+    masses = prefix.arity_masses(rows, TERMS)
+    failing: list[str] = []
+
+    def fails_at(place: str) -> None:
+        if place in failing:
+            raise KeyError(place)
+
+    def risk(position: int, decision: object) -> float:
+        fails_at("risk")
+        return 0.01
+
+    def chances(position: int, decision: object) -> torch.Tensor:
+        fails_at("chances")
+        return torch.tensor(masses[position])
+
+    distribution = Distribution(chances, lambda position: 0)
+    expected = subject.certificate(rows, risk, distribution)
+    for place in ("risk", "chances") if decode else ("risk",):
+        state = CorrectionState()
+        failing[:] = [place]
+        with pytest.raises(KeyError, match=place):
+            subject.certificate(rows, risk, distribution, state)
+        failing.clear()
+        assert subject.certificate(rows, risk, distribution, state) == expected
+
+    def refuses(symbol: str, children: Sequence[int]) -> int:
+        raise KeyError(symbol)
+
+    subject.semantics = refuses
+    with pytest.raises(KeyError, match="two"):
+        subject.invoke(rows)

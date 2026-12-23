@@ -7,6 +7,8 @@ got it, and a demand is a number the host gives: 0 for everything, 1 for nothing
 after another, and is told what came of it.
 """
 
+include "../public/allowance.elisa"
+
 const enum PlanKind of u8:
     Given
     Map
@@ -89,9 +91,10 @@ struct RunTask:
 
 struct RunSpending:
     calls: mutable i64
-    # What may still be paid, if that is limited.
+    # What may still be paid, which is infinite where nothing limits it.
     funds: mutable f64
-    limited: bool
+    # What the experts asked cost.
+    paid: mutable f64
 
 error RunError:
     # Numbers that do not belong together, or an answer that nothing waited for.
@@ -132,21 +135,6 @@ module PlanRuns:
         const Nothing: i64 = 1
         const NodeColumns: usize = 6
         const ExpertColumns: usize = 2
-
-        # What the host is told to do. Those of the first group answer nothing.
-        const Check: i64 = 0
-        const Unread: i64 = 1
-        const Skip: i64 = 2
-        const Collect: i64 = 3
-        const Deliver: i64 = 4
-        const Done: i64 = 5
-        const Read: i64 = 6
-        const Weigh: i64 = 7
-        const Look: i64 = 8
-        const Invoke: i64 = 9
-        const Resume: i64 = 10
-        const Next: i64 = 11
-        const Resolve: i64 = 12
 
         def tell(run: mutable PlanRun&, action: i64, numbers: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
             run.told.clear()
@@ -296,9 +284,10 @@ module PlanRuns:
             begun(run, TaskStep.Visit, inside, RunScope{first: first, count: run.bound.count.i64() - first, chain: task.scope.chain, demand: task.scope.demand, decision: task.scope.decision, checked: task.scope.checked}, 0)
 
         def spend(run: mutable PlanRun&, cost: f64) -> void error[RunError]:
-            raise RunError.Cost if run.spending.limited and cost > run.spending.funds
-            run.spending.funds <- run.spending.funds - cost
+            raise RunError.Cost if cost > run.spending.funds
             raise RunError.Calls if run.spending.calls == 0
+            run.spending.funds <- run.spending.funds - cost
+            run.spending.paid <- run.spending.paid + cost
             run.spending.calls <- run.spending.calls - 1
 
         def invoked(run: mutable PlanRun&, task: RunTask) -> bool error[RunError] can[Memory.Allocate, Abort.Panic]:
@@ -445,9 +434,24 @@ module PlanRuns:
             RunScope{first: first, count: kinds.len.i64(), chain: chain, demand: demand, decision: Everything, checked: checked}
 
     public:
-        def empty(calls: i64, funds: f64, limited: bool, cached: bool) -> PlanRun error[RunError] can[Memory.Allocate]:
-            raise RunError.Shape if calls < 0 or (limited and not (funds >= 0.0))
-            PlanRun{nodes: [], links: [], experts: [], messages: [], bound: [], chains: [], tasks: [], values: [], spending: RunSpending{calls: calls, funds: funds, limited: limited}, cached: cached, told: []}
+        # What the host is told to do. Those of the first group answer nothing.
+        const Check: i64 = 0
+        const Unread: i64 = 1
+        const Skip: i64 = 2
+        const Collect: i64 = 3
+        const Deliver: i64 = 4
+        const Done: i64 = 5
+        const Read: i64 = 6
+        const Weigh: i64 = 7
+        const Look: i64 = 8
+        const Invoke: i64 = 9
+        const Resume: i64 = 10
+        const Next: i64 = 11
+        const Resolve: i64 = 12
+
+        def empty(allowed: Allowance, cached: bool) -> PlanRun error[RunError] can[Memory.Allocate]:
+            raise RunError.Shape if not Spending::sound(allowed)
+            PlanRun{nodes: [], links: [], experts: [], messages: [], bound: [], chains: [], tasks: [], values: [], spending: RunSpending{calls: get allowed.calls else 9223372036854775807, funds: get allowed.funds else 1.0 / 0.0, paid: 0.0}, cached: cached, told: []}
 
         # Begin the run of a plan that ends at ROOT on inputs of these types, the first messages the host has.
         def opened(run: mutable PlanRun&, columns: PlanColumns, root: i64, kinds: view[i64], checked: bool) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:

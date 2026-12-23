@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import copy
 import random
 import sys
 from collections.abc import Callable, Hashable, Iterable
 from typing import Any
 
 import pytest
+from damaged import refused_when_damaged
+from reference.learning.signs import Signed as Reference
 from repeated import growth
 
 from nca import native
-from nca.learning.references.signs import Signed as Reference
 from nca.learning.signs import Part, Signed, Way
 
 pytestmark = pytest.mark.skipif(native.load("signs") is None, reason="needs the native signs kernel")
@@ -59,22 +61,63 @@ class World:
                 learner.start(part), learner.share(part), learner.room(part[0]), learner.decides(part[0], sign),
                 learner.holds_at(part[0], sign), learner.leans(part, sign), learner.factor(part, sign), learner.foretold(part, sign)]
 
-    def run(self) -> list[object]:
+    def run(self, between: Callable[[Any], Any] = lambda learner: learner) -> list[object]:
+        """What it says while it learns, where ``between`` may put another learner in its place at any time."""
         log: list[object] = []
         for _ in range(self.source.randint(1, 4)):
+            self.learner = between(self.learner)
             log.append(self.learner.learn([self.case() for _ in range(self.source.choice((0, 1, 3, 8, 25)))]))
             if self.source.random() < .2:
                 log.append(self.learner.settle())
             log += [self.learner.hold, self.learner.prior, self.learner.chosen, self.learner.fit()]
             log += [{name: count for name, count in kept.items() if count}
                     for kept in (self.learner.part, self.learner.slot, self.learner.counted, self.learner.context)]
-            log += [{slot: set(kinds) for slot, kinds in self.learner.kinds.items() if kinds}, *self.asked(), *self.asked()]
+            log += [{slot: set(kinds) for slot, kinds in self.learner.kinds.items() if kinds}, *self.asked()]
+            self.learner = between(self.learner)
+            log += self.asked()
         return log
 
 
 def test_random_learners_believe_and_answer_as_the_reference_does() -> None:
     for seed in range(250):
         assert World(seed, Signed).run() == World(seed, Reference).run(), seed
+
+
+def settled(learner: Any) -> Any:
+    """The learner once it shared credit anew, also among the parts that were only asked about."""
+    learner.settle()
+    return learner
+
+
+def test_a_part_does_not_inherit_the_share_of_one_that_was_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nca.learning.signs._MOST_ASKED", 2)
+    for seed in range(60):
+        assert World(seed, Signed).run(settled) == World(seed, Reference).run(settled), seed
+
+
+def reopened(learner: Signed[Met]) -> Signed[Met]:
+    """The learner saved and opened again, which saves as it was saved."""
+    opened = copy.copy(learner)
+    assert opened._learner is not learner._learner
+    assert opened.__getstate__()["_learner"] == learner.__getstate__()["_learner"]
+    return opened
+
+
+def test_a_learner_that_was_saved_goes_on_as_if_it_had_not_been() -> None:
+    for seed in range(250):
+        assert World(seed, Signed).run(reopened) == World(seed, Signed).run(), seed
+
+
+def test_names_met_by_asking_alone_are_forgotten_after_saving_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nca.learning.signs._MOST_ASKED", 2)
+    for seed in range(60):
+        assert World(seed, Signed).run(reopened) == World(seed, Signed).run(), seed
+
+
+def test_a_damaged_learner_is_refused() -> None:
+    kernel, world = native.required("signs"), World(9, Signed)
+    world.learner.learn([world.case() for _ in range(30)])
+    assert refused_when_damaged(world.learner.__getstate__()["_learner"], kernel.resumed, kernel.SavedLearnerError, 3000) > 0
 
 
 def test_the_belief_in_each_way_offered_is_its_share_of_its_experts() -> None:

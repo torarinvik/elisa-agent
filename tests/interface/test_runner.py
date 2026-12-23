@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from sqlite_store import SqliteStore
 from storage_format import checksum, descriptor
 
 from nca import native
 from nca.memory import IndexedStore, PageChange, PageLookup, StoreConflict
 from nca.memory.legacy import import_sqlite_runner
-from nca.memory.store import Store
 
 
 def text(value: bytes) -> bytes:
@@ -110,7 +110,7 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
     ))
     configuration = configuration_prefix + struct.pack("<I", 0) + configuration_suffix
     path = tmp_path / "store.db"
-    store = Store(path, capacity_bytes=65536)
+    store = SqliteStore(path, capacity_bytes=65536)
     try:
         rows = [("configuration", 0, configuration, None)]
         for index, payload in enumerate((b"A", b"B")):
@@ -250,7 +250,7 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
                 assert receipt == import_sqlite_runner(path, imported, workspace=workspace, upgrade=upgrade)
                 subprocess.run([runner, imported, "1"], check=True, timeout=5)
                 old_db = tmp_path / "version-one.db"
-                old = Store(old_db, capacity_bytes=65536)
+                old = SqliteStore(old_db, capacity_bytes=65536)
                 try:
                     old.write([*rows, ("results", 0, result, None), ("learned", 1, legacy, None)], 1)
                 finally:

@@ -129,7 +129,11 @@ module RoutePlans:
 
         def created(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
             region memory(65536)
-            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}}
+            RoutePlanner{memory: move memory, state: nothing_installed(most_steps, most_nested)}
+
+        # The same for whoever keeps it among other things.
+        def nothing_installed(most_steps: i64, most_nested: i64) -> PlannerState can[Memory.Allocate, Abort.Panic]:
+            PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}
 
         # Before a request: lets go of what was worked out on the way to earlier answers, once that has grown large. The
         # rules, the types, the plans and the stable routes stay as they are, with their numbers.
@@ -196,6 +200,10 @@ module RoutePlans:
         def terms(state: mutable PlannerState&, texts: view[sview]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             for text in texts |state, found: darray[i64] = []| -> found:
                 found.push(try (Spellings::of(&state.spelled, &state.search.tables.types, text[:]) can Global{Read,Write}))
+
+        # The type that a text spells, or null where no request has spelled it.
+        def known(state: PlannerState&, text: sview) -> i64? can[Abort.Panic]:
+            Spellings::known(&state.spelled, text[:])
 
         # The same where each type stands alone.
         def spelled(state: mutable PlannerState&, inputs: view[sview], output: view[u8], fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:

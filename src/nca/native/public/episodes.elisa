@@ -7,7 +7,7 @@ it right with enough confidence. What the caller rewards counts towards the expe
 keep from one call to the next.
 """
 include "./experts.elisa"
-include "./internal_experts.elisa"
+include "./internal/experts.elisa"
 
 module Episodes:
     public:

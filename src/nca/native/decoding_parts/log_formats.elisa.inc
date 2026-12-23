@@ -38,9 +38,9 @@ module LogFormat:
                 step = step_at(k, offsets)
                 for state in 0..<(step.next_top + 1) |best|:
                     best[step.rolling_next + state] <- UNREACHABLE
-                for j in 0..<Rows::width(rows) |masses, best, choices|:
+                for j in 0..<SequenceRows::width(rows) |masses, best, choices|:
                     arity: i64 = rows.alphabet[j]
-                    reading: f64 = rows.weights[k * Rows::width(rows) + j]
+                    reading: f64 = rows.weights[k * SequenceRows::width(rows) + j]
                     continue if arity > step.next_top
                     for state in 1..<(last_source(step, arity) + 1) |masses, best, choices|:
                         target: i64 = state - 1 + arity
@@ -67,10 +67,10 @@ module LogFormat:
                 step = step_at(length - 1 - back, offsets)
                 for state in 0..<(step.top + 1) |backward|:
                     backward[step.rolling_here + state] <- UNREACHABLE
-                for j in 0..<Rows::width(rows) |marginals, backward|:
+                for j in 0..<SequenceRows::width(rows) |marginals, backward|:
                     continue if rows.alphabet[j] > step.next_top
                     marginal: f64 = |backward|
-                        reading: f64 = rows.weights[step.k * Rows::width(rows) + j]
+                        reading: f64 = rows.weights[step.k * SequenceRows::width(rows) + j]
                         for state in 1..<(last_source(step, rows.alphabet[j]) + 1) |backward, total: f64 = UNREACHABLE| -> total:
                             source: f64 = masses[step.here + state]
                             continue if source == UNREACHABLE
@@ -81,7 +81,7 @@ module LogFormat:
                             backward[step.rolling_here + state] <- LogWeights::add(backward[step.rolling_here + state], through)
                             return null if through != UNREACHABLE and not finite(source + through)
                             total <- LogWeights::add(total, source + through)
-                    marginals[step.k * Rows::width(rows) + j] <- exp(marginal - masses[offsets[length]])
+                    marginals[step.k * SequenceRows::width(rows) + j] <- exp(marginal - masses[offsets[length]])
 
     public:
         # Null where no accepted sequence has weight.
@@ -109,9 +109,9 @@ module FormatPartition:
         def followed(rows: ReadRows, k: i64, arity: i64, remaining: i64, state: i64, weight: f64) -> (state: i64, weight: f64) error[DecodingError] can[Abort.Panic]:
             reached: f64 =
                 reading: f64 =
-                    column: i64 = Rows::column_of(rows.alphabet, arity)
+                    column: i64 = SequenceRows::column_of(rows.alphabet, arity)
                     return (state, UNREACHABLE) if column < 0 or arity < 0 or arity > remaining or state < 1
-                    rows.weights[k * Rows::width(rows) + column]
+                    rows.weights[k * SequenceRows::width(rows) + column]
                 return (state - 1 + arity, UNREACHABLE) if state - 1 + arity > remaining or weight == UNREACHABLE or reading == UNREACHABLE
                 partition_log_product(weight, reading)
             raise DecodingError.Partition if reached != reached
@@ -129,7 +129,7 @@ module FormatPartition:
                 for j in active |others|:
                     target: i64 = n - 1 + rows.alphabet[j]
                     continue if target > remaining
-                    reading: f64 = rows.weights[k * Rows::width(rows) + j]
+                    reading: f64 = rows.weights[k * SequenceRows::width(rows) + j]
                     raise DecodingError.Partition if source != UNREACHABLE and not adds(others, k + 1, target, partition_log_product(source, reading))
                     raise DecodingError.Partition if n == on_path and rows.alphabet[j] != arity and not adds(others, k + 1, target, partition_log_product(weight, reading))
 
@@ -143,7 +143,7 @@ module FormatPartition:
     public:
         # The log weight of CHOSEN and that of the others.
         def summed(rows: ReadRows, chosen: view[i64]) -> PartitionWeights error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Shape if not matrix_shape(rows.weights.len.i64(), chosen.len.i64(), Rows::width(rows))
+            raise DecodingError.Shape if not matrix_shape(rows.weights.len.i64(), chosen.len.i64(), SequenceRows::width(rows))
             raise DecodingError.Malformed if any arity in rows.alphabet where arity < 0
             others, state, weight =
                 for index, arity in chosen.enumerate() |others: RollingStates = Rolling::empty(chosen.len.i64() + 2), state: i64 = 1, weight: f64 = 0.0, active: mutable darray[i64] = [0 for _ in rows.alphabet]| -> (others, state, weight):

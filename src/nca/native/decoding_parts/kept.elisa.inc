@@ -51,14 +51,14 @@ module KeptCursors:
     private:
         # The largest arity. One longer than the sequence can take part in no term, and is cut to the first such.
         def reach_of(rows: ReadRows) -> i64 can[Abort.Panic]:
-            most: i64 = Rows::length(rows) + 1
+            most: i64 = SequenceRows::length(rows) + 1
             (reach if arity <= reach else (arity if arity <= most else most) for arity in rows.alphabet with reach: i64 = 0)
 
         def limits_of(rows: ReadRows, centre: view[i64], half: i64) -> BandLimits error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             if centre.len == 0:
-                middle: darray[i64] = [0 for _ in 0..<(Rows::length(rows) + 1)]
+                middle: darray[i64] = [0 for _ in 0..<(SequenceRows::length(rows) + 1)]
                 return BandShapes::limits(middle[:], middle.count.i64(), reach_of(rows))
-            raise DecodingError.Shape if centre.len.i64() != Rows::length(rows) + 1
+            raise DecodingError.Shape if centre.len.i64() != SequenceRows::length(rows) + 1
             raise DecodingError.Malformed if half < 0 or half > BandShapes::Widest or any value in centre where value < -BandShapes::Widest or value > BandShapes::Widest
             BandShapes::limits(centre, half, reach_of(rows))
 

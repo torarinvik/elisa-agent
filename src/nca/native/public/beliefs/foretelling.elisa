@@ -1,0 +1,212 @@
+"""
+Models that foretell outcomes before acting, and are believed by how well they did (THEORY §89.3). Before an action each model
+gives a chance to every outcome. These are sealed until the outcome is seen, and only then scored, by the log of the chance
+that each gave to what came. A forecast made afterwards would score best and tell nothing.
+
+The models are competing explanations beside an open one, "none of these", which finds every outcome equally likely. When no
+model foretells well the open one grows, and it is time to plan again or to learn. Models have the numbers that
+`ExplanationBooks` gives them, from one on, and the program runs them in a handler for `Foreseeing`. Actions are numbers of the
+program's. The outcomes that an action may have are numbered from nought on, and another action may have more or fewer.
+
+`Foretellings::sealed` makes a table of what the models foretell of several actions, for long episodes in which they do not
+change. `ForetellingImages` keeps the beliefs, what was foretold and the record as bytes.
+"""
+include "./competing_explanations.elisa"
+include "./sealed_forecasts.elisa"
+include "../internal/keeping.elisa"
+
+effect Foreseeing:
+    # Write how likely the model finds each outcome of the action. False where it cannot say.
+    def chances(model: i64, action: i64, chances: mutable view[f64]) -> bool
+
+error ForetellingError:
+    # A share, a room or a floor outside its bounds, no outcomes, or no such model.
+    Setting
+    # The outcome of the last action foretold has not been seen.
+    Waiting
+    # Nothing was foretold for this outcome.
+    Unforetold
+    # There is no such outcome.
+    Outcome
+    # A model could not foretell, or not with chances that are probabilities.
+    Chances(model: i64)
+    # No model, and not the open explanation either, allows the outcome.
+    Impossible
+    # These are not the bytes of a foretelling, or not all of them, or some have changed.
+    Damaged
+
+# What one model foretold of an action, and what came of it.
+struct ScoredForecast:
+    model: i64
+    action: i64
+    outcome: i64
+    # The chance that it gave to the outcome, and the log of that, or of the floor where that is greater.
+    chance: f64
+    score: f64
+
+struct Foretelling:
+    beliefs: mutable WeighedExplanations
+    # The smallest chance that a forecast is taken to give, and the log of how likely the open explanation finds an outcome.
+    least: f64
+    broad: f64
+    # The action foretold whose outcome has not been seen, how many outcomes it may have, and a row of chances for each model.
+    action: mutable i64?
+    outcomes: mutable i64
+    chances: mutable darray[f64]
+    record: mutable darray[ScoredForecast]
+
+module Foretellings:
+    public:
+        # So many models, alike at first, beside the open explanation with a weight of its own.
+        def opened(models: i64, open: f64, room: i64?, terms: ForecastTerms) -> Foretelling error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+            raise ForetellingError.Setting if not (terms.least > 0.0 and terms.least <= 1.0) or not (terms.broad <= 0.0)
+            catch ExplanationBooks::even(models, open, terms.share, room):
+                beliefs: Foretelling{beliefs: beliefs, least: terms.least, broad: terms.broad, action: null, outcomes: 0, chances: [], record: []}
+                error _: raise ForetellingError.Setting
+
+        # Let every model foretell which of so many outcomes an action has, and seal that until `seen`. Where one cannot,
+        # nothing changes.
+        def foretold(held: mutable Foretelling&, action: i64, outcomes: i64) -> void error[ForetellingError] can[Foreseeing, Memory.Allocate, Abort.Panic]:
+            raise ForetellingError.Waiting if is_waiting(held)
+            _ = |held|
+                chances: darray[f64] = try foreseen(held, action, outcomes)
+                held.chances.clear()
+                held.chances.extend(chances)
+            held.action <- action
+            held.outcomes <- outcomes
+            ExplanationBooks::spread(&held.beliefs)
+
+        # Score what was foretold on what came, and give the surprise of the mixture. Where the outcome was missed, which is
+        # null, nothing is scored.
+        def seen(held: mutable Foretelling&, outcome: i64?) -> f64 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+            surprise: f64 =
+                action: i64 = get held.action else raise ForetellingError.Unforetold
+                if outcome is came:
+                    try scored(held, action, came)
+                else:
+                    ExplanationBooks::missed(&held.beliefs)
+                    0.0
+            held.action <- null
+            surprise
+
+        # Whether no model foretells well: "none of these" weighs more than `level`.
+        def unforeseen(held: Foretelling&, level: f64) -> bool can[Abort.Panic]:
+            exp(held.beliefs.logs[0]) > level
+
+        # Let a new model in with a share of the open explanation's weight. It is scored on what follows.
+        def entered(held: mutable Foretelling&, share: f64) -> EnteredExplanation error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+            raise ForetellingError.Waiting if is_waiting(held)
+            catch ExplanationBooks::proposed(&held.beliefs, share):
+                entered: entered
+                error _: raise ForetellingError.Setting
+
+        # Let a model go. Its weight goes to the open explanation.
+        def left(held: mutable Foretelling&, model: i64) -> void error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+            raise ForetellingError.Waiting if is_waiting(held)
+            _ =
+                catch ExplanationBooks::dropped(&held.beliefs, ExplanationBooks::place_of(&held.beliefs, model)):
+                    number: number
+                    error _: raise ForetellingError.Setting
+
+        # The forecasts scored since the record was last taken. A new record begins, so that a long run needs no more memory.
+        def recorded(held: mutable Foretelling&) -> darray[ScoredForecast] can[Memory.Allocate]:
+            record: darray[ScoredForecast] = held.record.clone()
+            held.record.clear()
+            record
+
+        # What the models foretell of the actions from nought to `actions`, with what they weigh now. Rows of an episode are
+        # then scored by `ForecastBooks::scored`, and this value does not change.
+        def sealed(held: Foretelling&, actions: i64, outcomes: i64) -> SealedForecasts error[ForetellingError] can[Foreseeing, Memory.Allocate, Abort.Panic]:
+            raise ForetellingError.Waiting if is_waiting(held)
+            table: darray[f64] =
+                for action in 0..<actions |table: darray[f64] = []| -> table:
+                    table.extend(try foreseen(held, action, outcomes))
+            catch ForecastBooks::sealed(actions, outcomes, table[:], held.beliefs.logs[:], ForecastTerms{least: held.least, broad: held.broad, share: held.beliefs.share}):
+                sealed: sealed
+                error _: raise ForetellingError.Setting
+
+        # The last action foretold still waits for its outcome.
+        def is_waiting(held: Foretelling&) -> bool:
+            held.action != null
+
+    private:
+        def foreseen(held: Foretelling&, action: i64, outcomes: i64) -> darray[f64] error[ForetellingError] can[Foreseeing, Memory.Allocate, Abort.Panic]:
+            raise ForetellingError.Setting if outcomes < 1
+            models: view[i64] = held.beliefs.numbers[1:]
+            for place, model in models.enumerate() |chances: mutable darray[f64] = [0.0 for _ in 0..<outcomes * models.len.i64()]| -> chances:
+                raise ForetellingError.Chances(model) if not foreseen_by(model, action, chances[place.i64() * outcomes:(place.i64() + 1) * outcomes])
+
+        def foreseen_by(model: i64, action: i64, chances: mutable view[f64]) -> bool can[Foreseeing, Abort.Panic]:
+            Foreseeing.chances(model, action, chances) and not (any chance in chances where not (chance >= 0.0 and chance <= 1.0))
+
+        # What the model at a place gave to an outcome.
+        def chance_of(held: Foretelling&, place: i64, outcome: i64) -> f64 can[Abort.Panic]:
+            held.chances[(place - 1) * held.outcomes + outcome]
+
+        def score_of(held: Foretelling&, chance: f64) -> f64:
+            log(chance if chance > held.least else held.least)
+
+        # Weigh the models by what each gave to the outcome, and note it.
+        def scored(held: mutable Foretelling&, action: i64, outcome: i64) -> f64 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+            raise ForetellingError.Outcome if outcome < 0 or outcome >= held.outcomes
+            surprise: f64 = |held|
+                likely: darray[f64] = [held.broad if place == 0 else score_of(held, chance_of(held, place, outcome)) for place in 0..<held.beliefs.numbers.count.i64()]
+                catch ExplanationBooks::observed(&held.beliefs, likely[:]):
+                    found: found.surprise
+                    error _: raise ForetellingError.Impossible
+            for place in 1..<held.beliefs.numbers.count.i64() |held|:
+                chance: f64 = chance_of(held, place, outcome)
+                held.record.push(ScoredForecast{model: held.beliefs.numbers[place], action: action, outcome: outcome, chance: chance, score: score_of(held, chance)})
+            surprise
+
+"""
+The beliefs, what was foretold and the record as bytes.
+"""
+module ForetellingImages:
+    public:
+        def saved(held: Foretelling&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            begun: darray[u8] =
+                head: i64[7] = [Format, held.outcomes, learner_number_bits(held.least).i64(), learner_number_bits(held.broad).i64(), LearnerBytes::flag(Foretellings::is_waiting(held)), get held.action else 0, held.record.count.i64()]
+                KeptNumbers::written(LearnerBytes::with_flags(LearnerBytes::with_numbers([], head[:]), ExplanationImages::saved(&held.beliefs)[:]), held.chances[:])
+            for forecast in held.record |written: darray[u8] = begun| -> LearnerBytes::sealed(written):
+                row: i64[5] = [forecast.model, forecast.action, forecast.outcome, learner_number_bits(forecast.chance).i64(), learner_number_bits(forecast.score).i64()]
+                written <- LearnerBytes::with_numbers(written, row[:])
+
+        def opened(image: view[u8]) -> Foretelling error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+            catch held_of(image):
+                held: held
+                error _: raise ForetellingError.Damaged
+
+    private:
+        # "FORTELL" with the format's number.
+        const Format: i64 = 0x014C4C4554524F46
+
+        def held_of(image: view[u8]) -> Foretelling error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            held, stop =
+                place: mutable usize = 0
+                head: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                raise SavedLearnerError.Damaged if head.count != 7 or head[0] != Format
+                beliefs: WeighedExplanations = |place|
+                    kept: darray[u8] = try LearnerBytes::flags_at(LearnerBytes::body(image), &place)
+                    catch ExplanationImages::opened(kept[:]):
+                        beliefs: beliefs
+                        error _: raise SavedLearnerError.Damaged
+                chances: darray[f64] = try KeptNumbers::at(LearnerBytes::body(image), &place)
+                action: i64? = head[5] if head[4] == 1 else null
+                record: darray[ScoredForecast] = try record_at(LearnerBytes::body(image), &place, head[6])
+                (Foretelling{beliefs: beliefs, outcomes: head[1], least: learner_number(head[2].u64()), broad: learner_number(head[3].u64()), action: action, chances: chances, record: record}, place)
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len or not is_whole(&held)
+            held
+
+        def record_at(body: view[u8], place: mutable usize&, forecasts: i64) -> darray[ScoredForecast] error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            for _ in 0..<forecasts |place, record: darray[ScoredForecast] = []| -> record:
+                row: darray[i64] = try LearnerBytes::numbers_at(body, place)
+                raise SavedLearnerError.Damaged if row.count != 5
+                record.push(ScoredForecast{model: row[0], action: row[1], outcome: row[2], chance: learner_number(row[3].u64()), score: learner_number(row[4].u64())})
+
+        # Whether a waiting forecast has a chance for each model and outcome.
+        def is_whole(held: Foretelling&) -> bool:
+            return false if not (held.least > 0.0 and held.least <= 1.0) or not (held.broad <= 0.0)
+            models: i64 = held.beliefs.numbers.count.i64() - 1
+            not Foretellings::is_waiting(held) or (held.outcomes > 0 and held.chances.count.i64() % held.outcomes == 0 and held.chances.count.i64() / held.outcomes == models)

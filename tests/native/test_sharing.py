@@ -7,13 +7,13 @@ from typing import Any
 import pytest
 from reference import hypotheses as reference
 from reference import portfolio as portfolio_reference
-from without_kernel import without_kernel
+from reference.learning import rounds as rounds_reference
 
 from nca import native
 from nca.abi import Contract, Manifest, Module
-from nca.learning import behaviour_table, product_version_space, version_space
+from nca.learning import behaviour_table, product_version_space, rounds, version_space
 from nca.learning.portfolio import Portfolio
-from nca.learning.rounds import Attempt, doubling_rounds, first_of
+from nca.learning.rounds import Attempt, doubling_rounds
 from nca.runtime import BudgetExceeded, UnresolvedRequest
 
 pytestmark = pytest.mark.skipif(native.load("searches") is None, reason="needs the native searches kernel")
@@ -44,13 +44,13 @@ def attempt(source: random.Random, name: object, log: list[object]) -> Attempt[o
     return go
 
 
-def shared(seed: int) -> list[object]:
+def shared(module: Any, seed: int) -> list[object]:
     source, log = random.Random(seed), []  # type: ignore[var-annotated]
     budget = source.choice((0, 1, 7, source.randrange(500)))
-    goals = [first_of([attempt(source, (goal, one), log) for one in range(source.randrange(5))])
+    goals = [module.first_of([attempt(source, (goal, one), log) for one in range(source.randrange(5))])
              if source.random() < .4 else attempt(source, goal, log) for goal in range(source.randrange(6))]
-    log.append(guarded(lambda: doubling_rounds(goals, budget)))
-    joined = first_of([attempt(source, one, log) for one in range(source.randrange(5))])
+    log.append(guarded(lambda: module.doubling_rounds(goals, budget)))
+    joined = module.first_of([attempt(source, one, log) for one in range(source.randrange(5))])
     for allowed in [source.randrange(-3, 400) for _ in range(5)]:
         log.append(guarded(lambda allowed=allowed: joined(allowed)))
     return log
@@ -58,9 +58,7 @@ def shared(seed: int) -> list[object]:
 
 def test_attempts_are_asked_as_the_reference_asks_them() -> None:
     for seed in range(1500):
-        mine = shared(seed)
-        with without_kernel("searches"):
-            assert shared(seed) == mine, seed
+        assert shared(rounds, seed) == shared(rounds_reference, seed), seed
 
 
 def test_a_budget_beyond_the_kernels_numbers_is_as_good_as_none() -> None:

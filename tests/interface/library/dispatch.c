@@ -1,14 +1,17 @@
 /* Runs experts of this program, and those of the library ports.so, over many cases at once: dispatch PORTS */
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "elisa_agent.h"
 #include "elisa_agent_dispatch.h"
 #include "require.h"
 
-enum { SHAPE = 20, UNOPENED = 84, SMALL = 87, COST = 216, UNKNOWN = 310, OPERANDS, FORWARD, UNREACHED, MISSING, UNDECLARED, IN_USE, DENIED, STALE, ALLOWED };
+enum { SHAPE = 20, UNOPENED = 84, SMALL = 87, COST = 216, UNKNOWN = 310, OPERANDS, FORWARD, UNREACHED, MISSING, UNDECLARED, IN_USE, DENIED, STALE, ALLOWED, CHANGE, OPERATION };
 enum { CALL, WORK, BRANCH, GIVE };
 enum { WAITING, ANSWERED, ASKS, UNPAID, STOPPED };
 enum { EXPERT, OWN, DECISION };
@@ -57,6 +60,7 @@ static void own_experts(void) {
     int64_t found[2], mixed;
     struct ran ran;
     ANSWERS(0, elisa_agent_experts_open(&experts, 1));
+    ANSWERS(0, elisa_agent_experts_operation(experts, found, 1));
     ANSWERS(0, elisa_agent_experts_add(experts, 2, 1, NULL, 0, 1, ALL(found)));
     ANSWERS(0, elisa_agent_experts_add(experts, 1, 1, NULL, 0, 2, ALL(found)));
     ANSWERS(0, elisa_agent_experts_add(experts, 1, 1, NULL, 0, 4, ALL(found)));
@@ -91,6 +95,9 @@ static void own_experts(void) {
     const int64_t meeting[] = {BRANCH, 0, 0, 1, 0, 2, CALL, HALVE, 0, 1, 0, 0, GIVE, 3, 0, 0, 0, 0}, apart[] = {1, 2}, back[] = {0, 1}, writes[] = {WRITES};
     ANSWERS(MISSING, elisa_agent_experts_compose(experts, 2, ALL(meeting), ALL(operands), ALL(apart), 1, NULL, 0, 0, 0, ALL(found)));
     REQUIRE(found[0] == 2 && found[1] == 3);
+    const int64_t ungiven[] = {WORK, 1, 0, 1, 0, 0, GIVE, 2, 0, 0, 0, 0};
+    ANSWERS(OPERATION, elisa_agent_experts_compose(experts, 2, ALL(ungiven), ALL(operands), NULL, 0, 1, NULL, 0, 0, 0, ALL(found)));
+    REQUIRE(found[0] == 0);
     ANSWERS(FORWARD, elisa_agent_experts_compose(experts, 2, ALL(meeting), ALL(operands), ALL(back), 1, NULL, 0, 0, 0, ALL(found)));
     ANSWERS(OPERANDS, elisa_agent_experts_compose(experts, 2, meeting + 6, 12, NULL, 0, NULL, 0, 1, NULL, 0, 0, 0, ALL(found)));
     ANSWERS(UNREACHED, elisa_agent_experts_compose(experts, 0, NULL, 0, NULL, 0, NULL, 0, 1, NULL, 0, 0, 0, ALL(found)));
@@ -130,6 +137,7 @@ static void libraries(const char *path) {
     uint8_t payload[2 * CASES], output[2 * CASES];
     double cost;
     ANSWERS(0, elisa_agent_experts_open(&experts, 1));
+    ANSWERS(0, elisa_agent_experts_operation(experts, found, 1));
     ANSWERS(0, elisa_agent_experts_add_library(experts, 1, 1, NULL, 0, 1, (const uint8_t *)path, strlen(path), 2, 1, ALL(found)));
     ANSWERS(0, elisa_agent_experts_add_library(experts, 2, 1, NULL, 0, 1, (const uint8_t *)path, strlen(path), 2, 2, ALL(found)));
     const int64_t pair[] = {CALL, 0, 0, 1, 0, 0, CALL, 1, 1, 2, 0, 0, GIVE, 3, 0, 0, 0, 0}, places[] = {0, 1, 2};
@@ -151,10 +159,50 @@ static void libraries(const char *path) {
     elisa_agent_experts_close(experts);
 }
 
+struct flips { uintptr_t experts; atomic_int done; };
+
+static void *flipped(void *given) {
+    struct flips *flips = given;
+    const int64_t expert = 0, end = 1;
+    const uint8_t payload = 6;
+    int64_t report[5], length, came;
+    uint8_t output;
+    double cost;
+    ANSWERS(0, elisa_agent_experts_run_bytes(flips->experts, 0, &expert, 1, 1, NULL, 0, 1, -1, &payload, 1, &end, 1, NULL, 0, &output, 1,
+                                             &length, 1, &came, 1, ALL(report), &cost, 1));
+    REQUIRE(output == 7);
+    atomic_store(&flips->done, 1);
+    return NULL;
+}
+
+/* The limit on open libraries holds for this part too, and a run waits for whoever has the turn with them. */
+static void one_table(const char *path) {
+    struct flips flips = {.done = 0};
+    int64_t found[2], open;
+    pthread_t thread;
+    ANSWERS(0, elisa_agent_experts_open(&flips.experts, 1));
+    ANSWERS(0, elisa_agent_experts_add_library(flips.experts, 1, 1, NULL, 0, 1, (const uint8_t *)path, strlen(path), 2, 1, ALL(found)));
+    ANSWERS(0, elisa_agent_keep_libraries(0, &open, 1));
+    REQUIRE(open == 0);
+    ANSWERS(0, elisa_agent_keep_libraries(4, &open, 1));
+    elisa_agent_part_turn_begun();
+    REQUIRE(pthread_create(&thread, NULL, flipped, &flips) == 0);
+    usleep(50000);
+    REQUIRE(atomic_load(&flips.done) == 0);
+    elisa_agent_part_turn_ended();
+    REQUIRE(pthread_join(thread, NULL) == 0 && atomic_load(&flips.done) == 1);
+    ANSWERS(0, elisa_agent_keep_libraries(4, &open, 1));
+    REQUIRE(open == 1);
+    ANSWERS(0, elisa_agent_keep_libraries(0, &open, 1));
+    REQUIRE(open == 0);
+    elisa_agent_experts_close(flips.experts);
+}
+
 int main(int argc, char **argv) {
     REQUIRE(argc == 2);
     own_experts();
     libraries(argv[1]);
+    one_table(argv[1]);
     puts("dispatch: experts of this program and of a library, composites, effects, allowances and refusals agree");
     return 0;
 }

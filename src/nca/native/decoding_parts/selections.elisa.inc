@@ -67,8 +67,8 @@ module Columns:
             match columns.way:
                 ColumnSearch.Same: symbol if small else -1
                 ColumnSearch.Halving: halved(columns.alphabet, symbol)
-                ColumnSearch.Table: columns.table[symbol] if small else Rows::column_of(columns.alphabet, symbol)
-                ColumnSearch.Scan: Rows::column_of(columns.alphabet, symbol)
+                ColumnSearch.Table: columns.table[symbol] if small else SequenceRows::column_of(columns.alphabet, symbol)
+                ColumnSearch.Scan: SequenceRows::column_of(columns.alphabet, symbol)
 
 # The weight of one chosen sequence (THEORY §21.5).
 module SelectedSequence:

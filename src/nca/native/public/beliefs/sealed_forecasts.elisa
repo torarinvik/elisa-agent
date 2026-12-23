@@ -1,0 +1,170 @@
+"""
+Forecasts made before acting and scored by what came (THEORY §89). Each model gives, for every action, a chance to each
+outcome. Those are sealed as the logs of the chances, and an episode of actions and outcomes then moves the weights of the
+models and of the open explanation, "none of these", which gives every outcome one broad likelihood.
+
+`SealedForecasts` holds the forecasts and the weights. `ForecastBooks` seals, scores and tells them, and `ForecastImages`
+keeps them as bytes. `Forecasting` does the same on tables that the caller holds.
+"""
+include "estimation/log_mixture.elisa"
+include "../internal/keeping.elisa"
+
+extern log(x: f64) -> f64
+extern exp(x: f64) -> f64
+
+error ForecastError:
+    InvalidModel
+    InvalidEpisode
+    ImpossibleObservation
+    # These are not the bytes of sealed forecasts, or not all of them, or some have changed.
+    Damaged
+
+struct ForecastTerms:
+    # The smallest chance that a forecast is taken to give, above nought.
+    least: f64
+    # The log of how likely the open explanation finds every outcome.
+    broad: f64
+    # The share of each weight that is spread over the others before each action.
+    share: f64
+
+struct SealedForecasts:
+    actions: i64
+    outcomes: i64
+    broad: f64
+    share: f64
+    # The logs of the chances, by action, then by model, then by outcome.
+    scores: darray[f64]
+    # The logs of the weights, the open explanation's first.
+    weights: mutable darray[f64]
+    work: mutable darray[f64]
+
+# Fixed-share filtering of a stationary table of sealed forecasts.
+# Index zero of the beliefs is reserved for the open explanation.
+module Forecasting:
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def observe(scores: view[f64], base: i64, outcomes: i64, seen: i64, broad: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
+            weights[0] += broad
+            for model in 1..<weights.len.i64() |weights|:
+                weights[model] += scores[base + (model - 1) * outcomes + seen]
+            catch LogMixture::normalize(weights) can Abort.Panic:
+                loss: loss
+                error _: raise ForecastError.ImpossibleObservation
+
+    public:
+        # All components score the same observed event. Carry the resulting
+        # log weights into the next call, without switching or resetting.
+        def mix_losses(losses: view[f64], weights: mutable view[f64], work: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
+            catch LogMixture::mix_losses(losses, weights, work) can Abort.Panic:
+                loss: loss
+                LogMixtureError.InvalidPrior: raise ForecastError.InvalidModel
+                LogMixtureError.InvalidLoss: raise ForecastError.InvalidEpisode
+                LogMixtureError.NoMass: raise ForecastError.ImpossibleObservation
+
+        def seal(probabilities: view[f64], least: f64) -> darray[f64] error[ForecastError] can[Memory.Allocate, Abort.Panic]:
+            raise ForecastError.InvalidModel if:
+                not (least > 0.0 and least <= 1.0)
+                any chance in probabilities where not (chance >= 0.0 and chance <= 1.0)
+            [log(chance if chance > least else least) for chance in probabilities]
+
+        # Rows are (action, outcome) pairs, using -1 for a missing outcome.
+        # The log score table is action-major, then model-major, then outcome-major.
+        # The complete batch is validated before publishing new beliefs.
+        def score(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
+            work: mutable darray[f64] = weights.clone()
+            try evaluate(actions, outcomes, scores, rows, broad, share, weights, work[:]) can Abort.Panic
+
+        # Workspace is scratch and may change on failure. Only a successful
+        # episode replaces the caller's beliefs.
+        def score_with_workspace(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64], work: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
+            raise ForecastError.InvalidModel if work.len != weights.len
+            for index, weight in weights.enumerate() |work|:
+                work[index] <- weight
+            try evaluate(actions, outcomes, scores, rows, broad, share, weights, work) can Abort.Panic
+
+    private:
+        def evaluate(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64], work: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
+            raise ForecastError.InvalidModel if:
+                actions < 1 or outcomes < 1 or weights.len == 0
+                not (share >= 0.0 and share < 1.0)
+                not (broad <= 0.0 and (finite(broad) or broad == log(0.0)))
+            surprise = |work|
+                models: i64 = weights.len.i64() - 1
+                raise ForecastError.InvalidModel if:
+                    models > scores.len.i64() / actions / outcomes or scores.len.i64() != models * outcomes * actions
+                    any score in scores where not (score <= 0.0 and finite(score))
+                catch LogMixture::checked_mass(weights):
+                    _: 0
+                    error _: raise ForecastError.InvalidModel
+                raise ForecastError.InvalidEpisode if rows.len.i64() % 2 != 0
+                for step in 0..<(rows.len.i64() / 2):
+                    raise ForecastError.InvalidEpisode if rows[2 * step] < 0 or rows[2 * step] >= actions or rows[2 * step + 1] < -1 or rows[2 * step + 1] >= outcomes
+                for step in 0..<(rows.len.i64() / 2) |surprise: mutable f64 = 0.0, work| -> surprise:
+                    LogMixture::spread(work, share) can Abort.Panic
+                    if rows[2 * step + 1] >= 0:
+                        surprise += try observe(scores, rows[2 * step] * models * outcomes, outcomes, rows[2 * step + 1], broad, work) can Abort.Panic
+            raise ForecastError.InvalidEpisode if not finite(surprise)
+            for index, weight in work.enumerate() |weights|:
+                weights[index] <- weight
+            surprise
+
+module ForecastBooks:
+    public:
+        # Seal the chances, by action, then by model, then by outcome. `weights` has the log of what the open explanation and
+        # then each model weighs.
+        def sealed(actions: i64, outcomes: i64, probabilities: view[f64], weights: view[f64], terms: ForecastTerms) -> SealedForecasts error[ForecastError] can[Memory.Allocate, Abort.Panic]:
+            made: SealedForecasts = SealedForecasts{actions: actions, outcomes: outcomes, broad: terms.broad, share: terms.share, scores: try Forecasting::seal(probabilities, terms.least), weights: weights.clone(), work: weights.clone()}
+            try checked(made)
+
+        # How much an episode surprises in all, in rows of an action and its outcome or -1 for a missing one. A refused one
+        # leaves the weights as they were.
+        def scored(held: mutable SealedForecasts&, rows: view[i64]) -> f64 error[ForecastError] can[Abort.Panic]:
+            try Forecasting::score_with_workspace(held.actions, held.outcomes, held.scores[:], rows, held.broad, held.share, held.weights[:], held.work[:])
+
+        def weights(held: SealedForecasts&) -> darray[f64] can[Memory.Allocate]:
+            [exp(weight) for weight in held.weights]
+
+        # An episode without a row changes nothing, and is refused where the tables do not fit each other.
+        def checked(held: mutable SealedForecasts) -> SealedForecasts error[ForecastError] can[Abort.Panic]:
+            _ = |held|
+                nothing: i64[1] = [0]
+                try scored(&held, nothing[0:0])
+            held
+
+"""
+Sealed forecasts and their weights as bytes.
+"""
+module ForecastImages:
+    public:
+        def saved(held: SealedForecasts&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            head: darray[u8] =
+                numbers: i64[5] = [Format, held.actions, held.outcomes, learner_number_bits(held.broad).i64(), learner_number_bits(held.share).i64()]
+                LearnerBytes::with_numbers([], numbers[:])
+            LearnerBytes::sealed(KeptNumbers::written(KeptNumbers::written(head, held.scores[:]), held.weights[:]))
+
+        def opened(image: view[u8]) -> SealedForecasts error[ForecastError] can[Memory.Allocate, Abort.Panic]:
+            held: SealedForecasts =
+                catch held_of(image):
+                    held: held
+                    error _: raise ForecastError.Damaged
+            catch ForecastBooks::checked(held):
+                whole: whole
+                error _: raise ForecastError.Damaged
+
+    private:
+        # "FORESEE" with the format's number.
+        const Format: i64 = 0x0145455345524F46
+
+        def held_of(image: view[u8]) -> SealedForecasts error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            held, stop =
+                place: mutable usize = 0
+                numbers: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                raise SavedLearnerError.Damaged if numbers.count != 5 or numbers[0] != Format
+                scores: darray[f64] = try KeptNumbers::at(LearnerBytes::body(image), &place)
+                weights: darray[f64] = try KeptNumbers::at(LearnerBytes::body(image), &place)
+                (SealedForecasts{actions: numbers[1], outcomes: numbers[2], broad: learner_number(numbers[3].u64()), share: learner_number(numbers[4].u64()), scores: scores, weights: weights, work: weights.clone()}, place)
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len
+            held

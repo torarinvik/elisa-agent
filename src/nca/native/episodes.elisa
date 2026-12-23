@@ -3,6 +3,7 @@ include "./learning/bounds.elisa.inc"
 include "./graphs/slots.elisa.inc"
 include "./choosing/exploring.elisa.inc"
 include "./choosing/routing.elisa.inc"
+include "./choosing/python_chooser.elisa.inc"
 include "./retention/replay.elisa.inc"
 include "./retention/graph_replay.elisa.inc"
 include "./retention/recording.elisa.inc"
@@ -12,7 +13,6 @@ include "./retention/testing.elisa.inc"
 include "./retention/acquiring.elisa.inc"
 include "./retention/sourcing.elisa.inc"
 include "./retention/series.elisa.inc"
-include "./asking/trust.elisa.inc"
 include "./learning/float_rows_binding.elisa.inc"
 include "./learning/polynomial_fit.elisa.inc"
 include "./learning/observations.elisa.inc"
@@ -133,13 +133,6 @@ def run_inner_computed_map(program: view[i64], paths: view[u8], columns: view[i6
 def plan(paths: view[u8], columns: view[i64], source: i64, target: i64, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     Routes::minimum(try PackedExperts::unpacked(paths, columns), source, target, budget)
 
-def run_routed(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::run_routed(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
-
-# As `run_routed`, with each expert that has an empty path stepped by `host`, given its index (§93.5).
-def run_routed_hosted(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], host: fn(i64, view[u8], view[u8], mutable view[u8], mutable view[f64]) -> i64) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::run_routed_hosted(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices, Host{step: host}) can Global{Read,Write}
-
 def prepare_graph_maps(contracts: GraphContracts, givens: darray[PortType], sequence: i64, target: view[i64], episode: GraphEpisode, map_capacity: i64, source_capacity: i64, leaf_capacity: i64, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::prepare_graph_maps(contracts, givens, sequence, target, episode, map_capacity, source_capacity, leaf_capacity, witness)
 
@@ -206,15 +199,6 @@ def describe_library(path: view[u8], output: mutable view[u8]) -> i64 error[Mani
         _ = ResidentLibraries::settled() can Global{Read,Write}
     try (LibraryManifests::written(((&path[0]).cast[cstr] can Unsafe.PointerCast), output) can Global{Read,Write})
 
-# Fits how far each source's word is believed (§76.17); see TrustFitting::fit.
-def fit_trust(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutable view[f64], before: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
-    catch TrustFitting::fit(names, answers, pulled, weights, before, spread, slope, chance, means):
-        steps:
-            steps
-        error reason:
-            raise EpisodeError.InvalidContract if reason == TrustError.Shape
-            raise EpisodeError.InvalidObservation
-
 # Python admission only. Immutable tuples keep borrowed items alive across callbacks.
 extern PyTuple_Size(items: py::Object) -> isize
 extern PyTuple_GetItem(items: py::Object, index: isize) -> py::Object?
@@ -247,7 +231,6 @@ export pymodule episodes:
     fn keep_libraries
     fn discover_libraries
     fn describe_library
-    fn fit_trust
     fn fit_centered_graph
     fn fit_centered_mapped_graph
     fn pack_unary_examples = FloatRows::pack_unary
@@ -263,8 +246,18 @@ export pymodule episodes:
     fn behaviour_classes
     fn version_narrow
     fn fit_regions
-    fn run_routed
-    fn run_routed_hosted
+    class Chooser = KeptChooser
+    fn open_chooser
+    fn install_expert
+    fn add_expert_key
+    fn explore_groups
+    fn choose_experts
+    fn chooser_size
+    fn expert_record
+    fn exploring_record
+    fn chooser_state
+    fn restore_chooser
+    fn alike_states
     fn replay_graphs = Native::replay_graphs
     fn admit_cases
     fn pack_retained

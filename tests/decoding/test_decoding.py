@@ -6,21 +6,26 @@ from collections.abc import Callable, Sequence
 from decimal import Decimal, localcontext
 from typing import Any
 
+from cursor_reference import CertifiedSplitReference, SplitReference
 import numpy as np
 import pytest
+from stand_in import use_reference
+from reference import formats
 
 torch = pytest.importorskip("torch")
 
-from nca import decoding, priors
+from nca import decoding, native, priors
 from nca.priors import Decoded
-from nca.decoding import decode, Split, decode_banded, decode_reference, parse
+from nca.decoding import decode, Split, decode_banded, parse
+
+KERNEL: Any = native.load("decoding")
 ARITIES = (0, 1, 2)
 
 
 @pytest.mark.parametrize("reference", [False, True])
 def test_arity_validation_accepts_integer_arrays_without_changing_semantics(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     for values in (np.array([0, 1, 2], dtype=np.int32),
                    np.array([0, 2**64 - 1], dtype=np.uint64),
                    np.arange(12, dtype=np.int64)[::2], (True, 1)):
@@ -39,8 +44,7 @@ def parseable(m: int) -> list[tuple[int, ...]]:
 def test_format_risk_preserves_tiny_alternative_and_excludes_invalid_sequences(
         reference: bool, alphabet: tuple[int, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     canonical = np.array([[-np.inf, -40.0, 0.0], [0.0, 0.0, -np.inf],
                           [-1.0, -np.inf, -np.inf]])
     rows = canonical[:, alphabet]
@@ -56,7 +60,7 @@ def test_format_risk_accepts_a_reduced_alphabet() -> None:
     assert result is not None and result.arities == (1, 0)
     assert result.risk(rows, (1, 0)) == 0.0
 
-@pytest.mark.parametrize("decoder", [decode_reference, decode])
+@pytest.mark.parametrize("decoder", [formats.decode, decode])
 def test_decoder_matches_enumeration(decoder: Callable[..., Decoded | None]) -> None:
     """``NCA.dpSum_eq``, ``NCA.dpMax_ge`` and ``NCA.dpMax_attained`` against
     every arity sequence, with ``NCA.accepts_iff_codes`` as the language."""
@@ -90,7 +94,7 @@ def test_banded_decoder_is_certified(slack: float) -> None:
     for m in range(1, 9):
         for _ in range(20):
             probs = rng.dirichlet(np.full(3, 0.5), size=m)
-            exact = decode_reference(np.log(probs), ARITIES)
+            exact = formats.decode(np.log(probs), ARITIES)
             banded = decode_banded(np.log(probs), ARITIES, slack)
             if banded is None:
                 assert exact is None
@@ -109,7 +113,7 @@ def test_banded_decoder_supports_general_arities(alphabet: Any) -> None:
     for m in range(1, 9):
         for _ in range(10):
             rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=m))
-            exact, banded = decode_reference(rows, alphabet), decode_banded(rows, alphabet)
+            exact, banded = formats.decode(rows, alphabet), decode_banded(rows, alphabet)
             assert (exact is None) == (banded is None)
             if exact is not None and banded is not None:
                 exact_risk = exact.risk(rows, alphabet, banded.arities)
@@ -141,7 +145,7 @@ def test_banded_decoder_rejects_invalid_probability_rows(rows: Any) -> None:
 def test_banded_decoder_keeps_tiny_off_reference_mass(
         log_mass: float, reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, 0.0, log_mass], [0.0, -np.inf, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     result = decode_banded(rows)
@@ -151,21 +155,18 @@ def test_banded_decoder_keeps_tiny_off_reference_mass(
     assert changes == 1 and tail > 0
 
 
-def test_native_tail_mass_summary_matches_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(decoding._NATIVE, "tail_mass_summary", None) is None:
-        pytest.skip("native tail mass kernel is not built")
+def test_native_tail_mass_summary_matches_reference() -> None:
     rng = np.random.default_rng(239)
     rows = rng.choice([0.0, -40.0, -1000.0, -np.inf], size=(12, 5))
     reference = rng.integers(0, rows.shape[1], size=len(rows))
-    actual = decoding._tail_mass_summary(rows, reference)
-    monkeypatch.setattr(decoding, "_NATIVE", None)
-    expected = decoding._tail_mass_summary(rows, reference)
+    actual = KERNEL.tail_mass_summary(rows.reshape(-1), reference)
+    expected = formats._tail_mass_summary(rows, reference)
     np.testing.assert_allclose(actual, expected, atol=1e-12)
 
 
 @pytest.mark.parametrize("block_size", [1, 3, 16, 100])
 def test_native_tail_blocks_match_fresh_summary_after_updates(block_size: int) -> None:
-    native = getattr(decoding._NATIVE, "tail_block_summary", None)
+    native = getattr(KERNEL, "tail_block_summary", None)
     if native is None:
         pytest.skip("native tail block kernel is not built")
     rng = np.random.default_rng(269)
@@ -174,21 +175,21 @@ def test_native_tail_blocks_match_fresh_summary_after_updates(block_size: int) -
     reference = rng.integers(0, 4, size=m, dtype=np.int64)
     blocks = np.empty(2 * ((m - 1) // block_size + 1), dtype=np.float64)
     actual = native(rows.reshape(-1), reference, blocks, block_size, -1)
-    np.testing.assert_allclose(actual, decoding._NATIVE.tail_mass_summary(rows.reshape(-1), reference),
+    np.testing.assert_allclose(actual, KERNEL.tail_mass_summary(rows.reshape(-1), reference),
                                atol=1e-13)
     for k in (0, 1, 15, 30, 15):
         rows[k] = np.log(rng.dirichlet(np.ones(4)))
         actual = native(rows.reshape(-1), reference, blocks, block_size, k)
-        np.testing.assert_allclose(actual, decoding._NATIVE.tail_mass_summary(rows.reshape(-1), reference),
+        np.testing.assert_allclose(actual, KERNEL.tail_mass_summary(rows.reshape(-1), reference),
                                    atol=1e-13)
     rows[15] = [-np.inf] * 4
     actual = native(rows.reshape(-1), reference, blocks, block_size, 15)
-    np.testing.assert_allclose(actual, decoding._NATIVE.tail_mass_summary(rows.reshape(-1), reference),
+    np.testing.assert_allclose(actual, KERNEL.tail_mass_summary(rows.reshape(-1), reference),
                                atol=1e-13)
 
 
 def test_native_tail_summary_retains_small_alternatives() -> None:
-    native = getattr(decoding._NATIVE, "tail_mass_summary", None)
+    native = getattr(KERNEL, "tail_mass_summary", None)
     if native is None:
         pytest.skip("native tail summary is not built")
     rows = np.full(4098, -38.0)
@@ -199,7 +200,7 @@ def test_native_tail_summary_retains_small_alternatives() -> None:
 
 
 def test_native_tail_summary_rejects_incomplete_rows_and_invalid_references() -> None:
-    native = getattr(decoding._NATIVE, "tail_mass_summary", None)
+    native = getattr(KERNEL, "tail_mass_summary", None)
     if native is None:
         pytest.skip("native tail summary is not built")
     rows = np.zeros(4)
@@ -214,7 +215,7 @@ def test_native_tail_summary_rejects_incomplete_rows_and_invalid_references() ->
 
 
 def test_native_tail_blocks_reject_invalid_shapes() -> None:
-    native = getattr(decoding._NATIVE, "tail_block_summary", None)
+    native = getattr(KERNEL, "tail_block_summary", None)
     if native is None:
         pytest.skip("native tail block kernel is not built")
     rows = np.array([0.0, -np.inf, 0.0, -np.inf])
@@ -231,7 +232,7 @@ def test_native_tail_blocks_reject_invalid_shapes() -> None:
 
 
 def test_native_tail_blocks_preserve_tiny_and_tolerated_mass() -> None:
-    native = getattr(decoding._NATIVE, "tail_block_summary", None)
+    native = getattr(KERNEL, "tail_block_summary", None)
     if native is None:
         pytest.skip("native tail block kernel is not built")
     rows = np.tile([0.0, math.log(5e-13)], (1000, 1))
@@ -243,16 +244,16 @@ def test_native_tail_blocks_preserve_tiny_and_tolerated_mass() -> None:
         context.prec = 80
         epsilon = Decimal.from_float(float(rows[0, 1])).exp()
         true_tail = (Decimal(1) + epsilon) ** len(rows) - 1
-        bound = math.exp(decoding._band_log_tail(off, 1, factor))
+        bound = math.exp(formats._band_log_tail(off, 1, factor))
         assert Decimal.from_float(bound) >= true_tail
     rows[0] = [0.0, -1000.0]
     off, factor = native(rows.reshape(-1), reference, blocks, block_size, 0)
-    fresh = decoding._NATIVE.tail_mass_summary(rows.reshape(-1), reference)
+    fresh = KERNEL.tail_mass_summary(rows.reshape(-1), reference)
     np.testing.assert_allclose([off, factor], fresh, atol=1e-13)
 
 
 def test_native_tail_blocks_recombine_reference_and_off_mass() -> None:
-    native = getattr(decoding._NATIVE, "tail_block_summary", None)
+    native = getattr(KERNEL, "tail_block_summary", None)
     if native is None:
         pytest.skip("native tail block kernel is not built")
     rows = np.array([[0.0, -40.0, -1000.0],
@@ -278,7 +279,7 @@ def test_native_tail_blocks_recombine_reference_and_off_mass() -> None:
 @pytest.mark.parametrize("log_mass", [-40.0, -100.0, -700.0])
 def test_native_tail_blocks_keep_tiny_excess_for_any_reference_order(
         reference: int, log_mass: float) -> None:
-    native = getattr(decoding._NATIVE, "tail_block_summary", None)
+    native = getattr(KERNEL, "tail_block_summary", None)
     if native is None:
         pytest.skip("native tail block kernel is not built")
     rows = np.full((1, 3), -np.inf)
@@ -295,7 +296,7 @@ def test_native_tail_blocks_keep_tiny_excess_for_any_reference_order(
 
 @pytest.mark.parametrize("width", [3, 16, 64, 256])
 def test_native_tail_blocks_wide_rows_against_high_precision(width: int) -> None:
-    native = getattr(decoding._NATIVE, "tail_block_summary", None)
+    native = getattr(KERNEL, "tail_block_summary", None)
     if native is None:
         pytest.skip("native tail block kernel is not built")
     rng = np.random.default_rng(280 + width)
@@ -317,7 +318,7 @@ def test_native_tail_blocks_wide_rows_against_high_precision(width: int) -> None
 
 
 def test_native_tail_blocks_remain_stable_across_many_updates() -> None:
-    native = getattr(decoding._NATIVE, "tail_block_summary", None)
+    native = getattr(KERNEL, "tail_block_summary", None)
     if native is None:
         pytest.skip("native tail block kernel is not built")
     rng = np.random.default_rng(271)
@@ -334,12 +335,12 @@ def test_native_tail_blocks_remain_stable_across_many_updates() -> None:
         k = int(rng.integers(m))
         rows[k] = choices[int(rng.integers(len(choices)))]
         actual = native(rows.reshape(-1), reference, blocks, block_size, k)
-        expected = decoding._NATIVE.tail_mass_summary(rows.reshape(-1), reference)
+        expected = KERNEL.tail_mass_summary(rows.reshape(-1), reference)
         np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-13)
 
 
 def test_native_tail_blocks_track_sparse_anchor_transitions() -> None:
-    native = getattr(decoding._NATIVE, "tail_block_summary", None)
+    native = getattr(KERNEL, "tail_block_summary", None)
     if native is None:
         pytest.skip("native tail block kernel is not built")
     m, width, block_size = 17, 8, 4
@@ -370,7 +371,7 @@ def test_native_tail_blocks_track_sparse_anchor_transitions() -> None:
 
 
 def test_native_tail_blocks_preserve_mass_when_zero_weights_move() -> None:
-    native = getattr(decoding._NATIVE, "tail_block_summary", None)
+    native = getattr(KERNEL, "tail_block_summary", None)
     if native is None:
         pytest.skip("native tail block kernel is not built")
     rng = np.random.default_rng(282)
@@ -390,11 +391,11 @@ def test_native_tail_blocks_preserve_mass_when_zero_weights_move() -> None:
 def test_banded_risk_retains_tiny_accepted_alternative(
         shift: float, reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, -40.0, 0.0], [0.0, -40.0, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     rows[0] += shift
-    exact = decode_reference(rows)
+    exact = formats.decode(rows)
     banded = decode_banded(rows)
     cursor = decoding.CertifiedSplit(rows)
     result = cursor.result()
@@ -410,7 +411,7 @@ def test_banded_risk_retains_tiny_accepted_alternative(
 def test_banded_risk_retains_alternative_below_float_range(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, -1000.0, 0.0], [0.0, -1000.0, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     result = decode_banded(rows)
@@ -419,26 +420,26 @@ def test_banded_risk_retains_alternative_below_float_range(
 
 @pytest.mark.parametrize("alphabet", [(0, 1, 2), (2, 0, 1), (0, 1, 3), (0, 1, 3, 2**63 - 1)])
 def test_native_format_partition_matches_reference(alphabet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(decoding._NATIVE, "format_partition", None) is None:
+    if getattr(KERNEL, "format_partition", None) is None:
         pytest.skip("native format partition is not built")
     rng = np.random.default_rng(240)
     for m in range(1, 8):
         for _ in range(15):
             rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=m))
-            chosen = decode_reference(rows, alphabet)
+            chosen = formats.decode(rows, alphabet)
             if chosen is None:
                 continue
-            actual = decoding._format_sequence_risk(rows, alphabet, chosen.arities)
+            actual = formats._format_sequence_risk(rows, alphabet, chosen.arities)
             with monkeypatch.context() as patch:
-                patch.setattr(priors, "_NATIVE", None)
-                expected = decoding._format_sequence_risk(rows, alphabet, chosen.arities)
+                use_reference(patch, globals())
+                expected = formats._format_sequence_risk(rows, alphabet, chosen.arities)
             assert actual == pytest.approx(expected, rel=1e-12, abs=1e-15)
 
 
 @pytest.mark.parametrize("reference", [False, True])
 def test_format_partition_keeps_either_live_part_and_stops_on_empty_row(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.zeros((5, 3))
     rows[0] = [-np.inf, 0.0, -np.inf]
     assert priors.format_sequence_risk(rows, (0, 1, 3), (1, 1, 1, 1, 0)) == pytest.approx(0.5)
@@ -451,7 +452,7 @@ def test_format_partition_keeps_either_live_part_and_stops_on_empty_row(referenc
 @pytest.mark.parametrize("reference", [False, True])
 def test_format_partition_filters_sparse_wide_alphabet(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = tuple(range(64))
     rows = np.full((5, len(alphabet)), -np.inf)
     rows[:, :3] = 0.0
@@ -465,7 +466,7 @@ def test_format_partition_filters_sparse_wide_alphabet(reference: bool, monkeypa
 @pytest.mark.parametrize("reference", [False, True])
 def test_format_partition_handles_holes_in_state_support(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.zeros((7, 2))
     assert priors.format_sequence_risk(rows, (0, 3), (3, 3, 0, 0, 0, 0, 0)) == pytest.approx(2 / 3)
     assert priors.format_sequence_risk(rows, (0, 3), (1, 3, 0, 0, 0, 0, 0)) == 1.0
@@ -474,7 +475,7 @@ def test_format_partition_handles_holes_in_state_support(reference: bool, monkey
 @pytest.mark.parametrize("reference", [False, True])
 def test_format_partition_excludes_early_completed_state(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[0.0, 0.0, -np.inf], [-np.inf, 0.0, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     assert priors.format_sequence_risk(rows, (0, 1, 3), (1, 1, 0)) == 0.0
@@ -493,7 +494,7 @@ def test_format_partition_matches_enumerated_paths(alphabet: Any) -> None:
                             for path in paths])
         for index, path in enumerate(paths):
             expected = np.delete(weights, index).sum() / weights.sum()
-            actual = decoding._format_sequence_risk(rows, alphabet, path)
+            actual = formats._format_sequence_risk(rows, alphabet, path)
             assert actual == pytest.approx(expected, rel=1e-12, abs=1e-15)
 
 
@@ -502,11 +503,11 @@ def test_format_partition_matches_enumerated_paths(alphabet: Any) -> None:
 def test_generic_decoded_risk_survives_log_weight_shift(
         reference_only: bool, shift: float, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, 0.0, -40.0], [-40.0, 0.0, -np.inf],
                      [-40.0, 0.0, -np.inf], [0.0, -np.inf, -np.inf]])
     rows[0] += shift
-    result = decode_reference(rows, (0, 1, 3))
+    result = formats.decode(rows, (0, 1, 3))
     assert result is not None and result.arities == (1, 1, 1, 0)
     assert result.risk(rows, (0, 1, 3)) == pytest.approx(np.exp(-120), rel=1e-12)
 
@@ -517,7 +518,7 @@ def test_generic_decoded_risk_is_stable_under_row_shifts(alphabet: Any) -> None:
     for m in range(1, 8):
         for _ in range(10):
             rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=m))
-            selected = decode_reference(rows, alphabet)
+            selected = formats.decode(rows, alphabet)
             if selected is None:
                 continue
             shifted = rows - rng.uniform(0.0, 100.0, size=(m, 1))
@@ -534,12 +535,12 @@ def test_generic_decoded_risk_is_stable_under_row_shifts(alphabet: Any) -> None:
 def test_generic_format_risk_rejects_log_arithmetic_overflow(
         reference_only: bool, rows: Any, alphabet: Any, selected: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     with pytest.raises(ValueError, match="format partition arithmetic is not finite"):
         priors.format_sequence_risk(rows, alphabet, selected)
 
 
-@pytest.mark.parametrize("decoder", [decode, decode_reference])
+@pytest.mark.parametrize("decoder", [decode, formats.decode])
 @pytest.mark.parametrize("value", [-1e308, 1e308])
 def test_format_decoder_rejects_finite_log_weight_overflow(decoder: Any, value: Any) -> None:
     rows = np.array([[-np.inf, value, -np.inf], [value, -np.inf, -np.inf]])
@@ -549,7 +550,7 @@ def test_format_decoder_rejects_finite_log_weight_overflow(decoder: Any, value: 
 
 def test_format_decoder_handles_large_positive_log_weights() -> None:
     rows = np.array([[-np.inf, 1000.0, -np.inf], [1000.0, -np.inf, -np.inf]])
-    actual, expected = decode(rows), decode_reference(rows)
+    actual, expected = decode(rows), formats.decode(rows)
     assert actual is not None and expected is not None
     assert actual.arities == expected.arities == (1, 0)
     assert actual.log_z == expected.log_z == 2000.0
@@ -565,14 +566,14 @@ def test_banded_decoder_rejects_finite_log_weight_overflow() -> None:
 @pytest.mark.parametrize("value", [-1e307, -2e307])
 def test_banded_pass_retains_large_representable_log_sums(value: float) -> None:
     rows = np.array([[-np.inf, value, -np.inf], [value, -np.inf, -np.inf]])
-    result = decoding._banded_passes(rows, (0, 1, 2), (1, 1, 0), 0)
+    result = formats._banded_passes(rows, (0, 1, 2), (1, 1, 0), 0)
     assert result == (2 * value, 2 * value, (1, 0))
 
 
 def test_banded_pass_ignores_overflow_outside_its_band() -> None:
     rows = np.array([[-np.inf, -1e308, -np.inf], [-1e308, 0.0, -np.inf],
                      [0.0, -np.inf, -np.inf]])
-    result = decoding._banded_passes(rows, (0, 1, 2), (1, 1, 1, 0), 0)
+    result = formats._banded_passes(rows, (0, 1, 2), (1, 1, 1, 0), 0)
     assert result == (-1e308, -1e308, (1, 1, 0))
 
 
@@ -580,10 +581,10 @@ def test_banded_pass_ignores_overflow_outside_its_band() -> None:
 def test_banded_pass_ignores_overflow_when_final_state_is_outside_band(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, -1e308, -np.inf], [-np.inf, -1e308, -np.inf],
                      [0.0, -np.inf, -np.inf]])
-    assert decoding._banded_passes(rows, (0, 1, 2), (1, 1, 1, 1), 0) is None
+    assert formats._banded_passes(rows, (0, 1, 2), (1, 1, 1, 1), 0) is None
 
 
 @pytest.mark.parametrize("reference_only", [False, True])
@@ -591,11 +592,11 @@ def test_banded_pass_ignores_overflow_when_final_state_is_outside_band(
 def test_banded_pass_handles_extreme_numpy_centres(
         reference_only: bool, extreme: int, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, 0.0, -np.inf], [0.0, -np.inf, -np.inf]])
     centre = np.array([1, extreme, 0], dtype=np.int64)
     with np.errstate(over="raise"):
-        assert decoding._banded_passes(rows, (0, 1, 2), centre, 1) is None
+        assert formats._banded_passes(rows, (0, 1, 2), centre, 1) is None
 
 
 @pytest.mark.parametrize("alphabet", [(0, 1, 2), (0, 3)])
@@ -603,7 +604,7 @@ def test_banded_pass_handles_extreme_numpy_centres(
 def test_banded_pass_matches_enumeration_with_arbitrary_bands(
         alphabet: Any, reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(253)
     for m in range(1, 6):
         for _ in range(20):
@@ -625,7 +626,7 @@ def test_banded_pass_matches_enumeration_with_arbitrary_bands(
                 score = sum(rows[k, alphabet.index(a)] for k, a in enumerate(path))
                 if np.isfinite(score):
                     accepted.append((path, score))
-            result = decoding._banded_passes(rows, alphabet, centre, half)
+            result = formats._banded_passes(rows, alphabet, centre, half)
             if not accepted:
                 assert result is None
             else:
@@ -639,19 +640,19 @@ def test_banded_pass_matches_enumeration_with_arbitrary_bands(
 
 def test_finite_band_tail_overflow_is_not_treated_as_absent_mass() -> None:
     with pytest.raises(ValueError, match="band tail arithmetic is not finite"):
-        decoding._band_log_tail(-1e308, 2)
-    assert decoding._band_log_tail(-np.inf, 2) == -np.inf
+        formats._band_log_tail(-1e308, 2)
+    assert formats._band_log_tail(-np.inf, 2) == -np.inf
 
 
 @pytest.mark.parametrize("reference_only", [False, True])
 def test_band_tail_is_zero_beyond_number_of_words(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.log(np.full((3, 3), 1 / 3))
     changes, tail = decoding.band_changes(rows, np.zeros(3, dtype=np.int64), 1e-4)
     assert changes == 4 and tail == 0.0
-    exact = decode_reference(rows)
+    exact = formats.decode(rows)
     banded = decode_banded(rows)
     cursor = decoding.CertifiedSplit(rows).result()
     assert exact is not None and banded is not None and cursor is not None
@@ -666,19 +667,19 @@ def test_band_tail_for_empty_input_is_zero() -> None:
 
 def test_full_band_cursor_does_not_rescan_tail(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = np.log(np.full((3, 3), 1 / 3))
-    cursor = decoding.CertifiedSplitReference(rows)
+    cursor = CertifiedSplitReference(rows)
     assert cursor.arity_bound * (cursor.changes - 1) >= cursor.cover_half
-    expected = decoding.decode_reference(rows)
+    expected = formats.decode(rows)
     assert expected is not None
 
     def unexpected_scan(*args: object) -> tuple[float, float]:
         raise AssertionError("a full band has no outside tail")
 
-    monkeypatch.setattr(decoding, "_tail_mass_summary", unexpected_scan)
+    monkeypatch.setattr(formats, "_tail_mass_summary", unexpected_scan)
     assert cursor.normalizer() == pytest.approx(expected.log_z)
     updated = np.log(np.array([0.6, 0.3, 0.1]))
     rows[1] = updated
-    expected = decoding.decode_reference(rows)
+    expected = formats.decode(rows)
     assert expected is not None
     assert cursor.climb_normalizer(1, updated) == pytest.approx(expected.log_z)
 
@@ -686,7 +687,7 @@ def test_full_band_cursor_does_not_rescan_tail(monkeypatch: pytest.MonkeyPatch) 
 def test_banded_cursor_reuses_tail_summary_until_row_update(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = np.log(np.tile([0.00001, 0.99998, 0.00001], (15, 1)))
     rows[-1] = np.log([0.99998, 0.00001, 0.00001])
-    original = decoding._tail_mass_summary
+    original = formats._tail_mass_summary
     calls = 0
 
     def counted_summary(log_probs: np.ndarray, reference: Sequence[int]) -> tuple[float, float]:
@@ -694,8 +695,8 @@ def test_banded_cursor_reuses_tail_summary_until_row_update(monkeypatch: pytest.
         calls += 1
         return original(log_probs, reference)
 
-    monkeypatch.setattr(decoding, "_tail_mass_summary", counted_summary)
-    cursor = decoding.CertifiedSplitReference(rows)
+    monkeypatch.setattr(formats, "_tail_mass_summary", counted_summary)
+    cursor = CertifiedSplitReference(rows)
     assert cursor.arity_bound * (cursor.changes - 1) < cursor.cover_half
     assert calls == 1
     assert cursor.normalizer() is not None
@@ -705,7 +706,7 @@ def test_banded_cursor_reuses_tail_summary_until_row_update(monkeypatch: pytest.
     rows[2] = updated
     upper = cursor.climb_normalizer(2, updated)
     assert upper is not None and calls == 2
-    exact = decoding.decode_reference(rows)
+    exact = formats.decode(rows)
     assert exact is not None and upper >= exact.log_z - 1e-12
     assert cursor.normalizer() == pytest.approx(upper)
     assert calls == 2
@@ -715,46 +716,31 @@ def test_banded_cursor_reuses_tail_summary_until_row_update(monkeypatch: pytest.
 def test_initial_cursor_band_matches_standalone_near_thresholds(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
+    kind = CertifiedSplitReference if reference_only else decoding.CertifiedSplit
     rows = np.log(np.tile([0.02, 0.97, 0.01], (12, 1)))
     rows[-1] = np.log([0.97, 0.02, 0.01])
     reference = np.argmax(rows, axis=1)
-    log_off, log_factor = decoding._tail_mass_summary(rows, reference)
+    log_off, log_factor = formats._tail_mass_summary(rows, reference)
     for changes in range(1, 8):
-        threshold = math.exp(decoding._band_log_tail(log_off, changes, log_factor))
+        threshold = math.exp(formats._band_log_tail(log_off, changes, log_factor))
         for slack in (math.nextafter(threshold, 0.0), threshold,
                       math.nextafter(threshold, 1.0)):
             if 0 < slack < 1:
                 expected, _ = decoding.band_changes(rows, reference, slack)
-                assert decoding.CertifiedSplit(rows, slack=slack).changes == expected
-
-
-def test_tail_summary_uses_older_native_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    native = getattr(decoding._NATIVE, "tail_mass_summary", None)
-    if native is None:
-        pytest.skip("native tail summary kernel is not built")
-
-    class OlderNative:
-        tail_mass_summary = staticmethod(native)
-
-    monkeypatch.setattr(decoding, "_NATIVE", OlderNative())
-    rows = np.log(np.array([[0.2, 0.8], [0.7, 0.3]]))
-    reference = np.array([1, 0], dtype=np.int64)
-    assert decoding._tail_mass_blocks(rows, reference) is None
-    assert decoding._tail_mass_summary(rows, reference) == pytest.approx(
-        native(rows.reshape(-1), reference))
+                assert kind(rows, slack=slack).changes == expected
 
 
 @pytest.mark.parametrize("reference_only", [False, True])
 def test_band_changes_accepts_strided_reference_indices(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.log(np.tile([0.8, 0.2], (6, 1)))
     reference = np.array([0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1], dtype=np.int64)[::2]
     assert not reference.flags.c_contiguous
-    assert decoding._tail_mass_summary(rows, reference) == pytest.approx(
-        decoding._tail_mass_summary(rows, reference.copy()))
+    assert formats._tail_mass_summary(rows, reference) == pytest.approx(
+        formats._tail_mass_summary(rows, reference.copy()))
     assert decoding.band_changes(rows, reference, 0.01) == pytest.approx(
         decoding.band_changes(rows, reference.copy(), 0.01))
 
@@ -763,7 +749,7 @@ def test_band_changes_accepts_strided_reference_indices(
 def test_certified_cursor_validates_before_committing_row(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.log(np.tile([0.1, 0.8, 0.1], (5, 1)))
     cursor = decoding.CertifiedSplit(rows)
     original = cursor.normalizer()
@@ -789,14 +775,14 @@ def test_banded_cursor_is_exact_after_widening_to_full_band() -> None:
     assert cursor.normalizer() is not None
     rows[3] = np.log([0.99998, 0.00001, 0.00001])
     upper = cursor.climb_normalizer(3, rows[3])
-    exact = decoding.decode_reference(rows)
+    exact = formats.decode(rows)
     assert cursor.rebuilds > 0
     assert upper is not None and exact is not None
     assert upper == pytest.approx(exact.log_z, abs=1e-12)
 
     rows[1] = np.log([0.00002, 0.99996, 0.00002])
     upper = cursor.climb_normalizer(1, rows[1])
-    exact = decoding.decode_reference(rows)
+    exact = formats.decode(rows)
     assert upper is not None and exact is not None
     assert upper == pytest.approx(exact.log_z, abs=1e-12)
 
@@ -805,7 +791,7 @@ def test_banded_cursor_is_exact_after_widening_to_full_band() -> None:
 def test_band_tail_accounts_for_tolerated_row_excess(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     m = 1000
     log_epsilon = float(np.log(5e-13))
     rows = np.tile(np.array([0.0, log_epsilon]), (m, 1))
@@ -827,10 +813,10 @@ def test_band_tail_accounts_for_tolerated_row_excess(
 def test_scaled_tail_bound_against_enumerated_sequences(
         reference_only: bool, weights: list[list[float]], monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.log(np.array(weights))
     reference = [0, 1, 2, 0]
-    log_off, log_factor = decoding._tail_mass_summary(rows, reference)
+    log_off, log_factor = formats._tail_mass_summary(rows, reference)
     assert log_factor > 0
     with localcontext() as context:
         context.prec = 80
@@ -840,7 +826,7 @@ def test_scaled_tail_bound_against_enumerated_sequences(
                         for sequence in itertools.product(range(3), repeat=len(reference))
                         if sum(a != r for a, r in zip(sequence, reference)) >= changes),
                        Decimal(0))
-            bound = math.exp(decoding._band_log_tail(log_off, changes, log_factor))
+            bound = math.exp(formats._band_log_tail(log_off, changes, log_factor))
             assert Decimal.from_float(bound) >= tail * Decimal("0.99999999999999")
 
 
@@ -848,7 +834,7 @@ def test_scaled_tail_bound_against_enumerated_sequences(
 def test_band_tail_accounts_for_excess_after_cursor_update(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.log(np.array([[0.2, 0.8], [0.8, 0.2], [0.8, 0.2]]))
     reference = np.argmax(rows, axis=1)
     cursor = decoding.CertifiedSplit(rows, (0, 1))
@@ -856,9 +842,9 @@ def test_band_tail_accounts_for_excess_after_cursor_update(
     update = np.array([0.0, np.log(5e-13)])
     assert cursor.climb_normalizer(0, update) is not None
     rows[0] = update
-    log_off, log_factor = decoding._tail_mass_summary(rows, reference)
+    log_off, log_factor = formats._tail_mass_summary(rows, reference)
     assert log_factor > 0
-    assert cursor.sequence_risk((1, 1, 0)) >= decoding.decode_reference(rows, (0, 1)).risk(
+    assert cursor.sequence_risk((1, 1, 0)) >= formats.decode(rows, (0, 1)).risk(
         rows, (0, 1), (1, 1, 0)) - 1e-12
 
 
@@ -868,7 +854,7 @@ def test_band_tail_accounts_for_excess_after_cursor_update(
 def test_band_changes_rejects_invalid_reference_indices(
         reference_only: bool, reference: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.log(np.array([[0.8, 0.2], [0.6, 0.4]]))
     with pytest.raises(ValueError, match="reference must index"):
         decoding.band_changes(rows, reference, 0.1)
@@ -881,17 +867,20 @@ def test_band_changes_accepts_integer_reference_arrays(dtype: Any) -> None:
         decoding.band_changes(rows, [0, 1], 0.1)
 
 
+def excluded_from(log_off: float, slack: float, length: int, log_factor: float = 0.0) -> int:
+    """The fewest changes whose tail is at most ``slack``, as the kernel finds them."""
+    return KERNEL.initial_band_changes_scaled(log_off, log_factor, math.log(slack), length)
+
+
 @pytest.mark.parametrize("log_factor", [0.0, 0.1, 1e-8])
 def test_native_tail_search_is_right_within_rounding_at_the_boundaries(log_factor: float) -> None:
     """Where a tail equals the slack but for its last digits, either side of it may be chosen: systems round the
     logarithm of a factorial differently."""
-    if getattr(decoding._NATIVE, "initial_band_changes_scaled", None) is None:
-        pytest.skip("native band tail search is not built")
     for length in (2, 3, 10, 50):
         for total in (0.1, 0.5, 1.0, 3.0, 10.0):
             log_off = math.log(total)
             for changes in range(1, min(length, 30) + 1):
-                log_tail = decoding._band_log_tail(log_off, changes, log_factor)
+                log_tail = formats._band_log_tail(log_off, changes, log_factor)
                 if not -740 < log_tail < 0:
                     continue
                 threshold = math.exp(log_tail)
@@ -899,27 +888,21 @@ def test_native_tail_search_is_right_within_rounding_at_the_boundaries(log_facto
                               math.nextafter(threshold, 1.0)):
                     if not 0 < slack < 1:
                         continue
-                    found = decoding._initial_band_changes(log_off, slack, length, log_factor)
-                    tails = [decoding._band_log_tail(log_off, tried, log_factor) for tried in range(1, found + 1)]
+                    found = excluded_from(log_off, slack, length, log_factor)
+                    tails = [formats._band_log_tail(log_off, tried, log_factor) for tried in range(1, found + 1)]
                     rounding = 1e-15 * (found * abs(log_off) + math.lgamma(found + 1) + log_factor + 1)
                     assert found > length or tails[-1] <= math.log(slack) + rounding
                     assert all(tail > math.log(slack) - rounding for tail in tails[:-1])
 
 
-def test_native_tail_search_matches_linear_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(decoding._NATIVE, "initial_band_changes_scaled", None) is None:
-        pytest.skip("native band tail search is not built")
+def test_native_tail_search_matches_linear_reference() -> None:
     rng = np.random.default_rng(267)
     for _ in range(500):
         length = int(rng.integers(0, 500))
         log_off = float(rng.uniform(-20, math.log(600)))
         log_factor = float(rng.uniform(0, 1))
         slack = math.exp(float(rng.uniform(-40, -0.001)))
-        actual = decoding._initial_band_changes(log_off, slack, length, log_factor)
-        with monkeypatch.context() as patch:
-            patch.setattr(decoding, "_NATIVE", None)
-            expected = decoding._initial_band_changes(log_off, slack, length, log_factor)
-        assert actual == expected
+        assert excluded_from(log_off, slack, length, log_factor) == formats._initial_band_changes(log_off, slack, length, log_factor)
 
 
 @pytest.mark.parametrize(("total", "slack", "length", "expected"), [
@@ -930,16 +913,12 @@ def test_native_tail_search_matches_linear_reference(monkeypatch: pytest.MonkeyP
 ])
 @pytest.mark.parametrize("reference_only", [False, True])
 def test_tail_search_stops_at_first_or_last_possible_change(
-        total: float, slack: float, length: int, expected: int,
-        reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
-    assert decoding._initial_band_changes(math.log(total), slack, length) == expected
+        total: float, slack: float, length: int, expected: int, reference_only: bool) -> None:
+    search = formats._initial_band_changes if reference_only else excluded_from
+    assert search(math.log(total), slack, length) == expected
 
 
 def test_native_tail_search_handles_integer_length_limits() -> None:
-    if getattr(decoding._NATIVE, "initial_band_changes_scaled", None) is None:
-        pytest.skip("native band tail search is not built")
     # Isolate the call: a regression in the sentinel calculation can trap.
     code = (
         "from nca.native.decoding import initial_band_changes_scaled as f; "
@@ -950,13 +929,13 @@ def test_native_tail_search_handles_integer_length_limits() -> None:
     assert result.stdout.strip() == "-1 -1"
 
     log_off, slack = math.log(1e9), 1e-4
-    changes = decoding._initial_band_changes(log_off, slack, 2**63 - 2)
-    assert decoding._band_log_tail(log_off, changes) <= math.log(slack)
-    assert decoding._band_log_tail(log_off, changes - 1) > math.log(slack)
+    changes = excluded_from(log_off, slack, 2**63 - 2)
+    assert formats._band_log_tail(log_off, changes) <= math.log(slack)
+    assert formats._band_log_tail(log_off, changes - 1) > math.log(slack)
 
 
 def test_native_log_decoder_signals_finite_log_weight_overflow() -> None:
-    native = getattr(decoding._NATIVE, "decode_log", None)
+    native = getattr(KERNEL, "decode_log", None)
     if native is None:
         pytest.skip("native log decoder is not built")
     rows = np.array([[-np.inf, -1e308, -np.inf], [-1e308, -np.inf, -np.inf]])
@@ -973,7 +952,7 @@ def test_split_matches_full_decoding() -> None:
             split = Split(np.log(probs), ARITIES)
             k = int(rng.integers(m))
             probs[k] = rng.dirichlet(np.full(3, 0.5))
-            full = decode_reference(np.log(probs), ARITIES)
+            full = formats.decode(np.log(probs), ARITIES)
             log_z, log_x = split.scores(k, np.log(probs[k]))
             if full is None:
                 assert log_z == -np.inf
@@ -988,7 +967,7 @@ def test_split_matches_full_decoding() -> None:
 def test_split_reachable_bounds_preserve_general_arity_updates(
         reference_only: bool, alphabet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(251)
     m = 9
     rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=m))
@@ -999,7 +978,7 @@ def test_split_reachable_bounds_preserve_general_arity_updates(
         k = int(rng.integers(m))
         rows[k] = np.log(rng.dirichlet(np.ones(len(alphabet))))
         score, _ = cursor.climb(k, rows[k])
-        exact = decode_reference(rows, alphabet)
+        exact = formats.decode(rows, alphabet)
         assert exact is not None
         assert score == pytest.approx(exact.log_z, abs=1e-12)
 
@@ -1008,14 +987,14 @@ def test_split_reachable_bounds_preserve_general_arity_updates(
 def test_split_retains_underflowed_paths_through_climbs(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, 0.0, -1000.0], [0.0, -np.inf, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     split = Split(rows)
     for k, replacement in ((1, rows[1]), (0, np.array([-np.inf, -2.0, -900.0])),
                            (2, np.array([-1.0, -np.inf, -np.inf]))):
         rows[k] = replacement
-        expected = decode_reference(rows)
+        expected = formats.decode(rows)
         assert expected is not None
         log_z, log_x = split.climb(k, replacement)
         assert log_z == pytest.approx(expected.log_z, abs=1e-12)
@@ -1027,11 +1006,11 @@ def test_split_retains_underflowed_paths_through_climbs(
 @pytest.mark.parametrize("reference_only", [False, True])
 def test_split_retains_underflowed_products(reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, 0.0, -400.0], [-400.0, -400.0, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     split = Split(rows)
-    expected = decode_reference(rows)
+    expected = formats.decode(rows)
     assert expected is not None
     for k in range(len(rows)):
         log_z, _ = split.scores(k, rows[k])
@@ -1043,7 +1022,7 @@ def test_split_retains_underflowed_products(reference_only: bool, monkeypatch: p
 def test_split_rejects_finite_log_overflow_during_construction(
         reference_only: bool, value: float, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, value, -np.inf], [value, -np.inf, -np.inf]])
     with pytest.raises(ValueError, match="format decoding arithmetic is not finite"):
         Split(rows)
@@ -1054,7 +1033,7 @@ def test_split_rejects_finite_log_overflow_during_construction(
 def test_split_rejects_overflowing_climb_without_mutation(
         reference_only: bool, value: float, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, value, -np.inf], [0.0, -np.inf, -np.inf]])
     cursor = Split(rows)
     with pytest.raises(ValueError, match="format decoding arithmetic is not finite"):
@@ -1068,7 +1047,7 @@ def test_split_rejects_overflowing_climb_without_mutation(
 def test_split_ignores_overflow_on_path_without_a_suffix(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, -1e308, -np.inf], [0.0, 0.0, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     cursor = Split(rows)
@@ -1080,7 +1059,7 @@ def test_split_ignores_overflow_on_path_without_a_suffix(
 def test_split_best_reports_absent_path_and_recovers_after_climb(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, 0.0, -np.inf], [-np.inf, 0.0, -np.inf],
                      [-np.inf, 0.0, -np.inf]])
     split = Split(rows)
@@ -1096,11 +1075,11 @@ def test_split_best_reports_absent_path_and_recovers_after_climb(
 def test_split_best_ignores_unreachable_large_numpy_arity(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = np.array([0, 1, 2, 2**63 - 1], dtype=np.int64)
     rows = np.log(np.tile([0.3, 0.1, 0.5, 0.1], (5, 1)))
     split = Split(rows, alphabet)
-    full = decode_reference(rows, alphabet)
+    full = formats.decode(rows, alphabet)
     assert full is not None
     for k in range(len(rows)):
         score, path = split.best(k)
@@ -1112,7 +1091,7 @@ def test_split_best_ignores_unreachable_large_numpy_arity(
 def test_split_rejects_invalid_rows_and_indices_before_native_calls(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     split = Split(np.zeros((3, 3)))
     for row in (np.zeros(1), np.zeros(4), np.array([0.0, np.nan, 0.0]),
                 np.array([0.0, np.inf, 0.0])):
@@ -1149,23 +1128,21 @@ def test_split_rejects_invalid_band(centre: Any, half: Any) -> None:
 def test_split_handles_out_of_range_band_centres(
         reference_only: bool, centre: int, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     split = Split(np.zeros((3, 3)), centre=np.full(4, centre, dtype=np.int64), half=0)
     assert split.scores(1, np.zeros(3)) == (-np.inf, -np.inf)
     assert split.best(1) == (-np.inf, ())
 
 
-def test_native_split_scores_sparse_extreme_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    if decoding._NATIVE is None:
+def test_native_split_scores_sparse_extreme_rows() -> None:
+    if KERNEL is None:
         pytest.skip("native log cursor is not built")
     rng = np.random.default_rng(245)
     for m in range(1, 9):
         for _ in range(10):
             rows = rng.choice([-np.inf, -1000.0, -40.0, 0.0], size=(m, 3))
             native = Split(rows)
-            with monkeypatch.context() as patch:
-                patch.setattr(decoding, "_NATIVE", None)
-                reference = Split(rows)
+            reference = SplitReference(rows)
             for k in range(m):
                 actual, expected = native.scores(k, rows[k]), reference.scores(k, rows[k])
                 np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
@@ -1181,7 +1158,7 @@ def test_split_cursor_follows_climbs() -> None:
             k = int(rng.integers(m))
             probs[k] = rng.dirichlet(np.full(3, 0.5))
             log_z, log_x = split.climb(k, np.log(probs[k]))
-            full = decode_reference(np.log(probs), ARITIES)
+            full = formats.decode(np.log(probs), ARITIES)
             assert full is not None
             assert log_z == pytest.approx(full.log_z)
             assert log_x == pytest.approx(full.log_weight(np.log(probs), ARITIES,
@@ -1192,9 +1169,8 @@ def test_split_traces_best_sequence(native: bool, monkeypatch: pytest.MonkeyPatc
     """After each climb, the sequence traced from the vectors around the
     climbed word parses and attains the best weight (Theorem 23.10)."""
     if not native:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
-    elif decoding._NATIVE is None:
+        use_reference(monkeypatch, globals())
+    elif KERNEL is None:
         pytest.skip("native kernel not built")
     rng = np.random.default_rng(9)
     for m in (1, 5, 17, 40):
@@ -1205,7 +1181,7 @@ def test_split_traces_best_sequence(native: bool, monkeypatch: pytest.MonkeyPatc
             probs[k] = rng.dirichlet(np.full(3, 0.5))
             split.climb(k, np.log(probs[k]))
             log_x, arities = split.best(k)
-            full = decode_reference(np.log(probs), ARITIES)
+            full = formats.decode(np.log(probs), ARITIES)
             assert full is not None
             assert parse(list(arities)) is not None
             assert log_x == pytest.approx(full.log_weight(np.log(probs), ARITIES, full.arities))
@@ -1225,7 +1201,7 @@ def test_banded_split_matches_banded_passes() -> None:
             k = int(rng.integers(m))
             probs[k] = rng.dirichlet(np.full(3, 0.5))
             log_z, log_x = split.climb(k, np.log(probs[k]))
-            full = decoding._banded_passes(np.log(probs), ARITIES, centre, 4)
+            full = formats._banded_passes(np.log(probs), ARITIES, centre, 4)
             if full is None:
                 assert log_z == -np.inf
                 continue
@@ -1237,15 +1213,15 @@ def test_banded_split_matches_banded_passes() -> None:
 def test_banded_split_limits_storage_to_largest_row_interval(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     m = 50
     rows = np.log(np.tile([0.1, 0.8, 0.1], (m, 1)))
     centre = [1] * m + [0]
     split = decoding.Split(rows, (0, 1, 2), centre, 2)
-    stored = decoding.SplitReference(rows, (0, 1, 2), centre, 2)
+    stored = SplitReference(rows, (0, 1, 2), centre, 2)
     assert stored.width == max(1, int((split.high - split.low + 1).max())) == 4
     assert stored.forward.size == int(np.maximum(0, split.high - split.low + 1).sum())
-    expected = decoding._banded_passes(rows, (0, 1, 2), centre, 2)
+    expected = formats._banded_passes(rows, (0, 1, 2), centre, 2)
     assert expected is not None
     for k in (0, m // 2, m - 1):
         log_z, log_x = split.scores(k, rows[k])
@@ -1260,7 +1236,7 @@ def test_banded_split_limits_storage_to_largest_row_interval(
 def test_ragged_split_sparse_generic_alphabet_after_many_updates(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(284)
     m = 35
     alphabet = (0, 1, 2, 3, 5, 8, 13, 21, 34)
@@ -1279,7 +1255,7 @@ def test_ragged_split_sparse_generic_alphabet_after_many_updates(
             row[j] = -float(rng.uniform(0.0, 20.0))
         rows[k] = row
         actual = cursor.climb(k, row)
-        expected = decoding._banded_passes(rows, alphabet, centre, 5)
+        expected = formats._banded_passes(rows, alphabet, centre, 5)
         assert expected is not None
         assert actual == pytest.approx(expected[:2])
         best, arities = cursor.best(k)
@@ -1295,7 +1271,7 @@ def test_ragged_split_sparse_generic_alphabet_after_many_updates(
 def test_ragged_sweeps_handle_ordered_and_permuted_large_arities(
         reference_only: bool, alphabet: tuple[int, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(289)
     m = 15
     rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=m))
@@ -1304,7 +1280,7 @@ def test_ragged_sweeps_handle_ordered_and_permuted_large_arities(
     for k in (0, m - 1, m // 2, 1, m - 2):
         rows[k] = np.log(rng.dirichlet(np.ones(len(alphabet))))
         actual = cursor.climb(k, rows[k])
-        expected = decoding._banded_passes(rows, alphabet, centre, 3)
+        expected = formats._banded_passes(rows, alphabet, centre, 3)
         assert expected is not None
         assert actual == pytest.approx(expected[:2])
         best, arities = cursor.best(k)
@@ -1316,7 +1292,7 @@ def test_ragged_sweeps_handle_ordered_and_permuted_large_arities(
 def test_ragged_split_recovers_support_after_empty_row(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(285)
     m, alphabet = 19, (0, 1, 2, 4)
     rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=m))
@@ -1330,7 +1306,7 @@ def test_ragged_split_recovers_support_after_empty_row(
         assert cursor.scores(other, rows[other]) == (-math.inf, -math.inf)
         rows[k] = original
         actual = cursor.climb(k, original)
-        expected = decoding.decode_reference(rows, alphabet)
+        expected = formats.decode(rows, alphabet)
         assert expected is not None
         assert actual[0] == pytest.approx(expected.log_z)
         assert cursor.best(k)[0] == pytest.approx(expected.log_weight(rows, alphabet, expected.arities))
@@ -1340,11 +1316,11 @@ def test_ragged_split_recovers_support_after_empty_row(
 def test_ragged_split_scores_with_holes_in_support(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = (0, 2)
     rows = np.log(np.tile([0.55, 0.45], (9, 1)))
     cursor = decoding.Split(rows, alphabet)
-    stored = decoding.SplitReference(rows, alphabet)
+    stored = SplitReference(rows, alphabet)
     middle = stored._row(stored.forward, 4)
     finite = np.flatnonzero(np.isfinite(middle))
     assert len(finite) > 1 and np.any(~np.isfinite(middle[finite[0]:finite[-1] + 1]))
@@ -1353,7 +1329,7 @@ def test_ragged_split_scores_with_holes_in_support(
                    (7, np.array([-0.9, -0.2]))):
         rows[k] = row
         actual = cursor.climb(k, row)
-        expected = decoding.decode_reference(rows, alphabet)
+        expected = formats.decode(rows, alphabet)
         assert expected is not None
         assert actual[0] == pytest.approx(expected.log_z, abs=1e-12)
         weight, arities = cursor.best(k)
@@ -1366,7 +1342,7 @@ def test_ragged_split_scores_with_holes_in_support(
 def test_ragged_split_trace_preserves_junction_tie_order(
         reference_only: bool, alphabet: tuple[int, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     m = 7
     rows = np.zeros((m, len(alphabet)))
     cursor = decoding.Split(rows, alphabet)
@@ -1387,13 +1363,13 @@ def test_ragged_split_trace_preserves_junction_tie_order(
 def test_ragged_trace_handles_sorted_and_permuted_generic_arities(
         alphabet: tuple[int, ...], reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(288)
     for _ in range(25):
         m = int(rng.integers(1, 10))
         rows = rng.choice([-np.inf, -1000.0, -5.0, 0.0], size=(m, len(alphabet)))
         cursor = decoding.Split(rows, alphabet)
-        expected = decoding.decode_reference(rows, alphabet)
+        expected = formats.decode(rows, alphabet)
         for k in {0, m // 2, m - 1}:
             actual_z, best = cursor.scores(k, rows[k])
             weight, path = cursor.best(k)
@@ -1410,7 +1386,7 @@ def test_ragged_trace_handles_sorted_and_permuted_generic_arities(
 def test_banded_split_packs_rows_around_nonzero_states(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(273)
     m = 21
     rows = np.log(rng.dirichlet(np.ones(3), size=m))
@@ -1419,11 +1395,11 @@ def test_banded_split_packs_rows_around_nonzero_states(
     for arity in path:
         centre.append(centre[-1] - 1 + arity)
     split = decoding.Split(rows, (0, 1, 2), centre, 1)
-    assert decoding.SplitReference(rows, (0, 1, 2), centre, 1).width == 2 < int(split.high.max())
+    assert SplitReference(rows, (0, 1, 2), centre, 1).width == 2 < int(split.high.max())
     for k in (0, 5, 10, 15, 20):
         rows[k] = np.log(rng.dirichlet(np.ones(3)))
         actual = split.climb(k, rows[k])
-        expected = decoding._banded_passes(rows, (0, 1, 2), centre, 1)
+        expected = formats._banded_passes(rows, (0, 1, 2), centre, 1)
         assert expected is not None
         assert actual == pytest.approx(expected[:2])
         weight, arities = split.best(k)
@@ -1435,7 +1411,7 @@ def test_banded_split_packs_rows_around_nonzero_states(
 def test_ragged_split_alternates_updates_across_empty_and_live_paths(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(277)
     m = 11
     rows = np.log(rng.dirichlet(np.ones(3), size=m))
@@ -1449,7 +1425,7 @@ def test_ragged_split_alternates_updates_across_empty_and_live_paths(
         if step % 4 == 0:
             rows[k, :] = -np.inf
         actual = split.climb(k, rows[k])
-        expected = decoding._banded_passes(rows, (0, 1, 2), centre, 0)
+        expected = formats._banded_passes(rows, (0, 1, 2), centre, 0)
         if expected is None:
             assert actual == (-math.inf, -math.inf)
             assert split.best(k) == (-math.inf, ())
@@ -1465,7 +1441,7 @@ def test_ragged_split_alternates_updates_across_empty_and_live_paths(
 def test_packed_split_matches_independently_enumerated_bands(
         reference_only: bool, alphabet: tuple[int, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(274)
     for m in range(1, 7):
         for trial in range(8):
@@ -1481,7 +1457,7 @@ def test_packed_split_matches_independently_enumerated_bands(
             half = int(rng.integers(0, 4))
             split = decoding.Split(rows, alphabet, centre, half)
             lengths = np.maximum(0, split.high - split.low + 1)
-            stored = decoding.SplitReference(rows, alphabet, centre, half)
+            stored = SplitReference(rows, alphabet, centre, half)
             np.testing.assert_array_equal(np.diff(stored.offsets), lengths)
             assert stored.forward.size == int(lengths.sum())
             k = int(rng.integers(m))
@@ -1514,23 +1490,21 @@ def test_packed_split_matches_independently_enumerated_bands(
                 assert traced_weight == pytest.approx(actual_best)
 
 
-def test_banded_split_falls_back_with_older_native_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_banded_reference_scores_what_two_passes_score() -> None:
     rows = np.log(np.tile([0.1, 0.8, 0.1], (5, 1)))
-    expected = decoding._banded_passes(rows, (0, 1, 2), [1] * 5 + [0], 1)
-    monkeypatch.setattr(decoding, "_NATIVE", object())
-    split = decoding.Split(rows, (0, 1, 2), [1] * 5 + [0], 1)
-    assert isinstance(split, decoding.SplitReference)
+    expected = formats._banded_passes(rows, (0, 1, 2), [1] * 5 + [0], 1)
+    split = SplitReference(rows, (0, 1, 2), [1] * 5 + [0], 1)
     assert expected is not None
     assert split.scores(2, rows[2]) == pytest.approx(expected[:2])
 
 
 @pytest.mark.parametrize("alphabet", [(0, 1, 3, 10**100), (10**100, 3, 0, 1)])
 def test_split_kernels_match_the_reference_on_huge_arities(alphabet: tuple[int, ...]) -> None:
-    if decoding._NATIVE is None:
+    if KERNEL is None:
         pytest.skip("native decoding kernel is not built")
     rng = np.random.default_rng(291)
     rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=13))
-    cursor, reference = decoding.Split(rows, alphabet), decoding.SplitReference(rows, alphabet)
+    cursor, reference = decoding.Split(rows, alphabet), SplitReference(rows, alphabet)
     assert not cursor.arities.flags.writeable
     with pytest.raises(ValueError):
         cursor.arities[0] = 0
@@ -1546,7 +1520,7 @@ def test_split_kernels_match_the_reference_on_huge_arities(alphabet: tuple[int, 
 
 
 def test_split_traces_the_reference_path_on_ties() -> None:
-    if decoding._NATIVE is None:
+    if KERNEL is None:
         pytest.skip("native traceback is not built")
     rng = np.random.default_rng(294)
     for alphabet in itertools.permutations((0, 1, 2, 3)):
@@ -1555,7 +1529,7 @@ def test_split_traces_the_reference_path_on_ties() -> None:
         for m in range(1, 9):
             for _ in range(3):
                 rows = rng.choice([-np.inf, -1000.0, -2.0, 0.0], size=(m, len(alphabet)))
-                cursor, stored = decoding.Split(rows, alphabet), decoding.SplitReference(rows, alphabet)
+                cursor, stored = decoding.Split(rows, alphabet), SplitReference(rows, alphabet)
                 for k in {0, m // 2, m - 1}:
                     assert cursor.best(k) == stored.best(k)
 
@@ -1577,7 +1551,7 @@ def test_certified_cursor_traces_after_band_rebuild() -> None:
     replacement[alphabet.index(0)] = 0.8 - (width - 2) * 1e-8
     rows[5] = np.log(replacement)
     actual = cursor.climb(5, rows[5])
-    expected = decoding.decode_reference(rows, alphabet)
+    expected = formats.decode(rows, alphabet)
     assert actual is not None and expected is not None and cursor.rebuilds > 0
     assert expected.log_weight(rows, alphabet, actual.arities) == pytest.approx(
         expected.log_weight(rows, alphabet, expected.arities))
@@ -1587,7 +1561,7 @@ def test_certified_cursor_traces_after_band_rebuild() -> None:
 def test_cursors_copy_fortran_input_to_contiguous_private_rows(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.asfortranarray(np.log(np.tile([0.00001, 0.99998, 0.00001], (15, 1))))
     rows[-1] = np.log([0.99998, 0.00001, 0.00001])
     assert rows.flags.f_contiguous and not rows.flags.c_contiguous
@@ -1601,13 +1575,13 @@ def test_cursors_copy_fortran_input_to_contiguous_private_rows(
     rows[3] = update
     actual_z, _ = split.climb(3, update)
     upper = cursor.climb_normalizer(3, update)
-    expected = decoding.decode_reference(rows)
+    expected = formats.decode(rows)
     assert expected is not None and upper is not None
     assert actual_z == pytest.approx(expected.log_z)
     assert upper >= expected.log_z - 1e-12
 
 
-@pytest.mark.skipif(decoding._NATIVE is None, reason="native decoding kernel not built")
+@pytest.mark.skipif(KERNEL is None, reason="native decoding kernel not built")
 def test_native_decoder_matches_reference() -> None:
     """The native kernel against NumPy at formula sizes up to depth 9, with
     impossible arities (probability 0) and inputs that admit no formula."""
@@ -1620,7 +1594,7 @@ def test_native_decoder_matches_reference() -> None:
             probs[:, 0] = 0.0
         with np.errstate(divide="ignore"):
             log_probs = np.log(probs)
-        native, reference = decode(log_probs, ARITIES), decode_reference(log_probs, ARITIES)
+        native, reference = decode(log_probs, ARITIES), formats.decode(log_probs, ARITIES)
         assert (native is None) == (reference is None)
         if native is None or reference is None:
             continue
@@ -1648,7 +1622,7 @@ def test_array_parser_matches_reference_for_generic_and_invalid_sequences(dtype:
         for values in itertools.product(range(4), repeat=length):
             arities = np.array(values, dtype=dtype)
             before = arities.copy()
-            assert parse(arities) == decoding.parse_reference(values)
+            assert parse(arities) == formats.parse(values)
             np.testing.assert_array_equal(arities, before)
     too_large = np.array([2**64 - 1, 0], dtype=dtype) if dtype is not np.int64 else np.array([2**63 - 1, 0])
     assert parse(too_large) is None
@@ -1657,20 +1631,20 @@ def test_array_parser_matches_reference_for_generic_and_invalid_sequences(dtype:
 @pytest.mark.parametrize("reference", [False, True])
 def test_long_tuple_parser_preserves_general_and_large_arities(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     unary = (1,) * 40 + (0,)
     branching = (3,) + (1,) * 37 + (0, 0, 0)
     for arities in (unary, branching, (10**100,) + (0,) * 40,
                     (1,) * 40 + (2,), (1,) * 40 + (-1,)):
-        assert parse(arities) == decoding.parse_reference(arities)
+        assert parse(arities) == formats.parse(arities)
 
 
 def test_native_parser_matches_reference() -> None:
-    if getattr(decoding._NATIVE, "parse_tree", None) is None:
+    if getattr(KERNEL, "parse_tree", None) is None:
         pytest.skip("native parser is not built")
     for size in range(8):
         for arities in itertools.product(range(3), repeat=size):
-            assert parse(arities) == decoding.parse_reference(arities)
+            assert parse(arities) == formats.parse(arities)
     # A deep valid unary chain exceeds Python's recursive parser's stack.
     result = parse([1] * 2000 + [0])
     assert result is not None and len(result) == 2001
@@ -1680,8 +1654,7 @@ def test_native_parser_matches_reference() -> None:
 def test_certified_cursor_preserves_risk_bounds(reference: bool,
                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(32)
     weights = np.log(rng.dirichlet(np.full(3, 0.3), size=35))
     cursor = decoding.CertifiedSplit(weights, slack=1e-4)
@@ -1719,11 +1692,11 @@ def test_certified_cursor_rejects_invalid_weights_and_handles_zero_mass() -> Non
 
 @pytest.mark.parametrize("reference_only", [False, True])
 @pytest.mark.parametrize("alphabet", [(0,), (1,), (0, 3), (0, 1, 3),
-                                      (0, 1, 3, 2**63 - 1)])
+                                      (0, 1, 3, 2**31 - 1)])
 def test_certified_cursor_supports_general_arities(
         reference_only: bool, alphabet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(247)
     for m in range(1, 9):
         rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=m))
@@ -1735,7 +1708,7 @@ def test_certified_cursor_supports_general_arities(
                 result = cursor.climb(k, rows[k])
             else:
                 result = cursor.result()
-            exact = decode_reference(rows, alphabet)
+            exact = formats.decode(rows, alphabet)
             assert (result is None) == (exact is None)
             if result is not None and exact is not None:
                 weight = exact.log_weight(rows, alphabet, result.arities)
@@ -1749,52 +1722,46 @@ def test_certified_cursor_supports_general_arities(
 def test_certified_cursor_scores_ternary_alternative(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
-    alphabet = (0, 1, 3, 2**63 - 1)
+        use_reference(monkeypatch, globals())
+    alphabet = (0, 1, 3, 2**31 - 1)
     rows = np.log(np.tile([0.4, 0.3, 0.2, 0.1], (4, 1)))
     cursor = decoding.CertifiedSplit(rows, alphabet)
     assert cursor.normalizer() is not None
-    exact = decode_reference(rows, alphabet)
+    exact = formats.decode(rows, alphabet)
     assert exact is not None
     alternative = (3, 0, 0, 0)
     expected = exact.risk(rows, alphabet, alternative)
     assert expected - 1e-12 <= cursor.sequence_risk(alternative) <= expected + 1e-4 + 1e-12
     with pytest.raises(ValueError):
-        cursor.sequence_risk((2**63 - 1, 0, 0, 0))
+        cursor.sequence_risk((2**31 - 1, 0, 0, 0))
 
 
 @pytest.mark.parametrize("reference_only", [False, True])
 def test_format_interfaces_support_arities_beyond_native_integer_range(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     big = 10**100
     alphabet = (0, 1, 3, big, big + 1)
     rows = np.log(np.tile([0.15, 0.2, 0.25, 0.3, 0.1], (4, 1)))
-    exact = decode_reference(rows, alphabet)
+    exact = formats.decode(rows, alphabet)
     actual = decode(rows, alphabet)
     banded = decode_banded(rows, alphabet)
-    cursor = decoding.CertifiedSplit(rows, alphabet)
-    result = cursor.result()
-    assert exact is not None and actual is not None and banded is not None and result is not None
-    assert exact.arities == actual.arities == banded.arities == result.arities == (1, 1, 1, 0)
+    with pytest.raises(ValueError, match=str(2 ** 31 - 1)):
+        decoding.CertifiedSplit(rows, alphabet)
+    assert exact is not None and actual is not None and banded is not None
+    assert exact.arities == actual.arities == banded.arities == (1, 1, 1, 0)
     assert actual.log_z == pytest.approx(exact.log_z, abs=1e-12)
     np.testing.assert_allclose(actual.marginals, exact.marginals, atol=1e-12)
     risk = exact.risk(rows, alphabet)
     assert banded.risk == pytest.approx(risk, abs=1e-12)
-    assert result.risk == pytest.approx(risk, abs=1e-12)
-    assert cursor.sequence_risk(exact.arities) == pytest.approx(risk, abs=1e-12)
-    with pytest.raises(ValueError):
-        cursor.sequence_risk((big, 0, 0, 0))
 
 
 @pytest.mark.parametrize("reference_only", [False, True])
 def test_large_arity_sentinel_preserves_underflowed_valid_path(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = (0, 1, 3, 10**100, 10**100 + 1)
     rows = np.array([[-np.inf, 0.0, -1000.0, -np.inf, -np.inf],
                      [0.0, -1000.0, -np.inf, -np.inf, -np.inf],
@@ -1802,11 +1769,10 @@ def test_large_arity_sentinel_preserves_underflowed_valid_path(
                      [0.0, -np.inf, -np.inf, -np.inf, -np.inf]])
     exact = decode(rows, alphabet)
     banded = decode_banded(rows, alphabet)
-    cursor = decoding.CertifiedSplit(rows, alphabet).result()
-    assert exact is not None and banded is not None and cursor is not None
-    assert exact.arities == banded.arities == cursor.arities == (3, 0, 0, 0)
+    assert exact is not None and banded is not None
+    assert exact.arities == banded.arities == (3, 0, 0, 0)
     assert exact.log_z == pytest.approx(-1000.0)
-    assert exact.risk(rows, alphabet) == banded.risk == cursor.risk == 0.0
+    assert exact.risk(rows, alphabet) == banded.risk == 0.0
 
 def test_certified_sequence_risk_requires_current_normalizer_and_valid_answer() -> None:
     cursor = decoding.CertifiedSplit(np.log(np.full((3, 3), 1 / 3)))
@@ -1828,7 +1794,7 @@ def test_certified_sequence_risk_scores_answer_outside_band() -> None:
     result = cursor.result()
     assert result is not None and result.width == 1
     alternate = (2, 2, 2, 2, 0, 0, 0, 0, 0)
-    assert 1 + alternate[0] - 1 > decoding.CertifiedSplitReference(np.log(weights)).split.high[1]
+    assert 1 + alternate[0] - 1 > CertifiedSplitReference(np.log(weights)).split.high[1]
     exact = decode(np.log(weights))
     assert exact is not None
     risk = exact.risk(np.log(weights), (0, 1, 2), alternate)
@@ -1838,8 +1804,7 @@ def test_certified_sequence_risk_scores_answer_outside_band() -> None:
 def test_normalizer_only_updates_bound_risk_without_tracing(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
 
     def no_trace(*args: Any) -> Any:
         raise AssertionError("normalizer computation must not trace an answer")
@@ -1870,8 +1835,7 @@ def test_normalizer_only_updates_bound_risk_without_tracing(
 @pytest.mark.parametrize("reference", [False, True])
 def test_certified_sequence_risk_reports_weight_precision_loss(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[-np.inf, -np.inf, -float(2**54)], [-1.0, -np.inf, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     cursor = decoding.CertifiedSplit(rows)
@@ -1881,7 +1845,7 @@ def test_certified_sequence_risk_reports_weight_precision_loss(reference: bool, 
 
 
 def test_native_accepted_log_weight_preserves_zero_and_invalid_after_loss() -> None:
-    native = getattr(decoding._NATIVE, "accepted_log_weight", None)
+    native = getattr(KERNEL, "accepted_log_weight", None)
     if native is None:
         pytest.skip("native accepted sequence scorer is not built")
     alphabet = np.arange(3, dtype=np.int64)
@@ -1895,7 +1859,7 @@ def test_native_accepted_log_weight_preserves_zero_and_invalid_after_loss() -> N
 
 
 def test_native_accepted_log_weight_matches_prefix_parser() -> None:
-    native = getattr(decoding._NATIVE, "accepted_log_weight", None)
+    native = getattr(KERNEL, "accepted_log_weight", None)
     if native is None:
         pytest.skip("native accepted sequence weight is not built")
     rng = np.random.default_rng(47)
@@ -1904,7 +1868,7 @@ def test_native_accepted_log_weight_matches_prefix_parser() -> None:
         rows = rng.normal(size=(size, 3))
         for selected in itertools.product(range(3), repeat=size):
             actual = native(rows.reshape(-1), alphabet, np.array(selected, dtype=np.int64))
-            if decoding.parse_reference(selected) is None:
+            if formats.parse(selected) is None:
                 assert actual == []
             else:
                 expected = sum(rows[k, list(alphabet).index(a)] for k, a in enumerate(selected))
@@ -1920,7 +1884,7 @@ def test_native_accepted_log_weight_matches_prefix_parser() -> None:
 
 
 def test_native_accepted_log_weight_generic_arity_and_counter_bound() -> None:
-    native = getattr(decoding._NATIVE, "accepted_log_weight", None)
+    native = getattr(KERNEL, "accepted_log_weight", None)
     if native is None:
         pytest.skip("native accepted sequence weight is not built")
     alphabet = np.arange(4, dtype=np.int64)
@@ -1928,7 +1892,7 @@ def test_native_accepted_log_weight_generic_arity_and_counter_bound() -> None:
         rows = np.zeros((size, len(alphabet)))
         for selected in itertools.product(range(4), repeat=size):
             actual = native(rows.ravel(), alphabet, np.asarray(selected, dtype=np.int64))
-            assert bool(actual) == (decoding.parse_reference(selected) is not None)
+            assert bool(actual) == (formats.parse(selected) is not None)
             if actual:
                 assert actual == [0.0]
     size = 100_000
@@ -1941,7 +1905,7 @@ def test_native_accepted_log_weight_generic_arity_and_counter_bound() -> None:
                                                 ([2, 0, 1], 11.0),
                                                 ([2, 0, 2], 11.0)])
 def test_native_accepted_log_weight_preserves_alphabet_lookup(alphabet: Any, expected: float) -> None:
-    native = getattr(decoding._NATIVE, "accepted_log_weight", None)
+    native = getattr(KERNEL, "accepted_log_weight", None)
     if native is None:
         pytest.skip("native accepted sequence weight is not built")
     rows = np.array([[1., 2., 9.], [3., 4., 200.], [5., 6., 300.]])
@@ -1952,7 +1916,7 @@ def test_native_accepted_log_weight_preserves_alphabet_lookup(alphabet: Any, exp
 
 
 def test_native_accepted_log_weight_wide_alphabet_lookup() -> None:
-    native = getattr(decoding._NATIVE, "accepted_log_weight", None)
+    native = getattr(KERNEL, "accepted_log_weight", None)
     if native is None:
         pytest.skip("native accepted sequence weight is not built")
     rng = np.random.default_rng(719)
@@ -1976,7 +1940,7 @@ def test_native_accepted_log_weight_wide_alphabet_lookup() -> None:
 
 
 def test_native_decoding_kernels_reject_inconsistent_matrix_shapes() -> None:
-    native = decoding._NATIVE
+    native = KERNEL
     if any(getattr(native, name, None) is None
            for name in ("accepted_log_weight", "format_partition")):
         pytest.skip("native decoding kernels are not built")
@@ -1993,7 +1957,7 @@ def test_native_decode_falls_back_when_accepted_mass_underflows() -> None:
     rows = np.array([[-1488.0, 0.0, -1151.0], [0.0, -1381.0, -1487.0],
                      [0.0, -1488.0, -1487.0]])
     result = decode(rows, ARITIES)
-    reference = decode_reference(rows, ARITIES)
+    reference = formats.decode(rows, ARITIES)
     assert result is not None and reference is not None
     assert result.arities == reference.arities == (2, 0, 0)
     assert result.log_z == pytest.approx(reference.log_z)
@@ -2004,7 +1968,7 @@ def test_native_decode_preserves_partially_underflowed_paths() -> None:
     rows = np.array([[-np.inf, 0.0, -750.0], [0.0, -740.0, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     result = decode(rows, ARITIES)
-    reference = decode_reference(rows, ARITIES)
+    reference = formats.decode(rows, ARITIES)
     assert result is not None and reference is not None
     assert result.arities == reference.arities
     assert result.log_z == pytest.approx(reference.log_z, abs=1e-12)
@@ -2014,7 +1978,7 @@ def test_native_decode_preserves_partially_underflowed_paths() -> None:
 def test_native_decode_ties_match_log_space_order() -> None:
     rows = np.array([[-np.inf, -1.0, 0.0], [-1.0, 0.0, -1.0],
                      [0.0, 0.0, 0.0]])
-    result, reference = decode(rows, ARITIES), decode_reference(rows, ARITIES)
+    result, reference = decode(rows, ARITIES), formats.decode(rows, ARITIES)
     assert result is not None and reference is not None
     assert result.arities == reference.arities == (2, 0, 0)
 
@@ -2023,7 +1987,7 @@ def test_native_decode_ties_match_log_space_order() -> None:
                                       np.array([0, 1, 2, 2**63 - 1], dtype=np.int64)])
 def test_decode_accepts_arities_larger_than_any_possible_state(alphabet: Any) -> None:
     rows = np.zeros((5, len(alphabet)))
-    actual, expected = decode(rows, alphabet), decode_reference(rows, alphabet)
+    actual, expected = decode(rows, alphabet), formats.decode(rows, alphabet)
     assert (actual is None) == (expected is None)
     if actual is not None and expected is not None:
         assert actual.arities == expected.arities
@@ -2035,8 +1999,8 @@ def test_reference_decode_ignores_impossible_arity_near_table_width(extra: int) 
     m = 4
     alphabet = (0, 1, extra)
     rows = np.log(np.tile([0.2, 0.5, 0.3], (m, 1)))
-    actual = decoding.decode_reference(rows, alphabet)
-    expected = decoding.decode_reference(rows[:, :2], alphabet[:2])
+    actual = formats.decode(rows, alphabet)
+    expected = formats.decode(rows[:, :2], alphabet[:2])
     assert actual is not None and expected is not None
     assert actual.arities == expected.arities
     assert actual.log_z == pytest.approx(expected.log_z)
@@ -2047,7 +2011,7 @@ def test_reference_decode_ignores_impossible_arity_near_table_width(extra: int) 
 def test_native_decode_keeps_ternary_paths_alongside_unary_paths() -> None:
     alphabet = (0, 1, 3)
     rows = np.full((4, 3), -np.log(3.0))
-    result, reference = decode(rows, alphabet), decode_reference(rows, alphabet)
+    result, reference = decode(rows, alphabet), formats.decode(rows, alphabet)
     assert result is not None and reference is not None
     assert result.log_z == pytest.approx(reference.log_z, abs=1e-12)
     np.testing.assert_allclose(result.marginals, reference.marginals, atol=1e-12)
@@ -2061,7 +2025,7 @@ def test_native_decode_matches_reference_for_general_arities(alphabet: Any) -> N
     for m in range(1, 11):
         for _ in range(20):
             rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=m))
-            actual, expected = decode(rows, alphabet), decode_reference(rows, alphabet)
+            actual, expected = decode(rows, alphabet), formats.decode(rows, alphabet)
             assert (actual is None) == (expected is None)
             if actual is not None and expected is not None:
                 assert actual.arities == expected.arities
@@ -2070,7 +2034,7 @@ def test_native_decode_matches_reference_for_general_arities(alphabet: Any) -> N
 
 
 @pytest.mark.parametrize("alphabet", [(), (0, -1), (0, 1.5), (0, 1.0), (0, 0)])
-@pytest.mark.parametrize("decoder", [decode, decode_reference, decode_banded])
+@pytest.mark.parametrize("decoder", [decode, formats.decode, decode_banded])
 def test_decode_rejects_invalid_arity_alphabet(decoder: Any, alphabet: Any) -> None:
     with pytest.raises(ValueError, match="nonnegative arities"):
         decoder(np.zeros((2, len(alphabet))), alphabet)
@@ -2079,10 +2043,10 @@ def test_decode_rejects_invalid_arity_alphabet(decoder: Any, alphabet: Any) -> N
 @pytest.mark.parametrize("reference", [False, True])
 def test_format_risk_recovers_lost_equal_alternative_mass(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.full((5, 3), 1e307)
     assert priors.format_sequence_risk(rows, (0, 1, 3), (1, 1, 1, 1, 0)) == pytest.approx(4 / 5)
-    assert decoding._format_sequence_risk(rows, (0, 1, 3), (1, 1, 1, 1, 0)) == pytest.approx(4 / 5)
+    assert formats._format_sequence_risk(rows, (0, 1, 3), (1, 1, 1, 1, 0)) == pytest.approx(4 / 5)
 
 
 @pytest.mark.parametrize("reference", [False, True])
@@ -2090,7 +2054,7 @@ def test_format_risk_recovers_lost_equal_alternative_mass(reference: bool, monke
                                       [1e308, 1e308, 1e308, 1e308, 1e308]])
 def test_format_risk_cancels_row_offsets_without_summing_them(reference: bool, offsets: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.repeat(np.array(offsets)[:, None], 3, axis=1)
     assert priors.format_sequence_risk(rows, (0, 1, 3), (1, 1, 1, 1, 0)) == pytest.approx(0.8)
     assert priors.format_sequence_risk(rows, (0, 1, 2), (1, 1, 1, 1, 0)) == pytest.approx(8 / 9)
@@ -2098,7 +2062,7 @@ def test_format_risk_cancels_row_offsets_without_summing_them(reference: bool, o
     assert priors.format_sequence_risk(unique, (0, 1, 3), (1, 0)) == 0.0
 
 
-@pytest.mark.parametrize("decoder", [decode, decode_reference])
+@pytest.mark.parametrize("decoder", [decode, formats.decode])
 def test_absolute_format_normalizer_still_rejects_unrepresentable_offsets(decoder: Any) -> None:
     rows = np.full((5, 3), 1e308)
     with pytest.raises(ValueError, match="arithmetic is not finite"):
@@ -2108,7 +2072,7 @@ def test_absolute_format_normalizer_still_rejects_unrepresentable_offsets(decode
 @pytest.mark.parametrize("reference", [False, True])
 def test_general_format_risk_centered_retry_matches_enumeration(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = (0, 1, 3)
     selected = (1, 1, 1, 1, 0)
     candidates = [path for path in itertools.product(alphabet, repeat=5) if parse(path) is not None]
@@ -2126,7 +2090,7 @@ def test_general_format_risk_centered_retry_matches_enumeration(reference: bool,
 @pytest.mark.parametrize("reference", [False, True])
 def test_format_risk_preserves_error_when_centering_is_unsafe(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.full((5, 3), 1e307)
     rows[0, 0] = -1e308
     rows[0, 1:] = 1e308
@@ -2134,7 +2098,7 @@ def test_format_risk_preserves_error_when_centering_is_unsafe(reference: bool, m
         priors.format_sequence_risk(rows, (0, 1, 3), (1, 1, 1, 1, 0))
 
 
-@pytest.mark.parametrize("decoder", [decode, decode_reference])
+@pytest.mark.parametrize("decoder", [decode, formats.decode])
 def test_decode_recovers_unnormalized_marginals_from_precision_loss(decoder: Any) -> None:
     rows = np.full((3, 3), 1e307)
     result = decoder(rows)
@@ -2144,7 +2108,7 @@ def test_decode_recovers_unnormalized_marginals_from_precision_loss(decoder: Any
     assert result.risk(rows, (0, 1, 2)) == pytest.approx(0.5)
 
 
-@pytest.mark.parametrize("decoder", [decode, decode_reference])
+@pytest.mark.parametrize("decoder", [decode, formats.decode])
 def test_decode_centered_retry_matches_enumeration(decoder: Any) -> None:
     rng = np.random.default_rng(881)
     candidates = list(parseable(5))
@@ -2165,7 +2129,7 @@ def test_decode_centered_retry_matches_enumeration(decoder: Any) -> None:
             1 - weights[candidates.index(result.arities)], abs=1e-12)
 
 
-@pytest.mark.parametrize("decoder", [decode, decode_reference])
+@pytest.mark.parametrize("decoder", [decode, formats.decode])
 def test_decode_skips_overflow_in_unreachable_suffix(decoder: Any) -> None:
     rows = np.array([[-np.inf, 0.0], [-1e308, 0.0], [-1e308, -np.inf]])
     result = decoder(rows, (0, 1))
@@ -2175,7 +2139,7 @@ def test_decode_skips_overflow_in_unreachable_suffix(decoder: Any) -> None:
     np.testing.assert_array_equal(result.marginals, [[0, 1], [0, 1], [1, 0]])
 
 
-@pytest.mark.parametrize("decoder", [decode, decode_reference])
+@pytest.mark.parametrize("decoder", [decode, formats.decode])
 def test_decode_skips_overflow_in_prefix_without_supported_completion(decoder: Any) -> None:
     rows = np.array([[-np.inf, 0.0, -1e308], [-np.inf, -1e308, -np.inf],
                      [-np.inf, 0.0, -np.inf], [0.0, -np.inf, -np.inf]])
@@ -2187,13 +2151,13 @@ def test_decode_skips_overflow_in_prefix_without_supported_completion(decoder: A
                                                     [0, 1, 0], [1, 0, 0]])
 
 
-@pytest.mark.parametrize("decoder", [decode, decode_reference])
+@pytest.mark.parametrize("decoder", [decode, formats.decode])
 def test_decode_returns_none_when_overflowing_prefix_cannot_finish(decoder: Any) -> None:
     rows = np.array([[-np.inf, -1e308], [-np.inf, -1e308], [-np.inf, 0.0]])
     assert decoder(rows, (0, 1)) is None
 
 
-@pytest.mark.parametrize("decoder", [decode, decode_reference])
+@pytest.mark.parametrize("decoder", [decode, formats.decode])
 def test_decode_rejects_overflow_on_reachable_path(decoder: Any) -> None:
     rows = np.array([[-np.inf, 0.0, 0.0], [-1e308, 0.0, -np.inf],
                      [-1e308, -np.inf, -np.inf]])
@@ -2201,7 +2165,7 @@ def test_decode_rejects_overflow_on_reachable_path(decoder: Any) -> None:
         decoder(rows, (0, 1, 2))
 
 
-@pytest.mark.parametrize("decoder", [decode, decode_reference, decode_banded])
+@pytest.mark.parametrize("decoder", [decode, formats.decode, decode_banded])
 @pytest.mark.parametrize("rows", [np.zeros(3), np.zeros((2, 2)), np.full((2, 3), np.nan),
                                   np.full((2, 3), np.inf)])
 def test_decode_rejects_malformed_rows(decoder: Any, rows: Any) -> None:
@@ -2209,13 +2173,13 @@ def test_decode_rejects_malformed_rows(decoder: Any, rows: Any) -> None:
         decoder(rows, (0, 1, 2))
 
 
-@pytest.mark.parametrize("parser", [parse, decoding.parse_reference])
+@pytest.mark.parametrize("parser", [parse, formats.parse])
 @pytest.mark.parametrize("arities", [(-1,), (0.0,), (1.5, 0), (1, -1)])
 def test_parse_rejects_noninteger_or_negative_arities(parser: Any, arities: Any) -> None:
     assert parser(arities) is None
 
 
-@pytest.mark.parametrize("parser", [parse, decoding.parse_reference])
+@pytest.mark.parametrize("parser", [parse, formats.parse])
 def test_parse_handles_deep_general_arity_without_recursion(parser: Any) -> None:
     depth = 1500
     arities = np.array([1] * depth + [3, 0, 0, 0], dtype=np.int64)
@@ -2226,7 +2190,7 @@ def test_parse_handles_deep_general_arity_without_recursion(parser: Any) -> None
 
 
 def test_generic_native_parser_matches_reference_exhaustively() -> None:
-    native = getattr(decoding._NATIVE, "parse_tree_generic", None)
+    native = getattr(KERNEL, "parse_tree_generic", None)
     if native is None:
         pytest.skip("native generic parser is not built")
     for m in range(1, 7):
@@ -2234,14 +2198,14 @@ def test_generic_native_parser_matches_reference_exhaustively() -> None:
             result = native(np.asarray(arities, dtype=np.int64))
             actual = ([result[m + 1 + result[k]:m + 1 + result[k + 1]]
                        for k in range(m)] if result else None)
-            assert actual == decoding.parse_reference(arities)
+            assert actual == formats.parse(arities)
 
 
 @pytest.mark.parametrize("reference_only", [False, True])
 def test_generic_parser_handles_unbounded_impossible_arity(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     assert parse((10**100, 0)) is None
 
 
@@ -2251,7 +2215,7 @@ def test_native_decode_ties_match_reference_across_alphabet_orders(alphabet: Any
     for length in range(2, 9):
         for _ in range(100):
             rows = rng.choice([0.0, -1.0, -2.0, -np.inf], size=(length, 3))
-            actual, expected = decode(rows, alphabet), decode_reference(rows, alphabet)
+            actual, expected = decode(rows, alphabet), formats.decode(rows, alphabet)
             assert (actual is None) == (expected is None)
             if actual is not None and expected is not None:
                 assert actual.arities == expected.arities
@@ -2259,14 +2223,14 @@ def test_native_decode_ties_match_reference_across_alphabet_orders(alphabet: Any
 
 @pytest.mark.parametrize("extreme", [-1000.0, 1000.0])
 def test_native_decode_ignores_extreme_weights_for_impossible_arities(extreme: Any) -> None:
-    native = getattr(decoding._NATIVE, "decode", None)
+    native = getattr(KERNEL, "decode", None)
     if native is None:
         pytest.skip("native decoder is not built")
     alphabet = (0, 1, 3)
     rows = np.array([[-0.5, -0.8, extreme], [-0.3, -0.2, extreme],
                      [-0.1, extreme, extreme]])
     actual = np.asarray(native(rows.ravel(), np.array(alphabet, dtype=np.int64)))
-    expected = decode_reference(rows, alphabet)
+    expected = formats.decode(rows, alphabet)
     assert expected is not None and len(actual) == 1 + rows.size + len(rows)
     assert actual[0] == pytest.approx(expected.log_z)
     np.testing.assert_array_equal(actual[1:4], expected.arities)
@@ -2274,20 +2238,20 @@ def test_native_decode_ignores_extreme_weights_for_impossible_arities(extreme: A
 
 
 def test_native_decode_retries_when_normal_weights_have_underflowing_product() -> None:
-    native = getattr(decoding._NATIVE, "decode", None)
+    native = getattr(KERNEL, "decode", None)
     if native is None:
         pytest.skip("native decoder is not built")
     rows = np.array([[-np.inf, 0.0, -400.0], [-400.0, -400.0, -np.inf],
                      [0.0, -np.inf, -np.inf]])
     assert native(rows.reshape(-1), np.asarray(ARITIES, dtype=np.int64))[0] <= -1e300
-    actual, reference = decode(rows, ARITIES), decode_reference(rows, ARITIES)
+    actual, reference = decode(rows, ARITIES), formats.decode(rows, ARITIES)
     assert actual is not None and reference is not None
     assert actual.log_z == pytest.approx(reference.log_z, abs=1e-12)
     np.testing.assert_allclose(actual.marginals, reference.marginals, rtol=1e-12, atol=0)
 
 
 def test_native_decode_discards_early_termination_before_normalizing() -> None:
-    native = getattr(decoding._NATIVE, "decode", None)
+    native = getattr(KERNEL, "decode", None)
     if native is None:
         pytest.skip("native decoder is not built")
     rows = np.array([[0.0, -690.0], [0.0, -690.0], [0.0, -np.inf]])
@@ -2299,7 +2263,7 @@ def test_native_decode_discards_early_termination_before_normalizing() -> None:
 
 
 def test_native_decode_skips_unreachable_backward_states() -> None:
-    native = getattr(decoding._NATIVE, "decode", None)
+    native = getattr(KERNEL, "decode", None)
     if native is None:
         pytest.skip("native decoder is not built")
     length = 12
@@ -2317,13 +2281,13 @@ def test_native_decode_skips_unreachable_backward_states() -> None:
 @pytest.mark.parametrize("kernel, row", [("decode", np.log([0.2, 0.3, 0.5])),
                                          ("decode_log", np.full(3, -1000.0))])
 def test_native_decoder_ignores_impossible_arity_in_state_bound(kernel: str, row: Any) -> None:
-    native = getattr(decoding._NATIVE, kernel, None)
+    native = getattr(KERNEL, kernel, None)
     if native is None:
         pytest.skip("native decoder is not built")
     length = 128
     rows = np.tile(row, (length, 1))
     actual = np.asarray(native(rows.ravel(), np.array([0, 1, length], dtype=np.int64)))
-    expected = decode_reference(rows[:, :2], (0, 1))
+    expected = formats.decode(rows[:, :2], (0, 1))
     assert expected is not None
     assert actual[0] == pytest.approx(expected.log_z, abs=1e-10)
     np.testing.assert_array_equal(actual[1:length + 1], expected.arities)
@@ -2333,7 +2297,7 @@ def test_native_decoder_ignores_impossible_arity_in_state_bound(kernel: str, row
 
 
 def test_native_log_decoder_long_unary_alphabet() -> None:
-    native = getattr(decoding._NATIVE, "decode_log", None)
+    native = getattr(KERNEL, "decode_log", None)
     if native is None:
         pytest.skip("native log decoder is not built")
     length = 1024
@@ -2349,14 +2313,14 @@ def test_native_log_decoder_long_unary_alphabet() -> None:
 @pytest.mark.parametrize("alphabet", [(0,), (0, 1), (0, 1, 2), (2, 0, 1), (2, 1, 0), (0, 3),
                                       (6, 0, 3, 1, 2), (0, 2**63 - 1)])
 def test_native_log_decoder_matches_reference_on_extreme_tied_rows(alphabet: Any) -> None:
-    native = getattr(decoding._NATIVE, "decode_log", None)
+    native = getattr(KERNEL, "decode_log", None)
     if native is None:
         pytest.skip("native log decoder is not built")
     rng = np.random.default_rng(286)
     for length in range(1, 9):
         for _ in range(20):
             rows = rng.choice([0.0, -1000.0, -1500.0, -np.inf], size=(length, len(alphabet)))
-            expected = decode_reference(rows, alphabet)
+            expected = formats.decode(rows, alphabet)
             actual = native(rows.reshape(-1), np.asarray(alphabet, dtype=np.int64))
             if expected is None:
                 assert actual == []

@@ -83,7 +83,11 @@ def add_package(home: view[u8], location: view[u8], name: view[u8], version: vie
 def version_before(left: sview, right: sview) -> bool can[Abort.Panic]:
     RecordTexts::before(left, right)
 
+def core_version() -> darray[u8] can[Memory.Allocate]:
+    CoreVersion[:].clone()
+
 export pymodule homes:
+    fn core_version
     fn valid_name = AgentHomes::valid
     fn agent_names = AgentHomes::names
     fn lock_path = AgentHomes::lock

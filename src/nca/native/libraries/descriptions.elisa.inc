@@ -1,12 +1,18 @@
+include "std:elisacore_dynamic_library.elisa"
 include "../abi/manifest.elisa"
 
 # Opening an expert library and checking what it says about itself, whoever keeps it open.
-@link_name("dlopen")
-extern open_library(path: cstr, mode: i32) -> void&?
-@link_name("dlsym")
-extern lookup_symbol(library: void&, name: cstr) -> void&?
-@link_name("dlclose")
-extern close_library(library: void&) -> i32
+
+# The library at `path` with its symbols resolved at once and kept to itself, so that no other library is bound to them.
+def open_library(path: cstr) -> void&?:
+    shared_library_open_handle(path) can SharedLibrary.Load
+
+def lookup_symbol(library: void&, name: cstr) -> void&?:
+    shared_library_symbol_raw(library, name).cast[void&?] can Unsafe.PointerCast
+
+# Whether the system gave the library back.
+def close_library(library: void&) -> bool:
+    shared_library_closed(shared_library_close_raw(library.cast[heap void&] can Unsafe.PointerCast))
 
 module LibraryDescriptions:
     public:

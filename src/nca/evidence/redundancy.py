@@ -68,6 +68,18 @@ class Vote:
     routes: int
 
 
+def route_answers(routes: Sequence[Plan], inputs: Mapping[TypeId, Message] | Sequence[Message], budget: int,
+                  resolver: Resolver | None = None) -> tuple[list[Any], array[int]]:
+    """The distinct answers of routes, and the place among them of each answer, without those of refused routes."""
+    values: list[Any] = []
+    for route in routes:
+        try:
+            values.append(execute(route, inputs, Workspace(), budget, resolver).payload)
+        except (BudgetExceeded, UnresolvedRequest):
+            continue
+    return numbered(values)
+
+
 def vote(routes: Sequence[Plan], inputs: Mapping[TypeId, Message] | Sequence[Message],
          budget: int, resolver: Resolver | None = None) -> Vote:
     """Run routes and answer a strict majority; runtime refusals abstain.
@@ -75,13 +87,7 @@ def vote(routes: Sequence[Plan], inputs: Mapping[TypeId, Message] | Sequence[Mes
     Abstentions remain in the denominator. Values without a canonical digest
     are compared by equality.
     """
-    values: list[Any] = []
-    for route in routes:
-        try:
-            values.append(execute(route, inputs, Workspace(), budget, resolver).payload)
-        except (BudgetExceeded, UnresolvedRequest):
-            continue
-    distinct, numbers = numbered(values)
+    distinct, numbers = route_answers(routes, inputs, budget, resolver)
     answer, agreeing = native.required("judging").majority_answer(numbers, len(routes))
     return Vote(None if answer < 0 else distinct[answer], agreeing, len(routes))
 

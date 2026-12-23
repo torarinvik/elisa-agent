@@ -1,0 +1,142 @@
+"""
+A learner of answers by their parts that a program keeps in a file (see test_saved_learners.py):
+
+    parts FILE    learn, pass parts between two learners, save one to FILE, open the file and go on with both
+
+It exits with the number of the first check that fails.
+
+What is met is a number below 16, a pair of numbers below 4. An answer has two places: the first number and 1 more, and
+five times the second. The case of a number at a place is twice the number and the place. A rule is a table with a value
+for each number that it reads, or -1.
+"""
+include "part_learners.elisa"
+include "./kept_bytes.elisa.inc"
+
+module World:
+    private:
+        const Readings: i64 = 4
+        const Rules: i64 = 6
+
+        # What the rule of a case's place reads there.
+        def reading(case: i64) -> i64:
+            case / 2 / Readings if case % 2 == 0 else case / 2 % Readings
+
+        def entry(learner: i64, rule: i64, read: i64) -> i64:
+            (learner * Rules + rule) * Readings + read
+
+    public:
+        const Entries: usize = 48
+
+        def value(case: i64) -> i64:
+            reading(case) + 1 if case % 2 == 0 else 5 * reading(case)
+
+        def fit(tables: mutable view[i64], learner: i64, rule: i64, cases: view[i64]) -> i64 can[Abort.Panic]:
+            for read in 0..<Readings |tables|:
+                tables[entry(learner, rule, read)] <- -1
+            for case in cases |tables| -> 0:
+                tables[entry(learner, rule, reading(case))] <- value(case)
+
+        # The only kept rule gives 1 more than it reads.
+        def bind(tables: mutable view[i64], learner: i64, rule: i64) -> i64 can[Abort.Panic]:
+            for read in 0..<Readings |tables| -> 0:
+                tables[entry(learner, rule, read)] <- read + 1
+
+        def take(tables: mutable view[i64], learner: i64, rule: i64, other: i64, theirs: i64) -> i64 can[Abort.Panic]:
+            for read in 0..<Readings |tables| -> 0:
+                tables[entry(learner, rule, read)] <- tables[entry(other, theirs, read)]
+
+        def given(tables: view[i64], learner: i64, rule: i64, case: i64) -> i64 can[Abort.Panic]:
+            tables[entry(learner, rule, reading(case))]
+
+# Holds the rules of two learners. Places and cases have the same numbers for both.
+handler static WorldRules(tables: mutable view[i64]) for PartsCaller:
+    def ask(question: i64, learner: i64, rule: i64, other: i64, cases: view[i64]) -> i64:
+        return World::fit(tables, learner, rule, cases) if question == PartsQuestion.Fit.i64()
+        return (2 if rule == PartRules::Whole else 1) if question == PartsQuestion.Asked.i64()
+        return (1 if World::given(tables, learner, rule, cases[0]) == World::value(cases[0]) else 0) if question == PartsQuestion.Right.i64()
+        return (1 if World::value(other) == World::value(cases[0]) else 0) if question == PartsQuestion.Agree.i64()
+        return World::take(tables, learner, rule, other, cases[0]) if question == PartsQuestion.Take.i64()
+        return World::bind(tables, learner, rule) if question == PartsQuestion.Bind.i64()
+        return cases[0] / 2 if question == PartsQuestion.Met.i64()
+        cases[0]
+
+# Learns the answers to all numbers from `first` on.
+def learned(learner: mutable PartLearner&, kept: KeptRules&, first: i64, count: i64, tables: mutable view[i64]) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
+    cases: darray[i64] = [case for case in 2 * first..<2 * (first + count)]
+    places: darray[i64] = [case % 2 for case in cases]
+    can PartsCaller with WorldRules(tables):
+        try PartLearners::learn(learner, kept, count, places[:], cases[:])
+
+def fresh(number: i64) -> PartLearner error[PartsError] can[Memory.Allocate, Abort.Panic]:
+    learner: mutable PartLearner = PartLearners::opened(number)
+    for _ in 0..<2 |learner|:
+        _ = try PartLearners::name_place(&learner)
+    move learner
+
+# Whether a learner is right about a place where this was met.
+def is_right(answer: PlacedAnswer, learner: i64, met: i64, tables: view[i64]) -> bool can[Abort.Panic]:
+    match answer:
+        PlacedAnswer.ByRule(place, rule): World::given(tables, learner, rule, 2 * met + place) == World::value(2 * met + place)
+        PlacedAnswer.ByCase(place, case): World::value(case) == World::value(2 * met + place)
+
+# How many of the two places of a number are answered rightly.
+def right(learner: PartLearner&, met: i64, tables: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+    answers: darray[PlacedAnswer] = PartLearners::answers(learner, met)
+    count answer in answers where is_right(answer, learner.name, met, tables)
+
+def all_right(learner: PartLearner&, tables: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+    all met in 0.i64()..<16 where right(learner, met, tables) == 2
+
+def alike(one: PartLearner&, other: PartLearner&) -> bool can[Memory.Allocate, Abort.Panic]:
+    PartLearners::saved(one)[:].sview() == PartLearners::saved(other)[:].sview()
+
+def shown(learners: view[mutable PartLearner&], kept: KeptRules&, tables: mutable view[i64]) -> ExchangeCounts error[PartsError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    can PartsCaller with WorldRules(tables):
+        return try PartLearners::exchange(learners, kept, ExchangeRule{most: 2, rounds: -1, recording: true, leading: false})
+
+# Each of two learners meets half of the first numbers, and learns the others from the other.
+def exchanged(learners: view[mutable PartLearner&], kept: KeptRules&, tables: mutable view[i64]) -> i32 error[PartsError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    try learned(learners[0], kept, 0, 8, tables)
+    try learned(learners[1], kept, 8, 8, tables)
+    return 10 if right(learners[0], 1, tables) != 2 or right(learners[0], 15, tables) != 1
+    _ =
+        counts: ExchangeCounts = try shown(learners, kept, tables)
+        return 11 if counts.parts == 0 or counts.cases == 0
+    0 if all_right(learners[0], tables) and all_right(learners[1], tables) else 12
+
+# A kept rule that is right where a learner has met little answers what it has not met.
+def recalled(bytes: view[u8], tables: mutable view[i64]) -> i32 error[PartsError] can[Memory.Allocate, Abort.Panic]:
+    kept: KeptRules = try PartLearners::resumed_rules(bytes) else return 20
+    learner: mutable PartLearner = try fresh(1)
+    _ = |learner|
+        try learned(&learner, &kept, 0, 4, tables)
+    0 if all_right(&learner, tables) else 21
+
+def goes_on(learner: mutable PartLearner&, bytes: view[u8], kept: KeptRules&, tables: mutable view[i64]) -> i32 error[PartsError] can[Memory.Allocate, Abort.Panic]:
+    opened: mutable PartLearner = try PartLearners::resumed(bytes) else return 15
+    return 16 if not alike(learner, &opened) or not all_right(&opened, tables)
+    _ = |learner, opened|
+        try learned(learner, kept, 5, 9, tables)
+        try learned(&opened, kept, 5, 9, tables)
+    0 if alike(learner, &opened) and all_right(&opened, tables) else 17
+
+def kept_in(path: cstr) -> i32 error[PartsError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    tables: mutable i64[World::Entries] = []
+    kept: mutable KeptRules = PartLearners::no_rules()
+    first: mutable PartLearner = try fresh(0)
+    second: mutable PartLearner = try fresh(1)
+    _ = |first, second, tables|
+        learners: mutable PartLearner&[2] = [&first, &second]
+        status: i32 = try exchanged(learners[:], &kept, tables[:])
+        return status if status != 0
+    return 13 if not KeptBytes::written(path, PartLearners::saved(&first)[:])
+    bytes: darray[u8] = get KeptBytes::read(path) else return 14
+    _ = |first, tables|
+        status: i32 = try goes_on(&first, bytes[:], &kept, tables[:])
+        return status if status != 0
+    try PartLearners::keep(&kept, 0, 1)
+    try recalled(PartLearners::saved_rules(&kept)[:], tables[:])
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc != 2
+    try kept_in(argv.cast[mutable cstr&&][1].cast[cstr]) else 40

@@ -15,9 +15,12 @@ insufficient or missing evidence rather than accept without it
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol, runtime_checkable
+from itertools import accumulate, chain
+from operator import itemgetter
+from typing import Protocol
 
 from nca.memory import MemoryBackend
 from nca.native import required
@@ -69,38 +72,9 @@ def candidates(memory: MemoryBackend, guard: frozenset[Ref],
     stored: list[Ref] = []
     after = 0
     while rows := memory.scan(after=after, limit=page):
-        stored.extend(ref for _, ref in rows)
+        stored.extend(map(itemgetter(1), rows))
         after = rows[-1][0]
-    offered = drawn + stored
-    return [offered[place] for place in required("gating").eviction_order(drawn, stored, tuple(guard))]
-
-
-@runtime_checkable
-class _OrderedEviction(Protocol):
-    """Optional storage capability for a deduplicated candidate sequence."""
-
-    def evict_ordered_into(self, references: Sequence[Ref], guard: frozenset[Ref], removed: list[Ref], *,
-                           forced: bool, needed: int | None) -> tuple[int, tuple[Ref, ...]]: ...
-
-
-def _remove(memory: MemoryBackend, requested: Sequence[Ref], guard: frozenset[Ref], removed: list[Ref],
-            forced: bool, needed: int | None) -> tuple[int, tuple[Ref, ...]]:
-    if isinstance(memory, _OrderedEviction):
-        return memory.evict_ordered_into(requested, guard, removed, forced=forced, needed=needed)
-    kept, freed = [], 0
-    for reference in requested:
-        if needed is not None and freed >= needed:
-            break
-        if reference in guard and not forced:
-            kept.append(reference)
-            continue
-        try:
-            freed += memory.remove(reference)
-        except ValueError:
-            kept.append(reference)
-            continue
-        removed.append(reference)
-    return freed, tuple(kept)
+    return list(required("gating").eviction_candidates(drawn, stored, tuple(guard)))
 
 
 def evict(memory: MemoryBackend, requested: Sequence[Ref], *,
@@ -108,20 +82,25 @@ def evict(memory: MemoryBackend, requested: Sequence[Ref], *,
           forced: bool = False, needed: int | None = None,
           pending: Collection[Ref] = ()) -> Eviction:
     """Remove ``requested`` records in order, stopping once ``needed`` bytes are
-    freed if given. Without ``forced``, protected and pending records are kept."""
+    freed if given. Without ``forced``, protected and pending records are kept.
+    Each removal lasts and is withdrawn even when a later one fails."""
     # Validate evidence even for forced removal. The forced policy never
     # consults a guard, so it need not materialize the unused sampler pools.
     evidence = catalog.record_evidence if forced and catalog is not None else ()
     guard: frozenset[Ref] = frozenset() if forced else protected(catalog, sampler, pending)
-    removed: list[Ref] = []
-    unprotected: tuple[str, ...] = ()
-    try:
-        freed, kept = _remove(memory, tuple(dict.fromkeys(requested)), guard, removed, forced, needed)
-    finally:
-        # Each successful deletion is durable even when a later request fails.
-        gone = frozenset(removed)
-        withdrawn = sampler.withdraw_records(gone) if sampler is not None and gone else {}
-    if forced and gone:
-        unprotected = tuple(dict.fromkeys(
-            identity for identity, records in evidence if not gone.isdisjoint(records)))
-    return Eviction(tuple(removed), freed, kept, withdrawn, unprotected)
+    routes, records = tuple(zip(*evidence, strict=True)) or ((), ())
+    offered = tuple(requested)
+    freed = array("Q", bytes(8 * len(offered)))
+    withdrawn: dict[str, int] = {}
+
+    def withdraw(gone: tuple[Ref, ...]) -> None:
+        if sampler is not None:
+            withdrawn.update(sampler.withdraw_records(frozenset(gone)))
+
+    done = required("gating").evict(
+        (memory.evict_into, withdraw, freed), freed, offered, tuple(guard),
+        array("q", accumulate(map(len, records))), tuple(chain.from_iterable(records)), forced,
+        -1 if needed is None else min(max(needed, 0), (1 << 63) - 1))
+    return Eviction(tuple(map(offered.__getitem__, done["removed"])), done["freed"],
+                    tuple(map(offered.__getitem__, done["kept"])), withdrawn,
+                    tuple(dict.fromkeys(map(routes.__getitem__, done["unprotected"]))))

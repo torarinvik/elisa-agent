@@ -1,4 +1,4 @@
-include "../../src/nca/native/forecasting.elisa.inc"
+include "../../src/nca/native/public/beliefs/sealed_forecasts.elisa"
 
 extern fabs(x: f64) -> f64
 

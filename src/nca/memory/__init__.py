@@ -3,11 +3,8 @@
 Payload codecs and retrieval strategies belong to external experts. Capacity
 counts logical encoded bytes, not database pages/indexes or resident memory.
 The host provisions/closes the store; this is not an OS isolation boundary.
-The older SQLite backend is loaded when one of its names is first asked for.
+Stores of the earlier format, SQLite files, are brought into present ones by ``nca.memory.legacy``.
 """
-from importlib import import_module
-from typing import TYPE_CHECKING
-
 from nca.memory.backend import MemoryBackend as MemoryBackend
 from nca.memory.indexed_records import MemoryStore as MemoryStore
 from nca.memory.records import (
@@ -52,16 +49,3 @@ from nca.memory.indexed import (
     StoreConflict as StoreConflict,
     UncertainCommit as UncertainCommit,
 )
-
-if TYPE_CHECKING:
-    from nca.memory.journal import PageFrame as PageFrame
-    from nca.memory.journal import PageJournal as PageJournal
-    from nca.memory.store import Records as Records
-
-_SQLITE = {"PageFrame": "nca.memory.journal", "PageJournal": "nca.memory.journal", "Records": "nca.memory.store"}
-
-
-def __getattr__(name: str) -> object:
-    if name not in _SQLITE:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return getattr(import_module(_SQLITE[name]), name)

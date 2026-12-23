@@ -1,0 +1,155 @@
+"""
+Values as JSON, each held as the one spelling that it has (THEORY §28.1), for programs written in Elisa.
+
+A `CanonicalValue` comes from the functions of `CanonicalValues` and is made of smaller ones by `list` and `object`. Two values
+are equal exactly when their spellings have the same bytes, so a digest of the bytes names the value. A whole number and a
+real one are different values, also where they are equal as numbers: 1 is spelled `1`, and 1.0 is spelled `1.0`.
+"""
+include "./internal/packages.elisa"
+
+struct CanonicalValue:
+    spelling: darray[u8]
+
+struct CanonicalField:
+    name: sview
+    value: CanonicalValue
+
+const enum CanonicalShape of i8:
+    Nothing = 0
+    Truth = 1
+    Whole = 2
+    Real = 3
+    Text = 4
+    List = 5
+    Object = 6
+
+error CanonicalValueError:
+    # A number is not finite.
+    Number
+    # A text or a name is not UTF-8.
+    Text
+    # Two fields of an object have one name.
+    Repeated
+    # Bytes to be read are not the canonical spelling of a value.
+    Malformed
+    # Lists and objects lie in one another more than 256 deep.
+    TooDeep
+
+module CanonicalValues:
+    public:
+        def nothing() -> CanonicalValue can[Memory.Allocate]:
+            CanonicalValue{spelling: "null"[:].clone()}
+
+        def truth(held: bool) -> CanonicalValue can[Memory.Allocate]:
+            CanonicalValue{spelling: ("true"[:] if held else "false"[:]).clone()}
+
+        def whole(number: i64) -> CanonicalValue can[Abort.Panic, Memory.Allocate]:
+            spelling: mutable darray[u8] = []
+            CanonicalJson::add_whole(number, &spelling)
+            CanonicalValue{spelling: spelling}
+
+        def real(number: f64) -> CanonicalValue error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+            spelling: darray[u8] = CanonicalJson::shortest(number)
+            raise CanonicalValueError.Number if spelling.count == 0
+            CanonicalValue{spelling: spelling}
+
+        def text(text: sview) -> CanonicalValue error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+            raise CanonicalValueError.Text if not Utf8::valid(text[:])
+            spelling: mutable darray[u8] = []
+            CanonicalJson::add_quoted(text[:], &spelling)
+            CanonicalValue{spelling: spelling}
+
+        def list(items: view[CanonicalValue]) -> CanonicalValue can[Abort.Panic, Memory.Allocate]:
+            for place, item in items.enumerate() |spelling: mutable darray[u8] = [91]| -> CanonicalValue{spelling: spelling.push(93)}:
+                spelling.push(44) if place > 0
+                spelling.extend(item.spelling[:])
+
+        # The fields may stand in any order.
+        def object(fields: view[CanonicalField]) -> CanonicalValue error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+            raise CanonicalValueError.Text if any field in fields where not Utf8::valid(field.name[:])
+            order: darray[NamedField] = in_order(fields)
+            raise CanonicalValueError.Repeated if any place in 1..<order.count where order[place - 1].name == order[place].name
+            for named in order |spelling: mutable darray[u8] = [123]| -> CanonicalValue{spelling: spelling.push(125)}:
+                CanonicalJson::add_key(named.name, &spelling)
+                spelling.extend(fields[named.place].value.spelling[:])
+
+        # The value whose spelling is the whole of `bytes`.
+        def read(bytes: view[u8]) -> CanonicalValue error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+            catch CanonicalJson::read(bytes):
+                _: CanonicalValue{spelling: bytes.clone()}
+                error reason:
+                    raise CanonicalValueError.TooDeep if reason == CanonicalError.TooDeep
+                    raise CanonicalValueError.Malformed
+
+        def shape(value: CanonicalValue&) -> CanonicalShape can[Abort.Panic, Memory.Allocate]:
+            match document_of(value).nodes[0].shape:
+                JsonShape.Null: CanonicalShape.Nothing
+                JsonShape.Boolean: CanonicalShape.Truth
+                JsonShape.Whole: CanonicalShape.Whole
+                JsonShape.Real: CanonicalShape.Real
+                JsonShape.Text: CanonicalShape.Text
+                JsonShape.List: CanonicalShape.List
+                JsonShape.Object: CanonicalShape.Object
+
+        def holds(value: CanonicalValue&) -> bool can[Abort.Panic]:
+            value.spelling[:].sview() == "true"
+
+        # The nearest double of a number, or null for any other value.
+        def number(value: CanonicalValue&) -> f64? can[Abort.Panic, Memory.Allocate]:
+            document: JsonDocument = document_of(value)
+            return null if document.nodes[0].shape != JsonShape.Whole and document.nodes[0].shape != JsonShape.Real
+            CanonicalJson::number(&document, 0)
+
+        # A whole number, or null for one that 64 bits do not hold and for any other value.
+        def small(value: CanonicalValue&) -> i64? can[Abort.Panic, Memory.Allocate]:
+            return null if document_of(value).nodes[0].shape != JsonShape.Whole
+            CanonicalJson::small(value.spelling[:].sview())
+
+        # The bytes of a text, or null for any other value.
+        def characters(value: CanonicalValue&) -> darray[u8]? can[Abort.Panic, Memory.Allocate]:
+            document: JsonDocument = document_of(value)
+            return null if document.nodes[0].shape != JsonShape.Text
+            CanonicalJson::text(&document, 0)
+
+        # What a list holds; nothing for any other value.
+        def items(value: CanonicalValue&) -> darray[CanonicalValue] can[Abort.Panic, Memory.Allocate]:
+            document: JsonDocument = document_of(value)
+            return [] if document.nodes[0].shape != JsonShape.List
+            [part(&document, place) for place in CanonicalJson::held(&document, 0)]
+
+        # The names of an object's fields in ascending order; nothing for any other value.
+        def names(value: CanonicalValue&) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
+            document: JsonDocument = document_of(value)
+            return [] if document.nodes[0].shape != JsonShape.Object
+            [CanonicalJson::text(&document, place) for turn, place in CanonicalJson::held(&document, 0).enumerate() if turn % 2 == 0]
+
+        # The value of an object's field, or null where there is none.
+        def field(value: CanonicalValue&, name: sview) -> CanonicalValue? can[Abort.Panic, Memory.Allocate]:
+            document: JsonDocument = document_of(value)
+            place: usize? =
+                quoted: mutable darray[u8] = []
+                CanonicalJson::add_quoted(name[:], &quoted)
+                CanonicalJson::member(&document, 0, quoted[1:quoted.count - 1].sview())
+            part(&document, get place else return null)
+
+    private:
+        # A field by its name, and its place among those given.
+        struct NamedField:
+            name: sview
+            place: usize
+
+        def in_order(fields: view[CanonicalField]) -> darray[NamedField] can[Abort.Panic, Memory.Allocate]:
+            order: mutable darray[NamedField] = [NamedField{name: field.name, place: place} for place, field in fields.enumerate()]
+            sort[NamedField](order, earlier)
+            order
+
+        def earlier(left: NamedField, right: NamedField) -> bool can[Abort.Panic]:
+            CanonicalJson::before(left.name[:], right.name[:])
+
+        def document_of(value: CanonicalValue&) -> JsonDocument can[Abort.Panic, Memory.Allocate]:
+            catch CanonicalJson::read(value.spelling[:]):
+                document: document
+                error _: panic("a canonical value lies too deep in others, or was not made by `CanonicalValues`")
+
+        def part(document: JsonDocument&, place: usize) -> CanonicalValue can[Abort.Panic, Memory.Allocate]:
+            CanonicalValue{spelling: document.bytes[document.nodes[place].start:document.nodes[place].end].clone()}

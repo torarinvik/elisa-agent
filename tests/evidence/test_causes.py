@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import pickle
 from array import array
 from random import Random
+from typing import Any
 
 import pytest
+from reference.evidence.structures import WeighedStructures
+from reference.evidence.structures import structures as reference_structures
 
 from nca import native
+from nca.evidence import causes
 from nca.evidence.causes import Causal, CausalQuery, Mechanism, StructureBatch, Structures, structures
 
 COIN = {0: 0.5, 1: 0.5}
@@ -61,7 +66,7 @@ def test_structures_are_every_choice_of_parents_without_a_cycle() -> None:
 
 
 @pytest.mark.parametrize(("nodes", "cap"), [(0, 0), (4, 0), (4, 1), (4, 2), (4, 9), (5, 2)])
-def test_native_graph_search_preserves_reference_order(nodes: int, cap: int, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_graph_search_preserves_reference_order(nodes: int, cap: int) -> None:
     if native.load("causal") is None:
         pytest.skip("requires the native causal extension")
     variables = tuple(("node", n) for n in reversed(range(nodes)))
@@ -70,8 +75,7 @@ def test_native_graph_search_preserves_reference_order(nodes: int, cap: int, mon
     if len(generated) > 1:
         with pytest.raises(ValueError, match="resource budget"):
             structures(variables, cap, max_graphs=len(generated) - 1)
-    monkeypatch.setenv("NCA_NATIVE", "0")
-    assert structures(variables, cap) == generated
+    assert reference_structures(variables, cap) == generated
 
 
 def test_graphs_install_directly_into_native_learner() -> None:
@@ -80,7 +84,7 @@ def test_graphs_install_directly_into_native_learner() -> None:
     domains = {"a": (0, 1), "b": (0, 1, 2), "c": (0, 1)}
     learner = StructureBatch.generate(domains, 2, max_graphs=25)
     assert learner.candidate_count == 25
-    reference = Structures(domains, structures(tuple(domains), 2))
+    reference = WeighedStructures(domains, structures(tuple(domains), 2))
     assert learner.weights() == pytest.approx(reference.weights())
     rows = [
         ({"a": 1, "b": 2, "c": 0}, ("a",)),
@@ -248,8 +252,8 @@ def test_structure_encoding_snapshots_labels_in_declared_order(generated: bool) 
     if native.load("causal") is None:
         pytest.skip("requires the native causal extension")
     domains = {"x": ("high", "low"), "y": ("red", "blue", "green")}
-    model = Structures(domains, structures(tuple(domains), 1))
-    learner = StructureBatch.generate(domains, 1) if generated else model.prepare()
+    model = WeighedStructures(domains, structures(tuple(domains), 1))
+    learner = StructureBatch.generate(domains, 1) if generated else model.native().prepare()
     before = learner.weights()
     row = {"y": "green", "x": "high"}
     observations = [(row, ("x", "x")), ({"x": "low", "y": "blue"}, ("y",))]
@@ -273,8 +277,8 @@ def test_flagged_interventions_validate_every_row_before_updating(generated: boo
     if native.load("causal") is None:
         pytest.skip("requires the native causal extension")
     domains = {"x": (0, 1), "y": (0, 1, 2)}
-    model = Structures(domains, structures(tuple(domains), 1))
-    learner = StructureBatch.generate(domains, 1) if generated else model.prepare()
+    model = WeighedStructures(domains, structures(tuple(domains), 1))
+    learner = StructureBatch.generate(domains, 1) if generated else model.native().prepare()
     values = array("q", [1, 2, 0, 1])
     flags = bytes([1, 0, 0, 1])
     before = learner.weights()
@@ -296,14 +300,14 @@ def test_native_structure_learning_keeps_shared_counts_across_batches() -> None:
         pytest.skip("requires the native causal extension")
     first = {"x": (), "y": ("x",)}
     second = {"x": ("y",), "y": ()}
-    reference = Structures({"x": (0, 1), "y": (0, 1)}, [first, second, first, first],
+    reference = WeighedStructures({"x": (0, 1), "y": (0, 1)}, [first, second, first, first],
                            prior=[1., 1., 2., 0.], sample_size=.8)
     generator = Random(21)
     truth = Causal({"x": Mechanism((), COIN, lambda _, noise: noise),
                     "y": Mechanism(("x",), {0: .8, 1: .2}, lambda parent, noise: parent[0] ^ noise)})
     for _ in range(20):
         reference.seen(sample(truth, generator))
-    learner = reference.prepare()
+    learner = reference.native().prepare()
     for settings in ({}, {"x": 0}, {"y": 1}, {}):
         observations = [(sample(truth, generator, settings), settings) for _ in range(24)]
         native_weights = learner.learn(observations)
@@ -338,21 +342,21 @@ def test_native_structure_learning_keeps_shared_counts_across_batches() -> None:
     assert posterior == pytest.approx(reference.weights(), rel=1e-11)
     assert learner.weights() == posterior
     with pytest.raises(ValueError, match="cell budget"):
-        reference.prepare(max_cells=1)
+        reference.native().prepare(max_cells=1)
 
 
 def test_native_information_matches_labeled_reference_without_changing_beliefs() -> None:
     if native.load("causal") is None:
         pytest.skip("requires the native causal extension")
     candidates = structures(("x", "y", "z"), 1)
-    model = Structures({"x": (0, 1), "y": (0, 1, 2), "z": (0, 1)}, candidates,
+    model = WeighedStructures({"x": (0, 1), "y": (0, 1, 2), "z": (0, 1)}, candidates,
                        prior=[1. if index % 4 else 0. for index in range(len(candidates))])
     random = Random(92)
     for index in range(40):
         x = random.randrange(2)
         row = {"x": x, "y": (x + int(random.random() < .2)) % 3, "z": random.randrange(2)}
         model.seen(row, ("x",) if index % 7 == 0 else ())
-    batch = model.prepare()
+    batch = model.native().prepare()
     settings = [{}, {"x": 0}, {"y": 2}, {"x": 1, "z": 1}, {"x": 1, "y": 2, "z": 1}]
     before = batch.weights()
     assert batch.information(settings) == pytest.approx([model.telling(s) for s in settings], abs=1e-14)
@@ -367,3 +371,56 @@ def test_native_information_matches_labeled_reference_without_changing_beliefs()
     model.seen(row)
     assert batch.learn([(row, ())]) == pytest.approx(model.weights())
     assert batch.information(settings) == pytest.approx([model.telling(s) for s in settings], abs=1e-14)
+
+
+@pytest.mark.parametrize("whole", [0, 20, 1 << 22])
+@pytest.mark.parametrize("seed", range(20))
+def test_structures_weigh_as_the_reference_however_counts_are_held(monkeypatch: pytest.MonkeyPatch, seed: int,
+                                                                   whole: int) -> None:
+    monkeypatch.setattr(causes, "_WHOLE", whole)
+    draw = Random(seed)
+    domains = {name: tuple(range(draw.randint(1, 3))) for name in "abcd"[:draw.randint(1, 4)]}
+    graphs = draw.choices(structures(tuple(domains), draw.randint(0, 2)), k=draw.randint(1, 6))
+    graphs = [{child: tuple(draw.sample(parents, len(parents))) for child, parents in graph.items()} for graph in graphs]
+    reference = WeighedStructures(domains, graphs, prior=[1.0, *(draw.choice([0.0, 0.5]) for _ in graphs[1:])],
+                                  sample_size=draw.choice([0.5, 2.0]))
+    model = reference.native()
+    for _ in range(12):
+        row = {name: draw.choice(values) for name, values in domains.items()}
+        settings = [name for name in domains if draw.random() < 0.3]
+        index = draw.randrange(len(graphs))
+        assert model.predictive(index, row, settings) == pytest.approx(reference.predictive(index, row, settings), rel=1e-12)
+        fixed = {name: row[name] for name in settings}
+        assert model.telling(fixed) == pytest.approx(reference.telling(fixed), abs=1e-13)
+        model.seen(row, settings)
+        reference.seen(row, settings)
+        assert model.weights() == pytest.approx(reference.weights(), rel=1e-11)
+    assert pickle.loads(pickle.dumps(model)).weights() == model.weights()
+
+
+def test_large_domains_hold_only_the_counts_that_occur() -> None:
+    # The last variable's parents have ten billion combinations.
+    domains = {f"v{place}": tuple(range(1000)) for place in range(4)} | {"y": tuple(range(5))}
+    chain: dict[Any, tuple[Any, ...]] = {name: () for name in domains}
+    chain["y"] = ("v0", "v1", "v2")
+    model = Structures(domains, [chain, dict.fromkeys(domains, ())])
+    draw = Random(1)
+    rows = [{name: draw.choice(values) for name, values in domains.items()} for _ in range(3)] * 4
+    for row in rows:
+        model.seen(row, ("v0", "v1", "v2", "v3"))
+    weights = model.weights()
+    assert weights[0] > weights[1] and model.predictive(0, rows[0], ("v0", "v1", "v2", "v3")) > 0.8
+    # Two families were counted, one of them for three combinations: 4 * 6 counts, and each new combination needs 6 more.
+    batch = model.prepare(max_cells=30)
+    batch.learn([(rows[0], ("v0", "v1", "v2", "v3"))])
+    before = batch.weights()
+    unseen = [(rows[0] | {"v0": value}, ("v0", "v1", "v2", "v3")) for value in range(1000) if value != rows[0]["v0"]][:2]
+    with pytest.raises(ValueError):
+        batch.learn(unseen)
+    assert batch.weights() == before
+    # What was opened from bytes, and a copy, take up counts that they had not.
+    again = pickle.loads(pickle.dumps(model.prepare(max_cells=30)))
+    again.learn([(rows[0], ("v0", "v1", "v2", "v3"))])
+    assert again.learn(unseen[:1]) == batch.learn(unseen[:1])
+    with pytest.raises(ValueError, match="cell budget"):
+        model.prepare(max_cells=23)

@@ -1,0 +1,147 @@
+"""
+Learns experts from what others say of cases whose labels are known (THEORY §36.4, §36.6, §36.14). A learner gives what was
+learned as values and adds nothing to a catalog. It learns from the cases that it is given and judges nothing.
+"""
+include "./values.elisa"
+include "../internal/fitting.elisa"
+
+# How far a tree grows.
+struct TreeGrowth:
+    # The most nodes, leaves included.
+    nodes: usize
+    # How many splits follow on each other in judging one.
+    ahead: usize = 1
+    # The most parts that are worked out in looking ahead.
+    parts: usize = 0
+
+# What features say of cases: that of feature `f` for case `c` stands at `f * labels.len + c`.
+struct FeatureAnswers:
+    features: view[ExpertNumber]
+    costs: view[f64]
+    said: view[ValueKey]
+    labels: view[ValueKey]
+
+module LearnedFitting:
+    private:
+        def told(reason: IntervalError) -> LearningError:
+            LearningError.Numbers if reason == IntervalError.Unmeasured else LearningError.Cases
+
+        def told_of_tree(reason: TreeError) -> LearningError:
+            match reason:
+                TreeError.Deep: LearningError.Deep
+                TreeError.Malformed: LearningError.Numbers
+                TreeError.Stopped: LearningError.Numbers
+
+        # The columns of features as numbers.
+        handler static GivenAnswers(numbers: view[i64], costs: view[f64], cases: i64) for FeatureCaller:
+            def value(feature: i64, case: i64) -> i64:
+                numbers[feature * cases + case]
+            def propose(cases: view[i64]) -> i64:
+                -1
+            def cost(feature: i64) -> f64:
+                costs[feature]
+
+        # Writes the cuts and for each interval a case with its commonest label, and gives how many intervals there are.
+        def cut(measured: view[f64], classes: view[i64], placing: BoundaryPlacing, boundaries: mutable view[f64], rows: mutable view[i64]) -> usize error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            labels: i64 = LearnedCases::count(classes)
+            can IntervalCaller with NobodyMeasures():
+                catch Intervals::refined(measured, classes, labels, FittingWay{ranking: CutRanking.Lowest, placing: placing}, boundaries, rows):
+                    count: return count.usize()
+                    error reason: raise told(reason)
+
+        def node(tree: FeatureTree&, answers: FeatureAnswers, place: view[usize], number: i64) -> DecisionNode can[Memory.Allocate, Abort.Panic]:
+            entry: TreeNode = tree.nodes[number]
+            answer: NodeAnswer = NodeAnswer.Label(answers.labels[entry.label])
+            if entry.feature < 0:
+                DecisionNode.Gives(answer)
+            else:
+                children: darray[Keyed[usize]] =
+                    first: i64 = entry.feature * answers.labels.len.i64()
+                    [Keyed[usize]{key: answers.said[first + tree.nodes[child].case], target: child.usize()} for child in entry.children..<entry.children + entry.count]
+                DecisionNode.Asks(place[entry.feature], answer, children)
+
+        # The tree as a value, with only the features that it asks.
+        def tree_value(tree: FeatureTree&, answers: FeatureAnswers) -> Learned can[Memory.Allocate, Abort.Panic]:
+            nodes: darray[DecisionNode] =
+                places: darray[usize] =
+                    for feature in FeatureTrees::features_used(tree) |places: darray[usize] = [0 for _ in answers.features], used: usize = 0| -> places:
+                        places[feature] <- used
+                        used <- used + 1
+                [node(tree, answers, places[:], number) for number in 0..<tree.nodes.count.i64()]
+            Learned.Tree([answers.features[feature] for feature in FeatureTrees::features_used(tree)], nodes)
+
+        # For each thing that is said, by its number, the first case with its commonest label.
+        def best_cases(numbers: view[i64], classes: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            Decoders::labelled(numbers, classes, LearnedCases::count(numbers), LearnedCases::count(classes))
+
+        # An entry for each thing that is said and has a place, in the order in which the things come first.
+        def entries_at(places: view[i64], numbers: view[i64], said: view[ValueKey], labels: view[ValueKey]) -> darray[Keyed[ValueKey]] can[Memory.Allocate, Abort.Panic]:
+            for case, number in numbers.enumerate() |entries: darray[Keyed[ValueKey]] = [], met: i64 = 0| -> entries:
+                continue if number < met
+                met <- number + 1
+                entries.push(Keyed[ValueKey]{key: said[case], target: labels[places[number]]}) if places[number] >= 0
+
+    public:
+        # The commonest label for each thing that a feature says, and for all else the commonest of all. Of labels that are as
+        # common the one that comes first stands.
+        def table(said: view[ValueKey], labels: view[ValueKey]) -> LearnedWork error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            raise LearningError.Cases if said.len == 0 or said.len != labels.len
+            numbers: darray[i64] = LearnedCases::numbered(said)
+            classes: darray[i64] = LearnedCases::numbered(labels)
+            places: darray[i64] = best_cases(numbers[:], classes[:])
+            LearnedWork.Table(entries_at(places[:], numbers[:], said, labels), labels[Decoders::fallback(classes[:], LearnedCases::count(classes[:]))])
+
+        # Cuts measured numbers into at most `most` intervals, one cut after another where it gives the most cases their label,
+        # and gives each interval its commonest label.
+        def intervals(measured: view[f64], labels: view[ValueKey], most: usize, placing: CutPlacing = CutPlacing.Upper) -> LearnedCode error[LearningError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            raise LearningError.Cases if measured.len == 0 or measured.len != labels.len or most == 0
+            boundaries: mutable darray[f64] = [0.0 for _ in 0..<min(most, measured.len)]
+            rows: mutable darray[i64] = [0 for _ in boundaries]
+            classes: darray[i64] = LearnedCases::numbered(labels)
+            count: usize = try cut(measured, classes[:], LearnedCases::placed(placing), boundaries[:], rows[:])
+            entries: darray[Keyed[ValueKey]] =
+                for interval in 0..<count |entries: darray[Keyed[ValueKey]] = []| -> entries:
+                    entries.push(Keyed[ValueKey]{key: (try LearnedCases::code_key(interval)), target: labels[rows[interval]]})
+            LearnedCode{code: LearnedWork.Cuts(boundaries[0:count - 1].clone()), head: LearnedWork.Table(entries, labels[rows[0]])}
+
+        # Grows a tree that asks one feature after another, as far as it tells labels apart.
+        def tree(answers: FeatureAnswers, growth: TreeGrowth) -> Learned error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            cases: usize = answers.labels.len
+            raise LearningError.Cases if cases == 0 or answers.said.len != answers.features.len * cases or answers.costs.len != answers.features.len or growth.nodes == 0
+            columns: darray[i64] = [number for feature in 0..<answers.features.len for number in LearnedCases::numbered(answers.said[feature * cases:(feature + 1) * cases])]
+            classes: darray[i64] = LearnedCases::numbered(answers.labels)
+            limits: TreeLimits = TreeLimits{nodes: LearnedCases::limit(growth.nodes), ahead: LearnedCases::limit(growth.ahead), parts: LearnedCases::limit(growth.parts), proposing: false}
+            can FeatureCaller with GivenAnswers(columns[:], answers.costs, cases.i64()):
+                catch FeatureTrees::grown(classes[:], answers.features.len.i64(), &limits):
+                    grown: return tree_value(&grown, answers)
+                    error reason: raise told_of_tree(reason)
+
+        # The line that comes nearest to a number for each number. Where all of these are one, it says the mean of the others.
+        def line(inputs: view[f64], targets: view[f64]) -> LearnedWork error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            raise LearningError.Cases if inputs.len == 0 or inputs.len != targets.len
+            raise LearningError.Numbers if not Vectors::finite(inputs) or not Vectors::finite(targets)
+            catch Regressions::line(inputs, targets):
+                fitted: LearnedWork.Line(fitted.slope, fitted.offset)
+                error _: raise LearningError.Numbers
+
+        # The labels of those things that a feature says for which an expert should be corrected: where the commonest label is
+        # right on more cases than the expert, of which `right` says on which it is. With `preserving` nothing is corrected
+        # that would make a case wrong on which the expert is right. There may be none.
+        def corrections(said: view[ValueKey], labels: view[ValueKey], right: view[bool], preserving: bool) -> darray[Keyed[ValueKey]] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            raise LearningError.Cases if said.len == 0 or said.len != labels.len or right.len != labels.len
+            numbers: darray[i64] = LearnedCases::numbered(said)
+            places: darray[i64] =
+                classes: darray[i64] = LearnedCases::numbered(labels)
+                marks: darray[u8] = [1 if is_right else 0 for is_right in right]
+                catch Corrections::fitted(numbers[:], classes[:], marks[:], LearnedCases::count(numbers[:]), LearnedCases::count(classes[:]), preserving):
+                    places: places
+                    error _: raise LearningError.Cases
+            entries_at(places[:], numbers[:], said, labels)
+
+        # Which features to try as one, by their places among `count`: each alone, then every two, up to `most` together, and no
+        # more than `limit` sets. `LearnedExperts::add_joint` makes an expert of a set.
+        def sets(count: usize, most: usize, limit: usize) -> darray[darray[usize]] can[Memory.Allocate, Abort.Panic]:
+            rows: NumberRows = Subsets::listed(count.i64(), min(most, count).i64(), LearnedCases::limit(limit))
+            for end in rows.ends |sets: darray[darray[usize]] = [], first: i64 = 0| -> sets:
+                sets.push([place.usize() for place in rows.values[first:end]])
+                first <- end

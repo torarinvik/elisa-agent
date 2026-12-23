@@ -8,6 +8,7 @@ from typing import TypeVar
 import numpy as np
 
 from nca import decoding as _api
+from nca.priors import _kernel
 
 Answer = TypeVar("Answer")
 
@@ -18,12 +19,7 @@ class Split:
     rescored from the vectors on either side of it (THEORY §23.4, Theorems
     23.7–23.9). With ``centre`` and ``half``, the programs are restricted to
     counter values within ``half`` of ``centre[k]`` at position ``k``, a band
-    fixed for the object's lifetime. A kernel keeps the vectors; without one
-    this makes a ``SplitReference``."""
-
-    def __new__(cls, *_: object, **__: object) -> Split:
-        native = getattr(_api._NATIVE, "open_cursor", None) is not None
-        return super().__new__(cls if native or cls is not Split else SplitReference)
+    fixed for the object's lifetime. A kernel keeps the vectors."""
 
     def __init__(self, log_probs: np.ndarray, alphabet: Sequence[int] = (0, 1, 2),
                  centre: Sequence[int] | None = None, half: int | None = None) -> None:
@@ -55,7 +51,7 @@ class Split:
         self._open()
 
     def _open(self) -> None:
-        native = _api._NATIVE
+        native = _kernel()
         try:
             self._cursor = native.open_cursor(self.log_probs.reshape(-1), self.arities, self.low, self.high)
         except native.DecodingError as error:
@@ -72,9 +68,9 @@ class Split:
         place, row = self._place(k), np.asarray(row, dtype=np.float64)
         try:
             if row.ndim == 1:
-                score = _api._NATIVE.cursor_scores(self._cursor, place, np.ascontiguousarray(row))
+                score = _kernel().cursor_scores(self._cursor, place, np.ascontiguousarray(row))
                 return score["log_z"], score["log_x"]
-        except _api._NATIVE.DecodingError as error:
+        except _kernel().DecodingError as error:
             if error.variant not in ("Shape", "Malformed"):
                 raise _api._native_refusal(error, "format decoding") from None
         raise ValueError("row must contain one finite or negative-infinite weight per arity")
@@ -85,8 +81,8 @@ class Split:
         If no path has positive weight, return ``(-inf, ())``."""
         place = self._place(k)
         try:
-            found = _api._NATIVE.cursor_best(self._cursor, place)
-        except _api._NATIVE.DecodingError as error:
+            found = _kernel().cursor_best(self._cursor, place)
+        except _kernel().DecodingError as error:
             raise _api._native_refusal(error, "format decoding") from None
         return found["log_weight"], tuple(found["arities"])
 
@@ -100,21 +96,15 @@ class Split:
 
     def _keep(self, k: int, row: np.ndarray) -> None:
         self.log_probs[k] = row
-        _api._NATIVE.cursor_replace(self._cursor, k, self.log_probs[k])
+        _kernel().cursor_replace(self._cursor, k, self.log_probs[k])
 
 
 class CertifiedSplit:
     """Fixed-reference banded cursor with relative-tail and maximum certificates.
 
     Weights must be probabilities over distinct nonnegative arities (THEORY
-    §23.3–23.4). A kernel keeps the cursor and its certificate; without one, or
-    for arities it cannot count, this makes a ``CertifiedSplitReference``.
+    §23.3–23.4), none above 2 ** 31 - 1. A kernel keeps the cursor and its certificate.
     """
-
-    def __new__(cls, log_probs: np.ndarray | None = None, alphabet: Sequence[int] = (0, 1, 2),
-                slack: float = 1e-4) -> CertifiedSplit:
-        native = getattr(_api._NATIVE, "open_band", None) is not None and _api._within_native_arities(alphabet)
-        return super().__new__(cls if native or cls is not CertifiedSplit else CertifiedSplitReference)
 
     def __init__(self, log_probs: np.ndarray, alphabet: Sequence[int] = (0, 1, 2),
                  slack: float = 1e-4) -> None:
@@ -131,7 +121,9 @@ class CertifiedSplit:
         self._open()
 
     def _open(self) -> None:
-        native = _api._NATIVE
+        if not _api._within_native_arities(self.alphabet):
+            raise ValueError(f"a certified band counts arities up to {_api._LARGEST_NATIVE_ARITY}")
+        native = _kernel()
         try:
             self._band = native.open_band(self.log_probs.reshape(-1), np.array(self.alphabet, dtype=np.int64),
                                           self.slack)
@@ -142,17 +134,17 @@ class CertifiedSplit:
     @property
     def changes(self) -> int:
         """The band holds every sequence with fewer changes from the reference than this."""
-        return _api._NATIVE.band_changes(self._band)["changes"]
+        return _kernel().band_changes(self._band)["changes"]
 
     @property
     def rebuilds(self) -> int:
         """How often the band was widened."""
-        return _api._NATIVE.band_changes(self._band)["rebuilds"]
+        return _kernel().band_changes(self._band)["rebuilds"]
 
     @property
     def log_upper(self) -> float | None:
         """The certified bound on the log of all weight, or None since the rows last changed."""
-        return _api._NATIVE.band_upper(self._band)
+        return _kernel().band_upper(self._band)
 
     @staticmethod
     def _validate(rows: np.ndarray) -> None:
@@ -177,10 +169,10 @@ class CertifiedSplit:
         place, given = self._checked(k, row)
         try:
             answer = kernel(self._band, place, given)
-        except _api._NATIVE.DecodingError as error:
+        except _kernel().DecodingError as error:
             self._validate(given)
             # The row may have been taken before a certificate failed.
-            self.log_probs[place] = _api._NATIVE.band_row(self._band, place)
+            self.log_probs[place] = _kernel().band_row(self._band, place)
             raise _api._native_refusal(error, "format decoding") from None
         if row is not None:
             self.log_probs[place] = given
@@ -188,11 +180,11 @@ class CertifiedSplit:
 
     def normalizer(self, k: int = 0) -> float | None:
         """Upper-bound total accepted weight in log space without tracing an answer."""
-        return self._asked(_api._NATIVE.band_bound, k, None)
+        return self._asked(_kernel().band_bound, k, None)
 
     def result(self, k: int = 0) -> _api.Banded | None:
         """Widen until both relative slack and exact-maximum certificates hold."""
-        found = self._asked(_api._NATIVE.band_result, k, None)
+        found = self._asked(_kernel().band_result, k, None)
         return None if found is None else _api._banded(found)
 
     def sequence_risk(self, arities: Sequence[int]) -> float:
@@ -206,23 +198,18 @@ class CertifiedSplit:
         if len(arities) != len(self.log_probs) or not _api._valid_arities(arities):
             raise ValueError("sequence must be a complete prefix term of matching length")
         try:
-            return _api._NATIVE.band_risk(self._band, _api._native_format_symbols(arities, _api._LARGEST_NATIVE_ARITY + 1))
-        except _api._NATIVE.DecodingError as error:
+            return _kernel().band_risk(self._band, _api._native_format_symbols(arities, _api._LARGEST_NATIVE_ARITY + 1))
+        except _kernel().DecodingError as error:
             raise _api._native_refusal(error, "format") from None
 
     def climb(self, k: int, row: np.ndarray) -> _api.Banded | None:
         """Replace one probability row and certify a maximum and its risk."""
-        found = self._asked(_api._NATIVE.band_result, k, row)
+        found = self._asked(_kernel().band_result, k, row)
         return None if found is None else _api._banded(found)
 
     def climb_normalizer(self, k: int, row: np.ndarray) -> float | None:
         """Replace one probability row and certify only the normalizer."""
-        return self._asked(_api._NATIVE.band_bound, k, row)
+        return self._asked(_kernel().band_bound, k, row)
 
 
 _NO_ROW = np.empty(0)
-
-from nca.decoding.cursor_reference import (
-    CertifiedSplitReference as CertifiedSplitReference,
-    SplitReference as SplitReference,
-)

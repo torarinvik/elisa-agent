@@ -90,18 +90,8 @@ module Readings:
         # Each position's best class of its arity, or without arities its best class of all. Whether there were arities.
         def choose(rule: ReadingRule&, ranks: view[f64], arities: view[i64], classes: mutable view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
             chosen: darray[i64] = Decisions::row_argmax(ranks, width_of(rule)) if arities.len == 0 else Decisions::grouped_argmax(ranks, rule.class_arities[:], arities)
-            Rows::copied(chosen[:], classes)
+            SequenceRows::copied(chosen[:], classes)
             arities.len > 0
-
-        # The likeliest sequence among terms, or among what the automaton accepts. Empty for none.
-        def likeliest(rows: ReadRows, automaton: Automaton?) -> darray[i64] error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            accepting: Automaton = get automaton else return symbols_of(try FormatDecoder::decoded(rows.weights, rows.alphabet, Rows::length(rows)))
-            raise DecodingError.Malformed if not equal(accepting.alphabet, rows.alphabet)
-            try best_accepted(rows, accepting)
-
-        def symbols_of(found: Decoding?) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            decoding: Decoding = get found else return []
-            decoding.symbols
 
         def named(found: BandAnswer?) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             answer: BandAnswer = get found else return []
@@ -189,15 +179,6 @@ module Readings:
         # Whether RANKS are fit to rank the classes that SCORES weigh. Empty ranks leave that to the scores.
         def ranked(ranks: view[f64], scores: view[f64]) -> bool:
             ranks.len == 0 or ranks.len == scores.len
-
-        # Read the scores once, keeping nothing. Whether the classes form a term, as `read` answers it.
-        def once(rule: ReadingRule&, scores: view[f64], ranks: view[f64], automaton: Automaton?, classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Shape if classes.len == 0 or scores.len != classes.len * rule.class_arities.count or not ranked(ranks, scores)
-            arities: darray[i64] =
-                weights: darray[f64] = weighed(rule, scores)
-                raise DecodingError.Malformed if not LogWeights::valid(weights[:])
-                try likeliest(ReadRows{weights: weights[:], alphabet: rule.order[:]}, automaton)
-            choose(rule, ranks if ranks.len > 0 else scores, arities[:], classes)
 
         # Read each position's class into CLASSES. Whether they form a term: where none has any weight, each position
         # reads its best class alone.

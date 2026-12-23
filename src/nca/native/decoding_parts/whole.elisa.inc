@@ -34,8 +34,8 @@ module Whole:
 
         def written(result: Decoding?, symbols: mutable view[i64], shares: mutable view[f64]) -> f64? can[Abort.Panic]:
             found: Decoding = get result else return null
-            Rows::copied(found.symbols[:], symbols)
-            Rows::copied(found.marginals[:], shares)
+            SequenceRows::copied(found.symbols[:], symbols)
+            SequenceRows::copied(found.marginals[:], shares)
             found.log_z
 
         def certified(result: BandAnswer?) -> CertifiedTerm?:
@@ -56,24 +56,6 @@ module Whole:
             raise DecodingError.Malformed if not LogWeights::valid(log_weights)
             written(try FormatDecoder::decoded(log_weights, alphabet, arities.len.i64()), arities, shares)
 
-        # Read the best class of the likeliest arity at each position, from what each class scores, and among classes of
-        # one arity by their ranks where there are any. False where no term
-        # has any weight.
-        def read_terms(scores: view[f64], ranks: view[f64], class_arities: view[i64], classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            rule: ReadingRule = try Readings::rule(class_arities, 0.0)
-            try Readings::once(&rule, scores, ranks, null, classes)
-
-        def read_weighed(scores: view[f64], ranks: view[f64], class_arities: view[i64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            rule: ReadingRule = try Readings::rule(class_arities, 0.0)
-            try Readings::once(&rule, scores, ranks, automaton_of(alphabet, transitions, edges, final, start), classes)
-
-        # The chance that ARITIES are wrong, and each position's share of it. Null where no sequence has any weight.
-        def account_terms(log_weights: view[f64], alphabet: view[i64], arities: view[i64], shares: mutable view[f64]) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try Corrections::once(rows_of(log_weights, alphabet), null, arities, shares)
-
-        def account_weighed(log_weights: view[f64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, arities: view[i64], shares: mutable view[f64]) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try Corrections::once(rows_of(log_weights, alphabet), automaton_of(alphabet, transitions, edges, final, start), arities, shares)
-
         def banded(log_weights: view[f64], alphabet: view[i64], slack: f64) -> CertifiedTerm? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             certified(try BandDecoder::decoded(rows_of(log_weights, alphabet), slack))
 
@@ -91,12 +73,21 @@ module Whole:
         def best_weighed(log_weights: view[f64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, symbols: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Shape if log_weights.len != symbols.len * alphabet.len
             found: darray[i64] = get (try AutomatonDecoder::best(rows_of(log_weights, alphabet), automaton_of(alphabet, transitions, edges, final, start))) else return false
-            Rows::copied(found[:], symbols)
+            SequenceRows::copied(found[:], symbols)
             true
 
         def weighed_risk(log_weights: view[f64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, selected: view[i64]) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Shape if log_weights.len != selected.len * alphabet.len
             try SequenceRisk::of_automaton(log_weights, automaton_of(alphabet, transitions, edges, final, start), selected)
+
+        # The log weight of SELECTED and that of all other sequences.
+        def partition(log_weights: view[f64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, selected: view[i64]) -> PartitionWeights error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if log_weights.len != selected.len * alphabet.len
+            try SequenceRisk::partition(rows_of(log_weights, alphabet), automaton_of(alphabet, transitions, edges, final, start), selected)
+
+        def excluded(log_weights: view[f64], alphabet: view[i64], reference: view[i64], slack: f64) -> ExcludedChanges error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if alphabet.len == 0 or log_weights.len != reference.len * alphabet.len
+            try BandDecoder::excluded(rows_of(log_weights, alphabet), reference, slack)
 
         # Both rows must hold log probabilities that sum to one, none positive where the base has none.
         def evidence(readings: view[f64], base: view[f64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:

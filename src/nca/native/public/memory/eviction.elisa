@@ -1,0 +1,103 @@
+"""
+Which records leave a memory that is full, without taking evidence that a gate may still rely on (THEORY §43.11).
+
+A record is guarded while a retained evaluation of a route names it or a sampled gate has yet to draw it. Those that a gate
+has drawn leave first, since no decision uses them again, and then the unguarded ones, oldest first. A forced removal, such as
+a wish that something be deleted, takes guarded records too. Their evidence is then withdrawn, so that a gate refuses for want
+of it and never accepts without it (`NCA.evict_keeps_protected`, `NCA.withdraw_fresh`).
+
+The program answers for its store and its gates with `RecordShelf`.
+"""
+
+error EvictionError:
+    # The store has no record of this name.
+    Unknown(place: usize)
+    # The store could not go on.
+    Store
+
+const enum EvictionRule of u8:
+    # Guarded records stay.
+    KeepGuarded = 0
+    Forced = 1
+
+effect RecordShelf:
+    # Removes the records in order until they have freed `needed` bytes, all of them if that is absent. A guarded record stays,
+    # and so does one that another names as its parent. CHARGES starts with zeros and takes the bytes that each removal freed,
+    # also of those that went before a failure. Gives how many records it came to.
+    def remove(records: view[sview], guarded: view[bool], needed: u64?, charges: mutable view[u64]) -> usize error[EvictionError]
+
+    # Withdraws what was removed from the evidence that no gate has drawn.
+    def withdraw(gone: view[sview]) -> void error[EvictionError]
+
+# The records that the retained evaluations of routes name: the first ones up to the first end are those of route 0.
+struct RouteEvidence:
+    ends: view[usize]
+    records: view[sview]
+
+struct Eviction:
+    # Places among the requested records. One that was requested twice counts where it comes first.
+    removed: darray[usize]
+    kept: darray[usize]
+    # The bytes that became free.
+    freed: u64
+    # The routes that lost retained evidence, which only a forced removal can bring about.
+    unprotected: darray[usize]
+
+module Evictions:
+    public:
+        # The records that may leave, each once: those of DRAWN, then those of STORED, none that GUARD names.
+        def candidates(drawn: view[sview], stored: view[sview], guard: view[sview]) -> darray[sview] can[Memory.Allocate, Abort.Panic]:
+            seen: mutable dict[sview, bool] = named(guard)
+            for place in 0..<drawn.len + stored.len |order: darray[sview] = [], seen| -> order:
+                record: sview = drawn[place] if place < drawn.len else stored[place - drawn.len]
+                if not seen.contains(record):
+                    order.push(record)
+                    seen.put(record, true)
+
+        # Removes the requested records in order until NEEDED bytes are free, all of them if that is absent. What was removed
+        # before a failure stays removed, and is withdrawn as well.
+        def evicted(requested: view[sview], guard: view[sview], evidence: RouteEvidence, rule: EvictionRule, needed: u64?) -> Eviction error[EvictionError] can[RecordShelf, Memory.Allocate, Abort.Panic]:
+            places: darray[usize] = firsts(requested)
+            records: darray[sview] = [requested[place] for place in places]
+            charges: mutable darray[u64] = [0 for _ in records]
+            reached: usize = |charges|
+                guarded: darray[bool] =
+                    names: dict[sview, bool] = named(guard)
+                    [rule != EvictionRule.Forced and names.contains(record) for record in records]
+                catch RecordShelf.remove(records[:], guarded[:], needed, charges[:]):
+                    count: count
+                    error failure:
+                        try withdrawn(records[:], charges[:])
+                        raise failure
+            gone: darray[sview] = try withdrawn(records[:], charges[:])
+            Eviction{
+                removed: [place for index, place in places.enumerate() if charges[index] > 0],
+                kept: [places[index] for index in 0..<reached if charges[index] == 0],
+                freed: (sum + charge for charge in charges with sum: u64 = 0),
+                unprotected: bereft(evidence, gone[:])}
+
+    private:
+        def named(records: view[sview]) -> dict[sview, bool] can[Memory.Allocate, Abort.Panic]:
+            for record in records |names: dict[sview, bool] = {}| -> names:
+                names.put(record, true)
+
+        # Where each record is requested first.
+        def firsts(requested: view[sview]) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
+            for place, record in requested.enumerate() |places: darray[usize] = [], seen: dict[sview, bool] = {}| -> places:
+                if not seen.contains(record):
+                    places.push(place)
+                    seen.put(record, true)
+
+        # Withdraws the records that were removed, and gives them.
+        def withdrawn(records: view[sview], charges: view[u64]) -> darray[sview] error[EvictionError] can[RecordShelf, Memory.Allocate, Abort.Panic]:
+            gone: darray[sview] = [record for index, record in records.enumerate() if charges[index] > 0]
+            if gone.count > 0:
+                try RecordShelf.withdraw(gone[:])
+            gone
+
+        # The routes whose evidence names a record that is gone.
+        def bereft(evidence: RouteEvidence, gone: view[sview]) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
+            names: dict[sview, bool] = named(gone)
+            for route, end in evidence.ends.enumerate() |routes: darray[usize] = [], first: usize = 0| -> routes:
+                routes.push(route) if (count + 1 for record in evidence.records[first:end] if names.contains(record) with count: usize = 0) > 0
+                first <- end

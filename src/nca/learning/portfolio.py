@@ -23,10 +23,6 @@ FAILURES = (UnresolvedRequest, ValueError, TypeError, ArithmeticError, IndexErro
             AttributeError, RecursionError)
 
 
-_EVERY = 5
-"""One example in this many is kept from the learners, to score them on."""
-
-
 @dataclass
 class Portfolio:
     """A fitter over named learners; every fifth example forms the selection part.
@@ -56,15 +52,13 @@ class Portfolio:
         if len(keys) != len(labels):
             raise ValueError("keys and labels must correspond")
         self.last, self.chosen, self.tried = {}, None, []
-        fit_keys, fit_labels = list(keys), list(labels)
-        del fit_keys[::_EVERY], fit_labels[::_EVERY]
         scores = array("q", [-1] * len(self.learners))
         names, learners = zip(*self.learners, strict=True)
         # In the order in which the kernel reads it (`RankingHeld`).
-        caller = (learners, (contract, fit_keys, fit_labels), [None] * len(self.learners), tuple(keys),
+        caller = (learners, contract, [None] * len(self.learners), tuple(keys),
                   tuple(labels), len(contract.inputs) != 1, invoke_scoped, self.agree, FAILURES)
         try:
-            order = native.required("searches").rank_learners(len(self.learners), len(keys), _EVERY, scores, caller)
+            order = native.required("searches").rank_learners(len(keys), scores, caller)
         finally:
             self.last = {name: score for name, score in zip(names, scores, strict=True) if score >= 0}
 

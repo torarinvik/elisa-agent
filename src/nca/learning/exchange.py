@@ -69,6 +69,23 @@ class Amended(Generic[X]):
         return self.over[met] if met in self.over else self.rule(met)
 
 
+class _KeptOrder:
+    """The order in which kept rules are tried, which every learner that tries them shares."""
+
+    def __init__(self) -> None:
+        self.held = native.required("parts").kept_rules()
+
+    def __getstate__(self) -> bytes:
+        return native.required("parts").saved_rules(self.held)
+
+    def __setstate__(self, state: bytes) -> None:
+        kernel = native.required("parts")
+        try:
+            self.held = kernel.resumed_rules(state)
+        except kernel.SavedLearnerError as error:
+            raise ValueError("the saved rules are damaged") from error
+
+
 class Kept(Generic[X]):
     """Rules kept under what makes two of them one, and tried before a new one is fitted (§82.7).
 
@@ -83,7 +100,14 @@ class Kept(Generic[X]):
         self._bound, self._same, self._asked = bound, same, asked
         self._numbers: dict[Hashable, int] = {}
         self._kept: list[Rule] = []
-        self._order = self._native.kept_rules()
+        self._order = _KeptOrder()
+
+    def __getstate__(self) -> dict[str, Any]:
+        """What is saved: the rules, their order, and what the caller gave."""
+        return self.__dict__ | {"_native": None}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state, _native=native.required("parts"))
 
     @property
     def rules(self) -> dict[Hashable, Rule]:
@@ -93,13 +117,13 @@ class Kept(Generic[X]):
     @property
     def times(self) -> dict[Hashable, int]:
         """How often each was kept."""
-        return dict(zip(self._numbers, self._native.times(self._order), strict=True))
+        return dict(zip(self._numbers, self._native.times(self._order.held), strict=True))
 
     def keep(self, rule: Rule) -> None:
         """Keep a rule, or count once more a rule already kept."""
         name = self._same(rule)
         fresh = name not in self._numbers
-        self._native.keep(self._order, self._numbers.get(name, len(self._kept)), self._asked(rule) if fresh else 0)
+        self._native.keep(self._order.held, self._numbers.get(name, len(self._kept)), self._asked(rule) if fresh else 0)
         if fresh:
             self._numbers[name] = len(self._kept)
             self._kept.append(rule)
@@ -108,7 +132,7 @@ class Kept(Generic[X]):
         """The first kept rule that, as the rule of this place, is right on every case; ``None`` if none is."""
         rules: list[Any] = [None]
         held = (rules, list(cases), {}, {}, [place], {}, [], [], self._kept, None, self._asked, None, _same(right), self._bound)
-        return rules[0][0] if self._native.tried(self._order, len(held[1]), (held,), None) else None
+        return rules[0][0] if self._native.tried(self._order.held, len(held[1]), (held,), None) else None
 
 
 class ByParts(Generic[X, Y]):
@@ -135,7 +159,7 @@ class ByParts(Generic[X, Y]):
         self._together, self._right = together, right
         self.cases: list[tuple[X, Y]] = []
         self._learner = self._native.part_learner(0)
-        self._kept = self._native.kept_rules() if kept is None else kept._order
+        self._kept = _KeptOrder() if kept is None else kept._order
         self._rules: list[Any] = [None, None]
         self._cases: list[tuple[X, Hashable]] = []
         self._places: list[Hashable] = []
@@ -146,12 +170,24 @@ class ByParts(Generic[X, Y]):
                       [] if kept is None else kept._kept, fit, asked, apart, _same(right), None if kept is None else kept._bound)
         self.learn(cases)
 
+    def __getstate__(self) -> dict[str, Any]:
+        """What is saved: the learner as bytes, the cases and the rules, and what the caller gave."""
+        return self.__dict__ | {"_native": None, "_learner": self._native.saved(self._learner)}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        kernel = native.required("parts")
+        try:
+            learner = kernel.resumed(state["_learner"])
+        except kernel.SavedLearnerError as error:
+            raise ValueError("the saved learner is damaged") from error
+        self.__dict__.update(state, _native=kernel, _learner=learner)
+
     def learn(self, cases: Iterable[tuple[X, Y]]) -> None:
         """Hold more cases and fit again; a taken part that is wrong on a new case is amended by it."""
         fresh = list(map(tuple, cases))
         self._native.hold(self._learner, self._held, fresh)
         self.cases.extend(fresh)
-        self._native.fit(self._learner, self._kept, (self._held,), None)
+        self._native.fit(self._learner, self._kept.held, (self._held,), None)
 
     def _place(self, place: Hashable) -> int:
         return self._native.place_number(self._learner, self._held, place)
@@ -236,7 +272,7 @@ class ByParts(Generic[X, Y]):
     def challenged(self, place: Hashable, cases: Cases) -> None:
         """Add cases a peer sent back for one place and fit again; a part taken at that place is amended."""
         numbers = self._native.case_numbers(self._learner, self._held, list(map(tuple, cases)))
-        self._native.challenge(self._learner, self._kept, self._place(place), numbers, (self._held,), None)
+        self._native.challenge(self._learner, self._kept.held, self._place(place), numbers, (self._held,), None)
 
 
 def _same(right: Callable[[Hashable, Hashable], bool]) -> Callable[[Hashable, Hashable], bool] | None:
@@ -279,19 +315,13 @@ class Proposed(Generic[X]):
     ``first`` counting for ``hold`` parts a slot (§82.15).
     """
 
-    def __new__(cls, *_arguments: Any, **_options: Any) -> Any:
-        if native.load("credit") is None:
-            from nca.learning.references.exchange import Proposed as Reference
-            return Reference(*_arguments, **_options)
-        return super().__new__(cls)
-
     def __init__(self, propose: Callable[[Hashable, X], Iterable[tuple[Hashable, ...]]],
                  first: Callable[[Hashable], float], weight: float = 3.0, rounds: int = 3,
                  chance: float = 1.0, wider: Callable[[Hashable], Iterable[Hashable]] = lambda place: (),
                  parts: Callable[[Hashable], Iterable[tuple[Hashable, Hashable]]] | None = None,
                  hold: float = 10.0, trust: float | Sequence[float] | None = None) -> None:
         self.propose, self.first, self.wider, self.parts = propose, first, wider, parts
-        self._native = native.load("credit")
+        self._native = native.required("credit")
         trusts = () if trust is None else (trust,) if isinstance(trust, int | float) else trust
         try:
             self._learner = self._native.credit_learner(weight, rounds, chance, parts is not None, hold, array("d", trusts))
@@ -303,6 +333,18 @@ class Proposed(Generic[X]):
         self._kinds: dict[Hashable, int] = {}
         self._slots: dict[Hashable, int] = {}
         self._learned = (1, 0, 0, 0)
+
+    def __getstate__(self) -> dict[str, Any]:
+        """What is saved: the learner as bytes, and what the caller gave."""
+        return self.__dict__ | {"_native": None, "_learner": self._native.saved(self._learner)}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        kernel = native.required("credit")
+        try:
+            learner = kernel.resumed(state["_learner"])
+        except kernel.SavedLearnerError as error:
+            raise ValueError("the saved learner is damaged") from error
+        self.__dict__.update(state, _native=kernel, _learner=learner)
 
     def _place(self, place: Hashable) -> int:
         """The kernel's number for a place, which it and the places it lies in get when first met."""
@@ -477,7 +519,7 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
     counts = array("q", [0, 0])
     try:
         kernel.exchange(array("Q", [kernel.address(learner._learner) for learner in learners]),
-                        array("Q", [kernel.kept_address(learner._kept) for learner in learners]),
+                        array("Q", [kernel.kept_address(learner._kept.held) for learner in learners]),
                         array("q", [learner._peer(maker) for learner in learners for maker in range(len(learners))] if record else []),
                         most, -1 if rounds is None else max(rounds, 0), record, leading, counts,
                         held, None)
@@ -503,8 +545,5 @@ def least_met(pool: Sequence[X], met: Iterable[X], read: Callable[[X], Iterable[
     says what a reading is a reading of, an input whose unmet readings are all of one thing
     is chosen before any other, so that what the answer changes can be laid to that thing.
     """
-    kernel = native.load("credit")
-    if kernel is None:
-        from nca.learning.references.exchange import least_met as reference
-        return reference(pool, met, read, count, where)
+    kernel = native.required("credit")
     return [pool[place] for place in kernel.least_met(tuple(pool), tuple(met), read, where, {}, {}, count)]

@@ -15,7 +15,7 @@ host's. It grants no effects, so an expert that declares any is left out.
 """
 
 include "std:collections.elisa"
-include "../public/loop_types.elisa"
+include "../public/live/loop_types.elisa"
 include "./catalogue.elisa.inc"
 include "../storage/directory.elisa.inc"
 include "../storage/channel_writes.elisa.inc"

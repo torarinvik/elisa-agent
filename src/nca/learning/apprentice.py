@@ -25,14 +25,6 @@ from nca.learning.state_machine import UNBOUNDED, Machine, Word
 from nca.learning.takeover import Numbers
 
 
-def _kernel() -> Any:
-    kernel = native.load("teaching")
-    if kernel is None:
-        from nca.learning.references import apprentice as reference
-        return reference
-    return kernel
-
-
 class Apprentice:
     """A machine taught by takeovers, with every mark of a bad action judged again after each one."""
 
@@ -46,7 +38,7 @@ class Apprentice:
         if any(type(count) is not int or count < 1 for count in (unjudged, needed, rounds)) or not 0 <= share < 1:
             raise ValueError("positive counts and a share below one are required")
         self.unjudged, self.needed, self.share, self.rounds = unjudged, needed, share, rounds
-        self._native, self._numbers = _kernel(), Numbers()
+        self._native, self._numbers = native.required("teaching"), Numbers()
         self._learner = self._native.apprenticeship(*self._settings)
         self._machine: Machine | None = None
 
@@ -103,7 +95,7 @@ class Apprentice:
             state = _renumbered(state)
         self.unjudged, self.needed, self.share, self.rounds = (state[name] for name in
                                                                ("unjudged", "needed", "share", "rounds"))
-        self._native, self._numbers = _kernel(), Numbers(state["symbols"], state["actions"])
+        self._native, self._numbers = native.required("teaching"), Numbers(state["symbols"], state["actions"])
         self._learner = self._native.apprenticeship(*self._settings)
         self._native.read_apprenticeship(self._learner, state["learned"])
         self._machine = None

@@ -1,0 +1,273 @@
+"""
+Objects of packages by their references (THEORY §28), for programs written in Elisa.
+
+A store takes an object once everything that it refers to is there: an expert's dependencies, a composite's members, a
+claim's subject, the constructors that a constructor refines, and every constructor in the types of a contract, applied to
+as many arguments as it takes. What an expert or a composite declares to do includes what each of its parts may do. So
+every object in a store can be followed down to its parts, and none contains itself.
+
+Objects are numbered from nought in the order they joined and never change or leave. `saved` writes each to a file of its
+own, named by its digest, and `opened` reads such a folder.
+"""
+include "./package_objects.elisa"
+
+struct PackageStore:
+    # The digest of each object as four words.
+    digests: mutable WordTable
+    encodings: mutable darray[darray[u8]]
+    # For each object the newest claim about it, and for each claim the one before it about the same; -1 for none.
+    newest_claims: mutable darray[i64]
+    earlier_claims: mutable darray[i64]
+
+error PackageStoreError:
+    # The object is not in its canonical encoding, or has a field that is missing, unknown or wrong.
+    Object(reason: PackageObjectError)
+    # The object refers to one that is not in the store.
+    Missing
+    # It names a claim as a part, or something that is no constructor as one.
+    Refused
+    # A constructor takes another number of arguments.
+    Arity
+    # It does not declare the effects of one of its parts.
+    Effects
+    # The folder cannot be read or made.
+    Folder
+    # A file cannot be read or written.
+    File
+    # A file does not hold what its name promises.
+    Digest
+    # A file to be written is there already and holds something else.
+    Conflict
+
+module PackageStores:
+    public:
+        def empty() -> PackageStore can[Memory.Allocate]:
+            PackageStore{digests: WordTables::empty(), encodings: [], newest_claims: [], earlier_claims: []}
+
+        def count(store: PackageStore&) -> usize:
+            store.encodings.count
+
+        # Adds an object, and answers its number. One that is there already stays as it is.
+        def put(store: mutable PackageStore&, object: PackageObject) -> usize error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+            bytes: darray[u8] = catch PackageObjects::written(object):
+                bytes: bytes
+                error reason: raise PackageStoreError.Object(reason)
+            try put_encoding(store, bytes[:])
+
+        # The same for an object in its canonical encoding.
+        def put_encoding(store: mutable PackageStore&, bytes: view[u8]) -> usize error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+            if numbered(store, words_of(Sha256::digest(bytes))) is known:
+                return known
+            joined(store, bytes, try admitted_subject(store, bytes))
+
+        # The number of the object that a reference names, or null.
+        def find(store: PackageStore&, reference: sview) -> usize? can[Abort.Panic]:
+            return null if not ArtifactObjects::is_reference(reference)
+            numbered(store, words_named(reference[7:]))
+
+        # The reference of an object.
+        def reference(store: PackageStore&, number: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            requires number < count(store)
+            reference: mutable darray[u8] = "sha256:"[:].clone()
+            reference <- reference.extend(digits_of(store, number)[:])
+            reference
+
+        # The canonical encoding of an object.
+        def encoding[@storage](store: PackageStore& @storage, number: usize) -> view[u8] @storage can[Abort.Panic]:
+            requires number < count(store)
+            store.encodings[number][:]
+
+        def object(store: PackageStore&, number: usize) -> PackageObject can[Abort.Panic, Memory.Allocate]:
+            requires number < count(store)
+            catch PackageObjects::read(store.encodings[number][:]):
+                object: object
+                error _: panic("a store holds sound objects")
+
+        # Whether an object says something of another, rather than being something to install.
+        def is_claim(store: PackageStore&, number: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+            requires number < count(store)
+            decoded(store, number).kind == ObjectKind.Claim
+
+        # The claims about an object, in the order they joined.
+        def claims(store: PackageStore&, number: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            requires number < count(store)
+            newest_first: darray[usize] =
+                while claim >= 0 |found: mutable darray[usize] = [], claim: mutable i64 = store.newest_claims[number]| -> found:
+                    found.push(claim.usize())
+                    claim <- store.earlier_claims[claim]
+            [newest_first[newest_first.count - 1 - place] for place in 0..<newest_first.count]
+
+        # An object with all that it refers to, and what those refer to: each once, after everything it needs.
+        def needed(store: PackageStore&, number: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            requires number < count(store)
+            reached(store, [number], ObjectParts.All)
+
+        # The experts among an object's members and their members, each once, in the order they are first named.
+        def experts(store: PackageStore&, number: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            requires number < count(store)
+            [one for one in reached(store, [number], ObjectParts.Members) if decoded(store, one).kind == ObjectKind.Expert]
+
+        # What installing some objects takes: experts, composites and constructors, each once after all that it is made of.
+        def installed(store: PackageStore&, roots: view[usize]) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            requires all root in roots where root < count(store)
+            reached(store, roots.clone(), ObjectParts.Installed)
+
+        # What an expert depends on or a composite consists of, in the order that it says; nothing for another object.
+        def parts(store: PackageStore&, number: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            requires number < count(store)
+            object: ArtifactObject = decoded(store, number)
+            [(get find(store, reference) else 0) for reference in followed(&object, ObjectParts.Installed)]
+
+        # The first reference in an object's encoding to something that is not here, or null.
+        def missing(store: PackageStore&, bytes: view[u8]) -> darray[u8]? can[Abort.Panic, Memory.Allocate]:
+            for reference in references_of(&object) |object: ArtifactObject = try ArtifactStore::decoded(bytes) else return null|:
+                return reference[:].clone() if find(store, reference) is null
+            null
+
+        # Writes a file for each object that `folder` does not have. A file appears whole and on the drive or not at all, and
+        # none is replaced. The folder's path has no nought.
+        def saved(store: PackageStore&, folder: view[u8]) -> void error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            catch HomeFiles::folder(HomeFiles::ended(folder)[:], HomeFiles::Shared):
+                _: pass
+                error _: raise PackageStoreError.Folder
+            for number in 0..<count(store):
+                name: mutable darray[u8] = digits_of(store, number)
+                name <- name.extend(".json"[:])
+                same: bool = catch HomeFiles::published(DigestFiles::joined(folder, name[:])[:], store.encodings[number][:]):
+                    same: same
+                    error _: raise PackageStoreError.File
+                raise PackageStoreError.Conflict if not same
+
+        # The objects of a folder.
+        def opened(folder: view[u8]) -> PackageStore error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            store: mutable PackageStore = empty()
+            _ = |store|
+                try add_folder(&store, folder)
+            store
+
+        # Adds the objects of a folder, in the order in which they can join: round by round those whose needs are met, by
+        # digest. They have to be complete without the store, which stays as it was where the folder is refused.
+        def add_folder(store: mutable PackageStore&, folder: view[u8]) -> void error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            catch add_admitted(store, folder):
+                _: pass
+                error reason: raise refusal(reason)
+
+    private:
+        def add_admitted(store: mutable PackageStore&, folder: view[u8]) -> void error[PackageError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            stored: StoredObjects = try ArtifactStore::read(HomeFiles::ended(folder)[:])
+            order: darray[usize] =
+                objects: darray[ArtifactObject] = try ArtifactStore::objects(&stored)
+                try ArtifactStore::admitted(&stored, &objects)
+            for index in order |store|:
+                _ = try put_encoding(store, ArtifactStore::encoding(&stored, index)) else raise PackageError.Refused
+
+        def numbered(store: PackageStore&, digest: i64[4]) -> usize? can[Abort.Panic]:
+            found: i64 = WordTables::find(&store.digests, digest[:])
+            found.usize() if found >= 0 else null
+
+        # Adds an object that may join; `subject` is what a claim is about, or -1.
+        def joined(store: mutable PackageStore&, bytes: view[u8], subject: i64) -> usize can[Abort.Panic, Memory.Allocate]:
+            number: usize = store.encodings.count
+            _ = |store|
+                digest: i64[4] = words_of(Sha256::digest(bytes))
+                WordTables::append(&store.digests, digest[:])
+            store.encodings.push(bytes.clone())
+            store.newest_claims.push(-1)
+            store.earlier_claims.push(store.newest_claims[subject] if subject >= 0 else -1)
+            if subject >= 0:
+                store.newest_claims[subject] <- number.i64()
+            number
+
+        # Four words with the bytes of a digest.
+        def words_of(digest: u8[32]) -> i64[4] can[Abort.Panic]:
+            for place, byte in digest[:].enumerate() |words: i64[4] = []| -> words:
+                words[place / 8] <- (words[place / 8] << 8) | byte.i64()
+
+        def words_named(digits: sview) -> i64[4] can[Abort.Panic]:
+            for place, digit in digits.enumerate() |words: i64[4] = []| -> words:
+                words[place / 16] <- (words[place / 16] << 4) | CanonicalJson::nibble(digit).i64()
+
+        def digits_of(store: PackageStore&, number: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            words: view[i64] = WordTables::entry(&store.digests, number.i64())
+            [CanonicalJson::hexadecimal(((words[place / 16] >> (60 - 4 * (place % 16)).i64()) & 15).u8()) for place in 0..<DigestFiles::Digits]
+
+        def decoded(store: PackageStore&, number: usize) -> ArtifactObject can[Abort.Panic, Memory.Allocate]:
+            catch ArtifactStore::decoded(store.encodings[number][:]):
+                object: object
+                error _: panic("a store holds sound objects")
+
+        # What an object refers to: first the objects that it names, then the constructors in its contracts.
+        def references_of(object: ArtifactObject&) -> darray[sview] can[Abort.Panic, Memory.Allocate]:
+            references: mutable darray[sview] = ArtifactObjects::named(object)
+            references <- references.extend([use.reference for use in ArtifactObjects::constructors(object)])
+            references
+
+        # The number of what a claim is about, or -1 for another object, once the object may join.
+        def admitted_subject(store: PackageStore&, bytes: view[u8]) -> i64 error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+            object: ArtifactObject = catch ArtifactObjects::read(bytes):
+                object: object
+                error reason:
+                    raise PackageStoreError.Object(PackageObjectError.Spelling) if reason == ObjectError.NotCanonical
+                    raise PackageStoreError.Object(PackageObjectError.Fields)
+            catch may_join(store, &object):
+                _: pass
+                error reason: raise refusal(reason)
+            return -1 if object.kind != ObjectKind.Claim
+            (get find(store, ArtifactObjects::named(&object)[0]) else 0).i64()
+
+        def may_join(store: PackageStore&, object: ArtifactObject&) -> void error[PackageError] can[Abort.Panic, Memory.Allocate]:
+            raise PackageError.Missing if any reference in references_of(object) where find(store, reference) is null
+            for reference in ArtifactObjects::named(object):
+                other: ArtifactObject = decoded(store, get find(store, reference) else raise PackageError.Missing)
+                try ArtifactStore::joins(object, &other)
+            for use in ArtifactObjects::constructors(object):
+                constructor: ArtifactObject = decoded(store, get find(store, use.reference) else raise PackageError.Missing)
+                try ArtifactStore::applied(&constructor, use.arguments)
+
+        # What of an object to follow.
+        enum ObjectParts:
+            All
+            # The dependencies of experts and the members of composites.
+            Installed
+            # The members of composites alone.
+            Members
+
+        def followed(object: ArtifactObject&, parts: ObjectParts) -> darray[sview] can[Abort.Panic, Memory.Allocate]:
+            match parts:
+                ObjectParts.All: references_of(object)
+                ObjectParts.Installed: ArtifactObjects::named(object) if object.kind == ObjectKind.Composite or object.kind == ObjectKind.Expert else []
+                ObjectParts.Members: ArtifactObjects::named(object) if object.kind == ObjectKind.Composite else []
+
+        # An object that is entered, or left once everything below it was.
+        struct Visit:
+            number: usize
+            leaves: bool
+
+        def reached(store: PackageStore&, roots: darray[usize], parts: ObjectParts) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            while pending.count > 0 |order: mutable darray[usize] = [], pending: mutable darray[Visit] = [Visit{number: roots[roots.count - 1 - place], leaves: false} for place in 0..<roots.count], seen: mutable darray[bool] = [false for _ in store.encodings]| -> order:
+                visit: Visit = pending.pop()
+                if visit.leaves:
+                    order.push(visit.number)
+                elif not seen[visit.number]:
+                    seen[visit.number] <- true
+                    pending.push(Visit{number: visit.number, leaves: true})
+                    pending.extend(entered(store, visit.number, parts))
+
+        # Visits to what an object refers to, from the last to the first, as a stack takes them.
+        def entered(store: PackageStore&, number: usize, parts: ObjectParts) -> darray[Visit] can[Abort.Panic, Memory.Allocate]:
+            object: ArtifactObject = decoded(store, number)
+            references: darray[sview] = followed(&object, parts)
+            [Visit{number: (get find(store, references[references.count - 1 - place]) else 0), leaves: false} for place in 0..<references.count]
+
+        def refusal(reason: PackageError) -> PackageStoreError:
+            match reason:
+                PackageError.Folder: PackageStoreError.Folder
+                PackageError.File: PackageStoreError.File
+                PackageError.Digest: PackageStoreError.Digest
+                PackageError.NotCanonical: PackageStoreError.Object(PackageObjectError.Spelling)
+                PackageError.Fields: PackageStoreError.Object(PackageObjectError.Fields)
+                PackageError.Missing: PackageStoreError.Missing
+                PackageError.Arity: PackageStoreError.Arity
+                PackageError.Effects: PackageStoreError.Effects
+                PackageError.Conflict: PackageStoreError.Conflict
+                _: PackageStoreError.Refused

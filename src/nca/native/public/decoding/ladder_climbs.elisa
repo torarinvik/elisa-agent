@@ -1,0 +1,22 @@
+"""
+Climbs of ladders whose rungs are the program's own, for programs written in Elisa (THEORY §16, §20, §22).
+
+Every item has a ladder of ways to read it, cheapest first. `LadderClimbs` asks the program to read, and what a reading is
+charged, by the effect `ClimbHost`; it lets one item after another be read by its next rung until the charges meet every
+target, the program's policies stop, or no reading can help. `SelectiveAnswers` does the same for ladders of calibrated
+experts, which it reads and charges itself.
+
+    can ClimbHost with Readings(charges[:]):
+        answers: darray[RefinementAnswer] = try LadderClimbs::answers(plan, targets[:])
+"""
+include "../internal/refinement.elisa"
+
+module LadderClimbs:
+    public:
+        # One answer for each target: the first state that meets it, or the last where none does.
+        def answers(plan: ClimbPlan, targets: view[f64]) -> darray[RefinementAnswer] error[ClimbError] can[ClimbHost, Memory.Allocate, Abort.Panic]:
+            try Climbs::answers(plan, targets)
+
+        # One answer for each stopping policy of the program at the same target: the state where it stopped, or the last.
+        def answers_until(plan: ClimbPlan, target: f64, policies: usize) -> darray[RefinementAnswer] error[ClimbError] can[ClimbHost, Memory.Allocate, Abort.Panic]:
+            try Climbs::answers_until(plan, target, policies)

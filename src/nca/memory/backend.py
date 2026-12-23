@@ -1,6 +1,8 @@
 """Structural interface for host-provisioned episodic storage backends."""
 from __future__ import annotations
 
+from array import array
+from collections.abc import Sequence
 from typing import Protocol
 
 from nca.memory.records import MemoryRecord
@@ -49,6 +51,15 @@ class MemoryBackend(Protocol):
         and returning its logical byte charge."""
         ...
 
+    def evict_into(self, references: Sequence[Ref], guarded: bytes, needed: int, freed: array[int]) -> int:
+        """Remove distinct records in order until ``needed`` bytes are free, all of them if it is negative.
+
+        A record whose flag in ``guarded`` is set stays, and so does one that is a parent. ``freed`` holds a zero for
+        each record and takes the bytes that its removal frees, also of the removals before a failure, which last.
+        Return how many records were come to; a missing one raises KeyError.
+        """
+        ...
+
     def usage(self) -> tuple[int, int]:
         """Return logical encoded bytes and record count in one snapshot."""
         ...
@@ -59,7 +70,7 @@ class MemoryBackend(Protocol):
         Positions start above zero. Later commits receive higher positions;
         deleting records never permits their positions to be reused, including
         after reopening an empty store. Duplicate appends do not move a cursor.
-        Nonnegative after/limit arguments follow the SQLite backend contract.
+        after and limit are nonnegative integers.
         """
         ...
 

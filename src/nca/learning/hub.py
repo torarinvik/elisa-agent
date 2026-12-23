@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Sequence
 
+from nca import native
 from nca.abi import Contract, Module, TypeId
 from nca.effects import invoke_scoped
 
@@ -30,7 +31,8 @@ def attach(new: TypeId, hub: TypeId, partner_encoder: Module,
         raise ValueError("the partner encoder must map one member type into the hub")
     if not pairs:
         raise ValueError("attachment needs paired observations")
-    values = [value for value, _ in pairs]
-    codes = [invoke_scoped(partner_encoder, partner) for _, partner in pairs]
+    values, partners = zip(*pairs, strict=True)
+    codes: list[Hashable] = []
+    native.required("discovery").ask_expert(invoke_scoped, partner_encoder, tuple(zip(partners)), codes)  # noqa: B905
     return (fit(Contract((new,), hub), values, codes),
             fit(Contract((hub,), new), codes, values))

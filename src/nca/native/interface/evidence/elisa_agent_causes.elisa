@@ -43,6 +43,7 @@ module CausesInterface:
                 CausalError.InvalidCost: 23
                 CausalError.ResourceLimit: 91
                 CausalError.Unavailable: 92
+                CausalError.Damaged: 90
 
         def at(handle: uintptr) -> mutable StructureLearner& can[Unsafe.PointerCast]:
             requires handle != 0
@@ -96,7 +97,7 @@ module CausesInterface:
                 records: listed(records[:], graphs, size)
                 error reason: status(reason)
 
-        def observe(structures: uintptr, rows: view[i64]) -> i32 can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def observe(structures: uintptr, rows: view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if structures == 0
             catch (StructureLearners::observe(at(structures), rows)):
                 _: Success

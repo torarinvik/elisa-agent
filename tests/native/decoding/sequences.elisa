@@ -1,0 +1,86 @@
+"""
+A program that decodes sequences (see test_decoding_programs.py). It exits with the number of the first check that fails.
+
+The rows read a sum of two leaves, 2 0 0, with some doubt about every position.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/decoding/decoding.elisa"
+
+# The shares of arities 0, 1 and 2 at each position.
+const Shares: f64[9] = [0.1, 0.2, 0.7, 0.6, 0.3, 0.1, 0.8, 0.1, 0.1]
+
+def near(value: f64, expected: f64) -> bool:
+    difference: f64 = value - expected
+    difference < 0.000000001 and difference > -0.000000001
+
+# The terms of three arities are 1 1 0 and 2 0 0.
+def share_of_sum() -> f64:
+    leaves: f64 = 0.7 * 0.6 * 0.8
+    leaves / (leaves + 0.2 * 0.3 * 0.8)
+
+def among_terms(rows: ReadRows) -> i32 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    found: Decoding = get (try TermDecoding::decoded(rows)) else return 1
+    return 2 if not TermDecoding::forms(found.symbols[:]) or found.symbols[0] != 2 or not near(found.marginals[2], share_of_sum())
+    return 3 if not near(try TermDecoding::risk(rows, found.symbols[:]), 1.0 - share_of_sum())
+    banded: BandAnswer = get (try TermDecoding::banded(rows, 0.001)) else return 4
+    5 if banded.arities[0] != 2 or banded.risk < 1.0 - share_of_sum() - 0.000000001 or banded.risk > 1.0 - share_of_sum() + 0.001 else 0
+
+def among_accepted(rows: ReadRows) -> i32 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    terms: OwnedAutomaton = try WeighedDecoding::terms(3)
+    best: darray[i64] = get (try WeighedDecoding::best(rows, &terms)) else return 10
+    return 11 if best[0] != 2 or not near(try WeighedDecoding::risk(rows, &terms, best[:]), 1.0 - share_of_sum())
+    # Trees without an edge have one position, so none of three is accepted.
+    nothing: Decoding? =
+        leaf: OwnedAutomaton = get (try WeighedDecoding::bounded(0)) else return 12
+        try WeighedDecoding::decoded(rows, &leaf)
+    13 if nothing != null else 0
+
+# Two leaves, `one` and `two`, `negated` and `sum`. After the last leaf is read otherwise, the reader goes on from what it kept.
+def reads_on() -> i32 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    first, second =
+        classes: i64[6] = try read_twice()
+        (classes[:3].clone(), classes[3:].clone())
+    return 20 if first[0] != 3 or first[1] != 0 or first[2] != 1
+    21 if second[0] != 3 or second[1] != 0 or second[2] != 0 else 0
+
+# The classes of both readings, or -1 for those of one without a term.
+def read_twice() -> i64[6] error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    reader: mutable KeptReader =
+        arities: i64[4] = [0, 0, 1, 2]
+        try TermReading::opened(arities[:], 0.0, null)
+    scores: mutable f64[12] = [0.05, 0.05, 0.2, 0.7, 0.5, 0.1, 0.3, 0.1, 0.2, 0.6, 0.1, 0.1]
+    for time in 0.usize()..<2 |reader, scores, classes: mutable i64[6] = [-1, -1, -1, -1, -1, -1]| -> classes:
+        break if not try TermReading::read(&reader, scores[:], scores[:0], classes[3 * time:3 * time + 3])
+        scores[8] <- 0.6
+        scores[9] <- 0.2
+
+def shares_risk(rows: ReadRows) -> i32 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    shares: mutable f64[3] = []
+    risk: f64 = |shares|
+        account: mutable KeptCorrection = try TermReading::account(rows.alphabet, 0.0, null)
+        arities: i64[3] = [2, 0, 0]
+        get (try TermReading::shared(&account, rows.weights, arities[:], shares[:])) else return 30
+    # Both terms end in a leaf, so the last position carries nothing.
+    31 if not near(risk, 1.0 - share_of_sum()) or not near(shares[0] + shares[1] + shares[2], risk) or shares[2] > 0.000000001 else 0
+
+def refused(rows: ReadRows) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch (TermDecoding::decoded(rows)):
+        _: false
+        error _: true
+
+def refuses() -> i32 can[Memory.Allocate, Abort.Panic]:
+    weights: f64[2] = [0.0, 0.0]
+    twice: i64[2] = [1, 1]
+    none: view[i64] = twice[:0]
+    40 if not refused(ReadRows{weights: weights[:], alphabet: twice[:]}) or not refused(ReadRows{weights: weights[:], alphabet: none}) else 0
+
+def checked() -> i32 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    alphabet: i64[3] = [0, 1, 2]
+    weights: darray[f64] = [log(share) for share in Shares]
+    rows: ReadRows = ReadRows{weights: weights[:], alphabet: alphabet[:]}
+    for code in [try among_terms(rows), try among_accepted(rows), try reads_on(), try shares_risk(rows), refuses()] |first: i32 = 0| -> first:
+        first <- code if first == 0 else first
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic]:
+    try checked() else 50

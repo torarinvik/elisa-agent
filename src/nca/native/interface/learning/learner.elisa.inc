@@ -31,7 +31,7 @@ much new evidence is recorded.
 
 A learner takes one call at a time, and different learners may run on different threads.
 Threads take turns to ask libraries (`gate`, `consolidate`, `answer`), which stay open
-between calls as `elisa_agent_experts_keep` allows, at first not at all.
+between calls as `elisa_agent_experts_keep` allows, 64 at first.
 """
 include "../library_turns.elisa.inc"
 include "../../retention/learner_cases.elisa.inc"

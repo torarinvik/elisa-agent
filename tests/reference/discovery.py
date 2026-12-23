@@ -11,8 +11,8 @@ from typing import Any
 
 from nca.abi import Calls, Manifest, Module
 from nca.effects import invoke_scoped
-from nca.learning.discovery import (Corrected, Discovery, FeatureTree, JointFeature, Proposal, Trial, _Decision,
-                                    _total_calls)
+from nca.learning.discovery import (Corrected, Discovery, FeatureTree, JointFeature, Proposal, Trial, _Decision)
+from reference.combined import total_calls
 from signs_reference import sign_probability
 
 
@@ -190,7 +190,7 @@ def train_tree(incumbent: Module, features: Sequence[Module],
                else frozenset().union(*(m.effects for m in manifests)))
     manifest = Manifest("learned-feature-tree", "1", contract,
                         cost=overhead_cost + sum(m.cost for m in manifests),
-                        calls=(_total_calls(manifests) if manifests else
+                        calls=(total_calls(manifests) if manifests else
                                tuple(Calls() for _ in contract.slots)), effects=effects)
     return FeatureTree(features, root, manifest, projection_states=expanded,
                        projection_exhausted=exhausted)

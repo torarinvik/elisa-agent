@@ -2,6 +2,7 @@ include "estimation/similarity.elisa"
 include "estimation/softmax.elisa"
 
 include "../abi/numeric_wire.elisa"
+include "../public/expert_steps.elisa"
 
 # Each observation asks its experts in the order their keys give (§83.1): the
 # likeliest for its cost first, until one is believed enough. A router asked
@@ -21,12 +22,6 @@ struct Routing:
     width: i64
     # The most experts of one group offered in one situation, or -1 for all.
     offered: i64
-
-# The host's step for the experts that have no library (§93.5). It is given the expert's index, then
-# what a library's `nca_step_v1` is given: the input, the answer before, room for the answer and a
-# place for the confidence, and it returns what that step would.
-struct Host:
-    step: fn(i64, view[u8], view[u8], mutable view[u8], mutable view[f64]) -> i64
 
 extend Native:
     private:
@@ -370,32 +365,19 @@ extend Native:
             loaded: darray[ExpertStep?]
             describer: ExpertStep
 
-    public:
-        # A missing host returns null. A failed step returns a negative length.
-        effect HostStep:
-            def step(index: i64, message: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable view[f64]) -> i64?
-
     private:
-        handler static LibrariesOnly() for HostStep:
-            def step(index: i64, message: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable view[f64]) -> i64?:
-                null
-
-        handler static Hosted(host: Host) for HostStep:
-            def step(index: i64, message: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable view[f64]) -> i64?:
-                host.step(index, message, previous, output, confidence)
-
         # Step an expert with the host, as `invoke` steps a library.
-        def stepped(index: i64, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply? can[Abort.Panic, HostStep]:
+        def stepped(index: i64, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply? can[Abort.Panic, ExpertSteps]:
             requires message.len > 0
             requires capacity > 0
             requires offset <= storage.len and capacity <= storage.len - offset
             requires prior <= offset and prior_length <= offset - prior
             chance: mutable f64[1] = []
-            length: i64 = get HostStep.step(index, message, storage[prior:prior + prior_length] if prior_length > 0 else carry, storage[offset:offset + capacity], chance[0:1]) else return null
+            length: i64 = get ExpertSteps.step(index, message, storage[prior:prior + prior_length] if prior_length > 0 else carry, storage[offset:offset + capacity], chance[0:1]) else return null
             Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance[0]}
 
         # The reply of expert `index`, stepped by its library or the host, or nothing where neither is there.
-        def reply_of(asking: Asking&, expert: RoutedExpert, index: i64, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply? can[HostStep, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def reply_of(asking: Asking&, expert: RoutedExpert, index: i64, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply? can[ExpertSteps, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires message.len > 0
             requires capacity > 0
             requires offset <= storage.len and capacity <= storage.len - offset
@@ -432,7 +414,7 @@ extend Native:
 
         # Ask the waiting experts, likeliest for their cost first, following where routers lead, until
         # one is believed enough, none waits, or the next would pass a budget.
-        def search_observation(search: lmut Search, asking: mutable Asking, experts: darray[RoutedExpert]&, keyring: Keyring, counts: view[i64], rewards: view[f64], routing: Routing, exploration: Exploration, remaining: i64, observation: view[u8], previous: usize, previous_length: usize, offset: usize, output: mutable view[u8], routed: mutable view[u8]) -> void can[HostStep, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def search_observation(search: lmut Search, asking: mutable Asking, experts: darray[RoutedExpert]&, keyring: Keyring, counts: view[i64], rewards: view[f64], routing: Routing, exploration: Exploration, remaining: i64, observation: view[u8], previous: usize, previous_length: usize, offset: usize, output: mutable view[u8], routed: mutable view[u8]) -> void can[ExpertSteps, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             search <- emptied(search)
             # An observation needs bytes, room for a routed situation and its own window of the output.
             if observation.len == 0 or routed.len == 0 or routing.capacity <= 0 or offset > output.len or routing.capacity.usize() > output.len - offset or previous > offset or previous_length > offset - previous:
@@ -536,7 +518,7 @@ extend Native:
 
     public:
         # Resolve empty paths through the caller’s statically selected host.
-        def run_routed_controlled(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[HostStep, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def run_routed_controlled(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[ExpertSteps, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if describer.len < 2 or describer[describer.len - 1] != 0 or describer[0] == 0
             experts: darray[RoutedExpert] = try routed_experts(paths, columns)
             try check_routing(experts, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output.len, lengths.len, choices.len)
@@ -596,11 +578,5 @@ extend Native:
         # Choose and ask library experts for a batch of observations; an expert without a library is
         # unavailable.
         def run_routed(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can HostStep with LibrariesOnly():
-                return run_routed_controlled(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
-
-        # As `run_routed`, with the experts that have no library stepped by `host` (§93.5) and
-        # charged their cost as a library's are.
-        def run_routed_hosted(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], host: Host) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can HostStep with Hosted(host):
+            can ExpertSteps with NoSteps():
                 return run_routed_controlled(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}

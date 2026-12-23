@@ -34,7 +34,7 @@ def _reference(source: Foretelling, episode: list[tuple[int, int | None]]) -> fl
     for action, outcome in episode:
         source.foretell(action)
         scores.append(source.seen(outcome))
-    source.record.clear()
+    source.take_record()
     return fsum(scores)
 
 

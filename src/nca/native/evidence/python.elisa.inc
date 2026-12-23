@@ -1,8 +1,9 @@
 # Judgements of evidence as Python calls them: flat records, and -1 for no challenger.
 include "./decisions.elisa.inc"
 include "./signatures.elisa.inc"
+include "./signing.elisa.inc"
 include "./calibration.elisa.inc"
-include "./explanations.elisa.inc"
+include "../public/beliefs/competing_explanations.elisa"
 include "./voting.elisa.inc"
 
 struct TestedPair:
@@ -64,12 +65,23 @@ def vote_risk_dependent(risks: view[f64]) -> f64 error[EvidenceError] can[Memory
     raise EvidenceError.Setting if not VoteRisks::fit(risks)
     VoteRisks::dependent(risks)
 
+error SignerError:
+    Length
+
 struct FittedReading:
     matched: i64
     temperature: f64
 
 def trust_verifies(key: view[u8], message: view[u8], signature: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
     Ed25519::verified(key, message, signature)
+
+# A signer is an address that Python holds and gives to `signer_close` once.
+def signer_open(seed: view[u8]) -> uintptr error[SignerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    raise SignerError.Length if seed.len != 32
+    KeptSigners::from_seed(seed)
+
+def signer_draw() -> uintptr error[RandomnessError] can[Randomness.Draw, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try KeptSigners::fresh()
 
 def calibration_temperature(logits: view[f64], width: i64, labels: view[i64], columns: view[i64], groups: view[i64], entries: i64) -> FittedReading error[CalibrationError] can[Memory.Allocate, Abort.Panic]:
     raise CalibrationError.Shape if width <= 0 or entries < 0
@@ -80,10 +92,24 @@ struct KeptExplanations:
     memory: owned region
     state: mutable WeighedExplanations @memory
 
-def open_explanations(share: f64, logs: view[f64]) -> KeptExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
-    raise ExplanationError.Setting if not (share >= 0.0 and share < 1.0) or logs.len == 0
+# From the weight of each named explanation. A room of nought is no limit.
+def open_explanations(named: view[f64], share: f64, room: i64) -> KeptExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
-    KeptExplanations{memory: move memory, state: ExplanationBooks::weighed(share, logs)}
+    KeptExplanations{memory: move memory, state: try ExplanationBooks::opened(named, share, null if room == 0 else room)}
+
+def open_even_explanations(named: i64, open: f64, share: f64, room: i64) -> KeptExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptExplanations{memory: move memory, state: try ExplanationBooks::even(named, open, share, null if room == 0 else room)}
+
+def explanations_saved(kept: KeptExplanations&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    ExplanationImages::saved(&kept.state)
+
+def explanations_opened(image: view[u8]) -> KeptExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptExplanations{memory: move memory, state: try ExplanationImages::opened(image)}
+
+def explanation_numbers(kept: KeptExplanations&) -> darray[i64] can[Memory.Allocate]:
+    kept.state.numbers.clone()
 
 def explanation_weights(kept: KeptExplanations&) -> darray[f64] can[Memory.Allocate]:
     ExplanationBooks::weights(&kept.state)
@@ -95,24 +121,31 @@ def explanation_logs(kept: KeptExplanations&) -> darray[f64] can[Memory.Allocate
 def explanation_best(kept: KeptExplanations&) -> i64 can[Abort.Panic]:
     ExplanationBooks::greatest_of(&kept.state)
 
+def explanations_observed(kept: KeptExplanations&) -> i64:
+    kept.state.observed
+
+def explanations_surprise(kept: KeptExplanations&) -> f64:
+    kept.state.surprise
+
+# At which observation the greatest weight went from which number to which, three numbers for each time.
+def explanation_revisions(kept: KeptExplanations&) -> darray[i64] can[Memory.Allocate]:
+    for revision in kept.state.revisions |rows: darray[i64] = []| -> rows:
+        rows.extend([revision.at, revision.before, revision.after])
+
 def explanations_spread(kept: mutable KeptExplanations&) -> void can[Memory.Allocate, Abort.Panic]:
     ExplanationBooks::spread(&kept.state)
 
-# The surprise, and the places of the greatest weight before and after.
-def explanations_observe(kept: mutable KeptExplanations&, likely: view[f64], places: mutable view[i64]) -> f64 error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
-    raise ExplanationError.Setting if likely.len != kept.state.logs.count or places.len != 2
+def explanations_observe(kept: mutable KeptExplanations&, likely: view[f64]) -> f64 error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
     found: WeighedObservation = try ExplanationBooks::observed(&kept.state, likely)
-    places[0] <- found.before
-    places[1] <- found.after
     found.surprise
 
-def explanations_propose(kept: mutable KeptExplanations&, share: f64) -> void error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
-    raise ExplanationError.Setting if not (share > 0.0 and share < 1.0)
-    ExplanationBooks::proposed(&kept.state, share)
+def explanations_miss(kept: mutable KeptExplanations&) -> void:
+    ExplanationBooks::missed(&kept.state)
 
-def explanations_lightest(kept: KeptExplanations&) -> i64 can[Abort.Panic]:
-    ExplanationBooks::lightest(&kept.state)
+# The newcomer's number, and that of the explanation dropped to make room or -1.
+def explanations_propose(kept: mutable KeptExplanations&, share: f64) -> darray[i64] error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    entered: EnteredExplanation = try ExplanationBooks::proposed(&kept.state, share)
+    [entered.number, get entered.dropped else -1]
 
-def explanations_drop(kept: mutable KeptExplanations&, place: usize) -> void error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
-    raise ExplanationError.Setting if place == 0 or place >= kept.state.logs.count
-    ExplanationBooks::dropped(&kept.state, place)
+def explanations_drop(kept: mutable KeptExplanations&, number: i64) -> void error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    _ = try ExplanationBooks::dropped(&kept.state, ExplanationBooks::place_of(&kept.state, number))

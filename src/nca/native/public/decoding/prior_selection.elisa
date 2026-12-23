@@ -1,0 +1,54 @@
+"""
+Choosing among automata by the evidence of readings held back for it, for programs written in Elisa (THEORY §27.5-27.9).
+
+A prior weighs the sequences of each length, and has nothing for some lengths perhaps. All candidates start from one base, the
+log probability of each symbol before anything is read. Each reading then says for every candidate how much likelier it is
+under that candidate than under the base, and the candidate with the most such evidence is chosen, or an earlier one that is
+as good within the rule's tolerance.
+
+The program gives a candidate's automaton once for each length, by the effect `PriorSource`. A selection can be saved between
+readings and opened with the same candidates: it then goes on as it would have.
+"""
+include "../internal/decoding.elisa"
+
+effect PriorSource:
+    # The automaton that a candidate has for sequences of this length, or null for none.
+    def prior(candidate: i64, length: i64) -> OwnedAutomaton? can[Memory.Allocate, Abort.Panic]
+
+module PriorSelection:
+    public:
+        # A selection that has seen nothing, among so many candidates over this alphabet.
+        def opened(base: view[f64], alphabet: view[i64], candidates: i64, rule: SelectionRule) -> KeptSelection error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try KeptSelections::opened(base, alphabet, candidates, rule)
+
+        # Scores every candidate on the next reading: rows of log probabilities, none where the base has none. A selection
+        # that refused a reading may have scored some candidates on it, and is not to be used on.
+        def observe(selection: mutable KeptSelection&, reading: view[f64]) -> void error[DecodingError] can[PriorSource, Memory.Allocate, Abort.Panic]:
+            try KeptSelections::observe(selection, reading)
+            while place < selection.state.scores.count.i64() |selection, place: i64 = try KeptSelections::advance(selection, 0)|:
+                try score(selection, place, PriorSource.prior(place, (reading.len / selection.state.base.count).i64()))
+                place <- try KeptSelections::advance(selection, place + 1)
+
+        # The candidate chosen after all readings so far. More of them may follow.
+        def chosen(selection: mutable KeptSelection&) -> SelectedCandidate error[DecodingError] can[Abort.Panic]:
+            try EvidenceSelections::finished(&selection.state)
+
+        # What the readings so far have gathered, as bytes.
+        def saved(selection: KeptSelection&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            SelectionImage::saved(&selection.state)
+
+        # The selection that such bytes hold among so many candidates. They are refused unless all of them are as they were
+        # written, for as many.
+        def resumed(bytes: view[u8], candidates: usize) -> KeptSelection error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            KeptSelection{memory: move memory, state: try SelectionImage::resumed(bytes, candidates)}
+
+    private:
+        def score(selection: mutable KeptSelection&, candidate: i64, given: OwnedAutomaton?) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            _: f64 =
+                automaton: OwnedAutomaton = get given else return try without(selection, candidate)
+                try KeptSelections::score(selection, candidate, PriorShapes::automaton(&automaton))
+
+        # A candidate that has nothing for the reading's length.
+        def without(selection: mutable KeptSelection&, candidate: i64) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            _: f64 = try KeptSelections::score(selection, candidate, null)

@@ -324,6 +324,7 @@ module Gazing:
 
         # Looks at a new frame, and gives what it showed with what is remembered from then on.
         def look(scene: GazeScene&, memory: GazeMemory&, rule: GazeRule) -> Gazed error[GazeError] can[LookCaller, Memory.Allocate, Abort.Panic]:
+            raise GazeError.Malformed if memory.counts.cursor >= scene.order.count.i64()
             raise GazeError.Malformed if scene.shape.count != memory.axes or rule.budget < 0 or not (rule.idle >= 0.0 and rule.idle <= 1.0)
             work: mutable GazeWork = opened(memory, rule)
             _ = |work|

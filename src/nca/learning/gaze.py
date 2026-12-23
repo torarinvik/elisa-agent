@@ -64,6 +64,12 @@ def _rows(numbers: Sequence[int], values: Sequence[Hashable], width: int) -> dic
     return {values[rows[at]]: rows[at + 1:at + 1 + width] for at in range(0, len(rows), 1 + width)}
 
 
+def _positions(shape: Position, numbers: Iterable[int]) -> list[Position]:
+    """The positions of these numbers in a scene whose positions are numbered row by row."""
+    positions = list(product(*map(range, shape)))
+    return [positions[number] for number in numbers]
+
+
 class Glimpse(ABC):
     """What one frame has shown so far, and the places of the anchors found in it."""
 
@@ -100,29 +106,39 @@ class Gaze:
     was before the frame.
     """
 
-    def __new__(cls, *arguments: Any, **options: Any) -> Any:
-        if native.load("gaze") is None:
-            from nca.learning.references.gaze import Gaze as Reference
-            return Reference(*arguments, **options)
-        return super().__new__(cls)
-
     def __init__(self, shape: Sequence[int], budget: int, *, reach: int, idle: float = 0.1,
                  seed: int | str = 0) -> None:
         if budget < 0 or reach < 1 or not shape or any(side < 1 for side in shape) or not 0 <= idle <= 1:
             raise ValueError("a budget is non-negative, a reach and the sides of a scene positive, a share within one")
         self.shape, self.budget, self.reach, self.idle = tuple(shape), budget, reach, idle
-        self._native = native.load("gaze")
-        order = list(range(prod(shape)))
-        Random(f"gaze:{seed}").shuffle(order)
-        positions = list(product(*map(range, shape)))
-        self._order = [positions[number] for number in order]
-        try:
-            self._scene = self._native.gaze_scene(array("q", shape), array("q", order), reach)
-        except self._native.GazeError:
-            raise ValueError("a reach is at most 65536") from None
+        self._native = native.required("gaze")
+        self._numbers = array("q", range(prod(shape)))
+        Random(f"gaze:{seed}").shuffle(self._numbers)
+        self._open()
         self._last = self._native.new_gaze(len(self.shape))
         self._names: dict[Hashable, int] = {}
         self._values: list[Hashable] = []
+
+    def _open(self) -> None:
+        """Open the scene, whose looks are scattered in the order of ``_numbers``."""
+        self._order = _positions(self.shape, self._numbers)
+        try:
+            self._scene = self._native.gaze_scene(array("q", self.shape), self._numbers, self.reach)
+        except self._native.GazeError:
+            raise ValueError("a reach is at most 65536") from None
+
+    def __getstate__(self) -> dict[str, Any]:
+        """What is saved: the settings and what is remembered, but not what the last frame showed."""
+        return self.__dict__ | {"_native": None, "_scene": None, "_order": None, "_last": self._native.saved(self._last)}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        kernel = native.required("gaze")
+        try:
+            last = kernel.resumed(state["_last"])
+        except kernel.SavedLearnerError as error:
+            raise ValueError("the saved gaze is damaged") from error
+        self.__dict__.update(state, _native=kernel, _last=last)
+        self._open()
 
     def frame(self, look: Look, reserve: int = 0) -> Glimpse:
         """Look at a new frame, keeping ``reserve`` looks back for the caller's own readings."""

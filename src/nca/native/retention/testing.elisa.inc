@@ -204,10 +204,11 @@ extend Native:
         def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Testing::ScoreCounters or outcomes.len != cases.input_ends.len
             try check_examining(examining, cases)
-            row: i64[4] =
+            answers: Answers =
                 asked: Asked = try opened(examining, null) can Global{Read,Write}
-                try scored_range(examining, asked, cases, 0, outcomes.len, outcomes) can Global{Read,Write}
-            counted(counters, row[0:4])
+                scored_range(examining, asked, cases, 0, outcomes.len, outcomes)
+            try concluded(answers.valid) can Global{Read,Write}
+            score_counted(counters, answers)
 
         # `score` for each window of `count` cases from each of `firsts`, in one call: each
         # window's case outcomes are written at the cases' own places, and its four counters
@@ -216,27 +217,34 @@ extend Native:
             raise EpisodeError.InvalidContract if counters.len != Testing::ScoreCounters * firsts.len or outcomes.len != cases.input_ends.len or count < 1
             try check_examining(examining, cases)
             raise EpisodeError.InvalidContract if any first in firsts where first < 0 or first > cases.input_ends.len.i64() - count
-            asked: Asked = try opened(examining, null) can Global{Read,Write}
-            for index, first in firsts.enumerate() |counters, outcomes|:
-                row: i64[4] = try scored_range(examining, asked, cases, first.usize(), (first + count).usize(), outcomes) can Global{Read,Write}
-                counted(counters[Testing::ScoreCounters * index..<Testing::ScoreCounters * (index + 1)], row[0:4])
+            valid: bool = |counters, outcomes|
+                asked: Asked = try opened(examining, null) can Global{Read,Write}
+                for index, first in firsts.enumerate() |counters, outcomes, valid: bool = true| -> valid:
+                    valid <- |counters, outcomes|
+                        answers: Answers = scored_range(examining, asked, cases, first.usize(), (first + count).usize(), outcomes)
+                        score_counted(counters[Testing::ScoreCounters * index..<Testing::ScoreCounters * (index + 1)], answers)
+                        answers.valid
+                    break if not valid
+            try concluded(valid) can Global{Read,Write}
+
+    private:
+        def score_counted(counters: mutable view[i64], answers: Answers) -> void can[Abort.Panic]:
+            row: i64[4] = [answers.right, answers.wrong, answers.abstained, answers.calls]
+            counted(counters, row[0:4])
 
         # Ask the expert cases `first` up to `last`, writing each outcome, and give the right,
-        # wrong and abstained answers and the calls made.
-        def scored_range(examining: Examining, asked: Asked, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> i64[4] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        # wrong and abstained answers and the calls made. The caller concludes the call.
+        def scored_range(examining: Examining, asked: Asked, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> Answers can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first <= last and last <= cases.input_ends.len
             if asked.judge is judging:
                 can AnswerCheck with LibraryJudge(judging.step):
-                    return try score_cases(asked.expert, examining, cases, first, last, outcomes) can Global{Read,Write}
+                    return score_cases(asked.expert, examining, cases, first, last, outcomes)
             can AnswerCheck with ExactAnswer():
-                return try score_cases(asked.expert, examining, cases, first, last, outcomes) can Global{Read,Write}
+                return score_cases(asked.expert, examining, cases, first, last, outcomes)
 
-        def score_cases(expert: ExpertStep, examining: Examining, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> i64[4] error[EpisodeError] can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def score_cases(expert: ExpertStep, examining: Examining, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> Answers can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first <= last and last <= cases.input_ends.len
-            answers: Answers =
-                answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
-                for index in first..<last |answer, outcomes, tally: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> tally:
-                    tally <- with_case(tally, expert, examining, cases, index, answer[:], outcomes)
-                    break if not tally.valid
-            try concluded(answers.valid) can Global{Read,Write}
-            [answers.right, answers.wrong, answers.abstained, answers.calls]
+            answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
+            for index in first..<last |answer, outcomes, tally: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> tally:
+                tally <- with_case(tally, expert, examining, cases, index, answer[:], outcomes)
+                break if not tally.valid

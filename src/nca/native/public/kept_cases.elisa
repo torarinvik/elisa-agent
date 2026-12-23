@@ -1,0 +1,14 @@
+"""
+What is known of the cases that routes have answered, and how a later outcome compares with an earlier one (THEORY §43.4).
+"""
+# Evaluations: each one's route and where its cases end, and for each case its record and whether it was right.
+struct Evaluations:
+    routes: view[i64]
+    ends: view[i64]
+    records: view[i64]
+    right: view[u8]
+
+# How many cases only the earlier outcomes have right, and how many only the later ones.
+struct Compared:
+    losses: i64
+    wins: i64

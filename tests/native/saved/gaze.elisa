@@ -1,0 +1,55 @@
+"""
+A gaze that a program keeps in a file (see test_saved_learners.py):
+
+    gaze FILE    follow a block through a scene, save to FILE, open the file and look on with both
+
+It exits with the number of the first check that fails.
+"""
+include "gazes.elisa"
+include "./kept_bytes.elisa.inc"
+
+const Side: i64 = 12
+
+# A block of two by two whose least corner is at this place, and nothing else.
+handler static MovingBlock(row: i64, column: i64) for LookCaller:
+    def look(position: view[i64]) -> i64:
+        0 if position[0] >= row and position[0] < row + 2 and position[1] >= column and position[1] < column + 2 else -1
+
+# The frame in which the block has moved this many times, a step down and a step on each time.
+def frame(scene: mutable GazeScene&, last: Gazed&, moved: i64, budget: i64) -> Gazed error[GazeError] can[Memory.Allocate, Abort.Panic]:
+    can LookCaller with MovingBlock(1 + moved, 2 + moved):
+        return try Gazes::look(scene, last, GazeRule{budget: budget, spare: budget, idle: 0.1})
+
+def found(last: Gazed&, moved: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    corner: darray[i64] = get Gazes::corner(last, 0) else return false
+    corner[0] == 1 + moved and corner[1] == 2 + moved
+
+def alike(one: Gazed&, other: Gazed&) -> bool can[Memory.Allocate, Abort.Panic]:
+    Gazes::looks(one) == Gazes::looks(other) and Gazes::saved(one)[:].sview() == Gazes::saved(other)[:].sview()
+
+# Few looks are enough to find the block again where it is remembered, and none finds it without.
+def goes_on(scene: mutable GazeScene&, last: Gazed&, bytes: view[u8]) -> i32 error[GazeError] can[Memory.Allocate, Abort.Panic]:
+    opened: Gazed = try Gazes::resumed(bytes) else return 13
+    return 14 if Gazes::saved(&opened)[:].sview() != bytes.sview()
+    _ = |scene|
+        after: Gazed = try frame(scene, last, 2, 12)
+        again: Gazed = try frame(scene, &opened, 2, 12)
+        return 15 if not found(&after, 2) or not found(&again, 2) or not alike(&after, &again)
+    unaware: Gazed = try frame(scene, &Gazes::opened(2), 2, 12)
+    16 if found(&unaware, 2) else 0
+
+def kept(path: cstr) -> i32 error[GazeError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    scene: mutable GazeScene =
+        shape: i64[2] = [Side, Side]
+        order: darray[i64] = [place for place in 0..<Side * Side]
+        try Gazes::scene(shape[:], order[:], 3)
+    first: Gazed = try frame(&scene, &Gazes::opened(2), 0, 1000)
+    return 10 if not found(&first, 0)
+    second: Gazed = try frame(&scene, &first, 1, 1000)
+    return 11 if not found(&second, 1) or not KeptBytes::written(path, Gazes::saved(&second)[:])
+    bytes: darray[u8] = get KeptBytes::read(path) else return 12
+    try goes_on(&scene, &second, bytes[:])
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc != 2
+    try kept(argv.cast[mutable cstr&&][1].cast[cstr]) else 40

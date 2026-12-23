@@ -113,13 +113,13 @@ module AutomatonInterface:
 
         def written(result: Decoding?, sequence: mutable view[i64], shares: mutable view[f64], log_total: mutable view[f64]) -> i32 can[Abort.Panic]:
             found: Decoding = get result else return DecodingStatus::Empty
-            Rows::copied(found.symbols[:], sequence)
-            Rows::copied(found.marginals[:], shares)
+            SequenceRows::copied(found.symbols[:], sequence)
+            SequenceRows::copied(found.marginals[:], shares)
             DecodingStatus::told(found.log_z, log_total)
 
         def named(result: darray[i64]?, sequence: mutable view[i64]) -> i32 can[Abort.Panic]:
             found: darray[i64] = get result else return DecodingStatus::Empty
-            Rows::copied(found[:], sequence)
+            SequenceRows::copied(found[:], sequence)
             Success
 
         def parted(state: PartitionCursor&, weights: PartitionWeights, numbers: mutable view[f64], start: mutable view[i64]) -> i32 can[Abort.Panic]:

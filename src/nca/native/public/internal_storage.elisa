@@ -1,8 +1,0 @@
-"""
-Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
-
-Stores of named channels, as more than one public module needs them.
-"""
-include "../storage/directory.elisa.inc"
-include "../storage/channel_writes.elisa.inc"
-include "../storage/channel_points.elisa.inc"

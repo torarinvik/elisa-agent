@@ -13,7 +13,7 @@ from nca import native
 from nca.abi import Contract, Manifest
 from nca.evidence import Audit
 from nca.planner import Apply, Given, Map, Plan
-from nca.retention import _Baseline, _EvaluationRow, _merge_baselines, _merge_cases, screening, signals
+from nca.retention import _Baseline, _EvaluationRow, _merge_baselines, _merge_cases, signals
 from nca.retention.routes import _rewrite
 from nca.runtime import Invocation, RiskLedger
 
@@ -85,21 +85,6 @@ def test_surprise(seed: int) -> None:
         found = attempt(signals.surprise, ledgers, key, audits=audits)
         expected = attempt(reference.surprise, ledgers, key, audits=audits)
         assert found == expected and list(found) == list(expected)
-
-
-@pytest.mark.parametrize("seed", range(60))
-def test_contradicting_pairs(seed: int) -> None:
-    random = Random(seed)
-    cases = [(random.randrange(3), random.randrange(6)) for _ in range(random.randrange(40))]
-    asked: list[list[tuple[int, int]]] = [[], []]
-    found = []
-    for seen, call in zip(asked, (screening._disjoint_pairs, reference._disjoint_pairs), strict=True):
-        def separates(one: int, other: int, seen: list[tuple[int, int]] = seen) -> bool:
-            seen.append((one, other))
-            return abs(one - other) > seed % 4
-
-        found.append(call(cases, [key for key, _ in cases], separates))
-    assert found[0] == found[1] and asked[0] == asked[1]
 
 
 @pytest.mark.parametrize("seed", range(60))

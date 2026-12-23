@@ -1,0 +1,28 @@
+"""
+What running a plan asks of a program that keeps the messages itself: values of its own types, bytes, or objects of another
+language. The program numbers its messages as it likes, and one that it has already may stand for several.
+"""
+include "./expert_host.elisa"
+
+# What came of asking an expert.
+enum Asked:
+    Answered(message: ValueNumber)
+    # The expert has no answer.
+    Abstained
+    Failed
+
+# What came of asking for an element of a sequence.
+enum Element:
+    Found(message: ValueNumber)
+    # The sequence has no more.
+    End
+    # The message is no sequence.
+    Malformed
+
+effect MessageHost:
+    # Runs an expert on these messages, and gives the message that is its answer.
+    def invoke(expert: ExpertNumber, inputs: view[ValueNumber]) -> Asked
+    # Gives an element of a sequence, counted from nought. They are asked for in their order.
+    def element(sequence: ValueNumber, place: i64) -> Element
+    # Gives the sequence that these messages make.
+    def joined(elements: view[ValueNumber]) -> ValueNumber

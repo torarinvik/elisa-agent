@@ -484,5 +484,11 @@ class IndexedStore:
             raise ValueError("superseded record has a different type")
         if variant == "Refused":
             raise ValueError("invalid page channel or duplicate address")
+        if variant == "EarlierFormat":
+            raise ValueError("this is a memory store of the earlier format, an SQLite file: bring it into a new file with "
+                             "nca.memory.legacy.import_sqlite, which leaves the old one as it is")
+        if variant == "NeedsCursor":
+            raise ValueError("this store of version 1 does not say how many positions it has given out: legacy_cursor "
+                             "has to be the highest of them, removed records included")
         if variant == "Unreadable":
             raise ValueError("a record of the history is not written as its writers write")

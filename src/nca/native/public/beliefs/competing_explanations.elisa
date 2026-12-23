@@ -1,0 +1,239 @@
+"""
+Competing explanations, weighed by the evidence (THEORY §88). The open one, "none of these", has the number nought and gives
+every observation one broad likelihood. The named ones have the numbers from one on in the order they came, and no number is
+given twice. They stand at places in that order, the open one first, and the places move up where one is dropped.
+
+What an observation is, and how likely each explanation finds it, is the program's: it steps its explanations in a handler for
+`Explaining`, or gives the likelihoods to `ExplanationBooks::observed`. `ExplanationImages` keeps the weights and the history
+as bytes. The explanations themselves are the program's to keep.
+"""
+include "std:elisacore_math.elisa"
+include "estimation/exact_sum.elisa"
+include "../internal/keeping.elisa"
+
+error ExplanationError:
+    # A share, a room or weights outside their bounds, or not one number for each explanation.
+    Setting
+    # No explanation allows the observation.
+    Impossible
+    # These are not the bytes of weighed explanations, or not all of them, or some have changed.
+    Damaged
+
+effect Explaining:
+    # Move the explanation with this number on to the next observation.
+    def move(explanation: i64) -> void
+    # Take in the observation, and give the log of how likely the explanation found it. Nought is the open one.
+    def likelihood(explanation: i64) -> f64
+
+# At which observation, counted from one, the explanation of greatest weight changed, from which number and to which.
+struct ExplanationRevision:
+    at: i64
+    before: i64
+    after: i64
+
+struct WeighedExplanations:
+    # The share of each weight that is spread over the others before an observation.
+    share: f64
+    # The most named explanations kept, or null for no limit.
+    room: i64?
+    # The log of each weight, and the number of each explanation.
+    logs: mutable darray[f64]
+    numbers: mutable darray[i64]
+    # The place of the greatest weight after the last observation.
+    best: mutable i64
+    # The number that the next newcomer gets.
+    next: mutable i64
+    # How many observations were taken in, and how much the last surprised.
+    observed: mutable i64
+    surprise: mutable f64
+    revisions: mutable darray[ExplanationRevision]
+
+# What an observation did: the log of how unlikely it was, and the places of the greatest weight before and after.
+struct WeighedObservation:
+    surprise: f64
+    before: i64
+    after: i64
+
+# The number of a newcomer, and of the explanation that made room for it.
+struct EnteredExplanation:
+    number: i64
+    dropped: i64?
+
+module ExplanationBooks:
+    public:
+        # Start from every weight, the open explanation's first. They are not below nought and sum to one.
+        def weighed(weights: view[f64], share: f64, room: i64?) -> WeighedExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+            raise ExplanationError.Setting if:
+                not (share >= 0.0 and share < 1.0) or (get room else 1) < 1
+                weights.len == 0 or (any weight in weights where not (weight >= 0.0 and weight <= 1.0))
+                absolute(ExactSum::of(weights) - 1.0) > 0.000001
+            logs: darray[f64] = [log(weight) for weight in weights]
+            best: i64 = greatest(logs[:])
+            WeighedExplanations{share: share, room: room, logs: logs, numbers: [number for number in 0..<weights.len.i64()], best: best, next: weights.len.i64(), observed: 0, surprise: 0.0, revisions: []}
+
+        # Start from the weight of each named explanation. The open one has the rest, which must be above nought.
+        def opened(named: view[f64], share: f64, room: i64?) -> WeighedExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+            raise ExplanationError.Setting if any weight in named where not (weight >= 0.0)
+            weights: mutable darray[f64] = [1.0 - ExactSum::of(named)]
+            raise ExplanationError.Setting if not (weights[0] > 0.0)
+            weights.extend(named)
+            try weighed(weights[:], share, room)
+
+        # Start with one weight for the open explanation, and share the rest evenly among `named` others.
+        def even(named: i64, open: f64, share: f64, room: i64?) -> WeighedExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+            raise ExplanationError.Setting if named < 0 or not (open > 0.0 and open <= 1.0)
+            weights: mutable darray[f64] = [open if named > 0 else 1.0]
+            weights.extend([(1.0 - open) / named.f64() for _ in 0..<named])
+            try weighed(weights[:], share, room)
+
+        def weights(held: WeighedExplanations&) -> darray[f64] can[Memory.Allocate]:
+            [exp(value) for value in held.logs]
+
+        # Move every named explanation on, and spread the share.
+        def moved(held: mutable WeighedExplanations&) -> void can[Explaining, Memory.Allocate, Abort.Panic]:
+            for number in held.numbers[1:]:
+                Explaining.move(number)
+            spread(held)
+
+        # Let every explanation take in an observation, and revise the weights by what each found.
+        def taken(held: mutable WeighedExplanations&) -> WeighedObservation error[ExplanationError] can[Explaining, Memory.Allocate, Abort.Panic]:
+            likely: darray[f64] = [Explaining.likelihood(number) for number in held.numbers]
+            try observed(held, likely[:])
+
+        # Spread the share, so that an explanation the evidence turned against can be taken up again.
+        def spread(held: mutable WeighedExplanations&) -> void can[Memory.Allocate, Abort.Panic]:
+            return if held.share <= 0.0 or held.logs.count < 2
+            for place in 0..<held.logs.count |held|:
+                held.logs[place] <-
+                    weight: f64 = exp(held.logs[place])
+                    log((1.0 - held.share) * weight + held.share * (1.0 - weight) / (held.logs.count - 1).f64())
+
+        # Revise the weights by the log of how likely each explanation finds an observation, in the order of the places.
+        # Nothing changes where none allows it or a likelihood is not a number.
+        def observed(held: mutable WeighedExplanations&, likely: view[f64]) -> WeighedObservation error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+            raise ExplanationError.Setting if likely.len != held.logs.count
+            joint: darray[f64] = [value + likely[place] for place, value in held.logs.enumerate()]
+            try revised(held, joint[:], log_sum(joint[:]))
+
+        # Note that there was no observation, which moves no weight.
+        def missed(held: mutable WeighedExplanations&) -> void:
+            held.surprise <- 0.0
+
+        # Let a newcomer in behind the others with a share of the open explanation's weight. The lightest makes room.
+        def proposed(held: mutable WeighedExplanations&, share: f64) -> EnteredExplanation error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+            raise ExplanationError.Setting if not (share > 0.0 and share < 1.0)
+            dropped_number: i64? =
+                full: bool = held.logs.count.i64() > (get held.room else held.logs.count.i64())
+                (try dropped(held, lightest(held))) if full else null
+            held.logs.push(held.logs[Open] + log(share))
+            held.logs[Open] <- held.logs[Open] + log1p(-share)
+            held.numbers.push(held.next)
+            held.next <- held.next + 1
+            EnteredExplanation{number: held.next - 1, dropped: dropped_number}
+
+        # The place of the greatest weight now, which after a change may not be the one last observed.
+        def greatest_of(held: WeighedExplanations&) -> i64 can[Abort.Panic]:
+            greatest(held.logs[:])
+
+        # The place of the named explanation of least weight, the first of equals, or -1.
+        def lightest(held: WeighedExplanations&) -> i64 can[Abort.Panic]:
+            for place in 1..<held.logs.count |least: i64 = -1| -> least:
+                least <- place.i64() if least < 0 or held.logs[place] < held.logs[least] else least
+
+        # The place of the explanation with this number, or -1.
+        def place_of(held: WeighedExplanations&, number: i64) -> i64:
+            for place, given in held.numbers.enumerate():
+                return place.i64() if given == number
+            -1
+
+        # Let the named explanation at a place go, and give its number. Its weight goes to the open one, and those behind it
+        # move up.
+        def dropped(held: mutable WeighedExplanations&, place: i64) -> i64 error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+            raise ExplanationError.Setting if place < 1 or place >= held.logs.count.i64()
+            number: i64 = held.numbers[place]
+            held.logs[Open] <-
+                both: f64[2] = [held.logs[Open], held.logs[place]]
+                log_sum(both[:])
+            for later in place + 1..<held.logs.count.i64() |held|:
+                held.logs[later - 1] <- held.logs[later]
+                held.numbers[later - 1] <- held.numbers[later]
+            _ = held.logs.pop()
+            _ = held.numbers.pop()
+            held.best <- greatest(held.logs[:]) if held.best == place else (held.best - 1 if held.best > place else held.best)
+            number
+
+    private:
+        const Open: usize = 0
+
+        def absolute(value: f64) -> f64:
+            value if value >= 0.0 else -value
+
+        # The place of the greatest weight, the first of equals.
+        def greatest(logs: view[f64]) -> i64 can[Abort.Panic]:
+            for place, value in logs.enumerate() |best: i64 = 0| -> best:
+                best <- place.i64() if value > logs[best] else best
+
+        # The log of the sum of numbers given by their logs.
+        def log_sum(logs: view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            top: f64 = logs[greatest(logs)]
+            return top if top - top != 0.0
+            terms: darray[f64] = [exp(value - top) for value in logs]
+            top + log(ExactSum::of(terms[:]))
+
+        def revised(held: mutable WeighedExplanations&, joint: view[f64], whole: f64) -> WeighedObservation error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+            raise ExplanationError.Impossible if whole - whole != 0.0
+            for place, value in joint.enumerate() |held|:
+                held.logs[place] <- value - whole
+            before: i64 = held.best
+            held.best <- greatest(held.logs[:])
+            held.observed <- held.observed + 1
+            held.surprise <- -whole
+            if held.best != before:
+                held.revisions.push(ExplanationRevision{at: held.observed, before: held.numbers[before], after: held.numbers[held.best]})
+            WeighedObservation{surprise: -whole, before: before, after: held.best}
+
+"""
+The weights and the history as bytes, from which another program goes on.
+"""
+module ExplanationImages:
+    public:
+        def saved(held: WeighedExplanations&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            weighed: darray[u8] =
+                head: i64[8] = [Format, learner_number_bits(held.share).i64(), get held.room else 0, held.best, held.next, held.observed, learner_number_bits(held.surprise).i64(), held.revisions.count.i64()]
+                KeptNumbers::written(LearnerBytes::with_numbers(LearnerBytes::with_numbers([], head[:]), held.numbers[:]), held.logs[:])
+            for revision in held.revisions |written: darray[u8] = weighed| -> LearnerBytes::sealed(written):
+                row: i64[3] = [revision.at, revision.before, revision.after]
+                written <- LearnerBytes::with_numbers(written, row[:])
+
+        def opened(image: view[u8]) -> WeighedExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+            catch held_of(image):
+                held: held
+                error _: raise ExplanationError.Damaged
+
+    private:
+        # "EXPLAIN" with the format's number.
+        const Format: i64 = 0x014E49414C505845
+
+        def held_of(image: view[u8]) -> WeighedExplanations error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            held, stop =
+                place: mutable usize = 0
+                head: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                raise SavedLearnerError.Damaged if head.count != 8 or head[0] != Format or head[2] < 0
+                numbers: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                logs: darray[f64] = try KeptNumbers::at(LearnerBytes::body(image), &place)
+                revisions: darray[ExplanationRevision] =
+                    for _ in 0..<head[7] |place, revisions: darray[ExplanationRevision] = []| -> revisions:
+                        row: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                        raise SavedLearnerError.Damaged if row.count != 3
+                        revisions.push(ExplanationRevision{at: row[0], before: row[1], after: row[2]})
+                room: i64? = head[2] if head[2] > 0 else null
+                (WeighedExplanations{share: learner_number(head[1].u64()), room: room, logs: logs, numbers: numbers, best: head[3], next: head[4], observed: head[5], surprise: learner_number(head[6].u64()), revisions: revisions}, place)
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len or not is_whole(&held)
+            held
+
+        # Whether every place has a number, the open one first and each greater than the one before.
+        def is_whole(held: WeighedExplanations&) -> bool can[Abort.Panic]:
+            return false if held.numbers.count == 0 or held.numbers.count != held.logs.count or held.numbers[0] != 0 or not (held.share >= 0.0 and held.share < 1.0)
+            return false if any place in 1..<held.numbers.count where held.numbers[place] <= held.numbers[place - 1]
+            held.next > held.numbers[held.numbers.count - 1] and held.best >= 0 and held.best < held.logs.count.i64() and held.observed >= 0

@@ -1,11 +1,7 @@
 include "estimation/softmax.elisa"
 include "estimation/log_weights.elisa"
 
-error CausalError:
-    InvalidGraph
-    InvalidCost
-    ResourceLimit
-    Unavailable
+include "./public/beliefs/causal_errors.elisa"
 
 struct Enumeration:
     cases: i64

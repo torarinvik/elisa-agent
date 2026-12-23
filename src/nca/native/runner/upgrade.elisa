@@ -4,6 +4,7 @@ that the original configuration is still present. STAGING and DESTINATION
 must be unused names in the same private directory on a local filesystem.
 """
 include "std:sha256.elisa"
+include "../experts.elisa.inc"
 include "./common.elisa.inc"
 include "../storage/directory.elisa.inc"
 include "./indexed.elisa.inc"

@@ -1,0 +1,30 @@
+"""
+A struct that owns the memory of its fields and gets one of them from another function. What it is given has to come to stay
+in that memory: a Python caller holds the struct long after the function has returned (see test_saved_learners.py).
+"""
+struct Numbers:
+    values: mutable darray[i64]
+
+struct Holder:
+    memory: owned region
+    numbers: mutable Numbers @memory
+
+def opened() -> Holder can[Memory.Allocate]:
+    region memory(4096)
+    Holder{memory: move memory, numbers: Numbers{values: []}}
+
+def numbers_from(first: i64) -> Numbers can[Memory.Allocate]:
+    Numbers{values: [first + place for place in 0..<1000]}
+
+def filled(first: i64) -> Holder can[Memory.Allocate, Abort.Panic]:
+    holder: mutable Holder = opened()
+    holder.numbers <- numbers_from(first)
+    move holder
+
+def total(holder: Holder&) -> i64 can[Abort.Panic]:
+    (sum + value for value in holder.numbers.values with sum: i64 = 0)
+
+export pymodule owned_fields:
+    class Holder = Holder
+    fn filled
+    fn total

@@ -1,0 +1,25 @@
+"""
+Runs the plans of a `Kernel` for a program that keeps the values itself, so that experts of the program's own pass on values of
+its types and none is turned into bytes on the way. The kernel knows a value by the number of its message alone.
+
+    number: ExpertNumber = try Kernels::install_own(&kernel, Kernels::OwnExpert{identity: "example.length", version: "1", inputs: ["example.text"], output: "example.count", effects: []})
+    ...
+    given: Kernels::Message[1] = [Kernels::Message{type_name: "example.text", message: ValueNumber{number: 0}}]
+    can MessageHost with Items(&items):
+        answer: Kernels::HostedAnswer = try HostedKernels::run(&kernel, plan, given[:], Allowance{calls: 100})
+"""
+include "./kernel.elisa"
+include "./message_host.elisa"
+
+module HostedKernels:
+    public:
+        # Runs a plan on these messages, the first of which is the plan's first input. Every expert's effects are checked
+        # before any is asked. The host is asked for experts in libraries as well.
+        def run(kernel: Kernel&, plan: Kernels::PlanNumber, given: view[Kernels::Message], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> Kernels::HostedAnswer error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+            match attempt(kernel, plan, given, allowed, granted):
+                Kernels::HostedAttempt.Answered(answer): answer
+                Kernels::HostedAttempt.Stopped(reason, _, _): raise reason
+
+        # Runs a plan like `run` and says also what was spent where it stops.
+        def attempt(kernel: Kernel&, plan: Kernels::PlanNumber, given: view[Kernels::Message], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> Kernels::HostedAttempt can[MessageHost, Memory.Allocate, Abort.Panic]:
+            KernelLibrary::hosted_attempt(&kernel.held, plan, given, allowed, granted)

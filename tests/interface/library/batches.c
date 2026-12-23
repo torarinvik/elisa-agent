@@ -110,8 +110,15 @@ int main(int argc, char **argv) {
     REQUIRE(done == 0);
     for (int64_t batch = 0; batch < BATCHES; batch++)
         added(store, batch);
+    /* The library's limit on open expert libraries holds for this part too. */
+    int64_t open;
+    ANSWERS(0, elisa_agent_keep_libraries(4, &open, 1));
     ANSWERS(0, elisa_agent_batches_run(store, 2, &done, 1));
     REQUIRE(done == 2);
+    ANSWERS(0, elisa_agent_keep_libraries(4, &open, 1));
+    REQUIRE(open > 0);
+    ANSWERS(0, elisa_agent_keep_libraries(0, &open, 1));
+    REQUIRE(open == 0);
     answered(store, 1);
     ANSWERS(ABSENT, elisa_agent_batches_result(store, 2, counts, 5, NULL, 0, NULL, 0, NULL, 0));
 

@@ -25,7 +25,7 @@ of `contexts` from a belief of its own, and learns in `visits` and `losses` how 
 searching. It writes one action, depth, worth and number of steps for each. Where every row has one certain
 edge, `ends` and `chances` may be empty there.
 """
-include "../../forecasting.elisa.inc"
+include "../../public/beliefs/sealed_forecasts.elisa"
 include "../../causal.elisa.inc"
 include "../../adaptive.elisa.inc"
 
@@ -44,6 +44,7 @@ module PlanInterface:
                 ForecastError.InvalidModel: Malformed
                 ForecastError.InvalidEpisode: Malformed
                 ForecastError.ImpossibleObservation: Impossible
+                ForecastError.Damaged: Malformed
 
         def asking(reason: CausalError) -> i32:
             match reason:
@@ -51,6 +52,7 @@ module PlanInterface:
                 CausalError.InvalidCost: Malformed
                 CausalError.ResourceLimit: Exceeded
                 CausalError.Unavailable: Impossible
+                CausalError.Damaged: Malformed
 
         def branching(reason: BranchError) -> i32:
             match reason:

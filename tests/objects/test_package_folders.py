@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from reference.objects.store import opened
 
 from nca import agents, native
 from nca.abi import Calls, Contract, Manifest
@@ -51,7 +52,7 @@ def keep(folder: Path, encoded: bytes) -> str:
 def both_refuse(folder: Path) -> str:
     """Check that both readers refuse, and give the native reader's reason."""
     with pytest.raises((ValueError, KeyError, TypeError)):
-        Store._open_reference(folder)
+        opened(folder)
     with pytest.raises(ValueError) as refusal:
         Store.open(folder)
     cause = refusal.value.__cause__
@@ -63,11 +64,12 @@ def test_native_store_is_the_reference_store(tmp_path: Path) -> None:
     store = filled()
     store.save(tmp_path)
     (tmp_path / ".nca-left.tmp").write_bytes(b"unfinished")
-    found, expected = Store.open(tmp_path), Store._open_reference(tmp_path)
-    assert list(found._objects.items()) == list(expected._objects.items())
-    assert found._about == expected._about and len(found) == len(store) == 7
-    for reference in found._objects:
+    found, expected = Store.open(tmp_path), opened(tmp_path)
+    assert {reference: found.encoding(reference) for reference in found.references()} == expected._objects
+    assert found.references() == list(expected._objects) and len(found) == len(store) == 7
+    for reference in found.references():
         assert found.get(reference) == store.get(reference)
+        assert found.attestations(reference) == expected.attestations(reference)
 
 
 def test_absent_and_empty_folders_hold_nothing(tmp_path: Path) -> None:
@@ -105,14 +107,14 @@ def test_objects_that_join_wrongly_are_refused(tmp_path: Path) -> None:
         ("Missing", (Composite("c", "1", (noisy.ref,)),)),
         ("Missing", (using("a"),)),
         ("Missing", (claim,)),
-        ("Refused", (noisy, Composite("c", "1", (noisy.ref,), effects=frozenset()))),
-        ("Refused", (Composite("open", "1", ()), Composite(
+        ("Effects", (noisy, Composite("c", "1", (noisy.ref,), effects=frozenset()))),
+        ("Effects", (Composite("open", "1", ()), Composite(
             "c", "1", (Composite("open", "1", ()).ref,), effects=frozenset({"io"})))),
         ("Refused", (noisy, claim, Composite("c", "1", (claim.ref,)))),
-        ("Refused", (unary, using("a", "b"))),
-        ("Refused", (unary, using())),
+        ("Arity", (unary, using("a", "b"))),
+        ("Arity", (unary, using())),
         ("Refused", (noisy, Primitive(Manifest("uses", "1", Contract((), f"{noisy.ref}[a]")), "m:x"))),
-        ("Refused", (unary, Constructor("binary", "1", 2, "", (unary.ref,)))),
+        ("Arity", (unary, Constructor("binary", "1", 2, "", (unary.ref,)))),
         ("Fields", (quiet, Primitive(quiet.manifest, "m:y", {"dependencies": 1}, None, 0, (quiet.ref,)))),
     ]
     for index, (reason, objects) in enumerate(cases):
@@ -126,7 +128,7 @@ def test_objects_that_join_wrongly_are_refused(tmp_path: Path) -> None:
 def test_random_changes_never_admit_what_python_refuses(tmp_path: Path) -> None:
     """Python leaves some fields' types unchecked, so it may admit more, but never the reverse."""
     chosen = random.Random(5)
-    encodings = list(filled()._objects.values())
+    encodings = [store.encoding(reference) for store in (filled(),) for reference in store.references()]
     junk: list[Any] = [None, True, 0, -1, 2.0, "", "x", [], {}, ["b", "a"], "sha256:" + "0" * 64, "seq[ a]"]
 
     def places(value: Any) -> list[tuple[Any, Any]]:
@@ -149,11 +151,11 @@ def test_random_changes_never_admit_what_python_refuses(tmp_path: Path) -> None:
             keep(folder, encoded)
         keep(folder, canonical(data))
         try:
-            found = list(Store.open(folder)._objects)
+            found = Store.open(folder).references()
         except ValueError:
             refused += 1
         else:
-            assert found == list(Store._open_reference(folder)._objects)
+            assert found == list(opened(folder)._objects)
     assert 100 < refused < 300
 
 
@@ -172,7 +174,7 @@ def test_only_the_canonical_spelling_is_an_object(tmp_path: Path, change: Callab
         Store.open(tmp_path)
     assert getattr(refusal.value.__cause__, "variant") == "NotCanonical"
     with pytest.raises((ValueError, RecursionError)):
-        Store._open_reference(tmp_path)
+        opened(tmp_path)
 
 
 def written(folder: Path, name: str = "example", blobs: tuple[Path, ...] = (),

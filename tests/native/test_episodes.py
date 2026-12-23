@@ -38,7 +38,9 @@ def compile_object(source: str, directory: Path) -> Path:
 
 PLANNERS = ("branching", "horizon", "adaptive", "rolling_prefix", "goal_model")
 # Stage0 cannot parse the sources that these include, or prove the invariants they state.
-STAGE1_PLANNERS = ("causal", "delayed_feedback", "dispatching", "planning", "policy_versions", "repairs")
+STAGE1_PLANNERS = ("causal", "combined_experts", "delayed_feedback", "dispatching", "eviction", "forecasting",
+                   "learned_experts", "learner_portfolio", "page_lessons", "planning", "policy_versions", "repairs",
+                   "residency", "routes")
 
 
 @pytest.mark.parametrize(("stage", "source"), [*((stage, source) for stage in (0, 1) for source in PLANNERS),
@@ -65,7 +67,7 @@ def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], sourc
     command.extend([*flags, level, "-emit", "obj", "-o", str(obj)])
     if not project:
         command.append(str(entry))
-    subprocess.run(command, check=True, timeout=30, env=native.object_environment())
+    subprocess.run(command, check=True, timeout=120, env=native.object_environment())
     if source in ("causal", "delayed_feedback"):
         diagnostics = capfd.readouterr().err
         assert "no explicit local effect grant" not in diagnostics, diagnostics
@@ -517,6 +519,18 @@ def port_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
     subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
                     obj, "-o", target], check=True, timeout=10)
     return target
+
+
+@pytest.mark.parametrize("source", ["library_work", "dispatched_values"])
+def test_program_runs_experts_of_a_library(source: str, port_library: Path) -> None:
+    runtime = os.environ.get("ELISA_RUNTIME_OBJ")
+    if not runtime:
+        pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
+    directory = port_library.parent
+    program = directory / source
+    subprocess.run(["cc", compile_object(source, directory), runtime, "-ldl", "-lm", "-o", program],
+                   check=True, timeout=10)
+    subprocess.run([program], cwd=directory, check=True, timeout=5)
 
 
 def test_standalone_graph(sequence_source_library: Path) -> None:

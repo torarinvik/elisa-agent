@@ -1,5 +1,6 @@
 # What retained evaluations say of routes, and how a proposal compares with it (§43.4, §43.9). Routes, records and keys
 # are numbers of the caller's.
+include "../public/kept_cases.elisa"
 
 error GateError:
     Shape
@@ -12,21 +13,10 @@ error GateError:
     # A reported risk is no probability.
     Report
 
-# Evaluations: each one's route and where its cases end, and for each case its record and whether it was right.
-struct Evaluations:
-    routes: view[i64]
-    ends: view[i64]
-    records: view[i64]
-    right: view[u8]
-
 # Each route's cases, without repetition: where they end, and for each its place among the given ones.
 struct RouteCases:
     ends: darray[i64]
     places: darray[i64]
-
-struct Compared:
-    losses: i64
-    wins: i64
 
 module KeptEvidence:
     public:
@@ -72,18 +62,6 @@ module KeptEvidence:
                     totals[key] <- totals[key] + reports[place]
                     counts[key] <- counts[key] + 1.0
             [(1.0 if flag != 0 else totals[key] / counts[key] if counts[key] > 0.0 else 0.0) for key, flag in refuted.enumerate()]
-
-        # The order in which records may be evicted: those of DRAWN, then those of STORED, each once and none of GUARD.
-        # A record is its place among the drawn ones and then the stored ones.
-        def eviction_order(drawn: view[sview], stored: view[sview], guard: view[sview]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            seen: mutable dict[sview, bool] =
-                for name in guard |seen: dict[sview, bool] = {}| -> seen:
-                    seen.put(name, true)
-            for place in 0..<drawn.len + stored.len |order: darray[i64] = [], seen| -> order:
-                name: sview = drawn[place] if place < drawn.len else stored[place - drawn.len]
-                if not seen.contains(name):
-                    order.push(place.i64())
-                    seen.put(name, true)
 
     private:
         # Where each route's kept cases start, and after the last route how many there are.

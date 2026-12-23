@@ -42,7 +42,8 @@ module LadderInterface:
                 ClimbError.Shape: 20
                 ClimbError.Charge: 43
                 ClimbError.Cost: 43
-                ClimbError.Order: 44
+                # The caller goes through the climb itself, so no host can fail here.
+                ClimbError.Order | ClimbError.Host: 44
                 ClimbError.Score: 246
 
         def told(next: ClimbStep, step: mutable view[i64], measures: mutable view[f64]) -> i32 can[Abort.Panic]:

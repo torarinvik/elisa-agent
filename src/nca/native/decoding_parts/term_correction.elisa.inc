@@ -143,7 +143,7 @@ module Corrections:
             1.0 - share if share < 1.0 else 0.0
 
         def decoded(rows: ReadRows, automaton: Automaton?) -> Decoding? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            accepting: Automaton = get automaton else return try FormatDecoder::decoded(rows.weights, rows.alphabet, Rows::length(rows))
+            accepting: Automaton = get automaton else return try FormatDecoder::decoded(rows.weights, rows.alphabet, SequenceRows::length(rows))
             try AutomatonDecoder::decoded(rows, accepting)
 
         def risk_among(rows: ReadRows, automaton: Automaton?, arities: view[i64]) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
@@ -185,20 +185,7 @@ module Corrections:
                     error reason: try refused(state, reason)
                 get attended else return lost(state)
             divided: darray[f64] = RiskShares::covering(risk, state.priorities[:])
-            Rows::copied(divided[:], shares)
-            risk
-
-        # The same once, keeping nothing. The caller has checked the automaton.
-        def once(rows: ReadRows, automaton: Automaton?, arities: view[i64], shares: mutable view[f64]) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Shape if arities.len == 0 or shares.len != arities.len or rows.weights.len != arities.len * rows.alphabet.len
-            raise DecodingError.Malformed if not LogWeights::valid(rows.weights)
-            raise DecodingError.Rejected if any arity in arities where Readings::place_in(rows.alphabet, arity) < 0
-            divided, risk =
-                priorities: darray[f64] = try doubts(rows, automaton, arities)
-                return null if priorities.count == 0
-                risk: f64 = try risk_among(rows, automaton, arities)
-                (RiskShares::covering(risk, priorities[:]), risk)
-            Rows::copied(divided[:], shares)
+            SequenceRows::copied(divided[:], shares)
             risk
 
     private:

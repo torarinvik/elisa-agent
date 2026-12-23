@@ -46,7 +46,14 @@ module Wholes:
         def against(wholes: LaidWholes&) -> darray[AgainstWhole] error[PartError] can[PartLearners, Memory.Allocate, Abort.Panic]:
             raise PartError.Malformed if not well_laid(wholes)
             for whole in 0..<wholes.ends.len |found: darray[AgainstWhole] = []| -> found:
-                found.push(try weighed(wholes, whole))
+                found.push(try weighed(first(wholes, whole), stop(wholes, whole)))
+
+        # What speaks against the whole whose parts lie from a place to before another.
+        def weighed(start: usize, end: usize) -> AgainstWhole error[PartError] can[PartLearners, Abort.Panic]:
+            for part in start..<end |parts: i64 = 0, weight: f64 = 0.0| -> AgainstWhole{parts: parts, weight: weight}:
+                votes: PartVotes = try PartLearners.votes(part)
+                parts <- parts + (1 if votes.bad > votes.good else 0)
+                weight <- weight + votes.bad - votes.good
 
         # The places of the least of several rows of as many numbers each, an earlier number counting before a later one.
         def level(scores: view[f64], rows: usize) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
@@ -92,12 +99,6 @@ module Wholes:
 
         def stop(wholes: LaidWholes&, whole: usize) -> usize can[Abort.Panic]:
             wholes.ends[whole].usize()
-
-        def weighed(wholes: LaidWholes&, whole: usize) -> AgainstWhole error[PartError] can[PartLearners, Abort.Panic]:
-            for part in first(wholes, whole)..<stop(wholes, whole) |parts: i64 = 0, weight: f64 = 0.0| -> AgainstWhole{parts: parts, weight: weight}:
-                votes: PartVotes = try PartLearners.votes(part)
-                parts <- parts + (1 if votes.bad > votes.good else 0)
-                weight <- weight + votes.bad - votes.good
 
         # Below 0 where one row comes before another, and 0 where they are equal.
         def order(scores: view[f64], width: usize, row: usize, other: usize) -> i64 can[Abort.Panic]:

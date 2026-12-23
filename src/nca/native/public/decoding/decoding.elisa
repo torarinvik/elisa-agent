@@ -1,0 +1,102 @@
+"""
+Decoding a sequence of symbols from what each position reads, for programs written in Elisa (THEORY §21-23, §27).
+
+Rows hold log weights, one row for each position and in it one for each entry of the alphabet, minus infinity where a symbol
+has no weight. `TermDecoding` takes the symbols as arities, and only sequences count whose arities form one term in prefix
+order. `WeighedDecoding` weighs every sequence by an automaton besides, and only those count that it accepts. Null says that
+no sequence that counts has any weight. `TermReading` reads classes, each of one arity, and reads on where a position changed.
+
+Weights that lose precision when they are summed as they are get summed once more with what each row has in common taken off.
+Where that is not enough, a call refuses with a `DecodingError` rather than answer what it cannot vouch for.
+"""
+include "../internal/decoding.elisa"
+
+module TermDecoding:
+    private:
+        def check(rows: ReadRows) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if SequenceRows::length(rows) <= 0
+            try FormatDecoder::check(rows, SequenceRows::length(rows))
+
+    public:
+        # The likeliest term, the log weight of all, and each symbol's share of that weight at each position.
+        def decoded(rows: ReadRows) -> Decoding? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try check(rows)
+            try FormatDecoder::decoded(rows.weights, rows.alphabet, SequenceRows::length(rows))
+
+        # The likeliest term within a band that leaves out at most SLACK of the weight inside it, with its risk. That counts
+        # all weight outside against it, so the risk is at least that of the whole. Rows hold log probabilities.
+        def banded(rows: ReadRows, slack: f64) -> BandAnswer? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try check(rows)
+            try BandDecoder::decoded(rows, slack)
+
+        # The chance that ARITIES are not the term that was meant, where the rows weigh all terms.
+        def risk(rows: ReadRows, arities: view[i64]) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try check(rows)
+            raise DecodingError.Shape if arities.len.i64() != SequenceRows::length(rows)
+            try SequenceRisk::of_format(rows, arities)
+
+        # Whether the arities form one term in prefix order.
+        def forms(arities: view[i64]) -> bool can[Abort.Panic]:
+            PrefixTerms::valid(arities)
+
+module WeighedDecoding:
+    private:
+        # The automaton, once it fits the rows.
+        def fitting(rows: ReadRows, automaton: OwnedAutomaton&) -> Automaton error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if not Readings::equal(rows.alphabet, automaton.alphabet[:])
+            try AutomatonDecoder::check(rows, PriorShapes::automaton(automaton))
+            PriorShapes::automaton(automaton)
+
+    public:
+        # Accepts the terms of this length over arities 0, 1 and 2, all with one weight.
+        def terms(length: i64) -> OwnedAutomaton error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if length < 0
+            PriorShapes::counter(length)
+
+        # Accepts such terms only where they are full binary trees, whose leaves may be negated once, or null where none has
+        # this length.
+        def complete(length: i64) -> OwnedAutomaton? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if length < 0
+            PriorShapes::complete(length)
+
+        # Accepts such terms of at most so many edges from the root to a leaf, or null where that takes too many states.
+        def bounded(height: i64) -> OwnedAutomaton? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if height < 0
+            PriorShapes::bounded(height)
+
+        # The rows' alphabet must be the automaton's, in its order.
+        def decoded(rows: ReadRows, automaton: OwnedAutomaton&) -> Decoding? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try AutomatonDecoder::decoded(rows, try fitting(rows, automaton))
+
+        # The likeliest accepted sequence alone, which takes less time than all that `decoded` finds.
+        def best(rows: ReadRows, automaton: OwnedAutomaton&) -> darray[i64]? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try AutomatonDecoder::best(rows, try fitting(rows, automaton))
+
+        # The chance that SYMBOLS are not the sequence that was meant, where rows and automaton weigh all accepted ones.
+        def risk(rows: ReadRows, automaton: OwnedAutomaton&, symbols: view[i64]) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if symbols.len.i64() != SequenceRows::length(rows)
+            try SequenceRisk::of_automaton(rows.weights, try fitting(rows, automaton), symbols)
+
+# A reader and an account keep what they summed for the last scores, so that a changed position costs little. Nothing they
+# keep decides an answer: one that is opened anew gives the same, so neither has a saved form.
+module TermReading:
+    public:
+        # A reader of classes with these arities. With a slack above 0 it decodes within a band, and with an automaton
+        # over the distinct arities, from the least to the largest, only what that one accepts. The two exclude each other.
+        def opened(class_arities: view[i64], slack: f64, automaton: Automaton?) -> KeptReader error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try KeptReaders::opened(class_arities, slack, automaton)
+
+        # Reads each position's class into CLASSES, from one score of at least 0 for each class at each position. Among the
+        # classes of the arity decided on, the one with the highest rank is read, or without ranks the one that scores most.
+        # False where no term has any weight; each position then reads its best class alone.
+        def read(reader: mutable KeptReader&, scores: view[f64], ranks: view[f64], classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try KeptReaders::read(reader, scores, ranks, classes)
+
+        # An account over the distinct arities ORDER, with a slack or an automaton as for a reader.
+        def account(order: view[i64], slack: f64, automaton: Automaton?) -> KeptCorrection error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try KeptReaders::correction(order, slack, automaton)
+
+        # The chance that ARITIES are wrong, with each position's part of it in SHARES, whose sum is no less. Null where no
+        # sequence has any weight.
+        def shared(account: mutable KeptCorrection&, log_rows: view[f64], arities: view[i64], shares: mutable view[f64]) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try KeptReaders::account(account, log_rows, arities, shares)

@@ -1,0 +1,134 @@
+"""
+Folders of packages, for programs written in Elisa: what a program writes to hand experts to others, and what an agent is
+made of (`elisa-agent`). A folder holds
+
+    agent.lock              the version of the core, and each package's name, distribution, version and reference
+    store/DIGEST.json       the objects, as `PackageStores::saved` writes them
+    blobs/sha256/DIGEST     files that experts name as their weights, such as their libraries
+
+`written` checks the packages before it writes anything, and writes the list last. So a folder with a list holds all that
+the list names, though a write that fails leaves the objects and files that were done.
+"""
+include "./package_stores.elisa"
+
+# A package: an object that can be installed, under the name that others ask for.
+struct FolderPackage:
+    name: sview
+    # What the package was released as, where that is known.
+    distribution: sview?
+    version: sview?
+    # Its number in the store.
+    object: usize
+
+# What a folder holds.
+struct OpenedFolder:
+    store: PackageStore
+    lock: AgentLock
+
+error PackageFolderError:
+    # The objects cannot be written or read.
+    Objects(reason: PackageStoreError)
+    # Two packages have one name.
+    Repeated
+    # A package is a claim, which nobody can install.
+    Claim
+    # A name, a distribution or a version is no UTF-8.
+    Text
+    # The folder or one of its files cannot be read or written.
+    File
+    # A file changed while it was copied.
+    Changed
+    # The list is damaged or of another version.
+    Listing
+    # The list names an object that is not there.
+    Missing
+
+module WrittenPackages:
+    public:
+        # Writes packages, every object of the store that they are in, and the files at some paths. Paths have no nought.
+        def written(folder: view[u8], store: PackageStore&, packages: view[FolderPackage], files: view[sview]) -> void error[PackageFolderError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            requires all package in packages where package.object < PackageStores::count(store)
+            list: darray[u8] = try spelled(store, packages)
+            try HomeFiles::folder(HomeFiles::ended(folder)[:], HomeFiles::Shared) else raise PackageFolderError.File
+            for file in files:
+                try kept(folder, file)
+            catch PackageStores::saved(store, inside(folder, "store")[:]):
+                _: pass
+                error reason: raise PackageFolderError.Objects(reason)
+            try HomeFiles::written(DigestFiles::joined(folder, "agent.lock"[:])[:], list[:], HomeFiles::Readable) else raise PackageFolderError.File
+
+        # Reads a folder, once every object in it is sound and every package is there.
+        def opened(folder: view[u8]) -> OpenedFolder error[PackageFolderError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            lock: AgentLock = catch (AgentLocks::read(DigestFiles::joined(folder, "agent.lock"[:])[:]) can Global{Read,Write}):
+                lock: lock
+                error reason: raise (PackageFolderError.File if reason == HomeError.File else PackageFolderError.Listing)
+            store: PackageStore = catch PackageStores::opened(inside(folder, "store")[:]):
+                store: store
+                error reason: raise PackageFolderError.Objects(reason)
+            try listed(&store, &lock.packages)
+            OpenedFolder{store: store, lock: lock}
+
+        def count(folder: OpenedFolder&) -> usize:
+            PackageListings::count(&folder.lock.packages)
+
+        # A package by its place in the list, which `written` sorts by name.
+        def package[@owner](folder: OpenedFolder& @owner, place: usize) -> FolderPackage @owner can[Abort.Panic]:
+            requires place < count(folder)
+            FolderPackage{
+                name: PackageListings::text(&folder.lock.packages, place, 0).sview(), distribution: known(folder, place, 1), version: known(folder, place, 2),
+                object: get PackageStores::find(&folder.store, PackageListings::reference(&folder.lock.packages, place)) else panic("a folder holds its packages")
+            }
+
+        # The path, with its nought, of the file that an object names by a reference, such as an expert's weights. Its content
+        # was checked when it was written and is not read here.
+        def file(folder: view[u8], reference: sview) -> darray[u8] error[PackageFolderError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+            raise PackageFolderError.Missing if not ArtifactObjects::is_reference(reference)
+            path: darray[u8] = try HomeBlobs::path(folder, reference[7:][:]) else raise PackageFolderError.Missing
+            raise PackageFolderError.Missing if not HomeFiles::there(path[:])
+            path
+
+    private:
+        def inside(folder: view[u8], name: sview) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            path: darray[u8] = DigestFiles::joined(folder, name[:])
+            path[0:path.count - 1].clone()
+
+        def known[@owner](folder: OpenedFolder& @owner, place: usize, column: usize) -> sview? @owner can[Abort.Panic]:
+            text: view[u8] = PackageListings::text(&folder.lock.packages, place, column)
+            text.sview() if text.len > 0 else null
+
+        def kept(folder: view[u8], file: sview) -> void error[PackageFolderError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            catch HomeBlobs::admitted(folder, HomeFiles::ended(file[:])[:]):
+                _: pass
+                error reason: raise (PackageFolderError.Changed if reason == HomeError.Changed else PackageFolderError.File)
+
+        # The list in ascending order of the names.
+        def spelled(store: PackageStore&, packages: view[FolderPackage]) -> darray[u8] error[PackageFolderError] can[Abort.Panic, Memory.Allocate]:
+            listing: PackageListing =
+                order: mutable darray[FolderPackage] = packages.clone()
+                sort[FolderPackage](order, earlier)
+                for package in order |texts: mutable darray[u8] = [], ends: mutable darray[i64] = []| -> PackageListing{texts: texts, ends: ends}:
+                    reference: darray[u8] = PackageStores::reference(store, package.object)
+                    columns: darray[sview] = [package.name, get package.distribution else "", get package.version else "", reference[:].sview()]
+                    for column in columns |texts, ends|:
+                        texts.extend(column[:])
+                        ends.push(texts.count.i64())
+            try listed(store, &listing)
+            try AgentLocks::spelled(CoreName[:], CoreVersion[:], &listing) else raise PackageFolderError.Text
+
+        def earlier(left: FolderPackage, right: FolderPackage) -> bool can[Abort.Panic]:
+            CanonicalJson::before(left.name[:], right.name[:])
+
+        # Whether a list names each package once, and only what a store holds and can be installed.
+        def listed(store: PackageStore&, listing: PackageListing&) -> void error[PackageFolderError] can[Abort.Panic, Memory.Allocate]:
+            raise PackageFolderError.Repeated if repeats(listing)
+            for place in 0..<PackageListings::count(listing):
+                number: usize = get PackageStores::find(store, PackageListings::reference(listing, place)) else raise PackageFolderError.Missing
+                raise PackageFolderError.Claim if PackageStores::is_claim(store, number)
+
+        def repeats(listing: PackageListing&) -> bool can[Abort.Panic, Memory.Allocate]:
+            names: mutable darray[sview] = [PackageListings::text(listing, place, 0).sview() for place in 0..<PackageListings::count(listing)]
+            sort[sview](names, precedes)
+            any place in 1..<names.count where names[place - 1] == names[place]
+
+        def precedes(left: sview, right: sview) -> bool can[Abort.Panic]:
+            CanonicalJson::before(left[:], right[:])

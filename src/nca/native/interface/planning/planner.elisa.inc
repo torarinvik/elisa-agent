@@ -62,10 +62,9 @@ no such way. It follows experts without slots and variables alone, so ask for a 
 include "../../planner/gaps.elisa.inc"
 include "../../planner/batches.elisa.inc"
 include "../../libraries/descriptions.elisa.inc"
-include "../../libraries/resident.elisa.inc"
 include "../../libraries/manifests.elisa.inc"
 include "../../libraries/registry.elisa.inc"
-include "../library_turns.elisa.inc"
+include "../shared_libraries.elisa.inc"
 
 extern calloc(count: usize, size: usize) -> uintptr
 

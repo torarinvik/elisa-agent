@@ -33,9 +33,16 @@ def choose_question(ends: view[i64], inputs: i64, evaluations: mutable view[i64]
     can AgreementCaller with AskedHypotheses(caller):
         return try Agreements::question(ends, inputs, evaluations)
 
-def rank_learners(learners: i64, cases: i64, every: i64, scores: mutable view[i64], caller: py::Object) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
-    can SubjectCaller with AskedLearners(caller):
-        return try Subjects::ranked(learners, cases, every, scores)
+# The learners that are right at least once, the best first. `scores` receives how often each is, or -1 where it learned nothing.
+def rank_learners(cases: i64, scores: mutable view[i64], caller: py::Object) -> darray[i64] error[PortfolioError] can[Memory.Allocate, Abort.Panic]:
+    requires cases >= 0
+    standings: mutable LearnerStandings = LearnerPortfolios::unranked()
+    defer block:
+        for learner, score in standings.scores.enumerate() |scores|:
+            scores[learner] <- (known.i64() if score is known else -1)
+    can OfferedLearners with AskedLearners(caller):
+        try LearnerPortfolios::rank(&standings, LearnerOffer{learners: scores.len, cases: cases.usize()})
+    [learner.i64() for learner in standings.order]
 
 export pymodule searches:
     class SharedBudget = SharedBudget

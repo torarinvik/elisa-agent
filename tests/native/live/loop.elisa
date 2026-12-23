@@ -9,7 +9,7 @@ that the first format of saved loops kept. It exits with nought, or with the num
 of the first check that did not hold.
 """
 
-include "../../../src/nca/native/public/live_loop.elisa"
+include "../../../src/nca/native/public/live/live_loop.elisa"
 
 include "../../../src/nca/native/abi/working_channel.elisa"
 

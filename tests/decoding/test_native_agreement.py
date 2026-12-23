@@ -6,12 +6,17 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+from cursor_reference import CertifiedSplitReference, SplitReference
 import numpy as np
 import pytest
+from reference import formats
+from reference import priors as weighted
 
-from nca import decoding, priors
+from nca import decoding, native, priors
 
-pytestmark = pytest.mark.skipif(getattr(decoding._NATIVE, "decode_terms", None) is None,
+KERNEL: Any = native.load("decoding")
+
+pytestmark = pytest.mark.skipif(getattr(KERNEL, "decode_terms", None) is None,
                                 reason="native decoding not built")
 ALPHABETS = ((0, 1, 2), (2, 0, 1), (0, 1, 3), (0, 2), (5, 0, 2, 1), (0, 10 ** 30, 1), (0, 2 ** 31, 2))
 
@@ -53,32 +58,38 @@ def outcome(call: Callable[..., Any], *arguments: Any) -> Any:
 
 def agree(actual: Any, expected: Any) -> bool:
     if isinstance(actual, (priors.Decoded, decoding.Banded)):
-        return type(expected) is type(actual) and agree(tuple(vars(actual).values())[:4], tuple(vars(expected).values())[:4])
+        return isinstance(expected, type(actual)) and agree(tuple(vars(actual).values())[:4], tuple(vars(expected).values())[:4])
     if isinstance(actual, tuple):
         return isinstance(expected, tuple) and len(actual) == len(expected) and all(map(agree, actual, expected))
     if isinstance(actual, (float, np.ndarray)):
         return np.shape(actual) == np.shape(expected) and bool(np.allclose(actual, expected, rtol=1e-11, atol=1e-11))
-    return actual is expected if isinstance(actual, priors.ArityPrior) else actual == expected
+    if isinstance(actual, priors.ArityPrior):
+        return isinstance(expected, priors.ArityPrior) and all(
+            np.array_equal(getattr(actual, name), getattr(expected, name)) for name in vars(actual))
+    return actual == expected
 
 
-@pytest.fixture
-def both(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Any]:
-    """Call with and without the kernels, and hand back what both answered."""
+def in_reference(prior: priors.ArityPrior) -> weighted.ArityPrior:
+    return weighted.ArityPrior(prior.alphabet, prior.transitions, prior.log_weights, prior.log_final, prior.start)
 
-    def compared(call: Callable[..., Any], *arguments: Any) -> Any:
-        actual = outcome(call, *arguments)
-        with monkeypatch.context() as patch:
-            patch.setattr(priors, "_NATIVE", None)
-            patch.setattr(decoding, "_NATIVE", None)
-            expected = outcome(call, *arguments)
-        assert agree(actual, expected), (actual, expected)
-        return actual
 
-    return compared
+def reference_of(call: Callable[..., Any]) -> Callable[..., Any]:
+    """The function of the reference with this one's name, or the method of the same prior there."""
+    owner = getattr(call, "__self__", None)
+    if isinstance(owner, priors.ArityPrior):
+        return getattr(in_reference(owner), call.__name__)
+    return getattr(formats, call.__name__, None) or getattr(weighted, call.__name__)
+
+
+def both(call: Callable[..., Any], *arguments: Any, against: Callable[..., Any] | None = None) -> Any:
+    """Call the package and the reference, and hand back what both answered."""
+    actual, expected = outcome(call, *arguments), outcome(against or reference_of(call), *arguments)
+    assert agree(actual, expected), (actual, expected)
+    return actual
 
 
 @pytest.mark.parametrize("seed", range(40))
-def test_format_decodes_agree(seed: int, both: Callable[..., Any]) -> None:
+def test_format_decodes_agree(seed: int) -> None:
     rng = np.random.default_rng([3101, seed])
     for alphabet in ALPHABETS:
         length = int(rng.integers(1, 12))
@@ -89,7 +100,7 @@ def test_format_decodes_agree(seed: int, both: Callable[..., Any]) -> None:
 
 
 @pytest.mark.parametrize("seed", range(40))
-def test_prior_decodes_agree(seed: int, both: Callable[..., Any]) -> None:
+def test_prior_decodes_agree(seed: int) -> None:
     rng = np.random.default_rng([3102, seed])
     for _ in range(6):
         width, length = int(rng.integers(1, 5)), int(rng.integers(0, 9))
@@ -106,22 +117,25 @@ def test_prior_decodes_agree(seed: int, both: Callable[..., Any]) -> None:
 
 
 @pytest.mark.parametrize("seed", range(20))
-def test_structural_priors_and_selection_agree(seed: int, both: Callable[..., Any]) -> None:
+def test_structural_priors_and_selection_agree(seed: int) -> None:
     rng = np.random.default_rng([3103, seed])
     base = np.log(rng.dirichlet(np.ones(3)))
     readings = [np.log(rng.dirichlet(np.ones(3), size=int(rng.integers(1, 7)))) for _ in range(6)]
     drawn = [drawn_prior(rng, 3) for _ in range(3)]
-    candidates = [priors.complete_prior, lambda _: drawn[0], lambda size: drawn[1 + size % 2], priors.format_prior]
+
+    def selected(module: Any, made: Callable[[priors.ArityPrior], priors.ArityPrior], options: dict[str, float]) -> tuple[Any, ...]:
+        candidates = [module.complete_prior, lambda _: made(drawn[0]), lambda size: made(drawn[1 + size % 2]), module.format_prior]
+        return tuple(vars(module.select_prior(candidates, readings, base, **options)).values())
+
     for options in ({}, {"score_error": 0.5}, {"score_clip": 1.0, "alpha": 0.1}):
-        both(lambda: tuple(vars(priors.select_prior(candidates, readings, base, **options)).values()))
+        both(lambda: selected(priors, lambda prior: prior, options), against=lambda: selected(weighted, in_reference, options))
 
     def shape(factory: Callable[[int], priors.ArityPrior | None], size: int) -> tuple[Any, ...] | None:
         prior = factory.__wrapped__(size)
         return None if prior is None else (prior.alphabet, prior.transitions, prior.log_final, prior.start)
 
-    both(shape, priors.format_prior, seed + 1)
-    both(shape, priors.complete_prior, seed + 1)
-    both(shape, priors.height_prior, seed % 7)
+    for name, size in (("format_prior", seed + 1), ("complete_prior", seed + 1), ("height_prior", seed % 7)):
+        both(lambda: shape(getattr(priors, name), size), against=lambda: shape(getattr(weighted, name), size))
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -130,8 +144,8 @@ def test_cursors_agree_at_every_step(seed: int) -> None:
     for alphabet in ALPHABETS[:5]:
         length, width = int(rng.integers(1, 12)), len(alphabet)
         rows = drawn_probabilities(rng, length, width)
-        cursors = decoding.Split(rows, alphabet), decoding.SplitReference(rows, alphabet)
-        bands = decoding.CertifiedSplit(rows, alphabet, 1e-3), decoding.CertifiedSplitReference(rows, alphabet, 1e-3)
+        cursors = decoding.Split(rows, alphabet), SplitReference(rows, alphabet)
+        bands = decoding.CertifiedSplit(rows, alphabet, 1e-3), CertifiedSplitReference(rows, alphabet, 1e-3)
         assert type(cursors[0]) is decoding.Split and type(bands[0]) is decoding.CertifiedSplit
         for _ in range(8):
             k, row = int(rng.integers(length)), drawn_probabilities(rng, 1, width)[0]

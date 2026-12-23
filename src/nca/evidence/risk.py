@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from array import array
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -139,30 +138,9 @@ class RiskProgram:
 def audit_levels(beta: float, counts: Sequence[float]) -> array[float]:
     """Conservative proportional shares for §31.5. Zero counts spend nothing."""
     levels = array("d", counts)
-    kernel = native.load("planning")
-    if kernel is not None:
-        try:
-            kernel.audit_levels(beta, levels)
-        except kernel.PlanningError as exc:
-            raise ValueError("invalid audit budget, count or allocation underflow") from exc
-        return levels
-
-    if not 0 < beta < 1 or any(not math.isfinite(w) or w < 0 for w in levels):
-        raise ValueError("invalid audit budget or count")
-    largest = max(levels, default=0.)
-    active = sum(w > 0 for w in levels)
-    if active == 0:
-        return levels
-    denominator = 0.
-    for w in levels:
-        if w:
-            upper = 1. if w == largest else math.nextafter(w / largest, 2.)
-            denominator = math.nextafter(denominator + upper, math.inf)
-    for i, w in enumerate(levels):
-        if w:
-            lower = 1. if w == largest else math.nextafter(w / largest, 0.)
-            fraction = math.nextafter(lower / denominator, 0.)
-            levels[i] = beta if active == 1 else math.nextafter(fraction * beta, 0.)
-            if not levels[i]:
-                raise ValueError("audit allocation underflow")
+    kernel = native.required("planning")
+    try:
+        kernel.audit_levels(beta, levels)
+    except kernel.PlanningError as exc:
+        raise ValueError("invalid audit budget, count or allocation underflow") from exc
     return levels

@@ -29,6 +29,33 @@ static void trusted(void) {
     REQUIRE(elisa_agent_trust_accepts(keys, 64, key, 32, message, 2, signature, 64) == 0);
 }
 
+/* The same test signed, and a new key that opens again from its seed. */
+static void signing(void) {
+    uint8_t seed[32], key[32], expected[64], signature[64], again[64], message[2] = {0xaf, 0x82};
+    uintptr_t signer, same;
+    bytes_of("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7", seed, 32);
+    bytes_of("6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+             "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a", expected, 64);
+    ANSWERS(SHAPE, elisa_agent_signer_open(seed, 31, &signer, 1));
+    ANSWERS(0, elisa_agent_signer_open(seed, 32, &signer, 1));
+    ANSWERS(0, elisa_agent_signer_key(signer, key, 32));
+    ANSWERS(SHAPE, elisa_agent_signer_sign(signer, message, 2, signature, 63));
+    ANSWERS(0, elisa_agent_signer_sign(signer, message, 2, signature, 64));
+    REQUIRE(memcmp(signature, expected, 64) == 0);
+    REQUIRE(elisa_agent_trust_accepts(key, 32, key, 32, message, 2, signature, 64) == 1);
+    elisa_agent_signer_close(signer);
+    ANSWERS(0, elisa_agent_signer_draw(&signer, 1));
+    ANSWERS(0, elisa_agent_signer_seed(signer, seed, 32));
+    ANSWERS(0, elisa_agent_signer_open(seed, 32, &same, 1));
+    ANSWERS(0, elisa_agent_signer_sign(signer, NULL, 0, signature, 64));
+    ANSWERS(0, elisa_agent_signer_sign(same, NULL, 0, again, 64));
+    REQUIRE(memcmp(signature, again, 64) == 0 && memcmp(signature, expected, 64) != 0);
+    elisa_agent_signer_close(signer);
+    elisa_agent_signer_close(same);
+    ANSWERS(SHAPE, elisa_agent_signer_key(0, key, 32));
+    elisa_agent_signer_close(0);
+}
+
 static void calibrated(void) {
     /* Eight readings of three classes. The expert says 0.9 and is right three times in four. */
     double weights[24], logs[24], risks[8], shares[16], fitted, again[3];
@@ -206,6 +233,7 @@ static void proved(void) {
 
 void judged(void) {
     trusted();
+    signing();
     calibrated();
     charged();
     climbed();

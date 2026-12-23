@@ -9,6 +9,7 @@ import ladder_reference
 import pytest
 import signs_reference
 import torch
+from reference.evidence import audits
 
 import nca.evidence as evidence
 import nca.ladder as ladder
@@ -21,11 +22,6 @@ from nca.objects import Attestation
 
 STATS = load("stats")
 pytestmark = pytest.mark.skipif(STATS is None, reason="Elisa statistics kernel is not built")
-
-
-def _without_native(monkeypatch: pytest.MonkeyPatch) -> None:
-    for module in (evidence, verification):
-        monkeypatch.setattr(module, "_STATS", None)
 
 
 def _flags(random: Random, count: int, rate: float) -> list[bool]:
@@ -47,25 +43,21 @@ def test_sign_test_is_exact_at_every_level() -> None:
     assert [router.sign_test(*case) for case in cases] == [signs_reference.sign_test(*case) for case in cases]
 
 
-def test_audits_and_verifiers_match(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_audits_and_verifiers_match() -> None:
     random = Random(5)
     rounds = [([random.choice([0.0, 1.0, random.random(), random.random() * 1e-3]) for _ in range(count)],
                _flags(random, count, 0.3), _flags(random, count, 0.5), random.uniform(1e-6, 0.2))
               for count in range(60)]
     risks = [tuple(random.choice([0.0, 1.0, random.random()]) for _ in range(3)) for _ in range(200)]
 
-    def answers() -> list[object]:
-        return [(evidence.audit(reports, failures), evidence.audit(reports, failures, independent=False),
-                 verification.verifier_rates(accepted, failures, level))
-                for reports, failures, accepted, level in rounds] + [
-            verification.verified_bound(*risk) for risk in risks]
-
-    found = answers()
-    _without_native(monkeypatch)
-    assert found == answers()
+    for reports, failures, accepted, level in rounds:
+        for independent in (True, False):
+            assert evidence.audit(reports, failures, independent) == audits.audit(reports, failures, independent)
+        assert verification.verifier_rates(accepted, failures, level) == audits.verifier_rates(accepted, failures, level)
+    assert [verification.verified_bound(*risk) for risk in risks] == [audits.verified_bound(*risk) for risk in risks]
 
 
-def test_signed_claims_are_checked_without_the_cryptography_package() -> None:
+def test_signed_claims_are_checked() -> None:
     issuer = "ed25519:fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"  # RFC 8032's third key
     signature = ("8916ccb5ebdb82455d5d1ab311098ae781e66fa64c0f422fb11335d85c387b13"
                  "9ea319995dcff8f6c375773fb3d6ea94a4ef0889f81595542d067ff7b30f2705")

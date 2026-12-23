@@ -1,0 +1,78 @@
+"""
+An Elisa program that learns which of two variables is made from the other by setting one, keeps what it learned as bytes and
+goes on from them, without Python. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/public/beliefs/causal_structures.elisa"
+
+# Two variables of two values each: the second is made from the first, or the first from the second, or neither.
+def opened() -> CausalStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    domains: i64[2] = [2, 2]
+    graphs: i64[8] = [0, 1, 0, 1, 1, 0, 0, 0]
+    logs: f64[3] = [0.0, 0.0, 0.0]
+    try StructureBooks::among(domains[:], graphs[:], logs[:], StructureLimits{graphs: 3, cells: 18}, 1.0)
+
+# Watching both agree tells that they belong together and not which is made from which. Setting the first does.
+def learned(held: mutable CausalStructures&) -> i32 error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    _ = |held|
+        _ = |held|
+            watched: i64[8] = [0, 0, 1, 1, 0, 0, 1, 1]
+            try StructureBooks::observed(held, watched[:])
+        weights: darray[f64] = try StructureBooks::weights(held)
+        return 1 if weights[0] - weights[1] > 1e-12 or weights[1] - weights[0] > 1e-12 or weights[0] <= weights[2]
+    return 2 if not (try worth_setting(held))
+    _ = |held|
+        values: i64[8] = [0, 0, 1, 1, 0, 0, 1, 1]
+        flags: u8[8] = [1, 0, 1, 0, 1, 0, 1, 0]
+        try StructureBooks::observed_flagged(held, values[:], flags[:])
+    3 if (try StructureBooks::weights(held))[0] < 0.7 else 0
+
+# Setting a variable tells more of the direction than watching on.
+def worth_setting(held: CausalStructures&) -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    gains: darray[f64] =
+        settings: i64[4] = [-1, -1, 1, -1]
+        try StructureBooks::telling(held, settings[:], 4)
+    gains[1] > gains[0] and gains[0] >= 0.0
+
+# What goes through bytes learns on as the first does, and changed bytes are refused.
+def continued(held: mutable CausalStructures&) -> i32 error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    image: mutable darray[u8] = StructureImages::saved(held)
+    return 4 if (try after(held))[:].sview() != (try after_reading(image[:]))[:].sview()
+    image[50] <- image[50] ^ 1
+    catch StructureImages::opened(image[:]):
+        _: 5
+        error _: 0
+
+def after(held: mutable CausalStructures&) -> darray[u8] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    _ = |held|
+        rows: i64[4] = [-1, 1, 1, -2]
+        try StructureBooks::observed(held, rows[:])
+    StructureImages::saved(held)
+
+def after_reading(image: view[u8]) -> darray[u8] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    again: mutable CausalStructures = try StructureImages::opened(image)
+    try after(&again)
+
+# A graph in which each variable is made from the other is refused, and so is one that is not whole.
+def refused(length: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+    domains: i64[2] = [2, 2]
+    graphs: i64[4] = [1, 1, 1, 0]
+    logs: f64[1] = [0.0]
+    catch StructureBooks::among(domains[:], graphs[0:length], logs[:], StructureLimits{graphs: 3, cells: 18}, 1.0):
+        _: false
+        error _: true
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 6 if not refused(4) or not refused(3)
+    catch opened():
+        made:
+            held: mutable CausalStructures = made
+            failed: i32 =
+                catch learned(&held):
+                    failed: failed
+                    error _: 10
+            return failed if failed != 0
+            catch continued(&held):
+                failed: failed
+                error _: 20
+        error _: 30

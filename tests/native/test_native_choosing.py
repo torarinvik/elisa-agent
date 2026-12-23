@@ -15,6 +15,7 @@ from test_episodes import compile_object
 
 from nca import objects
 from nca.choosing import Chooser, Keys, NativeChooser, Records, Routed
+from nca.choosing.native import ChooserState
 from nca.episodes import Expert, HostedExpert, Packed, Step, Workspace
 from nca.exploring import Counts, Exploring, Weighing
 from nca.memory.working import WorkingMemory
@@ -328,15 +329,6 @@ def test_invalid_descriptions_and_contracts_publish_nothing(libraries: dict[str,
     assert contract.value.code == 1
     with pytest.raises(ValueError, match="width"):
         valid.add_key(0, [1.0, 0.0])
-    # Elisa refuses a signal kind outside its enum before routing anything.
-    signalled = NativeChooser(libraries["describer"], width=WIDTH, signals=("seldom",))
-    signalled.install(Expert(libraries["expert"], "source", "sink"))
-    signalled._kinds[0] = 3
-    with pytest.raises(RuntimeError) as kind:
-        signalled.run(packed(rows), input_type="source", output_type="sink", budget=5, confidence=0.5,
-                      workspace=Workspace(1, WIDTH))
-    assert kind.value.code == 1
-    assert signalled.evidence(0) == (0, 0.0)
 
 
 def test_a_failed_batch_leaves_exploring_as_it_was(libraries: dict[str, Path]) -> None:
@@ -382,8 +374,8 @@ def test_a_type_installed_after_a_run_is_routed_to(libraries: dict[str, Path]) -
 
 def test_restore_checks_route_identity_before_copying_evidence(libraries: dict[str, Path]) -> None:
     def make(first: str = "expert", second: str = "hesitant", rate: float = 0.25,
-             source: str = "source") -> NativeChooser:
-        chooser = NativeChooser(libraries["describer"], width=WIDTH, signals=("seldom",))
+             source: str = "source", sharpness: float = 14.0) -> NativeChooser:
+        chooser = NativeChooser(libraries["describer"], width=WIDTH, signals=("seldom",), sharpness=sharpness)
         chooser.install(Expert(libraries[first], source, "sink"), [1.0, 0.0, 0.0])
         chooser.install(Expert(libraries[second], source, "sink"), [0.0, 1.0, 0.0])
         chooser.explore([0], rate=rate, cap=2.0)
@@ -396,7 +388,7 @@ def test_restore_checks_route_identity_before_copying_evidence(libraries: dict[s
     same = make()
     same.restore(state)
     assert same.snapshot() == state
-    for other in (make("hesitant", "expert"), make(rate=0.5), make(source="different")):
+    for other in (make("hesitant", "expert"), make(rate=0.5), make(source="different"), make(sharpness=7.0)):
         before = other.snapshot()
         assert before != state
         with pytest.raises(ValueError):
@@ -469,20 +461,15 @@ def test_restore_rejects_unbound_or_foreign_hosted_state(libraries: dict[str, Pa
     first.restore(state)
     with pytest.raises(ValueError):
         second.restore(state)
-    # The old pickle constructor supplies only learned arrays.
-    with pytest.raises(ValueError):
-        first.restore(type(state)(*state.arrays()))
-    first.sharpness *= 2
-    with pytest.raises(ValueError):
-        first.restore(state)
+    for damaged in (b"", state.image[:-1], state.image[:40] + bytes([state.image[40] ^ 1]) + state.image[41:]):
+        with pytest.raises(ValueError, match="damaged"):
+            first.restore(type(state)(damaged))
 
 
-def test_a_state_keeps_its_layout_and_fits_only_its_chooser(libraries: dict[str, Path]) -> None:
+def test_a_state_fits_only_its_chooser(libraries: dict[str, Path]) -> None:
     native = NativeChooser(libraries["describer"], width=WIDTH)
     native.install(Expert(libraries["expert"], "source", "sink"))
     state = native.snapshot()
-    with pytest.raises(BufferError):
-        state.paid.append(1.0)
     assert pickle.loads(pickle.dumps(state)) == state
     native.install(Expert(libraries["expert"], "source", "sink"))
     with pytest.raises(ValueError, match="not taken from a chooser"):
@@ -590,3 +577,45 @@ def test_a_python_expert_is_charged_its_cost(libraries: dict[str, Path]) -> None
                         workspace=Workspace(3, WIDTH))
     # Each asking costs three, so the budget of seven allows two.
     assert (result.spent, result.attempts, result.accepted) == (6, 2, 0)
+
+
+class _Earlier:
+    """Pickles as a state did when it was nine arrays and the identity of a configuration."""
+
+    def __init__(self, *arguments: object) -> None:
+        self.arguments = arguments
+
+    def __reduce__(self) -> tuple[type[ChooserState], tuple[object, ...]]:
+        return ChooserState, self.arguments
+
+
+def test_an_earlier_state_says_that_the_form_has_changed() -> None:
+    arrays = [array(kind) for kind in "qddddqqqd"]
+    for arguments in (arrays, [*arrays, None]):
+        with pytest.raises(ValueError, match="earlier form.*new snapshot"):
+            pickle.loads(pickle.dumps(_Earlier(*arguments)))
+    # The identity's class is looked up first.
+    with pytest.raises(ValueError, match="earlier form.*new snapshot"):
+        pickle.loads(b"cnca.choosing.native\n_RoutingIdentity\n.")
+
+
+@pytest.mark.parametrize(("name", "value"), [("width", 4), ("sharpness", 7.0), ("signals", ())])
+def test_a_choosers_settings_cannot_be_changed(libraries: dict[str, Path], name: str, value: object) -> None:
+    chooser = NativeChooser(libraries["describer"], width=WIDTH, signals=("seldom",))
+    before = getattr(chooser, name)
+    with pytest.raises(AttributeError, match="make a new chooser"):
+        setattr(chooser, name, value)
+    assert getattr(chooser, name) == before
+
+
+@pytest.mark.parametrize("level", ["-O0", "-O2"])
+def test_an_elisa_program_chooses_and_takes_up_what_it_learned(tmp_path: Path, libraries: dict[str, Path],
+                                                                    level: str) -> None:
+    learn = os.getenv("ELISA_LEARN_SOURCES")
+    if not learn:
+        pytest.skip("set ELISA_LEARN_SOURCES to build the program")
+    source, program = Path(__file__).with_name("routed_choosing.elisa"), tmp_path / "choosing"
+    subprocess.run([os.environ["ELISA_STAGE1"], level, "-Wnever-leak=strict", "-I", learn, "-emit", "exe", "-o", program,
+                    source], check=True, timeout=120)
+    (tmp_path / "describer.so").write_bytes(libraries["describer"].read_bytes())
+    assert subprocess.run([program], cwd=tmp_path, check=False, timeout=30).returncode == 0

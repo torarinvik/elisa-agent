@@ -11,8 +11,9 @@ keep between steps, or 0 to ask every expert once a step.
 Ownership. A loop is two arrays the caller owns. No call keeps a pointer to them, so copying both copies
 the loop, saving both saves it, and freeing them ends it. The store is a file and outlives the loop. The
 only thing the library keeps is the expert libraries it opened: at most `limit` of them between calls, as
-`elisa_agent_experts_keep` last set, and 0 at first, which opens each anew in every step. End with a
-limit of 0 to close them all.
+`elisa_agent_experts_keep` last set, and 64 at first. A limit of 0 closes them all, so set it at the end and after
+a library's file was replaced, which runs only once the old one has closed. While the limit is 0 every step opens its
+libraries anew, and the system may keep some memory for each opening.
 
 Steps. `sizes` holds the length of each input's entry, or -1 for none, and `entries` the entries one after
 another. `lengths` receives the length of each route's answer, 0 for none or -1 if its expert failed, and
@@ -50,7 +51,7 @@ copy the loop to arrays of the size that `elisa_agent_loop_measure` tells, and c
 A store's file grows with every step. To bound it, its only writer may write `elisa_agent_store_compact`
 to a new file and rename that over the store, between steps or in `turn`.
 """
-include "../../public/loop_types.elisa"
+include "../../public/live/loop_types.elisa"
 include "../../live/cells.elisa.inc"
 include "../library_turns.elisa.inc"
 

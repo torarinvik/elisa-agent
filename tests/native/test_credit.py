@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import gc
 import random
 import sys
@@ -9,12 +10,13 @@ from collections.abc import Callable, Hashable, Iterable
 from typing import Any
 
 import pytest
+from damaged import refused_when_damaged
+from reference.learning.exchange import Proposed as Reference
+from reference.learning.exchange import least_met as reference_least_met
 from repeated import growth
 
 from nca import native
 from nca.learning.exchange import Proposed, least_met
-from nca.learning.references.exchange import Proposed as Reference
-from nca.learning.references.exchange import least_met as reference_least_met
 
 pytestmark = pytest.mark.skipif(native.load("credit") is None, reason="needs the native credit kernel")
 VALUES: tuple[Hashable, ...] = (0, 1, "a", (1, 2), None, 2.5, "b", -3)
@@ -67,9 +69,11 @@ class World:
                 {(place, way): self.source.choice((.3, 25.0, 50.0)) for place in [*places, self.place()]
                  for way in self.source.sample(self.ways, self.source.randint(0, len(self.ways)))})
 
-    def run(self) -> list[object]:
+    def run(self, between: Callable[[Any], Any] = lambda learner: learner) -> list[object]:
+        """What the learners say while they learn, where ``between`` may put others in their places at any time."""
         log: list[object] = []
         for _ in range(self.source.randint(1, 6)):
+            self.learners = list(map(between, self.learners))
             learner, chance = self.source.choice(self.learners), self.source.random()
             if chance < .55:
                 learner.learn([self.case() for _ in range(self.source.randrange(9))])
@@ -97,6 +101,33 @@ def close(one: object, other: object) -> bool:
 def test_random_learners_believe_write_and_take_as_the_reference_does() -> None:
     for seed in range(1500):
         assert close(World(seed, Proposed).run(), World(seed, Reference).run()), seed
+
+
+def reopened(learner: Proposed[int]) -> Proposed[int]:
+    """The learner saved and opened again, with dictionaries and cases of its own, which saves as it was saved."""
+    opened = copy.copy(learner)
+    for name in ("cases", "_places", "_ways", "_kinds", "_slots"):
+        setattr(opened, name, copy.copy(getattr(learner, name)))
+    assert opened._learner is not learner._learner
+    assert opened.__getstate__()["_learner"] == learner.__getstate__()["_learner"]
+    return opened
+
+
+def test_a_learner_that_was_saved_goes_on_as_if_it_had_not_been(monkeypatch: pytest.MonkeyPatch) -> None:
+    for most, seeds in ((65536, 600), (2, 200)):
+        monkeypatch.setattr("nca.learning.exchange._MOST_ASKED", most)
+        for seed in range(seeds):
+            assert World(seed, Proposed).run(reopened) == World(seed, Proposed).run(), seed
+
+
+def test_a_damaged_learner_is_refused() -> None:
+    kernel, whole = native.required("credit"), 0
+    for seed in range(20):
+        world = World(seed, Proposed)
+        world.run()
+        image = world.learners[0].__getstate__()["_learner"]
+        whole += refused_when_damaged(image, kernel.resumed, kernel.SavedLearnerError, 300)
+    assert whole > 0
 
 
 def test_asking_about_ever_new_names_is_forgotten_and_what_was_learned_stays(monkeypatch: pytest.MonkeyPatch) -> None:

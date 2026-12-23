@@ -5,18 +5,22 @@ from decimal import Decimal, localcontext
 
 import numpy as np
 import pytest
+from reference.priors.selection import _within_score_error
+from stand_in import use_reference
 
 torch = pytest.importorskip("torch")
 
-from nca import decoding, priors
+from nca import native, priors
 from nca.decoding import decode
+
+KERNEL: Any = native.load("decoding")
 
 
 @pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize("location", ["edge", "final"])
 def test_prior_evidence_and_selection_ignore_large_common_weight(reference: bool, location: str, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     large = float(2**52)
     if location == "edge":
         prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.array([[large, large - 2]]),
@@ -39,7 +43,7 @@ def test_prior_evidence_and_selection_ignore_large_common_weight(reference: bool
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_evidence_ignores_forbidden_edge_weight_when_shifting(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     large = -float(2**52)
     prior = priors.ArityPrior((0, 1, 2), np.array([[0, 0, -1]]),
                               np.array([[large, large - 2, 0.0]]), np.zeros(1))
@@ -52,7 +56,7 @@ def test_prior_evidence_ignores_forbidden_edge_weight_when_shifting(reference: b
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_evidence_rejects_large_normalizers_hidden_by_unreachable_final(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0], [-1, -1]]),
                               np.array([[0.0, -2.0], [0.0, 0.0]]),
                               np.array([-float(2**52), 0.0]))
@@ -88,7 +92,7 @@ def test_support_matches_positive_normalizers() -> None:
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_evidence_rejects_unrepresentable_prior_shift(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.array([[1e308, -1e308]]),
                               np.zeros(1))
     base = np.log([[0.5, 0.5]])
@@ -102,8 +106,7 @@ def test_prior_evidence_rejects_unrepresentable_prior_shift(reference: bool, mon
 def test_prior_evidence_matches_enumerated_observation_likelihood(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     base = np.array([[0.8, 0.2], [0.6, 0.4], [0.3, 0.7]])
     likelihood = np.array([[0.1, 0.9], [0.8, 0.2], [0.2, 0.8]])
     marginals = (base * likelihood).sum(axis=1)
@@ -140,7 +143,7 @@ def test_prior_evidence_support_and_probability_validation() -> None:
 def test_evidence_and_selection_accept_empty_sequence(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.array([-2.0]))
     rows = np.empty((0, 2))
     assert prior.log_evidence(rows, rows) == 0.0
@@ -156,8 +159,7 @@ def test_evidence_and_selection_accept_empty_sequence(
 def test_normalized_evidence_distinguishes_complete_and_unary_shapes(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     complete = priors.complete_prior(3)
     broad = priors.height_prior(2)
     assert complete is not None
@@ -177,7 +179,7 @@ def test_normalized_evidence_distinguishes_complete_and_unary_shapes(
 
 def test_native_prior_evidence_does_not_decode_unused_outputs(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(priors._NATIVE, "prior_normalizer", None) is None:
+    if getattr(KERNEL, "prior_normalizer", None) is None:
         pytest.skip("native prior normalizer is not built")
     prior = priors.height_prior(3)
     rng = np.random.default_rng(101)
@@ -200,8 +202,7 @@ def test_native_prior_evidence_does_not_decode_unused_outputs(
 def test_unlabeled_prior_selection_changes_with_shape_family(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     candidates = [priors.format_prior, lambda length: priors.height_prior(2),
                   priors.complete_prior]
     base = np.log(np.full(3, 1 / 3))
@@ -241,7 +242,7 @@ def test_prior_selection_rejects_missing_or_incompatible_evidence() -> None:
 def test_evidence_cancels_overflowed_base_normalizer(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     extreme = priors.ArityPrior((0, 1, 2), np.zeros((1, 3), dtype=np.int64),
                                 np.full((1, 3), 1e308), np.zeros(1))
     rows = np.log(np.full((2, 3), 1 / 3))
@@ -252,16 +253,16 @@ def test_evidence_cancels_overflowed_base_normalizer(
         extreme.log_normalizer(rows)
 
 def test_priority_score_comparison_handles_overflowing_gap() -> None:
-    assert not priors._within_score_error(1e308, -1e308, 9e307)
-    assert priors._within_score_error(1e308, -1e308, 1e308)
-    assert not priors._within_score_error(1.0, -(2.0**-54), 0.5)
-    assert priors._within_score_error(1.0, 2.0**-54, 0.5)
+    assert not _within_score_error(1e308, -1e308, 9e307)
+    assert _within_score_error(1e308, -1e308, 1e308)
+    assert not _within_score_error(1.0, -(2.0**-54), 0.5)
+    assert _within_score_error(1.0, 2.0**-54, 0.5)
 
 
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_selection_distinguishes_subnormal_score_gaps(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = (0, 1, 2)
     base = np.array([0.0, -745.0, -745.0])
     reading = np.array([[0.0, -743.5, -746.0]])
@@ -277,7 +278,7 @@ def test_prior_selection_distinguishes_subnormal_score_gaps(reference: bool, mon
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_selection_rejects_lost_evidence_contribution(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, -1]]), np.zeros((1, 2)), np.zeros(1))
     base = np.array([-1e7, 0.0])
     large = np.array([[0.0, -np.inf]])
@@ -290,7 +291,7 @@ def test_prior_selection_rejects_lost_evidence_contribution(reference: bool, mon
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_selection_recovers_repeated_small_evidence(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, -1]]), np.zeros((1, 2)), np.zeros(1))
     base = np.array([-1e7, 0.0])
     large = np.array([[0.0, -np.inf]])
@@ -312,8 +313,7 @@ def test_prior_selection_recovers_repeated_small_evidence(reference: bool, monke
 def test_prior_selection_prefers_declared_priority_within_supplied_error(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.full((3, 3), -np.inf)
     rows[0, 2] = rows[1, 0] = rows[2, 0] = 0.0
     candidates = [lambda length: None, priors.format_prior, priors.complete_prior]
@@ -336,8 +336,7 @@ def test_prior_selection_prefers_declared_priority_within_supplied_error(
 def test_clipped_prior_selection_derives_uniform_total_score_error(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.full((3, 3), -np.inf)
     rows[0, 1] = rows[1, 1] = rows[2, 0] = 0.0
     base = np.log(np.full(3, 1 / 3))
@@ -399,8 +398,7 @@ def test_clipped_prior_error_bound_rejects_unrepresentable_result() -> None:
 def test_prior_selection_caches_fixed_base_normalizers_per_length(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     base = np.log(np.full(3, 1 / 3))
     providers = [priors.format_prior, lambda length: priors.height_prior(2),
                  priors.complete_prior]
@@ -423,7 +421,7 @@ def test_prior_selection_caches_fixed_base_normalizers_per_length(
     selected = priors.select_prior(providers, observations, base)
     assert selected.scores == expected
     # The kernel sums within one call; Python's reference shows how often each normalizer is needed.
-    assert calls == ({"base": 6, "observed": 12} if priors._NATIVE is None else {"base": 0, "observed": 0})
+    assert calls == ({"base": 6, "observed": 12} if reference else {"base": 0, "observed": 0})
     # Cache inputs are owned by the selection even if a producer reuses caller buffers.
     def stream() -> Any:
         yield observations[0]
@@ -438,7 +436,7 @@ def test_prior_selection_caches_fixed_base_normalizers_per_length(
 
 
 def test_native_row_validation_falls_back_at_normalization_boundary() -> None:
-    native = getattr(priors._NATIVE, "normalized_rows_fast", None)
+    native = getattr(KERNEL, "normalized_rows_fast", None)
     if native is None:
         pytest.skip("native validation unavailable")
     base = np.array([np.log(0.5), np.log(0.5), -np.inf])
@@ -466,7 +464,7 @@ def test_native_row_validation_falls_back_at_normalization_boundary() -> None:
 def test_selection_rejects_rows_outside_base_support(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     base = np.array([np.log(0.5), np.log(0.5), -np.inf])
     rows = np.tile(np.log([0.4, 0.4, 0.2]), (3, 1))
     with pytest.raises(ValueError, match="supported by the shared base"):
@@ -478,7 +476,7 @@ def test_selection_rejects_rows_outside_base_support(
 def test_prior_log_weight_validation_preserves_edge_cases(
         reference: bool, layout: str, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.height_prior(2)
     assert prior is not None
     values = np.array([[0.0, -np.inf, -1e300], [1e300, -0.0, -2.0]])
@@ -500,8 +498,7 @@ def test_prior_log_weight_validation_preserves_edge_cases(
 def test_bounded_selection_scores_unavailable_lengths_without_losing_the_batch(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     seen: list[int] = []
 
     def partial(length: int) -> priors.ArityPrior | None:
@@ -534,7 +531,7 @@ def test_bounded_selection_scores_unavailable_lengths_without_losing_the_batch(
 def test_provider_mutation_cannot_change_the_current_reading(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.log(np.full((3, 3), 1 / 3))
     base = np.log(np.full(3, 1 / 3))
 

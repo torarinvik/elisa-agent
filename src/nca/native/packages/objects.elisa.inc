@@ -76,6 +76,10 @@ module ArtifactObjects:
             allowed: darray[sview] = get effects_of(object) else return true
             all effect in (get effects_of(member) else return false) where (any one in allowed where one == effect)
 
+        # The uses in types, one after another with commas between them.
+        def uses_in(text: sview) -> darray[ConstructorUse] can[Abort.Panic, Memory.Allocate]:
+            [use_at(text, at, name_end(text, at)) for at in 0..<text.len if starts_reference(text, at)]
+
         # The digest of the bytes an expert's implementation loads, or null where it names none.
         def weights(expert: ArtifactObject&) -> sview? can[Abort.Panic]:
             place: usize = field(expert, "weights")
@@ -313,9 +317,6 @@ module ArtifactObjects:
             top: usize = get CanonicalJson::member(document, place, name) else return []
             for one in top..<document.nodes[top].next |uses: mutable darray[ConstructorUse] = []| -> uses:
                 uses.extend(uses_in(CanonicalJson::spelled(document, one))) if document.nodes[one].shape == JsonShape.Text
-
-        def uses_in(text: sview) -> darray[ConstructorUse] can[Abort.Panic, Memory.Allocate]:
-            [use_at(text, at, name_end(text, at)) for at in 0..<text.len if starts_reference(text, at)]
 
         def starts_reference(text: sview, at: i64) -> bool can[Abort.Panic]:
             text.len - at >= 7 and text[at:at + 7] == "sha256:" and (at == 0 or text[at - 1] == TypeBytes::Open or text[at - 1] == TypeBytes::Comma)

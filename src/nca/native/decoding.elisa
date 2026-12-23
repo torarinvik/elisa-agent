@@ -6,18 +6,26 @@ include "./decoding_parts/library.elisa.inc"
 include "./decoding_parts/calibration.elisa.inc"
 include "./decoding_parts/packed.elisa.inc"
 include "./decoding_parts/whole.elisa.inc"
+include "./decoding_parts/python_terms.elisa.inc"
 include "./ladder/reading.elisa.inc"
+include "./ladder/python_climbs.elisa.inc"
 
 export pymodule decoding:
     class Rung = KeptRung
     class FormatCursor = KeptCursor
     class CertifiedBand = KeptBand
     class PriorEvidence = KeptSelection
+    class KeptTerms = KeptEvaluation
+    fn open_evaluation = TermBinding::open
+    fn open_weighed_evaluation = TermBinding::open_weighed
+    fn evaluation_read = TermBinding::read
+    fn evaluation_account = TermBinding::account
+    fn evaluation_floor = TermBinding::floor
+    fn evaluation_valued = TermBinding::valued
+    fn evaluation_forget = TermBinding::forget
+    fn climbed = ClimbBinding::climbed
+    fn chosen_reads = ClimbBinding::chosen
     fn decode_terms = Whole::terms
-    fn read_terms = Whole::read_terms
-    fn read_weighed = Whole::read_weighed
-    fn account_terms = Whole::account_terms
-    fn account_weighed = Whole::account_weighed
     fn decode_terms_banded = Whole::banded
     fn terms_risk = Whole::risk
     fn decode_prior = Whole::weighed
@@ -47,7 +55,6 @@ export pymodule decoding:
     fn selection_finish = Whole::selection_finish
     fn posterior_rows_valid = NormalizedRows::posterior
     fn normalized_rows_fast = NormalizedRows::fast
-    fn changed_rows = FormatSymbols::changed_rows
     fn nonnegative_arities = FormatSymbols::nonnegative
     fn clamp_format_symbols = FormatSymbols::clamp
     fn clamp_unsigned_format_symbols = FormatSymbols::clamp_unsigned
@@ -70,8 +77,12 @@ export pymodule decoding:
     fn format_partition = Packed::format_partition
     fn prior_log_weight = Packed::prior_log_weight
     fn prior_normalizer = Packed::prior_normalizer
-    fn prior_partition = Packed::prior_partition
-    fn tilt_weights_checked = Packed::tilted
+    fn prior_partition = Whole::partition
+    fn tilt_weights = Automata::tilted_into
+    fn excluded_changes = Whole::excluded
+    fn weight_risk = SequenceRisk::from_log_weight
+    fn partition_risk = SequenceRisk::from_partition
+    fn log_product = partition_log_product
     fn parse_tree = PrefixTerms::binary
     fn parse_tree_generic = PrefixTerms::children
     fn valid_prefix = PrefixTerms::valid

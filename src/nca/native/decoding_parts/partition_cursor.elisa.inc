@@ -51,8 +51,8 @@ module PartitionCursors:
             # A sum that fails leaves tables that may not be used again.
             state.summed <- null
             found: PartitionWeights = get IncrementalPartition::updated(rows, PriorShapes::automaton(&state.automaton), selected, tables_of(state), start) else raise DecodingError.Partition
-            Rows::copied(rows.weights, state.weights[:rows.weights.len])
-            Rows::copied(selected, state.selected[:selected.len])
+            SequenceRows::copied(rows.weights, state.weights[:rows.weights.len])
+            SequenceRows::copied(selected, state.selected[:selected.len])
             state.start <- start
             state.summed <- found
             found

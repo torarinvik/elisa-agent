@@ -1,6 +1,7 @@
 # Independent SQLite storage reference for the shared runner.
+include "../../src/nca/native/experts.elisa.inc"
 include "../../src/nca/native/runner/common.elisa.inc"
-include "../../src/nca/native/page_journal.elisa.inc"
+include "./page_journal.elisa.inc"
 
 struct BatchStore:
     path: cstr

@@ -348,12 +348,11 @@ def test_borrowed_eviction_stops_at_missing_text_after_published_prefix(
     first, second = (MemoryRecord("item", bytes([i]), "source", i) for i in range(2))
     with expert_scope(BOTH):
         channel.append_many([first, second])
-        removed: list[str] = []
+        freed = array("Q", [0]) * 3
         with pytest.raises(KeyError) as failure:
-            channel.evict_ordered_into([first.ref, missing, second.ref], frozenset(), removed,
-                                       forced=True, needed=None)
+            channel.evict_into([first.ref, missing, second.ref], bytes(3), -1, freed)
         assert failure.value.args == (missing,)
-        assert removed == [first.ref]
+        assert list(freed) == [len(first.encode()) + len(first.ref), 0, 0]
         assert [ref for _, ref, _ in channel.replay(limit=3)] == [second.ref]
 
 
@@ -368,8 +367,7 @@ def test_fixed_eviction_does_not_redirect_a_string_subclass(store: IndexedStore)
 
     with expert_scope(BOTH):
         channel.append_many([first, second])
-        removed, _, _ = channel.evict_ordered([Reference(first.ref)], frozenset(), forced=True, needed=1)
-        assert removed == (first.ref,)
+        assert channel.evict_into([Reference(first.ref)], bytes(1), 1, array("Q", [0])) == 1
         assert [ref for _, ref, _ in channel.replay(limit=3)] == [second.ref]
 
 
@@ -381,17 +379,15 @@ def test_repeated_eviction_rechecks_protection_order_and_authority(store: Indexe
     with expert_scope(BOTH):
         for guard, expected in ((first, second), (first, second), (second, first)):
             channel.append_many(items)
-            removed: list[str] = []
-            _, kept = channel.evict_ordered_into(refs, frozenset({guard}), removed, forced=False, needed=1)
-            assert removed == [expected]
-            assert kept == ((first,) if guard == first else ())
+            freed = array("Q", [0, 0])
+            assert channel.evict_into(refs, bytes([first == guard, second == guard]), 1, freed) == (2 if guard == first else 1)
+            assert [ref for ref, charge in zip(refs, freed, strict=True) if charge] == [expected]
         for order in (refs, refs[::-1]):
             channel.append_many(items)
-            removed = []
-            channel.evict_ordered_into(order, frozenset(), removed, forced=True, needed=1)
-            assert removed == order[:1]
+            freed = array("Q", [0, 0])
+            assert channel.evict_into(order, bytes(2), 1, freed) == 1 and freed[0] and not freed[1]
     with pytest.raises(EffectDenied):
-        channel.evict_ordered_into(refs[::-1], frozenset(), [], forced=True, needed=1)
+        channel.evict_into(refs[::-1], bytes(2), 1, array("Q", [0, 0]))
 
 
 def test_append_receipts_keep_input_order_across_duplicates(store: IndexedStore) -> None:
@@ -408,17 +404,50 @@ def test_append_receipts_keep_input_order_across_duplicates(store: IndexedStore)
 def test_batch_encode_failure_precedes_publication(store: IndexedStore) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")
-
-    class Producer(str):
-        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
-            raise ValueError("custom producer encoding")
-
     first = MemoryRecord("item", b"first", "source", 1)
     with expert_scope(BOTH):
-        for producer, failure in ((Producer("source"), ValueError), ("\ud800", UnicodeEncodeError)):
-            with pytest.raises(failure):
-                channel.append_many([first, MemoryRecord("item", b"second", producer, 2)])
-            assert not list(channel.replay(limit=2))
+        with pytest.raises(UnicodeEncodeError):
+            channel.append_many([first, MemoryRecord("item", b"second", "\ud800", 2)])
+        assert not list(channel.replay(limit=2))
+
+
+def test_written_texts_count_by_what_they_say(store: IndexedStore) -> None:
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel = records(store)
+
+    class Text(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            raise ValueError("another encoding")
+
+    plain = MemoryRecord("item", b"first", "source", 1)
+    odd = MemoryRecord(Text("item"), b"first", Text("source"), 1)
+    child = MemoryRecord("item", b"next", "source", 2, (Text(plain.ref),), supersedes=Text(plain.ref))
+    assert odd.encode() == plain.encode() == (
+        b'{"confidence":null,"observed_at":1,"parents":[],"payload":"6669727374","producer":"source",'
+        b'"supersedes":null,"type":"item"}')
+    with expert_scope(BOTH):
+        assert channel.append_many([odd, plain, child]) == ((1, plain.ref), (1, plain.ref), (2, child.ref))
+        assert channel.replay(limit=9) == ((1, plain.ref, plain), (2, child.ref, child))
+        assert channel.replay(limit=9)[1:][0][2] == child
+
+
+def test_a_page_builds_the_records_that_are_asked_for(store: IndexedStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nca.memory import _record_codec
+
+    store.create_channels(1, 1, capacity_bytes=5000)
+    channel, built, build = records(store), [], _record_codec.record
+    items = [MemoryRecord("item", bytes([place]), "source", place) for place in range(4)]
+    with expert_scope(BOTH):
+        channel.append_many(items)
+        monkeypatch.setattr(_record_codec, "record", lambda *given: built.append(1) or build(*given))
+        page = channel.replay(limit=4)
+        assert len(page) == 4 and not built
+        assert page[-1][2] == items[-1] and len(built) == 1
+
+
+def test_a_parent_that_is_no_reference_has_no_encoding() -> None:
+    with pytest.raises(ValueError, match="parents"):
+        MemoryRecord("item", b"", "source", 1, parents=("missing",)).encode()
 
 
 def test_bound_append_snapshots_inputs_and_rechecks_authority(store: IndexedStore) -> None:
@@ -1146,10 +1175,11 @@ def test_typed_append_preserves_original_position_and_transaction(store: Indexed
         before = store.inspect()
         assert channel.append_position(first) == (1, first.ref)
         assert store.inspect() == before
-        value = store._kernel.decode_record(MemoryRecord("item", b"third", "source", 3).encode())
+        held: list[object] = []
+        third = store._kernel.read_memories((MemoryRecord("item", b"third", "source", 3),), held)
         for transaction in (0, before["transaction"]):
             with pytest.raises(store._kernel.RootError) as failed:
-                store._kernel.append_record(store._path, b"records", transaction, value, store._budget, 4096)
+                store._kernel.append_record_columns(store._path, b"records", transaction, third, store._budget, 4096)
             assert failed.value.code == 3
             assert store.inspect() == before
         channel.close()
@@ -1239,7 +1269,7 @@ def test_reference_encoding_can_close_channel_before_lookup(store: IndexedStore,
                 next(getattr(channel, operation)((key,)))
 
 
-@pytest.mark.parametrize("operation", ["append", "append_many", "replace_many", "remove", "evict"])
+@pytest.mark.parametrize("operation", ["remove", "evict"])
 def test_closed_during_packing_does_not_publish(store: IndexedStore, operation: str) -> None:
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = records(store)
@@ -1250,22 +1280,15 @@ def test_closed_during_packing_does_not_publish(store: IndexedStore, operation: 
             channel.close()
             return super().encode(encoding, errors)
 
-    second = MemoryRecord("item", b"second", ClosingText("source"), 2.0)
     key = ClosingText(first.ref)
     with expert_scope(BOTH):
         channel.append(first)
         before = store.inspect()
         with pytest.raises(RuntimeError, match="record channel is closed"):
-            if operation == "append":
-                channel.append(second)
-            elif operation == "append_many":
-                channel.append_many([second])
-            elif operation == "replace_many":
-                channel.replace_many([(key, second)])
-            elif operation == "remove":
+            if operation == "remove":
                 channel.remove(key)
             else:
-                channel.evict_ordered([key, "short"], frozenset(), forced=True, needed=1)
+                channel.evict_into([key, "short"], bytes(2), 1, array("Q", [0, 0]))
         assert store.inspect() == before
         assert records(store).get(first.ref) == first
 

@@ -87,16 +87,17 @@ module PageCopies:
             PageCopy{terms: terms, receipt: receipt, remaining: receipt.entries.i64(), pages: [], data: []}
 
     public:
-        def store(path: cstr, source: OldStore&, terms: CopyTerms) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        # An IDENTITY of 0 is any store's.
+        def store(path: cstr, source: OldStore&, terms: CopyTerms, identity: u64) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires terms.batch > 0
-            copy: mutable PageCopy = try begun(path, source, terms, 0)
+            copy: mutable PageCopy = try begun(path, source, terms, identity)
             can PageSink with Copying(path, &copy):
                 try OldPages::all(source)
             try finished(path, &copy)
 
         def runner(path: cstr, source: OldStore&, terms: CopyTerms) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires terms.batch > 0
-            copy: mutable PageCopy = try begun(path, source, terms, RunnerPages::identity(source))
+            copy: mutable PageCopy = try begun(path, source, terms, OldPages::identity(source))
             can PageSink with Copying(path, &copy):
                 try RunnerPages::all(source, not terms.extend)
             try finished(path, &copy)

@@ -7,6 +7,7 @@ from pathlib import Path
 from random import Random
 
 import pytest
+from reference.hindsight import hindsight as drawn_in_python
 
 from nca.memory import Access, Codec, Groups, Guarded, ReadTogether, Recent, Store, Use, WorkingMemory, hindsight
 
@@ -194,6 +195,23 @@ def test_hindsight_gives_every_wait_the_log_shows_and_marks_those_it_cuts_short(
     assert lessons[2].use.last == (7, 4)
     others = [lesson for lesson in hindsight(memory.accesses, memory.step) if lesson.use.written != 1]
     assert len(others) == 9 and not any(lesson.known for lesson in others)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_hindsight_draws_the_lessons_of_the_reference(seed: int) -> None:
+    random, step = Random(seed), 0
+    log: list[Access] = []
+    for _ in range(random.randrange(120)):
+        step += random.randrange(3)
+        log.append(Access(step, random.choice("ab"), random.randrange(6), None, False, random.random() < 0.3))
+    assert list(hindsight(iter(log), step + 2)) == list(drawn_in_python(log, step + 2))
+
+
+def test_hindsight_refuses_a_log_that_goes_back_or_beyond_its_end() -> None:
+    log = [Access(3, "a", 1, None, False), Access(2, "a", 1, None, False)]
+    for given, end in ((log, 5), (log[:1], 2)):
+        with pytest.raises(ValueError, match="forward in time"):
+            list(hindsight(given, end))
 
 
 @pytest.mark.parametrize("budget,entries,spare,history", [(7, 4, 0.25, 3), (0, 1, 0.0, 0), (30, 5, 0.0, 100)])
