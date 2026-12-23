@@ -1,0 +1,40 @@
+"""
+An expert library as a host names it, and what the host asks of several of them together.
+"""
+
+# Why experts could not be asked, or why their answers cannot be taken.
+error EpisodeError:
+    InvalidContract
+    InvalidObservation
+    Unavailable
+    InvalidResponse
+    ReleaseFailed
+    UnsupportedWitness
+    ResourceLimit
+    InvocationLimit
+    PriceLimit
+
+module Experts:
+    public:
+        # An expert that takes one type and gives one. Types are handles the caller gives: equal handles name the same
+        # type, and a handle is never negative.
+        struct Expert:
+            library: cstr
+            input_type: i64
+            output_type: i64
+            cost: i64
+
+        # What is asked: from one type to another, for at most `budget` in all, with answers of at most `capacity` bytes
+        # that their expert holds right with at least `confidence`.
+        struct Episode:
+            input_type: i64
+            output_type: i64
+            budget: i64
+            confidence: f64
+            capacity: i64
+
+        # What was paid, how many experts were asked, and how many cases were answered.
+        struct Outcome:
+            spent: i64
+            attempts: i64
+            accepted: i64

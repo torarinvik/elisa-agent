@@ -2,22 +2,9 @@
 What a `Kernel` holds (THEORY §20, §31.6; lean/NCA/Execution): its experts, and scopes to plan in. A scope has a planner of its
 own and finds only the experts that were entered into it, in the order in which they were. The first is the shared one.
 """
-include "./plan_programs.elisa.inc"
+include "./kernel_plans.elisa.inc"
 include "./byte_messages.elisa.inc"
-
-const enum ExpertKind of u8:
-    Library
-    # Part of the program.
-    Own
-    # Gives back what it is given, under a wider type.
-    Refinement
-
-struct KernelExpert:
-    kind: ExpertKind
-    cost: f64
-    # Where its description begins and ends among all.
-    first: i64
-    stop: i64
+include "../caching/named_places.elisa.inc"
 
 struct KernelScope:
     planner: mutable PlannerState
@@ -27,17 +14,12 @@ struct KernelScope:
     # Which of the kernel's plans each plan of the planner is.
     places: mutable NumberMap
 
-# A plan that was found, ready to run, and the kernel's number of each of its experts.
-struct KernelPlan:
-    # The scope whose planner found it and numbered its types.
-    scope: i64
-    program: PlanProgram
-    experts: darray[ExpertNumber]
-
 struct KernelState:
     scopes: mutable darray[KernelScope]
     experts: mutable darray[KernelExpert]
     plans: mutable darray[KernelPlan]
+    # The kernel's number of each type, which all scopes share.
+    types: mutable NamedPlaces
     # The descriptions as the libraries gave them.
     manifests: mutable darray[u8]
     ports: mutable PortTable
@@ -76,21 +58,42 @@ module KernelLibrary:
                 terms: terms[0]
                 error _: raise KernelError.Type(place)
 
-        # The planner's number of a type that is given to a plan. No plan starts from one that no goal has named.
-        def given_type(state: KernelState&, scope: i64, name: sview) -> i64 error[KernelError] can[Abort.Panic]:
-            get RoutePlans::known(&state.scopes[scope].planner, name) else raise KernelError.Input
+        # The kernel's number of a type that is given to a plan. No plan starts from one that no goal has named.
+        def given_type(state: KernelState&, name: sview) -> i64 error[KernelError] can[Abort.Panic]:
+            number: i64 = Places::of(&state.types, name[:])
+            number if number >= 0 else raise KernelError.Input
 
-        # Keeps a plan of the planner's, once, ready to run.
-        def kept(state: mutable KernelState&, scope: i64, found: i64) -> Kernels::PlanNumber can[Memory.Allocate, Abort.Panic]:
+        def type_number(state: mutable KernelState&, name: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            number: i64 = Places::of(&state.types, name)
+            number if number >= 0 else (Places::entered(&state.types, name) can Global{Read,Write})
+
+        # Keeps a plan of a scope's planner, once, ready to run.
+        def kept(state: mutable KernelState&, scope: i64, found: i64) -> Kernels::PlanNumber can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             if not NumberMaps::holds(&state.scopes[scope].places, found):
                 NumberMaps::put(&state.scopes[scope].places, found, state.plans.count.i64())
-                program: PlanProgram = PlanPrograms::of(&state.scopes[scope].planner, found)
-                state.plans.push(KernelPlan{scope: scope, program: program, experts: [state.scopes[scope].members[rule] for rule in program.rules]})
+                program: PlanProgram = with_kernel_types(state, scope, PlanPrograms::of(&state.scopes[scope].planner, found)) can Global{Read,Write}
+                numbers: darray[ExpertNumber] = [state.scopes[scope].members[rule] for rule in program.rules]
+                state.plans.push(KernelPlans::of(program, numbers, state.experts[:], state.plans[:]))
             Kernels::PlanNumber{number: NumberMaps::found(&state.scopes[scope].places, found, -1)}
+
+        # The program with the kernel's numbers for its types in place of the planner's.
+        def with_kernel_types(state: mutable KernelState&, scope: i64, program: mutable PlanProgram) -> PlanProgram can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            for place in 0..<program.nodes.count / 6 |state, program| -> program:
+                program.nodes[6 * place + 1] <- kernel_type(state, scope, program.nodes[6 * place + 1]) can Global{Read,Write}
+                # A map names the type of its elements too.
+                if program.nodes[6 * place] == 1:
+                    program.nodes[6 * place + 2] <- kernel_type(state, scope, program.nodes[6 * place + 2]) can Global{Read,Write}
+
+        def kernel_type(state: mutable KernelState&, scope: i64, term: i64) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            nothing: i64[1] = [0]
+            name: darray[u8] = TypeTerms::spelling(&state.scopes[scope].planner.search.tables.types, term, nothing[0:0])
+            type_number(state, name[:]) can Global{Read,Write}
 
         def goal_of(state: mutable KernelState&, scope: i64, wanted: Kernels::Goal) -> Goal error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             _ = try (terms_of(state, scope, wanted.inputs) can Global{Read,Write})
             _ = try (term(state, scope, wanted.output, wanted.inputs.len) can Global{Read,Write})
+            for input in wanted.inputs |state|:
+                _ = type_number(state, input[:]) can Global{Read,Write}
             catch (RoutePlans::spelled(&state.scopes[scope].planner, wanted.inputs, wanted.output[:], state.terms.depth, wanted.required) can Global{Read,Write}):
                 goal: goal
                 error _: raise KernelError.Input
@@ -102,9 +105,9 @@ module KernelLibrary:
 
         # Refuses a plan with an expert that no library runs.
         def in_libraries(state: KernelState&, plan: Kernels::PlanNumber) -> void error[KernelError] can[Abort.Panic]:
-            raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
-            for expert in state.plans[plan.number].experts:
-                raise KernelError.Own(expert) if state.experts[expert.number].kind == ExpertKind.Own
+            raise KernelError.Unknown if not has_plan(state, plan)
+            for expert in state.plans[plan.number].table.experts:
+                raise KernelError.Own(expert) if state.experts[expert.number].kind is ExpertKind.Own
 
         # A description that holds together, as bytes.
         def encoded(manifest: ExpertManifest) -> darray[u8] error[ManifestError] can[Memory.Allocate, Abort.Panic]:
@@ -152,6 +155,8 @@ module KernelLibrary:
                 ExpertKind.Library: Answers.Host
                 ExpertKind.Own: own
                 ExpertKind.Refinement: Answers.Input
+                # Its plan runs in its place, so nobody is asked.
+                ExpertKind.Plan(_, _): Answers.Host
 
         def unopened(allowed: Allowance) -> PlanRun error[KernelError] can[Memory.Allocate]:
             catch PlanRuns::empty(allowed, false):
@@ -162,16 +167,22 @@ module KernelLibrary:
         def run_of(state: KernelState&, plan: KernelPlan&, types: view[i64], allowed: Allowance) -> PlanRun error[KernelError] can[Memory.Allocate, Abort.Panic]:
             raise KernelError.Allowance if not Spending::sound(allowed)
             run: mutable PlanRun = try unopened(allowed)
-            # No expert says what it reads, weighs a question or is a plan itself.
-            columns: darray[i64] = [0 - (place % 2).i64() for place in 0..<2 * plan.experts.count]
-            costs: darray[f64] = [state.experts[expert.number].cost for expert in plan.experts]
-            catch PlanRuns::opened(&run, PlanColumns{nodes: plan.program.nodes[:], links: plan.program.links[:], experts: columns[:], costs: costs[:]}, plan.program.root, types, false):
-                _: run
+            # No expert says what it reads or weighs a question.
+            columns: darray[i64] = [plan.table.inside[place / 2] if place % 2 == 1 else 0 for place in 0..<2 * plan.table.experts.count]
+            costs: darray[f64] = [state.experts[expert.number].cost for expert in plan.table.experts]
+            catch PlanRuns::opened(&run, PlanColumns{nodes: plan.table.nodes[:], links: plan.table.links[:], experts: columns[:], costs: costs[:]}, plan.root, types, false):
+                _: try within_allowances(state, plan, run)
                 error _: raise KernelError.Unknown
+
+        # The run in which each expert that is a plan may spend no more than its allowance.
+        def within_allowances(state: KernelState&, plan: KernelPlan&, run: mutable PlanRun) -> PlanRun error[KernelError] can[Abort.Panic]:
+            for place, expert in plan.table.experts.enumerate() |run| -> run:
+                if state.experts[expert.number].kind is ExpertKind.Plan(_, limit):
+                    try PlanRuns::limited(&run, place.i64(), limit) else raise KernelError.Allowance
 
         # The run of a plan on what has these types.
         def run_begun(state: KernelState&, plan: KernelPlan&, names: view[sview], allowed: Allowance) -> PlanRun error[KernelError] can[Memory.Allocate, Abort.Panic]:
-            types: darray[i64] = [try given_type(state, plan.scope, name) for name in names]
+            types: darray[i64] = [try given_type(state, name) for name in names]
             try run_of(state, plan, types[:], allowed)
 
         def reference_of(manifest: ExpertManifest&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
@@ -219,10 +230,10 @@ module KernelLibrary:
             run: mutable PlanRun =
                 names: darray[sview] = [value.type_name for value in given]
                 try run_begun(state, plan, names[:], allowed)
-            store: mutable ByteMessages = try (store_of(state, plan.experts[:], given) can Global{Read,Write})
+            store: mutable ByteMessages = try (store_of(state, plan.table.experts[:], given) can Global{Read,Write})
             most: i64 = run.spending.calls
-            by: darray[Answers] = answering(state, plan.experts[:], Answers.Follower)
-            catch Native::ended_with(&run, plan.experts[:], by[:], &store):
+            by: darray[Answers] = answering(state, plan.table.experts[:], Answers.Follower)
+            catch Native::ended_with(&run, plan.table.experts[:], by[:], &store):
                 bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: store.confidence, calls: most - run.spending.calls, cost: run.spending.paid})
                 error reason: Kernels::Attempt.Stopped(failed_at(reason), most - run.spending.calls, run.spending.paid)
 
@@ -233,15 +244,15 @@ module KernelLibrary:
                 try run_begun(state, plan, names[:], allowed)
             most: i64 = run.spending.calls
             messages: darray[ValueNumber] = [each.message for each in given]
-            by: darray[Answers] = answering(state, plan.experts[:], Answers.Host)
-            catch HostedRuns::message(&run, plan.experts[:], by[:], messages[:]):
+            by: darray[Answers] = answering(state, plan.table.experts[:], Answers.Host)
+            catch HostedRuns::message(&run, plan.table.experts[:], by[:], messages[:]):
                 message: Kernels::HostedAttempt.Answered(Kernels::HostedAnswer{message: message, calls: most - run.spending.calls, cost: run.spending.paid})
                 error reason: Kernels::HostedAttempt.Stopped(failed_at(reason), most - run.spending.calls, run.spending.paid)
 
         # The number of a plan that may run with these effects.
         def admitted(state: KernelState&, plan: Kernels::PlanNumber, granted: Kernels::Granted) -> i64 error[KernelError] can[Memory.Allocate, Abort.Panic]:
-            raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
-            try permitted(state, state.plans[plan.number].experts[:], granted)
+            raise KernelError.Unknown if not has_plan(state, plan)
+            try permitted(state, KernelPlans::asked(&state.plans[plan.number]), granted)
             plan.number
 
         def admitted_and_answered(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
@@ -260,7 +271,7 @@ module KernelLibrary:
 
     public:
         def nothing(terms: Kernels::KernelTerms) -> KernelState can[Memory.Allocate, Abort.Panic]:
-            KernelState{scopes: [empty_scope()], experts: [], plans: [], manifests: [], ports: PortTable{paths: [], path_starts: [], versions: [], capacities: []}, terms: terms}
+            KernelState{scopes: [empty_scope()], experts: [], plans: [], types: Places::none(), manifests: [], ports: PortTable{paths: [], path_starts: [], versions: [], capacities: []}, terms: terms}
 
         def has_scope(state: KernelState&, scope: i64) -> bool:
             scope >= 0 and scope < state.scopes.count.i64()
@@ -312,12 +323,36 @@ module KernelLibrary:
         def refinement_installed(state: mutable KernelState&, scope: i64, refinement: Kernels::Refinement) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             try (without_library(state, scope, ExpertKind.Refinement, manifest_of(refinement.identity, refinement.version, [refinement.input], refinement.output, 0.0, [])) can Global{Read,Write})
 
+        # Adds an expert that is a plan of the kernel.
+        def plan_installed(state: mutable KernelState&, scope: i64, plan: Kernels::PlanNumber, expert: Kernels::PlanExpert) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            raise KernelError.Unknown if not has_plan(state, plan)
+            raise KernelError.Allowance if not Spending::sound(expert.allowed)
+            _ =
+                inputs: darray[i64] = [try given_type(state, input) for input in expert.inputs]
+                raise KernelError.Input if not KernelPlans::takes(&state.plans[plan.number], inputs[:], try given_type(state, expert.output))
+            described: ExpertManifest = manifest_of(expert.identity, expert.version, expert.inputs, expert.output, price(state, plan, expert.length), effects(state, plan))
+            try (without_library(state, scope, ExpertKind.Plan(plan.number, expert.allowed), described) can Global{Read,Write})
+
+        def has_plan(state: KernelState&, plan: Kernels::PlanNumber) -> bool:
+            plan.number >= 0 and plan.number < state.plans.count.i64()
+
+        def price(state: KernelState&, plan: Kernels::PlanNumber, length: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            requires has_plan(state, plan)
+            KernelPlans::price(&state.plans[plan.number], state.experts[:], length)
+
+        # What the experts of a plan do together, or null where one of them does not say.
+        def effects[@storage](state: KernelState& @storage, plan: Kernels::PlanNumber) -> darray[sview]? @storage can[Memory.Allocate, Abort.Panic]:
+            requires has_plan(state, plan)
+            for expert in KernelPlans::asked(&state.plans[plan.number]) |united: darray[sview] = []| -> united:
+                for effect in get manifest(state, expert).effects else return null |united|:
+                    united.push(effect) if not (any kept in united where kept == effect)
+
         # The plan for a goal, or null where the experts lead to none.
         def planned(state: mutable KernelState&, scope: i64, wanted: Kernels::Goal) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             goal: Goal = try (goal_of(state, scope, wanted) can Global{Read,Write})
             nobody: i64[1] = [0]
             catch Resolving::resolved(&state.scopes[scope].planner, goal, Resolving::nobody(), nobody[0:0]):
-                found: kept(state, scope, found.plan) if found.plan >= 0 else null
+                found: (kept(state, scope, found.plan) can Global{Read,Write}) if found.plan >= 0 else null
                 error reason: raise refused(reason)
 
         # Runs a plan for a host that has these messages.

@@ -35,9 +35,23 @@ take turns to ask experts. Any thread may set `cancelled`, atomically. It is loo
 cancelled run answers 33 after at most one more, and can be run again. `turn` runs on the calling thread
 and may call the library, but not with the same loop. An expert must not call this library.
 
+Installed parameters. Some experts take parameters from the host for the stream of a route. `fitted_revision` receives the
+revision that a route has now, 1 before any was installed, or answers 37 where a route takes none. `install` gives the
+stream other parameters in place of revision `expected`, or with none, once after each such change, those it had
+before. `review` asks an expert that revises itself for the revision after `expected`. `fresh` and `retained` are your
+verdicts, 1 or 0, on new and on old cases, and both have to be 1. `revision` receives the new revision. Both answer 36
+while the stream has more to answer, and 37 where nothing changed because the verdicts, the revision or the expert say no.
+Parameters are kept among the loop's numbers. Where these do not fit in `numbers`, `install` answers 7, writes the
+count needed to `size` and changes nothing: copy the loop to a longer array and install again.
+
+A loop saved by an earlier version of this library is read, and written in the present format, which takes 4 numbers
+more for each route. Where `numbers` has only the old length, a step, a run and a reset answer 7 and change nothing:
+copy the loop to arrays of the size that `elisa_agent_loop_measure` tells, and call again.
+
 A store's file grows with every step. To bound it, its only writer may write `elisa_agent_store_compact`
 to a new file and rename that over the store, between steps or in `turn`.
 """
+include "../../public/live/loop_types.elisa"
 include "../../live/cells.elisa.inc"
 include "../library_turns.elisa.inc"
 
@@ -63,13 +77,22 @@ module LoopInterface:
         const Memory: i32 = 32
         const Cancelled: i32 = 33
         const Closing: i32 = 34
+        const Waiting: i32 = 36
+        const Refused: i32 = 37
 
-        def refused(reason: LiveError) -> i32:
+        def refused(reason: LoopError) -> i32:
             match reason:
-                LiveError.Configuration: Configuration
-                LiveError.Folder: Folder
-                LiveError.Memory: Memory
-                LiveError.Step: Shape
+                LoopError.Input(_): Configuration
+                LoopError.Output(_): Configuration
+                LoopError.SameName(_): Configuration
+                LoopError.Budget: Configuration
+                LoopError.Confidence: Configuration
+                LoopError.Competing(_): Configuration
+                LoopError.Folder: Folder
+                LoopError.Memory: Memory
+                LoopError.Step: Shape
+                LoopError.Version: Shape
+                LoopError.Damaged: Shape
 
         def requested(flag: u32&?) -> bool can[Unsafe.PointerCast]:
             place: u32& = get flag else return false
@@ -77,7 +100,7 @@ module LoopInterface:
 
         # One step of a loop at rest. What the step allocates is freed when it ends, so a run of any length
         # takes no more memory than its longest step.
-        def stepped(numbers: mutable view[u64], bytes: mutable view[u8], sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> void error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def stepped(numbers: mutable view[u64], bytes: mutable view[u8], sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> void error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             loop: LiveLoop = try LoopCells::woken(numbers, bytes)
             LibraryTurns::begun() can Global{Read,Write}
             catch (Live::stepped(loop, sizes, entries, lengths, answers) can Global{Read,Write}):
@@ -88,11 +111,27 @@ module LoopInterface:
                     LibraryTurns::ended() can Global{Read,Write}
                     raise reason
 
-        def opened(folder: cstr, inputs: view[ElisaAgentInput], outputs: view[ElisaAgentOutput], terms: LiveTerms, memory: cstr, stream_bytes: u64) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            given: darray[LiveInput] = [LiveInput{name: input.name[:], type_name: input.type_name[:], retention: input.retention} for input in inputs]
-            taken: darray[LiveOutput] = [LiveOutput{name: output.name[:], type_name: output.type_name[:], capacity: output.capacity} for output in outputs]
+        # Whether cells of an older format are too few for the present one, which a call would write them in.
+        def outgrown(numbers: view[u64], bytes: view[u8]) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if not LoopCells::is_older(numbers)
+            catch LoopCells::woken(numbers, bytes):
+                loop: LoopCells::measured(&loop).numbers > numbers.len
+                # The call itself says what is wrong with them.
+                error _: false
+
+        # 0 keeps an entry for ever. A negative number is no number of steps, and `opened` refuses the input for it.
+        def kept_for(retention: i64) -> u64?:
+            null if retention == 0 else retention.u64()
+
+        # A negative number is no room, and `opened` refuses the output for it.
+        def room_of(capacity: i64) -> usize:
+            capacity.usize() if capacity > 0 else 0
+
+        def opened(folder: cstr, inputs: view[ElisaAgentInput], outputs: view[ElisaAgentOutput], terms: LoopTerms, memory: cstr) -> LiveLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            given: darray[LoopInput] = [LoopInput{name: input.name[:], type_name: input.type_name[:], retention: kept_for(input.retention)} for input in inputs]
+            taken: darray[LoopOutput] = [LoopOutput{name: output.name[:], type_name: output.type_name[:], capacity: room_of(output.capacity)} for output in outputs]
             LibraryTurns::begun() can Global{Read,Write}
-            catch (Live::opened(folder, &given, &taken, terms, memory if memory[:].len > 0 else null, stream_bytes.usize()) can Global{Read,Write}):
+            catch (Live::opened(folder, &given, &taken, terms, memory if memory[:].len > 0 else null) can Global{Read,Write}):
                 loop:
                     LibraryTurns::ended() can Global{Read,Write}
                     loop
@@ -101,13 +140,41 @@ module LoopInterface:
                     raise reason
 
         # Take turns until `turns` are taken, the host ends the run or another thread cancels it.
-        def ran(numbers: mutable view[u64], bytes: mutable view[u8], turns: u64, turn: void&, context: void&?, cancelled: u32&?, taken: mutable view[u64], sizes: mutable view[i64], entries: mutable view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise LiveError.Step if sizes.len == 0 or entries.len == 0 or lengths.len == 0 or answers.len == 0
+        def ran(numbers: mutable view[u64], bytes: mutable view[u8], turns: u64, turn: void&, context: void&?, cancelled: u32&?, taken: mutable view[u64], sizes: mutable view[i64], entries: mutable view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise LoopError.Step if sizes.len == 0 or entries.len == 0 or lengths.len == 0 or answers.len == 0
             while taken[0] < turns |numbers, bytes, taken, sizes, entries, lengths, answers| -> Success:
                 return Cancelled if requested(cancelled)
                 break if turn.call_as[fn(void&?, u64, i64&, u8&, mutable i64&, mutable u8&) -> i32](context, (try LoopCells::header_of(numbers)).steps, &lengths[0], &answers[0], &sizes[0], &entries[0]) != 0
                 try stepped(numbers, bytes, sizes, entries, lengths, answers) can Global{Read,Write}
                 taken[0] <- taken[0] + 1
+
+        # Review a route's stream, or with a proposal install it. The loop at rest changes only as a whole.
+        def changed(numbers: mutable view[u64], bytes: mutable view[u8], route: u64, expected: u64, fresh: u32, retained: u32, proposal: view[f64]?, revision: mutable view[u64], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Shape if revision.len != 1 or size.len != 1
+            catch LoopCells::woken(numbers, bytes):
+                woken:
+                    return Shape if route >= woken.streams.count.u64()
+                    loop: mutable LiveLoop = woken
+                    LibraryTurns::begun() can Global{Read,Write}
+                    came: Reviewed = |loop|
+                        if proposal is parameters:
+                            Live::install(&loop, route.usize(), expected, fresh != 0, retained != 0, parameters) can Global{Read,Write}
+                        else:
+                            Live::review(&loop, route.usize(), expected, fresh != 0, retained != 0) can Global{Read,Write}
+                    LibraryTurns::ended() can Global{Read,Write}
+                    match came:
+                        Reviewed.Refused: Refused
+                        Reviewed.Waiting: Waiting
+                        Reviewed.Installed(number): settled(&loop, numbers, bytes, number, revision, size)
+                error reason: refused(reason)
+
+        def settled(loop: LiveLoop&, numbers: mutable view[u64], bytes: mutable view[u8], number: u64, revision: mutable view[u64], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            size[0] <- LoopCells::measured(loop).numbers.u64()
+            return Small if size[0] > numbers.len.u64()
+            revision[0] <- number
+            catch LoopCells::kept(loop, numbers, bytes):
+                _: Success
+                error reason: refused(reason)
 
     public:
         # Keep at most `limit` expert libraries open between calls, closing the others now.
@@ -131,7 +198,7 @@ module LoopInterface:
         # `size` receives the numbers and bytes the loop takes, its routes and the bytes of its answers.
         def open(folder: cstr, inputs: view[ElisaAgentInput], outputs: view[ElisaAgentOutput], budget: i64, confidence: f64, memory: cstr, stream_bytes: u64, numbers: mutable view[u64], bytes: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if size.len != 4
-            catch (opened(folder, inputs, outputs, LiveTerms{budget: budget, confidence: confidence}, memory, stream_bytes) can Global{Read,Write}):
+            catch (opened(folder, inputs, outputs, LoopTerms{budget: budget, confidence: confidence, stream_bytes: stream_bytes.usize()}, memory) can Global{Read,Write}):
                 loop:
                     needed: LoopSize = LoopCells::measured(&loop)
                     size[0] <- needed.numbers.u64()
@@ -158,6 +225,7 @@ module LoopInterface:
                     refused(reason)
 
         def step(numbers: mutable view[u64], bytes: mutable view[u8], sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Small if outgrown(numbers, bytes)
             catch (stepped(numbers, bytes, sizes, entries, lengths, answers) can Global{Read,Write}):
                 _: Success
                 error reason: refused(reason)
@@ -165,12 +233,14 @@ module LoopInterface:
         def run(numbers: mutable view[u64], bytes: mutable view[u8], turns: u64, turn: void&, context: void&?, cancelled: u32&?, taken: mutable view[u64], sizes: mutable view[i64], entries: mutable view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if taken.len != 1
             taken[0] <- 0
+            return Small if outgrown(numbers, bytes)
             catch (ran(numbers, bytes, turns, turn, context, cancelled, taken, sizes, entries, lengths, answers) can Global{Read,Write}):
                 status: status
                 error reason: refused(reason)
 
         # Forget the answers before and the suspended streams. The store and its clock stay.
         def reset(numbers: mutable view[u64], bytes: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Small if outgrown(numbers, bytes)
             catch LoopCells::woken(numbers, bytes):
                 loop:
                     rested: LiveLoop = Live::reset(loop)
@@ -179,6 +249,36 @@ module LoopInterface:
                         error reason: refused(reason)
                 error reason:
                     refused(reason)
+
+        # `size` receives the numbers and bytes that the loop takes in the present format.
+        def measure(numbers: view[u64], bytes: view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if size.len != 2
+            catch LoopCells::woken(numbers, bytes):
+                loop:
+                    needed: LoopSize = LoopCells::measured(&loop)
+                    size[0] <- needed.numbers.u64()
+                    size[1] <- needed.bytes.u64()
+                    Success
+                error reason: refused(reason)
+
+        # The revision of the parameters of a route's stream.
+        def fitted(numbers: view[u64], bytes: view[u8], route: u64, revision: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if revision.len != 1
+            catch LoopCells::woken(numbers, bytes):
+                loop:
+                    return Shape if route >= loop.streams.count.u64()
+                    return Refused if not loop.streams[route.usize()].fitted
+                    revision[0] <- loop.streams[route.usize()].parameters.revision
+                    Success
+                error reason: refused(reason)
+
+        def review(numbers: mutable view[u64], bytes: mutable view[u8], route: u64, expected: u64, fresh: u32, retained: u32, revision: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            # A review changes no parameters, so what a loop at rest takes stays as it was.
+            size: mutable u64[1] = []
+            changed(numbers, bytes, route, expected, fresh, retained, null, revision, size[:]) can Global{Read,Write}
+
+        def install(numbers: mutable view[u64], bytes: mutable view[u8], route: u64, expected: u64, fresh: u32, retained: u32, proposal: view[f64], revision: mutable view[u64], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            changed(numbers, bytes, route, expected, fresh, retained, proposal, revision, size) can Global{Read,Write}
 
 export type ElisaAgentInput
 export type ElisaAgentOutput
@@ -189,3 +289,7 @@ export fn elisa_agent_loop_routes(numbers: view[u64], bytes: view[u8], places: m
 export fn elisa_agent_loop_step(numbers: mutable view[u64], bytes: mutable view[u8], sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 = LoopInterface::step
 export fn elisa_agent_loop_run(numbers: mutable view[u64], bytes: mutable view[u8], turns: u64, turn: void&, context: void&?, cancelled: u32&?, taken: mutable view[u64], sizes: mutable view[i64], entries: mutable view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 = LoopInterface::run
 export fn elisa_agent_loop_reset(numbers: mutable view[u64], bytes: mutable view[u8]) -> i32 = LoopInterface::reset
+export fn elisa_agent_loop_measure(numbers: view[u64], bytes: view[u8], size: mutable view[u64]) -> i32 = LoopInterface::measure
+export fn elisa_agent_loop_fitted_revision(numbers: view[u64], bytes: view[u8], route: u64, revision: mutable view[u64]) -> i32 = LoopInterface::fitted
+export fn elisa_agent_loop_review(numbers: mutable view[u64], bytes: mutable view[u8], route: u64, expected: u64, fresh: u32, retained: u32, revision: mutable view[u64]) -> i32 = LoopInterface::review
+export fn elisa_agent_loop_install(numbers: mutable view[u64], bytes: mutable view[u8], route: u64, expected: u64, fresh: u32, retained: u32, proposal: view[f64], revision: mutable view[u64], size: mutable view[u64]) -> i32 = LoopInterface::install

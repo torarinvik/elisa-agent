@@ -32,7 +32,7 @@ import math
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Final, NamedTuple, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -188,34 +188,22 @@ class Chooser:
 
     def offers(self, memory: WorkingMemory) -> list[tuple[str, float]]:
         """The names of the experts offered in a situation and the chance of each, the likeliest for its cost first."""
-        ranked = self._ranked(memory)
-        return list(zip(ranked.names, ranked.chances))[:self.count]
+        names, chances, costs = self._experts_for(memory)
+        order = self._kernel.ranked(array("d", chances), array("d", costs))[:self.count]
+        return [(names[place], chances[place]) for place in order]
 
-    def _ranked(self, memory: WorkingMemory) -> _Offers:
+    def _experts_for(self, memory: WorkingMemory) -> tuple[tuple[str, ...], tuple[float, ...], tuple[float, ...]]:
+        """The experts that a situation allows as they come, the chance of each and what it costs. The kernel asks this."""
         fits = self.experts if self.fits is None else self.fits(memory)
-        names = [name for name in fits if name in self.experts]
-        chances = self.ordering.chances(memory, names)
-        costs = [self.experts[name].cost for name in names]
-        order = self._kernel.ranked(array("d", chances), array("d", costs))
-        return _Offers([names[place] for place in order], array("d", [chances[place] for place in order]),
-                       array("d", [costs[place] for place in order]))
+        names = tuple(filter(self.experts.__contains__, fits))
+        return names, tuple(self.ordering.chances(memory, list(names))), tuple([self.experts[name].cost for name in names])
 
-    def _explored(self, memory: WorkingMemory) -> tuple[_Offers, _Proposal | None]:
-        """The experts offered, with any proposed promotion pending budget admission."""
-        ranked = self._ranked(memory)
-        names, chances, costs = ranked
-        if self.exploring is None or len(names) < 2:
-            return ranked.first(self.count), None
-        terms, saved = array("d", bytes(40 * len(names))), array("d", bytes(8 * len(names)))
-        self._kernel.out_of_turn(chances, costs, terms, saved)
-        taken = self.exploring.weigh(names, terms, lambda place: Offer(names[place], usefulness=terms[5 * place]))
-        if taken is None:
-            return ranked.first(self.count), None
-        place = names.index(taken.offer.name)
-        proposal = _Proposal(self.exploring, taken, saved[place], costs[place], place > 0)
-        for column in ranked:
-            column.insert(0, column.pop(place))
-        return ranked.first(self.count), proposal
+    def _weighed(self, names: list[str], worths: list[float]) -> tuple[tuple[Exploring, Taken], int] | None:
+        """Which expert to ask first by its worth so, if any. The kernel asks this."""
+        if self.exploring is None:
+            return None
+        taken = self.exploring.propose(map(Offer, names, worths))
+        return None if taken is None else ((self.exploring, taken), names.index(taken.offer.name))
 
     def judge(self, choice: Choice, thought: Thought, paid: float) -> tuple[str, ...] | None:
         """Take in what the step's output was paid, and say which expert it came from, if any did, after the
@@ -224,11 +212,7 @@ class Chooser:
         counts, what it was paid above what steps are usually paid; and its own cost lost otherwise."""
         if not 0.0 <= paid <= 1.0:
             raise ValueError("payment must lie between zero and one")
-        for index, (_, out_of_turn) in enumerate(choice.explored):
-            share = paid if thought.out is not None and index in choice._credit else 0.0
-            weighing = out_of_turn.exploring.weighing
-            out_of_turn.exploring.paid(out_of_turn.taken, self._kernel.found_worth(
-                self._pay, share, out_of_turn.saved, out_of_turn.cost, weighing.opportunities))
+        self._kernel.judge_choice(choice._step, choice._host, self._pay, paid, thought.out is not None)
         if self.exploring is not None and thought.out is not None:
             self._kernel.judge_step(self._pay, paid)
         if thought.out is None or choice.held is None:
@@ -238,120 +222,69 @@ class Chooser:
         return choice.held
 
 
-@dataclass(frozen=True)
-class _Proposal:
-    """The first offer of a branch, pending admission by the thinking budget."""
-
-    exploring: Exploring
-    taken: Taken
-    saved: float
-    cost: float
-    promoted: bool
-
-
-class _Offers(NamedTuple):
-    """The experts offered, in the order of asking, the chance of each and what it costs."""
-
-    names: list[str]
-    chances: array[float]
-    costs: array[float]
-
-    def first(self, count: int | None) -> _Offers:
-        return _Offers(*(column[:count] for column in self))
-
-
 class Choice:
     """The experts to ask at one step, the likeliest for its cost first, among them those that routers lead to.
 
     Each time it is gone through it begins afresh. ``asked`` lists what was asked, in that order, each as the
     names of the routers that led to it and its own, and ``held`` is the last of them that gave hypotheses, which are
-    the ones the step holds. ``explored`` lists the experts asked out of their turn across all traversals of this step.
+    the ones the step holds. ``explored`` has those asked out of their turn across all traversals of this step.
     """
 
     def __init__(self, chooser: Chooser, memory: WorkingMemory) -> None:
         self.asked: list[tuple[str, ...]] = []
         self.held: tuple[str, ...] | None = None
-        self.explored: list[tuple[tuple[str, ...], _Proposal]] = []
-        self._credit: tuple[int, ...] = ()
         self._records: Records | None = None
         self._chooser, self._memory = chooser, memory
-        self._branches: list[_Branch] = []
-        self._numbers: dict[int | str, int] = {}
+        self._names: list[str] = []
+        self._situations: list[WorkingMemory] = []
+        self._choosers: list[Chooser] = []
+        # In the order in which the kernel reads them (`ChoiceHeld`).
+        self._host = self._names, {}, self._situations, {}, self._choosers, self.asked, []
         self._kernel = kernel()
-        self._line = self._kernel.open_line()
+        self._step = self._kernel.open_step()
+
+    @property
+    def explored(self) -> list[tuple[str, ...]]:
+        return list(map(self.asked.__getitem__, self._kernel.promoted_askings(self._step)))
 
     def __iter__(self) -> Iterator[Concept]:
-        self._kernel.clear_line(self._line)
-        self._branches, self._numbers = [], {}
-        self.lead(self._chooser, self._memory, (), 1.0)
-        while (turn := self._kernel.next_turn(self._line)[0])["branch"] >= 0:
-            branch, proposal = self._branches[turn["branch"]], None
-            if turn["check"]:
-                proposal = branch.proposal
-                if proposal is not None and not proposal.exploring.covers(proposal.taken):
-                    # Another branch spent a shared allowance while this one waited.
-                    self.lead(branch.chooser, branch.memory, branch.path, branch.chance, branch.credit)
-                    continue
-                if not self._kernel.take_turn(self._line, turn["branch"]):
-                    continue
-            yield _Asked(self, branch, branch.names[turn["place"]], turn["chance"], proposal)
+        self._kernel.restart_step(self._step)
+        self._lead(self._chooser, self._memory, -1)
+        while (turn := self._kernel.next_turn(self._step, self._host, self._chooser._pay))["branch"] >= 0:
+            yield _Asked(self, turn)
 
-    def lead(self, chooser: Chooser, memory: WorkingMemory, path: tuple[str, ...], chance: float,
-             credit: tuple[int, ...] = ()) -> None:
-        """Let the experts a chooser offers in a situation wait to be asked."""
-        offers, proposal = chooser._explored(memory)
-        self._branches.append(_Branch(chooser, memory, path, chance, offers.names, proposal, credit))
-        # The branches keep their memories, so that no two of them have one identity.
-        self._kernel.lead(self._line, chance, self._number(id(memory)), array("q", map(self._number, offers.names)),
-                          offers.chances, offers.costs, proposal is not None)
-
-    def _number(self, label: int | str) -> int:
-        return self._numbers.setdefault(label, len(self._numbers))
-
-
-@dataclass
-class _Branch:
-    """What a router led to, or the first choice: the names of the experts offered there, in the order of asking."""
-
-    chooser: Chooser
-    memory: WorkingMemory
-    path: tuple[str, ...]
-    chance: float
-    names: list[str]
-    proposal: _Proposal | None
-    credit: tuple[int, ...]
+    def _lead(self, chooser: Chooser, memory: WorkingMemory, router: int) -> None:
+        """Let the experts a chooser offers in a situation wait to be asked, to whom a router led when it was asked."""
+        self._kernel.lead(self._step, self._host, self._chooser._pay, chooser, memory,
+                          -1 if chooser.count is None else chooser.count, router)
 
 
 class _Asked:
     """An expert of a choice, which notes that it was asked, follows where it leads if it is a router, and holds its
     chances to its record if not."""
 
-    def __init__(self, choice: Choice, branch: _Branch, name: str, chance: float,
-                 proposal: _Proposal | None) -> None:
-        self._proposal = proposal
-        self._choice, self._branch, self._path, self._chance = choice, branch, (*branch.path, name), chance
-        self._expert = branch.chooser.experts[name]
+    def __init__(self, choice: Choice, turn: dict[str, Any]) -> None:
+        self._choice, self._turn, branch = choice, turn, turn["branch"]
+        self._chooser = choice._choosers[choice._kernel.chooser_of(choice._step, branch)]
+        self._memory = choice._situations[choice._kernel.situation_of(choice._step, branch)]
+        self._name = choice._names[turn["expert"]]
+        self._expert = self._chooser.experts[self._name]
         self.cost = self._expert.cost
 
     def think(self, memory: WorkingMemory) -> Opinion:
-        choice, branch, records = self._choice, self._branch, self._branch.chooser.records
-        credit = branch.credit
-        if self._proposal is not None:
-            self._proposal.exploring.commit(self._proposal.taken)
-            if self._proposal.promoted:
-                credit = (*credit, len(choice.explored))
-                choice.explored.append((self._path, self._proposal))
-        choice.asked.append(self._path)
+        choice, records = self._choice, self._chooser.records
+        asking = choice._kernel.ask(choice._step, choice._host, choice._chooser._pay, self._turn)
         if isinstance(self._expert, Router):
-            routed = self._expert.route(branch.memory)
+            routed = self._expert.route(self._memory)
             if routed is not None:
-                choice.lead(routed.chooser, routed.memory, self._path, self._chance, credit)
+                choice._lead(routed.chooser, routed.memory, asking)
             return Opinion()
-        opinion = self._expert.think(branch.memory)
+        opinion = self._expert.think(self._memory)
         if opinion.chances is None:
             return opinion
-        choice.held, choice._credit, choice._records = self._path, credit, records
-        belief = 1.0 if records is None else records.belief(self._path[-1])
+        choice._kernel.hold(choice._step, asking)
+        choice.held, choice._records = choice.asked[asking], records
+        belief = 1.0 if records is None else records.belief(self._name)
         return opinion if belief == 1.0 else replace(opinion, chances=[belief * chance for chance in opinion.chances])
 
 

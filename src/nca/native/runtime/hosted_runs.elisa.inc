@@ -54,8 +54,8 @@ module HostedRuns:
             inputs: darray[ValueNumber] = messages(run, 6, numbers)
             match MessageHost.invoke(expert, inputs[:]):
                 Asked.Answered(message): message
-                Asked.Abstained: raise HostedError.Abstained(expert)
-                Asked.Failed: raise HostedError.Failed(expert)
+                Asked.Abstained: raise HostedError.Abstained(responsible(run, experts, expert))
+                Asked.Failed: raise HostedError.Failed(responsible(run, experts, expert))
 
         # The next element, or null where there is none.
         def next_element(run: PlanRun&, numbers: view[ValueNumber]) -> ValueNumber? error[HostedError] can[MessageHost, Abort.Panic]:
@@ -93,6 +93,10 @@ module HostedRuns:
             following.action <- try told(run, came, 0)
 
     public:
+        # The expert of the plan itself that stands for this one, which may be asked within the plan that another expert is.
+        def responsible(run: PlanRun&, experts: view[ExpertNumber], expert: ExpertNumber) -> ExpertNumber can[Abort.Panic]:
+            experts[place] if PlanRuns::outermost(run) is place else expert
+
         # Begins to follow a run opened with `PlanRuns`, for whose inputs the host has these messages.
         def begun(run: mutable PlanRun&, given: view[ValueNumber]) -> Following error[HostedError] can[Memory.Allocate, Abort.Panic]:
             action: i64 = try told(run, 0, 0)

@@ -78,9 +78,12 @@ module HostChoosers:
 
         def ask(chooser: mutable HostChooser&, expert: mutable view[i64], chance: mutable view[f64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
             return Shape if expert.len != 1 or chance.len != 1
-            asked: AskedTurn = StepChoosers::following(&chooser.state)
-            expert[0] <- asked.expert
-            chance[0] <- asked.chance if asked.expert >= 0 else 0.0
+            if StepChoosers::following(&chooser.state) is asked:
+                expert[0] <- asked.turn.expert
+                chance[0] <- asked.turn.chance
+            else:
+                expert[0] <- -1
+                chance[0] <- 0.0
             0
 
         def answered(chooser: mutable HostChooser&) -> f64 can[Abort.Panic]:

@@ -536,9 +536,11 @@ that keeps the messages, which handles the effect `MessageHost`, and
 `Kernels::run_with` also asks experts that are part of the program, which handles `OwnExperts`
 ([`public/own_experts.elisa`](src/nca/native/public/own_experts.elisa)); one plan may use both. `Kernels::scope` adds a set of
 experts of its own to plan with, which `enter` fills with experts that the kernel has. `Kernels::install_refinement` lets a
-value of one type count as one of a wider type. Every expert's effects are checked
-before any is asked. A run that stops raises why; `Kernels::attempt` also says how many experts it had asked and what they
-cost. Experts with slots and experts that ask questions are refused when they are installed.
+value of one type count as one of a wider type. `Kernels::install_plan` makes a plan an expert of its own, with an allowance
+each time it is asked; [`runtime/kernel_plans.elisa.inc`](src/nca/native/runtime/kernel_plans.elisa.inc) puts a plan together
+with all that it may come to. Every expert's effects are checked before any is asked. A run that stops raises why;
+`Kernels::attempt` also says how many experts it had asked and what they cost. Experts with slots and experts that ask
+questions are refused when they are installed.
 `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
 `HostedKernels` in [`public/hosted_kernel.elisa`](src/nca/native/public/hosted_kernel.elisa) runs the same plans for a program
@@ -785,6 +787,7 @@ are internal: they move and change without notice, and no package includes them.
 - [`native/public`](src/nca/native/public) holds sources that a program compiles into itself and shares
   with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later,
   `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back,
+  `episodes.elisa` (with `experts.elisa`), cases answered by the cheapest experts that can,
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
   `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
   many cases,
@@ -810,6 +813,8 @@ are internal: they move and change without notice, and no package includes them.
   `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
   `library_acquiring.elisa` has a learner from a shared library fit an expert and tests it on fresh cases.
   A program includes one as `learned/experts.elisa`.
+  [`public/live`](src/nca/native/public/live) has an agent stepped by its host (`live_loop.elisa`, with
+  `loop_types.elisa`).
   [`public/memory`](src/nca/native/public/memory) has how the pages of a memory were used (`uses.elisa`) and what a
   rule for keeping them should have foretold (`lessons.elisa`). `eviction.elisa` chooses which records leave a full
   memory and tells the evidence of each; the program answers for its store and its gates.
@@ -862,27 +867,36 @@ objects only; what it decodes is what the core checked.
 
 ### The live loop
 
-[`native/live/loop.elisa.inc`](src/nca/native/live/loop.elisa.inc) is the
+[`native/public/live/live_loop.elisa`](src/nca/native/public/live/live_loop.elisa) is the
 agent stepped by a host ([§94](theory/interface/94-live-loop.md)). A host is
 a native Elisa program outside the core that includes it; no Python runs in
-the loop. `Live::opened(folder, inputs, outputs, terms, memory)` takes the
-host's channels as `LiveInput{name, type_name, retention}` and
-`LiveOutput{name, type_name, capacity}`, finds the libraries in `folder`
-with `ExpertRegistry::discovered`, and builds one `LiveRoute` for each pair
+the loop. `AgentLoops::opened(folder, inputs, outputs, terms, memory)` takes the
+host's channels as `LoopInput{name, type_name, retention}` and
+`LoopOutput{name, type_name, capacity}`, finds the libraries in `folder`
+with `ExpertRegistry::discovered`, and keeps one `LoopRoute` for each pair
 of an input and an output that an eligible expert joins. `memory` is the
-path of an existing store of named channels, or nothing; the store's clock
-is where the count of steps resumes. `Live::stepped(loop, sizes, entries,
-lengths, answers)` takes one step: `sizes[i]` is the length of input `i`'s
+path of an existing store of named channels, or null; the store's clock
+is where the count of steps resumes. `AgentLoops::stepped(loop, sizes, entries,
+answers, bytes)` takes one step: `sizes[i]` is the length of input `i`'s
 entry in `entries`, or -1; the entries go to the store through
 `IndexedPages::advance_channels_encoded` with each input's retention as its
 limit; each ordinary route whose input has an entry is asked through
-`Native::advance`; and route `r`'s answer is left at
-`answers[route.offset:]` with its length in `lengths[r]`, nought where
-nothing was asked and `Live::Failed` where asking failed.
-`Live::answer_bytes` is the room `answers` needs. A refusal is a
-`LiveError`.
+`Native::advance`; and `answers[r]` says whether route `r` answered nothing,
+failed, or wrote so many bytes at its `offset` in `bytes`.
+`AgentLoops::answer_bytes` is the room `bytes` needs, and `AgentLoops::run`
+steps while an effect handler of the host, `LoopTurns`, fills in each step's
+entries. A refusal is a `LoopError`, which names the input, output or route it
+is about. The loop itself is in
+[`native/live`](src/nca/native/live/loop.elisa.inc), which the C calls
+`elisa_agent_loop_*` use as well.
 
-An optional sixth argument to `Live::opened` specifies private bytes per
+`AgentLoops::saved` gives a loop at rest as numbers and bytes, the same that C
+callers hold, and `resumed` a loop that answers the same turns with the same
+bytes. The present format is 2, which keeps the parameters installed in each
+stream; format 1, which had none, is still read. Evidence is not kept, since
+nobody judges a loop's answers and it is always nought.
+
+`LoopTerms.stream_bytes` specifies private bytes per
 streaming route. Zero keeps the synchronous ABI. A positive size enables
 `nca_stream_v1` where advertised alongside `nca_step_v1`. A streaming
 route needs one unambiguous implementation. Each step grants at most one
@@ -890,24 +904,24 @@ call within the declared cost budget. A pending route can run without an
 entry. Fresh input takes precedence. The expert controls interruption
 semantics. Invalid lengths, flags and confidences clear pending work and
 report failure. Below-threshold confidence discards output and state.
-`Live::reset` clears pending work, private bytes and previous answers
+`AgentLoops::reset` clears pending work, private bytes and previous answers
 while retaining the store and clock. Tests in `tests/native/live` exercise
 both paths. These checks assume cooperative native libraries that honor
 the buffer contract and bound their work. They do not prove timing or
 preempt a running call.
 
 An optional `nca_review_v1` entry lets a trusted controller request a
-resident transition through `Live::review` between steps. Pending work
+resident transition through `AgentLoops::review` between steps. Pending work
 defers it. The loop checks both review flags and installs the copied state
 only on the expected successor revision. The expert checks compatibility
 and its current revision. The controller owns evidence, candidate identity
 and session scoping. This call allocates and copies state outside normal
 stepping. It has no deadline guarantee and is never an input channel.
 
-For experts advertising both binary64 streaming entries, `Live::install`
+For experts advertising both binary64 streaming entries, `AgentLoops::install`
 checks the current revision and review flags, asks the expert to validate
 the proposed parameters and copies an accepted vector into the inactive
-slot. The single writer flips slots between steps. An empty proposal
+slot. The single writer flips slots between steps. A null proposal
 restores the previous slot once, including the original unmodified stream
 when applicable. Reset releases both vectors and starts again at revision
 one. A failed inference clears the continuation but retains its installed
@@ -4164,7 +4178,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `wholes.elisa` | `learning.wholes`: which parts of a whole are to blame, and choosers heard in turn |
 | `stored_values.elisa` | `value_codec`: values in the form in which they are stored, and the order of a table's entries |
 | `discovery.elisa` | `learning.discovery`, `learning.interfaces`: trees, corrections, choices among experts, bridges, heads, companions, quotients and the states of trees as a type, and what an expert made of others costs and may do (`public/combined_experts.elisa`) |
-| `choosing.elisa` | `choosing`, `exploring`: keys, the order of asking, offers weighed, the allowance for exploring and what to practise |
+| `choosing.elisa` | `choosing`, `exploring`: keys, the order of asking, offers weighed, the allowance for exploring and what to practise. `ChoiceSteps` (`choosing/choices.elisa.inc`) runs a step for `choosing.Chooser`, for Elisa programs and for C |
 | `hypotheses.elisa` | `exploring.hypotheses`: hypotheses and their entries, and the tests worth making. Python's equal values are one; `hypotheses/written.elisa.inc` numbers values for Elisa and C by what they are written as |
 | `results.elisa` | `cache.ResultCache`: which results of pure experts are kept within a limit, how often one is checked and which experts are refuted (§28.5, §32.3) |
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |

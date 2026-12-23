@@ -218,6 +218,8 @@ module AgentInterface:
                 33: "another thread cancelled the run"
                 35: "an expert was missing, or answered out of its contract"
                 34: "an expert library failed to close"
+                36: "the stream has more to answer first: ask again after the next step"
+                37: "nothing changed: a verdict, the revision or the expert says no"
                 90: "a model, a belief or an episode is malformed"
                 91: "the search would pass its budget"
                 92: "nothing in the model allows the evidence"

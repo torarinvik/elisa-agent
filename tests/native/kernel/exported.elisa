@@ -1,0 +1,151 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/kernel.elisa"
+
+"""
+A program whose Kernel has experts that are plans of its own. `added` gives one more than a byte and `halved` its half, or
+nothing where it is odd. They stand in an inner scope, and the shared one has only `both`, the plan from one to the other,
+and `twice`, which runs `both` on every element of a sequence and then sums up.
+"""
+
+struct Numbers:
+    added: ExpertNumber
+    halved: ExpertNumber
+    summed: ExpertNumber
+
+handler static Arithmetic(numbers: Numbers) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        computed(numbers, expert.number, inputs[0])
+
+def computed(numbers: Numbers, expert: i64, input: view[u8]) -> OwnAnswer can[Memory.Allocate, Abort.Panic]:
+    return OwnAnswer.Value([input[0] + 1], 0.75) if expert == numbers.added.number
+    # The elements stand behind their count and their lengths, each a byte.
+    return OwnAnswer.Value([(sum + input[8 + 9 * place + 8] for place in 0..<(input.len - 8) / 9 with sum: u8 = 0)], 1.0) if expert == numbers.summed.number
+    return OwnAnswer.Abstained if input[0] % 2 == 1
+    OwnAnswer.Value([input[0] / 2], 0.5)
+
+def own(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, identity: sview, input: sview, output: sview, cost: f64, effects: darray[sview]?) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity, version: "1", inputs: [input], output: output, cost: cost, effects: effects}, scope) can Global{Read,Write})
+
+def planned(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, input: sview, output: sview) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = [input]
+    nothing: i64[1] = [0]
+    try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: output, required: nothing[0:0]}, scope) can Global{Read,Write})
+
+def exported(kernel: mutable Kernel&, plan: Kernels::PlanNumber, identity: sview, input: sview, output: sview, allowed: Allowance, length: f64) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: identity, version: "1", inputs: [input], output: output, allowed: allowed, length: length}) can Global{Read,Write})
+
+def attempted(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber, name: sview, bytes: view[u8], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    given: Kernels::Value[1] = [Kernels::Value{type_name: name, bytes: bytes}]
+    can OwnExperts with Arithmetic(numbers):
+        return Kernels::attempt_with(kernel, plan, given[:], allowed, granted) can Global{Read,Write}
+
+# What came of a run in one number: its answer, 100 and the expert that abstained, or 200 where the calls ran out and 300
+# where the funds did. The calls and the cost have to be these.
+def outcome(attempt: Kernels::Attempt, calls: i64, cost: f64) -> i64 can[Abort.Panic]:
+    match attempt:
+        Kernels::Attempt.Answered(answer): answer.bytes[0].i64() if answer.calls == calls and answer.cost == cost and answer.confidence == 0.5 else -1
+        Kernels::Attempt.Stopped(reason, asked, paid): code(reason) if asked == calls and paid == cost else -2
+
+def code(reason: KernelError) -> i64:
+    match reason:
+        KernelError.Abstained(expert): 100 + expert.number
+        KernelError.Calls: 200
+        KernelError.Funds: 300
+        KernelError.Denied(expert): 400 + expert.number
+        _: -3
+
+# The experts of the inner scope and the one that sums up in the shared scope.
+def members(kernel: mutable Kernel&, inner: Kernels::ScopeNumber) -> Numbers error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    Numbers{added: try (own(kernel, inner, "example.added", "example.a", "example.b", 1.0, ["io"]) can Global{Read,Write}), halved: try (own(kernel, inner, "example.halved", "example.b", "example.c", 2.0, ["io", "random"]) can Global{Read,Write}), summed: try (own(kernel, Kernels::shared(), "example.summed", "seq[example.c]", "example.sum", 4.0, []) can Global{Read,Write})}
+
+# What a plan costs and does, by its own account and by that of an expert made of it.
+def described_right(kernel: Kernel&, plan: Kernels::PlanNumber, expert: ExpertNumber, cost: f64) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic]:
+    manifest: ExpertManifest = Kernels::manifest(kernel, expert)
+    (try Kernels::price(kernel, plan, 3.0)) == cost and manifest.costs.cost == cost and same_effects(try Kernels::effects(kernel, plan)) and same_effects(manifest.effects)
+
+def same_effects(effects: darray[sview]?) -> bool can[Abort.Panic]:
+    said: darray[sview] = get effects else return false
+    said.count == 2 and said[0] == "io" and said[1] == "random"
+
+def single_right(kernel: mutable Kernel&, numbers: Numbers, both: ExpertNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared(), "example.a", "example.c") can Global{Read,Write})) else return false
+    effects: sview[2] = ["io", "random"]
+    every: Kernels::Granted = Kernels::Granted.Everything
+    # 7 is answered with 4. For 8 the inner expert abstains, and the exported one is named.
+    tried: (byte: u8, allowed: Allowance, granted: Kernels::Granted, calls: i64, cost: f64, expected: i64)[6] = [
+        (7, Allowance{}, every, 2, 3.0, 4),
+        (8, Allowance{}, every, 2, 3.0, 100 + both.number),
+        (7, Allowance{calls: 1}, every, 1, 1.0, 200),
+        (7, Allowance{funds: 2.5}, every, 1, 1.0, 300),
+        (7, Allowance{}, Kernels::Granted.Only(effects[:]), 2, 3.0, 4),
+        (7, Allowance{}, Kernels::Granted.Only(effects[0:1]), 0, 0.0, 400 + both.number)]
+    for row in tried |right: bool = true| -> right:
+        bytes: u8[1] = [row.byte]
+        attempt: Kernels::Attempt = attempted(kernel, numbers, plan, "example.a", bytes[:], row.allowed, row.granted) can Global{Read,Write}
+        right <- right and outcome(attempt, row.calls, row.cost) == row.expected
+
+# Three elements, each through `both`, and their sum, within an expert whose plan may make so many calls each time.
+def nested(kernel: mutable Kernel&, numbers: Numbers, calls: i64?, identity: sview) -> i64 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    inner: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared(), "seq[example.a]", "example.sum") can Global{Read,Write})) else return -4
+    outer: Kernels::ScopeNumber = Kernels::scope(kernel)
+    _ = |kernel|
+        twice: ExpertNumber = try (exported(kernel, inner, identity, "seq[example.a]", "example.sum", Allowance{calls: calls}, 3.0) can Global{Read,Write})
+        return -5 if not (try described_right(kernel, inner, twice, 13.0))
+        try (Kernels::enter(kernel, outer, twice) can Global{Read,Write})
+    plan: Kernels::PlanNumber = get (try (planned(kernel, outer, "seq[example.a]", "example.sum") can Global{Read,Write})) else return -6
+    bytes: u8[35] = [3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0, 0, 9]
+    attempt: Kernels::Attempt = attempted(kernel, numbers, plan, "seq[example.a]", bytes[:], Allowance{}, Kernels::Granted.Everything) can Global{Read,Write}
+    outcome(attempt, 7 if calls == null else 6, 13.0 if calls == null else 9.0)
+
+# An expert whose plan may ask one expert less than it has to.
+def strict_stops(kernel: mutable Kernel&, numbers: Numbers, plan: Kernels::PlanNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    alone: Kernels::ScopeNumber = Kernels::scope(kernel)
+    _ = |kernel|
+        strict: ExpertNumber = try (exported(kernel, plan, "example.strict", "example.a", "example.c", Allowance{calls: 1}, 1.0) can Global{Read,Write})
+        try (Kernels::enter(kernel, alone, strict) can Global{Read,Write})
+    found: Kernels::PlanNumber = get (try (planned(kernel, alone, "example.a", "example.c") can Global{Read,Write})) else return false
+    bytes: u8[1] = [7]
+    attempt: Kernels::Attempt = attempted(kernel, numbers, found, "example.a", bytes[:], Allowance{}, Kernels::Granted.Everything) can Global{Read,Write}
+    outcome(attempt, 1, 1.0) == 200
+
+# What does not fit is refused: a plan that is none, types that the plan does not run on, and an allowance below nought.
+def refusals_right(kernel: mutable Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    tried: (plan: i64, input: sview, output: sview, allowed: Allowance, expected: i32)[5] = [
+        (99, "example.a", "example.c", Allowance{}, 1),
+        (plan.number, "example.c", "example.c", Allowance{}, 2),
+        (plan.number, "example.a", "example.a", Allowance{}, 2),
+        (plan.number, "example.unknown", "example.c", Allowance{}, 2),
+        (plan.number, "example.a", "example.c", Allowance{calls: -1}, 3)]
+    for row in tried |kernel, right: bool = true| -> right:
+        right <- right and (refusal(kernel, Kernels::PlanNumber{number: row.plan}, row.input, row.output, row.allowed) can Global{Read,Write}) == row.expected
+
+def refusal(kernel: mutable Kernel&, plan: Kernels::PlanNumber, input: sview, output: sview, allowed: Allowance) -> i32 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    catch (exported(kernel, plan, "example.refused", input, output, allowed, 1.0) can Global{Read,Write}):
+        _: 0
+        error reason: match reason:
+            KernelError.Unknown: 1
+            KernelError.Input: 2
+            KernelError.Allowance: 3
+            _: 4
+
+def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    inner: Kernels::ScopeNumber = Kernels::scope(kernel)
+    numbers: Numbers = try (members(kernel, inner) can Global{Read,Write})
+    plan: Kernels::PlanNumber = get (try (planned(kernel, inner, "example.a", "example.c") can Global{Read,Write})) else return 1
+    return 2 if not (refusals_right(kernel, plan) can Global{Read,Write})
+    _ = |kernel|
+        both: ExpertNumber = try (exported(kernel, plan, "example.both", "example.a", "example.c", Allowance{calls: 2, funds: 3.0}, 1.0) can Global{Read,Write})
+        return 3 if not (try described_right(kernel, plan, both, 3.0))
+        # The shared scope has the whole and none of its parts.
+        return 4 if (try (planned(kernel, Kernels::shared(), "example.a", "example.b") can Global{Read,Write})) != null
+        return 5 if not (try (single_right(kernel, numbers, both) can Global{Read,Write}))
+    return 6 if (try (nested(kernel, numbers, null, "example.whole") can Global{Read,Write})) != 8
+    return 7 if (try (nested(kernel, numbers, 6, "example.short") can Global{Read,Write})) != 200
+    0 if (try (strict_stops(kernel, numbers, plan) can Global{Read,Write})) else 8
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (checked(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 9
