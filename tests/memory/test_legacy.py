@@ -16,11 +16,12 @@ from nca.memory import ChannelBatch, ChannelWrite, IndexedStore, MemoryRecord, S
 from nca.memory.indexed import PageChange, PageReceipt
 from nca.memory.legacy import import_sqlite, import_sqlite_runner
 
+pytestmark = pytest.mark.skipif(native.load("old_stores") is None,
+                                reason="needs the kernel for old stores: python -m nca.native old_stores")
+
 
 @pytest.fixture
 def source(tmp_path: Path) -> Path:
-    if native.load("indexed_pages") is None:
-        pytest.skip("requires native indexed pages")
     path = tmp_path / "source?#"
     original = SqliteStore(path, capacity_bytes=10000)
     original.write([("a", 2, b"", b""), ("a", 4, b"value", None)], 6)
@@ -373,8 +374,6 @@ def test_runner_rejects_lossy_layout_before_staging(tmp_path: Path, invalid: str
 @pytest.mark.parametrize("live", [False, True])
 def test_runner_channels_keep_their_numbers(tmp_path: Path, live: bool) -> None:
     """Also while the old store still has a write-ahead log."""
-    if native.load("old_stores") is None:
-        pytest.skip("requires the kernel for old stores")
     tool = shutil.which("true")
     assert tool is not None
     source, target = tmp_path / "runner.db", tmp_path / "output"

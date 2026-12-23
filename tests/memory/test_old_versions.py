@@ -14,9 +14,13 @@ import pytest
 
 from sqlite_store import SqliteStore
 
+from nca import native
 from nca.effects import expert_scope
 from nca.memory import IndexedStore, MemoryFull, MemoryRecord, Store, StoreConflict
 from nca.memory.legacy import import_sqlite
+
+pytestmark = pytest.mark.skipif(native.load("old_stores") is None,
+                                reason="needs the kernel for old stores: python -m nca.native old_stores")
 
 FILES = Path(__file__).parent / "old_stores"
 #: What a version 1 file does not say. The second of them gave out 6 positions, the last to a record that is gone.
