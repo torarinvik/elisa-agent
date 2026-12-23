@@ -43,7 +43,8 @@ scheme only if you have verified its signature yourself. Where a text is too sma
 answer 21 and still tell its size.
 
 The `memory` calls keep an agent's working memory, in a store or without one, and are
-described in `memory.elisa.inc`.
+described in `memory.elisa.inc`. The `record` calls keep records with their sources in a store, and `store_check`
+and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says.
 
 Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
 described in the files of those names beside this one, and statistics for
@@ -90,6 +91,7 @@ include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
 include "./store_statuses.elisa.inc"
 include "./memory.elisa.inc"
+include "./records.elisa.inc"
 include "./statistics.elisa.inc"
 include "./judgement.elisa.inc"
 include "./ladder.elisa.inc"
