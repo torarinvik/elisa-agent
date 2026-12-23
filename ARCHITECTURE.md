@@ -4252,6 +4252,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `partition.elisa` | `partition.PartitionCursor`: selected/alternative path mass |
 | `stats.elisa` | `stats`, `retention.sampled`: count tails, confidence limits and sample sizing (its bounds, `learning/bounds.elisa.inc`, are shared with `episodes.elisa`) |
 | `vectors.elisa` | `learning.projections`, `learning.polynomial`, `learning.vector`, `learning.affine`, `learning.numeric`: cases measured as vectors, and the directions, cuts, products, slopes, prototypes, lines and affine maps learned from them |
+| `graphs.elisa` | `learning.retention`: the order in which graphs of learned parts are kept, the exports that parts are bound to, and trees as tables |
 | `stored_values.elisa` | `value_codec`: values in the form in which they are stored, and the order of a table's entries |
 | `discovery.elisa` | `learning.discovery`, `learning.interfaces`: trees, corrections, choices among experts, bridges, heads, companions, quotients and the states of trees as a type |
 | `choosing.elisa` | `choosing`, `exploring`: keys, the order of asking, offers weighed, the allowance for exploring and what to practise |

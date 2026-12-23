@@ -8,38 +8,26 @@ from nca.abi import Module
 from nca.objects import Json, Primitive, Ref, Store, digest, manifest_data
 from nca.packages import resolve_binding
 from nca.learning.regional import RegionalExpert, RegionalPolicy
-from nca.value_codec import decode_value, encode_value
+from nca.learning.retention.graphs import chosen_exports
+from nca.value_codec import decode_value, decode_values, encode_value, encode_values
 
 _ENTRIES = {"load_regional": "nca/regional@1", "load_policy": "nca/regional-policy@1"}
 
 
 def load_regional(manifest: dict[str, Any], key: Json, indices: list[int], cost: float,
                    dependencies: tuple[tuple[Module, ...], ...]) -> RegionalExpert:
-    modules = _modules(indices, dependencies, 3)
-    incumbent, feature, specialist = modules
+    incumbent, feature, specialist = chosen_exports("regional", dependencies, indices, 3)
     model = RegionalExpert(incumbent, feature, decode_value(key), specialist, cost)
     model.manifest = replace(model.manifest, module_id=manifest["module_id"])
     return model
 
 
-def _modules(indices: list[int], dependencies: tuple[tuple[Module, ...], ...],
-             count: int) -> list[Module]:
-    if len(dependencies) != count or len(indices) != count:
-        raise ValueError("regional wiring needs aligned dependency scopes and export positions")
-    modules = []
-    for scope, index in zip(dependencies, indices, strict=True):
-        if type(index) is not int or not 0 <= index < len(scope):
-            raise ValueError("invalid regional dependency export position")
-        modules.append(scope[index])
-    return modules
-
-
 def load_policy(manifest: dict[str, Any], keys: list[Json], indices: list[int], cost: float,
                 dependencies: tuple[tuple[Module, ...], ...]) -> RegionalPolicy:
-    decoded = [decode_value(key) for key in keys]
+    decoded = decode_values(keys)
     if len(set(decoded)) != len(decoded):
         raise ValueError("regional policy keys must be distinct")
-    modules = _modules(indices, dependencies, len(keys) + 2)
+    modules = chosen_exports("regional", dependencies, indices, len(keys) + 2)
     model = RegionalPolicy(modules[0], modules[1], dict(zip(decoded, modules[2:], strict=True)), cost)
     model.manifest = replace(model.manifest, module_id=manifest["module_id"])
     return model
@@ -62,7 +50,7 @@ def policy_object(store: Store, model: RegionalPolicy,
                   bindings: Sequence[tuple[Ref, int]], *, size: int) -> Primitive:
     """Retain incumbent, feature and specialists in the policy's mapping order."""
     return _snapshot(store, model, (model.incumbent, model.feature, *model.specialists.values()),
-                     bindings, {"keys": [encode_value(key) for key in model.specialists]},
+                     bindings, {"keys": [*encode_values(model.specialists)]},
                      "load_policy", size)
 
 

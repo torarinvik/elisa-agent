@@ -70,11 +70,11 @@
 18 84 src/nca/learning/regional.py
 1 8 src/nca/learning/relations.py
 26 83 src/nca/learning/relevance.py
-19 134 src/nca/learning/retention/acquisition_objects.py
-3 16 src/nca/learning/retention/export_objects.py
-7 57 src/nca/learning/retention/numeric_objects.py
-6 30 src/nca/learning/retention/regional_objects.py
-11 45 src/nca/learning/retention/tree_objects.py
+9 84 src/nca/learning/retention/acquisition_objects.py
+2 2 src/nca/learning/retention/export_objects.py
+4 22 src/nca/learning/retention/numeric_objects.py
+3 11 src/nca/learning/retention/regional_objects.py
+3 13 src/nca/learning/retention/tree_objects.py
 2 25 src/nca/learning/rounds.py
 13 46 src/nca/learning/signs.py
 5 25 src/nca/learning/state_machine.py
