@@ -64,7 +64,7 @@
 5 11 src/nca/learning/polynomial.py
 3 34 src/nca/learning/portfolio.py
 7 23 src/nca/learning/product_version_space.py
-59 332 src/nca/learning/projections.py
+55 309 src/nca/learning/projections.py
 34 101 src/nca/learning/references/apprentice.py
 2 5 src/nca/learning/references/discovery.py
 42 145 src/nca/learning/references/exchange.py

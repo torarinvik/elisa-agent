@@ -2,16 +2,15 @@
 
 import math
 from array import array
-from collections import Counter
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property
-from heapq import heappop, heappush
-from itertools import combinations
+from itertools import combinations, islice, pairwise
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from nca import native
 from nca.abi import Manifest, Module
 from nca.effects import check_snapshot, invoke_scoped, snapshot_results
 from nca.episodes import Packed
@@ -663,7 +662,7 @@ def fit_prototype_features(measurement: Module, rows: Sequence[tuple[Any, ...]],
     max_centroids. No category is omitted to fit a budget. Duplicate centers can
     make actual models smaller than this allocation bound. Every fitted candidate
     remains available to downstream head fitting and independent selection.
-    Stable observations and hashable labels are assumed; neither monotonic score
+    Each row is measured once. Hashable labels are assumed; neither monotonic score
     improvement nor useful generalization is guaranteed. Budgets limit represented
     families, not total runtime/memory. No training samples or labels are retained.
     Optional allocate_by_errors (§36.53) increments just the eligible category
@@ -692,49 +691,28 @@ def fit_prototype_features(measurement: Module, rows: Sequence[tuple[Any, ...]],
     contract = measurement.manifest.contract
     if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
         raise ValueError("training row arity differs from contract")
-    allowances = dict.fromkeys(labels, 1)
-    order = tuple(allowances)
-    seen = {tuple(allowances.values())}
-    frontier: list[tuple[int, int, int, tuple[int, ...]]] = []
-    serial = 0
-    proposals = []
-    while max(allowances.values()) <= max_per_category and sum(allowances.values()) <= max_centroids:
-        centers, _ = _centroid_training(measurement, rows, labels, False, max_centroids,
-                                         allowances, refinement_steps)
-        encoder = PrototypeEncoder(measurement, tuple(dict.fromkeys(centers)), encoding_cost)
-        proposals.append(Proposal(encoder, (encoder.constructor,)))
-        counts: dict[int, Counter[Hashable]] = {}
-        codes = tuple(invoke_scoped(encoder, *row) for row in rows)
-        for code, label in zip(codes, labels, strict=True):
-            counts.setdefault(code, Counter())[label] += 1
-        modes = {code: histogram.most_common(1)[0][0] for code, histogram in counts.items()}
-        errors = Counter(label for code, label in zip(codes, labels, strict=True)
-                         if modes[code] != label)
-        if sum(errors.values()) <= max_errors or (max_allocation_trials is not None
-                                                  and len(proposals) >= max_allocation_trials):
-            break
-        if max_allocation_trials is not None:
-            if sum(allowances.values()) < max_centroids:
-                for label in order:
-                    if allowances[label] >= max_per_category:
-                        continue
-                    child = dict(allowances)
-                    child[label] += 1
-                    state = tuple(child.values())
-                    if state not in seen:
-                        seen.add(state)
-                        serial += 1
-                        heappush(frontier, (sum(errors.values()), -errors[label], serial, state))
-            if not frontier:
-                break
-            allowances = dict(zip(order, heappop(frontier)[-1], strict=True))
-        elif allocate_by_errors:
-            eligible = [label for label in allowances
-                        if errors[label] and allowances[label] < max_per_category]
-            if not eligible:
-                break
-            selected = max(eligible, key=lambda label: errors[label])
-            allowances[selected] += 1
-        else:
-            allowances = {label: count + 1 for label, count in allowances.items()}
-    return proposals
+    if max_centroids < len(set(labels)):
+        return []
+    limits = max_per_category, max_centroids, max_errors, refinement_steps, allocate_by_errors, max_allocation_trials or 0
+    encoders = [PrototypeEncoder(measurement, centers, encoding_cost)
+                for _, centers in _grown([_vector(invoke_scoped(measurement, *row)) for row in rows], labels, limits)]
+    return [Proposal(encoder, (encoder.constructor,)) for encoder in encoders]
+
+
+def _grown(values: Sequence[tuple[float, ...]], labels: Sequence[Hashable], limits: tuple[int, int, int, int, bool, int]
+           ) -> list[tuple[tuple[int, ...], tuple[tuple[float, ...], ...]]]:
+    """The allowance of each category and the prototypes of each candidate."""
+    kernel, width = native.kernel("prototypes"), len(values[0])
+    numbers: dict[Hashable, int] = {}
+    categories = array("q", native.kernel("features").number_types(list(labels), numbers))
+    packed = np.empty(len(values) * width, dtype=np.float64)
+    if not kernel.pack_matrix(values, width, packed) if width else any(values):
+        raise ValueError("inconsistent vector dimensions")
+    try:
+        growth = kernel.grow_prototypes(packed, width, categories, len(numbers), *limits)
+    except kernel.GrowthError as error:
+        raise ValueError("prototype distances or means exceed finite range") from error
+    allowances, ends = iter(kernel.grown_allowances(growth)), kernel.grown_ends(growth)
+    centers = zip(*[iter(kernel.grown_prototypes(growth))] * width, strict=True)
+    return [(tuple(islice(allowances, len(numbers))), tuple(islice(centers, (end - start) // width)) if width else ((),))
+            for start, end in pairwise([0, *ends])]
