@@ -2,10 +2,9 @@
 16 33 src/nca/abi/__init__.py
 8 77 src/nca/abi/types.py
 9 37 src/nca/agents.py
-8 46 src/nca/asking/readings.py
-12 62 src/nca/asking/record.py
-37 123 src/nca/asking/reference.py
-9 84 src/nca/asking/unsure.py
+1 3 src/nca/asking/readings.py
+3 18 src/nca/asking/record.py
+2 19 src/nca/asking/unsure.py
 3 15 src/nca/cache.py
 1 8 src/nca/catalog.py
 15 100 src/nca/choosing/__init__.py

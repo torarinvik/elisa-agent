@@ -1,18 +1,19 @@
 """The record of askings and what it says each is worth (§76.13, §76.15, §76.18, §76.20, §76.21)."""
 from __future__ import annotations
 
-from array import array
+import math
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 
 from nca import native
 from nca.abi import Request
-from nca.asking import reference
 
-_KERNEL = native.load("stats") or reference
+CHARGE, TRIES, LIMIT, PRICE = range(4)
+"""Which number of an asking the kernel's ``set_shares`` is given."""
+_CHANCE = "a chance must lie between nought and one"
 
 
 class _Over:
@@ -48,78 +49,58 @@ class Inquiry(Protocol):
     def take(self, asking: Hashable, answer: object) -> None: ...
 
 
-def _chance(chance: float) -> float:
-    if not 0.0 <= chance <= 1.0:
-        raise ValueError("a chance must lie between nought and one")
-    return float(chance)
-
-
 class Askings:
     """Recorded askings (§76.13): how often, at a place with the best chance in one band, an asking led to a
     later place with the best chance in another band. ``bands`` equal bands divide the chances from nought to
     one. ``counts`` holds, for each place, asking and later place, a table with a row for each band before and
-    a column for each band after; it may be given whole, as a record made elsewhere. ``answers`` holds, for
-    each place and band, how many answers given there were judged and what share they were paid (§76.20).
-    Both are copies: the record itself lies in flat tables, which the native kernel counts in and values."""
+    a column for each band after. ``answers`` holds, for each place and band, how many answers given there were
+    judged and what share they were paid (§76.20). Both are copies, and may be given whole, as a record made
+    elsewhere. The kernel ``asking`` keeps the record. Places and askings are told apart as keys of a dictionary, so
+    ``1`` and ``True`` are one."""
 
-    def __init__(self, bands: int = 50,
-                 counts: Mapping[tuple[Hashable, Hashable, Hashable], np.ndarray] | None = None) -> None:
+    def __init__(self, bands: int = 50, counts: Mapping[tuple[Hashable, Hashable, Hashable], np.ndarray] | None = None,
+                 answers: Mapping[Hashable, np.ndarray] | None = None) -> None:
         if type(bands) is not int or bands < 1:
             raise ValueError("the chances must be divided into a positive number of bands")
-        self.bands = bands
-        # Places, askings at places and ways from those to later places, numbered as they are first recorded.
-        self._places: dict[Hashable, int] = {}
-        self._options: dict[tuple[Hashable, Hashable], int] = {}
-        self._ways: dict[tuple[Hashable, Hashable, Hashable], int] = {}
-        self._option_places, self._way_ends = array("q"), array("q")
-        self._counts, self._answers = array("d"), array("d")
-        self._judged: dict[Hashable, None] = {}  # the places where an answer was judged, in order
+        self.bands, self.kernel = bands, native.required("asking")
+        self.book = self.kernel.open_askings(bands)
+        # The numbers of places and of askings, and after each what they number.
+        self.numbers: tuple[dict[Hashable, int], list[Hashable], dict[Hashable, int], list[Hashable]] = ({}, [], {}, [])
         for key, table in (counts or {}).items():
-            table = np.array(table, dtype=np.float64)
-            if len(key) != 3 or table.shape != (bands, bands) or not np.isfinite(table).all() or (table < 0).any():
+            if len(key) != 3 or np.shape(table) != (bands, bands):
                 raise ValueError("a record of askings needs a square table of counts for a place, an asking and a later place")
-            at = self._way(*key) * bands * bands
-            self._counts[at:at + bands * bands] = array("d", table.tobytes())
-        self.noted = 0
+            self._restored(self.kernel.restore_askings, *key, table)
+        for place, table in (answers or {}).items():
+            self._restored(self.kernel.restore_answers, place, table)
 
-    def _place(self, place: Hashable) -> int:
-        number = self._places.setdefault(place, len(self._places))
-        if 2 * number * self.bands == len(self._answers):
-            self._answers.frombytes(bytes(8 * 2 * self.bands))
-        return number
+    def _restored(self, restore: Callable[..., None], *given: Any) -> None:
+        try:
+            restore(self.book, self.numbers, *given[:-1], np.array(given[-1], dtype=np.float64).reshape(-1))
+        except self.kernel.AskerError as error:
+            raise ValueError("a record of askings needs a square table of counts for a place, an asking and a later place, "
+                             "and of answers a count and a share for each band") from error
 
-    def _way(self, place: Hashable, asking: Hashable, then: Hashable) -> int:
-        number = self._ways.get((place, asking, then))
-        if number is None:
-            at, later = self._place(place), self._place(then)
-            option = self._options.setdefault((place, asking), len(self._options))
-            if option == len(self._option_places):
-                self._option_places.append(at)
-            number = self._ways[place, asking, then] = len(self._ways)
-            self._way_ends.extend((option, later))
-            self._counts.frombytes(bytes(8 * self.bands * self.bands))
-        return number
-
-    def _tables(self) -> dict[str, object]:
-        """The record as the kernel reads it."""
-        return dict(bands=self.bands, places=len(self._places), options=self._option_places, ways=self._way_ends,
-                    counts=self._counts, answers=self._answers)
+    @property
+    def noted(self) -> int:
+        """How many askings and judged answers were noted."""
+        return self.kernel.count_noted(self.book)
 
     @property
     def counts(self) -> dict[tuple[Hashable, Hashable, Hashable], np.ndarray]:
-        tables = np.array(self._counts).reshape(-1, self.bands, self.bands)
-        return dict(zip(self._ways, tables))
+        tables = np.array(self.kernel.give_counts(self.book), dtype=np.float64).reshape(-1, self.bands, self.bands)
+        return dict(zip(self.kernel.way_keys(self.book, self.numbers), tables))
 
     @property
     def answers(self) -> dict[Hashable, np.ndarray]:
-        tables = np.array(self._answers).reshape(-1, self.bands, 2)
-        return {place: tables[self._places[place]] for place in self._judged}
+        tables = np.array(self.kernel.give_answers(self.book), dtype=np.float64).reshape(-1, self.bands, 2)
+        judged = self.kernel.judged_places(self.book)
+        return dict(zip(map(self.numbers[1].__getitem__, judged), tables[judged]))
 
     def band(self, chance: float | np.ndarray) -> np.ndarray:
         """The band a chance falls in; of several chances, each one's."""
         chance = np.asarray(chance, dtype=np.float64)
         if not ((chance >= 0.0) & (chance <= 1.0)).all():
-            raise ValueError("a chance must lie between nought and one")
+            raise ValueError(_CHANCE)
         return np.minimum((chance * self.bands).astype(np.int64), self.bands - 1)
 
     def note(self, place: Hashable, chance: float | np.ndarray, asking: Hashable, then: Hashable,
@@ -127,42 +108,74 @@ class Askings:
         """Record that at ``place``, with the best chance ``chance``, ``asking`` was asked and led to the place
         ``then`` with the best chance ``after``; or as many such askings as there are chances given."""
         before, later = (np.atleast_1d(np.asarray(chances, dtype=np.float64)) for chances in (chance, after))
-        if not all(((chances >= 0.0) & (chances <= 1.0)).all() for chances in (before, later)):
-            raise ValueError("a chance must lie between nought and one")
         if before.shape != later.shape or before.ndim != 1:
             raise ValueError("each asking recorded needs one chance before and one after")
-        size = self.bands * self.bands
-        at = self._way(place, asking, then) * size
-        with memoryview(self._counts) as counts:
-            _KERNEL.asking_note(counts[at:at + size], self.bands, np.ascontiguousarray(before), np.ascontiguousarray(later))
-        self.noted += len(before)
+        with refusing(self.kernel):
+            self.kernel.note_askings(self.book, self.numbers, place, asking, then, np.ascontiguousarray(before), np.ascontiguousarray(later))
 
     def judged(self, place: Hashable, chance: float, paid: float) -> None:
         """Record that an answer given at ``place`` with the best chance ``chance`` was paid the share ``paid``."""
         if not 0.0 <= paid <= 1.0:
             raise ValueError("an answer is paid a share between nought and one")
-        chance = _chance(chance)
-        at = 2 * self._place(place) * self.bands
-        with memoryview(self._answers) as answers:
-            _KERNEL.asking_judge(answers[at:at + 2 * self.bands], self.bands, chance, float(paid))
-        self._judged[place] = None
-        self.noted += 1
+        with refusing(self.kernel):
+            self.kernel.judge_answer(self.book, self.numbers, place, chance, paid)
 
     def seen(self, place: Hashable, chance: float, asking: Hashable) -> float:
         """How many times ``asking`` was recorded at ``place`` with the best chance in the band of ``chance``."""
-        chance, option = _chance(chance), self._options.get((place, asking))
-        return 0.0 if option is None else float(_KERNEL.asking_times(self._tables(), option, chance))
+        with refusing(self.kernel):
+            return self.kernel.count_askings(self.book, self.numbers, place, chance, asking)
 
     def visits(self, place: Hashable, chance: float) -> float:
         """How many times an inquiry stood at ``place`` with the best chance in the band of ``chance`` and
         asked or gave an answer that was judged."""
-        chance, number = _chance(chance), self._places.get(place)
-        return 0.0 if number is None else float(_KERNEL.asking_visits(self._tables(), number, chance))
+        with refusing(self.kernel):
+            return self.kernel.count_visits(self.book, self.numbers, place, chance)
 
     def worth(self, charge: float | Mapping[Hashable, float]) -> Worth:
         """What the askings recorded so far are worth where each is charged the share ``charge``, or each its
         own share where ``charge`` gives one for each asking."""
         return Worth(self, charge)
+
+
+class refusing:  # noqa: N801
+    """Has what the kernel refuses of askings raised as a ``ValueError``."""
+
+    __slots__ = ("kernel",)
+
+    def __init__(self, kernel: Any) -> None:
+        self.kernel = kernel
+
+    def __enter__(self) -> None:
+        pass
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: object) -> None:
+        if kind is self.kernel.AskerError:
+            raise ValueError(_REFUSED.get(getattr(error, "variant", ""), _CHANCE)) from error
+
+
+_REFUSED = {"Setting": _CHANCE, "Charge": "each recorded asking needs its charge",
+            "Words": "each source says one number for each of the same answers, and one of them is named",
+            "Unfit": "no weights fit the names kept"}
+
+
+def uses_of(askings: Askings, charge: float | Mapping[Hashable, float], tries: int | Mapping[Hashable, int], every: int = 1,
+            step: float = 1.0, told: float | None = None) -> Any:
+    """The kernel's record of what each asking is charged and how often it is tried."""
+    if told is not None and not told >= 0.0:
+        raise ValueError("options are told apart by a number of standard errors that is not negative")
+    kernel, own = askings.kernel, isinstance(charge, Mapping)
+    try:
+        uses = kernel.open_learning(math.nan if isinstance(charge, Mapping) else charge,
+                                    0 if isinstance(tries, Mapping) else tries, every, step, -1.0 if told is None else told)
+        if isinstance(charge, Mapping):
+            kernel.set_shares(uses, askings.numbers, CHARGE, dict(charge))
+    except kernel.AskerError as error:
+        raise ValueError("the charge for an asking must be a share between nought and one") from error
+    if not own and charge != charge:
+        raise ValueError("the charge for an asking must be a share between nought and one")
+    if isinstance(tries, Mapping):
+        kernel.set_shares(uses, askings.numbers, TRIES, dict(tries))
+    return uses
 
 
 class Worth:
@@ -188,82 +201,67 @@ class Worth:
     Given ``told``, an option that takes more must be told apart to be taken (§76.23): ``offer`` walks the
     answer and then the open askings in the order given, the plainer first, and leaves the one it holds for
     the next only where that is worth more by over ``told`` standard errors of the difference, each counted
-    from the scatter of what was had where the asking led, or of what the answers judged were paid."""
+    from the scatter of what was had where the asking led, or of what the answers judged were paid.
+
+    ``uses`` is a kernel's record of the charges and prices that is there already."""
 
     def __init__(self, askings: Askings, charge: float | Mapping[Hashable, float],
                  read: Callable[[np.ndarray], np.ndarray] | None = None, price: Mapping[Hashable, float] | None = None,
-                 pull: float = 8.0, sweeps: int = 1000, told: float | None = None) -> None:
-        own = dict(charge) if isinstance(charge, Mapping) else None
-        if not all(0.0 <= share <= 1.0 for share in ([charge] if own is None else own.values())):
-            raise ValueError("the charge for an asking must be a share between nought and one")
-        if own is not None and any(asking not in own for _, asking in askings._options):
-            raise ValueError("each recorded asking needs its charge")
-        if not all(cost >= 0.0 for cost in (price or {}).values()):
-            raise ValueError("the price of an asking is not negative")
+                 pull: float = 8.0, sweeps: int = 1000, told: float | None = None, uses: Any = None) -> None:
         if not pull > 0.0:
             raise ValueError("judged answers are pulled toward the chance with a positive weight")
         if type(sweeps) is not int or sweeps < 1:
             raise ValueError("the record is swept a positive number of times")
-        if told is not None and not told >= 0.0:
-            raise ValueError("options are told apart by a number of standard errors that is not negative")
-        self.told, self._told = told, -1.0 if told is None else float(told)
-        self.bands, self.charge, self.price = askings.bands, float(charge) if own is None else own, dict(price or {})
-        self.read, self.pull, self._askings = read, float(pull), askings
+        self.askings, self.kernel, self.bands, self.told, self.read, self.pull = askings, askings.kernel, askings.bands, told, read, float(pull)
+        self.charge = dict(charge) if isinstance(charge, Mapping) else float(charge)
+        self.price = dict(price or {})
+        self.uses = uses if uses is not None else uses_of(askings, charge, 0, told=told)
+        if uses is None and self.price:
+            try:
+                self.kernel.set_shares(self.uses, askings.numbers, PRICE, self.price)
+            except self.kernel.AskerError as error:
+                raise ValueError("the price of an asking is not negative") from error
         middles = (np.arange(self.bands) + 0.5) / self.bands
         if read is not None:  # the stated chance of a band read as the chance it stands for (§76.16)
             middles = np.ascontiguousarray(read(middles), dtype=np.float64)
-        places, options = len(askings._places), len(askings._options)
-        cells = np.empty((places + 3 * options) * self.bands)
-        _KERNEL.asking_value(askings._tables(), array("d", (self.charged(asking) for _, asking in askings._options)),
-                             array("d", (self.price.get(asking, 0.0) for _, asking in askings._options)),
-                             middles, self.pull, sweeps, cells)
-        self._valued = dict(bands=self.bands, places=places, options=options, pull=self.pull, cells=cells)
-        self._at: dict[Hashable, array[int]] = {}  # the options of each place, in the order recorded
-        for option, (place, _) in enumerate(askings._options):
-            self._at.setdefault(place, array("q")).append(option)
+        with refusing(self.kernel):
+            self.worths = self.kernel.value_askings(self.uses, askings.book, middles, self.pull, sweeps)
 
     def charged(self, asking: Hashable) -> float:
         """The share ``asking`` is charged."""
         return self.charge[asking] if isinstance(self.charge, dict) else self.charge
 
-    def _standing(self, place: Hashable, chance: float) -> tuple[dict[str, object], int, float, float]:
-        """The valued record beside the answers judged by now, the place's number and the chance, as stated and as
-        read. A place nothing was recorded at is numbered past all others."""
-        chance = _chance(chance)
-        return ({**self._valued, "answers": self._askings._answers},
-                self._askings._places.get(place, len(self._askings._places)), chance,
+    def _standing(self, place: Hashable, chance: float) -> tuple[Any, Any, Any, Hashable, float, float]:
+        """What the kernel is told of where an inquiry stands: the record, the place and the chance, as stated and as read."""
+        return (self.worths, self.askings.book, self.askings.numbers, place, chance,
                 chance if self.read is None else float(self.read(np.array(chance))))
-
-    def _option(self, place: Hashable, asking: Hashable) -> int | None:
-        """The number of an asking recorded at ``place`` by the time the record was valued."""
-        option = self._askings._options.get((place, asking))
-        return option if option is not None and option < self._valued["options"] else None
 
     def of(self, place: Hashable, chance: float, asking: Hashable) -> float | None:
         """What ``asking`` is worth at ``place`` where the best answer has the chance ``chance``; ``None`` where
         it was never recorded there with such a chance."""
-        standing, option = self._standing(place, chance), self._option(place, asking)
-        if option is None:
-            return None
-        offer = _KERNEL.asking_offer(*standing, array("q", (option,)), -1.0)
-        return None if offer["choice"] < 0 else float(offer["worth"])
+        with refusing(self.kernel):
+            worth: float = self.kernel.worth_of(*self._standing(place, chance), asking)
+        return None if math.isnan(worth) else worth
 
     def answer(self, place: Hashable, chance: float) -> float:
         """What answering at ``place`` with the best answer at ``chance`` is had: the chance as read, or where
         answers given there were judged, the share they were paid pulled toward it."""
-        return float(_KERNEL.asking_answer(*self._standing(place, chance)))
+        with refusing(self.kernel):
+            return self.kernel.worth_of_answer(*self._standing(place, chance))
 
     def had(self, place: Hashable, chance: float) -> float:
         """What is had at ``place`` with the best answer at ``chance``: the larger of that chance, as read, and
         what the best asking recorded there is worth; where askings have a price, what is paid at the charges
         by taking whichever of them the rule, weighing the prices too, takes."""
-        return float(_KERNEL.asking_had(*self._standing(place, chance), self._at.get(place, array("q")), self._told))
+        with refusing(self.kernel):
+            return self.kernel.worth_had(*self._standing(place, chance))
 
     def offer(self, place: Hashable, chance: float, open: Iterable[Hashable]) -> tuple[float, Hashable] | None:  # noqa: A002
         """The asking among ``open`` to set beside the answers at ``place`` with the best answer at ``chance``,
         with its worth: the one worth most, the first of equals; or, where options must be told apart, the
         last in the order given that was told apart from the one held before it, the answer first. ``None``
         where no asking open was recorded there or none was told apart."""
-        known = [(option, asking) for asking in open if (option := self._option(place, asking)) is not None]
-        offer = _KERNEL.asking_offer(*self._standing(place, chance), array("q", (option for option, _ in known)), self._told)
-        return None if offer["choice"] < 0 else (float(offer["worth"]), known[offer["choice"]][1])
+        askings = tuple(open)
+        with refusing(self.kernel):
+            taken = self.kernel.offer_asking(*self._standing(place, chance), askings)
+        return None if taken["choice"] < 0 else (taken["worth"], askings[taken["choice"]])
