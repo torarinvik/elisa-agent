@@ -4,6 +4,7 @@ The learned work of composites (THEORY §36): what tables, directions, cuts and 
 include "../public/learned_values.elisa"
 include "../planner/rows.elisa.inc"
 include "../vectors/directions.elisa.inc"
+include "../vectors/affine.elisa.inc"
 include "estimation/polynomial.elisa"
 
 # What one operation of a step does. Tables and bases go by their places, numbers by where they stand.
@@ -20,6 +21,8 @@ enum LearnedOperation:
     Cuts(first: usize, count: usize)
     Nearest(dimension: usize, first: usize, count: usize)
     Products(dimension: usize, basis: usize)
+    Line(slope: f64, offset: f64)
+    Map(width: usize, first: usize, count: usize)
 
 struct LearnedState:
     # How each expert is made that was added, and its place here by its number.
@@ -70,6 +73,16 @@ module LearnedWorks:
                 place: LearnedHost.code(place.usize())
                 error _: null
 
+        def on_line(number: f64, slope: f64, offset: f64) -> ValueNumber? can[LearnedHost]:
+            said: f64 = slope * number + offset
+            LearnedHost.number(said) if said - said == 0.0 else null
+
+        def mapped(vector: view[f64], weights: view[f64]) -> ValueNumber? can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            made: mutable darray[f64] = [0.0 for _ in 0..<weights.len / (vector.len + 1)]
+            catch AffineMaps::apply(weights, 1, vector.len, vector, made[:]):
+                _: LearnedHost.vector(made[:])
+                error _: null
+
         def multiplied(vector: view[f64], basis: Monomials&) -> ValueNumber? can[LearnedHost, Memory.Allocate, Abort.Panic]:
             products: darray[f64] = Polynomial::monomials(vector, basis.offsets[:], basis.indices[:])
             LearnedHost.vector(products[:]) if Vectors::finite(products[:]) else null
@@ -89,6 +102,10 @@ module LearnedWorks:
                     nearest(numbers[:], state.numbers[first:first + count]) if read(given[0], dimension, numbers) else null
                 LearnedOperation.Products(dimension, basis):
                     multiplied(numbers[:], &state.bases[basis]) if read(given[0], dimension, numbers) else null
+                LearnedOperation.Line(slope, offset):
+                    on_line(numbers[0], slope, offset) if read(given[0], 1, numbers) else null
+                LearnedOperation.Map(width, first, count):
+                    mapped(numbers[:], state.numbers[first:first + count]) if read(given[0], width, numbers) else null
                 LearnedOperation.Known(table): null
                 LearnedOperation.Way(table): null
 

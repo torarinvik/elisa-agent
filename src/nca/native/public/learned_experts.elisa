@@ -87,6 +87,12 @@ module LearnedExperts:
                 LearnedWork.Cuts(cuts):
                     raise LearnedError.Numbers if not rising(cuts[:])
                     LearnedOperation.Cuts((try numbers(state, cuts[:])), cuts.count)
+                LearnedWork.Line(slope, offset):
+                    raise LearnedError.Numbers if slope - slope != 0.0 or offset - offset != 0.0
+                    LearnedOperation.Line(slope, offset)
+                LearnedWork.Map(width, weights):
+                    raise LearnedError.Numbers if weights.count % (width + 1) != 0
+                    LearnedOperation.Map(width, (try numbers(state, weights[:])), weights.count)
                 LearnedWork.Nearest(dimension, centers):
                     raise LearnedError.Numbers if dimension == 0 or centers.count == 0 or centers.count % dimension != 0
                     LearnedOperation.Nearest(dimension, (try numbers(state, centers[:])), centers.count)
@@ -107,6 +113,7 @@ module LearnedExperts:
                 Learned.Decoded(feature, head): LearnedSteps::decoded(arity, feature, head)
                 Learned.Measured(measurement, work): LearnedSteps::measured(arity, measurement, operation(state, catalog, (try kept_work(state, work))))
                 Learned.Applied(work): LearnedSteps::applied(operation(state, catalog, (try kept_work(state, work))))
+                Learned.Combined(head, features): LearnedSteps::combined(arity, head, features[:])
                 Learned.Joint(left, right): LearnedSteps::joint(arity, left, right, operation(state, catalog, LearnedOperation.Pair))
                 Learned.Corrected(incumbent, feature, labels):
                     labelled: usize = try label_table(state, labels[:])
@@ -145,6 +152,7 @@ module LearnedExperts:
                 Learned.Decoded(feature, head): Learned.Decoded(feature, head)
                 Learned.Measured(measurement, work): Learned.Measured(measurement, copied_work(work))
                 Learned.Applied(work): Learned.Applied(copied_work(work))
+                Learned.Combined(head, features): Learned.Combined(head, features.clone())
                 Learned.Joint(left, right): Learned.Joint(left, right)
                 Learned.Corrected(incumbent, feature, labels): Learned.Corrected(incumbent, feature, labels.clone())
                 Learned.Regional(incumbent, feature, regions): Learned.Regional(incumbent, feature, regions.clone())
@@ -161,13 +169,22 @@ module LearnedExperts:
                 LearnedWork.Products(dimension, degree, most): LearnedWork.Products(dimension, degree, most)
                 LearnedWork.Projection(direction): LearnedWork.Projection(direction.clone())
                 LearnedWork.Cuts(cuts): LearnedWork.Cuts(cuts.clone())
+                LearnedWork.Line(slope, offset): LearnedWork.Line(slope, offset)
+                LearnedWork.Map(width, weights): LearnedWork.Map(width, weights.clone())
                 LearnedWork.Nearest(dimension, centers): LearnedWork.Nearest(dimension, centers.clone())
+
+        # How many inputs an expert takes, as those of its parts that see them. What stands alone takes one value, and a tree
+        # without features takes none.
+        def taken(catalog: CatalogState&, made: Learned, experts: view[ExpertNumber]) -> i64 can[Abort.Panic]:
+            match made:
+                Learned.Applied(work): 1
+                Learned.Combined(head, features): Catalogs::arity(catalog, features[0]) if features.count > 0 else 0
+                _: Catalogs::arity(catalog, experts[0]) if experts.len > 0 else 0
 
         def composed(state: mutable LearnedState&, catalog: mutable CatalogState&, made: Learned, price: Price) -> ExpertNumber error[LearnedError] can[Memory.Allocate, Abort.Panic]:
             experts: darray[ExpertNumber] = parts(made)
             try known(catalog, experts[:])
-            # What stands alone takes one value, and a tree without features takes none.
-            arity: i64 = Catalogs::arity(catalog, experts[0]) if experts.count > 0 else (1 if made is Learned.Applied(work) else 0)
+            arity: i64 = taken(catalog, made, experts[:])
             steps: WrittenSteps = try written(state, catalog, arity, made)
             effects: darray[EffectNumber] = effects_of(catalog, experts[:])
             declared: DeclaredEffects = DeclaredEffects{known: all_known(catalog, experts[:]), effects: effects[:]}
@@ -182,6 +199,9 @@ module LearnedExperts:
                 Learned.Decoded(feature, head): [feature, head]
                 Learned.Measured(measurement, work): [measurement]
                 Learned.Applied(work): []
+                Learned.Combined(head, features):
+                    for feature in features |experts: darray[ExpertNumber] = [head]| -> experts:
+                        experts.push(feature)
                 Learned.Joint(left, right): [left, right]
                 Learned.Corrected(incumbent, feature, labels): [incumbent, feature]
                 Learned.Regional(incumbent, feature, regions):

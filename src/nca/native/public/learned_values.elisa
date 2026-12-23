@@ -41,6 +41,11 @@ enum LearnedWork:
     Projection(direction: darray[f64])
     # How many of these cuts, which rise, a number is not below.
     Cuts(cuts: darray[f64])
+    # What a line says of a number.
+    Line(slope: f64, offset: f64)
+    # The vector that an affine map makes of one of `width` numbers. The weights have a row for each of these and a last one of
+    # offsets, and in each a number for every one that the map gives.
+    Map(width: usize, weights: darray[f64])
     # The place of the nearest of these centers, which stand end to end, and the first of several as near.
     Nearest(dimension: usize, centers: darray[f64])
 
@@ -52,6 +57,8 @@ enum Learned:
     Measured(measurement: ExpertNumber, work: LearnedWork)
     # What learned work makes of the one value that the expert takes: a head for others.
     Applied(work: LearnedWork)
+    # What `head` says of what all of these say of the case, in their order.
+    Combined(head: ExpertNumber, features: darray[ExpertNumber])
     # Both answers as one value, `left` first.
     Joint(left: ExpertNumber, right: ExpertNumber)
     # The label for what `feature` says, or else what `incumbent` says, which is asked only then.
@@ -68,7 +75,7 @@ error LearnedError:
     Twice(key: ValueKey)
     # A node leads to itself, to one before it, to one that has a parent or to none, or asks a feature that there is not.
     Node(place: usize)
-    # Numbers are not finite, cuts do not rise, lengths do not fit the dimension, or there are more products than there may be.
+    # Numbers are not finite, cuts do not rise, lengths do not fit the dimension or one another, or there are more products than there may be.
     Numbers
 
 error LearningError:

@@ -97,6 +97,17 @@ module LearnedSteps:
                 give(&written, arity + 1)
             written
 
+        def combined(arity: i64, head: ExpertNumber, features: view[ExpertNumber]) -> WrittenSteps can[Memory.Allocate, Abort.Panic]:
+            written: mutable WrittenSteps = begun(arity)
+            _ = |written|
+                _ = |written|
+                    said: darray[i64] =
+                        for feature in features |said: darray[i64] = [], written| -> said:
+                            said.push(ask(&written, arity, feature))
+                    written.steps.push(Step.Call(head, lent(&written, said[:]), features.len.i64()))
+                give(&written, arity + features.len.i64())
+            written
+
         def measured(arity: i64, measurement: ExpertNumber, work: OperationNumber) -> WrittenSteps can[Memory.Allocate, Abort.Panic]:
             written: mutable WrittenSteps = begun(arity)
             _ = |written|

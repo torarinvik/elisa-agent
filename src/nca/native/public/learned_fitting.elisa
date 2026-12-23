@@ -116,6 +116,14 @@ module LearnedFitting:
                     grown: return tree_value(&grown, answers)
                     error reason: raise told_of_tree(reason)
 
+        # The line that comes nearest to a number for each number. Where all of these are one, it says the mean of the others.
+        def line(inputs: view[f64], targets: view[f64]) -> LearnedWork error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            raise LearningError.Cases if inputs.len == 0 or inputs.len != targets.len
+            raise LearningError.Numbers if not Vectors::finite(inputs) or not Vectors::finite(targets)
+            catch Regressions::line(inputs, targets):
+                fitted: LearnedWork.Line(fitted.slope, fitted.offset)
+                error _: raise LearningError.Numbers
+
         # The labels of those things that a feature says for which an expert should be corrected: where the commonest label is
         # right on more cases than the expert, of which `right` says on which it is. With `preserving` nothing is corrected
         # that would make a case wrong on which the expert is right. There may be none.

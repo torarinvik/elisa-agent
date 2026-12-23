@@ -48,6 +48,8 @@ module Written:
                 LearnedWork.Products(dimension, degree, most): [1.0, dimension.f64(), degree.f64(), most.f64()]
                 LearnedWork.Projection(direction): joined(2.0, direction[:], 0.0)
                 LearnedWork.Cuts(cuts): joined(3.0, cuts[:], 0.0)
+                LearnedWork.Line(slope, offset): [5.0, slope, offset]
+                LearnedWork.Map(width, weights): joined(6.0, weights[:], width.f64())
                 LearnedWork.Nearest(dimension, centers): joined(4.0, centers[:], dimension.f64())
 
         def joined(kind: f64, middle: view[f64], last: f64) -> darray[f64] can[Memory.Allocate]:
@@ -151,6 +153,10 @@ module Lessons:
                 8: sets(lesson)
                 9: Written::work(try LearnedFitting::table(lesson.said[:], lesson.labels[:]))
                 10: try intervals(lesson)
+                12: Written::work(try LearnedFitting::line(lesson.vectors.values, lesson.others[1:]))
+                13:
+                    targets: VectorCases = VectorCases{values: lesson.others[1:], width: setting(lesson, 0)}
+                    Written::work(try LearnedVectors::map(lesson.vectors, targets, lesson.labels.count))
                 11: try tree(lesson)
                 _: try on_vectors(kind, lesson)
 

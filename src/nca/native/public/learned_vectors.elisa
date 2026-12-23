@@ -149,6 +149,13 @@ module LearnedVectors:
             limits: DirectionRule = rule(pairs, most, placing)
             try cut(vectors, labels, degrees, &limits)
 
+        # The affine map that brings the vectors of the cases nearest to others, and of those as near the one of the least numbers.
+        def map(vectors: VectorCases, targets: VectorCases, cases: usize) -> LearnedWork error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            raise LearningError.Cases if cases == 0 or vectors.values.len != cases * vectors.width or targets.values.len != cases * targets.width
+            catch AffineMaps::fitted(vectors.values, targets.values, cases, vectors.width):
+                weights: LearnedWork.Map(vectors.width, weights)
+                error reason: raise told(reason)
+
         # The direction that comes nearest to a number for each case, beside an offset that is not kept. Null where it is nought.
         def slope(vectors: VectorCases, targets: view[f64]) -> LearnedWork? error[LearningError] can[Memory.Allocate, Abort.Panic]:
             raise LearningError.Numbers if not Vectors::finite(targets)

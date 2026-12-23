@@ -75,9 +75,13 @@ module Declarations:
         # The contract of an expert that takes one value and has no slots.
         def for_one(source: CanonicalValue, output: CanonicalValue) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             inputs: darray[CanonicalValue] = [source]
+            try for_all(inputs[:], output)
+
+        # The same for one that takes several.
+        def for_all(inputs: view[CanonicalValue], output: CanonicalValue) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             nothing: darray[CanonicalValue] = []
             fields: darray[CanonicalField] = [
-                CanonicalField{name: "inputs", value: CanonicalValues::list(inputs[:])}, CanonicalField{name: "output", value: output},
+                CanonicalField{name: "inputs", value: CanonicalValues::list(inputs)}, CanonicalField{name: "output", value: output},
                 CanonicalField{name: "slots", value: CanonicalValues::list(nothing[:])}, CanonicalField{name: "relevant", value: CanonicalValues::list(nothing[:])}
             ]
             try Spellings::object(fields[:])
