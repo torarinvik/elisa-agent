@@ -160,8 +160,11 @@
 5 22 src/nca/retention/signals.py
 6 10 src/nca/retention/testing.py
 12 56 src/nca/router.py
-20 189 src/nca/runtime/__init__.py
+3 51 src/nca/runtime/__init__.py
+6 56 src/nca/runtime/columns.py
+22 149 src/nca/runtime/executing.py
 2 21 src/nca/runtime/process.py
+17 140 src/nca/runtime/reference.py
 9 121 src/nca/runtime/slots.py
 34 147 src/nca/selective.py
 8 61 src/nca/shares.py

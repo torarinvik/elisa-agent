@@ -1,0 +1,41 @@
+"""
+Running plans for Python, which keeps the messages and asks the experts: `continue_run` says what to do next, as a number
+of `PlanRuns` and those that go with it.
+"""
+include "./runtime/executing.elisa.inc"
+
+struct KeptRun:
+    memory: owned region
+    state: mutable PlanRun @memory
+
+# Begin a run of at most CALLS invocations, whose costs FUNDS must cover unless it is negative.
+def open_run(nodes: view[i64], links: view[i64], experts: view[i64], costs: view[f64], root: i64, kinds: view[i64], calls: i64, funds: f64, cached: bool, checked: bool) -> KeptRun error[RunError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    state: mutable PlanRun = try PlanRuns::empty(calls, funds, funds >= 0.0, cached)
+    try PlanRuns::opened(&state, PlanColumns{nodes: nodes, links: links, experts: experts, costs: costs}, root, kinds, checked)
+    KeptRun{memory: move memory, state: state}
+
+def continue_run(kept: mutable KeptRun&, first: i64, second: i64) -> darray[i64] error[RunError] can[Memory.Allocate, Abort.Panic]:
+    try PlanRuns::continued(&kept.state, first, second)
+    kept.state.told[:].clone()
+
+def supply_run(kept: mutable KeptRun&, nodes: view[i64], links: view[i64], experts: view[i64], costs: view[f64], root: i64, kinds: view[i64], checked: bool) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
+    try PlanRuns::supplied(&kept.state, PlanColumns{nodes: nodes, links: links, experts: experts, costs: costs}, root, kinds, checked)
+
+def enter_run(kept: mutable KeptRun&, node: i64, kinds: view[i64], chain: i64, demand: i64, checked: bool) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
+    try PlanRuns::entered(&kept.state, node, kinds, chain, demand, checked)
+
+def leave_run(kept: mutable KeptRun&) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
+    try PlanRuns::left(&kept.state)
+
+def charge_run(kept: mutable KeptRun&) -> void error[RunError]:
+    try PlanRuns::charged(&kept.state)
+
+export pymodule execution:
+    class KeptRun = KeptRun
+    fn open_run
+    fn continue_run
+    fn supply_run
+    fn enter_run
+    fn leave_run
+    fn charge_run
