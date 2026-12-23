@@ -90,9 +90,34 @@ def mapped_right(kernel: mutable Kernel&, given: view[Kernels::Value]) -> bool c
         answer: answer.calls == 4 and answer.bytes.count == expected.len and (all place in 0..<expected.len where answer.bytes[place] == expected[place])
         error _: false
 
+# What a run of the library and the program's own expert has spent, answered or not: their costs are 2 and 3.
+def spends(kernel: Kernel&, plan: Kernels::PlanNumber, own: ExpertNumber, first: u8, allowed: Allowance) -> (calls: i64, cost: f64) can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [first]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.value", bytes: bytes[:]}]
+    attempt: Kernels::Attempt = attempted(kernel, plan, own, given[:], allowed) can Global{Read,Write}
+    match attempt:
+        Kernels::Attempt.Answered(answer): (calls: answer.calls, cost: answer.cost)
+        Kernels::Attempt.Stopped(_, calls, cost): (calls: calls, cost: cost)
+
+def attempted(kernel: Kernel&, plan: Kernels::PlanNumber, own: ExpertNumber, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can OwnExperts with Doubling(own):
+        return Kernels::attempt_with(kernel, plan, given, allowed) can Global{Read,Write}
+
+def spending_told(kernel: mutable Kernel&, own: ExpertNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    plan: Kernels::PlanNumber =
+        inputs: sview[1] = ["example.value"]
+        nothing: i64[1] = [0]
+        get (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: "example.twice", required: nothing[0:0]}) can Global{Read,Write})) else return false
+    # It answers, abstains, fails, may ask one, may pay one, may ask none, and has an allowance that is none.
+    tried: (first: u8, allowed: Allowance, calls: i64, cost: f64)[7] = [(7, Allowance{}, 2, 5.0), (26, Allowance{}, 2, 5.0), (101, Allowance{}, 2, 5.0), (7, Allowance{calls: 1}, 1, 2.0), (7, Allowance{funds: 4.0}, 1, 2.0), (7, Allowance{calls: 0}, 0, 0.0), (7, Allowance{calls: -1}, 0, 0.0)]
+    for row in tried |right: bool = true| -> right:
+        spent: (calls: i64, cost: f64) = spends(kernel, plan, own, row.first, row.allowed) can Global{Read,Write}
+        right <- right and spent.calls == row.calls and spent.cost == row.cost
+
 def own_expert_joins(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     own: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.doubled", version: "1.0", inputs: ["example.byte"], output: "example.twice", cost: 3.0, effects: []}) can Global{Read,Write})
     return 70 if not (mapped(kernel, own) can Global{Read,Write})
+    return 71 if not (try (spending_told(kernel, own) can Global{Read,Write}))
     tried: (first: u8, expected: i64)[4] = [(7, 14), (26, -100 - own.number), (101, -200 - own.number), (50, 100)]
     for row in tried |kernel, status: i32 = 0, place: i32 = 60| -> status:
         if (mixed(kernel, own, row.first) can Global{Read,Write}) != row.expected:

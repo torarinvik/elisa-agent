@@ -88,8 +88,9 @@ module KernelLibrary:
                 OwnAnswer.Failed
 
         # Refuses a plan with an expert that no library runs.
-        def in_libraries(state: KernelState&, experts: view[ExpertNumber]) -> void error[KernelError] can[Abort.Panic]:
-            for expert in experts:
+        def in_libraries(state: KernelState&, plan: Kernels::PlanNumber) -> void error[KernelError] can[Abort.Panic]:
+            raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
+            for expert in state.plans[plan.number].experts:
                 raise KernelError.Own(expert) if state.experts[expert.number].version == 0
 
         # A description that holds together, as bytes.
@@ -178,18 +179,47 @@ module KernelLibrary:
             Resolving::named(&state.scopes[scope].names, described.identity[:], reference[:]) can Global{Read,Write}
             state.scopes[scope].members.push(expert)
 
-        # Runs a program, whose libraries stay open until `ran` has them let go.
-        def answered(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Answer error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        # Runs a program, whose libraries stay open until `attempted` has them let go. Raises only where nobody was asked.
+        def answered(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             run: mutable PlanRun =
                 names: darray[sview] = [value.type_name for value in given]
                 try run_begun(state, plan, names[:], allowed)
             store: mutable ByteMessages = try (store_of(state, plan.experts[:], given) can Global{Read,Write})
             most: i64 = run.spending.calls
-            bytes: darray[u8] = |run, store|
-                catch Native::ended_with(&run, plan.experts[:], &store):
-                    bytes: bytes
-                    error reason: raise failed_at(reason)
-            Kernels::Answer{bytes: bytes, confidence: store.confidence, calls: most - run.spending.calls, cost: run.spending.paid}
+            catch Native::ended_with(&run, plan.experts[:], &store):
+                bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: store.confidence, calls: most - run.spending.calls, cost: run.spending.paid})
+                error reason: Kernels::Attempt.Stopped(failed_at(reason), most - run.spending.calls, run.spending.paid)
+
+        # The same for a host that has these messages.
+        def hosted(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Message], allowed: Allowance) -> Kernels::HostedAttempt error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+            run: mutable PlanRun =
+                names: darray[sview] = [each.type_name for each in given]
+                try run_begun(state, plan, names[:], allowed)
+            most: i64 = run.spending.calls
+            messages: darray[ValueNumber] = [each.message for each in given]
+            catch HostedRuns::message(&run, plan.experts[:], messages[:]):
+                message: Kernels::HostedAttempt.Answered(Kernels::HostedAnswer{message: message, calls: most - run.spending.calls, cost: run.spending.paid})
+                error reason: Kernels::HostedAttempt.Stopped(failed_at(reason), most - run.spending.calls, run.spending.paid)
+
+        # The number of a plan that may run with these effects.
+        def admitted(state: KernelState&, plan: Kernels::PlanNumber, granted: Kernels::Granted) -> i64 error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
+            try permitted(state, state.plans[plan.number].experts[:], granted)
+            plan.number
+
+        def admitted_and_answered(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            number: i64 = try admitted(state, plan, granted)
+            try (answered(state, &state.plans[number], given, allowed) can Global{Read,Write})
+
+        def admitted_and_hosted(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Message], allowed: Allowance, granted: Kernels::Granted) -> Kernels::HostedAttempt error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+            number: i64 = try admitted(state, plan, granted)
+            try hosted(state, &state.plans[number], given, allowed)
+
+        # An attempt after which a library did not let go.
+        def unreleased(attempt: Kernels::Attempt) -> Kernels::Attempt:
+            match attempt:
+                Kernels::Attempt.Answered(answer): Kernels::Attempt.Stopped(KernelError.Release, answer.calls, answer.cost)
+                Kernels::Attempt.Stopped(reason, calls, cost): Kernels::Attempt.Stopped(reason, calls, cost)
 
     public:
         def nothing(terms: Kernels::KernelTerms) -> KernelState can[Memory.Allocate, Abort.Panic]:
@@ -255,38 +285,26 @@ module KernelLibrary:
                 error reason: raise refused(reason)
 
         # Runs a plan for a host that has these messages.
-        def hosted(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Message], allowed: Allowance, granted: Kernels::Granted) -> Kernels::HostedAnswer error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic]:
-            raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
-            try permitted(state, state.plans[plan.number].experts[:], granted)
-            run: mutable PlanRun =
-                names: darray[sview] = [each.type_name for each in given]
-                try run_begun(state, &state.plans[plan.number], names[:], allowed)
-            most: i64 = run.spending.calls
-            message: ValueNumber = |run|
-                messages: darray[ValueNumber] = [each.message for each in given]
-                catch HostedRuns::message(&run, state.plans[plan.number].experts[:], messages[:]):
-                    message: message
-                    error reason: raise failed_at(reason)
-            Kernels::HostedAnswer{message: message, calls: most - run.spending.calls, cost: run.spending.paid}
+        def hosted_attempt(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Message], allowed: Allowance, granted: Kernels::Granted) -> Kernels::HostedAttempt can[MessageHost, Memory.Allocate, Abort.Panic]:
+            catch admitted_and_hosted(state, plan, given, allowed, granted):
+                attempt: attempt
+                error reason: Kernels::HostedAttempt.Stopped(reason, 0, 0.0)
 
         # Runs a plan on values, and has every library let go afterwards.
-        def ran_with(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Answer error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
-            try permitted(state, state.plans[plan.number].experts[:], granted)
-            catch (answered(state, &state.plans[plan.number], given, allowed) can Global{Read,Write}):
-                answer:
-                    raise KernelError.Release if not (Native::let_go() can Global{Read,Write})
-                    answer
-                error reason:
-                    _ = Native::let_go() can Global{Read,Write}
-                    raise reason
+        def attempted(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            attempt: Kernels::Attempt =
+                catch (admitted_and_answered(state, plan, given, allowed, granted) can Global{Read,Write}):
+                    attempt: attempt
+                    error reason: Kernels::Attempt.Stopped(reason, 0, 0.0)
+            attempt if (Native::let_go() can Global{Read,Write}) else unreleased(attempt)
 
         # The same for a plan whose experts all stand in libraries.
-        def ran(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
-            try in_libraries(state, state.plans[plan.number].experts[:])
-            can OwnExperts with NoOwnExperts():
-                return try (ran_with(state, plan, given, allowed, granted) can Global{Read,Write})
+        def attempted_in_libraries(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            catch in_libraries(state, plan):
+                _:
+                    can OwnExperts with NoOwnExperts():
+                        return attempted(state, plan, given, allowed, granted) can Global{Read,Write}
+                error reason: Kernels::Attempt.Stopped(reason, 0, 0.0)
 
     private:
         def terms_of(state: mutable KernelState&, scope: i64, names: view[sview]) -> darray[i64] error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:

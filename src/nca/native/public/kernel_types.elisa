@@ -77,6 +77,11 @@ module Kernels:
             calls: i64
             cost: f64
 
+        # What came of a run that may stop on the way. It then says what it had asked and paid by then.
+        enum Attempt:
+            Answered(answer: Answer)
+            Stopped(reason: KernelError, calls: i64, cost: f64)
+
         # A message that the program keeps, under the name of its type.
         struct Message:
             type_name: sview
@@ -87,6 +92,10 @@ module Kernels:
             message: ValueNumber
             calls: i64
             cost: f64
+
+        enum HostedAttempt:
+            Answered(answer: HostedAnswer)
+            Stopped(reason: KernelError, calls: i64, cost: f64)
 
         # An expert that is part of the program. Its effects are null where it does not say what it does.
         struct OwnExpert:
