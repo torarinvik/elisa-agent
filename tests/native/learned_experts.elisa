@@ -2,9 +2,9 @@
 Experts that are learned, added, kept in a folder, loaded from it and run with no Python in the process (THEORY §36). The folder
 `learned-experts` is made where the program runs.
 """
-include "../../src/nca/native/public/learned_keeping.elisa"
-include "../../src/nca/native/public/learned_loading.elisa"
-include "../../src/nca/native/public/learned_fitting.elisa"
+include "learned/keeping.elisa"
+include "learned/loading.elisa"
+include "learned/fitting.elisa"
 
 struct Values:
     kept: mutable darray[darray[f64]]

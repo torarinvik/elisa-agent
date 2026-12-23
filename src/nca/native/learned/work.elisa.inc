@@ -1,7 +1,7 @@
 """
 The learned work of composites (THEORY §36): what tables, directions, cuts and centers make of the host's values.
 """
-include "../public/learned_values.elisa"
+include "../public/learned/values.elisa"
 include "../planner/rows.elisa.inc"
 include "../vectors/directions.elisa.inc"
 include "estimation/polynomial.elisa"

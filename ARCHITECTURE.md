@@ -529,6 +529,11 @@ that keeps the messages, which handles the effect `MessageHost`, and
 Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
 they are installed. `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
+`HostedKernels` in [`public/hosted_kernel.elisa`](src/nca/native/public/hosted_kernel.elisa) runs the same plans for a program
+that handles `MessageHost` ([`public/message_host.elisa`](src/nca/native/public/message_host.elisa)) itself. Experts that
+`Kernels::install_own` adds are part of the program and get its values as they are; the host numbers its messages as it
+likes. `tests/native/kernel/hosted.elisa` is such a program.
+
 **Routes that change without harm.** `Routes` in [`public/expert_routes.elisa`](src/nca/native/public/expert_routes.elisa)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
 proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
@@ -770,6 +775,7 @@ are internal: they move and change without notice, and no package includes them.
   many cases,
   `expert_routes.elisa`, which expert answers for a signature, changed only where that does no harm to retained cases,
   `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
+  `hosted_kernel.elisa` and `message_host.elisa`, the same for a program that keeps the values itself,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives support,
   `causal_structures.elisa`, causal structures weighed by the rows seen, which go to bytes,
@@ -787,11 +793,15 @@ are internal: they move and change without notice, and no package includes them.
   signs, `credit_learners.elisa` how much each way is believed at each place, and `part_learners.elisa` answers by
   their parts, which learners pass to each other. `gazes.elisa` follows blocks through a scene with few looks. Each
   saves what it holds as bytes that another process goes on from.
+  Public modules that belong together stand in a folder: [`public/learned`](src/nca/native/public/learned) has
+  learned experts as values (`values.elisa`), the learners that make them (`fitting.elisa`, `vectors.elisa`),
+  adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
+  `keeping.elisa`, `loading.elisa`). A program includes one as `learned/experts.elisa`.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
-one. What several public modules need stands in files of the folder `public/internal`, which
-are no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
+one. What several public modules need stands in files of the folder `public/internal`, the only
+one in `public` that is no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
 does not yet hide what a module includes in its private part, so a program's own names can still collide with
 internal ones.
 

@@ -1,10 +1,10 @@
 """
 Learns from cases that are measured as vectors (THEORY §36.19 to §36.54): directions, products of their numbers, and prototypes. As in
-`learned_fitting.elisa` a learner gives what was learned as values, which `LearnedExperts::add_after` puts behind the expert that
+`fitting.elisa` a learner gives what was learned as values, which `LearnedExperts::add_after` puts behind the expert that
 measures, and judges nothing.
 """
-include "./learned_values.elisa"
-include "./internal/fitting.elisa"
+include "./values.elisa"
+include "../internal/fitting.elisa"
 
 # The vectors of cases end to end, each of `width` numbers.
 struct VectorCases:

@@ -1,11 +1,11 @@
 """
-Keeps learned experts as objects of a store of packages (THEORY §36.11, §36.16, §36.34), from which `learned_loading.elisa` brings
+Keeps learned experts as objects of a store of packages (THEORY §36.11, §36.16, §36.34), from which `loading.elisa` brings
 them back in any other program. The program handles `LearnedKeeper` to name the objects of its own experts, to declare what an
 expert takes, gives and costs besides its parts, and to spell the values that keys stand for.
 """
-include "./learned_experts.elisa"
-include "./learned_objects.elisa"
-include "./internal/learned_objects.elisa"
+include "./experts.elisa"
+include "./objects.elisa"
+include "../internal/learned_objects.elisa"
 
 # An object that others name.
 struct NamedObject:
