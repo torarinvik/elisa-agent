@@ -301,6 +301,7 @@ module GraphTape:
             raise EpisodeError.InvalidContract if nodes[nodes.count - 1].type_handle != episode.target
             try emit(witness, nodes, episode, invocations)
 
+    private:
         def infer_typed(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode, sequence: i64) -> darray[Node] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try check_givens(givens, episode)
             raise EpisodeError.InvalidContract if contracts.ends.count != contracts.costs.count
@@ -324,6 +325,7 @@ module GraphTape:
             else:
                 raise EpisodeError.InvalidContract
 
+    public:
         def compile_typed(witness: view[i64], givens: darray[PortType]&, contracts: GraphContracts&, target: view[i64], episode: GraphEpisode, invocations: i64 = -1) -> Tape error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             nodes: darray[Node] = try infer_typed(witness, givens, contracts, target, episode, -1)
             return Tape{codes: [], cost: -1, applications: 0, ports: 0} if nodes.count == 0
