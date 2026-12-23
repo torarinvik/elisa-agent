@@ -137,6 +137,9 @@ runtime object and Elisa Learn's sources, and the kernels that this builds:
 The last kernel needs SQLite, whose headers and library are in the package
 `libsqlite3-dev` on Debian and Ubuntu.
 
+To run several test processes side by side, name an empty folder in
+`ELISA_AGENT_LIBRARY`: they then build the C library once, in it.
+
 `tests/python_loops.txt` lists the Python that still loops, and a test fails
 when it grows: recurring work belongs in Elisa. `tests/published_interface.txt`
 lists the C functions that were published, and a test fails when one is lost or
