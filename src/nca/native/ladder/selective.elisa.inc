@@ -29,30 +29,41 @@ struct Selection:
     sizes: mutable darray[i64]
     size_ends: mutable darray[i64]
 
+error SelectionError:
+    # An answer has at least one reader.
+    Shape
+    # The host could not answer.
+    Host
+
 effect SelectionHost:
     # How many elements a candidate has, or null where there is no further one.
-    def elements(candidate: i64) -> i64?
+    def elements(candidate: i64) -> i64? error[SelectionError]
     # What the answer reads of an element, by a number of the host's, or null where it reads nothing.
-    def demand(candidate: i64, element: i64) -> i64?
+    def demand(candidate: i64, element: i64) -> i64? error[SelectionError]
     # Adds the entries of the decision that a reader serves for this demand: their classes, and how many each has; none for one
     # that every class is an entry of. False where the answer does not depend on this reader.
-    def decision(reader: i64, demand: i64, classes: mutable darray[i64]&, sizes: mutable darray[i64]&) -> bool
+    def decision(reader: i64, demand: i64, classes: mutable darray[i64]&, sizes: mutable darray[i64]&) -> bool error[SelectionError]
 
 module Selective:
     private:
         def part(numbers: view[i64], ends: view[i64], place: usize) -> view[i64] can[Abort.Panic]:
             numbers[(ends[place - 1] if place > 0 else 0):ends[place]]
 
-        def selected(candidate: i64, elements: i64, readers: i64) -> Selection can[SelectionHost, Memory.Allocate, Abort.Panic]:
+        def selected(candidate: i64, elements: i64, readers: i64) -> Selection error[SelectionError] can[SelectionHost, Memory.Allocate, Abort.Panic]:
             for element in 0..<elements |selection: Selection = Selection{candidate: candidate, readers: readers, items: [], places: [], classes: [], class_ends: [], sizes: [], size_ends: []}| -> selection:
-                demand: i64? = SelectionHost.demand(candidate, element)
+                demand: i64? = try SelectionHost.demand(candidate, element)
                 for reader in 0..<readers |selection|:
-                    number: i64 = read_by(&selection, SelectiveItem{element: element, reader: reader}, demand)
+                    number: i64 = try read_by(&selection, SelectiveItem{element: element, reader: reader}, demand)
                     selection.places.push(number)
 
+        def is_read(candidate: i64, elements: i64) -> bool error[SelectionError] can[SelectionHost, Abort.Panic]:
+            for element in 0..<elements:
+                return true if (try SelectionHost.demand(candidate, element)) != null
+            false
+
         # Adds an item for a reader that the answer depends on, and gives its number or -1.
-        def read_by(selection: mutable Selection&, item: SelectiveItem, demand: i64?) -> i64 can[SelectionHost, Memory.Allocate, Abort.Panic]:
-            return -1 if not SelectionHost.decision(item.reader, (get demand else return -1), &selection.classes, &selection.sizes)
+        def read_by(selection: mutable Selection&, item: SelectiveItem, demand: i64?) -> i64 error[SelectionError] can[SelectionHost, Memory.Allocate, Abort.Panic]:
+            return -1 if not (try SelectionHost.decision(item.reader, (get demand else return -1), &selection.classes, &selection.sizes))
             selection.class_ends.push(selection.classes.count.i64())
             selection.size_ends.push(selection.sizes.count.i64())
             selection.items.push(item)
@@ -63,12 +74,12 @@ module Selective:
 
     public:
         # What is read of the first candidate of which the answer reads anything, or null where there is none.
-        def chosen(readers: i64) -> Selection? can[SelectionHost, Memory.Allocate, Abort.Panic]:
+        def chosen(readers: i64) -> Selection? error[SelectionError] can[SelectionHost, Memory.Allocate, Abort.Panic]:
             requires readers > 0
             while true |candidate: i64 = 0|:
                 _ =
-                    count: i64 = get SelectionHost.elements(candidate) else return null
-                    return selected(candidate, count, readers) if (any element in 0..<count where SelectionHost.demand(candidate, element) != null)
+                    count: i64 = get (try SelectionHost.elements(candidate)) else return null
+                    return try selected(candidate, count, readers) if (try is_read(candidate, count))
                 candidate <- candidate + 1
 
         # The ladder of each item, where reader r climbs `ladders[r]`.
