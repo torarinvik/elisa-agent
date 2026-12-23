@@ -9,7 +9,7 @@ TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
 SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../choosing/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
-OBJECTS := $(BUILD)/elisa_agent.o $(BUILD)/elisa_agent_planning.o $(BUILD)/elisa_agent_decoding.o $(BUILD)/elisa_agent_causes.o $(BUILD)/elisa_agent_choosing.o
+OBJECTS := $(BUILD)/elisa_agent.o $(BUILD)/elisa_agent_planning.o $(BUILD)/elisa_agent_decoding.o $(BUILD)/elisa_agent_causes.o $(BUILD)/elisa_agent_choosing.o $(BUILD)/elisa_agent_retention.o
 HEADERS := $(OBJECTS:.o=.h)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)
@@ -31,7 +31,7 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer memory records packages learner inquiry programs agent plans follow goals planner decoding causes choosing)
+PROGRAMS := $(addprefix $(BUILD)/,consumer memory records packages learner inquiry programs agent plans follow goals planner decoding causes choosing retention)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -70,6 +70,7 @@ test: library $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/decoding"
 	"$(BUILD)/causes"
 	"$(BUILD)/choosing"
+	"$(BUILD)/retention"
 	"$(BUILD)/follow" "$(BUILD)/routes"
 	"$(BUILD)/planner" "$(BUILD)/routes"
 	for file in "$(LIBRARY)" $(PROGRAMS); do \

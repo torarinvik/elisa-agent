@@ -22,9 +22,12 @@ where the variable was set, which says nothing of how it is made. `structures_we
 made so is expected to tell of which graph holds, in nats. `structures_graphs` writes the graphs in the order of their
 weights: for each variable how many parents it has, and then which. `size` receives how many numbers that takes; where
 `graphs` is too small the call answers 7 and writes none.
+
+The `explanations` calls weigh any explanations of the caller's own, as `explanations.elisa.inc` says.
 """
 include "std:elisacore_runtime_prelude.elisa"
 include "../evidence/structure_learner.elisa.inc"
+include "./explanations.elisa.inc"
 
 extern calloc(count: usize, size: usize) -> uintptr
 

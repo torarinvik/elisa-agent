@@ -26,9 +26,7 @@ scores against that of as many before. `practice_next` takes the things to choos
 the score of a turn. Things are numbers from nought, and best near one another, since a place is kept for each.
 """
 include "../choosing/chooser.elisa.inc"
-
-extern calloc(count: usize, size: usize) -> uintptr
-extern free(pointer: heap void&) -> void
+include "./handles.elisa.inc"
 
 struct HostChooser:
     memory: owned region
@@ -122,89 +120,48 @@ module ChoosingInterface:
     private:
         const Shape: i32 = 20
 
-        def at(handle: uintptr) -> mutable HostChooser& can[Unsafe.PointerCast]:
-            handle.cast[mutable HostChooser&] can Unsafe.PointerCast
-
-        def practising(handle: uintptr) -> mutable HostPractice& can[Unsafe.PointerCast]:
-            handle.cast[mutable HostPractice&] can Unsafe.PointerCast
-
-        # An opened chooser lives in the host's hands, as an address, until it is closed.
-        def settled(chooser: HostChooser, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
-            handle[0] <-
-                address = calloc(1, size_of(HostChooser))
-                assert address != 0
-                _ =
-                    place: mutable HostChooser& = at(address)
-                    place[0] <- move chooser
-                address
-            0
-
-        def placed(practice: HostPractice, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
-            handle[0] <-
-                address = calloc(1, size_of(HostPractice))
-                assert address != 0
-                _ =
-                    place: mutable HostPractice& = practising(address)
-                    place[0] <- move practice
-                address
-            0
-
-        def dropped(chooser: HostChooser) -> void can[Memory.Release]:
-            destroy chooser
-
-        def left(practice: HostPractice) -> void can[Memory.Release]:
-            destroy practice
-
     public:
         def open(terms: view[f64], handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle.len != 1 or not HostChoosers::terms_fit(terms)
-            settled(HostChoosers::opened(terms), handle)
+            Handles::settled[HostChooser](HostChoosers::opened(terms), handle)
 
         def close(handle: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
-            return if handle == 0
-            region place_scope:
-                place: mutable HostChooser& = at(handle)
-                dropped(move place[0])
-            free(handle.cast[heap void&] can Unsafe.PointerCast)
+            Handles::closed[HostChooser](handle)
 
         def key(handle: uintptr, expert: i64, key: view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostChoosers::add_key(at(handle), expert, key)
+            Shape if handle == 0 else HostChoosers::add_key(Handles::at[HostChooser](handle), expert, key)
 
         def begin(handle: uintptr) -> i32 can[Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle == 0
-            HostChoosers::begin(at(handle))
+            HostChoosers::begin(Handles::at[HostChooser](handle))
             0
 
         def offer(handle: uintptr, situation: i64, experts: view[i64], costs: view[f64], description: view[f64], limit: u64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostChoosers::offer(at(handle), situation, experts, costs, description, limit.usize())
+            Shape if handle == 0 else HostChoosers::offer(Handles::at[HostChooser](handle), situation, experts, costs, description, limit.usize())
 
         def ask(handle: uintptr, expert: mutable view[i64], chance: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostChoosers::ask(at(handle), expert, chance)
+            Shape if handle == 0 else HostChoosers::ask(Handles::at[HostChooser](handle), expert, chance)
 
         def answered(handle: uintptr, belief: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or belief.len != 1
-            belief[0] <- HostChoosers::answered(at(handle))
+            belief[0] <- HostChoosers::answered(Handles::at[HostChooser](handle))
             0
 
         def judge(handle: uintptr, paid: f64, out: u32, expert: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostChoosers::judge(at(handle), paid, out != 0, expert)
+            Shape if handle == 0 else HostChoosers::judge(Handles::at[HostChooser](handle), paid, out != 0, expert)
 
         def practise(width: u64, back: i64, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle.len != 1 or width == 0 or back < 1
-            placed(HostPractices::opened(width.usize(), back), handle)
+            Handles::settled[HostPractice](HostPractices::opened(width.usize(), back), handle)
 
         def next(handle: uintptr, things: view[i64], costs: view[f64], chosen: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostPractices::next(practising(handle), things, costs, chosen)
+            Shape if handle == 0 else HostPractices::next(Handles::at[HostPractice](handle), things, costs, chosen)
 
         def note(handle: uintptr, thing: i64, score: f64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostPractices::note(practising(handle), thing, score)
+            Shape if handle == 0 else HostPractices::note(Handles::at[HostPractice](handle), thing, score)
 
         def leave(handle: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
-            return if handle == 0
-            region place_scope:
-                place: mutable HostPractice& = practising(handle)
-                left(move place[0])
-            free(handle.cast[heap void&] can Unsafe.PointerCast)
+            Handles::closed[HostPractice](handle)
 
 export fn elisa_agent_chooser_open(terms: view[f64], chooser: mutable view[uintptr]) -> i32 = ChoosingInterface::open
 export fn elisa_agent_chooser_close(chooser: uintptr) -> void = ChoosingInterface::close

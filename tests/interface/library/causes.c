@@ -8,7 +8,7 @@
 #include "elisa_agent_causes.h"
 #include "require.h"
 
-enum { SMALL = 7, SHAPE = 20, SETTING = 23, MALFORMED = 90, BUDGET = 91, IMPOSSIBLE = 92 };
+enum { SMALL = 7, SHAPE = 20, SETTING = 23, MALFORMED = 90, BUDGET = 91, IMPOSSIBLE = 92, UNEXPLAINED = 173 };
 #define ALL(array) (array), sizeof(array) / sizeof *(array)
 #define NEAR(left, right) (fabs((left) - (right)) < 1e-9)
 
@@ -84,8 +84,38 @@ static void learned(void) {
     ANSWERS(SETTING, elisa_agent_structures_open(ALL(domains), 1, 100, 1000, 0.0, &structures, 1));
 }
 
+/* Two explanations and the open one: the evidence turns, a newcomer enters and one is let go. */
+static void explained(void) {
+    const double start[3] = {0.1, 0.45, 0.45}, uneven[3] = {0.1, 0.45, 0.4};
+    const double first[3] = {-3, -0.5, -4}, second[3] = {-3, -4, -0.5}, never[3] = {-INFINITY, -INFINITY, -INFINITY};
+    double weights[4], surprise, whole = exp(-3) * 0.1 + exp(-0.5) * 0.45 + exp(-4) * 0.45;
+    int64_t best[2];
+    uintptr_t held;
+    ANSWERS(SETTING, elisa_agent_explanations_open(0.05, ALL(uneven), &held, 1));
+    ANSWERS(0, elisa_agent_explanations_open(0.05, ALL(start), &held, 1));
+    ANSWERS(0, elisa_agent_explanations_observe(held, ALL(first), &surprise, 1, best, 2));
+    REQUIRE(NEAR(surprise, -log(whole)) && best[0] == 1 && best[1] == 1);
+    ANSWERS(UNEXPLAINED, elisa_agent_explanations_observe(held, ALL(never), &surprise, 1, best, 2));
+    for (int step = 0; step < 5; step++) {
+        ANSWERS(0, elisa_agent_explanations_spread(held));
+        ANSWERS(0, elisa_agent_explanations_observe(held, ALL(second), &surprise, 1, best, 2));
+    }
+    REQUIRE(best[1] == 2);
+    ANSWERS(0, elisa_agent_explanations_propose(held, 0.5));
+    ANSWERS(SHAPE, elisa_agent_explanations_weights(held, weights, 3));
+    ANSWERS(0, elisa_agent_explanations_weights(held, weights, 4));
+    REQUIRE(NEAR(weights[0], weights[3]) && NEAR(weights[0] + weights[1] + weights[2] + weights[3], 1));
+    whole = weights[0] + weights[1];
+    ANSWERS(SHAPE, elisa_agent_explanations_drop(held, 0));
+    ANSWERS(0, elisa_agent_explanations_drop(held, 1));
+    ANSWERS(0, elisa_agent_explanations_weights(held, weights, 3));
+    REQUIRE(NEAR(weights[0], whole) && weights[1] > 0.9);
+    elisa_agent_explanations_close(held);
+}
+
 int main(void) {
     known();
     learned();
+    explained();
     return 0;
 }

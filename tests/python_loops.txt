@@ -22,9 +22,10 @@
 10 42 src/nca/evidence/attestations.py
 88 297 src/nca/evidence/causes.py
 10 32 src/nca/evidence/experiments.py
-11 58 src/nca/evidence/explanations.py
+4 44 src/nca/evidence/explanations.py
 3 19 src/nca/evidence/grouped.py
 12 60 src/nca/evidence/redundancy.py
+6 19 src/nca/evidence/reference.py
 13 103 src/nca/evidence/risk.py
 4 23 src/nca/evidence/verification.py
 5 24 src/nca/exploring/allowance.py
@@ -135,7 +136,7 @@
 5 31 src/nca/registration.py
 9 50 src/nca/retention/__init__.py
 6 97 src/nca/retention/acquisition.py
-2 24 src/nca/retention/certification.py
+2 23 src/nca/retention/certification.py
 3 27 src/nca/retention/consolidation.py
 7 84 src/nca/retention/ensembles.py
 5 37 src/nca/retention/eviction.py
@@ -144,11 +145,12 @@
 21 174 src/nca/retention/native.py
 2 61 src/nca/retention/native_acquisition.py
 14 121 src/nca/retention/native_sampled.py
-4 13 src/nca/retention/plasticity.py
-3 12 src/nca/retention/reasons.py
+2 20 src/nca/retention/plasticity.py
+2 8 src/nca/retention/reasons.py
+21 64 src/nca/retention/reference.py
 41 261 src/nca/retention/routes.py
-18 94 src/nca/retention/sampled.py
-5 34 src/nca/retention/screening.py
+16 58 src/nca/retention/sampled.py
+4 34 src/nca/retention/screening.py
 5 22 src/nca/retention/signals.py
 6 10 src/nca/retention/testing.py
 12 56 src/nca/router.py

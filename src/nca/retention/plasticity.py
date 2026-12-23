@@ -23,7 +23,8 @@ The field only directs where proposals are made. Whether a change is admitted
 is the gate's decision, and Theorem 43.1 holds for any proposal rule, so no
 regulator, learned or contributed, can weaken non-regression. Pieces never
 report their own plasticity; callers derive signals from ledgers and audits.
-Arithmetic is generic, so exact rationals work as well as floats.
+The state is a kernel's, in binary64. A field given ``Fraction``s for its rate or thresholds keeps exact rationals
+instead, in Python.
 """
 
 from __future__ import annotations
@@ -32,7 +33,10 @@ from collections.abc import Hashable
 from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
-from typing import Protocol
+from types import ModuleType
+from typing import Any, Final, Protocol
+
+from nca.retention import reference
 
 
 Real = float | Fraction
@@ -80,40 +84,47 @@ class PlasticityField:
         if not 0 <= close_at < open_at <= 1:
             raise ValueError("thresholds need 0 <= close_at < open_at <= 1")
         self.regulator = regulator if regulator is not None else Smoothing()
-        self.open_at, self.close_at = open_at, close_at
-        self.initial = _unit(initial, "initial plasticity")
+        self.open_at: Final = open_at
+        self.close_at: Final = close_at
+        self.initial: Final = _unit(initial, "initial plasticity")
         if initial > close_at:
             raise ValueError("initial plasticity must not exceed close_at")
-        self._values: dict[Hashable, Real] = {}
-        self._open: dict[Hashable, bool] = {}
-        self._needs: dict[Hashable, Real] = {}
-        self._needed: dict[Hashable, bool] = {}
+        # The kernel smooths; what another regulator answers is only kept there.
+        self._smooths = type(self.regulator) is Smoothing
+        rate = self.regulator.rate if type(self.regulator) is Smoothing else 1
+        exact = any(isinstance(value, Fraction) for value in (open_at, close_at, initial, rate))
+        self._kernel: ModuleType = reference if exact else reference.kernel()
+        self._kept = self._kernel.open_plasticity(open_at, close_at, initial, rate)
+        self._numbers: dict[Hashable, int] = {}
+
+    def _state(self, key: Hashable) -> Any:
+        return self._kernel.plasticity_of(self._kept, self._numbers.get(key, -1))
 
     def observe(self, key: Hashable, surprise: Real, stability: Real) -> Real:
         """Update ``key`` from one observation window; returns its plasticity."""
-        previous = self._values.get(key, self.initial)
-        value = _unit(self.regulator(previous, _unit(surprise, "surprise"),
-                                     _unit(stability, "stability")), "regulated plasticity")
-        need = _unit(self.regulator(self._needs.get(key, self.initial), surprise, 0), "regulated need")
-        opened = self._open.get(key, False)
-        self._values[key] = value
-        self._open[key] = self.close_at < value if opened else self.open_at <= value
-        self._needs[key] = need
-        self._needed[key] = self.close_at < need if self._needed.get(key, False) else self.open_at <= need
+        surprise, stability = _unit(surprise, "surprise"), _unit(stability, "stability")
+        if self._smooths:
+            return self._kernel.observe(self._kept, self._number(key), surprise, stability)
+        before = self._state(key)
+        value = _unit(self.regulator(before["plasticity"], surprise, stability), "regulated plasticity")
+        need = _unit(self.regulator(before["need"], surprise, 0), "regulated need")
+        self._kernel.regulate(self._kept, self._number(key), value, need)
         return value
+
+    def _number(self, key: Hashable) -> int:
+        return self._numbers.setdefault(key, len(self._numbers))
 
     def settle(self, key: Hashable) -> None:
         """Close ``key`` and reset it to the initial plasticity after the gate
         admits a change for it; reopening needs ``(open_at - close_at) / rate``
         further observations (``NCA.reopen_after_settle``)."""
-        self._values[key] = self._needs[key] = self.initial
-        self._open[key] = self._needed[key] = False
+        self._kernel.settle(self._kept, self._number(key))
 
     def need(self, key: Hashable) -> Real:
-        return self._needs.get(key, self.initial)
+        return self._state(key)["need"]
 
     def is_needed(self, key: Hashable) -> bool:
-        return self._needed.get(key, False)
+        return self._state(key)["needed"]
 
     def asked(self, key: Hashable) -> Asked:
         """What the key calls for now."""
@@ -122,24 +133,15 @@ class PlasticityField:
         return Asked.CHANGE if self.is_open(key) else Asked.BESIDE
 
     def plasticity(self, key: Hashable) -> Real:
-        return self._values.get(key, self.initial)
+        return self._state(key)["plasticity"]
 
     def is_open(self, key: Hashable) -> bool:
-        return self._open.get(key, False)
+        return self._state(key)["open"]
 
     def allocate(self, budget: int) -> dict[Hashable, int]:
         """Split ``budget`` attempts over open keys in proportion to plasticity,
         by largest remainder with ties in first-observed order."""
         if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
             raise ValueError("budget must be a nonnegative integer")
-        # Exact remainders preserve even budgets beyond floating-point integer precision.
-        weights = {key: Fraction(self._values[key]) for key, opened in self._open.items() if opened}
-        total = sum(weights.values())
-        if not weights or total <= 0:
-            return {}
-        shares = {key: budget * weight / total for key, weight in weights.items()}
-        granted = {key: int(share) for key, share in shares.items()}
-        order = sorted(weights, key=lambda key: -(shares[key] - granted[key]))
-        for key in order[:budget - sum(granted.values())]:
-            granted[key] += 1
-        return granted
+        granted = self._kernel.allocate(self._kept, budget)
+        return {key: count for key, count in zip(self._numbers, granted, strict=True) if count >= 0}

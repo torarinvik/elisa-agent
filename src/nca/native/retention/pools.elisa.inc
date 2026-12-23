@@ -1,0 +1,183 @@
+"""
+Admission on fresh retained cases (THEORY §43.7). Every route has a pool of cases in the order they are to be drawn. A
+decision draws as many unused cases from every route it affects as its share of the risk needs, and each is used up once
+drawn, whatever comes of it. Routes and cases are the host's numbers.
+"""
+include "./sample_sizes.elisa.inc"
+include "../memory/ledger.elisa.inc"
+include "objectives/grouping.elisa"
+
+error PoolError:
+    # Columns that do not go together, or an empty shuffle state.
+    Shape
+    # A trusted case was right before and is wrong now, or the other way.
+    Disagree
+    # More cases than may be kept.
+    Full
+    # A risk or a tolerance so small that no number of cases is known to do.
+    Limit
+
+struct PoolCase:
+    number: i64
+    # Whether the trusted version got it right.
+    right: bool
+
+struct RoutePool:
+    route: i64
+    cases: mutable darray[PoolCase]
+    drawn: mutable usize
+
+struct PoolTerms:
+    # The loss rate an admitted change exceeds, on any route, only with chance RISK over all decisions.
+    tolerance: f64
+    risk: f64
+    # The most cases kept.
+    most: i64
+
+struct RoutePools:
+    terms: PoolTerms
+    pools: mutable darray[RoutePool]
+    # What is known of each route's cases: 0 wrong and 1 right for a kept one, 2 for one drawn and then taken away.
+    known: mutable PageLedger
+    kept: mutable i64
+    decisions: mutable i64
+    # The shuffle's state.
+    state: mutable darray[u32]
+
+# A decision's place in the budget, or -1 where a pool is too short and nothing was drawn, and the cases of each route.
+struct PoolDraw:
+    decision: i64
+    cases: i64
+
+module PoolBooks:
+    private:
+        const Retired: i64 = 2
+
+        # The place of a route's pool, or -1.
+        def place_of(pools: RoutePools&, route: i64) -> i64 can[Abort.Panic]:
+            # Routes that are numbered as they come stand at their own number.
+            return route if route >= 0 and route < pools.pools.count.i64() and pools.pools[route].route == route
+            for place, pool in pools.pools.enumerate():
+                return place.i64() if pool.route == route
+            -1
+
+        # What is known of a route's case, or -1.
+        def standing(pools: RoutePools&, route: i64, number: i64) -> i64 can[Abort.Panic]:
+            row: i64 = PageLedgers::known_row(&pools.known, route, number)
+            pools.known.rows[row].size if row >= 0 else -1
+
+        # Which rows are new, where all go together with what is known and there is room.
+        def fresh_rows(pools: RoutePools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8]) -> darray[bool] error[PoolError] can[Memory.Allocate, Abort.Panic]:
+            for place, stop in ends.enumerate() |fresh: darray[bool] = [], total: i64 = pools.kept| -> fresh:
+                raise PoolError.Shape if stop < fresh.count.i64() or stop > numbers.len.i64()
+                for row in fresh.count..<stop.usize() |fresh, total|:
+                    held: i64 = standing(pools, routes[place], numbers[row])
+                    raise PoolError.Disagree if held >= 0 and held != Retired and held != (1 if right[row] != 0 else 0)
+                    fresh.push(held < 0)
+                    total += 1 if held < 0 else 0
+                raise PoolError.Full if total > pools.terms.most
+
+        # Put a route's new cases behind its others, in a random order.
+        def appended(pools: mutable RoutePools&, place: usize, first: usize, stop: usize, numbers: view[i64], right: view[u8], fresh: view[bool]) -> void can[Memory.Allocate, Abort.Panic]:
+            start: usize = pools.pools[place].cases.count
+            for row in first..<stop |pools|:
+                if fresh[row]:
+                    pools.pools[place].cases.push(PoolCase{number: numbers[row], right: right[row] != 0})
+                    _ = PageLedgers::hold(&pools.known, pools.pools[place].route, numbers[row], 1 if right[row] != 0 else 0)
+                    pools.kept <- pools.kept + 1
+            if pools.pools[place].cases.count > start + 1:
+                Grouping::shuffle(pools.state[:], pools.pools[place].cases[start:pools.pools[place].cases.count])
+
+    public:
+        def terms_fit(terms: PoolTerms, state: view[u32]) -> bool:
+            terms.tolerance > 0.0 and terms.tolerance < 1.0 and terms.risk > 0.0 and terms.risk < 1.0 and terms.most >= 0 and Grouping::valid_shuffle(state)
+
+        def empty(terms: PoolTerms, state: view[u32]) -> RoutePools can[Memory.Allocate, Abort.Panic]:
+            requires terms_fit(terms, state)
+            RoutePools{terms: terms, pools: [], known: PageLedgers::empty(), kept: 0, decisions: 0, state: [word for word in state]}
+
+        # Add cases of several routes, whose rows end where ENDS says, or none of them. A route may be added without any.
+        # A route is named once, and in one route each case once.
+        def admitted(pools: mutable RoutePools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8]) -> void error[PoolError] can[Memory.Allocate, Abort.Panic]:
+            raise PoolError.Shape if ends.len != routes.len or right.len != numbers.len
+            fresh: darray[bool] = try fresh_rows(pools, routes, ends, numbers, right)
+            for place, route in routes.enumerate() |pools|:
+                if place_of(pools, route) < 0:
+                    pools.pools.push(RoutePool{route: route, cases: [], drawn: 0})
+                appended(pools, place_of(pools, route).usize(), ends[place - 1].usize() if place > 0 else 0, ends[place].usize(), numbers, right, fresh[:])
+
+        # How many cases of a route were drawn and how many not, or -1 for a route without a pool.
+        def drawn(pools: RoutePools&, route: i64) -> i64 can[Abort.Panic]:
+            place: i64 = place_of(pools, route)
+            pools.pools[place].drawn.i64() if place >= 0 else -1
+
+        def unused(pools: RoutePools&, route: i64) -> i64 can[Abort.Panic]:
+            place: i64 = place_of(pools, route)
+            (pools.pools[place].cases.count - pools.pools[place].drawn).i64() if place >= 0 else -1
+
+        # Some of a route's cases, in pool order.
+        def cases_of(pools: RoutePools&, route: i64, first: i64, count: i64) -> darray[PoolCase] error[PoolError] can[Memory.Allocate, Abort.Panic]:
+            place: i64 = place_of(pools, route)
+            return [] if place < 0
+            raise PoolError.Shape if first < 0 or count < 0 or first + count > pools.pools[place].cases.count.i64()
+            [case for case in pools.pools[place].cases[first.usize():(first + count).usize()]]
+
+        # The cases that are kept or were drawn once, and may be named more than once.
+        def remembered(pools: RoutePools&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [pools.known.rows[row].address for row in PageLedgers::in_order(&pools.known)]
+
+        # How many cases the next decision draws from each of COUNT routes.
+        def needed(pools: RoutePools&, count: i64) -> i64 error[PoolError]:
+            cases: i64 =
+                level: f64 = SampleSizes::share(SampleSizes::decision_level(pools.terms.risk, pools.decisions), count)
+                raise PoolError.Limit if level <= 0.0
+                SampleSizes::required_cases(pools.terms.tolerance, level)
+            raise PoolError.Limit if cases < 0
+            cases
+
+        # Draw for one decision about these routes, each named once. The cases drawn are the last of each route's drawn.
+        def draw(pools: mutable RoutePools&, routes: view[i64]) -> PoolDraw error[PoolError] can[Abort.Panic]:
+            raise PoolError.Shape if routes.len == 0
+            cases: i64 = try needed(pools, routes.len.i64())
+            return PoolDraw{decision: -1, cases: cases} if (any route in routes where unused(pools, route) < cases)
+            pools.decisions <- pools.decisions + 1
+            for route in routes |pools|:
+                pools.pools[place_of(pools, route)].drawn <- pools.pools[place_of(pools, route)].drawn + cases.usize()
+            PoolDraw{decision: pools.decisions - 1, cases: cases}
+
+        # Take cases out of every pool. LOST receives how many unused ones each pool loses, in the order the routes came.
+        # A drawn one cannot be made fresh by adding it again, and an unused one may be.
+        def withdrawn(pools: mutable RoutePools&, numbers: view[i64], lost: mutable view[i64]) -> void error[PoolError] can[Memory.Allocate, Abort.Panic]:
+            raise PoolError.Shape if lost.len != pools.pools.count
+            gone: PageLedger =
+                for number in numbers |gone: PageLedger = PageLedgers::empty()| -> gone:
+                    if PageLedgers::held_row(&gone, 0, number) < 0:
+                        _ = PageLedgers::hold(&gone, 0, number, 0)
+            for place in 0..<pools.pools.count |pools, lost|:
+                lost[place] <- without(pools, place, &gone)
+
+    private:
+        # A pool without some cases. Gives how many unused ones went.
+        def without(pools: mutable RoutePools&, place: usize, gone: PageLedger&) -> i64 can[Memory.Allocate, Abort.Panic]:
+            kept, lost = |pools|
+                route: i64 = pools.pools[place].route
+                before: usize = pools.pools[place].drawn
+                for row in 0..<pools.pools[place].cases.count |pools, kept: usize = 0, lost: i64 = 0| -> (kept, lost):
+                    if PageLedgers::held_row(gone, 0, pools.pools[place].cases[row].number) >= 0:
+                        forgotten(pools, route, pools.pools[place].cases[row].number, row < before)
+                        if row < before:
+                            pools.pools[place].drawn <- pools.pools[place].drawn - 1
+                        else:
+                            lost += 1
+                    else:
+                        pools.pools[place].cases[kept] <- pools.pools[place].cases[row]
+                        kept += 1
+            pools.pools[place].cases.resize(kept)
+            lost
+
+        def forgotten(pools: mutable RoutePools&, route: i64, number: i64, drawn: bool) -> void can[Memory.Allocate, Abort.Panic]:
+            pools.kept <- pools.kept - 1
+            if drawn:
+                pools.known.rows[PageLedgers::known_row(&pools.known, route, number)].size <- Retired
+            else:
+                PageLedgers::leave(&pools.known, PageLedgers::held_row(&pools.known, route, number), 0)

@@ -35,11 +35,11 @@ struct KeptPractice:
     memory: owned region
     state: mutable PracticeBook @memory
 
-const enum ChoosingError of u8:
+error ChoosingError:
     # Numbers that are not finite, or not as many as the others.
-    Shape = 1
+    Shape
     # A proposal gives up more than the allowance covers.
-    Allowance = 2
+    Allowance
 
 module ChoosingRows:
     public:

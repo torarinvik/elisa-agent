@@ -1,0 +1,185 @@
+"""
+Retention for Python: pools of fresh cases for sampled admission, how ready each key is to change, why it surprises, and
+tests of a fixed candidate. Routes, records and keys are numbers here, whose names Python keeps.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "./retention/pools.elisa.inc"
+include "./retention/plasticity.elisa.inc"
+include "./retention/reasons.elisa.inc"
+include "./retention/loss_tests.elisa.inc"
+include "./evidence/contradictions.elisa.inc"
+
+struct KeptPools:
+    memory: owned region
+    state: mutable RoutePools @memory
+
+struct KeptPlasticity:
+    memory: owned region
+    state: mutable PlasticityTable @memory
+
+struct KeptCases:
+    memory: owned region
+    state: mutable CaseTable @memory
+
+struct KeptDue:
+    memory: owned region
+    state: mutable DueTable @memory
+
+struct KeptTest:
+    state: mutable LossTest
+
+error RetainingError:
+    # A share outside nought to one, thresholds out of order, or a length that does not fit.
+    Setting
+
+def open_pools(tolerance: f64, risk: f64, most: i64, shuffle: view[u32]) -> KeptPools error[PoolError] can[Memory.Allocate, Abort.Panic]:
+    raise PoolError.Shape if not PoolBooks::terms_fit(PoolTerms{tolerance: tolerance, risk: risk, most: most}, shuffle)
+    region memory(4096)
+    KeptPools{memory: move memory, state: PoolBooks::empty(PoolTerms{tolerance: tolerance, risk: risk, most: most}, shuffle)}
+
+def admit(kept: mutable KeptPools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8]) -> void error[PoolError] can[Memory.Allocate, Abort.Panic]:
+    try PoolBooks::admitted(&kept.state, routes, ends, numbers, right)
+
+# How many cases of a route were drawn and how many not.
+def pool_sizes(kept: KeptPools&, route: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    [PoolBooks::drawn(&kept.state, route), PoolBooks::unused(&kept.state, route)]
+
+def pool_cases(kept: KeptPools&, route: i64, first: i64, count: i64) -> darray[i64] error[PoolError] can[Memory.Allocate, Abort.Panic]:
+    cases: darray[PoolCase] = try PoolBooks::cases_of(&kept.state, route, first, count)
+    [case.number for case in cases]
+
+def pool_marks(kept: KeptPools&, route: i64, first: i64, count: i64) -> darray[u8] error[PoolError] can[Memory.Allocate, Abort.Panic]:
+    cases: darray[PoolCase] = try PoolBooks::cases_of(&kept.state, route, first, count)
+    [1.u8() if case.right else 0.u8() for case in cases]
+
+def draw(kept: mutable KeptPools&, routes: view[i64]) -> PoolDraw error[PoolError] can[Abort.Panic]:
+    try PoolBooks::draw(&kept.state, routes)
+
+def withdraw(kept: mutable KeptPools&, numbers: view[i64], lost: mutable view[i64]) -> void error[PoolError] can[Memory.Allocate, Abort.Panic]:
+    try PoolBooks::withdrawn(&kept.state, numbers, lost)
+
+def pool_numbers(kept: KeptPools&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    PoolBooks::remembered(&kept.state)
+
+def decision_level(risk: f64, index: i64) -> f64:
+    SampleSizes::decision_level(risk, index)
+
+# Below nought where no count that binary64 holds is known to do.
+def required_cases(tolerance: f64, level: f64) -> i64 error[RetainingError]:
+    raise RetainingError.Setting if not (tolerance > 0.0 and tolerance < 1.0 and level > 0.0 and level < 1.0)
+    SampleSizes::required_cases(tolerance, level)
+
+def open_plasticity(open_at: f64, close_at: f64, initial: f64, rate: f64) -> KeptPlasticity error[RetainingError] can[Memory.Allocate, Abort.Panic]:
+    terms: PlasticityTerms = PlasticityTerms{open_at: open_at, close_at: close_at, initial: initial, rate: rate}
+    raise RetainingError.Setting if not PlasticityTables::terms_fit(terms)
+    region memory(4096)
+    KeptPlasticity{memory: move memory, state: PlasticityTables::empty(terms)}
+
+def observe(kept: mutable KeptPlasticity&, key: i64, surprise: f64, stability: f64) -> f64 error[RetainingError] can[Memory.Allocate, Abort.Panic]:
+    raise RetainingError.Setting if not (surprise >= 0.0 and surprise <= 1.0 and stability >= 0.0 and stability <= 1.0) or key < 0
+    PlasticityTables::observed(&kept.state, key, surprise, stability)
+
+def regulate(kept: mutable KeptPlasticity&, key: i64, plasticity: f64, need: f64) -> void error[RetainingError] can[Memory.Allocate, Abort.Panic]:
+    raise RetainingError.Setting if not (plasticity >= 0.0 and plasticity <= 1.0 and need >= 0.0 and need <= 1.0) or key < 0
+    PlasticityTables::regulated(&kept.state, key, plasticity, need)
+
+def settle(kept: mutable KeptPlasticity&, key: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    PlasticityTables::settled(&kept.state, key)
+
+def plasticity_of(kept: KeptPlasticity&, key: i64) -> KeyPlasticity can[Abort.Panic]:
+    PlasticityTables::of(&kept.state, key)
+
+def allocate(kept: KeptPlasticity&, budget: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    PlasticityTables::allocated(&kept.state, budget)
+
+def open_cases(latest: usize, low: f64, nearly: f64, half: f64, delta: f64) -> KeptCases can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptCases{memory: move memory, state: CaseTables::empty(latest, ReasonLevels{low: low, nearly: nearly, half: half, delta: delta})}
+
+def note_case(kept: mutable KeptCases&, key: i64, failed: bool, familiar: bool) -> void can[Memory.Allocate, Abort.Panic]:
+    CaseTables::noted(&kept.state, key, failed, familiar)
+
+def shown_cases(kept: KeptCases&, key: i64) -> ShownCases can[Abort.Panic]:
+    CaseTables::shown(&kept.state, key, -1.0)
+
+def settle_cases(kept: mutable KeptCases&, key: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    CaseTables::settled(&kept.state, key)
+
+def allowance(earlier: i64, latest: i64, delta: f64) -> f64:
+    SurpriseReasons::allowance(earlier, latest, delta)
+
+def reason(shown: ShownCases, levels: ReasonLevels) -> i64:
+    SurpriseReasons::reason(shown, levels).i64()
+
+def open_due(windows: i64) -> KeptDue can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptDue{memory: move memory, state: DueTables::empty(windows)}
+
+def note_due(kept: mutable KeptDue&, key: i64, calls: bool) -> bool can[Memory.Allocate, Abort.Panic]:
+    DueTables::noted(&kept.state, key, SurpriseReason.LastingChange if calls else SurpriseReason.Nothing)
+
+def settle_due(kept: mutable KeptDue&, key: i64) -> void can[Abort.Panic]:
+    DueTables::settled(&kept.state, key)
+
+def open_test(cases: i64, most: i64, limit: i64) -> KeptTest error[RetainingError]:
+    raise RetainingError.Setting if not LossTests::fits(cases, most, limit)
+    KeptTest{state: LossTests::begun(cases, most, limit)}
+
+def test_wanted(kept: KeptTest&) -> i64:
+    LossTests::wanted(&kept.state)
+
+def test_came(kept: mutable KeptTest&, count: i64) -> bool:
+    LossTests::came(&kept.state, count)
+
+def test_noted(kept: mutable KeptTest&, right: bool) -> bool:
+    LossTests::noted(&kept.state, right)
+
+def test_finished(kept: mutable KeptTest&) -> void:
+    LossTests::finished(&kept.state)
+
+# The cases drawn and the errors so far.
+def test_counts(kept: KeptTest&) -> darray[i64] can[Memory.Allocate]:
+    [kept.state.drawn, kept.state.errors]
+
+def contradictions_needed(cases: u64, tolerance: f64, confidence: f64, index: u64) -> i64 error[RetainingError] can[Memory.Allocate, Abort.Panic]:
+    raise RetainingError.Setting if not (tolerance > 0.0 and tolerance < 1.0 and confidence > 0.0 and confidence < 1.0)
+    SignTests::contradictions_needed(cases, tolerance, confidence, index)
+
+export pymodule retaining:
+    class Pools = KeptPools
+    class Plasticity = KeptPlasticity
+    class Cases = KeptCases
+    class Due = KeptDue
+    class Test = KeptTest
+    fn open_pools
+    fn admit
+    fn pool_sizes
+    fn pool_cases
+    fn pool_marks
+    fn pool_numbers
+    fn draw
+    fn withdraw
+    fn decision_level
+    fn required_cases
+    fn open_plasticity
+    fn observe
+    fn regulate
+    fn settle
+    fn plasticity_of
+    fn allocate
+    fn open_cases
+    fn note_case
+    fn shown_cases
+    fn settle_cases
+    fn allowance
+    fn reason
+    fn open_due
+    fn note_due
+    fn settle_due
+    fn open_test
+    fn test_wanted
+    fn test_came
+    fn test_noted
+    fn test_finished
+    fn test_counts
+    fn contradictions_needed
