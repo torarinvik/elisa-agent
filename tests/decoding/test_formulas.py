@@ -6,14 +6,17 @@ from typing import Any
 
 import numpy as np
 import pytest
+from reference import formats
 import shares_reference
 
 torch = pytest.importorskip("torch")
 
 from nca.abi import Contract, Manifest
-from nca import decoding, prefix
+from nca import native, prefix
 from nca import shares as nca_shares
 from nca.ladder import Decision, ladder, refine
+
+KERNEL: Any = native.load("decoding")
 
 
 def no_distribution(k: int, decision: Decision) -> torch.Tensor:
@@ -89,11 +92,7 @@ def test_shares_match_the_reference_for_numbers_of_every_kind() -> None:
         assert nca_shares.pair_risk_upper(risks) == pytest.approx(shares_reference.pair_risk_upper(risks), rel=1e-14)
 
 
-@pytest.mark.parametrize("reference", [False, True])
-def test_changed_rows_matches_numpy_for_layouts_and_special_values(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-
-    if reference:
-        monkeypatch.setattr(prefix, "_NATIVE", None)
+def test_changed_rows_matches_numpy_for_layouts_and_special_values() -> None:
     current = np.array([[0.0, -0.0, np.inf], [np.nan, 1.0, -np.inf],
                         [3.0, 4.0, 5.0], [6.0, 7.0, 8.0]])
     previous = current.copy()
@@ -106,7 +105,7 @@ def test_changed_rows_matches_numpy_for_layouts_and_special_values(reference: bo
 
 
 def test_native_prefix_validity_matches_general_parser() -> None:
-    native = getattr(decoding._NATIVE, "valid_prefix", None)
+    native = getattr(KERNEL, "valid_prefix", None)
     if native is None:
         pytest.skip("native prefix validation is not built")
     rng = np.random.default_rng(2034)
@@ -116,13 +115,13 @@ def test_native_prefix_validity_matches_general_parser() -> None:
     samples.extend(rng.integers(-1, 6, size=int(rng.integers(1, 20))).tolist()
                    for _ in range(3000))
     for arities in samples:
-        assert native(np.asarray(arities, dtype=np.int64)) == (decoding.parse_reference(arities) is not None)
+        assert native(np.asarray(arities, dtype=np.int64)) == (formats.parse(arities) is not None)
     assert not native(np.full(100_000, 2, dtype=np.int64))
     assert native(np.r_[np.ones(99_999, dtype=np.int64), np.zeros(1, dtype=np.int64)])
 
 
 def test_native_grouped_argmax_preserves_first_class_ties() -> None:
-    native = getattr(decoding._NATIVE, "grouped_argmax", None)
+    native = getattr(KERNEL, "grouped_argmax", None)
     if native is None:
         pytest.skip("native grouped argmax is not built")
     rng = np.random.default_rng(29)
@@ -137,7 +136,7 @@ def test_native_grouped_argmax_preserves_first_class_ties() -> None:
 
 def test_native_grouped_masses_handles_empty_and_reordered_groups() -> None:
 
-    native = getattr(prefix._NATIVE, "grouped_masses", None)
+    native = getattr(KERNEL, "grouped_masses", None)
     if native is None:
         pytest.skip("requires the native grouping kernel")
     groups = np.array([2, 0, 2, 3, 0, 2], dtype=np.int64)

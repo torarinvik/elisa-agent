@@ -1,0 +1,64 @@
+"""
+A program that chooses among priors and keeps the choice in a file while readings come in (see test_decoding_programs.py):
+
+    prior_choice FILE
+
+It exits with the number of the first check that fails.
+"""
+include "../../../src/nca/native/public/prior_selection.elisa"
+include "../saved/kept_bytes.elisa.inc"
+
+# All terms of a length, and only those of at most one edge from the root to a leaf.
+handler static Shapes for PriorSource:
+    def prior(candidate: i64, length: i64) -> OwnedAutomaton? can[Memory.Allocate, Abort.Panic]:
+        PriorShapes::counter(length) if candidate == 0 else PriorShapes::bounded(1)
+
+const Base: f64[3] = [0.5, 0.25, 0.25]
+
+def opened() -> KeptSelection error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    base: darray[f64] = [log(share) for share in Base]
+    alphabet: i64[3] = [0, 1, 2]
+    try PriorSelection::opened(base[:], alphabet[:], 2, SelectionRule{tolerance: 0.0, clip: null, alpha: 0.0})
+
+# A reading that all but shows the arity at each position.
+def observe(selection: mutable KeptSelection&, arities: view[i64]) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    rows: darray[f64] = [log(0.9 if arities[place / 3] == (place % 3).i64() else 0.05) for place in 0..<arities.len * 3]
+    can PriorSource with Shapes():
+        return try PriorSelection::observe(selection, rows[:])
+
+# The readings in between, given to both.
+def observe_both(first: mutable KeptSelection&, second: mutable KeptSelection&) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    deep: i64[3] = [1, 1, 0]
+    for _ in 0..<4 |first, second|:
+        try observe(first, deep[:])
+        try observe(second, deep[:])
+
+# The flat terms so far speak for the narrower prior, and enough deep ones then speak against it.
+def goes_on(first: mutable KeptSelection&, bytes: view[u8]) -> i32 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    second: mutable KeptSelection = try PriorSelection::resumed(bytes, 2) else return 12
+    return 13 if PriorSelection::saved(&second)[:].sview() != bytes.sview()
+    return 14 if (try PriorSelection::chosen(&second)).index != 1
+    _ = |second|
+        try observe_both(first, &second)
+    return 15 if (try PriorSelection::chosen(&second)).index != 0 or (try PriorSelection::chosen(first)).count != 6
+    16 if PriorSelection::saved(first)[:].sview() != PriorSelection::saved(&second)[:].sview() else 0
+
+def kept(path: cstr) -> i32 error[DecodingError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    selection: mutable KeptSelection = try opened()
+    _ = |selection|
+        flat: i64[3] = [2, 0, 0]
+        try observe(&selection, flat[:])
+        try observe(&selection, flat[:])
+    return 10 if not KeptBytes::written(path, PriorSelection::saved(&selection)[:])
+    bytes: darray[u8] = get KeptBytes::read(path) else return 11
+    return 17 if refused(bytes[:], 2) or not refused(bytes[:], 3) or not refused(bytes[1:], 2)
+    try goes_on(&selection, bytes[:])
+
+def refused(bytes: view[u8], candidates: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch (PriorSelection::resumed(bytes, candidates)):
+        _: false
+        error _: true
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc != 2
+    try kept(argv.cast[mutable cstr&&][1].cast[cstr]) else 40

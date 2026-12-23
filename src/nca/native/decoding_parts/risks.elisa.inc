@@ -65,7 +65,7 @@ module SequenceRisk:
                 risk: risk
                 error reason:
                     raise reason if reason != DecodingError.Partition
-                    centred: CentredRows = get Centring::of_rows(rows.weights, Rows::width(rows)) else raise reason
+                    centred: CentredRows = get Centring::of_rows(rows.weights, SequenceRows::width(rows)) else raise reason
                     try by_counter(ReadRows{weights: centred.weights[:], alphabet: rows.alphabet}, selected)
 
         # The risk of SELECTED among all prefix terms.

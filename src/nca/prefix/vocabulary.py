@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import cached_property
 import numpy as np
 from nca.ladder import RankedReading
-from nca import prefix as _api
+from nca.priors import _kernel
 
 
 @dataclass(frozen=True)
@@ -76,15 +76,14 @@ def _ranks(readings: Sequence[Sequence[float]]) -> np.ndarray | None:
 def most_likely(readings: Sequence[Sequence[float]], vocabulary: RankedVocabulary) -> list[str]:
     """Each reading's most probable symbol."""
     symbols = vocabulary.symbols
-    native = getattr(_api._NATIVE, "row_argmax", None)
+    row_argmax = _kernel().row_argmax
     ranks = _ranks(readings)
     if ranks is not None:
-        chosen = np.argmax(ranks, axis=1) if native is None else native(ranks.reshape(-1), ranks.shape[1])
-        return [symbols[i] for i in chosen]
+        return [symbols[i] for i in row_argmax(ranks.reshape(-1), ranks.shape[1])]
     # A shared NumPy dtype must not round one row merely because another row
     # has a different dtype. Python float tuples and binary float arrays are
     # safe to convert together; other inputs retain per-row NumPy semantics.
-    if (native is not None and len(readings) and
+    if (len(readings) and
             (isinstance(readings, np.ndarray) or
              all(isinstance(row, (tuple, list)) and
                  set(map(type, row)) <= {float} for row in readings))):
@@ -95,18 +94,14 @@ def most_likely(readings: Sequence[Sequence[float]], vocabulary: RankedVocabular
         if (scores is not None and scores.ndim == 2 and scores.shape[1] == len(symbols)
                 and scores.dtype.kind == "f" and scores.dtype.itemsize <= 8):
             values = np.asarray(scores, dtype=np.float64).reshape(-1)
-            return [symbols[i] for i in native(values, scores.shape[1])]
+            return [symbols[i] for i in row_argmax(values, scores.shape[1])]
     return [symbols[int(np.argmax(r))] for r in readings]
 
 
 def arity_masses(readings: Sequence[Sequence[float]], vocabulary: RankedVocabulary) -> np.ndarray:
     """Group raw readings by arity without applying a calibration or normalization."""
-    native = getattr(_api._NATIVE, "grouped_masses", None)
-    if native is not None:
-        scores = np.asarray(readings, dtype=np.float64)
-        if scores.shape == (len(readings), len(vocabulary.symbols)):
-            entries = len(vocabulary.order)
-            return np.asarray(native(scores.reshape(-1), vocabulary.class_groups, entries)
-                              ).reshape(len(readings), entries)
-    return np.array([[sum(r[c] for c in group) for group in vocabulary.decision]
-                     for r in readings])
+    scores = np.asarray(readings, dtype=np.float64)
+    if scores.shape != (len(readings), len(vocabulary.symbols)):
+        raise ValueError("each reading needs one weight for each symbol")
+    entries = len(vocabulary.order)
+    return np.asarray(_kernel().grouped_masses(scores.reshape(-1), vocabulary.class_groups, entries)).reshape(len(readings), entries)

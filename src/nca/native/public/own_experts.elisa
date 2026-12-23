@@ -1,0 +1,17 @@
+"""
+Experts that are part of the program and work on bytes, beside those in libraries. The program handles `OwnExperts` around
+`Kernels::run_with` or `Kernels::answer_with`.
+"""
+include "./expert_number.elisa"
+
+# What came of asking an expert of the program's own.
+enum OwnAnswer:
+    # At least one byte, and how sure the expert is that they are right, from 0 to 1. Any other answer counts as a failure.
+    Value(bytes: darray[u8], confidence: f64)
+    # The expert has no answer.
+    Abstained
+    Failed
+
+effect OwnExperts:
+    # Runs an expert on its inputs, whose bytes stay as they are until it has answered.
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer

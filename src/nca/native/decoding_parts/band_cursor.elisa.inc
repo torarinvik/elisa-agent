@@ -84,10 +84,10 @@ module BandCursors:
             raise DecodingError.Malformed if not BandShapes::probable(rows)
             reference: darray[i64] = BandShapes::reference(rows)
             shape: BandShape = BandShapes::around(rows, reference[:])
-            block_size: i64 = FormatTail::block_size(Rows::length(rows), Rows::width(rows))
-            blocks: mutable darray[f64] = [0.0 for _ in 0..<(2 * FormatTail::blocks_for(Rows::length(rows), block_size))]
+            block_size: i64 = FormatTail::block_size(SequenceRows::length(rows), SequenceRows::width(rows))
+            blocks: mutable darray[f64] = [0.0 for _ in 0..<(2 * FormatTail::blocks_for(SequenceRows::length(rows), block_size))]
             mass: TailMass = get FormatTail::block_summary(rows.weights, reference[:], blocks[:], block_size, -1) else raise DecodingError.Shape
-            changes: i64 = FormatTail::initial_changes(mass, log(slack), Rows::length(rows))
+            changes: i64 = FormatTail::initial_changes(mass, log(slack), SequenceRows::length(rows))
             raise DecodingError.Overflow if changes < 0
             cursor: CursorState = try FormatCursors::opened(rows, BandShapes::limits(shape.centre[:], shape.reach * (changes - 1), shape.reach))
             CertifiedCursor{cursor: cursor, alphabet: rows.alphabet.clone(), reference: reference, shape: shape, slack: slack, blocks: blocks, block_size: block_size, certificate: BandCertificate{mass: mass, changes: changes, rebuilds: 0, log_upper: null}}

@@ -1,4 +1,4 @@
-"""The passes over a weighted automaton in Python: what the kernels compute, for use without them (§27.2)."""
+"""The passes over a weighted automaton in Python: what the kernels compute (§27.2)."""
 
 from __future__ import annotations
 
@@ -8,12 +8,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from nca.priors.arithmetic import (
-    _MarginalPrecisionError, _PartitionArithmeticError, _partition_log_add, _partition_log_product,
-)
+from nca.priors import _MarginalPrecisionError, _PartitionArithmeticError
+from reference.priors.arithmetic import _partition_log_add, _partition_log_product
 
 if TYPE_CHECKING:
-    from nca.priors import ArityPrior
+    from reference.priors import ArityPrior
 
 
 def _moves(prior: ArityPrior, row: np.ndarray, state: int) -> Iterator[tuple[int, int, float, float]]:

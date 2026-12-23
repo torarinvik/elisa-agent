@@ -11,7 +11,7 @@ struct Decoding:
     symbols: darray[i64]
     marginals: darray[f64]
 
-module Rows:
+module SequenceRows:
     public:
         @inline(always)
         def width(rows: ReadRows) -> i64:
@@ -158,17 +158,17 @@ module LinearFormat:
                                 best[best_here + n] <- FLOOR
                                 continue if here_best <= FLOOR
                                 here: f64 = masses[offsets[k] + n] / totals[k]
-                                for j in 0..<Rows::width(rows) |masses, best, choices|:
+                                for j in 0..<SequenceRows::width(rows) |masses, best, choices|:
                                     continue if rows.alphabet[j] > top
                                     target: i64 = n - 1 + rows.alphabet[j]
                                     continue if target > top or (target == 0 and k + 1 < length)
-                                    candidate: f64 = here_best + rows.weights[k * Rows::width(rows) + j]
+                                    candidate: f64 = here_best + rows.weights[k * SequenceRows::width(rows) + j]
                                     _ = |masses, choices|
                                         cell: i64 = offsets[k + 1] + target
                                         # Equal candidates leave the smaller class, whatever the order they come in.
                                         choices[cell] <- j if candidate > best[best_next + target] or (candidate == best[best_next + target] and j < choices[cell]) else choices[cell]
-                                        contribution: f64 = here * weights[k * Rows::width(rows) + j]
-                                        return null if contribution < SMALLEST_NORMAL and here > 0.0 and weights[k * Rows::width(rows) + j] > 0.0
+                                        contribution: f64 = here * weights[k * SequenceRows::width(rows) + j]
+                                        return null if contribution < SMALLEST_NORMAL and here > 0.0 and weights[k * SequenceRows::width(rows) + j] > 0.0
                                         masses[cell] <- masses[cell] + contribution
                                     best[best_next + target] <- candidate if candidate > best[best_next + target] else best[best_next + target]
                         for n in 0..<(top + 1) |total: f64 = 0.0| -> total:
@@ -193,10 +193,10 @@ module LinearFormat:
                 backward_here: i64 = (k % 2) * (length + 1)
                 for n in 0..<here.len.i64() |backward|:
                     backward[backward_here + n] <- 0.0
-                for j in 0..<Rows::width(rows) |marginals, backward|:
+                for j in 0..<SequenceRows::width(rows) |marginals, backward|:
                     continue if rows.alphabet[j] > top
                     through_total: f64 = |backward|
-                        weight: f64 = sweep.weights[k * Rows::width(rows) + j] / sweep.totals[k + 1]
+                        weight: f64 = sweep.weights[k * SequenceRows::width(rows) + j] / sweep.totals[k + 1]
                         return null if weight == -UNREACHABLE
                         for n in 1..<here.len.i64() |backward, total: f64 = 0.0| -> total:
                             continue if here[n] == 0.0
@@ -208,7 +208,7 @@ module LinearFormat:
                             backward[backward_here + n] <- backward[backward_here + n] + through
                             return null if backward[backward_here + n] == -UNREACHABLE
                             total += here[n] * through
-                    marginals[k * Rows::width(rows) + j] <- through_total / sweep.totals[k]
+                    marginals[k * SequenceRows::width(rows) + j] <- through_total / sweep.totals[k]
 
     public:
         # Null where linear space cannot tell: nothing is accepted, or a weight or a sum leaves the range of normal

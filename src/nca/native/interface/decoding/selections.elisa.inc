@@ -36,7 +36,7 @@ module SelectionInterface:
         def reported(state: EvidenceSelection&, found: SelectedCandidate, counts: mutable view[i64], scores: mutable view[f64], tolerance: mutable view[f64]) -> i32 can[Abort.Panic]:
             counts[0] <- found.index
             counts[1] <- found.count
-            Rows::copied(state.scores[:], scores)
+            SequenceRows::copied(state.scores[:], scores)
             DecodingStatus::told(found.tolerance, tolerance)
 
     public:

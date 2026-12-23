@@ -387,9 +387,11 @@ module Hindsight:
 extend Hindsight:
     public:
         struct Page:
-            history: mutable History
             latest: mutable i64
             held: mutable bool
+
+            private:
+                history: mutable History
 
         struct Cache:
             pages: mutable darray[Page]
