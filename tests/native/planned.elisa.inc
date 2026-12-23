@@ -26,4 +26,4 @@ def planned(planner: mutable RoutePlanner&, contracts: sview, types: sview, inpu
         plans: darray[i64] = try Witnesses::planned(planner, numbers[0:inputs], request[:])
         try Witnesses::written(&planner.state, plans[:])
     known: TypeTable& = &planner.state.search.tables.types
-    PlannedWords{witness: rows.words, arities: Witnesses::arities(known), contracts: Witnesses::contracts(&planner.state), types: Witnesses::rows_of(known, numbers[:])}
+    PlannedWords{witness: rows.words, arities: TypeTerms::arities(known), contracts: Witnesses::contracts(&planner.state), types: Witnesses::rows_of(known, numbers[:])}

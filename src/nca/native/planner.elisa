@@ -231,7 +231,7 @@ def contract_rows(planner: RoutePlanner&) -> WordRows can[Memory.Allocate, Abort
     Witnesses::contracts(&planner.state)
 
 def arities(planner: RoutePlanner&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    Witnesses::arities(&planner.state.search.tables.types)
+    TypeTerms::arities(&planner.state.search.tables.types)
 
 # Plans as the episodes kernel reads them, row r up to `ends[r]`, and as `Route` describes them.
 struct WitnessBatch:

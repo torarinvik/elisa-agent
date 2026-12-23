@@ -10,7 +10,7 @@ in the order of their names and then the routes of its inputs and slots; or the 
 caller's own route n, counted from 0 as they were found.
 """
 include "std:collections.elisa"
-include "../planner/rules.elisa.inc"
+include "./contracts.elisa.inc"
 
 error ProposalError:
     # A contract, a type or a request that cannot be read.
@@ -133,17 +133,12 @@ module ProposalGoals:
 
         # The experts whose contracts are the lines of `contracts`, and the types on the lines of `universe`.
         def read_experts(contracts: view[u8], witnesses: view[u8], universe: view[u8]) -> (experts: ProposalExperts, tables: ProposalTables) error[ProposalError] can[Memory.Allocate, Abort.Panic]:
-            tables: mutable ProposalTables = ProposalTables{types: TypeTerms::empty(), lists: WordTables::empty()}
-            declared: darray[Declaration] =
-                for line in lines(contracts) |tables, declared: darray[Declaration] = []| -> declared:
-                    declared.push(try declaration(&tables.types, contracts[line.start:line.stop]))
-            raise ProposalError.Malformed if declared.count != witnesses.len or any witness in witnesses where witness > 2
-            types: darray[i64] =
-                for line in lines(universe) |tables, types: darray[i64] = []| -> types:
-                    term: i64 = try ground_type(&tables.types, universe[line.start:line.stop])
-                    types.push(term) if not (any known in types where known == term)
-            raise ProposalError.Malformed if types.count == 0
-            (ProposalExperts{contracts: declared, witnesses: witnesses.clone(), universe: types}, tables)
+            read: ContractTable =
+                catch SearchContracts::read(contracts, universe):
+                    read: read
+                    error _: raise ProposalError.Malformed
+            raise ProposalError.Malformed if read.contracts.count != witnesses.len or read.universe.count == 0 or any witness in witnesses where witness > 2
+            (ProposalExperts{contracts: read.contracts, witnesses: witnesses.clone(), universe: read.universe}, ProposalTables{types: read.types, lists: WordTables::empty()})
 
         def library(contracts: view[u8], witnesses: view[u8], universe: view[u8]) -> ProposalLibrary error[ProposalError] can[Memory.Allocate, Abort.Panic]:
             region memory(4096)
@@ -152,9 +147,11 @@ module ProposalGoals:
 
         # The goal that a line like `a seq[b] -> c` states.
         def requested(tables: mutable ProposalTables&, request: view[u8], required: view[i64], examples: i64, key: i64) -> ProposalGoal error[ProposalError] can[Memory.Allocate, Abort.Panic]:
-            wanted: Declaration = try declaration(&tables.types, request)
-            raise ProposalError.Malformed if wanted.names.count > 0 or wanted.slots.targets.count > 0 or examples < 0 or key < -1
-            raise ProposalError.Malformed if any place in required where place < 0 or place >= wanted.inputs.count.i64()
+            wanted: Declaration =
+                catch SearchContracts::request(&tables.types, request):
+                    wanted: wanted
+                    error _: raise ProposalError.Malformed
+            raise ProposalError.Malformed if examples < 0 or key < -1 or any place in required where place < 0 or place >= wanted.inputs.count.i64()
             ProposalGoal{number: 0, scope: WordTables::intern(&tables.lists, wanted.inputs[:]), output: wanted.output, required: WordTables::intern(&tables.lists, required), examples: examples, key: key}
 
         def started(limits: ProposalLimits, goal: ProposalGoal) -> ProposalState can[Memory.Allocate, Abort.Panic]:
@@ -192,33 +189,6 @@ module ProposalGoals:
                 source: i64 = scope_of(tables, Rows::row(&contract.slots.inputs, slot.i64()), head[1:])
                 at <- try add_goal(tables, state, at, source, TypeTerms::substituted(&tables.types, target, head[1:]))
 
-        # What the expert's variables stand for where it makes the type, -1 for one that the type leaves free, or nothing
-        # where it cannot make it.
-        def making(contract: Declaration&, types: TypeTable&, output: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
-            values: mutable darray[i64] = [-1 for _ in contract.names]
-            return null if not TypeTerms::matches(types, contract.output, output, values[:])
-            values
-
-        # The same where no variable stands for a type outside the universe.
-        def making_within(experts: ProposalExperts&, contract: Declaration&, types: TypeTable&, output: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
-            values: darray[i64] = get making(contract, types, output) else return null
-            return null if any value in values where value >= 0 and not (any known in experts.universe where known == value)
-            values
-
-        # Writes `values` into `chosen` with the free ones chosen from the universe.
-        def fill(experts: ProposalExperts&, values: view[i64], digits: view[i64], chosen: mutable view[i64]) -> void can[Abort.Panic]:
-            for place, value in values.enumerate() |chosen, free: usize = 0|:
-                chosen[place] <- value if value >= 0 else experts.universe[digits[free]]
-                free <- free if value >= 0 else free + 1
-
-        # The choice after `digits`, of which the last changes fastest, or false after the last choice.
-        def advanced(digits: mutable view[i64], limits: view[i64]) -> bool can[Abort.Panic]:
-            for back in 0..<digits.len |digits| -> false:
-                place: usize = digits.len - 1 - back
-                digits[place] <- digits[place] + 1
-                return true if digits[place] < limits[place]
-                digits[place] <- 0
-
         # Whether the route uses every input that the goal requires.
         def uses_required(experts: ProposalExperts&, lists: WordTable&, borrowed: NumberRows&, required: i64, route: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
             places: view[i64] = WordTables::entry(lists, required)
@@ -238,40 +208,6 @@ module ProposalGoals:
             places
 
     private:
-        const Newline: u8 = 10
-
-        # The bytes from `start` up to `stop`.
-        struct Line:
-            start: usize
-            stop: usize
-
-        def lines(text: view[u8]) -> darray[Line] can[Memory.Allocate, Abort.Panic]:
-            return [] if text.len == 0
-            found: mutable darray[Line] =
-                for place, byte in text.enumerate() |found: darray[Line] = [], start: usize = 0| -> found:
-                    continue if byte != Newline
-                    found.push(Line{start: start, stop: place})
-                    start <- place + 1
-            found <- found.push(Line{start: found[found.count - 1].stop + 1 if found.count > 0 else 0, stop: text.len})
-            found
-
-        def declaration(types: mutable TypeTable&, text: view[u8]) -> Declaration error[ProposalError] can[Memory.Allocate, Abort.Panic]:
-            catch Rules::read(types, text):
-                declared: declared
-                error _: raise ProposalError.Malformed
-
-        def ground_type(types: mutable TypeTable&, text: view[u8]) -> i64 error[ProposalError] can[Memory.Allocate, Abort.Panic]:
-            catch TypeTerms::read(types, text, 0, text_names()[:]):
-                read:
-                    raise ProposalError.Malformed if read.next != text.len
-                    read.term
-                error _:
-                    raise ProposalError.Malformed
-
-        # A type of the universe has no variables.
-        def text_names() -> darray[i64] can[Memory.Allocate]:
-            []
-
         # The number of the scope that a slot takes where the expert's variables have these values.
         def scope_of(tables: mutable ProposalTables&, terms: view[i64], values: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
             inputs: mutable darray[i64] = [0 for _ in terms]

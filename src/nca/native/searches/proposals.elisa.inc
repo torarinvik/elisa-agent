@@ -74,7 +74,7 @@ module Proposals:
         def alone(experts: ProposalExperts&, tables: ProposalTables&, state: mutable ProposalState&, goal: ProposalGoal, expert: usize) -> Outcome error[ProposalError] can[ProposalCaller, Memory.Allocate, Abort.Panic]:
             start: usize = state.trail.count
             _ = |state|
-                values: darray[i64] = get ProposalGoals::making(&experts.contracts[expert], &tables.types, goal.output) else return Outcome.Nothing
+                values: darray[i64] = get SearchContracts::making(&experts.contracts[expert], &tables.types, goal.output) else return Outcome.Nothing
                 return Outcome.Nothing if any value in values where value < 0
                 return Outcome.Stopped if not try spent(state)
                 state.trail.push(expert.i64())
@@ -111,21 +111,21 @@ module Proposals:
                     for input, digit in digits.enumerate() |state|:
                         state.trail.push(-1 - Rows::at(&places, input.i64(), digit))
                     return Outcome.Found if (try answering(experts, tables, state, goal, start)) == Outcome.Found
-                more <- ProposalGoals::advanced(digits[:], limits[:])
+                more <- SearchContracts::advanced(digits[:], limits[:])
 
         # An expert without slots applied to inputs, for every choice of the variables its output leaves free.
         def by_expert(experts: ProposalExperts&, tables: mutable ProposalTables&, state: mutable ProposalState&, goal: ProposalGoal, expert: usize) -> Outcome error[ProposalError] can[ProposalCaller, Memory.Allocate, Abort.Panic]:
-            values: darray[i64] = get ProposalGoals::making_within(experts, &experts.contracts[expert], &tables.types, goal.output) else return Outcome.Nothing
+            values: darray[i64] = get SearchContracts::making_within(experts.universe[:], &experts.contracts[expert], &tables.types, goal.output) else return Outcome.Nothing
             limits: darray[i64] = [experts.universe.count.i64() for value in values if value < 0]
             digits: mutable darray[i64] = [0 for _ in limits]
             chosen: mutable darray[i64] = values.clone()
             while more |tables, state, digits, chosen, more: bool = true| -> Outcome.Nothing:
                 return Outcome.Stopped if not try spent(state)
-                ProposalGoals::fill(experts, values[:], digits[:], chosen[:])
+                SearchContracts::fill(experts.universe[:], values[:], digits[:], chosen[:])
                 _ = |tables, state|
                     outcome: Outcome = try applied(experts, tables, state, goal, expert, chosen[:])
                     return outcome if outcome != Outcome.Nothing
-                more <- ProposalGoals::advanced(digits[:], limits[:])
+                more <- SearchContracts::advanced(digits[:], limits[:])
 
         def by_application(experts: ProposalExperts&, tables: mutable ProposalTables&, state: mutable ProposalState&, goal: ProposalGoal) -> Outcome error[ProposalError] can[ProposalCaller, Memory.Allocate, Abort.Panic]:
             for expert, contract in experts.contracts.enumerate() |tables, state| -> Outcome.Nothing:
@@ -240,18 +240,18 @@ module Proposals:
 
         # An expert with a witness, at every choice of its free variables.
         def by_witness(experts: ProposalExperts&, tables: mutable ProposalTables&, state: mutable ProposalState&, goal: ProposalGoal, at: ProposalStanding, expert: usize) -> Outcome error[ProposalError] can[ProposalCaller, Memory.Allocate, Abort.Panic]:
-            values: darray[i64] = get ProposalGoals::making_within(experts, &experts.contracts[expert], &tables.types, goal.output) else return Outcome.Nothing
+            values: darray[i64] = get SearchContracts::making_within(experts.universe[:], &experts.contracts[expert], &tables.types, goal.output) else return Outcome.Nothing
             limits: darray[i64] = [experts.universe.count.i64() for value in values if value < 0]
             digits: mutable darray[i64] = [0 for _ in limits]
             head: mutable darray[i64] = [expert.i64()]
             head <- head.extend(values[:])
             while more |tables, state, digits, head, more: bool = true| -> Outcome.Nothing:
                 return Outcome.Stopped if not try spent(state)
-                ProposalGoals::fill(experts, values[:], digits[:], head[1:])
+                SearchContracts::fill(experts.universe[:], values[:], digits[:], head[1:])
                 _ = |tables, state|
                     outcome: Outcome = try by_hints(experts, tables, state, goal, at, head[:])
                     return outcome if outcome != Outcome.Nothing
-                more <- ProposalGoals::advanced(digits[:], limits[:])
+                more <- SearchContracts::advanced(digits[:], limits[:])
 
         def asking(state: mutable ProposalState&, more: i64) -> void can[ProposalCaller]:
             state.asking <- state.asking + more

@@ -16,15 +16,6 @@ struct WordRows:
 
 module Witnesses:
     private:
-        # Adds the words of a type, which come out as its arguments are met.
-        def spell(types: TypeTable&, term: i64, words: mutable darray[i64]&) -> void can[Memory.Allocate, Abort.Panic]:
-            if TypeTerms::is_variable(types, term):
-                words.push(-1 - TypeTerms::variable_of(types, term))
-            else:
-                words.push(types.root_of[term])
-                for place in 0..<TypeTerms::arity(types, term) |words|:
-                    spell(types, TypeTerms::argument(types, term, place), words)
-
         # Adds the count of a type's words and these.
         def spell_counted(types: TypeTable&, term: i64, words: mutable darray[i64]&) -> void can[Memory.Allocate, Abort.Panic]:
             own: darray[i64] = spelled(types, term)
@@ -63,7 +54,7 @@ module Witnesses:
         def spelled(types: TypeTable&, term: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             words: mutable darray[i64] = []
             _ = |words|
-                spell(types, term, &words)
+                TypeTerms::spell(types, term, &words)
             words
 
         # The number of the type on each line of a text. They have no variables.
@@ -76,18 +67,14 @@ module Witnesses:
 
         def rows_of(types: TypeTable&, terms: view[i64]) -> WordRows can[Memory.Allocate, Abort.Panic]:
             for term in terms |rows: WordRows = WordRows{words: [], ends: []}| -> rows:
-                spell(types, term, &rows.words)
+                TypeTerms::spell(types, term, &rows.words)
                 rows.ends.push(rows.words.count.i64())
-
-        # How many arguments each constructor takes.
-        def arities(types: TypeTable&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            [WordTables::entry(&types.roots, root)[1] for root in 0..<WordTables::count(&types.roots)]
 
         def contracts(state: PlannerState&) -> WordRows can[Memory.Allocate, Abort.Panic]:
             for rule in 0..<Rules::count(&state.rules) |rows: WordRows = WordRows{words: [], ends: []}| -> rows:
-                spell(&state.search.tables.types, state.rules.outputs[rule], &rows.words)
+                TypeTerms::spell(&state.search.tables.types, state.rules.outputs[rule], &rows.words)
                 for term in Rows::row(&state.rules.inputs, rule) |rows|:
-                    spell(&state.search.tables.types, term, &rows.words)
+                    TypeTerms::spell(&state.search.tables.types, term, &rows.words)
                 rows.ends.push(rows.words.count.i64())
 
         # The row of each plan, without words for a plan of -1.

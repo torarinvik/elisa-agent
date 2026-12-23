@@ -271,30 +271,14 @@ extend Native:
     public:
         # Many searches sharing experts, patterns, universe and contract, one for each target:
         # target t's examples end at example `target_ends[t]`. Each search's first route of the
-        # target type whose values are the labels is written to `routes`, ending at
-        # `route_ends[t]` and empty where none was found or its work ran out. Returns the entries
-        # written, or -2 minus the entries needed. Pattern p's columns, up to `pattern_ends[p]`,
+        # target type whose values are the labels is written, ending at `route_ends[t]` and
+        # empty where none was found or its work ran out. Returns how many words were written. Pattern p's columns, up to `pattern_ends[p]`,
         # are its expert, cost, variable count, input count, then each input pattern and the
         # output pattern as a length and tokens. Universe type t is
         # `universe[universe_ends[t - 1]:universe_ends[t]]`. Each example's values are its scope
         # values and then its label. `counters[5 t:5 t + 5]` receive search t's work, candidates,
         # evaluations, kept routes and whether its work ran out.
-        def enumerate_routes(paths: view[u8], path_ends: view[i64], tables: EnumerationTables, scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, routes: mutable view[i64], route_ends: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can WitnessOutput with BoundedWitnesses(routes):
-                written: i64 = (try enumerate_route_results(paths, path_ends, tables, scope, target, values, value_ends, target_ends, largest, work, value_room, route_ends, counters) can Global{Read,Write}).i64()
-                return written if written.usize() <= routes.len else -2 - written
-
-        def enumerate_routes_packed(paths: view[u8], path_ends: view[i64], tables: EnumerationTables, scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, room: usize, route_ends: mutable view[i64], counters: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.ResourceLimit if room > MaxWitnessWords
-            output: mutable darray[u8] = []
-            output <- output.reserve(room * size_of(i64))
-            _ = |output, route_ends, counters|
-                can WitnessOutput with PackedWitnesses(&output):
-                    _ = try enumerate_route_results(paths, path_ends, tables, scope, target, values, value_ends, target_ends, largest, work, value_room, route_ends, counters) can[Global{Read,Write}, Unsafe.PointerCast]
-            output
-
-    private:
-        def enumerate_route_results(paths: view[u8], path_ends: view[i64], tables: EnumerationTables, scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, route_ends: mutable view[i64], counters: mutable view[i64]) -> usize error[EpisodeError] can[WitnessOutput, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def enumerate_routes(paths: view[u8], path_ends: view[i64], tables: EnumerationTables, scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, route_ends: mutable view[i64], counters: mutable view[i64]) -> usize error[EpisodeError] can[WitnessOutput, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if:
                 largest < 1 or work < 1 or value_room < 1 or tables.universe_ends.len == 0 or value_ends.len % (scope.len + 1) != 0 or route_ends.len != target_ends.len or counters.len != 5 * target_ends.len
                 target < 0 or target.usize() >= tables.universe_ends.len or any kind in scope where kind < 0 or kind.usize() >= tables.universe_ends.len
@@ -305,15 +289,18 @@ extend Native:
                 [enumerated_target(library, values, value_ends, (target_ends[index - 1] if index > 0 else 0).usize(), target_ends[index].usize(), largest, work) for index in 0..<target_ends.len]
             raise EpisodeError.ReleaseFailed if not (settled() can Global{Read,Write})
             for index, state in searched.enumerate() |route_ends, counters, written: mutable usize = 0| -> written:
-                counters[5 * index] <- state.work
-                counters[5 * index + 1] <- state.candidates
-                counters[5 * index + 2] <- state.evaluations
-                counters[5 * index + 3] <- state.kept.count.i64()
-                counters[5 * index + 4] <- 1 if state.exhausted else 0
+                report_counts(state, counters[5 * index:5 * index + 5])
                 raise EpisodeError.ResourceLimit if state.found.count > MaxWitnessWords - written
                 WitnessOutput.write(written, state.found[:])
                 written <- written + state.found.count
                 route_ends[index] <- written.i64()
+
+    private:
+        # What a search did: its work, candidates, evaluations and kept routes, and whether its work ran out.
+        def report_counts(state: EnumerationState&, counts: mutable view[i64]) -> void can[Abort.Panic]:
+            row: i64[5] = [state.work, state.candidates, state.evaluations, state.kept.count.i64(), 1 if state.exhausted else 0]
+            for place, count in row.enumerate() |counts|:
+                counts[place] <- count
 
         # The shared library with one target's examples, `first` up to `last`, searched afresh.
         def enumerated_target(library: EnumerationSpace&, values: view[u8], value_ends: view[i64], first: usize, last: usize, largest: i64, work: i64) -> EnumerationState can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
