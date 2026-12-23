@@ -1,10 +1,12 @@
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import numpy as np
 import pytest
 
-from nca.abi import Contract, Manifest, Message
+from nca.abi import Contract, Manifest, Message, Request
+from nca.kernel import Kernel
 from nca.planner import Apply, Given, Map, plan, plan_stable, plan_stable_indexed
 from nca.registry import Registry
 from nca.router import infer
@@ -224,6 +226,24 @@ def test_requests_are_resolved_by_the_kernel_without_the_requester() -> None:
         execute(route, {TEXT: Message(TEXT, "3", "input")}, Workspace(), 5, Kernel([requester]))
     with pytest.raises(UnresolvedRequest):
         execute(route, {TEXT: Message(TEXT, "3", "input")}, Workspace(), 5)
+
+
+def test_a_repeated_request_asks_the_planner_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    kernel = Kernel([fn("m", ["a"], "b", str), fn("n", ["b"], "c", str)])
+    request = Request("c", (("a", 0),))
+    found = kernel.plan(request)
+    planner, calls = kernel._library.planner, []
+    native = planner.kernel
+
+    def resolve(*question: Any) -> Any:
+        calls.append(question)
+        return native.resolve(*question)
+
+    # The kernel of a planner that knows nothing but how to resolve.
+    monkeypatch.setattr(planner, "kernel", SimpleNamespace(resolve=resolve, PlannerError=native.PlannerError))
+    assert found is not None and kernel.plan(request) is found
+    assert kernel.plan(Request("b", (("c", 0),))) is None
+    assert len(calls) == 2
 
 
 def test_request_inputs_are_ordered_pairs_that_may_share_a_type() -> None:

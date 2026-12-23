@@ -214,7 +214,7 @@ class Request:
     @property
     def types(self) -> tuple[TypeId, ...]:
         """The input types in order: the inputs available to the plan."""
-        return tuple(type_id for type_id, _ in self.inputs)
+        return tuple([type_id for type_id, _ in self.inputs])
 
 
 _message_ids = itertools.count()

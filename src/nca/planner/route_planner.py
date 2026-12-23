@@ -15,7 +15,7 @@ from types import ModuleType
 from typing import Any, overload
 
 from nca import native
-from nca.abi import Contract, Module, TypeId
+from nca.abi import Contract, Module, Request, TypeId
 from nca.planner.terms import Apply, Given, Map, Plan, UnsupportedContract
 
 MOST_STEPS = 1 << 24
@@ -212,15 +212,14 @@ class RoutePlanner:
         found = self._ask(self.kernel.stable, available, goal, fuel, required)
         return found["run"], self.decoded(found["nodes"]).get(found["plan"])
 
-    def resolved(self, names: Any, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int],
-                 chain: Sequence[str], provider: str | None) -> Plan | None:
-        """The stable plan without the modules that ``chain`` names, or one that calls the module ``provider`` names on the
-        request's types in their order. ``names`` are the kernel's, of every installed module."""
-        found = self._ask(partial(self._resolve, names), available, goal, fuel, required, chain, provider)
-        return self.decoded(found["nodes"]).get(found["plan"])
-
-    def _resolve(self, names: Any, planner: Any, *question: Any) -> Any:
-        return self.kernel.resolve(planner, names, *question)
+    def resolved(self, names: Any, request: Request, fuel: int, chain: Sequence[str]) -> Plan | None:
+        """The stable plan without the modules that ``chain`` names, or one that calls the module that the request names on
+        its types in their order. ``names`` are the kernel's, of every installed module."""
+        number = self.asked(self.kernel.resolve, names, request.types, request.type_id, fuel,
+                            tuple(request.required), chain, request.provider)
+        if number >= 0 and number not in self._plans:
+            self.decoded(self.kernel.described(self.native, number))
+        return self._plans.get(number)
 
     def routes(self, requests: RouteRequests, fuel: int, *, stable: bool = False) -> PlannedRoutes:
         """The plan of every request in one call: the first at the least depth, or with ``stable`` the one

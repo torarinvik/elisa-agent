@@ -65,7 +65,9 @@ module Resolving:
 
         # The route for a goal without the experts `waiting`, which rise.
         def resolved(state: mutable PlannerState&, goal: Goal, asked: AskedExpert, waiting: view[i64]) -> FoundRoute error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            if not asked.named:
+            if goal.depth <= 0:
+                FoundRoute{run: Rules::count(&state.rules), plan: -1}
+            elif not asked.named:
                 try RoutePlans::stable(state, waiting, goal)
             elif asked.number < 0:
                 FoundRoute{run: Rules::count(&state.rules), plan: -1}

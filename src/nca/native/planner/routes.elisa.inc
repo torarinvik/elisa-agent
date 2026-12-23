@@ -6,6 +6,7 @@ rules are installed.
 """
 include "./prices.elisa.inc"
 include "./arrivals.elisa.inc"
+include "./spellings.elisa.inc"
 
 # The rules left out, the types, the goal, its greatest depth and the inputs it must use, asked for a stable route.
 # Beside each, the length of the shortest run of rules that has one, and its plan; or how many rules there were, and -1.
@@ -20,6 +21,7 @@ struct PlannerState:
     kept: mutable KeptRoutes
     graph: mutable WayGraph
     room: mutable PriceRoom
+    spelled: mutable SpelledTypes
 
 # Owns the contracts of installed experts and all that was found with them. A type, a plan's node and a rule keep
 # their numbers as long as it lives.
@@ -106,7 +108,11 @@ module RoutePlans:
             search.tables.types <- state.search.tables.types.clone()
             search.tables.lists <- state.search.tables.lists.clone()
             search.plans.nodes <- state.search.plans.nodes.clone()
-            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: state.kept.clone(), graph: WayGraphs::empty(), room: NodePricing::no_room()}}
+            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: state.kept.clone(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}}
+
+        def goal_of(state: mutable PlannerState&, inputs: view[i64], output: i64, fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            raise PlannerError.Unknown if any place in required where place < 0 or place >= inputs.len.i64()
+            Goal{list: WordTables::intern(&state.search.tables.lists, inputs), term: output, depth: fuel, required: WordTables::intern(&state.search.tables.lists, Closures::ascending(required)[:])}
 
         def dropped(planner: RoutePlanner) -> void can[Memory.Release]:
             destroy planner
@@ -123,7 +129,7 @@ module RoutePlans:
 
         def created(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
             region memory(65536)
-            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room()}}
+            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}}
 
         # Before a request: lets go of what was worked out on the way to earlier answers, once that has grown large. The
         # rules, the types, the plans and the stable routes stay as they are, with their numbers.
@@ -139,7 +145,7 @@ module RoutePlans:
             region memory(65536)
             search: mutable RouteSearch = Planner::empty(state.search.cost.most_steps, state.search.cost.most_nested)
             search.tables.types <- state.search.tables.types.clone()
-            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room()}}
+            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}}
 
         # Installs the experts whose contracts are the lines of `contracts`, all or none, and gives how many rules
         # there are then. `calls` has four numbers for each slot.
@@ -174,14 +180,25 @@ module RoutePlans:
         def described(state: PlannerState&, plans: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             PlanNodes::described(&state.rules, &state.search.plans, plans)
 
+        # How many plans have a number. The first is 0.
+        def plans(state: PlannerState&) -> i64:
+            WordTables::count(&state.search.plans.nodes)
+
         # The goal a request states: the types to start from, an arrow and the type wanted, as in a contract, and which
         # of the first a plan must use. The types may have no variable.
         def requested(state: mutable PlannerState&, text: view[u8], fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             wanted: Declaration = try Rules::read(&state.search.tables.types, text)
             raise PlannerError.Open if wanted.names.count > 0
             raise PlannerError.Malformed if wanted.slots.targets.count > 0
-            raise PlannerError.Unknown if any place in required where place < 0 or place >= wanted.inputs.count.i64()
-            Goal{list: WordTables::intern(&state.search.tables.lists, wanted.inputs[:]), term: wanted.output, depth: fuel, required: WordTables::intern(&state.search.tables.lists, Closures::ascending(required)[:])}
+            try goal_of(state, wanted.inputs[:], wanted.output, fuel, required)
+
+        # The same where each type stands alone.
+        def spelled(state: mutable PlannerState&, inputs: view[sview], output: view[u8], fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            given: darray[i64] =
+                for text in inputs |state, given: darray[i64] = []| -> given:
+                    given.push(try (Spellings::of(&state.spelled, &state.search.tables.types, text[:]) can Global{Read,Write}))
+            wanted: i64 = try (Spellings::of(&state.spelled, &state.search.tables.types, output) can Global{Read,Write})
+            try goal_of(state, given[:], wanted, fuel, required)
 
         # Gives a new request all its steps.
         def begun(state: mutable PlannerState&) -> void can[Memory.Allocate, Abort.Panic]:

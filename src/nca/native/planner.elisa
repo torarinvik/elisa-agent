@@ -72,10 +72,12 @@ def name_experts(names: mutable KeptNames&, modules: view[sview], references: vi
     for place, module_name in modules.enumerate() |names|:
         Resolving::named(&names.state, module_name[:], references[place][:]) can Global{Read,Write}
 
-# The route for a request without the experts of the modules `chain`, through the expert `provider` where it names one.
-def resolve(planner: mutable RoutePlanner&, names: KeptNames&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], chain: view[sview], provider: sview?) -> Route error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+# The plan for a request without the experts of the modules `chain`, through the expert `provider` where it names one; or -1.
+# `described` says what a plan does, which stays as it is while the planner lives.
+def resolve(planner: mutable RoutePlanner&, names: KeptNames&, inputs: view[sview], output: sview, fuel: i64, required: view[i64], chain: view[sview], provider: sview?) -> i64 error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
+    RoutePlans::rested(planner)
     found: FoundRoute = |planner|
-        goal: Goal = try asked(planner, request, inputs, fuel, required)
+        goal: Goal = try (RoutePlans::spelled(&planner.state, inputs, output[:], fuel, required) can Global{Read,Write})
         waiting: darray[i64] =
             for name in chain |waiting: darray[i64] = []| -> waiting:
                 waiting <- waiting.extend(Resolving::members(&names.state, name[:])[:])
@@ -85,8 +87,13 @@ def resolve(planner: mutable RoutePlanner&, names: KeptNames&, request: view[u8]
             else:
                 Resolving::nobody()
         try Resolving::resolved(&planner.state, goal, expert, waiting[:])
-    plans: i64[1] = [found.plan]
-    Route{run: found.run, plan: found.plan, nodes: RoutePlans::described(&planner.state, plans[:])}
+    found.plan
+
+# The nodes of a plan that this planner found, each after those that it uses.
+def described(planner: RoutePlanner&, plan: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    raise PlannerError.Unknown if plan < 0 or plan >= RoutePlans::plans(&planner.state)
+    plans: i64[1] = [plan]
+    RoutePlans::described(&planner.state, plans[:])
 
 # The cheapest plan, or with the rules' error rates every plan worth its cost.
 def priced(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], length: i64, expected: bool, rates: view[f64]) -> Frontier error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
@@ -464,6 +471,7 @@ export pymodule planner:
     class KeptNames = KeptNames
     fn expert_names
     fn name_experts
+    fn described
     fn resolve
     fn bound
     fn priced

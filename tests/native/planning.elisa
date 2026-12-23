@@ -197,6 +197,38 @@ def resolved_requests() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic,
         try (answers(&planner, goal, "owner"[:]) can Global{Read,Write}) else return 185
     0 if none[0] < 0 and none[1] < 0 else 186
 
+# Whether a request has the goal `wanted` where it spells its types one by one.
+def spells(planner: mutable RoutePlanner&, given: sview, wanted: Goal) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[2] = ["a", given]
+    required: i64[1] = [1]
+    goal: Goal = try (RoutePlans::spelled(&planner.state, inputs[:], "c"[:], 3, required[:]) can Global{Read,Write})
+    goal.list == wanted.list and goal.term == wanted.term and goal.required == wanted.required
+
+# What a text that spells no type of a request is refused for: 0 if for `reason`.
+def refuses(planner: mutable RoutePlanner&, given: sview, wanted: Goal, reason: PlannerError) -> i32 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    catch spells(planner, given, wanted) can Global{Read,Write}:
+        known: 193
+        error failure: 0 if failure == reason else 194
+
+def spelled_requests() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
+    unfinished, open, empty =
+        planner: mutable RoutePlanner = RoutePlans::created(10000, 100)
+        goal: Goal =
+            required: i64[1] = [1]
+            try RoutePlans::requested(&planner.state, "a seq[b] -> c"[:], 3, required[:]) else return 190
+        # A type is read once and known the second time.
+        for turn in 0..<2 |planner|:
+            return 191 if not (try (spells(&planner, "seq[b]", goal) can Global{Read,Write}) else return 192)
+        ((refuses(&planner, "seq[b", goal, PlannerError.Malformed) can Global{Read,Write}),
+            (refuses(&planner, "seq[?b]", goal, PlannerError.Open) can Global{Read,Write}),
+            (refuses(&planner, "", goal, PlannerError.Malformed) can Global{Read,Write}))
+    max(unfinished, max(open, empty))
+
+# What requests of experts are answered.
+def requests() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
+    resolved: i32 = resolved_requests() can Global{Read,Write}
+    resolved if resolved != 0 else (spelled_requests() can Global{Read,Write})
+
 def and_then(status: i32, check: fn() -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, Abort.Panic]) -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, Abort.Panic]:
     check() if status == 0 else status
 
@@ -210,4 +242,4 @@ def main() -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, A
         .and_then(labeled_goal_evidence)
         .and_then(believed_choice)
         .and_then(judged_slots))
-    status if status != 0 else (resolved_requests() can Global{Read,Write})
+    status if status != 0 else (requests() can Global{Read,Write})

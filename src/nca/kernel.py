@@ -93,10 +93,7 @@ class Kernel:
         if self._names is None:
             self._names = planner.kernel.expert_names()
             self._name(self.modules)
-        if self.fuel <= 0 or any(not 0 <= place < len(request.inputs) for place in request.required):
-            return None
-        return planner.resolved(self._names, request.types, request.type_id, self.fuel, request.required,
-                                () if self.recursive else chain, request.provider)
+        return planner.resolved(self._names, request, self.fuel, () if self.recursive else chain)
 
     def resolve(self, request: Request, chain: tuple[str, ...]) -> Plan | None:
         self.requests += 1
