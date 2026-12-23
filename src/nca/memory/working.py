@@ -379,8 +379,7 @@ class WorkingMemory:
         """Go to the next step, letting go of every entry no channel holds any longer (§64.1) and of every
         note as old as its life (§76.6), and writing what paged channels were written through to the store. The
         writes are on disk, all of them, when this returns. Where it raises, nothing has changed."""
-        step = self.step
-        return self._stepped(step, self._call(_NATIVE.advance))
+        return self._stepped(*self._call(_NATIVE.advance))
 
     def advance_encoded(self, sizes: array[int] | memoryview, payload: bytes | memoryview) -> int:
         """Commit a sequence of already encoded steps in one native transaction.
@@ -396,16 +395,17 @@ class WorkingMemory:
         """
         if self.store is None or not self._codecs:
             raise ValueError("encoded steps require paged channels")
-        if self._call(_NATIVE.pending):
-            raise ValueError("flush pending writes before advancing encoded steps")
-        step = self.step
-        released = self._call(_NATIVE.advance_encoded, sizes, payload)
-        return step if self.step == step else self._stepped(step, released)
+        try:
+            previous, step, *released = self._call(_NATIVE.advance_encoded, sizes, payload)
+        except Exception:
+            if self._call(_NATIVE.pending):
+                raise ValueError("flush pending writes before advancing encoded steps") from None
+            raise
+        return step if step == previous else self._stepped(previous, step, *released)
 
-    def _stepped(self, previous: int, released: Sequence[int]) -> int:
+    def _stepped(self, previous: int, step: int, *released: int) -> int:
         for number in released:
             del self._items[number]
-        step = self.step
         self.scratch.advance(step)
         if self._listeners:
             columns, names = self._call(_NATIVE.step_reads), tuple(self.capacities)

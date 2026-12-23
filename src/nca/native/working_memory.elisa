@@ -41,6 +41,11 @@ module MemoryCalls:
             for place in 0..<use.recalled |columns: darray[i64] = [use.written, use.reads]| -> columns:
                 columns.push(use.last[place])
 
+        # The step the memory was at and the one it is at, and then the numbers of the entries it let go on the way.
+        def step_columns(state: WorkingState&, before: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for number in state.released |columns: darray[i64] = [before, state.step]| -> columns:
+                columns.push(number)
+
         def receipt_columns(read: CachedPageReadResult) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             [read.clock, read.rows, read.bytes, read.hits, read.fetches]
 
@@ -176,16 +181,18 @@ def flush(kept: mutable KeptMemory&) -> void error[RootError] can[Blocking.IO, M
 
 @python_release_gil
 def advance(kept: mutable KeptMemory&) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    before: i64 = kept.state.step
     try WorkingMemories::advanced(&kept.state)
-    kept.state.released[:].clone()
+    MemoryCalls::step_columns(&kept.state, before)
 
 def pending(kept: KeptMemory&) -> i64:
     kept.state.pending.rows.count.i64()
 
 @python_release_gil
 def advance_encoded(kept: mutable KeptMemory&, sizes: view[i64], payload: view[u8]) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    before: i64 = kept.state.step
     try WorkingMemories::advanced_encoded(&kept.state, sizes, payload)
-    kept.state.released[:].clone()
+    MemoryCalls::step_columns(&kept.state, before)
 
 # Which cache the host has to score the pages of: twice its number plus the number of the rule to ask, or -1.
 def owed(kept: mutable KeptMemory&) -> i64 can[Memory.Allocate, Abort.Panic]:
