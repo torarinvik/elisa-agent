@@ -154,6 +154,7 @@ def scopes_hold() -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.
 
 # A value of a narrower type counts as one of the wider, whatever its variable stands for, also within a sequence.
 def refinement_holds() -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 90 if not costs_nothing(0.0) or costs_nothing(0.5)
     kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
     _ = |kernel|
         _ = try (Kernels::install_refinement(&kernel, Kernels::Refinement{identity: "example.wider", version: "1", input: "example.narrow[?a0]", output: "example.wide[?a0]"}) can Global{Read,Write})
@@ -163,6 +164,13 @@ def refinement_holds() -> i32 error[KernelError] can[Memory.Allocate, Abort.Pani
     return 93 if widened(&kernel, "example.wide[example.word]", "example.narrow[example.word]", 1, 0.0) can Global{Read,Write}
     return 94 if widened(&kernel, "example.narrow[example.word]", "example.done", 2, 1.0) can Global{Read,Write}
     0 if (widened(&kernel, "example.narrow[example.byte]", "example.done", 2, 1.0) can Global{Read,Write}) else 95
+
+# An expert of a library has a cost, for a plan of experts without one could go on for ever.
+def costs_nothing(cost: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+    contract: ManifestContract = ManifestContract{inputs: ["example.byte"], output: "example.byte", slots: []}
+    catch Manifests::checked(ExpertManifest{identity: "example.free", version: "1", contract: contract, costs: ManifestCosts{cost: cost, calls: [], expected: null}, effects: [], entries: ["nca_step_v1"]}):
+        _: false
+        error reason: reason == ManifestError.InvalidCost
 
 # Whether the bytes of one element come back unchanged under another type, after so many calls at this cost.
 def widened(kernel: mutable Kernel&, input: sview, output: sview, calls: i64, cost: f64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
