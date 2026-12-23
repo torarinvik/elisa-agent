@@ -4590,21 +4590,22 @@ whole page before writing caller buffers. The count limit and aggregate
 encoded body budget both apply.
 An oversized first record fails explicitly. Otherwise the caller resumes
 after the last returned position. Decoded values, metadata and Python
-objects take additional space. Python maintains the bounded refusal index.
-On an indexed hit, `refresh_history` checks for newer rows. If none exist,
-the static `VerifyRetained` handler checks the reference, body digest and
-record format in the same directory snapshot. Absence invalidates the cache
-entry. A damaged record or exceeded byte limit still raises an error. When
-new rows advance the cursor, Python updates the index first and rechecks
-the resulting reference against the store to account for eviction.
+objects take additional space. Elisa keeps the bounded refusal index
+(`KeptRefusals`), which Python holds as a handle. `refresh_refusals` reads
+the next page of the channel's records into it. If there are no newer rows,
+the static `VerifyRetained` handler checks each reference, its body digest
+and the record format in the same directory snapshot. Absence removes the
+entry. A damaged record or exceeded byte limit still raises an error.
 `AcquisitionHistory.refused_many` can check an ordered batch of cached
 references under one snapshot. When the cursor is current, Elisa checks
 each retained body and publishes the flags after the whole batch succeeds.
 An empty reference represents a key missing from the cache. When new rows
-are available, Elisa returns the next verified page. Python folds those
-events into the index and checks the whole request against a current
-snapshot. If another page is pending, the first key uses the index after
-the page just read and each remaining key advances at its own turn.
+are available, Elisa folds the next verified page into the index and checks
+the whole request against a current snapshot. If another page is pending,
+the first key uses the index after the page just read and each remaining key
+advances at its own turn. A page with a record in an encoding that only the
+Python reader knows leaves the index as it was: Python folds in that page and
+asks `standing_refusals` for the answers.
 
 Point lookup scans the channel's metadata extents in the directory
 linearly. A zero flag byte leaves the CRC seed unchanged, so the
