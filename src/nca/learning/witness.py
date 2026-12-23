@@ -9,13 +9,11 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any
 
 from nca import native
-from nca.abi import (Contract, Manifest, Message, Module, Term, TypeId, canonical_type,
-                     format_type, match_type, parse_type, type_variables)
-from nca.learning.references import questions as question_reference
+from nca.abi import Contract, Manifest, Message, Module, TypeId, canonical_type, parse_type, type_variables
 from nca.objects import loaders
 from nca.planner import Apply, Given, Plan, uses
 from nca.planner.route_planner import contract_text
@@ -102,6 +100,11 @@ class Progress:
     """A cooperative provider checkpoint that is not a decomposition."""
 
 
+_END = object()
+"""What ends the steps of an answer or of a witness."""
+_MISMATCHED = ValueError, "query inputs must match the task scope"
+
+
 class QuerySession:
     """Budget and account for proposal labels from a caller-supplied oracle.
 
@@ -119,7 +122,7 @@ class QuerySession:
         if type(limit) is not int or limit < 0:
             raise ValueError("query limit must be nonnegative and accounting must be fresh")
         self.oracle, self.limit, self.target = oracle, limit, target
-        self._kernel: Any = native.load("searches") or question_reference
+        self._kernel: Any = native.required("searches")
         self._account = self._kernel.question_account(min(limit, _MOST))
         self._values = self._kernel.value_table()
         self._answers: list[tuple[tuple[Any, ...], Any]] = []
@@ -146,34 +149,35 @@ class QuerySession:
         self.target = target
 
     def ask(self, need: Need, target: Specification) -> tuple[Any, ...] | None:
-        steps = self.ask_steps(need, target)
-        while True:
-            try:
-                next(steps)
-            except StopIteration as done:
-                return done.value
+        """The answers to a whole batch, or ``None`` where it does not fit the limit or the goal is another."""
+        if self._foreign(target):
+            return None
+        answers: list[Any] = []
+        fits = self._kernel.ask_questions(self._account, self._values, need.inputs, len(target.contract.inputs), VALUE_KINDS,
+                                          _MISMATCHED, self.oracle, self._answers, answers)
+        return tuple(answers) if fits else None
 
     def ask_steps(self, need: Need, target: Specification) -> Generator[None, None, tuple[Any, ...] | None]:
         """Reserve a whole batch and issue at most one oracle call per step."""
-        if self.target is not None and self.target is not target:
+        if self._foreign(target):
             return None
-        self.bind(target)
-        if any(len(inputs) != len(target.contract.inputs) for inputs in need.inputs):
-            raise ValueError("query inputs must match the task scope")
         kernel, account = self._kernel, self._account
-        questions = array("q", [kernel.value_number(self._values, inputs, VALUE_KINDS) for inputs in need.inputs])
+        questions = array("q", kernel.question_numbers(self._values, need.inputs, len(target.contract.inputs), VALUE_KINDS, _MISMATCHED))
         if not kernel.questions_fit(account, questions):
             return None
         batch = kernel.begin_questions(account, questions)
+        answers: list[Any] = []
         try:
-            while (place := kernel.next_question(account, batch)) >= 0:
-                inputs = need.inputs[place]
-                self._answers.append((inputs, self.oracle(inputs)))
-                kernel.keep_answer(account, batch, len(self._answers) - 1)
-                yield None
-            return tuple(self._answers[number][1] for number in kernel.question_answers(batch))
+            yield from iter(partial(kernel.ask_next_question, account, batch, need.inputs, self.oracle, self._answers, answers, (_END, None)), _END)
+            return tuple(answers)
         finally:
             kernel.release_questions(account, batch)
+
+    def _foreign(self, target: Specification) -> bool:
+        """Whether the session is for another goal. One that is for none yet is for this from now on."""
+        if self.target is None:
+            self.target = target
+        return self.target is not target
 
 
 class SearchStats:
@@ -230,6 +234,17 @@ class SearchStats:
         return self.expansions, self.evaluations, self.path
 
 
+def _steps(manifest: Manifest, request: Request, queries: QuerySession | None, quiet: bool) -> Iterator[Any]:
+    """What the kernel gives for each step of a witness until its end, with ``quiet`` only the suggestions."""
+    if manifest.witness is None:
+        return iter(())
+    kernel = native.required("searches")
+    # In the order in which the kernel reads them (`WalkingHeld` and `PassageHeld`).
+    caller = manifest.contract, request, manifest.witness, loaders.resolve, queries, None
+    return iter(partial(kernel.next_suggestion, kernel.walk_witness(), caller, _SUGGESTING, contract_text(manifest.contract).encode(),
+                        contract_text(request.expert).encode(), quiet, [None] * 4, _END), _END)
+
+
 def decomposition_steps(manifest: Manifest, request: Request,
                         queries: QuerySession | None = None) -> Iterator[Decomposition | None]:
     """Call a declared witness and reject suggestions with mismatched scopes.
@@ -238,266 +253,42 @@ def decomposition_steps(manifest: Manifest, request: Request,
     enumeration. Semantic soundness of suggestions is a witness obligation;
     the function neither evaluates nor admits a resulting route.
     """
-    if manifest.witness is None:
-        return
-    pattern = manifest.contract
-    expert = request.expert
-    if (len(pattern.inputs) != len(expert.inputs) or len(pattern.slots) != len(expert.slots)
-            or any(len(a[0]) != len(b[0]) for a, b in zip(pattern.slots, expert.slots, strict=True))):
-        raise ValueError("expert contract is not an instance of the manifest")
-    patterns = (*pattern.inputs, pattern.output,
-                *(typ for inputs, output in pattern.slots for typ in (*inputs, output)))
-    ground = (*expert.inputs, expert.output,
-              *(typ for inputs, output in expert.slots for typ in (*inputs, output)))
-    binding: dict[str, Term] = {}
-    if (not all(match_type(parse_type(left), parse_type(right), binding)
-                for left, right in zip(patterns, ground, strict=True))
-            or pattern.instance(tuple(sorted((name, format_type(value)) for name, value in binding.items()))) != expert):
-        raise ValueError("expert contract is not an instance of the manifest")
-    provider = loaders.resolve(manifest.witness)
-    source = iter(provider(request))
-    pending: Any = None
-    sending = False
-    denied = False
-    while True:
-        try:
-            if sending:
-                send = getattr(source, "send", None)
-                if send is None:
-                    raise TypeError("a querying witness must support response delivery")
-                candidate = send(pending)
-                sending = False
-            else:
-                candidate = next(source)
-        except StopIteration:
-            return
-        if isinstance(candidate, Need):
-            _checked_need(candidate)
-            if denied:
-                return
-            if queries is None:
-                pending = None
-                yield None
-            else:
-                pending = yield from queries.ask_steps(candidate, request.target)
-            denied = pending is None
-            sending = True
-            continue
-        if isinstance(candidate, Progress):
-            yield None
-            continue
-        yield _checked(candidate, request)
+    return _steps(manifest, request, queries, False)
 
 
 def decompositions(manifest: Manifest, request: Request,
                    queries: QuerySession | None = None) -> Iterator[Decomposition]:
     """Return decompositions while consuming cooperative progress events."""
-    for candidate in decomposition_steps(manifest, request, queries):
-        if candidate is not None:
-            yield candidate
-
-
-def _checked_need(need: Need) -> Need:
-    if not need.inputs:
-        raise ValueError("witness query must contain at least one input")
-    return need
-
-
-def _checked(candidate: Any, request: Request) -> Decomposition:
-    """A suggestion whose goals are those of the requested expert's inputs and slots."""
-    if not isinstance(candidate, Decomposition):
-        raise TypeError("witness must return Decomposition values")
-    expected_inputs = tuple(Contract(request.target.contract.inputs, typ)
-                            for typ in request.expert.inputs)
-    expected_slots = tuple(Contract(inputs, output) for inputs, output in request.expert.slots)
-    if (tuple(goal.contract for goal in candidate.inputs) != expected_inputs
-            or tuple(goal.contract for goal in candidate.slots) != expected_slots):
-        raise ValueError("witness subgoals do not match the expert's contract")
-    if any(goal.required for goal in candidate.slots):
-        raise ValueError("witness slots cannot require parameter positions")
-    return candidate
+    return _steps(manifest, request, queries, True)
 
 
 _MOST = (1 << 63) - 1
-_ENDED, _SUGGESTED, _PROGRESSED, _ASKED = range(4)
+_UNLIKE = "witness subgoals do not match the expert's contract"
+# In the order in which the kernel reads them (`SuggestingHeld`).
+_SUGGESTING = (Need, Progress, Decomposition, StopIteration, AttributeError,
+               (TypeError, "witness must return Decomposition values"), (ValueError, _UNLIKE),
+               (ValueError, "witness slots cannot require parameter positions"),
+               (ValueError, "witness query must contain at least one input"),
+               (TypeError, "a querying witness must support response delivery"),
+               (ValueError, "expert contract is not an instance of the manifest"))
+
+
+def _message(typ: TypeId, value: Any, example: int, position: int) -> Message:
+    return Message(typ, value, "witness-input", message_id=f"{example}:{position}")
+
+
+@lru_cache(maxsize=64)
+def _universe(types: tuple[TypeId, ...]) -> str:
+    """The types as the kernel reads them, each once."""
+    universe = tuple(dict.fromkeys(types))
+    if not universe or any(canonical_type(typ) != typ or type_variables(parse_type(typ)) for typ in universe):
+        raise ValueError("type universe must contain canonical ground types")
+    return "\n".join(universe)
 
 
 @lru_cache(maxsize=64)
 def _read_experts(contracts: str, witnesses: bytes, universe: str) -> Any:
-    kernel = native.load("searches")
-    assert kernel is not None
-    return kernel.read_proposal_experts(contracts.encode(), witnesses, universe.encode())
-
-
-class _Caller:
-    """What a native search by suggestions asks of its caller: the caller's experts, witnesses and values.
-
-    The kernel numbers goals and keeps how goals, hints and witnesses nest; each list here holds the caller's
-    objects by those numbers, and is cut back where the kernel numbers anew.
-    """
-
-    def __init__(self, kernel: Any, modules: Sequence[Module], target: Specification, execution_budget: int,
-                 fallback: Callable[[Specification, int], Plan | None],
-                 hints: Callable[[Module, Contract, Specification], Iterable[tuple[tuple[Any, ...], ...]]] | None,
-                 queries: QuerySession | None, charge: Callable[[], bool] | None,
-                 agree: Callable[[Any, Any], bool]) -> None:
-        self.kernel, self.modules, self.execution_budget = kernel, modules, execution_budget
-        self.fallback, self.hints, self.queries, self.charge, self.agree = fallback, hints, queries, charge, agree
-        self.names = [sorted(module.manifest.contract.variables) for module in modules]
-        self.types: list[TypeId] = []
-        self.values = kernel.value_table()
-        self.goals = [target]
-        self.messages: list[tuple[tuple[Message, ...], ...] | None] = [None]
-        self.plans: list[Plan] = []
-        self.route: Plan | None = None
-        self.hinted: list[tuple[Iterator[tuple[tuple[Any, ...], ...]], tuple[tuple[Any, ...], ...] | None]] = []
-        self.witnesses: list[tuple[Iterator[Any], Request, Any]] = []
-        self.reply = array("q")
-        self.answers = (self._charge, self._evaluate, self._hints, self._hint, self._suggest, self._next,
-                        self._answer, self._leave, self._fall_back)
-
-    def ask(self, question: int, words: memoryview) -> int:
-        return self.answers[question](words)
-
-    def name(self, text: memoryview) -> int:
-        self.types += bytes(text).decode().split()
-        return 0
-
-    def key(self, goal: Specification) -> int:
-        """The number of the goal's examples, the same for equal ones, or -1 where the kernel cannot compare them."""
-        return self.kernel.value_number(self.values, [(example.inputs, example.output) for example in goal.examples],
-                                        VALUE_KINDS)
-
-    def plan(self, route: Sequence[int], inputs: Sequence[TypeId]) -> Plan:
-        """The plan that a route's words write (``nca/native/searches/proposal_goals.elisa.inc``)."""
-        words = iter(route)
-
-        def decoded(scope: Sequence[TypeId]) -> Plan:
-            word = next(words)
-            if word < 0:
-                return Given(scope[-1 - word], -1 - word)
-            if word >= len(self.modules):
-                return self.plans[word - len(self.modules)]
-            binding = tuple([(name, self.types[next(words)]) for name in self.names[word]])
-            instance = self.modules[word].manifest.contract.instance(binding)
-            arguments = tuple([decoded(scope) for _ in instance.inputs])
-            return Apply(self.modules[word], arguments, tuple([decoded(slot) for slot, _ in instance.slots]), binding)
-        return decoded(inputs)
-
-    def _charge(self, words: memoryview) -> int:
-        assert self.charge is not None
-        try:
-            return bool(self.charge())
-        except _FAILURES:
-            if words[0]:
-                return 0
-            raise
-
-    def _evaluate(self, words: memoryview) -> int:
-        number, index = words[0], words[1]
-        goal = self.goals[number]
-        messages = self.messages[number]
-        if messages is None:
-            messages = self.messages[number] = tuple([
-                tuple([Message(typ, value, "witness-input", message_id=f"{place}:{position}")
-                       for position, (typ, value) in enumerate(zip(goal.contract.inputs, example.inputs, strict=True))])
-                for place, example in enumerate(goal.examples)])
-        if index == 0:
-            self.route = self.plan(words[2:].tolist(), goal.contract.inputs)
-        assert self.route is not None
-        try:
-            result = execute(self.route, messages[index], Workspace(), self.execution_budget).payload
-            return bool(self.agree(result, goal.examples[index].output))
-        except _FAILURES:
-            return 0
-
-    def _instance(self, words: Sequence[int]) -> Contract:
-        """The contract of an expert at the types that follow its number."""
-        return self.modules[words[0]].manifest.contract.instance(
-            tuple([(name, self.types[word]) for name, word in zip(self.names[words[0]], words[1:], strict=True)]))
-
-    def _hints(self, words: memoryview) -> int:
-        assert self.hints is not None
-        number, level, *head = words.tolist()
-        del self.hinted[level:]
-        found = self.hints(self.modules[head[0]], self._instance(head), self.goals[number])
-        # The caller's hints begin when the first is wanted.
-        self.hinted.append(((hint for hints in (found,) for hint in hints), None))
-        return 0
-
-    def _hint(self, words: memoryview) -> int:
-        level = words[0]
-        source, _ = self.hinted[level]
-        for hint in source:
-            self.hinted[level] = (source, hint)
-            return 1
-        return 0
-
-    def _suggest(self, words: memoryview) -> int:
-        level, first, number, hinted, *head = words.tolist()
-        module, goal = self.modules[head[0]], self.goals[number]
-        request = Request(goal, self._instance(head), self.hinted[level][1] if hinted else None, self.agree)
-        del self.witnesses[level:]
-        assert module.manifest.witness is not None
-        source = iter(loaders.resolve(module.manifest.witness)(request))
-        self.witnesses.append((source, request, None))
-        return self._step(level, first, lambda: next(source))
-
-    def _next(self, words: memoryview) -> int:
-        level, first, answered = words
-        source, _, answers = self.witnesses[level]
-        if not answered:
-            return self._step(level, first, lambda: next(source))
-        send = getattr(source, "send", None)
-        if send is None:
-            raise TypeError("a querying witness must support response delivery")
-        return self._step(level, first, lambda: send(answers if answered == 1 else None))
-
-    def _step(self, level: int, first: int, advance: Callable[[], Any]) -> int:
-        """Takes the witness a step further and notes the goals it suggests from number ``first`` on."""
-        del self.goals[first:], self.messages[first:]
-        try:
-            candidate = advance()
-        except StopIteration:
-            return _ENDED
-        source, request, _ = self.witnesses[level]
-        if isinstance(candidate, Need):
-            self.witnesses[level] = (source, request, _checked_need(candidate))
-            return _ASKED
-        if isinstance(candidate, Progress):
-            return _PROGRESSED
-        goals = (*_checked(candidate, request).inputs, *candidate.slots)
-        self.goals += goals
-        self.messages += [None] * len(goals)
-        words = [word for goal in goals
-                 for word in (len(goal.examples), self.key(goal), len(goal.required), *sorted(goal.required))]
-        if words:
-            self.reply[:len(words)] = array("q", words)
-        return _SUGGESTED
-
-    def _answer(self, words: memoryview) -> int:
-        level, number = words
-        source, request, need = self.witnesses[level]
-        assert self.queries is not None
-        answers = self.queries.ask(need, self.goals[number])
-        self.witnesses[level] = (source, request, answers)
-        return answers is not None
-
-    def _leave(self, words: memoryview) -> int:
-        del self.witnesses[words[0]:]
-        return 0
-
-    def _fall_back(self, words: memoryview) -> int:
-        number, fuel = words
-        goal = self.goals[number]
-        plan = self.fallback(goal, fuel)
-        if plan is None:
-            return 0
-        self.plans.append(plan)
-        fits = infer(self.modules, goal.contract.inputs, plan) == goal.contract.output
-        used = sorted(uses(plan, goal.contract.inputs)) if fits else []
-        self.reply[:2 + len(used)] = array("q", [fits, len(used), *used])
-        return 1
+    return native.required("searches").read_proposal_experts(contracts.encode(), witnesses, universe.encode())
 
 
 def propose(modules: Sequence[Module], target: Specification, *, types: Sequence[TypeId],
@@ -522,9 +313,7 @@ def propose(modules: Sequence[Module], target: Specification, *, types: Sequence
     """
     if any(type(n) is not int or n < 1 for n in (depth, expansions, execution_budget)):
         raise ValueError("search budgets must be positive integers")
-    universe = tuple(dict.fromkeys(types))
-    if not universe or any(canonical_type(typ) != typ or type_variables(parse_type(typ)) for typ in universe):
-        raise ValueError("type universe must contain canonical ground types")
+    universe = _universe(tuple(types))
     if any(module.manifest.effects != frozenset() for module in modules):
         raise ValueError("witness search requires experts declaring pure effects")
     if queries is not None:
@@ -532,29 +321,27 @@ def propose(modules: Sequence[Module], target: Specification, *, types: Sequence
     stats = stats if stats is not None else SearchStats()
     if stats.expansions or stats.evaluations:
         raise ValueError("search statistics must be fresh")
-    kernel = native.load("searches")
-    if kernel is None:
-        from nca.learning.references import witness as reference
-        return reference.propose(modules, target, universe=universe, depth=depth, expansions=expansions,
-                                 execution_budget=execution_budget, fallback=fallback, hints=hints, stats=stats,
-                                 queries=queries, charge=charge, agree=agree)
+    kernel = native.required("searches")
     library = _read_experts(
         "\n".join([contract_text(module.manifest.contract) for module in modules]),
-        bytes([0 if module.manifest.witness is None else 2 if module.manifest.witness_queries else 1 for module in modules]),
-        "\n".join(universe))
-    caller = _Caller(kernel, modules, target, execution_budget, fallback, hints, queries, charge, agree)
-    caller.reply = array("q", bytes(8 * kernel.reply_room(library, len(target.contract.inputs))))
+        bytes([0 if module.manifest.witness is None else 2 if module.manifest.witness_queries else 1 for module in modules]), universe)
+
+    def run(plan: Plan, messages: tuple[Message, ...]) -> Any:
+        return execute(plan, messages, Workspace(), execution_budget).payload
+
     nested = min(depth, MOST_NESTED)
     counts = stats._shared([module.manifest.ref for module in modules], nested)
+    found: list[Plan] = []
+    # In the orders in which the kernel reads them (`ProposingHeld`, `ProposingMeans` and `MakingHeld`).
+    caller = run, agree, fallback, hints, None if queries is None else queries.ask, charge
+    means = _message, Request, loaders.resolve, infer, uses, _FAILURES, None
     try:
-        route = kernel.propose(library, contract_text(target.contract).encode(), array("q", sorted(target.required)),
-                               len(target.examples), caller.key(target), min(depth, _MOST), min(expansions, _MOST), nested,
-                               hints is not None, charge is not None, queries is not None, caller.reply, counts,
-                               caller.name, caller.ask)
+        kernel.propose(library, contract_text(target.contract).encode(), min(depth, _MOST), min(expansions, _MOST), nested, counts,
+                       kernel.value_table(), VALUE_KINDS, target, tuple(modules), caller, means, (Given, Apply), _SUGGESTING, found)
     except kernel.ProposalError as error:
         if error.variant == "Nested":
             raise RecursionError(f"witnesses' goals nest more than {MOST_NESTED} deep") from None
         raise
     finally:
         counts[2] = 0
-    return caller.plan(route, target.contract.inputs) if route else None
+    return found[0] if found else None

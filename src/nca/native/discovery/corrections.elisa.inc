@@ -38,6 +38,14 @@ module Subsets:
                 break if not stepped(&chosen, count)
 
     public:
+        # Steps from a set of `count` things to the next of its size or else to the first that is one larger, up to `most`, or
+        # says that there is none. The empty set comes before the others.
+        def next(chosen: mutable darray[i64]&, count: i64, most: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+            return true if chosen.count > 0 and stepped(chosen, count)
+            return false if chosen.count.i64() >= most or chosen.count.i64() >= count
+            chosen.push(0)
+            counted_on(chosen, 0, 0)
+
         # The sets of 1 to `most` of `count` things, the smallest first and those of a size in their order, no more than
         # `limit` of them.
         def listed(count: i64, most: i64, limit: i64) -> NumberRows can[Memory.Allocate, Abort.Panic]:

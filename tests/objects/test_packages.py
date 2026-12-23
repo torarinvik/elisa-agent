@@ -232,7 +232,8 @@ def test_calibration_is_an_attestation_beside_the_expert() -> None:
     (stored,) = store.attestations(ref, CALIBRATION)
     assert stored.ref == note
     read = attested(expert, stored)
-    assert read.temperatures == rung.temperatures and len(read.temperatures) == 3
+    # An entry of one class is that class, so the two decisions are one.
+    assert read.temperatures == rung.temperatures and set(read.temperatures) == {None, (0, 1)}
     assert read.held_out is None
     other = store.put(primitive("sum", [seq_type(INT)], INT))
     (wrong,) = install(store, other)

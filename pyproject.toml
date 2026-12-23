@@ -47,7 +47,7 @@ elisa-agent = "nca.agents:main"
 "nca.numeric_objects:load_prototypes" = "nca.learning.retention.numeric_objects:load_prototypes"
 
 [dependency-groups]
-dev = ["packaging", "pytest>=8"]
+dev = ["packaging>=24", "pytest>=8"]
 # What builds the wheel. Locked so that requirements.lock pins it by hash.
 build = ["hatchling"]
 

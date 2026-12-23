@@ -33,6 +33,10 @@ module Decoders:
             for pair, key in pairs.keys.enumerate() |best: darray[i64] = [-1 for _ in 0..<keys]| -> best:
                 best[key] <- pair.i64() if best[key] < 0 or pairs.counts[pair] > pairs.counts[best[key]] else best[key]
 
+        def paired(keys: view[i64], labels: view[i64], label_count: i64) -> LabelCounts can[Memory.Allocate, Abort.Panic]:
+            for place, key in keys.enumerate() |pairs: LabelCounts = LabelCounts{numbers: NumberMaps::empty(), keys: [], firsts: [], counts: []}| -> pairs:
+                add(&pairs, key, key * label_count + labels[place], place.i64())
+
     public:
         # Whether each place of the data has a key and a label, by numbers below these counts.
         def fits(keys: view[i64], labels: view[i64], key_count: i64, label_count: i64) -> bool can[Abort.Panic]:
@@ -42,11 +46,13 @@ module Decoders:
 
         # For each key the place in the data at which its label came first, or -1 for a key that is not there.
         def labelled(keys: view[i64], labels: view[i64], key_count: i64, label_count: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            pairs: mutable LabelCounts = LabelCounts{numbers: NumberMaps::empty(), keys: [], firsts: [], counts: []}
-            _ = |pairs|
-                for place, key in keys.enumerate() |pairs|:
-                    add(&pairs, key, key * label_count + labels[place], place.i64())
+            pairs: LabelCounts = paired(keys, labels, label_count)
             [pairs.firsts[pair] if pair >= 0 else -1 for pair in commonest(&pairs, key_count)]
+
+        # On how many places the label that each key had most often is the one there.
+        def right(keys: view[i64], labels: view[i64], key_count: i64, label_count: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            pairs: LabelCounts = paired(keys, labels, label_count)
+            (total + pairs.counts[pair] for pair in commonest(&pairs, key_count) if pair >= 0 with total: i64 = 0)
 
         # The place at which the label seen most often came first.
         def fallback(labels: view[i64], label_count: i64) -> i64 can[Memory.Allocate, Abort.Panic]:

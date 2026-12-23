@@ -11,7 +11,7 @@ experts' contracts into rules and patterns once, natively, and searches many tar
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from itertools import accumulate
 from operator import index
 from pathlib import Path
@@ -24,6 +24,10 @@ from nca.planner import Apply, Given, Plan
 from nca.planner.route_planner import contract_text
 
 
+_MAKING = Given, Apply
+"""What the kernel makes plans of (`MakingHeld`)."""
+
+
 def _packed(parts: Sequence[bytes]) -> tuple[bytes, array[int]]:
     return b"".join(parts), array("q", accumulate(map(len, parts)))
 
@@ -33,10 +37,7 @@ class _Experts:
 
     def __init__(self, modules: Sequence[Module], libraries: Sequence[Path], contract: Contract, types: Sequence[TypeId],
                  costs: Sequence[int], ruled: bool) -> None:
-        kernel = native.load("episodes")
-        if kernel is None:
-            raise RuntimeError("missing episodes extension")
-        self.kernel = kernel
+        self.kernel = kernel = native.required("episodes")
         if len(libraries) != len(modules):
             raise ValueError("one library per module is required")
         if any(module.manifest.effects != frozenset() for module in modules):
@@ -44,8 +45,7 @@ class _Experts:
         if any(type(cost) is not int or cost < 1 for cost in costs):
             raise ValueError("expert search costs must be positive integers")
         self.modules, self.costs = tuple(modules), tuple(costs)
-        self.universe = tuple(dict.fromkeys(types))
-        self.names = [sorted(module.manifest.contract.variables) for module in modules]
+        self.universe = list(dict.fromkeys(types))
         blamed = array("q", [-1])
         try:
             self.space = kernel.composition_space(
@@ -62,16 +62,9 @@ class _Experts:
 
     def plan(self, route: Sequence[int], inputs: Sequence[TypeId]) -> Plan:
         """The plan a route written by the kernels stands for, over a scope of ``inputs``."""
-        entries = iter(route)
-        def decoded(scope: Sequence[TypeId]) -> Plan:
-            entry = next(entries)
-            if entry < 0:
-                return Given(scope[-1 - entry], -1 - entry)
-            binding = tuple((name, self.universe[next(entries)]) for name in self.names[entry])
-            instance = self.modules[entry].manifest.contract.instance(binding)
-            arguments = tuple(decoded(scope) for _ in instance.inputs)
-            return Apply(self.modules[entry], arguments, tuple(decoded(slot) for slot, _ in instance.slots), binding)
-        return decoded(inputs)
+        found: list[Plan] = []
+        self.kernel.composed_plan(self.modules, self.universe, _MAKING, tuple(inputs), array("q", route), found)
+        return found[0]
 
 
 def _routes(search: Callable[[int, array[int]], bytes], targets: int, room: int | None) -> tuple[array[int], array[int]]:
@@ -82,6 +75,13 @@ def _routes(search: Callable[[int, array[int]], bytes], targets: int, room: int 
     routes, ends = array("q"), array("q", bytes(8 * targets))
     routes.frombytes(search(room, ends))
     return routes, ends
+
+
+def _oracle(oracle: Path | None, query_limit: int) -> tuple[bytes, int]:
+    """The library that answers questions, or nothing, and how many it may answer, as the kernel reads them."""
+    if type(query_limit) is not int or query_limit < 0:
+        raise ValueError("the query limit is a non-negative integer")
+    return b"" if oracle is None else native.library_path(oracle), query_limit
 
 
 class NativeEnumeration:
@@ -166,12 +166,19 @@ class NativeWitnessLibrary:
         route entries first offered (16 a target unless given). ``oracle`` and ``query_limit``
         are as in `fit`.
         """
-        if type(query_limit) is not int or query_limit < 0:
-            raise ValueError("the query limit is a non-negative integer")
-        asked = b"" if oracle is None else native.library_path(oracle)
+        asked = _oracle(oracle, query_limit)
         return _routes(lambda room, ends: self.experts.kernel.search_witnesses(
-            self.experts.space, values, value_ends, target_ends, *self._settings, depth, expansions, asked, query_limit,
+            self.experts.space, values, value_ends, target_ends, *self._settings, depth, expansions, *asked,
             room, ends), len(target_ends), room)
+
+    def propose(self, targets: Sequence[Specification], encode: Callable[[TypeId, Any], bytes], *, depth: int,
+                expansions: int, oracle: Path | None = None, query_limit: int = 0) -> list[Plan | None]:
+        """`search` for targets with the library's contract, whose values ``encode`` gives as the libraries read them."""
+        experts, found = self.experts, list[Plan | None]()
+        # In the order in which the kernel reads them (`TargetsHeld`).
+        caller = (tuple(targets), (*self.contract.inputs, self.contract.output), encode, experts.modules, experts.universe, _MAKING, None)
+        experts.kernel.search_targets(experts.space, *self._settings, depth, expansions, *_oracle(oracle, query_limit), caller, found)
+        return found
 
     def fit(self, values: bytes, value_ends: array[int], target_ends: array[int], *, max_depth: int, max_expansions: int,
             max_work: int, room: int | None = None, oracle: Path | None = None,
@@ -192,13 +199,11 @@ class NativeWitnessLibrary:
         """
         if any(type(n) is not int or n < 1 for n in (max_depth, max_expansions, max_work)):
             raise ValueError("limits must be positive integers")
-        if type(query_limit) is not int or query_limit < 0:
-            raise ValueError("the query limit is a non-negative integer")
+        asked = _oracle(oracle, query_limit)
         counters = array("q", bytes(16 * len(target_ends)))
-        asked = b"" if oracle is None else native.library_path(oracle)
         routes, ends = _routes(lambda room, ends: self.experts.kernel.fit_witnesses(
-            self.experts.space, values, value_ends, target_ends, *self._settings, max_depth, max_expansions, max_work, asked,
-            query_limit, room, ends, counters), len(target_ends), room)
+            self.experts.space, values, value_ends, target_ends, *self._settings, max_depth, max_expansions, max_work,
+            *asked, room, ends, counters), len(target_ends), room)
         return routes, ends, counters
 
     def plan(self, route: Sequence[int]) -> Plan:
@@ -222,17 +227,8 @@ def propose_many_native(modules: Sequence[Module], libraries: Sequence[Path], ta
                         fallback_work: int = 1, hints: bool = False, oracle: Path | None = None,
                         query_limit: int = 0) -> list[Plan | None]:
     """`propose` for targets sharing one contract, in one native call (see `NativeWitnessLibrary`)."""
-    if not targets or any(target.contract != targets[0].contract or target.required or not target.examples
-                          for target in targets):
+    if not native.required("episodes").alike_targets(tuple(targets)):
         raise ValueError("targets need one contract, examples and no required inputs")
     library = NativeWitnessLibrary(modules, libraries, targets[0].contract, types=types,
                                    fallback_size=fallback_size, fallback_work=fallback_work, hints=hints)
-    ports = (*library.contract.inputs, library.contract.output)
-    values, value_ends = _packed([encode(typ, value) for target in targets for example in target.examples
-                                  for typ, value in zip(ports, (*example.inputs, example.output), strict=True)])
-    routes, route_ends = library.search(values, value_ends, array("q", accumulate(len(t.examples) for t in targets)),
-                                        depth=depth, expansions=expansions, oracle=oracle,
-                                        query_limit=query_limit)
-    starts: Iterator[int] = iter((0, *route_ends[:-1]))
-    return [library.plan(routes[start:end]) if end > start else None
-            for start, end in zip(starts, route_ends, strict=True)]
+    return library.propose(targets, encode, depth=depth, expansions=expansions, oracle=oracle, query_limit=query_limit)
