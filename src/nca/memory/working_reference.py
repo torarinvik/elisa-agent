@@ -1,16 +1,16 @@
-"""Working memory in Python (§64): the reference that the kernel is compared with, and the one for hosts without a
-kernel and for the older SQLite stores. ``WorkingMemory`` and ``Scratchpad`` make these where they are needed."""
+"""Working memory in Python (§64): the one for the older SQLite stores, for which ``WorkingMemory`` makes it,
+and the reference that the kernel is compared with."""
 from __future__ import annotations
 
 import time
 from array import array
-from collections import Counter, OrderedDict, deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 from nca.memory.channels import IndexedChannels, Store
 from nca.memory.indexed import CachedPageReadResult, ChannelState, IndexedStore
 from nca.memory.journal import PageJournal
-from nca.memory.keeping import Access, Ahead, Groups, Guarded, Item, Keeping, Key, Use
+from nca.memory.keeping import Access, Ahead, Guarded, Keeping, Key, Use
 from nca.memory.replay import ResidencyReport
 from nca.memory.store import Store as SQLiteStore
 from nca.memory.working import Codec, Entry, Paging, Scratchpad, WorkingMemory
@@ -95,52 +95,6 @@ class _Shadows:
         for index, shadow in enumerate(self._shadows):
             self.guard.misses[index] = (fade * self.guard.misses[index] + shadow.missed) * fade ** (elapsed - 1)
             shadow.missed = 0
-
-
-class ScratchpadReference(Scratchpad):
-    """The scratchpad with its names and times in Python."""
-
-    step: int = 0
-
-    def _open(self) -> None:
-        self.step = 0
-        self._notes: dict[str, tuple[object, int]] = {}
-        self._expires: dict[str, int] = {}
-
-    def note(self, name: str, item: object, life: int | None = None) -> None:
-        """Leave a note at this step. With a ``life`` it is held at this step and the ``life - 1`` after it;
-        with none, until it is written again or dropped. ``MemoryError`` where the pad is full."""
-        if life is not None and (type(life) is not int or life < 1):
-            raise ValueError("a note's life must be a positive number of steps")
-        if self.capacity is not None and name not in self._notes and len(self._notes) >= self.capacity:
-            raise MemoryError(f"the scratchpad holds its {self.capacity} notes")
-        self._notes[name] = (item, self.step)
-        if life is None:
-            self._expires.pop(name, None)
-        else:
-            self._expires[name] = self.step + life
-
-    def __contains__(self, name: str) -> bool:
-        return name in self._notes
-
-    def read(self, name: str) -> object:
-        """What is noted under a name; ``KeyError`` where nothing is."""
-        return self._notes[name][0]
-
-    def age(self, name: str) -> int:
-        """How many steps ago the note under a name was written; ``KeyError`` where nothing is."""
-        return self.step - self._notes[name][1]
-
-    def drop(self, name: str) -> None:
-        """Let go of the note under a name, if there is one."""
-        self._notes.pop(name, None)
-        self._expires.pop(name, None)
-
-    def advance(self, step: int) -> None:
-        """Go to a step, letting go of every note as old as its life."""
-        self.step = step
-        for name in [name for name, end in self._expires.items() if end <= step]:
-            self.drop(name)
 
 
 class WorkingMemoryReference(WorkingMemory):
@@ -566,32 +520,3 @@ class WorkingMemoryReference(WorkingMemory):
                 self._expire(channel, step)
         elif self._pinned[channel].pop(step, None) is not None and step not in self._held[channel]:
             self._unindex(channel, step)
-
-
-class GroupsReference(Groups[Item]):
-    """``Groups`` in Python alone, which the kernel's counts are compared with."""
-
-    def _open(self) -> None:
-        self._uses: OrderedDict[Item, int] = OrderedDict()
-        self._with: dict[Item, Counter[Item]] = {}
-
-    def together(self, items: Sequence[Item]) -> None:
-        """Count items used together. Only the first few of a long run are counted with each other."""
-        items = tuple(dict.fromkeys(items))[:self.most]
-        for item in items:
-            self._uses[item] = self._uses.pop(item, 0) + 1
-            if len(items) > 1:
-                counts = self._with.setdefault(item, Counter())
-                counts.update(other for other in items if other != item)
-                if len(counts) > 4 * self.partners:
-                    self._with[item] = Counter(dict(counts.most_common(2 * self.partners)))
-        while len(self._uses) > self.items:
-            self._with.pop(self._uses.popitem(last=False)[0], None)
-
-    def of(self, item: Item) -> tuple[Item, ...]:
-        """The partners of an item."""
-        uses, counts = self._uses.get(item, 0), self._with.get(item)
-        if counts is None:
-            return ()
-        floor = max(self.least, self.share * uses)
-        return tuple(other for other, count in counts.most_common(self.partners) if count >= floor)
