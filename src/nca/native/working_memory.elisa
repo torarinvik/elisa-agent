@@ -19,15 +19,6 @@ struct KeptGroups:
     memory: owned region
     state: mutable TogetherTable @memory
 
-# What a memory's pages take, and what reading them has cost.
-struct MemoryPaging:
-    resident_bytes: i64
-    resident_entries: i64
-    disk_reads: i64
-    misses: i64
-    fetched_ahead: i64
-    disk_microseconds: u64
-
 module MemoryCalls:
     public:
         def limits(bytes: i64, entries: i64, spare: f64, history: i64) -> CacheLimits:
@@ -52,17 +43,17 @@ module MemoryCalls:
 # Limits of -1 are none.
 def open_memory(bytes: i64, entries: i64, spare: f64, history: i64) -> KeptMemory can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
-    KeptMemory{memory: move memory, state: WorkingMemories::empty(MemoryCalls::limits(bytes, entries, spare, history))}
+    KeptMemory{memory: move memory, state: WorkingStates::empty(MemoryCalls::limits(bytes, entries, spare, history))}
 
 def open_stored(path: cstr, exact: bool, budget: usize, bytes: i64, entries: i64, spare: f64, history: i64) -> KeptMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     region memory(4096)
-    KeptMemory{memory: move memory, state: try WorkingMemories::opened(path, exact, budget, MemoryCalls::limits(bytes, entries, spare, history))}
+    KeptMemory{memory: move memory, state: try WorkingStates::opened(path, exact, budget, MemoryCalls::limits(bytes, entries, spare, history))}
 
 def close_store(kept: mutable KeptMemory&) -> void can[Abort.Panic]:
     StoreSessions::close(&kept.state.session)
 
 def add_channel(kept: mutable KeptMemory&, name: view[u8], limit: i64, paged: bool) -> i64 can[Memory.Allocate, Abort.Panic]:
-    WorkingMemories::add_channel(&kept.state, name, ChannelShape{limit: limit, paged: paged})
+    WorkingStates::add_channel(&kept.state, name, ChannelShape{limit: limit, paged: paged})
 
 def set_limits(kept: mutable KeptMemory&, bytes: i64, entries: i64, spare: f64) -> void:
     kept.state.limits <- MemoryCalls::limits(bytes, entries, spare, kept.state.limits.history)
@@ -103,8 +94,7 @@ def accesses(kept: KeptMemory&, first: i64, count: i64) -> darray[i64] error[Roo
         columns.extend([access.step, access.channel, access.address, access.reader, 1 if access.resident else 0, 1 if access.wrote else 0])
 
 def paging(kept: KeptMemory&) -> MemoryPaging:
-    counts: PagingCounts = kept.state.counts
-    MemoryPaging{resident_bytes: kept.state.cache.ledger.bytes, resident_entries: kept.state.cache.ledger.held.count, disk_reads: counts.disk_reads, misses: counts.misses, fetched_ahead: counts.fetched_ahead, disk_microseconds: counts.disk_microseconds}
+    WorkingStates::paging(&kept.state)
 
 # How a page was used, while it is in memory or its use is recalled: the step it was written at, how often it was read
 # and its latest reads, or nothing.
@@ -116,7 +106,7 @@ def step(kept: KeptMemory&) -> i64:
     kept.state.step
 
 def serves(kept: KeptMemory&, channel: i64, age: i64) -> bool can[Abort.Panic]:
-    WorkingMemories::serves(&kept.state, channel, age)
+    WorkingStates::serves(&kept.state, channel, age)
 
 def write_entry(kept: mutable KeptMemory&, channel: i64, keyed: bool, key: view[u8]) -> i64 error[RootError] can[Memory.Allocate, Abort.Panic]:
     raise RootError.Refused if Entries::number(&kept.state.entries, channel, kept.state.step) >= 0
@@ -141,48 +131,48 @@ def release_entry(kept: mutable KeptMemory&, channel: i64, written: i64) -> i64 
 
 @python_release_gil
 def write_page(kept: mutable KeptMemory&, channel: i64, data: view[u8], keyed: bool, key: view[u8]) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try WorkingMemories::write_page(&kept.state, channel, data, keyed, key)
+    try WorkingStates::write_page(&kept.state, channel, data, keyed, key)
 
 # Gives the page, or nothing.
 @python_release_gil
-def page_at(kept: mutable KeptMemory&, channel: i64, written: i64, more: view[i64]) -> darray[StepPage] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    pages: darray[StepPage] = |kept|
-        row: i64 = try WorkingMemories::page_row(&kept.state, channel, written, more)
-        [StepPage{step: written, bytes: WorkingMemories::page(&kept.state, row).clone()}] if row >= 0 else []
-    WorkingMemories::settled(&kept.state)
+def page_at(kept: mutable KeptMemory&, channel: i64, written: i64, more: view[i64]) -> darray[MemoryEntry] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    pages: darray[MemoryEntry] = |kept|
+        row: i64 = try WorkingStates::page_row(&kept.state, channel, written, more)
+        [MemoryEntry{step: written, bytes: WorkingStates::page(&kept.state, row).clone()}] if row >= 0 else []
+    WorkingStates::settled(&kept.state)
     pages
 
 @python_release_gil
 def absent(kept: mutable KeptMemory&, channel: i64, written: i64) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try WorkingMemories::absent(&kept.state, channel, written)
+    try WorkingStates::absent(&kept.state, channel, written)
 
 @python_release_gil
-def recent_pages(kept: mutable KeptMemory&, channel: i64, first: i64) -> darray[StepPage] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try WorkingMemories::read_stretch(&kept.state, channel, first)
-    pages: darray[StepPage] = WorkingMemories::stretch(&kept.state, channel, first)
-    WorkingMemories::settled(&kept.state)
+def recent_pages(kept: mutable KeptMemory&, channel: i64, first: i64) -> darray[MemoryEntry] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try WorkingStates::read_stretch(&kept.state, channel, first)
+    pages: darray[MemoryEntry] = WorkingStates::stretch(&kept.state, channel, first)
+    WorkingStates::settled(&kept.state)
     pages
 
 @python_release_gil
 def newest_page(kept: mutable KeptMemory&, channel: i64, key: view[u8]) -> i64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try WorkingMemories::newest_page(&kept.state, channel, key)
+    try WorkingStates::newest_page(&kept.state, channel, key)
 
 @python_release_gil
 def pin_page(kept: mutable KeptMemory&, channel: i64, written: i64) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try WorkingMemories::pin_page(&kept.state, channel, written)
+    try WorkingStates::pin_page(&kept.state, channel, written)
 
 @python_release_gil
 def release_page(kept: mutable KeptMemory&, channel: i64, written: i64) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try WorkingMemories::release_page(&kept.state, channel, written)
+    try WorkingStates::release_page(&kept.state, channel, written)
 
 @python_release_gil
 def flush(kept: mutable KeptMemory&) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try WorkingMemories::flushed(&kept.state)
+    try WorkingStates::flushed(&kept.state)
 
 @python_release_gil
 def advance(kept: mutable KeptMemory&) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     before: i64 = kept.state.step
-    try WorkingMemories::advanced(&kept.state)
+    try WorkingStates::advanced(&kept.state)
     MemoryCalls::step_columns(&kept.state, before)
 
 def pending(kept: KeptMemory&) -> i64:
@@ -191,29 +181,29 @@ def pending(kept: KeptMemory&) -> i64:
 @python_release_gil
 def advance_encoded(kept: mutable KeptMemory&, sizes: view[i64], payload: view[u8]) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     before: i64 = kept.state.step
-    try WorkingMemories::advanced_encoded(&kept.state, sizes, payload)
+    try WorkingStates::advanced_encoded(&kept.state, sizes, payload)
     MemoryCalls::step_columns(&kept.state, before)
 
 # Which cache the host has to score the pages of: twice its number plus the number of the rule to ask, or -1.
 def owed(kept: mutable KeptMemory&) -> i64 can[Memory.Allocate, Abort.Panic]:
-    WorkingMemories::owed(&kept.state)
+    WorkingStates::owed(&kept.state)
 
 # Seven numbers for each page: its channel and address, the step it was written at, how often it was read, how many of its
 # reads are recalled, and then `RecalledReads` of those, the newest first.
 def candidates(kept: KeptMemory&, cache: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    for page in WorkingMemories::candidates(&kept.state, cache) |columns: darray[i64] = []| -> columns:
+    for page in WorkingStates::candidates(&kept.state, cache) |columns: darray[i64] = []| -> columns:
         columns.extend([page.channel, page.address, page.use.written, page.use.reads, page.use.recalled])
         columns.extend(page.use.last[:])
 
 def scored(kept: mutable KeptMemory&, cache: i64, scores: view[f64]) -> void error[RootError] can[Memory.Allocate, Abort.Panic]:
-    try WorkingMemories::scored(&kept.state, cache, scores)
+    try WorkingStates::scored(&kept.state, cache, scores)
 
 # The channel and address of each page that was read since this was last asked.
 def step_reads(kept: mutable KeptMemory&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
     columns: darray[i64] =
-        for page in WorkingMemories::step_reads(&kept.state) |columns: darray[i64] = []| -> columns:
+        for page in WorkingStates::step_reads(&kept.state) |columns: darray[i64] = []| -> columns:
             columns.extend([page.channel, page.address])
-    WorkingMemories::reads_told(&kept.state)
+    WorkingStates::reads_told(&kept.state)
     columns
 
 # Gives the clock, how many pages and bytes were read, and how many came from memory and from the store.
@@ -232,10 +222,10 @@ def open_groups() -> KeptGroups can[Memory.Allocate, Abort.Panic]:
 # Count items by their numbers. Of one use the first MOST count, and ITEMS keep their counts.
 def count_together(kept: mutable KeptGroups&, numbers: view[i64], partners: i64, items: i64, most: i64) -> void can[Memory.Allocate, Abort.Panic]:
     used: darray[ReadPage] = [ReadPage{channel: 0, address: number} for number in numbers]
-    Together::counted(&kept.state, used[:], TogetherLimits{partners: partners, share: 0.0, least: 0, items: items, most: most})
+    Together::counted(&kept.state, used[:], FetchingAhead{partners: partners, share: 0.0, least: 0, items: items, most: most})
 
 def partners_of(kept: KeptGroups&, number: i64, partners: i64, share: f64, least: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    [partner.address for partner in Together::partners_of(&kept.state, 0, number, TogetherLimits{partners: partners, share: share, least: least, items: 0, most: 0})]
+    [partner.address for partner in Together::partners_of(&kept.state, 0, number, FetchingAhead{partners: partners, share: share, least: least, items: 0, most: 0})]
 
 # The numbers of the items that have counts and of their partners, some more than once.
 def grouped_items(kept: KeptGroups&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
