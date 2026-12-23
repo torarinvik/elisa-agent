@@ -1,0 +1,372 @@
+"""
+A store's records: values with what they rest on, which survive a restart, for programs written in Elisa.
+
+A record says of what kind it is, holds bytes, and names who made it, when, how sure its maker was, which records it
+follows from, and which one of these, of the same kind, it takes the place of. It goes by its reference, `sha256:` and
+the 64 hexadecimal digits of the digest of all that. So a record cannot change, and the same record given twice is
+stored once. Whatever is read is checked against its reference.
+
+Records lie in channels, in the same file as an agent's memory, and have places there, counted from 1. A place is not
+used again after its record was removed. A channel holds either records or the steps of `channel_store.elisa`.
+
+Other writers may add to the store in the meantime: each call sees the newest state of the file, and a call that writes
+does so on top of it. A record is written as a whole or not at all, and is on disk when the call returns. After
+`Uncertain` it is not known which holds: append it again, which gives the place it has if it is there.
+"""
+include "std:elisacore_parse_float.elisa"
+include "../internal/records.elisa"
+
+error RecordError:
+    # The file is damaged.
+    Corrupt
+    # It was written in a form that this version does not know.
+    Unsupported
+    # Other writers kept changing the file while the call tried to write.
+    Conflict
+    # The file could not be opened, read or written.
+    Storage
+    # The record may have been written or not.
+    Uncertain
+    # The budget of memory is too small for the file's directory, or the room for a record.
+    Exhausted
+    # The record would take more bytes than the store may hold.
+    Capacity
+    # The channel holds steps, not records.
+    Refused
+    # Another record rests on the one to be removed.
+    RetainedParent
+    # The channel does not have a record that the new one follows from.
+    MissingParent
+    # The record is of another kind than the one it takes the place of.
+    OtherKind
+    # This record of those given is not one: see `RecordStores::well_formed`.
+    Malformed(place: usize)
+    # The file is a memory store of the earlier format, an SQLite database, which is to be imported.
+    EarlierFormat
+
+# A record as a program gives it, lent for the call.
+struct Record:
+    # A canonical name of a type.
+    kind: sview
+    bytes: view[u8]
+    # Who made it, which is not empty.
+    producer: sview
+    # When, by the program's own clock.
+    observed_at: f64
+    # References of records in the same channel.
+    parents: darray[sview]
+    # From 0 to 1, or null where the maker gave none.
+    confidence: f64?
+    # One of the parents.
+    supersedes: sview?
+
+# A record as the store gives it. It goes by the reference that it was read with: a program with other kinds of numbers may
+# have written 1 where this one writes 1.0, and the digests of the two differ.
+struct KeptRecord:
+    kind: darray[u8]
+    bytes: darray[u8]
+    producer: darray[u8]
+    observed_at: f64
+    parents: darray[darray[u8]]
+    confidence: f64?
+    supersedes: darray[u8]?
+
+struct RecordPlace:
+    place: u64
+    reference: darray[u8]
+
+struct PlacedRecord:
+    place: u64
+    reference: darray[u8]
+    record: KeptRecord
+
+struct PlacedBytes:
+    place: u64
+    reference: darray[u8]
+    bytes: darray[u8]
+
+# The bytes of the records asked for, and the last place that was looked at, also if its record was not one of them.
+struct SelectedBytes:
+    chosen: darray[PlacedBytes]
+    last: u64
+
+# Which of the references asked for come next, and how many at once.
+struct RecordWindow:
+    next: usize
+    width: usize
+
+struct RecordPage[Value]:
+    values: darray[Value]
+    # What to ask for after this page: it is the last one where `next` is the number of references.
+    window: RecordWindow
+    # Whether the channel does not have the reference at `window.next`.
+    missing: bool
+
+struct ReplacedRecord:
+    # The bytes that the old record gave free.
+    freed: u64
+    place: u64
+    reference: darray[u8]
+
+struct RecordUsage:
+    # What the channel's records take of the store's room.
+    bytes: u64
+    records: u64
+    # The last place that was given.
+    place: u64
+
+# Records with their references, ready to be written any number of times.
+struct BoundRecords:
+    # Where the canonical JSON of each ends in `bodies`.
+    ends: darray[u64]
+    references: darray[u8]
+    bodies: darray[u8]
+
+struct RecordStore:
+    # With its zero byte.
+    path: darray[u8]
+    channel: darray[u8]
+    # The most memory for the file's directory, and for the bodies of the records of one call.
+    budget: usize
+    room: usize
+
+module RecordStores:
+    public:
+        const Budget: usize = 67108864
+        const Room: usize = 67108864
+        const ReferenceBytes: usize = 71
+
+        # The records of a channel in the store at `path`, which `ChannelStores::created` makes. A channel that is not
+        # there comes into being.
+        def opened(path: cstr, channel: sview, budget: usize = Budget, room: usize = Room) -> RecordStore error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires channel.len > 0
+            for _ in 0..<64:
+                return named(path, channel, budget, room) if try claimed(path, channel, budget, room)
+            raise RecordError.Conflict
+
+        # The same without a look at the file, for a channel that is known to be there. In a store that has none of this name,
+        # nothing is found, and what is appended makes it.
+        def named(path: cstr, channel: sview, budget: usize = Budget, room: usize = Room) -> RecordStore can[Abort.Panic, Memory.Allocate]:
+            requires channel.len > 0
+            RecordStore{path: spelled(path), channel: channel[:].clone(), budget: budget, room: room}
+
+        def usage(store: RecordStore&) -> RecordUsage error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch IndexedPages::read_records(file(store), asked(store, 0, 0), store.budget, store.room):
+                found: RecordUsage{bytes: found.used, records: found.entries, place: found.position}
+                error reason: raise RecordRefusals::of(reason)
+
+        # At most `limit` places after `after`, the oldest first.
+        def scanned(store: RecordStore&, after: u64, limit: usize) -> darray[RecordPlace] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch IndexedPages::read_records(file(store), asked(store, after, limit), store.budget, store.room):
+                found: [RecordPlace{place: row.position, reference: row.reference} for row in found.rows]
+                error reason: raise RecordRefusals::of(reason)
+
+        # The same with the records. A page ends before a record that does not fit into the room any more. Go on after the
+        # place of the last one, until a page is empty.
+        def replayed(store: RecordStore&, after: u64, limit: usize) -> darray[PlacedRecord] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch IndexedPages::replay_records(file(store), asked(store, after, limit), store.budget, store.room):
+                rows: [PlacedRecord{place: row.position, reference: row.reference, record: kept(&row.value)} for row in rows]
+                error reason: raise RecordRefusals::of(reason)
+
+        # The bytes of those records in such a page that are of this kind and by this producer. Go on after `last`, until
+        # it is the same as `after`.
+        def selected(store: RecordStore&, kind: sview, producer: sview, after: u64, limit: usize) -> SelectedBytes error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch IndexedPages::replay_payloads(file(store), asked(store, after, limit), kind, producer, store.budget, store.room):
+                rows:
+                    SelectedBytes{
+                        chosen: [PlacedBytes{place: row.position, reference: row.reference, bytes: row.payload} for row in rows if row.matched],
+                        last: after if rows.count == 0 else rows[rows.count - 1].position}
+                error reason: raise RecordRefusals::of(reason)
+
+        # Null where the channel has no such record.
+        def record(store: RecordStore&, reference: sview) -> KeptRecord? error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            references: sview[1] = [reference]
+            page: RecordPage[KeptRecord] = try records(store, references[:], first(1))
+            null if page.missing else page.values[0]
+
+        # The window of a request's first page, for a number of references.
+        def first(references: usize) -> RecordWindow:
+            RecordWindow{next: 0, width: references}
+
+        # Records in the order of their references, which may be given more than once. Each page is one state of the file.
+        def records(store: RecordStore&, references: view[sview], window: RecordWindow) -> RecordPage[KeptRecord] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires window.next <= references.len
+            wanted: darray[sview] = within(references, window)
+            catch IndexedPages::lookup_text_records(file(store), store.channel[:], &wanted, store.budget, store.room):
+                batch: RecordPage[KeptRecord]{values: [kept(&value) for value in batch.values], window: RecordWindow{next: window.next + batch.values.count, width: batch.next_window}, missing: batch.missing}
+                error reason: raise RecordRefusals::of(reason)
+
+        # The same for their bytes alone.
+        def bytes(store: RecordStore&, references: view[sview], window: RecordWindow) -> RecordPage[darray[u8]] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires window.next <= references.len
+            wanted: darray[sview] = within(references, window)
+            catch IndexedPages::lookup_text_payloads(file(store), store.channel[:], &wanted, store.budget, store.room):
+                batch: RecordPage[darray[u8]]{values: batch.values, window: RecordWindow{next: window.next + batch.values.count, width: batch.next_window}, missing: batch.missing}
+                error reason: raise RecordRefusals::of(reason)
+
+        # Whether this is a record: its numbers are finite and its confidence lies from 0 to 1, its kind is a canonical name
+        # of a type, its producer is a text that is not empty, and what it supersedes is one of its parents.
+        def well_formed(record: Record) -> bool can[Abort.Panic, Memory.Allocate]:
+            catch body(record, 0, 0x7fffffffffffffff):
+                _: true
+                error _: false
+
+        # The records with their references. A program can so know a record's reference without a store.
+        def bound(records: view[Record], room: usize = Room) -> BoundRecords error[RecordError] can[Abort.Panic, Memory.Allocate]:
+            ends, references, bodies =
+                for place, record in records.enumerate() |ends: darray[u64] = [], references: darray[u8] = [], bodies: darray[u8] = []| -> (ends, references, bodies):
+                    _ = |references, bodies|
+                        encoded: darray[u8] = try body(record, place, room)
+                        references.extend((try referred(encoded[:]))[:])
+                        bodies.extend(encoded[:])
+                    ends.push(bodies.count.u64())
+            BoundRecords{ends: ends, references: references, bodies: bodies}
+
+        # Writes the records in order, each by itself: those before a failure stay. One that the channel has already keeps its
+        # place, so the same records can be given again.
+        def appended(store: RecordStore&, records: view[Record]) -> darray[RecordPlace] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            ready: BoundRecords = try bound(records, store.room)
+            places: darray[u64] = try written(store, &ready)
+            [RecordPlace{place: place, reference: ready.references[ReferenceBytes * index:ReferenceBytes * (index + 1)].clone()} for index, place in places.enumerate()]
+
+        # The same for records that are bound. Gives their places.
+        def written(store: RecordStore&, ready: BoundRecords&) -> darray[u64] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return [] if ready.ends.count == 0
+            transaction: u64 = try sequence()
+            catch IndexedPages::append_bound_records(file(store), store.channel[:], transaction, ready.ends[:], ready.references[:], ready.bodies[:], store.budget, store.room):
+                places: places
+                error reason: raise RecordRefusals::of(reason)
+
+        # Removes each record and appends the one for it, in order. Where the channel does not have one that is to be replaced
+        # the result ends before it. After a failure an old record may be gone without its new one.
+        def replaced(store: RecordStore&, previous: view[sview], records: view[Record]) -> darray[ReplacedRecord] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires previous.len == records.len
+            _ = try bound(records, store.room)
+            requests: darray[RecordReplacement] = [RecordReplacement{previous: previous[place], value: input(record)} for place, record in records.enumerate()]
+            transaction: u64 = try sequence()
+            catch IndexedPages::replace_records(file(store), store.channel[:], transaction, &requests, store.budget, store.room):
+                made: [ReplacedRecord{freed: one.released, place: one.position, reference: one.reference} for one in made]
+                error reason: raise RecordRefusals::of(reason)
+
+        # Gives the bytes that became free, or null where the channel has no such record.
+        def removed(store: RecordStore&, reference: sview) -> u64? error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            transaction: u64 = try sequence()
+            catch IndexedPages::remove_record(file(store), store.channel[:], reference, transaction, store.budget, store.room):
+                freed: null if freed == 0 else freed
+                error reason: raise RecordRefusals::of(reason)
+
+        # What `RecordShelf.remove` of `eviction.elisa` asks of a store. Removes the records in order until `needed` bytes are
+        # free, all of them if that is null. One that is guarded, damaged or a parent of another stays. `charges` takes the
+        # bytes that each gave free, also of those before a failure. Gives how many records it came to; unless enough is free,
+        # the channel does not have the next one.
+        def cleared(store: RecordStore&, records: view[sview], guarded: view[bool], needed: u64?, charges: mutable view[u64]) -> usize error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires records.len == guarded.len and records.len == charges.len
+            names: darray[sview] = [name for name in records]
+            protection: darray[u8] = [(1 if guard else 0) for guard in guarded]
+            transaction: u64 = try sequence()
+            catch IndexedPages::evict_text_into(file(store), store.channel[:], transaction, &names, protection[:], get needed else 0xffffffffffffffff, false, charges, store.budget, store.room):
+                count: count
+                error reason: raise RecordRefusals::of(reason)
+
+    private:
+        def spelled(path: cstr) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            spelling: mutable darray[u8] = darray[u8](path[:])
+            spelling <- spelling.push(0)
+            spelling
+
+        def file(store: RecordStore&) -> cstr can[Abort.Panic, Unsafe.PointerCast]:
+            (&store.path[0]).cast[cstr]
+
+        def asked(store: RecordStore&, after: u64, limit: usize) -> RecordQuery can[Abort.Panic]:
+            RecordQuery{name: store.channel[:], reference: store.channel[0:0], after: after, limit: limit}
+
+        def within(references: view[sview], window: RecordWindow) -> darray[sview] can[Abort.Panic, Memory.Allocate]:
+            left: usize = references.len - window.next
+            [reference for reference in references[window.next:window.next + (window.width if window.width < left else left)]]
+
+        # A number to begin a call's transactions with, which leaves room above it.
+        def sequence() -> u64 error[RecordError] can[Abort.Panic, Blocking.IO]:
+            catch Transactions::drawn(0):
+                number: (number >> 1) | 1
+                error reason: raise RecordRefusals::of(reason)
+
+        # Whether the channel is there now and takes records. Another writer may have been faster.
+        def claimed(path: cstr, channel: sview, budget: usize, room: usize) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            receipt: PageReceipt = try state(path, budget)
+            transaction: u64 = try sequence()
+            catch IndexedPages::change_record(path, receipt, transaction, RecordChange{name: channel, reference: channel[0:0], encoded: channel[0:0], remove: 0}, budget, room):
+                _: true
+                error reason:
+                    raise RecordRefusals::of(reason) if reason != RootError.Conflict
+                    raise RecordError.Refused if same(try state(path, budget), receipt)
+                    false
+
+        def same(left: PageReceipt, right: PageReceipt) -> bool:
+            left.store == right.store and left.generation == right.generation
+
+        def state(path: cstr, budget: usize) -> PageReceipt error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch IndexedPages::inspect(path, budget):
+                receipt: receipt
+                error reason: raise RecordRefusals::of(reason)
+
+        def input(record: Record) -> RecordInput can[Abort.Panic, Memory.Allocate]:
+            observed: darray[u8] = RecordCodec::decimal(record.observed_at)
+            confidence: darray[u8] = RecordCodec::decimal(certainty) if record.confidence is certainty else "null"[:].clone()
+            parents: darray[darray[u8]] = [parent[:].clone() for parent in record.parents]
+            RecordInput{type_id: record.kind, payload: record.bytes, producer: record.producer, observed_at: observed.as_sview(), parents: parents, confidence: confidence.as_sview(), supersedes: get record.supersedes else ""}
+
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        # The canonical JSON, or a refusal of the record at `place`.
+        def body(record: Record, place: usize, room: usize) -> darray[u8] error[RecordError] can[Abort.Panic, Memory.Allocate]:
+            raise RecordError.Malformed(place) if not finite(record.observed_at) or not finite(get record.confidence else 0.0)
+            catch checked(record, room):
+                encoded: encoded
+                error reason:
+                    raise RecordError.Exhausted if reason == RootError.Exhausted
+                    raise RecordError.Malformed(place)
+
+        def checked(record: Record, room: usize) -> darray[u8] error[RootError] can[Abort.Panic, Memory.Allocate]:
+            encoded: darray[u8] =
+                value: RecordInput = input(record)
+                try RecordCodec::encode_input(&value, room)
+            try RecordCodec::validate(encoded[:])
+            encoded
+
+        def referred(encoded: view[u8]) -> darray[u8] error[RecordError] can[Abort.Panic, Memory.Allocate]:
+            catch IndexedPages::record_reference(encoded):
+                reference: reference
+                error reason: raise RecordRefusals::of(reason)
+
+        def number(token: view[u8]) -> f64 can[Abort.Panic]:
+            return 1.0 if token.sview() == "true"
+            return 0.0 if token.sview() == "false"
+            parsed: F64Parse = f64_parse(token.sview())
+            parsed.value
+
+        def kept(value: RecordValue&) -> KeptRecord can[Abort.Panic, Memory.Allocate]:
+            KeptRecord{
+                kind: value.type_id, bytes: value.payload, producer: value.producer,
+                observed_at: number(value.observed_at[:]), parents: value.parents,
+                confidence: null if value.confidence[:].sview() == "null" else number(value.confidence[:]),
+                supersedes: null if value.supersedes.count == 0 else value.supersedes}
+
+# For the modules here: what an error of the storage is called.
+module RecordRefusals:
+    public:
+        def of(reason: RootError) -> RecordError:
+            match reason:
+                RootError.Unsupported: RecordError.Unsupported
+                RootError.Conflict: RecordError.Conflict
+                RootError.Storage: RecordError.Storage
+                RootError.Uncertain: RecordError.Uncertain
+                RootError.Exhausted: RecordError.Exhausted
+                RootError.Capacity: RecordError.Capacity
+                RootError.Refused: RecordError.Refused
+                RootError.RetainedParent: RecordError.RetainedParent
+                RootError.MissingParent: RecordError.MissingParent
+                RootError.SupersessionType: RecordError.OtherKind
+                RootError.EarlierFormat: RecordError.EarlierFormat
+                # The others say that what is stored is not what was written.
+                _: RecordError.Corrupt
