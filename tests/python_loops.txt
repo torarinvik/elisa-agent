@@ -6,7 +6,7 @@
 12 62 src/nca/asking/record.py
 37 123 src/nca/asking/reference.py
 9 84 src/nca/asking/unsure.py
-6 57 src/nca/cache.py
+3 22 src/nca/cache.py
 14 117 src/nca/catalog.py
 15 100 src/nca/choosing/__init__.py
 14 105 src/nca/choosing/native.py
