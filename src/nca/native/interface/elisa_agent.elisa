@@ -49,8 +49,8 @@ reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
 The `loop` calls run an agent and the `route` calls find and follow routes, as
 `loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
 the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
-its decoding of sequences and priors over them, and `elisa_agent_causes.h` its
-causal models.
+its decoding of sequences and priors over them, `elisa_agent_causes.h` its causal
+models, and `elisa_agent_searches.h` searches that ask their caller.
 
 Ownership. The library keeps memory between calls only for an opened learner or
 space of programs, until it is closed, and for expert libraries it has loaded,
@@ -224,6 +224,10 @@ module AgentInterface:
                 129: "no sequence of this length has any weight"
                 130: "the sums are too large to be compared"
                 131: "the weights are too large, and what they share cannot be taken off exactly"
+                200: "a contract, a type or a request is not written as the search reads it, or a limit is not positive"
+                201: "goals nest deeper than the search may"
+                202: "the caller ended the search, or answered what was not asked"
+                203: "the questions do not fit within the limit"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

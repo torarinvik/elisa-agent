@@ -63,6 +63,8 @@
 7 34 src/nca/learning/portfolio.py
 16 70 src/nca/learning/product_version_space.py
 60 332 src/nca/learning/projections.py
+5 24 src/nca/learning/references/questions.py
+18 142 src/nca/learning/references/witness.py
 46 163 src/nca/learning/regional.py
 87 196 src/nca/learning/relations.py
 33 215 src/nca/learning/relevance.py
@@ -78,7 +80,7 @@
 8 31 src/nca/learning/vector.py
 10 69 src/nca/learning/version_space.py
 16 44 src/nca/learning/wholes.py
-47 272 src/nca/learning/witness.py
+42 200 src/nca/learning/witness.py
 13 82 src/nca/loader.py
 3 12 src/nca/memory/_record_codec.py
 19 115 src/nca/memory/blocks.py
