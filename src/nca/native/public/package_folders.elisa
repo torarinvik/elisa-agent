@@ -36,12 +36,14 @@ error PackageFolderError:
     Text
     # The folder or one of its files cannot be read or written.
     File
-    # A file changed while it was copied.
+    # A file changed while it was copied, or does not hold what its reference says.
     Changed
     # The list is damaged or of another version.
     Listing
     # The list names an object that is not there.
     Missing
+    # An object is no expert with a library, or its library cannot be opened or describes another expert.
+    Library
 
 module WrittenPackages:
     public:
@@ -87,7 +89,21 @@ module WrittenPackages:
             raise PackageFolderError.Missing if not HomeFiles::there(path[:])
             path
 
+        # The path, with its nought, of the library that an expert names as its weights, once it holds what the reference
+        # says and describes the expert as its object does. To hear that, the library is opened, which runs its initialisers.
+        def library(folder: view[u8], expert: sview) -> darray[u8] error[PackageFolderError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}]:
+            catch PackageFolders::library(folder, expert):
+                path: path
+                error reason: raise unopened(reason)
+
     private:
+        def unopened(reason: PackageError) -> PackageFolderError:
+            match reason:
+                PackageError.Missing: PackageFolderError.Missing
+                PackageError.File: PackageFolderError.File
+                PackageError.Digest: PackageFolderError.Changed
+                _: PackageFolderError.Library
+
         def inside(folder: view[u8], name: sview) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             path: darray[u8] = DigestFiles::joined(folder, name[:])
             path[0:path.count - 1].clone()
