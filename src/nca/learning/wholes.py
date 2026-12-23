@@ -32,7 +32,13 @@ class Learner(Protocol):
 
 
 class Whole:
-    """Chooses the whole with the fewest parts judged bad, and is corrected part by part."""
+    """Chooses the whole with the fewest parts judged bad, and is corrected part by part.
+
+    The learners may be any Python objects, and every part they are asked about crosses into Python and back. With
+    cheap learners that is about 30 % slower than a loop in Python. Where one coded ``Inquiry`` serves all parts,
+    ``CodedWhole`` makes three to five times as many rounds as such a loop; a sustained run belongs in Elisa
+    (``InquiredWholes``) or C (``elisa_agent_wholes_weigh`` and its kin).
+    """
 
     def __init__(self, parts: Callable[[Any], Parts], learners: Mapping[Hashable, Learner], together: int = 1) -> None:
         """``together`` is how many readings at once may mark a part as showing what no good part has."""
@@ -90,6 +96,9 @@ def _level(scores: Sequence[float], rows: int) -> list[int]:
 
 class CodedWhole:
     """Wholes given as rows of codes whose parts one coded learner serves, each call one step into native code.
+
+    Of a round, one choice among six wholes and one lesson, Python's share of the time was 48 % with 5 parts of
+    4 probes each, 17 % with 40 of 4 and 5.1 % with 200 of 12.
 
     Wholes lie end to end: ``rows`` has a row of readings for each part, ``names`` a number for its name, which no
     other part of its whole has, and ``ends`` tells after which row each whole ends."""
