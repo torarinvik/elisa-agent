@@ -198,6 +198,16 @@ def test_native_discovery_finds_what_the_reference_finds() -> None:
 
 
 @pytest.mark.skipif(native.load("planner") is None, reason="needs the planner extension")
+@pytest.mark.parametrize("kind", ["?a", "box[?a]", "box[", "a\nb"])
+def test_evidence_that_is_no_ground_type_is_left_to_the_reference(kind: str) -> None:
+    templates = RequestTemplates(_library(random.Random(9)))
+    with pytest.warns(RuntimeWarning, match="Python search"), pytest.raises(ValueError):
+        next(templates.candidates([Message(kind, 0, "observed")]))
+    with pytest.raises(ValueError):
+        templates.offers([[kind]])
+
+
+@pytest.mark.skipif(native.load("planner") is None, reason="needs the planner extension")
 def test_a_batch_of_calls_gives_what_each_call_gives_alone() -> None:
     rng, answered = random.Random(8), 0
     for _ in range(300):

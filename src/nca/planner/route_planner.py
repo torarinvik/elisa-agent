@@ -237,7 +237,9 @@ class RoutePlanner:
     def offered(self, evidence: Sequence[TypeId], work: int = -1) -> Iterator[tuple[int, TypeId, tuple[int, ...]]]:
         """The offers for one row of evidence as they are read: the place of the module, the type it would
         give and the places of the evidence it would take."""
-        search = self.asked(self.kernel.offer_search, "\n".join(evidence).encode(), len(evidence), work)
+        return self._further(self.asked(self.kernel.offer_search, "\n".join(evidence).encode(), len(evidence), work))
+
+    def _further(self, search: Any) -> Iterator[tuple[int, TypeId, tuple[int, ...]]]:
         most = 8
         while True:
             found = self.kernel.more_offers(self.native, search, most)
