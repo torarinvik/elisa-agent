@@ -20,12 +20,22 @@ error PackageError:
     Fields
     # An object refers to one that is not in the folder, or a reference names none.
     Missing
-    # An object breaks a rule for joining the objects it refers to.
+    # A claim is named where only what can be installed may be, or something other than a constructor as one.
     Refused
+    # A constructor is applied to more or fewer arguments than it takes, or refines one that takes another number.
+    Arity
+    # An object does not declare the effects of one that it is made of.
+    Effects
+    # Another content stands under an object's name.
+    Conflict
     # The list of packages is damaged, of an unknown version or names one package twice.
     Listing
     # The object is of another kind than the call needs.
     Kind
+    # A name or another text is no UTF-8.
+    Text
+    # A file changed while it was copied.
+    Changed
     # The library cannot be opened, or its own manifest is not well formed.
     Library
     # The library describes another expert than the object does.

@@ -1,0 +1,119 @@
+"""
+What installing objects of packages puts into a library, for programs written in Elisa (THEORY §28.3, §29.3).
+
+An expert offers itself, and a constructor one refinement for each constructor that it refines, which passes a value on
+under the wider type. A composite without exports offers what its members do. One with exports offers these alone: what its
+members offer is private to it and serves only to plan them.
+
+`of` answers the parts to install, each once however many objects share it and after everything that it needs, so that a
+program installs them in one pass. It runs and loads nothing.
+
+A part that several objects use is one part to all of them. An export keeps nothing between calls: what fills its slots
+comes with each call. An expert that does keep something, such as a cache, therefore shares it among all who use that
+object. To give two users an expert each, put two objects into the store, with arguments or versions that differ.
+"""
+include "./package_stores.elisa"
+
+# Something to install, by the number of its object in the store.
+enum ScopePart:
+    Expert(object: usize)
+    # The constructor's place among those that the object refines.
+    Refinement(object: usize, place: usize)
+    # The contract's place among the object's exports.
+    Export(object: usize, place: usize)
+
+# What one object brings, as numbers of parts.
+struct ObjectScope:
+    object: usize
+    # What its members or dependencies offer, each part once at its first place.
+    inner: darray[usize]
+    # What the object offers whoever uses it.
+    offered: darray[usize]
+
+struct InstallScopes:
+    parts: darray[ScopePart]
+    # One for each object that is reached, after those that it needs.
+    objects: darray[ObjectScope]
+
+# The texts of a refinement's manifest.
+struct RefinementTexts:
+    name: darray[u8]
+    version: darray[u8]
+    # The type of the value that it takes, and the wider one under which it passes it on.
+    input: darray[u8]
+    output: darray[u8]
+
+error PackageScopeError:
+    # A claim cannot be installed.
+    Claim
+
+module PackageScopes:
+    public:
+        # What installing some objects of a store takes.
+        def of(store: PackageStore&, roots: view[usize]) -> InstallScopes error[PackageScopeError] can[Abort.Panic, Memory.Allocate]:
+            requires all root in roots where root < PackageStores::count(store)
+            for number in PackageStores::installed(store, roots) |parts: mutable darray[ScopePart] = [], objects: mutable darray[ObjectScope] = [], places: mutable darray[usize] = [0 for _ in 0..<PackageStores::count(store)]| -> InstallScopes{parts: parts, objects: objects}:
+                inner: darray[usize] = united(PackageStores::parts(store, number)[:], &objects, places[:])
+                offered: darray[usize] = |parts|
+                    object: PackageObject = PackageStores::object(store, number)
+                    first: usize = parts.count
+                    if (try own_parts(object)) is count:
+                        for place in 0..<count |parts|:
+                            parts.push(part_of(object, number, place))
+                        [first + place for place in 0..<count]
+                    else:
+                        inner.clone()
+                places[number] <- objects.count
+                objects.push(ObjectScope{object: number, inner: inner, offered: offered})
+
+        # The scope of an object that was reached, or null.
+        def scope(scopes: InstallScopes&, object: usize) -> usize?:
+            for place, one in scopes.objects.enumerate():
+                return place if one.object == object
+            null
+
+        # What the refinement at a place of a constructor says of itself. It costs nothing and has no effects.
+        def refinement(store: PackageStore&, object: usize, place: usize) -> RefinementTexts can[Abort.Panic, Memory.Allocate]:
+            requires object < PackageStores::count(store)
+            match PackageStores::object(store, object):
+                PackageObject.Constructor(constructor):
+                    own: darray[u8] = PackageStores::reference(store, object)
+                    RefinementTexts{
+                        name: numbered(constructor.name, "/refines/", place), version: constructor.version[:].clone(),
+                        input: applied(own[:].sview(), constructor.arity), output: applied(constructor.refines[place], constructor.arity)
+                    }
+                _: panic("only a constructor has refinements")
+
+    private:
+        # What the scopes of some objects offer together, each part once.
+        def united(numbers: view[usize], objects: darray[ObjectScope]&, places: view[usize]) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            for number in numbers |found: mutable darray[usize] = []| -> found:
+                for part in objects[places[number]].offered |found|:
+                    found.push(part) if not (any known in found where known == part)
+
+        # How many parts an object is itself, or null for one that passes on what its members offer.
+        def own_parts(object: PackageObject) -> usize? error[PackageScopeError]:
+            match object:
+                PackageObject.Expert(_): 1
+                PackageObject.Constructor(constructor): constructor.refines.count
+                PackageObject.Composite(composite): (get composite.exports else return null).count
+                PackageObject.Claim(_): raise PackageScopeError.Claim
+
+        def part_of(object: PackageObject, number: usize, place: usize) -> ScopePart:
+            match object:
+                PackageObject.Expert(_): ScopePart.Expert(number)
+                PackageObject.Constructor(_): ScopePart.Refinement(number, place)
+                _: ScopePart.Export(number, place)
+
+        def numbered(name: sview, between: sview, place: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            text: mutable darray[u8] = name[:].clone()
+            text.extend(between[:])
+            text.extend(CanonicalValues::whole(place.i64()).spelling[:])
+            text
+
+        # A constructor's type for any arguments.
+        def applied(reference: sview, arity: i64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            arguments: darray[sview] =
+                names: darray[darray[u8]] = [numbered("?a", "", place) for place in 0..<arity.usize()]
+                [name[:].sview() for name in names]
+            PackageObjects::type_of(reference, arguments[:])

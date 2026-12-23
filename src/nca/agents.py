@@ -136,7 +136,7 @@ def admit_blob(source: Path, root: Path | None = None) -> str:
 
 
 def core_version() -> str:
-    return metadata.version(CORE)
+    return native.required("homes").core_version().decode()
 
 
 def installed(store: Store) -> tuple[Package, ...]:
@@ -170,15 +170,10 @@ def write_package_folder(folder: Path, store: Store, packages: Sequence[Package]
                          blobs: Sequence[Path] = ()) -> None:
     """Write ``packages``, every object of ``store`` and the files ``blobs`` as a package folder,
     which programs without Python also read: its ``agent.lock`` lists the packages, and
-    ``store`` and ``blobs`` are laid out as in the agent home."""
+    ``store`` and ``blobs`` are laid out as in the agent home. The list is written last."""
     if missing := [package.name for package in packages if package.ref not in store]:
         raise ValueError("the store lacks the packages " + ", ".join(missing))
-    folder.mkdir(parents=True, exist_ok=True)
-    for source in blobs:
-        admit_blob(source, folder)
-    store.save(folder / "store")
-    lock = Lock(core_version(), tuple(sorted(packages, key=lambda package: package.name)))
-    (folder / "agent.lock").write_text(lock.text())
+    store.write_folder(folder, *_packed(packages), blobs)
 
 
 def _row(texts: Sequence[str]) -> bytes:

@@ -1,0 +1,107 @@
+"""
+Folders of packages as a program outside the core uses them (see test_package_folders_written.py):
+
+    folders make FOLDER FILE    build two packages, refuse what has to be refused, write them with a file and read them back
+    folders read FOLDER         print the core's version and each package
+
+It exits with the number of the first check that fails.
+"""
+include "package_folders.elisa"
+
+extern puts(text: cstr) -> i32 can[Blocking.IO]
+
+def composite(name: sview, members: darray[sview]) -> PackageObject can[Memory.Allocate]:
+    PackageObject.Composite(CompositeObject{name: name, version: "1", members: members, requires: [], exports: null, effects: null})
+
+def claim(subject: sview) -> PackageObject can[Memory.Allocate]:
+    PackageObject.Claim(ClaimObject{subject: subject, kind: "example.audit", claim: CanonicalValue{spelling: "{}"[:].clone()}, issuer: "", signature: null})
+
+def package(name: sview, object: usize) -> FolderPackage:
+    FolderPackage{name: name, distribution: null, version: null, object: object}
+
+# Whether two packages of the store cannot be written with a file.
+def refuses(folder: view[u8], store: PackageStore&, packages: FolderPackage[2], file: sview, wanted: PackageFolderError) -> bool can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    files: sview[1] = [file]
+    catch WrittenPackages::written(folder, store, packages[:], files[:]):
+        _: false
+        error reason: reason == wanted
+
+# Two packages with their objects, the second made of the first, and a claim about it.
+def filled() -> PackageStore error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+    store: mutable PackageStore = PackageStores::empty()
+    _ = |store|
+        whole: darray[u8] = |store|
+            part: darray[u8] = PackageStores::reference(&store, try PackageStores::put(&store, composite("part", [])))
+            PackageStores::reference(&store, try PackageStores::put(&store, composite("whole", [part[:].sview()])))
+        try PackageStores::put(&store, claim(whole[:].sview()))
+    store
+
+def refusals_checked(folder: view[u8], store: PackageStore&, file: sview) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    return 1 if not refuses(folder, store, [package("example", 0), package("example", 1)], file, PackageFolderError.Repeated)
+    return 2 if not refuses(folder, store, [package("example", 0), package("example.claim", 2)], file, PackageFolderError.Claim)
+    return 3 if not refuses(folder, store, [package("example", 0), package("example.other", 1)], "/nowhere/at/all", PackageFolderError.File)
+    # Whatever was refused left no list, so nobody takes the folder for one of packages.
+    catch (WrittenPackages::opened(folder) can Global{Read,Write}):
+        _: 5
+        error reason: 0 if reason == PackageFolderError.File else 5
+
+def made(folder: view[u8], file: sview) -> i32 error[PackageFolderError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    store: PackageStore = try filled() else return 4
+    _ =
+        refused: i32 = refusals_checked(folder, &store, file) can Global{Read,Write}
+        return refused if refused != 0
+    _ =
+        packages: FolderPackage[2] = [FolderPackage{name: "example.whole", distribution: "example-dist", version: "2.0", object: 1}, package("example.\"part\" ø", 0)]
+        files: sview[1] = [file]
+        try WrittenPackages::written(folder, &store, packages[:], files[:])
+    read_checked(try (WrittenPackages::opened(folder) can Global{Read,Write}), &store)
+
+def read_checked(opened: OpenedFolder, store: PackageStore&) -> i32 can[Abort.Panic, Memory.Allocate]:
+    return 6 if WrittenPackages::count(&opened) != 2 or PackageStores::count(&opened.store) != PackageStores::count(store)
+    _ =
+        part: FolderPackage = WrittenPackages::package(&opened, 0)
+        return 7 if part.name != "example.\"part\" ø" or part.distribution is not null or part.version is not null
+    whole: FolderPackage = WrittenPackages::package(&opened, 1)
+    return 8 if whole.name != "example.whole" or (get whole.distribution else "") != "example-dist" or (get whole.version else "") != "2.0"
+    0 if PackageStores::encoding(&opened.store, whole.object).sview() == PackageStores::encoding(store, 1).sview() else 9
+
+def printed(texts: view[sview]) -> void can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    line: mutable darray[u8] =
+        for place, text in texts.enumerate() |line: mutable darray[u8] = []| -> line:
+            line.push(9) if place > 0
+            line.extend(text[:])
+    line <- line.push(0)
+    _ = puts((&line[0]).cast[cstr])
+
+def print_all(folder: view[u8]) -> void error[PackageFolderError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    opened: OpenedFolder = try (WrittenPackages::opened(folder) can Global{Read,Write})
+    _ =
+        core: sview[2] = ["core", opened.lock.core[:].sview()]
+        printed(core[:])
+    for place in 0..<WrittenPackages::count(&opened):
+        package: FolderPackage = WrittenPackages::package(&opened, place)
+        reference: darray[u8] = PackageStores::reference(&opened.store, package.object)
+        line: sview[4] = [package.name, get package.distribution else "-", get package.version else "-", reference[:].sview()]
+        printed(line[:])
+
+def started(arguments: mutable cstr&&, count: i64) -> i32 error[PackageFolderError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    folder: cstr = arguments[2].cast[cstr]
+    if count == 3:
+        try (print_all(folder[:][:]) can Global{Read,Write})
+        return 0
+    try (made(folder[:][:], arguments[3].cast[cstr][:]) can Global{Read,Write})
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc < 3 or argc > 4
+    catch (started(argv.cast[mutable cstr&&], argc) can Global{Read,Write}):
+        status: status
+        error reason:
+            match reason:
+                PackageFolderError.Objects(_): 40
+                PackageFolderError.Repeated: 41
+                PackageFolderError.Claim: 42
+                PackageFolderError.Text: 43
+                PackageFolderError.File: 44
+                PackageFolderError.Changed: 45
+                PackageFolderError.Listing: 46
+                PackageFolderError.Missing: 47
