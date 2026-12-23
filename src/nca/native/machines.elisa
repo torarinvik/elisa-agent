@@ -1,5 +1,6 @@
 include "./learning/machine_composition.elisa.inc"
 include "./learning/machine_quest.elisa.inc"
+include "./learning/joining_words.elisa.inc"
 
 # A machine right on every sequence paid for and wrong on those refused (MachineComposition): 1, then the state, the
 # symbol and the target of each move, or 0 where none was found.
@@ -9,6 +10,20 @@ def composed(symbols: view[i64], ends: view[i64], answers: view[i64], refused_sy
         laid.push(move_made.state)
         laid.push(move_made.symbol)
         laid.push(move_made.target)
+
+# The words that join two names (JoiningWords), end to end: for each symbol its statement and whether it is passed back,
+# and where each word ends.
+struct JoinedWords:
+    statements: darray[i64]
+    back: darray[u8]
+    ends: darray[i64]
+
+def between(ones: view[i64], others: view[i64], first: i64, last: i64, most: i64, reach: i64) -> JoinedWords error[JoiningError] can[Memory.Allocate, Abort.Panic]:
+    for word in try JoiningWords::between(ones, others, first, last, most, reach) |statements: darray[i64] = [], back: darray[u8] = [], ends: darray[i64] = []| -> JoinedWords{statements: statements, back: back, ends: ends}:
+        for symbol in word |statements, back|:
+            statements.push(symbol.statement)
+            back.push(1 if symbol.back else 0)
+        ends.push(statements.count.i64())
 
 # A learner of machines (MachineQuests) with labelled cases, its symbols numbered from zero.
 def quest(alphabet: i64, states: i64, first_states: i64, checks: i64, cases: view[i64], ends: view[i64], labels: view[i64]) -> MachineQuest error[QuestError] can[Memory.Allocate, Abort.Panic]:
@@ -45,6 +60,7 @@ def learned(learner: MachineQuest&) -> LearnedMachine can[Memory.Allocate, Abort
 export pymodule machines:
     class MachineQuest = MachineQuest
     fn composed
+    fn between
     fn quest
     fn wanted
     fn told

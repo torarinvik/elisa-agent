@@ -263,22 +263,22 @@ def between(statements: Iterable[tuple[Hashable, Hashable, Hashable]], first: Ha
     where no statements join the names, and the empty word where the names are one. At most ``reach`` ways
     on from the first name are followed.
     """
-    joins: dict[Hashable, list[tuple[Hashable, tuple[Hashable, bool]]]] = {}
-    for label, one, two in statements:
-        joins.setdefault(one, []).append((two, (label, False)))
-        joins.setdefault(two, []).append((one, (label, True)))
-    found: list[tuple[tuple[Hashable, bool], ...]] = []
-    waiting: list[tuple[tuple[Hashable, ...], tuple[tuple[Hashable, bool], ...]]] = [((first,), ())]
-    for passed, word in waiting:
-        if len(found) >= most:
-            break
-        if passed[-1] == last:
-            found.append(word)
-            continue
-        for there, symbol in joins.get(passed[-1], ()):
-            if there not in passed and len(waiting) < reach:
-                waiting.append(((*passed, there), (*word, symbol)))
-    return found
+    kernel = native.load("machines")
+    if kernel is None or not hasattr(kernel, "between"):
+        raise RuntimeError("joining names requires a compiled machines extension with between")
+    names: dict[Hashable, int] = {}
+    labels: list[Hashable] = []
+    ones: list[int] = []
+    others: list[int] = []
+    for label, one, other in statements:
+        labels.append(label)
+        ones.append(names.setdefault(one, len(names)))
+        others.append(names.setdefault(other, len(names)))
+    start, end = names.setdefault(first, len(names)), names.setdefault(last, len(names))
+    found = kernel.between(ones, others, start, end, most, reach)
+    symbols = [(labels[statement], bool(back))
+               for statement, back in zip(found["statements"], found["back"], strict=True)]
+    return [tuple(symbols[begun:ended]) for begun, ended in pairwise([0, *found["ends"]])]
 
 
 def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple[tuple[tuple[Hashable, ...], ...],

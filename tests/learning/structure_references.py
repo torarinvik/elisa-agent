@@ -1,4 +1,5 @@
-"""Sameness under a renaming as plain Python (THEORY §58), which the native search is compared with."""
+"""Sameness under a renaming (THEORY §58) and the words between names (§62.1) as plain Python, which the native
+searches are compared with."""
 
 from collections import Counter
 from collections.abc import Hashable, Sequence
@@ -77,3 +78,24 @@ def reference_may_be_alike(first: Structure, second: Structure, mine: Sequence[D
     for way in ways(second, theirs):
         held.setdefault(tally(way), []).append(way)
     return any(reference_renaming(way, other) is not None for way in ways(first, mine) for other in held.get(tally(way), ()))
+
+
+def reference_between(statements: Sequence[tuple[Hashable, Hashable, Hashable]], first: Hashable, last: Hashable, *,
+            most: int = 1, reach: int = 4096) -> list[tuple[tuple[Hashable, bool], ...]]:
+    """The words ``nca.learning.relations.between`` finds between two names (§62.1)."""
+    joins: dict[Hashable, list[tuple[Hashable, tuple[Hashable, bool]]]] = {}
+    for label, one, two in statements:
+        joins.setdefault(one, []).append((two, (label, False)))
+        joins.setdefault(two, []).append((one, (label, True)))
+    found: list[tuple[tuple[Hashable, bool], ...]] = []
+    waiting: list[tuple[tuple[Hashable, ...], tuple[tuple[Hashable, bool], ...]]] = [((first,), ())]
+    for passed, word in waiting:
+        if len(found) >= most:
+            break
+        if passed[-1] == last:
+            found.append(word)
+            continue
+        for there, symbol in joins.get(passed[-1], ()):
+            if there not in passed and len(waiting) < reach:
+                waiting.append(((*passed, there), (*word, symbol)))
+    return found

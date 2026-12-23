@@ -1,12 +1,12 @@
 /* Composes a machine through elisa_agent.h alone: whether the ones read so far are even, from short sequences, which
- * must then be right on every sequence of ten symbols. */
+ * must then be right on every sequence of ten symbols. Finds the words that join two names, too. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "elisa_agent.h"
 
-enum { SHAPE = 20, SMALL = 87, LONGEST = 3, WORDS = 14, SYMBOLS = 34, EVEN = 1, ODD = 2, STATES = 2 };
+enum { SHAPE = 20, SMALL = 87, LONGEST = 3, WORDS = 14, SYMBOLS = 34, EVEN = 1, ODD = 2, STATES = 2, ROOM = 16 };
 
 #define REQUIRE(condition)                                          \
     do {                                                            \
@@ -22,7 +22,27 @@ static int64_t parity(unsigned bits) {
     return ones % 2 ? ODD : EVEN;
 }
 
+/* A square of names 0, 1, 2 and 3 with one side given the other way round. Two words of two symbols join its corners,
+ * and one of three goes round. */
+static void joined(void) {
+    const int64_t ones[4] = {0, 1, 2, 3}, others[4] = {1, 2, 3, 0};
+    int64_t statements[ROOM], ends[WORDS], counts[2];
+    uint8_t back[ROOM];
+    REQUIRE(elisa_agent_machine_words(ones, 4, others, 4, 0, 2, 9, 4096, statements, ROOM, back, ROOM, ends, WORDS, counts, 2) == 0);
+    REQUIRE(counts[0] == 2 && counts[1] == 4 && ends[0] == 2 && ends[1] == 4);
+    REQUIRE(statements[0] == 0 && !back[0] && statements[1] == 1 && !back[1]);
+    REQUIRE(statements[2] == 3 && back[2] && statements[3] == 2 && back[3]);
+    REQUIRE(elisa_agent_machine_words(ones, 4, others, 4, 0, 1, 9, 4096, statements, ROOM, back, ROOM, ends, WORDS, counts, 2) == 0);
+    REQUIRE(counts[0] == 2 && ends[0] == 1 && ends[1] == 4);
+    REQUIRE(elisa_agent_machine_words(ones, 4, others, 4, 0, 1, 1, 4096, statements, 0, back, 0, ends, 0, counts, 2) == SMALL);
+    REQUIRE(counts[0] == 1 && counts[1] == 1);
+    REQUIRE(elisa_agent_machine_words(ones, 4, others, 4, 2, 2, 9, 4096, statements, ROOM, back, ROOM, ends, WORDS, counts, 2) == 0);
+    REQUIRE(counts[0] == 1 && counts[1] == 0 && ends[0] == 0);
+    REQUIRE(elisa_agent_machine_words(ones, 4, others, 3, 0, 2, 9, 4096, statements, ROOM, back, ROOM, ends, WORDS, counts, 2) == SHAPE);
+}
+
 int main(void) {
+    joined();
     int64_t symbols[SYMBOLS], ends[WORDS], answers[WORDS], moves[3 * SYMBOLS], count, read = 0, words = 0;
     for (int length = 1; length <= LONGEST; length++)
         for (unsigned bits = 0; bits < 1u << length; bits++) {

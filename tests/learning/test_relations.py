@@ -5,6 +5,7 @@ from random import Random
 
 import numpy as np
 import pytest
+from structure_references import reference_between
 
 from nca.learning.inquiry import Inquiry
 from nca.learning.relations import (
@@ -382,3 +383,16 @@ def test_native_sameness_search_matches_the_reference(seed: int) -> None:
     count = _episodes().sameness_search(numbers.ravel(), width, good.astype(np.uint8), need.ravel(), pairs)
     assert [tuple(pair) for pair in pairs[:2 * count].reshape(-1, 2).tolist()] == _reference_pairs(numbers, good, need,
                                                                                                     most)
+
+
+@pytest.mark.parametrize("seed", range(120))
+def test_the_words_between_names_are_those_of_the_reference(seed: int) -> None:
+    """Random statements, names of several types, names no statement holds, and tight limits: the same words in the
+    same order."""
+    drawn = Random(seed)
+    names: list[Hashable] = [None, 1.5, "a", True, (), 0, ("a", 1)][:drawn.randrange(1, 8)]
+    statements = [(drawn.choice("xyz"), drawn.choice(names), drawn.choice(names)) for _ in range(drawn.randrange(16))]
+    first, last = drawn.choice(names), drawn.choice([*names, "unheard of"])
+    most, reach = drawn.choice([0, 1, 3, 1000]), drawn.choice([0, 1, 7, 4096])
+    assert (between(iter(statements), first, last, most=most, reach=reach)
+            == reference_between(statements, first, last, most=most, reach=reach))
