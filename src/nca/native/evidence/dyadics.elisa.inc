@@ -9,7 +9,7 @@ module Dyadics:
     private:
         # The digits of left × right, and its exponent.
         def product(left: Dyadic, right: Dyadic) -> (digits: BigInt, exponent: i64) can[Abort.Panic, Memory.Allocate]:
-            (bigint_from_u64(left.digits) * bigint_from_u64(right.digits), left.exponent + right.exponent)
+            (BigInt(left.digits) * right.digits, left.exponent + right.exponent)
 
         def above_zero(value: i64) -> u64:
             value.u64() if value > 0 else 0
@@ -22,11 +22,6 @@ module Dyadics:
                 break if scaled >= 4503599627370496.0 and scaled < 9007199254740992.0
                 scaled, exponent <- (scaled * 2.0, exponent - 1) if scaled < 4503599627370496.0 else (scaled / 2.0, exponent + 1)
 
-        # value × 2^shift.
-        def raised(value: BigInt, shift: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
-            limb_size: BigInt = bigint_from_u64(1 << 32.u64()) * bigint_from_u64(1 << 32.u64())
-            (raised * limb_size for _ in 0..<shift / 64 with raised: BigInt = value * bigint_from_u64(1 << (shift % 64)))
-
         # Whether first/second is above third/fourth, exactly. First and third are finite and not negative, second and
         # fourth finite and positive.
         def ratio_above(first: f64, second: f64, third: f64, fourth: f64) -> bool can[Abort.Panic, Memory.Allocate]:
@@ -34,4 +29,4 @@ module Dyadics:
             return first > third if second == fourth or first == 0.0 or third == 0.0
             left = product(taken_apart(first), taken_apart(fourth))
             right = product(taken_apart(third), taken_apart(second))
-            raised(right.digits, above_zero(right.exponent - left.exponent)) < raised(left.digits, above_zero(left.exponent - right.exponent))
+            (right.digits << above_zero(right.exponent - left.exponent)) < (left.digits << above_zero(left.exponent - right.exponent))

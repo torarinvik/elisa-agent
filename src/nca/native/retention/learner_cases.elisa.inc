@@ -27,26 +27,21 @@ extend SignTests:
         # exactly, or -1 where no r up to half the cases has it (THEORY §20.16).
         def contradictions_needed(cases: u64, tolerance: f64, confidence: f64, index: u64) -> i64 can[Abort.Panic, Memory.Allocate]:
             requires tolerance > 0.0 and tolerance < 1.0 and confidence > 0.0 and confidence < 1.0
-            for count in 1.u64()..<cases / 2 + 1 |term: mutable BigInt = bigint_from_u64(1), needed: mutable i64 = -1| -> needed:
-                _ = |term|
-                    bigint_mul_small_assign(&term, cases - count + 1)
-                    _ = bigint_divmod_small_assign(&term, count)
-                scaled: BigInt = powered(Dyadics::taken_apart(tolerance).digits, count) * term
+            for count in 1.u64()..<cases / 2 + 1 |term: BigInt = BigInt(1), needed: i64 = -1| -> needed:
+                term *= cases - count + 1
+                term /= count
+                scaled: BigInt = pow(BigInt(Dyadics::taken_apart(tolerance).digits), count) * term
                 if not (level_above(Dyadics::taken_apart(confidence), Dyadics::taken_apart(tolerance).exponent * count.i64()) < shared(scaled, Dyadics::taken_apart(tolerance).exponent * count.i64() - Dyadics::taken_apart(confidence).exponent, index)):
                     needed <- count.i64()
                     break
 
     private:
-        def powered(base: u64, exponent: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
-            for _ in 0..<exponent |power: mutable BigInt = bigint_from_u64(1)| -> power:
-                bigint_mul_small_assign(&power, base)
-
         # The two sides of the comparison, both times the same power of two.
         def level_above(level: Dyadic, exponent: i64) -> BigInt can[Abort.Panic, Memory.Allocate]:
-            Dyadics::raised(bigint_from_u64(level.digits), above_zero(level.exponent - exponent))
+            BigInt(level.digits) << above_zero(level.exponent - exponent)
 
         def shared(term: BigInt, exponent: i64, index: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
-            Dyadics::raised(term * bigint_from_u64(index + 1) * bigint_from_u64(index + 2), above_zero(exponent))
+            (term * (index + 1) * (index + 2)) << above_zero(exponent)
 
 module LearnerCases:
     private:

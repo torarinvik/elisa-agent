@@ -18,29 +18,12 @@ struct SignTest:
 
 module SignTests:
     private:
-        def bit_length(value: BigInt&) -> u64 can[Abort.Panic]:
-            return 0 if bigint_is_zero(value)
-            64 * value.limbs.count.u64() - bigint_leading_zero_bits(value.limbs[value.limbs.count - 1])
-
-        def limb_of(value: BigInt&, index: u64) -> u64 can[Abort.Panic]:
-            value.limbs[index.usize()] if index < value.limbs.count.u64() else 0
-
-        # value / 2^shift without what falls below one. The result fits 64 bits.
-        def lowered(value: BigInt&, shift: u64) -> u64 can[Abort.Panic]:
-            return limb_of(value, shift / 64) if shift % 64 == 0
-            (limb_of(value, shift / 64) >> (shift % 64)) | (limb_of(value, shift / 64 + 1) << (64 - shift % 64))
-
-        # Whether any of the lowest PLACES bits is set.
-        def any_below(value: BigInt&, places: u64) -> bool can[Abort.Panic]:
-            return true if limb_of(value, places / 64) & ((1 << (places % 64)) - 1) != 0
-            any index in 0..<places / 64 where limb_of(value, index) != 0
-
         # value / 2^shift rounded to the nearest integer, a tie to the even one.
-        def rounded(value: BigInt&, shift: u64) -> u64 can[Abort.Panic]:
+        def rounded(value: BigInt&, shift: u64) -> u64 can[Abort.Panic, Memory.Allocate]:
             requires shift > 0
-            whole = lowered(value, shift)
-            return whole if lowered(value, shift - 1) & 1 == 0
-            whole + 1 if any_below(value, shift - 1) else whole + (whole & 1)
+            whole = (value >> shift).u64()
+            return whole if not value.bit(shift - 1)
+            whole + (whole & 1 if value.trailing_zeros() == shift - 1 else 1)
 
         # digits × 2^exponent for an exponent of at most zero, which binary64 holds exactly.
         def assembled(digits: u64, exponent: i64) -> f64:
@@ -52,31 +35,29 @@ module SignTests:
             unit if unit > -1074 else -1074
 
         # outcomes / 2^cases as the nearest binary64 number, a tie to the even one.
-        def nearest(outcomes: BigInt&, cases: u64) -> f64 can[Abort.Panic]:
-            unit = unit_of(bit_length(outcomes), cases)
-            return assembled(bigint_low_u64(outcomes), -cases.i64()) if unit + cases.i64() <= 0
+        def nearest(outcomes: BigInt&, cases: u64) -> f64 can[Abort.Panic, Memory.Allocate]:
+            unit = unit_of(outcomes.bit_length(), cases)
+            return assembled(outcomes.u64(), -cases.i64()) if unit + cases.i64() <= 0
             assembled(rounded(outcomes, (unit + cases.i64()).u64()), unit)
 
-        # The sum of C(cases, k) for k below COUNT, each from the one before. It works in place, where operators
-        # would keep every number on the way until it returns.
+        # The sum of C(cases, k) for k below COUNT, each from the one before.
         def fewest(cases: u64, count: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
-            for index in 0..<count |sum: mutable BigInt = bigint_zero(), next: mutable BigInt = bigint_from_u64(1)| -> sum:
-                _ = |sum, next|
-                    bigint_add_assign(&sum, &next)
-                    bigint_mul_small_assign(&next, cases - index)
-                    _ = bigint_divmod_small_assign(&next, index + 1)
+            for index in 0..<count |sum: BigInt = BigInt(0), next: BigInt = BigInt(1)| -> sum:
+                sum += next
+                next *= cases - index
+                next /= index + 1
 
         # How many of the 2^cases outcomes have at least WINS wins, summed over the shorter side.
         def favourable(wins: u64, cases: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
             return fewest(cases, cases - wins + 1) if 2 * wins > cases
-            Dyadics::raised(bigint_from_u64(1), cases) - fewest(cases, wins)
+            (BigInt(1) << cases) - fewest(cases, wins)
 
         def above_zero(value: i64) -> u64:
             value.u64() if value > 0 else 0
 
         # Whether outcomes / 2^cases lies strictly below digits × 2^exponent.
         def below(outcomes: BigInt, cases: u64, level: Dyadic) -> bool can[Abort.Panic, Memory.Allocate]:
-            Dyadics::raised(outcomes, above_zero(0 - level.exponent - cases.i64())) < Dyadics::raised(bigint_from_u64(level.digits), above_zero(level.exponent + cases.i64()))
+            (outcomes << above_zero(0 - level.exponent - cases.i64())) < (BigInt(level.digits) << above_zero(level.exponent + cases.i64()))
 
     public:
         def counted(current: view[u8], candidate: view[u8]) -> PairedCounts can[Abort.Panic]:
