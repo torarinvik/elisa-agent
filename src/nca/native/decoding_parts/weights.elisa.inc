@@ -60,14 +60,6 @@ module RoundedSums:
 # Arities and rows as callers give them.
 module FormatSymbols:
     public:
-        # Return indices of rows with any unequal values, preserving row order.
-        def changed_rows(left: view[f64], right: view[f64], output: mutable view[i64], width: i64) -> i64 can[Abort.Panic]:
-            return -1 if width <= 0 or left.len != right.len or left.len.i64() % width != 0 or output.len.i64() < left.len.i64() / width
-            for row in 0..<left.len.i64() / width |output, count: i64 = 0| -> count:
-                if any place in row * width..<(row + 1) * width where left[place] != right[place]:
-                    output[count] <- row
-                    count += 1
-
         # Map arities outside the usable range to its two sentinel boundaries.
         def clamp(symbols: mutable view[i64], length: i64) -> i64 can[Abort.Panic]:
             for place, symbol in symbols.enumerate() |symbols|:

@@ -283,8 +283,12 @@ that span before changing any cache entry.
 The Python packages `decoding` and `priors` check and convert what they are
 given and call the kernel. Independent versions in NumPy stand in
 `tests/reference`, where the tests compare the kernel with them. Elisa programs
-decode with `native/public/decoding.elisa` and choose among priors with
-`native/public/prior_selection.elisa`, whose state can be saved.
+decode with `native/public/decoding/decoding.elisa` and choose among priors with
+`native/public/decoding/prior_selection.elisa`, whose state can be saved. They evaluate
+terms and account for their risk with `native/public/decoding/term_evaluation.elisa`,
+which asks for risks, chances and meanings by effects; `prefix.PrefixEvaluator`
+is its Python handle. What an evaluation keeps between readings only saves time,
+so it has no saved form.
 
 `decoding.cursors` holds the incremental `Split` and `CertifiedSplit` cursors
 of the kernel. `prefix.vocabulary`
@@ -554,7 +558,8 @@ their charges meet every target, the caller's policy stops, or no reading can he
 first state that meets its target. `Selective` in
 [`ladder/selective.elisa.inc`](src/nca/native/ladder/selective.elisa.inc) finds what an answer reads of a value and which
 decision each reading serves. The caller gives readings, accounts, floors and scores through the effects `RefinementHost`
-and `SelectionHost`, and computes the answer from the chances that it rests on. `tests/native/selective.elisa` checks it.
+and `SelectionHost`, and computes the answer from the chances that it rests on.
+Programs include `native/public/decoding/selective_answering.elisa`; `tests/native/decoding/selective_answers.elisa` is one.
 The Python functions `refine` and `solve` still have loops of their own.
 
 An expert whose contract has slots (§20.2) implements ABI version 3:

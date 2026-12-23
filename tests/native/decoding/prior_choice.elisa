@@ -5,7 +5,7 @@ A program that chooses among priors and keeps the choice in a file while reading
 
 It exits with the number of the first check that fails.
 """
-include "../../../src/nca/native/public/prior_selection.elisa"
+include "../../../src/nca/native/public/decoding/prior_selection.elisa"
 include "../saved/kept_bytes.elisa.inc"
 
 # All terms of a length, and only those of at most one edge from the root to a leaf.

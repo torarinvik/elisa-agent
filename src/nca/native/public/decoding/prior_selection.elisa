@@ -9,7 +9,7 @@ as good within the rule's tolerance.
 The program gives a candidate's automaton once for each length, by the effect `PriorSource`. A selection can be saved between
 readings and opened with the same candidates: it then goes on as it would have.
 """
-include "./internal/decoding.elisa"
+include "../internal/decoding.elisa"
 
 effect PriorSource:
     # The automaton that a candidate has for sequences of this length, or null for none.

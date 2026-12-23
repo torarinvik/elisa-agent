@@ -1,0 +1,44 @@
+"""
+The value of what is read as a term in prefix order, and an account of the risk that it is wrong, for programs written in
+Elisa (THEORY §18-22, §27).
+
+Each position reads one of a few classes, and each class has an arity, the number of subterms that follow it. The program
+says by the effect `TermMeaning` what a class makes of the values of its children, and by `TermHost` how likely each reading
+errs. An evaluation belongs to one solve: it reads and accounts, is asked again after some readings have changed, and says
+what each position is charged, so that the program knows which one to read again.
+
+    evaluation: mutable KeptEvaluation = try TermEvaluator::opened(arities[:], EvaluationRule{corrected: true, detection: TermDetection.Unused, selective: false}, 0.0, null)
+    can TermHost with Risks(...):
+        return try TermEvaluator::account(&evaluation, scores[:], scores[:0], charges[:])
+
+What an evaluation keeps saves time and decides no total: one that is opened anew charges as much in all. So it has no saved
+form.
+"""
+include "../internal/decoding.elisa"
+
+module TermEvaluator:
+    public:
+        # Classes with these arities. Positions that are corrected are read together, as the likeliest term, within a band
+        # that leaves out no more than the slack where there is one, or among what an automaton over the distinct arities
+        # accepts.
+        def opened(class_arities: view[i64], rule: EvaluationRule, slack: f64, automaton: Automaton?) -> KeptEvaluation error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Malformed if not rule.corrected and (slack > 0.0 or automaton != null)
+            try KeptReaders::evaluation(class_arities, slack, automaton, rule)
+
+        # The classes that are read, and their arities, from one score of at least 0 for each class at each position. Ranks
+        # decide between classes where there are any.
+        def read(evaluation: mutable KeptEvaluation&, scores: view[f64], ranks: view[f64]) -> ReadTerm error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try TermEvaluations::read(&evaluation.state, scores, ranks)
+
+        # Values the positions of the term that is read, the first of them last. False where the classes form no term.
+        def valued(evaluation: mutable KeptEvaluation&, scores: view[f64], ranks: view[f64]) -> bool error[DecodingError, TermHostError] can[TermMeaning, Memory.Allocate, Abort.Panic]:
+            try TermEvaluations::valued(&evaluation.state, scores, ranks)
+
+        # What each position is charged, whose sum bounds the chance that the value is wrong. False where the classes form no
+        # term, or no term has any weight.
+        def account(evaluation: mutable KeptEvaluation&, scores: view[f64], ranks: view[f64], charges: mutable view[f64]) -> bool error[DecodingError, TermHostError] can[TermHost, Memory.Allocate, Abort.Panic]:
+            try TermEvaluations::account(&evaluation.state, scores, ranks, charges)
+
+        # The least that an account can come to while the readings at these positions stay as they are.
+        def floor(evaluation: KeptEvaluation&, fixed: view[i64]) -> f64 error[TermHostError] can[TermHost, Memory.Allocate, Abort.Panic]:
+            try TermEvaluations::floor(&evaluation.state, fixed)
