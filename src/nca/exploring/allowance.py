@@ -11,10 +11,11 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import repeat
 from math import isfinite
-from typing import Final
+from typing import Any, Final
 
-from nca.exploring.worth import Offer, Weighing, kernel, rows
+from nca.exploring.worth import PARTS, Offer, Weighing, kernel
 
 Signal = Callable[[Hashable], float]
 """How strongly an action's estimate is in doubt, between nought and one, given the action's name."""
@@ -128,13 +129,16 @@ class Exploring:
 
     def propose(self, offers: Iterable[Offer]) -> Taken | None:
         """Rank a prospective choice without changing the allowance or trust."""
-        permitted = self.weighing.permitted(offers)
-        return self.weigh([offer.name for offer in permitted], rows(permitted), permitted.__getitem__)
+        offers = list(offers)
+        return self._taken(self._kernel.propose_offers(self._kept, offers, PARTS, tuple(self.signals.values()), self.weighing.opportunities,
+                                                       self.weighing.risk_limit), offers.__getitem__)
 
     def weigh(self, names: Sequence[Hashable], terms: array[float], offer: Callable[[int], Offer]) -> Taken | None:
-        """Rank permitted offers that are given by their names and terms. ``offer`` makes the one at a place."""
-        signals = array("d", [signal(name) for name in names for signal in self.signals.values()])
-        found = self._kernel.propose(self._kept, terms, signals, self.weighing.opportunities, self.weighing.risk_limit)
+        """Rank offers that are given by their names and terms. ``offer`` makes the one at a place."""
+        return self._taken(self._kernel.propose(self._kept, list(names), terms, tuple(self.signals.values()), self.weighing.opportunities,
+                                                self.weighing.risk_limit), offer)
+
+    def _taken(self, found: Mapping[str, Any], offer: Callable[[int], Offer]) -> Taken | None:
         if found["place"] < 0:
             return None
         return Taken(offer(found["place"]), found["worth"], found["gap"],
@@ -143,5 +147,5 @@ class Exploring:
     def paid(self, taken: Taken, payment: float) -> None:
         """Say what an action taken turned out to be worth. Where a gap was paid for it, each signal's trust
         moves toward the surplus over its estimate, by its share of the bonus."""
-        shares = array("d", [taken.shares.get(name, 0.0) for name in self.signals])
+        shares = array("d", map(taken.shares.get, self.signals, repeat(0.0)))
         self._kernel.pay_signals(self._kept, taken.gap, taken.worth, shares, payment)

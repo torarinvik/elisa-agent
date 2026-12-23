@@ -1,6 +1,9 @@
 """
 Values of a Python caller as numbers: those that a dictionary of the caller's holds, and those of one call, which are
 numbered in the order in which they come, equal ones alike.
+
+What is equal is what Python calls so, and `1`, `1.0` and `True` are one, as they are in a caller's own dictionaries. This is
+so at the boundary to Python alone. An algorithm gets the numbers, and callers of Elisa or C tell kinds of values apart.
 """
 
 extern PyErr_Occurred() -> py::Object?

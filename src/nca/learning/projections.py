@@ -2,50 +2,46 @@
 
 import math
 from array import array
-from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import replace
 from functools import cached_property
-from itertools import combinations, islice, pairwise
 from typing import TYPE_CHECKING, Any
-
-import numpy as np
 
 from nca import native
 from nca.abi import Manifest, Module
-from nca.effects import check_snapshot, invoke_scoped, snapshot_results
+from nca.effects import check_snapshot, invoke_scoped
 from nca.episodes import Packed
 from nca.learning.discovery import Proposal
-from nca.native import load
-from nca.learning.numeric import (
-    _PRECISION, _observation, _partition, propose_partition, regression_direction_packed,
-)
+from nca.learning.numeric import _PRECISION, midpoint_boundary, regression_direction_packed, separated
 from nca.learning.observations import GraphFloatRows
+from nca.learning.observed import FLOATS, MOST, Observed, called, kept, numbers, vector
 from nca.learning.polynomial import PolynomialEncoder as PolynomialEncoder
+from nca.native import load
 from nca.objects import Constructor, canonical
-from nca.learning.vector import _vector
 
 if TYPE_CHECKING:
     from nca.native.episodes import PolynomialGrowth
+    from nca.native.vectors import MeasuredVectors
 
 
-_PROTOTYPE_NATIVE = load("prototypes")
+_UNSOLVED = "regression fit requires finite observations and a settled, finite solution"
 
 
 class ProjectionEncoder:
     """A supplied measurement followed by a learned finite linear projection."""
 
     def __init__(self, measurement: Module, direction: tuple[float, ...], cost: float) -> None:
-        self.measurement, self.direction = measurement, _vector(direction)
+        self.measurement, self.direction = measurement, vector(direction)
         if not math.isfinite(cost) or cost < 0:
             raise ValueError("projection cost must be finite and nonnegative")
-        # A fit may be discarded unpublished, so its identity is built on first use.
-        self._identity, self._cost = tuple(direction), cost
+        self._packed, self._cost = array("d", self.direction), cost
 
+    # A fit may be discarded unpublished, so its identity is built on first use.
     @cached_property
     def constructor(self) -> Constructor:
         return Constructor("learned-vector-projection", "1", 0,
             canonical({"source": self.measurement.manifest.contract.output,
-                       "direction": self._identity, "meaning": "dot product with direction"}).decode())
+                       "direction": self.direction, "meaning": "dot product with direction"}).decode())
 
     @cached_property
     def manifest(self) -> Manifest:
@@ -54,17 +50,12 @@ class ProjectionEncoder:
                        contract=replace(source.contract, output=output), cost=source.cost + self._cost)
 
     def invoke(self, *inputs: Any) -> float:
-        value = _vector(invoke_scoped(self.measurement, *inputs))
-        if len(value) != len(self.direction):
-            raise ValueError("projection input dimension differs from training")
-        return self.project(value)
+        return self.project(invoke_scoped(self.measurement, *inputs))
 
     def project(self, value: tuple[float, ...]) -> float:
-        """Project an already validated immutable training observation."""
-        result = math.fsum(a * b for a, b in zip(value, self.direction, strict=True))
-        if not math.isfinite(result):
-            raise ValueError("projection exceeds finite range")
-        return result
+        """Project what the measurement gave for one case."""
+        return called(native.required("vectors").project_vector, value, self._packed, *FLOATS,
+                      Uneven="projection input dimension differs from training")
 
     def project_polynomial_packed(self, observations: array | memoryview,
                                   output: array | memoryview) -> None:
@@ -82,134 +73,49 @@ class ProjectionEncoder:
         offsets, indices = lift._packed_basis
         try:
             module.project_polynomial_rows(observations, lift.dimension, offsets, indices,
-                                           array("d", self.direction), output)
+                                           self._packed, output)
         except module.EpisodeError as error:
             raise ValueError("polynomial projection needs aligned rows and finite products and scores") from error
 
 
-def _fit_projections(measurement: Module, rows: Sequence[tuple[Any, ...]],
-                     labels: Sequence[Hashable], limit: int, cost: float,
-                     reuse_observations: bool
-                     ) -> tuple[list[ProjectionEncoder], list[tuple[tuple[float, ...], Hashable]]]:
+def _check_measurement(incumbent: Module, measurement: Module, *costs: float) -> None:
+    contract = incumbent.manifest.contract
+    if replace(measurement.manifest.contract, output=contract.output) != contract:
+        raise ValueError("measurement must preserve inputs, slots and relevance")
+    if not all(math.isfinite(cost) and cost >= 0 for cost in costs):
+        raise ValueError("costs must be finite and nonnegative")
+
+
+def _check_projections(rows: Sequence[tuple[Any, ...]], labels: Sequence[Hashable], limit: int, cost: float) -> None:
     if type(limit) is not int or limit < 1:
         raise ValueError("projection limit must be a positive integer")
     if len(rows) < 2 or len(rows) != len(labels):
         raise ValueError("projection fitting needs aligned observations")
-    contract = measurement.manifest.contract
-    if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
-        raise ValueError("training row arity differs from contract")
     if not math.isfinite(cost) or cost < 0:
         raise ValueError("costs must be finite and nonnegative")
-    if reuse_observations and (measurement.manifest.effects != frozenset() or contract.slots):
-        raise ValueError("observation reuse requires known empty effects and no slots")
-    centroids, observations = _centroid_training(measurement, rows, labels, reuse_observations)
-    projections = []
-    for index, (a, b) in enumerate(combinations(centroids, 2)):
-        if index >= limit:
-            break
-        direction = _vector(tuple(y - x for x, y in zip(a, b, strict=True)))
-        if any(direction):
-            projections.append(ProjectionEncoder(measurement, direction, cost))
-    return projections, observations
 
 
-def _centroid_training(measurement: Module, rows: Sequence[tuple[Any, ...]],
-                       labels: Sequence[Hashable], reuse_observations: bool,
-                       max_groups: int | None = None,
-                       centers_per_group: int | Mapping[Hashable, int] = 1,
-                       refinement_steps: int = 0
-                       ) -> tuple[tuple[tuple[float, ...], ...], list[tuple[tuple[float, ...], Hashable]]]:
-    if len(rows) < 2 or len(rows) != len(labels):
-        raise ValueError("centroid fitting needs aligned observations")
-    contract = measurement.manifest.contract
-    if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
-        raise ValueError("training row arity differs from contract")
-    observations = []
-    groups: dict[Hashable, list[tuple[float, ...]]] = {}
-    dimension = None
-    for row, label in zip(rows, labels, strict=True):
-        if reuse_observations:
-            row = tuple(row)
-            check_snapshot(measurement, contract)
-        value = _vector(invoke_scoped(measurement, *row))
-        if dimension is not None and len(value) != dimension:
-            raise ValueError("inconsistent vector dimensions")
-        dimension = len(value)
-        if reuse_observations:
-            observations.append((value, label))
-        if label not in groups and max_groups is not None and len(groups) >= max_groups:
-            raise ValueError("centroid group budget exceeded")
-        groups.setdefault(label, []).append(value)
-    if reuse_observations:
-        check_snapshot(measurement, contract)
-    centroids: list[tuple[float, ...]] = []
-    for label, group in groups.items():
-        limit = (centers_per_group if isinstance(centers_per_group, int)
-                 else centers_per_group[label])
-        fitted = _group_centers(group, limit, refinement_steps)
-        if max_groups is not None and len(centroids) + len(fitted) > max_groups:
-            raise ValueError("total centroid budget exceeded")
-        centroids.extend(fitted)
-    return tuple(centroids), observations
+def _cuts(observed: Observed, labels: Sequence[Hashable], degrees: Sequence[int], limit: int, terms: int,
+          measured: "MeasuredVectors | None" = None) -> list[tuple[Any, ...]]:
+    """The place of a degree, a direction, a boundary and a case with the commonest label on either side, for each cut."""
+    place, found = observed.caller[-1], []
+    called(native.required("vectors").cut_directions, observed.measured() if measured is None else measured, tuple(labels),
+           array("q", (min(degree, MOST) for degree in degrees)), min(terms, MOST), min(limit, MOST), observed.once,
+           0 if place is None else 1 if place is midpoint_boundary else 2, observed.caller, found,
+           Uneven="projection input dimension differs from training", Crowded="polynomial term budget exceeded")
+    return found
 
 
-def _prototype_distances(value: tuple[float, ...],
-                         centers: Sequence[tuple[float, ...]]) -> tuple[float, ...]:
-    distances = tuple(math.dist(value, center) for center in centers)
-    if any(not math.isfinite(distance) for distance in distances):
-        raise ValueError("prototype distances exceed finite range")
-    return distances
+def _separated(incumbent: Module, projection: ProjectionEncoder, lifts: tuple[Constructor, ...], cut: Sequence[Any],
+               labels: Sequence[Hashable], encoding_cost: float, decoder_cost: float) -> Proposal:
+    boundary, below, above = cut
+    proposal = separated(incumbent, projection, boundary, (labels[below], labels[above]), encoding_cost, decoder_cost)
+    return replace(proposal, constructors=(*lifts, projection.constructor, *proposal.constructors))
 
 
-def _group_centers(group: Sequence[tuple[float, ...]], limit: int,
-                   steps: int) -> tuple[tuple[float, ...], ...]:
-    if _PROTOTYPE_NATIVE is None:
-        return _reference_centers(group, limit, steps)
-    width = len(group[0])
-    if not width:
-        return ((),)
-    # The binding fills every element before the fit can read this private buffer.
-    values = np.empty(len(group) * width, dtype=np.float64)
-    rows = group if type(group) in (list, tuple) else tuple(group)
-    if not _PROTOTYPE_NATIVE.pack_matrix(rows, width, values):
-        raise ValueError("prototype fitting requires aligned finite rows")
-    centers = array("d", [0.0]) * (min(len(group), limit) * width)
-    try:
-        count = _PROTOTYPE_NATIVE.fit_centers(values, width, limit, steps, centers)
-    except _PROTOTYPE_NATIVE.PrototypeError as error:
-        raise ValueError("prototype distances or means exceed finite range") from error
-    if count == 1 and len(centers) == width:
-        return (tuple(centers),)
-    return tuple(tuple(centers[i:i + width]) for i in range(0, count * width, width))
-
-
-def _reference_centers(group: Sequence[tuple[float, ...]], limit: int,
-                       steps: int) -> tuple[tuple[float, ...], ...]:
-    """Independent verification of first-seen seeding and refinement."""
-    def mean(points: Sequence[tuple[float, ...]]) -> tuple[float, ...]:
-        return _vector(tuple(math.fsum(x[i] / len(points) for x in points)
-                             for i in range(len(points[0]))))
-
-    if limit == 1:
-        return (mean(group),)
-    centers = [group[0]]
-    while len(centers) < limit:
-        nearest = [min(_prototype_distances(value, centers)) for value in group]
-        index = max(range(len(group)), key=lambda i: nearest[i])
-        if nearest[index] == 0:
-            break
-        centers.append(group[index])
-    for _ in range(steps):
-        assigned: list[list[tuple[float, ...]]] = [[] for _ in centers]
-        for value in group:
-            distances = _prototype_distances(value, centers)
-            assigned[min(range(len(centers)), key=lambda i: distances[i])].append(value)
-        updated = [mean(points) if points else center
-                   for points, center in zip(assigned, centers, strict=True)]
-        if updated == centers:
-            break
-        centers = updated
-    return tuple(centers)
+def _regression(lift: PolynomialEncoder, direction: tuple[float, ...], cost: float) -> Proposal:
+    projection = ProjectionEncoder(lift, direction, cost)
+    return Proposal(projection, (lift.constructor, projection.constructor))
 
 
 class PrototypeEncoder:
@@ -217,13 +123,14 @@ class PrototypeEncoder:
 
     def __init__(self, measurement: Module, centers: tuple[tuple[float, ...], ...],
                  cost: float) -> None:
-        centers = tuple(_vector(center) for center in centers)
-        if not centers or any(len(c) != len(centers[0]) for c in centers):
-            raise ValueError("prototype centers must be nonempty with consistent dimensions")
+        uneven = "prototype centers must be nonempty with consistent dimensions"
+        if not centers:
+            raise ValueError(uneven)
+        self._packed_centers = array("d", native.required("vectors").kept_numbers(kept(centers, Uneven=uneven)))
+        centers = tuple(map(tuple, centers))
         if not math.isfinite(cost) or cost < 0:
             raise ValueError("prototype cost must be finite and nonnegative")
         self.measurement, self.centers = measurement, centers
-        self._packed_centers = array("d", (x for center in centers for x in center))
         self.constructor = Constructor("learned-prototype-partition", "1", 0,
             canonical({"source": measurement.manifest.contract.output, "centers": centers,
                        "meaning": "nearest Euclidean center; first center breaks ties"}).decode())
@@ -233,21 +140,9 @@ class PrototypeEncoder:
             cost=measurement.manifest.cost + cost)
 
     def invoke(self, *inputs: Any) -> int:
-        value = _vector(invoke_scoped(self.measurement, *inputs))
-        if len(value) != len(self.centers[0]):
-            raise ValueError("prototype input dimension differs from training")
-        if not value:
-            return 0
-        if _PROTOTYPE_NATIVE is not None:
-            try:
-                selected = _PROTOTYPE_NATIVE.closest(array("d", value), self._packed_centers)
-            except _PROTOTYPE_NATIVE.PrototypeError as error:
-                raise ValueError("prototype distances exceed finite range") from error
-            if not 0 <= selected < len(self.centers):
-                raise RuntimeError("native prototype evaluator returned an invalid center")
-            return selected
-        distances = _prototype_distances(value, self.centers)
-        return min(range(len(distances)), key=lambda i: distances[i])
+        return called(native.required("vectors").nearest_prototype, invoke_scoped(self.measurement, *inputs), self._packed_centers,
+                      len(self.centers[0]), *FLOATS, Uneven="prototype input dimension differs from training",
+                      Distant="prototype distances exceed finite range")
 
 
 def fit_prototype_encoder(measurement: Module, rows: Sequence[tuple[Any, ...]],
@@ -273,9 +168,14 @@ def fit_prototype_encoder(measurement: Module, rows: Sequence[tuple[Any, ...]],
         raise ValueError("per-category budget exceeds total centroid budget")
     if not math.isfinite(encoding_cost) or encoding_cost < 0:
         raise ValueError("prototype cost must be finite and nonnegative")
-    centers, _ = _centroid_training(measurement, rows, labels, False, max_centroids,
-                                     centers_per_category, refinement_steps)
-    return PrototypeEncoder(measurement, tuple(dict.fromkeys(centers)), encoding_cost)
+    if len(rows) < 2 or len(rows) != len(labels):
+        raise ValueError("centroid fitting needs aligned observations")
+    if len(set(labels)) > max_centroids:
+        raise ValueError("centroid group budget exceeded")
+    found: list[tuple[tuple[float, ...], ...]] = []
+    called(native.required("vectors").fit_prototypes, Observed(measurement, rows).measured(), tuple(labels), min(max_centroids, MOST),
+           min(centers_per_category, MOST), min(refinement_steps, MOST), found, Crowded="total centroid budget exceeded")
+    return PrototypeEncoder(measurement, found[0], encoding_cost)
 
 
 def fit_projection_encoders(measurement: Module, rows: Sequence[tuple[Any, ...]],
@@ -291,8 +191,10 @@ def fit_projection_encoders(measurement: Module, rows: Sequence[tuple[Any, ...]]
     propagate it when retaining a decomposition. No labels or samples are kept
     in the inference object, and nonlinear distinctions may be missed entirely.
     """
-    projections, _ = _fit_projections(measurement, rows, labels, limit, projection_cost, False)
-    return projections
+    _check_projections(rows, labels, limit, projection_cost)
+    observed, directions = Observed(measurement, rows), []
+    called(native.required("vectors").fit_directions, observed.measured(), tuple(labels), min(limit, MOST), directions)
+    return [ProjectionEncoder(measurement, direction, projection_cost) for direction in directions]
 
 
 def fit_regression_projection(measurement: Module, rows: Sequence[tuple[Any, ...]],
@@ -308,14 +210,10 @@ def fit_regression_projection(measurement: Module, rows: Sequence[tuple[Any, ...
     """
     if len(rows) < 2 or len(rows) != len(feedback):
         raise ValueError("regression projection needs aligned observations")
-    contract = measurement.manifest.contract
-    if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
-        raise ValueError("training row arity differs from contract")
     if not math.isfinite(projection_cost) or projection_cost < 0:
         raise ValueError("projection cost must be finite and nonnegative")
-    targets = tuple(map(_observation, feedback))
-    values = tuple(_vector(invoke_scoped(measurement, *row)) for row in rows)
-    direction = _regression_direction(values, targets)
+    observed, targets = Observed(measurement, rows), numbers(feedback)
+    direction = tuple(called(native.required("vectors").regression_slopes, observed.measured(), targets, Infinite=_UNSOLVED, Unfitted=_UNSOLVED))
     return ProjectionEncoder(measurement, direction, projection_cost) if any(direction) else None
 
 
@@ -340,35 +238,6 @@ def fit_graph_regression_projection(measurement: Module, source: GraphFloatRows,
     return ProjectionEncoder(measurement, direction, projection_cost) if any(direction) else None
 
 
-def _regression_direction(values: Sequence[tuple[float, ...]],
-                          targets: Sequence[float]) -> tuple[float, ...]:
-    """Fit already validated, aligned finite training snapshots."""
-    width = len(values[0])
-    packed = _pack_regression_examples(values, targets, width) if width else None
-    if packed is not None:
-        return regression_direction_packed(*packed, width)
-    if any(len(value) != width for value in values):
-        raise ValueError("inconsistent vector dimensions")
-    if not width:
-        return ()
-    design = array("d", (value for row in values for value in row))
-    return regression_direction_packed(design, array("d", targets), width)
-
-
-def _pack_regression_examples(values: Sequence[tuple[float, ...]],
-                              targets: Sequence[float], width: int) -> tuple[array, array] | None:
-    """Fill unpublished columns for exact tuples and finite floats."""
-    if type(values) not in (list, tuple) or type(targets) not in (list, tuple) or len(values) != len(targets):
-        return None
-    pack = getattr(load("episodes"), "pack_regression_examples", None)
-    if pack is None:
-        return None
-    zero = array("d", [0.0])
-    design = zero * (len(values) * width)
-    feedback = zero * len(targets)
-    return (design, feedback) if pack(values, targets, width, design, feedback) else None
-
-
 def propose_projections(incumbent: Module, measurement: Module,
                         rows: Sequence[tuple[Any, ...]], labels: Sequence[Hashable], *,
                         limit: int, projection_cost: float, encoding_cost: float,
@@ -383,27 +252,10 @@ def propose_projections(incumbent: Module, measurement: Module,
     additionally asserts determinism, requires known empty effects and no slots,
     and never retains training snapshots in the proposed inference route.
     """
-    contract = incumbent.manifest.contract
-    if replace(measurement.manifest.contract, output=contract.output) != contract:
-        raise ValueError("measurement must preserve inputs, slots and relevance")
-    if any(not math.isfinite(c) or c < 0 for c in (encoding_cost, decoder_cost)):
-        raise ValueError("costs must be finite and nonnegative")
-    projections, observations = _fit_projections(measurement, rows, labels, limit,
-                                                 projection_cost, reuse_observations)
-    proposals = []
-    for projection in projections:
-        if reuse_observations:
-            values, targets = zip(*observations, strict=True)
-            fitted = _partition(incumbent, projection, array("d", map(projection.project, values)), targets,
-                                encoding_cost, decoder_cost, place_boundary)
-        else:
-            fitted = propose_partition(incumbent, projection, rows, labels,
-                                       encoding_cost=encoding_cost, decoder_cost=decoder_cost,
-                                       place_boundary=place_boundary)
-        for proposal in fitted:
-            proposals.append(replace(proposal,
-                                    constructors=(projection.constructor,) + proposal.constructors))
-    return proposals
+    _check_measurement(incumbent, measurement, encoding_cost, decoder_cost)
+    _check_projections(rows, labels, limit, projection_cost)
+    return [_separated(incumbent, ProjectionEncoder(measurement, direction, projection_cost), (), cut, labels, encoding_cost, decoder_cost)
+            for _, direction, *cut in _cuts(Observed(measurement, rows, reuse=reuse_observations, place=place_boundary), labels, (), limit, 1)]
 
 
 def propose_polynomial_partitions(incumbent: Module, measurement: Module,
@@ -419,28 +271,19 @@ def propose_polynomial_partitions(incumbent: Module, measurement: Module,
     limit centroid pairs. Over-budget lifts fail explicitly, without truncating
     their basis. Invoke inside independent discovery's training callback.
     """
-    contract = incumbent.manifest.contract
-    if replace(measurement.manifest.contract, output=contract.output) != contract:
-        raise ValueError("measurement must preserve inputs, slots and relevance")
-    if len(rows) < 2 or len(rows) != len(labels):
-        raise ValueError("polynomial fitting needs aligned observations")
-    if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
-        raise ValueError("training row arity differs from contract")
-    if reuse_observations and (measurement.manifest.effects != frozenset()
-                               or measurement.manifest.contract.slots):
-        raise ValueError("observation reuse requires known empty effects and no slots")
-    dimension = len(_vector(invoke_scoped(measurement, *rows[0])))
-    proposals = []
-    for degree in degrees:
-        lift = PolynomialEncoder(measurement, dimension, degree,
-                                 max_terms=max_terms, cost=lifting_cost)
-        for proposal in propose_projections(incumbent, lift, rows, labels, limit=limit,
-                projection_cost=projection_cost, encoding_cost=encoding_cost,
-                decoder_cost=decoder_cost, place_boundary=place_boundary,
-                reuse_observations=reuse_observations):
-            proposals.append(replace(proposal,
-                                    constructors=(lift.constructor,) + proposal.constructors))
-    return proposals
+    _check_measurement(incumbent, measurement, encoding_cost, decoder_cost)
+    _check_projections(rows, labels, limit, projection_cost)
+    if not degrees:
+        return []
+    # Without reuse the first case alone tells how long vectors are, and each degree measures the cases for itself.
+    observed = Observed(measurement, rows, reuse=reuse_observations, cases=None if reuse_observations else 1, place=place_boundary,
+                        Uneven="polynomial input dimension differs from training")
+    measured = observed.measured()
+    lifts = [PolynomialEncoder(measurement, native.required("vectors").vector_width(measured), degree, max_terms=max_terms, cost=lifting_cost)
+             for degree in degrees]
+    return [_separated(incumbent, ProjectionEncoder(lifts[place], direction, projection_cost), (lifts[place].constructor,), cut, labels,
+                       encoding_cost, decoder_cost)
+            for place, direction, *cut in _cuts(observed, labels, degrees, limit, max_terms, measured)]
 
 
 def _check_polynomial_regression_settings(max_degree: int, max_terms: int, max_error: float,
@@ -462,8 +305,7 @@ class PolynomialRegressionFitting:
             raise ValueError("polynomial regression needs a nonnegative input dimension")
         self._measurement, self._dimension = measurement, dimension
         self._max_terms, self._max_error = max_terms, max_error
-        limit = (1 << 63) - 1
-        self._native_budgets = min(max_degree, limit), min(max_terms, limit)
+        self._native_budgets = min(max_degree, MOST), min(max_terms, MOST)
         self._lifting_cost, self._projection_cost = lifting_cost, projection_cost
         self._bases: dict[int, PolynomialEncoder] = {}
 
@@ -536,38 +378,6 @@ def fit_polynomial_regression_packed(measurement: Module, observations: array | 
     return fitting.fit(observations, feedback)
 
 
-def _capture_polynomial_rows(observations: Iterator[Any], count: int,
-                             max_terms: int, capture: Callable[..., int]) -> tuple[array, int] | None:
-    """Keep the scoped callback and let Elisa consume the resulting rows."""
-    def normalize(observation: Any) -> tuple[float, ...]:
-        try:
-            return _vector(observation)
-        except StopIteration as error:
-            raise RuntimeError("generator raised StopIteration") from error
-
-    try:
-        observation = next(observations)
-    except StopIteration:
-        raise IndexError("tuple index out of range") from None
-    first = normalize(observation)
-    width = len(first)
-    if not width or width > max_terms:
-        for observation in observations:
-            normalize(observation)
-        return None
-    design = array("d", [0.0]) * (count * width)
-    design[:width] = array("d", first)
-    result = capture(observations, normalize, width, memoryview(design)[width:])
-    # The binding returns the ordinal of FloatRows.CaptureStatus.
-    if result == 1:
-        raise ValueError("polynomial input dimension differs from training")
-    if result == 2:
-        raise ValueError("numeric observations must be finite floats")
-    if result != 0:
-        raise ValueError("polynomial regression needs rectangular, aligned observations")
-    return design, width
-
-
 def fit_polynomial_regression_features(measurement: Module,
         rows: Sequence[tuple[Any, ...]], feedback: Sequence[float], *, max_degree: int,
         max_terms: int, max_error: float, lifting_cost: float,
@@ -590,63 +400,15 @@ def fit_polynomial_regression_features(measurement: Module,
     _check_polynomial_regression_settings(max_degree, max_terms, max_error, lifting_cost, projection_cost)
     if len(rows) < 2 or len(rows) != len(feedback):
         raise ValueError("polynomial regression needs aligned observations")
-    contract = measurement.manifest.contract
-    arity = len(contract.inputs) + len(contract.slots)
-    if any(len(row) != arity for row in rows):
-        raise ValueError("training row arity differs from contract")
-    if reuse_observations and (measurement.manifest.effects != frozenset() or contract.slots):
-        raise ValueError("observation reuse requires known empty effects and no slots")
-    if reuse_observations:
-        columns: tuple[array, array] | None
-        kernel = load("episodes")
-        capture = getattr(kernel, "capture_regression_examples", None)
-        observations = snapshot_results(measurement, contract, rows)
-        if capture is not None:
-            pack = getattr(kernel, "pack_feedback", None)
-            if pack is not None and type(feedback) in (tuple, list):
-                packed_targets = array("d", [0.0]) * len(feedback)
-                if not pack(feedback, packed_targets):
-                    raise ValueError("numeric observations must be finite floats")
-            else:
-                packed_targets = array("d", map(_observation, feedback))
-            captured = _capture_polynomial_rows(observations, len(packed_targets), max_terms, capture)
-            if captured is None:
-                return []
-            design, dimension = captured
-            columns = design, packed_targets
-        else:
-            targets = tuple(map(_observation, feedback))
-            snapshots = tuple(_vector(observation) for observation in observations)
-            dimension = len(snapshots[0])
-            if not dimension or dimension > max_terms:
-                return []
-            columns = _pack_regression_examples(snapshots, targets, dimension)
-            if columns is None:
-                if any(len(snapshot) != dimension for snapshot in snapshots):
-                    raise ValueError("polynomial input dimension differs from training")
-                columns = array("d", (value for snapshot in snapshots for value in snapshot)), array("d", targets)
-            del snapshots
-        return fit_polynomial_regression_packed(measurement, *columns,
-            dimension=dimension, max_degree=max_degree, max_terms=max_terms, max_error=max_error,
-            lifting_cost=lifting_cost, projection_cost=projection_cost)
-    targets = tuple(map(_observation, feedback))
-    dimension = len(_vector(invoke_scoped(measurement, *rows[0])))
-    proposals = []
-    for degree in range(1, max_degree + 1):
-        if math.comb(dimension + degree, degree) - 1 > max_terms:
-            break
-        lift = PolynomialEncoder(measurement, dimension, degree, max_terms=max_terms, cost=lifting_cost)
-        projection = fit_regression_projection(lift, rows, targets, projection_cost=projection_cost)
-        if projection is None:
-            continue
-        proposals.append(Proposal(projection, (lift.constructor, projection.constructor)))
-        predictions = (invoke_scoped(projection, *row) for row in rows)
-        residuals = tuple(_observation(target - prediction)
-                          for target, prediction in zip(targets, predictions, strict=True))
-        offset = math.fsum(residual / len(rows) for residual in residuals)
-        if max(abs(_observation(residual - offset)) for residual in residuals) <= max_error:
-            break
-    return proposals
+    # Without reuse the first case alone tells how long vectors are.
+    observed = Observed(measurement, rows, reuse=reuse_observations, cases=None if reuse_observations else 1, most=max_terms,
+                        Uneven="polynomial input dimension differs from training")
+    targets, kernel, grown = numbers(feedback), native.required("vectors"), []
+    measured = observed.measured()
+    called(kernel.grow_polynomials, measured, targets, min(max_degree, MOST), min(max_terms, MOST), max_error, observed.once,
+           observed.caller, grown, Uneven="polynomial input dimension differs from training", Unfitted=_UNSOLVED)
+    return [_regression(PolynomialEncoder(measurement, kernel.vector_width(measured), degree, max_terms=max_terms, cost=lifting_cost),
+                        direction, projection_cost) for degree, direction in grown]
 
 
 def fit_prototype_features(measurement: Module, rows: Sequence[tuple[Any, ...]],
@@ -688,31 +450,11 @@ def fit_prototype_features(measurement: Module, rows: Sequence[tuple[Any, ...]],
         raise ValueError("prototype cost must be finite and nonnegative")
     if len(rows) < 2 or len(rows) != len(labels):
         raise ValueError("prototype growth needs aligned observations")
-    contract = measurement.manifest.contract
-    if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
-        raise ValueError("training row arity differs from contract")
     if max_centroids < len(set(labels)):
         return []
-    limits = max_per_category, max_centroids, max_errors, refinement_steps, allocate_by_errors, max_allocation_trials or 0
-    encoders = [PrototypeEncoder(measurement, centers, encoding_cost)
-                for _, centers in _grown([_vector(invoke_scoped(measurement, *row)) for row in rows], labels, limits)]
+    found: list[tuple[tuple[int, ...], tuple[tuple[float, ...], ...]]] = []
+    called(native.required("vectors").grow_prototypes, Observed(measurement, rows).measured(), tuple(labels),
+           *(min(limit, MOST) for limit in (max_per_category, max_centroids, max_errors, refinement_steps)), allocate_by_errors,
+           min(max_allocation_trials or 0, MOST), found)
+    encoders = [PrototypeEncoder(measurement, centers, encoding_cost) for _, centers in found]
     return [Proposal(encoder, (encoder.constructor,)) for encoder in encoders]
-
-
-def _grown(values: Sequence[tuple[float, ...]], labels: Sequence[Hashable], limits: tuple[int, int, int, int, bool, int]
-           ) -> list[tuple[tuple[int, ...], tuple[tuple[float, ...], ...]]]:
-    """The allowance of each category and the prototypes of each candidate."""
-    kernel, width = native.required("prototypes"), len(values[0])
-    numbers: dict[Hashable, int] = {}
-    categories = array("q", native.required("features").number_types(list(labels), numbers))
-    packed = np.empty(len(values) * width, dtype=np.float64)
-    if not kernel.pack_matrix(values, width, packed) if width else any(values):
-        raise ValueError("inconsistent vector dimensions")
-    try:
-        growth = kernel.grow_prototypes(packed, width, categories, len(numbers), *limits)
-    except kernel.GrowthError as error:
-        raise ValueError("prototype distances or means exceed finite range") from error
-    allowances, ends = iter(kernel.grown_allowances(growth)), kernel.grown_ends(growth)
-    centers = zip(*[iter(kernel.grown_prototypes(growth))] * width, strict=True)
-    return [(tuple(islice(allowances, len(numbers))), tuple(islice(centers, (end - start) // width)) if width else ((),))
-            for start, end in pairwise([0, *ends])]

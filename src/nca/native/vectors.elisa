@@ -1,0 +1,182 @@
+"""
+Learning representations from cases that are measured as vectors (THEORY §36.19 to §36.54), for a Python caller. What a function
+finds it adds to the list `given`. `float` and `untyped` are those of `VectorsHeld`.
+"""
+include "./vectors/affine.elisa.inc"
+include "./vectors/python_vectors.elisa.inc"
+include "./vectors/python_answers.elisa.inc"
+
+# What the first cases of a caller measure. Of vectors longer than `most` only the length of the first is kept.
+def measure_vectors(cases: i64, most: usize, caller: py::Object) -> MeasuredVectors error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    can VectorCaller with AskedVectors(caller):
+        return try Vectors::measured(cases, most)
+
+def vector_width(measured: MeasuredVectors&) -> usize:
+    measured.width
+
+# The numbers of a tuple of finite floats.
+def read_numbers(numbers: py::Object, output: mutable view[f64]) -> void error[VectorError]:
+    raise VectorError.Infinite if not PythonRows::column(numbers, output)
+
+# The numbers of a tuple of vectors that are equally long, as if a caller measured them. Any sequences are vectors if `listed`.
+def keep_vectors(rows: py::Object, listed: bool, float: py::Object, untyped: py::Object) -> MeasuredVectors error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    can VectorCaller with HeldVectors(rows, listed, float, untyped):
+        return try Vectors::measured(PyTuple_Size(rows).i64(), 9223372036854775807)
+
+# These numbers one after another.
+def kept_numbers(kept: MeasuredVectors&) -> darray[f64] can[Memory.Allocate]:
+    kept.values.clone()
+
+# Each `width` numbers as a tuple, `rows` of them.
+def give_rows(numbers: view[f64], rows: usize, width: usize, given: py::Object) -> void error[VectorError] can[Abort.Panic]:
+    raise VectorError.Malformed if numbers.len != rows * width
+    try PythonAnswers::give_rows(numbers, rows, width, given)
+
+# The solution of least norm of design × solution ≈ targets: a tuple for each number of a vector of the design.
+def solve_rows(design: MeasuredVectors&, targets: MeasuredVectors&, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    raise VectorError.Uneven if design.rows != targets.rows
+    return if design.width == 0
+    solution: darray[f64] = try Regressions::solved(design.values[:], design.width, targets.values[:])
+    try PythonAnswers::give_rows(solution[:], design.width, targets.width, given)
+
+# The slopes of packed vectors to a number for each.
+def fit_slopes(design: view[f64], targets: view[f64], width: usize) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    try Regressions::slopes(design, width, targets)
+
+# The slope and the offset of the line nearest to a number for each number.
+def fit_line(inputs: view[f64], targets: view[f64], coefficients: mutable view[f64]) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    raise VectorError.Malformed if coefficients.len != 2
+    _ = |coefficients|
+        slope, offset = try Regressions::line(inputs, targets)
+        coefficients[0] <- slope
+        coefficients[1] <- offset
+
+# What a line says of a number.
+def on_line(value: py::Object, slope: f64, offset: f64, float: py::Object) -> f64 error[VectorError] can[Abort.Panic]:
+    number: f64 = try PythonVectors::finite_float(value, float)
+    raise VectorError.Infinite if slope * number + offset - (slope * number + offset) != 0.0
+    slope * number + offset
+
+# The affine map from the first vectors to the second, and from packed ones.
+def fit_affine_vectors(inputs: MeasuredVectors&, outputs: MeasuredVectors&) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    raise VectorError.Malformed if inputs.rows != outputs.rows or inputs.rows <= 0
+    try AffineMaps::fitted(inputs.values[:], outputs.values[:], inputs.rows.usize(), inputs.width)
+
+def fit_affine(inputs: view[f64], outputs: view[f64], count: usize, width: usize) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    try AffineMaps::fitted(inputs, outputs, count, width)
+
+# Where such a map takes a vector.
+def map_vector(value: py::Object, weights: view[f64], width: usize, float: py::Object, untyped: py::Object) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    outputs: mutable darray[f64] = [0.0 for _ in 0..<weights.len / (width + 1)]
+    _ = |outputs|
+        vector: darray[f64] = try PythonVectors::vector(value, float, untyped)
+        raise VectorError.Uneven if vector.count != width
+        try AffineMaps::apply(weights, 1, width, vector[:], outputs[:])
+    outputs
+
+# The differences between the means of the first pairs of categories.
+def fit_directions(measured: MeasuredVectors&, labels: py::Object, pairs: i64, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    cases: LabelledCases = try PythonVectors::cases(labels)
+    directions: darray[f64] = try Directions::fitted(measured, &cases, pairs)
+    try PythonAnswers::give_vectors(directions[:], measured.width, given)
+
+# The same with a cut each, also among the products of the vectors up to each of `degrees` if there are any.
+def cut_directions(measured: MeasuredVectors&, labels: py::Object, degrees: view[i64], products: usize, pairs: i64, once: bool, placing: i64, caller: py::Object, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    cases: LabelledCases = try PythonVectors::cases(labels)
+    rule: DirectionRule = DirectionRule{pairs: pairs, once: once, placing: BoundaryPlacing.Upper if placing == 0 else BoundaryPlacing.Middle if placing == 1 else BoundaryPlacing.Asked, products: products}
+    can VectorCaller with AskedVectors(caller):
+        can IntervalCaller with AskedIntervals(caller):
+            cuts: CutDirections = try Directions::cut(measured, &cases, &rule) if degrees.len == 0 else try Directions::cut_products(measured, &cases, degrees, &rule)
+            try PythonAnswers::give_cuts(&cuts, given)
+
+def project_vector(value: py::Object, direction: view[f64], float: py::Object, untyped: py::Object) -> f64 error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    vector: darray[f64] = try PythonVectors::vector(value, float, untyped)
+    try Directions::score(vector[:], direction)
+
+# The direction that comes nearest to a number for each case.
+def regression_slopes(measured: MeasuredVectors&, targets: view[f64]) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    try Regressions::slopes(measured.values[:], measured.width, targets)
+
+# Such directions among the products up to each degree, with this. Without `once` only the width that was measured counts.
+def grow_polynomials(measured: MeasuredVectors&, targets: view[f64], degree: usize, products: usize, tolerance: f64, once: bool, caller: py::Object, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    rule: PolynomialRule = PolynomialRule{degree: degree, products: products, precision: Regressions::Precision, tolerance: tolerance, once: once}
+    can VectorCaller with AskedVectors(caller):
+        growth: PolynomialGrowth = try Regressions::grown(measured.values[:], measured.width, targets, &rule)
+        try PythonAnswers::give_degrees(&growth, given)
+
+# The prototypes of the categories without those that are alike, `most` with these.
+def fit_prototypes(measured: MeasuredVectors&, labels: py::Object, most: i64, allowance: i64, steps: i64, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    cases: LabelledCases = try PythonVectors::cases(labels)
+    prototypes: darray[f64] = try VectorPrototypes::fitted(measured, &cases, most, allowance, steps)
+    try PythonAnswers::give_prototypes(prototypes[:], measured.width, given)
+
+# Candidates with more and more prototypes: for each the allowances of the categories and the prototypes.
+def grow_prototypes(measured: MeasuredVectors&, labels: py::Object, of_category: i64, of_all: i64, wrong: i64, steps: i64, by_wrong: bool, trials: i64, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    cases: LabelledCases = try PythonVectors::cases(labels)
+    limits: GrowthLimits = GrowthLimits{of_category: of_category, of_all: of_all, wrong: wrong, steps: steps, by_wrong: by_wrong, trials: trials}
+    catch PrototypeGrowing::grown(measured.values[:], measured.width, cases.labels[:], cases.classes, &limits):
+        growth: try PythonAnswers::give_growth(&growth, measured.width, given)
+        error reason: raise VectorPrototypes::told(reason)
+
+# The place of the prototype nearest to a vector, of those as near the first.
+def nearest_prototype(value: py::Object, prototypes: view[f64], width: usize, float: py::Object, untyped: py::Object) -> i64 error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    vector: darray[f64] = try PythonVectors::vector(value, float, untyped)
+    raise VectorError.Uneven if vector.count != width
+    try VectorPrototypes::nearest(vector[:], prototypes)
+
+# Whether a vector has at most `most` products of its numbers up to a degree.
+def products_fit(width: usize, degree: usize, most: usize) -> bool can[Abort.Panic]:
+    MonomialBases::fits(width, degree, most)
+
+# The places of the factors of each product.
+def product_factors(width: usize, degree: usize, most: usize, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    basis: Monomials = try MonomialBases::upto(width, degree, most)
+    try PythonAnswers::give_factors(&basis, given)
+
+# The same one after another, and where those of each product begin, with the end of all.
+def product_indices(width: usize, degree: usize, most: usize) -> darray[i64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    basis: Monomials = try MonomialBases::upto(width, degree, most)
+    basis.indices.clone()
+
+def product_offsets(width: usize, degree: usize, most: usize) -> darray[i64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    basis: Monomials = try MonomialBases::upto(width, degree, most)
+    basis.offsets.clone()
+
+def multiply_vector(value: py::Object, width: usize, offsets: view[i64], indices: view[i64], float: py::Object, untyped: py::Object) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+    products: darray[f64] =
+        vector: darray[f64] = try PythonVectors::vector(value, float, untyped)
+        raise VectorError.Uneven if vector.count != width
+        Polynomial::monomials(vector[:], offsets, indices)
+    raise VectorError.Infinite if not Vectors::finite(products[:])
+    products
+
+export pymodule vectors:
+    class MeasuredVectors = MeasuredVectors
+    fn measure_vectors
+    fn vector_width
+    fn read_numbers
+    fn read_vector = PythonVectors::vector
+    fn keep_vectors
+    fn kept_numbers
+    fn give_rows
+    fn solve_rows
+    fn fit_slopes
+    fn fit_line
+    fn on_line
+    fn fit_affine_vectors
+    fn fit_affine
+    fn map_vector
+    fn apply_affine = AffineMaps::apply
+    fn fit_directions
+    fn cut_directions
+    fn project_vector
+    fn regression_slopes
+    fn grow_polynomials
+    fn fit_prototypes
+    fn grow_prototypes
+    fn nearest_prototype
+    fn products_fit
+    fn product_factors
+    fn product_indices
+    fn product_offsets
+    fn multiply_vector

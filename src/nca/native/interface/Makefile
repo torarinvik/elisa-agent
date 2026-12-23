@@ -7,7 +7,7 @@ $(if $(BUILD),,$(error set BUILD to a folder outside the source tree))
 $(if $(ELISA_LEARN_SOURCES),,$(error set ELISA_LEARN_SOURCES to the src folder of Elisa Learn))
 TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
-SOURCES := $(wildcard *.elisa.inc */*.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../public/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../choosing/*.elisa.inc ../learning/*.elisa.inc ../learning/*/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc ../runner/*.elisa.inc ../searches/*.elisa.inc ../teaching/*.elisa.inc ../credit/*.elisa.inc ../gaze/*.elisa.inc ../decoders/*.elisa.inc ../runtime/*.elisa.inc ../parts/*.elisa.inc ../discovery/*.elisa.inc ../relations/*.elisa.inc ../intervals/*.elisa.inc ../regions/*.elisa.inc ../features/*.elisa.inc ../policies/*.elisa.inc ../hypotheses/*.elisa.inc ../prototypes/*.elisa.inc ../acting/*.elisa.inc ../homes/*.elisa.inc)
+SOURCES := $(wildcard *.elisa.inc */*.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../public/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../choosing/*.elisa.inc ../learning/*.elisa.inc ../learning/*/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc ../runner/*.elisa.inc ../searches/*.elisa.inc ../teaching/*.elisa.inc ../credit/*.elisa.inc ../gaze/*.elisa.inc ../decoders/*.elisa.inc ../runtime/*.elisa.inc ../parts/*.elisa.inc ../discovery/*.elisa.inc ../relations/*.elisa.inc ../intervals/*.elisa.inc ../regions/*.elisa.inc ../features/*.elisa.inc ../policies/*.elisa.inc ../hypotheses/*.elisa.inc ../prototypes/*.elisa.inc ../vectors/*.elisa.inc ../acting/*.elisa.inc ../homes/*.elisa.inc)
 vpath elisa_agent_%.elisa $(sort $(dir $(wildcard */*.elisa)))
 SYSTEM := $(shell uname -s 2>/dev/null)
 PARTS := planning decoding causes choosing retention batches blocks searches runs judging gating agreements discovery acting homes
@@ -41,7 +41,7 @@ $(LIBRARY): $(OBJECTS)
 
 PROGRAMS := $(addprefix $(BUILD)/,consumer memory records histories packages learner inquiry relevance correspondence scene programs agent plans follow goals planner decoding causes choosing retention batches blocks)
 PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders runs judging gating parts machines agreements discovery)
-PROGRAMS += $(addprefix $(BUILD)/,amending relations probes intervals regions features policies hypotheses prototypes acquiring acting branches ways thinking homes)
+PROGRAMS += $(addprefix $(BUILD)/,amending relations probes intervals regions features policies hypotheses prototypes vectors acquiring acting branches ways thinking homes)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -115,6 +115,7 @@ test: library command $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/policies"
 	"$(BUILD)/hypotheses"
 	"$(BUILD)/prototypes"
+	"$(BUILD)/vectors"
 	"$(BUILD)/acquiring"
 	"$(BUILD)/acting"
 	"$(BUILD)/branches"

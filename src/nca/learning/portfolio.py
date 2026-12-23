@@ -15,7 +15,6 @@ from typing import Any
 from nca import native
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
-from nca.learning.references import subjects as reference
 from nca.retention.acquisition import Ranked
 from nca.runtime import UnresolvedRequest
 
@@ -59,26 +58,15 @@ class Portfolio:
         self.last, self.chosen, self.tried = {}, None, []
         fit_keys, fit_labels = list(keys), list(labels)
         del fit_keys[::_EVERY], fit_labels[::_EVERY]
-        modules: list[Module | None] = [None] * len(self.learners)
-
-        def answer(learner: int, case: int) -> int:
-            """Whether a learner made a module, or with a case whether that module is right on it."""
-            try:
-                if case < 0:
-                    modules[learner] = self.learners[learner][1](contract, fit_keys, fit_labels)
-                    return modules[learner] is not None
-                module, key = modules[learner], keys[case]
-                assert module is not None
-                value = invoke_scoped(module, key) if len(contract.inputs) == 1 else invoke_scoped(module, *key)
-                return bool(self.agree(value, labels[case]))
-            except FAILURES:
-                return 0
         scores = array("q", [-1] * len(self.learners))
-        kernel: Any = native.load("searches") or reference
+        names, learners = zip(*self.learners, strict=True)
+        # In the order in which the kernel reads it (`RankingHeld`).
+        caller = (learners, (contract, fit_keys, fit_labels), [None] * len(self.learners), tuple(keys),
+                  tuple(labels), len(contract.inputs) != 1, invoke_scoped, self.agree, FAILURES)
         try:
-            order = kernel.rank_learners(len(self.learners), len(keys), _EVERY, scores, answer)
+            order = native.required("searches").rank_learners(len(self.learners), len(keys), _EVERY, scores, caller)
         finally:
-            self.last = {name: score for (name, _), score in zip(self.learners, scores, strict=True) if score >= 0}
+            self.last = {name: score for name, score in zip(names, scores, strict=True) if score >= 0}
 
         def builder(name: str) -> Callable[[], Module | None]:
             def build() -> Module | None:
@@ -89,4 +77,4 @@ class Portfolio:
                 except FAILURES:
                     return None
             return build
-        return Ranked(tuple(builder(self.learners[learner][0]) for learner in order))
+        return Ranked(tuple(builder(names[learner]) for learner in order))

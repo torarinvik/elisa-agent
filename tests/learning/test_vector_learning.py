@@ -1,9 +1,9 @@
 """Vector bridges preserve nominal interfaces and generalize coordinate mixing."""
 
 from array import array
-from collections.abc import Iterator
 from itertools import chain
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -13,8 +13,8 @@ from nca.objects import Store
 from nca.packages import install
 from nca.learning.vector import AffineFitting, VectorAffineAdapter, fit_vector_affine, vector_affine_object
 
-# Least squares are fitted only by the native episodes kernel.
-pytestmark = pytest.mark.skipif(native.load("episodes") is None, reason="needs the native episodes kernel")
+# Least squares are fitted only by the native vectors kernel.
+pytestmark = pytest.mark.skipif(native.load("vectors") is None, reason="needs the native vectors kernel")
 
 
 @pytest.mark.parametrize("inputs,outputs", [(0, 0), (0, 1), (1, 1), (2, 3), (4, 2), (2, 0)])
@@ -52,37 +52,24 @@ def test_invalid_data_and_rank_deficiency() -> None:
     assert model.invoke((2.0,)) == pytest.approx((2.0,))
 
 
-def test_bulk_tuple_fit_preserves_the_observation_contract(monkeypatch: pytest.MonkeyPatch) -> None:
-    kernel = native.load("episodes")
-    pack = getattr(kernel, "pack_affine_examples", None)
-    if pack is None:
-        pytest.skip("needs the bulk affine row encoder")
-    packed: list[bool] = []
-
-    def record(*args: object) -> bool:
-        result = bool(pack(*args))
-        packed.append(result)
-        return result
-
-    class Reversed(tuple[float, ...]):
-        def __iter__(self) -> Iterator[float]:
-            return reversed(self[:])
+def test_vectors_are_tuples_of_exact_floats() -> None:
+    class Pair(NamedTuple):
+        first: float
+        second: float
 
     class FloatSubclass(float):
         def __float__(self) -> float:
             pytest.fail("an observation must be an exact float")
 
-    monkeypatch.setattr(kernel, "pack_affine_examples", record)
     contract = Contract(("source",), "target")
     labels = [(1.0,), (3.0,), (4.0,)]
     keys = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
     exact = fit_vector_affine(contract, keys, labels, cost=1)
-    custom = fit_vector_affine(contract, [keys[0], Reversed((0.0, 1.0)), keys[2]], labels, cost=1)
-    assert exact.rows() == custom.rows()
-    assert exact.invoke((1.0, 1.0)) == pytest.approx((6.0,))
+    named = fit_vector_affine(contract, [keys[0], Pair(1.0, 0.0), keys[2]], labels, cost=1)
+    assert exact.rows() == named.rows()
+    assert exact.invoke((1.0, 1.0)) == exact.invoke(Pair(1.0, 1.0)) == pytest.approx((6.0,))
     with pytest.raises(ValueError, match="finite floats"):
         fit_vector_affine(contract, keys, [labels[0], (FloatSubclass(3.0),), labels[2]], cost=1)
-    assert packed == [True, False, False]
 
 
 def test_typed_bridge_uses_teacher_only_during_training() -> None:

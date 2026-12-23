@@ -2559,79 +2559,36 @@ retains the conservative interval certificate. A negative certificate
 does not imply an exact tie. Agreement with the Python distance and
 mean reference is tested numerically.
 
-At the Python boundary, Stage1's `std:python_rows.elisa` copies a list or
-tuple of fixed-width float tuples into a private FP64 buffer. Invalid
-rows abort the fit before Learn sees the buffer. This path requires
-rebuilding the prototype extension with a compiler that exports
-`PythonRows::copy`. Elisa callers pass views directly to Learn.
+At the Python boundary the kernel `vectors` asks the measurement for each
+case, reads what it gives through a static handler and refuses vectors of
+different lengths or numbers that are not finite. Where a measurement
+declares that it has no effects, its vectors are kept for the call and
+each case is measured once; otherwise it is asked again where a fit needs
+the vectors once more. Nothing is kept from one call to the next. Elisa
+and C callers pass their own measurement or vectors.
 
-`learning.acquisition:prototype_fit` measures one group of 1,024 rows of
-eight values, four centers and up to three refinement steps.
-`learning.acquisition:centroid_fit` measures the single mean. Both charge
-`pack_matrix` to the host. Their `prototype_packed` and `centroid_packed`
-counterparts use FP64 buffers directly. These controls measure group
-fitting only. They exclude upstream measurement calls and label grouping.
+The training controls of `vectors` are below. What the host does itself,
+which is to measure a case or to read tuples of numbers, is charged to it.
 
-`learning.acquisition:scalar_fit` and `learning.acquisition:scalar_packed`
-fit the same 4,096 scalar pairs through `episodes.scalar_regression`.
-Both solve again and construct a fresh adapter on every fit. For immutable
-unary contracts and built-in float costs, Agent caches up to 128 canonical
-contract prefixes and 128 immutable manifests. Manifest keys include the
-contract and exact FP64 bytes of the slope, offset and cost to distinguish
-signed zeros. Other cases use the general canonical encoder.
-`learning.acquisition:scalar_changing` cycles through 256 packed target
-columns with different offsets to measure the cost of new identities.
-The binding retains one idle workspace for a single row count. Each fit
-takes exclusive use, including during nested calls. A successful native
-solve can retain validated built-in float tuples and their FP64 input
-columns by identity. Strong references prevent identity reuse. The least
-recently used column supplies space on eviction. The total feature budget
-is 65,536 rows across at most 128 columns. With target and scratch buffers
-this uses at most 1.5 MiB of numeric columns, plus tuple objects, their
-floats and bookkeeping. Larger fits still run without retention.
-Changing row count drops the saved columns. Lists are copied on every
-fit into one reusable slot within the same budget. If full, the workspace
-evicts only its least recently used tuple to obtain this slot. The next
-tuple miss can reclaim it. Targets are read on every fit. Caller-owned
-packed inputs are borrowed for the call and never retained. They do not
-evict same-sized tuple columns, even when the targets require copying.
+| Control of `learning.acquisition` | Work | Charged to the host |
+| --- | --- | --- |
+| `prototype_fit`, `centroid_fit` | 1,024 rows of eight values, four centers or one, with the measuring | `measure_vectors` |
+| `prototype_kept`, `centroid_kept` | the same from vectors measured before | |
+| `scalar_fit` | a line through 4,096 pairs given as tuples | `read_numbers`, twice |
+| `scalar_mixed` | the same with packed inputs | `read_numbers` |
+| `scalar_packed` | the same with both packed | |
+| `scalar_changing` | the same over 256 target columns, each of which gives another identity | |
+| `vector_fit` | a map from eight numbers to four, 256 examples given as tuples | `keep_vectors`, twice |
+| `packed_fit`, `applying` | the same packed, and 4,096 packed vectors mapped | |
+| `centered_projection` | slopes from 4,096 measured vectors of eight numbers | `read_numbers`, `measure_vectors` |
+| `packed_projection` | the same from packed vectors | |
+| `polynomial_snapshots` | growing products of two numbers, with the measuring | `read_numbers`, `measure_vectors` |
 
-The CPU gate charges both copy entries to the host. After warmup,
-`scalar_fit`, `scalar_feedback` (alternating target tuples) and
-`scalar_replaced` (alternating both tuples) require one `pack_feedback`
-and zero `pack_scalar_examples` calls per fit. `scalar_rotating` cycles
-32 distinct batches, twice the 16 columns that fit at this size, and
-requires a full pair copy on every call. `scalar_mixed` uses packed
-inputs and copies the tuple targets every time. `scalar_interleaved`
-alternates tuple and packed inputs with changing targets and requires
-only the target copy on every warmed call. Each workload solves
-again on 4,096 pairs. Learn owns
-the centered statistics, constant-input rule and numeric checks. Agent
-owns the interface contract, declared cost and persisted identity.
-With native kernels disabled, `fit_affine` uses a Python reference for
-verification. This path cannot satisfy the native CPU gate.
-
-`learning.acquisition:vector_fit --kernel episodes --entry fit_affine`
-acquires a vector interface (§36.19) from 256 examples of eight inputs and
-four outputs, as `fit_vector_affine` is called with tuples.
-`pack_affine_examples` checks exact tuple rows and finite, exact floats
-and packs both columns in one call. Custom sequences and tuple subclasses
-use the Python observation rules. The CPU control charges the entire packing
-call to the host because it reads Python objects. `PythonRows::matrix`
-checks the row count independently of the column count, including for
-empty vectors. Centered regression pairs a matrix with one scalar column.
-Tuple and packed fits must each pass the CPU gate independently.
-Snapshot capture uses a static handler to distinguish exact tuples from
-observations requiring normalization. It borrows the type through
-`Py_TYPE` when available and otherwise releases the owned result of
-`PyObject_Type`. It copies and checks each observation before requesting
-another, preserving callback order and snapshot semantics. Reuse requires
-a slot-free source with a known empty effect declaration. The host checks
-the contract and effects before each measurement and after the last
-one, even with unrestricted host grants. A change aborts the fit.
-`learning.acquisition:polynomial_snapshots` charges both `pack_feedback`
-and `capture_regression_examples` to the host. It includes every Python
-measurement, unlike the separate packed-observation control.
+Every fit solves again. An adapter's manifest, whose name digests its
+numbers, is made when first read, so a candidate that is never installed is
+never digested. A proposal costs 10 to 40 µs beside the kernel for its
+encoders and their manifests, whatever the number of cases, which is most
+of the time of a proposal from few cases.
 
 For a deterministic unary measurement with an equivalent prepared graph,
 `PolynomialRegressionFitting.fit_graph_rows` accepts a list or tuple of
@@ -2649,18 +2606,6 @@ The `polynomial_graph_rows` control charges `pack_unary_examples` in full
 to the host and requires one fused graph and fitting call. The matched
 `polynomial_graph_callbacks` control runs the Python measurement on each
 row. Both are gated alongside the prepacked `polynomial_graph` control.
-
-`learning.acquisition:centered_projection --kernel episodes --entry
-centered_regression` fits from 4,096 tuples of eight inputs with scalar
-feedback. `learning.acquisition:packed_projection` independently checks
-the same fit from packed observations.
-`learning.acquisition:packed_fit` fits the same examples
-packed through an `AffineFitting` reused from fit to fit, as a loop proposing
-candidates does: 0.12 ms a batch, 0.51–0.60%. An adapter's manifest, whose
-name digests its weights, is made when first read, so a candidate that is
-never installed is never digested. `learning.acquisition:applying --entry
-apply_affine` maps 4,096 packed vectors a crossing with a fitted interface:
-0.071 ms a batch, 0.39–0.44%. Neither the fit nor the map uses NumPy.
 
 For the planner run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads prices routes 'plans for native'`.
 Each batch checks every answer against routes and prices worked out before.
@@ -4308,8 +4253,11 @@ strict floating-point compilation for conservative numeric bounds.
 | `decoding.elisa` | `decoding`, `prefix`: format, band and cursor operations |
 | `partition.elisa` | `partition.PartitionCursor`: selected/alternative path mass |
 | `stats.elisa` | `stats`, `retention.sampled`: count tails, confidence limits and sample sizing (its bounds, `learning/bounds.elisa.inc`, are shared with `episodes.elisa`) |
-| `polynomial.elisa` | `learning.polynomial`: supplied polynomial feature evaluation |
-| `prototypes.elisa` | `learning.projections`: Learn prototype fitting, nearest selection and interval certification |
+| `vectors.elisa` | `learning.projections`, `learning.polynomial`, `learning.vector`, `learning.affine`, `learning.numeric`: cases measured as vectors, and the directions, cuts, products, slopes, prototypes, lines and affine maps learned from them |
+| `stored_values.elisa` | `value_codec`: values in the form in which they are stored, and the order of a table's entries |
+| `discovery.elisa` | `learning.discovery`, `learning.interfaces`: trees, corrections, choices among experts, bridges, heads, companions, quotients and the states of trees as a type |
+| `choosing.elisa` | `choosing`, `exploring`: keys, the order of asking, offers weighed, the allowance for exploring and what to practise |
+| `hypotheses.elisa` | `exploring.hypotheses`: hypotheses and their entries, and the tests worth making. Python's equal values are one; `hypotheses/written.elisa.inc` numbers values for Elisa and C by what they are written as |
 | `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
 | `results.elisa` | `cache.ResultCache`: which results of pure experts are kept within a limit, how often one is checked and which experts are refuted (§28.5, §32.3) |
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |
@@ -4329,12 +4277,12 @@ strict floating-point compilation for conservative numeric bounds.
 | `planner.elisa` | `planner.route_planner.RoutePlanner`: shallow, stable, cheapest and undominated routes, one at a time or in batches, gaps, connectors, calls of a named module and requests that evidence allows, over a growing library; `planner.graph_witness.MapPlanner`: plans for `episodes.elisa` |
 | `planning.elisa` | `planner.inverse`: goals and preferences from observed moves; `planner.agency`: meaningful choice; `evidence.risk`: charges of routes |
 | `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
-| `episodes.elisa` (`least_squares`) | `learning.numeric.least_squares`: least squares of least norm by Elisa Learn's Jacobi decomposition, with NumPy's `lstsq` cutoff; `tests/native/test_native_least_squares.py` checks ranks and solutions against `lstsq` |
-| `episodes.elisa` (`centered_regression`, `pack_regression_examples`, `pack_feedback`, `capture_regression_examples`) | Regression and polynomial projection fitting use Elisa Learn’s centered least-squares solver. It centers packed inputs and feedback under strict floating-point evaluation, preserves the least-norm cutoff, and checks finite results. `FloatRows` packs finite tuple observations and scalar feedback in one host boundary shared with affine training. When polynomial fitting reuses observations, a static handler consumes scoped measurement results and validates each row before requesting the next. Tuple subclasses use the Python normalization rules. The CPU gate charges feedback packing and callback capture to the host. The packed Python API borrows FP64 buffers, and native callers can call `LeastSquares::solve_centered` directly. |
+| `vectors.elisa` (`solve_rows`) | `learning.numeric.least_squares`: least squares of least norm by Elisa Learn's Jacobi decomposition, with NumPy's `lstsq` cutoff; `tests/native/test_native_least_squares.py` checks ranks and solutions against `lstsq` |
+| `vectors.elisa` (`fit_slopes`, `grow_polynomials`) | Regression and polynomial projection fitting use Elisa Learn’s centered least-squares solver. It centers inputs and feedback under strict floating-point evaluation, preserves the least-norm cutoff, and checks finite results. A static handler asks a Python measurement for each case. Packed inputs are borrowed, and native callers use `Regressions` or call `LeastSquares::solve_centered` directly. |
 | `learning/polynomial_fit.elisa.inc` (`grow_polynomial_projections`) | The snapshot-reusing path packs observations once. Elisa extends the complete basis in degree and coordinate order, fits its centered slopes, and decides when to stop under the tolerance and term budget. The native residual uses the same rounded products, sum and offset as the scalar path. One crossing returns the degrees and nonzero directions for proposal declaration. Standalone Elisa callers use the same growth function. The Python API `fit_polynomial_regression_packed` builds proposals and preserves the source expert for inference. `PolynomialRegressionFitting` reuses the Python declarations across fits of one measurement schema. |
 | `learning/polynomial_fit.elisa.inc` (`project_polynomial_rows`) | `ProjectionEncoder.project_polynomial_packed` applies the learned direction to packed FP64 rows from its source measurement. Elisa reuses one monomial row and one compensated summation workspace. It publishes the scores only after all rows succeed. The caller supplies the observations and owns the output buffer. |
 | `learning/observations.elisa.inc` (`GraphObservations`) | `learning.observations.GraphFloatRows` turns a prepared graph’s native outputs into reusable FP64 training rows. Its caller specifies the little-endian encoding for the graph’s output type. The Elisa reader checks stride, row lengths and finite values. `fit_graph_regression_projection` and `PolynomialRegressionFitting.fit_graph` check that the graph’s declared types match the inference measurement and that feedback covers the batch. For ordinary and mapped prepared tapes with an owned FP64 target array, Elisa executes the tape, decodes its rows and fits the centered or polynomial projection in a single call. Static execution handlers select the graph interpreter and share the decoder, solver and graph-result access after a decode or fit failure. |
-| `learning/affine.elisa.inc` (`fit_affine`, `apply_affine`) | `learning.vector`: affine maps fitted to packed examples by the same decomposition with a column of ones, and applied a batch of vectors at a time with Elisa Learn's `Linear::multiply`; numbers that are not finite are refused in Elisa |
+| `vectors/affine.elisa.inc` (`fit_affine_vectors`, `fit_affine`, `map_vector`, `apply_affine`) | `learning.vector`: affine maps fitted to packed examples by the same decomposition with a column of ones, and applied a batch of vectors at a time with Elisa Learn's `Linear::multiply`; numbers that are not finite are refused in Elisa |
 | `intervals.elisa` (`fit_cut`, `fit_intervals`), and Learn `estimation/partitions.elisa` via `episodes.elisa` (`fit_regions`) for packed columns | `learning.numeric`: the best cut of ordered, labelled measurements and their greedy refinement into intervals (§36.13, §36.14), ranked by purity where asked; Elisa asks a caller's own tie score, placement or measurement through static handlers. `tests/native/test_native_partitions.py` compares both with the Python reference that the tests keep. A fit of 16,384 observations into eight intervals takes 2.2 ms packed and 3.3 ms from tuples (168 ms in the reference); `learning.partitions:refining` reports 0.07–0.10% outside Elisa |
 | `learning/version_space.elisa.inc` (`version_fit`, `version_predict`, `version_question`, `behaviour_classes`, `version_narrow`) | `learning.version_space.NativeVersionSpace`: a version space whose hypotheses are native experts. Fitting keeps those that answer every observation with exactly its label, a batch of cases is answered only where every kept hypothesis gives the same bytes (`NCA.unanimous_answer_correct` is the model theorem; the kernel is tested, not proved, against it), and a question is the case whose commonest answer the fewest give. `tests/native/test_native_version_space.py` compares it with the Python `VersionSpace` over Python twins of the test experts on 200 random families, call counts included. Behaviour classes group the kept hypotheses by their answers on a pool and keep each class's first member, and narrowing reads a goal's labelled cases until at most one hypothesis stays consistent, then takes the earliest of family order (Theorems 50.10 and 50.11, `NCA.narrowing_keeps_consistent` and `NCA.earliest_alike`, are about the model `narrowCases`; the kernel is tested against `BehaviourTable` on 100 random families, labels read and evaluations included). `learning.version_space:answering` reports 0.52–0.79% outside Elisa, `fitting` 0.64–0.98%, `classifying` 0.24–0.33% and `narrowing` 0.50–0.64% (16,384 cases; three hypotheses, or eight for classes and narrowing; one answering sample of ten read 1.16%) |
 | `learning/witness_search.elisa.inc`, `learning/slot_witness.elisa.inc`, `learning/witness_rounds.elisa.inc`, `learning/enumeration.elisa.inc` (`search_witnesses`, `fit_witnesses`, `enumerate_routes`) | `learning.native_search`: `propose`'s witness search over ground rules ([§20](theory/foundations/20-higher-order-experts-and-budgeted-requests.md)), with argument hints (scope inputs, then constant rules' values, uncharged) and experts with one slot, which decompose through `nca_slot_witness_v1` and are checked by running the route, slots answered through a `SlotCalls` frame; a bottom-up enumeration over experts without slots is the fallback for goals no rule solves. Graph execution and witness search share the static `ExpertPorts` handlers for ABI 2 and ABI 3. Only the slot handler passes the frame. Search packs arguments and checks result lengths once for both handlers. ABI 2 accepts an empty answer, while ABI 3 requires a nonempty one. `fit_witnesses` runs `fit_witness`'s deepening rounds under one work limit a target, charging expansions, hint values (once a scope) and fallback work, and not repeating a failed fallback with no more work; unlike Python it charges nothing for a witness's progress or a route's check. Many targets go in one call; experts step and decompose through their own native libraries, values are opaque bytes. No theorem covers these kernels; they are tested, not proved: nca-standard-experts compares the witness search with `propose` (171 cases, map, map-with and fold routes with hints among them) and nca-structural-experts compares the enumeration with `fit` on routes and work counts and the combined search with `propose` plus a `fit` fallback, and the rounds with `fit_witness` where no limit binds (80 cases). Sustained batches spend 0.01% (witness), 0.067% (enumeration), 0.008% (combined), 0.010–0.24% (slot experts with hints) and 0.4% (rounds) outside Elisa. Each target's search runs in its own region, so a call's peak memory does not grow with its number of targets (241 MB for 1 or 217 depth-3 targets). A query witness (`learning/queried_witness.elisa.inc`) asks for the goal's answers while it decomposes, through `nca_query_witness_v2`; the search answers from what the oracle said before, then from the oracle within the label limit, as `QuerySession` does |

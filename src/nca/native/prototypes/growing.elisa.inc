@@ -224,6 +224,21 @@ module PrototypeGrowing:
             labels.len > 0 and values.len == labels.len * width and categories > 0 and categories <= labels.len.i64() and not (any label in labels where label < 0 or label >= categories) and limits.of_category > 0 and limits.of_all > 0 and limits.wrong >= 0 and limits.steps >= 0 and limits.trials >= 0
 
     public:
+        # The prototypes of each category by itself, at most `allowance` for one, one after another.
+        def of_each(values: view[f64], width: usize, labels: view[i64], categories: i64, allowance: i64, steps: i64) -> darray[f64] error[GrowthError] can[Memory.Allocate, Abort.Panic]:
+            raise GrowthError.Malformed if width == 0 or values.len != labels.len * width or allowance < 1 or steps < 0
+            raise GrowthError.Malformed if (any label in labels where label < 0 or label >= categories) or not every_one(labels, categories)
+            cases: GroupedCases = grouped(values, width, labels, categories)
+            for category in 0..<categories |prototypes: darray[f64] = []| -> prototypes:
+                centers: darray[f64] = try fitted(cases.values[cases.starts[category].usize() * width:cases.starts[category + 1].usize() * width], width, allowance, steps)
+                prototypes.extend(centers[:])
+
+        # Prototypes without those that are like an earlier one.
+        def distinct(prototypes: view[f64], width: usize) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            requires width > 0
+            for one in 0..<prototypes.len / width |kept: darray[f64] = []| -> kept:
+                add_new(&kept, 0, prototypes[one * width:(one + 1) * width], width)
+
         # Grows prototypes of cases, a row of `width` numbers each, whose categories are numbered in the order in which they
         # come.
         def grown(values: view[f64], width: usize, labels: view[i64], categories: i64, limits: GrowthLimits&) -> PrototypeGrowth error[GrowthError] can[Memory.Allocate, Abort.Panic]:

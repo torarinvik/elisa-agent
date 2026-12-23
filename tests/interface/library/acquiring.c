@@ -1,4 +1,4 @@
-/* Acquiring bridges, heads, companions and quotients through elisa_agent_discovery.h alone. */
+/* Acquiring bridges, heads, companions, quotients and states of trees through elisa_agent_discovery.h alone. */
 #include <stdint.h>
 #include <string.h>
 
@@ -142,10 +142,37 @@ static void quotients(void) {
     ANSWERS(SHAPE, elisa_agent_quotient_fit(keys, 11, labels, 11, (const uint8_t *)written, 25, ends, 3, codes, 2, &fallback, 1, digest, 32));
 }
 
+static void states(void) {
+    /* Two nodes with the same labels in another order, and one with fewer. */
+    const char *written = "\"b\"\"a\"\"b\"" "\"b\"\"b\"\"a\"" "\"a\"\"a\"", *target = "\"answer\"";
+    const char *expected = "{\"format\":\"empirical-node-counts-v1\",\"states\":["
+                           "{\"chosen\":\"a\",\"counts\":[[\"a\",2]]},{\"chosen\":\"b\",\"counts\":[[\"a\",1],[\"b\",30]]}"
+                           "],\"target\":\"answer\"}";
+    const int64_t ends[] = {3, 6, 9, 12, 15, 18, 21, 24};
+    int64_t counts[] = {0, 1, 30, 0, 30, 1, 0, 2}, nodes[] = {3, 6, 8}, codes[3], sizes[2];
+    uint8_t meaning[256];
+#define CODE(ROOM) elisa_agent_tree_states((const uint8_t *)written, 24, ends, 8, counts, 8, nodes, 3, (const uint8_t *)target, 8, codes, 3, \
+                                           meaning, ROOM, sizes, 2)
+    ANSWERS(SMALL, CODE(10));
+    REQUIRE(sizes[0] == 2 && sizes[1] == (int64_t)strlen(expected));
+    ANSWERS(0, CODE(sizeof meaning));
+    REQUIRE(codes[0] == 1 && codes[1] == 1 && codes[2] == 0 && !memcmp(meaning, expected, strlen(expected)));
+    counts[1] = -1;
+    ANSWERS(MALFORMED, CODE(sizeof meaning));
+    counts[1] = 1;
+    nodes[0] = 0;
+    ANSWERS(MALFORMED, CODE(sizeof meaning));
+    nodes[0] = 6;
+    ANSWERS(MALFORMED, CODE(sizeof meaning));
+    ANSWERS(SHAPE, elisa_agent_tree_states((const uint8_t *)written, 24, ends, 8, counts, 7, nodes, 3, (const uint8_t *)target, 8, codes, 3,
+                                           meaning, sizeof meaning, sizes, 2));
+}
+
 int main(void) {
     bridges();
     heads();
     companions();
     quotients();
+    states();
     return 0;
 }
