@@ -89,12 +89,16 @@ export pymodule decoding:
     fn state_temperature
     fn rung_temperature
     fn rung_temperatures
+    fn rung_claim
+    fn claimed_rung
     fn rung_read
     fn observed_logs
     fn rung_shares
     fn rung_shares_f32
     fn rung_log_shares_f32
     fn rung_risks
+    fn rung_own_risks
+    fn rung_own_risks_f32
     fn rung_risk
     fn shares_back
     fn risks_back

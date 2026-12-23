@@ -25,6 +25,10 @@ module PythonCalls:
             raise NumberingError.Raised if PyTuple_SetItem(made, 0, first) != 0 or PyTuple_SetItem(made, 1, second) != 0
             made
 
+        # A tuple of the values of another from a place to before another, which is the caller's to let go.
+        def sliced(values: py::Object, first: i64, end: i64) -> py::Object error[NumberingError]:
+            get PyTuple_GetSlice(values, first.isize(), end.isize()) else raise NumberingError.Raised
+
         # Whether two values are equal, as Python says it.
         def equality(first: py::Object, second: py::Object) -> py::Object error[NumberingError]:
             get PyObject_RichCompare(first, second, Equal) else raise NumberingError.Raised

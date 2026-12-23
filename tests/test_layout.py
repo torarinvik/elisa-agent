@@ -127,7 +127,7 @@ include "plain.elisa"
 
 
 def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:
-    from nca.native import ABI, LEARN_INTERFACES
+    from nca.native import ABI, LEARN_INTERFACES, PUBLIC
 
     external = set()
     roots = (PACKAGE, ROOT / "tests", ROOT / "benchmarks")
@@ -147,14 +147,18 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
             if name.startswith(("./", "../")):
                 target = (path.parent / name).resolve()
                 assert target.is_file() and (target.is_relative_to(PACKAGE) or target.is_relative_to(root)), (path, name)
+                # What packages include brings nothing of the core with it that is not public itself.
+                if path.parent in (ABI, PUBLIC):
+                    assert target.parent in (ABI, PUBLIC), (path, name)
                 pending.add(target)
             else:
-                if root != PACKAGE and name in {"expert_abi.elisa", "expert_requests.elisa"}:
-                    assert (ABI / name).is_file() and not (path.parent / name).exists(), (path, name)
+                offered = [folder / name for folder in (ABI, PUBLIC) if (folder / name).is_file()]
+                if root != PACKAGE and offered:
+                    assert len(offered) == 1 and not (path.parent / name).exists(), (path, name)
                     continue
                 assert name in LEARN_INTERFACES, (path, name)
-                # Both search locations precede the public Learn source directory.
-                for folder in (path.parent, ABI):
+                # These search locations precede the public Learn source directory.
+                for folder in (path.parent, ABI, PUBLIC):
                     assert not (folder / name).exists(), (path, "shadows Learn", folder / name)
                 if root == PACKAGE:
                     external.add(name)

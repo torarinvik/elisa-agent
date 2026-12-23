@@ -16,7 +16,7 @@ from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass
 from typing import Final, Protocol
 
-from nca.evidence.reference import kernel
+from nca.native import required
 
 
 class Explanation(Protocol):
@@ -83,7 +83,7 @@ class Explanations:
         self.named: dict[Hashable, Explanation] = given
         # The kernel weighs places: the open explanation's first, then the named in the order they came.
         self._names: list[Hashable] = [OPEN, *given]
-        self._kernel = kernel()
+        self._kernel = required("stats")
         self._weighed = self._kernel.open_explanations(share, array("d", [
             math.log(weight) if weight > 0.0 else -math.inf for weight in (start, *map(weights.__getitem__, given))]))
 

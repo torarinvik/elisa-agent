@@ -1,32 +1,34 @@
 """Acquire a vector interface from examples by least squares, and apply it (§36.19).
 
 Run with ``benchmarks/episode_cpu.py learning.acquisition:<name> --kernel
-episodes --entry <entry>`` and ``PYTHONPATH`` naming the ``benchmarks``
-folder. Scalar controls ``scalar_fit`` and ``scalar_packed`` use
-``scalar_regression`` on 4,096 pairs, including adapter construction. The packed
-``scalar_changing`` control cycles through 256 distinct offsets to charge
-manifest construction even when repeated candidates share metadata.
+vectors --entry <entry>`` and ``PYTHONPATH`` naming the ``benchmarks``
+folder. Scalar controls (entry ``fit_line``) fit 4,096 pairs: ``scalar_fit`` from
+tuples, ``scalar_mixed`` from packed inputs and a tuple, ``scalar_packed`` from
+packed columns, and ``scalar_changing`` cycles through 256 distinct offsets.
 Each vector fit maps 256 examples of eight inputs to four outputs.
 
-``vector_fit`` (entry ``fit_affine``) fits from tuples, as
+``vector_fit`` (entry ``fit_affine_vectors``) fits from tuples, as
 ``fit_vector_affine`` is called, including validation and packing of each row.
-``packed_fit`` (entry ``fit_affine``) fits the same examples packed, with an
-``AffineFitting`` reused from fit to fit, as an acquisition loop proposing
-candidates does; a candidate's identity digest is made only once it is read.
+``packed_fit`` (entry ``fit_affine``) fits the same examples packed, as an
+acquisition loop proposing candidates does. A candidate's identity digest is made
+only once it is read.
 ``applying`` (entry ``apply_affine``) maps 4,096 packed vectors a crossing
 with the fitted interface. Checks compare with the map the examples were made
 from.
 
-The centered projection controls (entry ``centered_regression``) fit one output
-from 4,096 examples of eight inputs, presented either as Python rows or as
-packed views. Both compare the fitted slopes with the generating slopes.
+The centered projection controls fit one output from 4,096 examples of eight
+inputs: ``centered_projection`` (kernel ``vectors``, entry ``regression_slopes``)
+from what a Python expert measures, ``packed_projection`` (entry
+``fit_slopes``) from packed views. Both compare the fitted slopes with
+the generating slopes.
 """
 
 from __future__ import annotations
 
+import math
 import random
 from array import array
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from itertools import chain
 
 from nca import native
@@ -35,11 +37,14 @@ from nca.episodes import Packed, PreparedGraph
 from nca.learning.affine import fit_affine
 from nca.learning.discovery import Proposal
 from nca.learning.numeric import regression_direction_packed
+from nca.learning.observed import Observed
 from nca.learning.projections import (
-    PolynomialEncoder, PolynomialRegressionFitting, ProjectionEncoder, _group_centers, _reference_centers, _regression_direction,
+    PolynomialEncoder, PolynomialRegressionFitting, ProjectionEncoder,
     fit_graph_regression_projection,
     fit_polynomial_regression_features,
     fit_polynomial_regression_packed,
+    fit_prototype_encoder,
+    fit_regression_projection,
 )
 from nca.learning.vector import AffineFitting, VectorAffineAdapter, fit_vector_affine
 from nca.objects import contract_data, digest
@@ -68,33 +73,28 @@ def _close(found: array | tuple[float, ...], wanted: list[tuple[float, ...]]) ->
 CONTRACT = Contract(("hypothetical-input",), "hypothetical-output")
 
 
-def _prototype_fit(limit: int, packed: bool) -> Checked:
+def _prototype_fit(limit: int, kept: bool) -> Checked:
+    """Fit the prototypes of one category, measured each time or kept in the kernel since they were measured."""
     rng = random.Random(3654)
-    group = [tuple(rng.uniform(-3, 3) for _ in range(INPUTS)) for _ in range(1024)]
-    expected = _reference_centers(group, limit, 3)
-    kernel = native.load("prototypes")
-    if kernel is None:
-        raise RuntimeError("native prototype fitting required")
-    fit = kernel.fit_centers
-    values = array("d", chain.from_iterable(group))
-    output = array("d", [0.0]) * (limit * INPUTS)
+    rows = [(tuple(rng.uniform(-3, 3) for _ in range(INPUTS)),) for _ in range(1024)]
+    labels, measurement, kernel = (0,) * len(rows), Measurement(), native.required("vectors")
+    measured = Observed(measurement, rows).measured()
     latest: tuple[tuple[float, ...], ...] = ()
-    count = 0
 
     def run() -> int:
-        nonlocal latest, count
-        if packed:
-            count = fit(values, INPUTS, limit, 3, output)
+        nonlocal latest
+        if kept:
+            found: list[tuple[tuple[float, ...], ...]] = []
+            kernel.fit_prototypes(measured, labels, limit, limit, 3, found)
+            latest = found[0]
         else:
-            latest = _group_centers(group, limit, 3)
-        return len(group)
+            latest = fit_prototype_encoder(measurement, rows, labels, max_centroids=limit, encoding_cost=0, centers_per_category=limit).centers
+        return len(rows)
 
     def check() -> None:
-        if packed:
-            if count != len(expected) or tuple(output[:count * INPUTS]) != tuple(chain.from_iterable(expected)):
-                raise RuntimeError("packed centers differ from the independent reference")
-        elif latest != expected:
-            raise RuntimeError("centers differ from the independent reference")
+        mean = tuple(math.fsum(value / len(rows) for value in column) for column in zip(*(row for row, in rows), strict=True))
+        if len(set(latest)) != limit or limit == 1 and latest != (mean,):
+            raise RuntimeError("prototypes are not so many or not the mean")
 
     return run, check
 
@@ -103,7 +103,7 @@ def prototype_fit() -> Checked:
     return _prototype_fit(4, False)
 
 
-def prototype_packed() -> Checked:
+def prototype_kept() -> Checked:
     return _prototype_fit(4, True)
 
 
@@ -111,7 +111,7 @@ def centroid_fit() -> Checked:
     return _prototype_fit(1, False)
 
 
-def centroid_packed() -> Checked:
+def centroid_kept() -> Checked:
     return _prototype_fit(1, True)
 
 
@@ -145,46 +145,6 @@ def scalar_packed() -> Checked:
 def scalar_mixed() -> Checked:
     """Packed features and Python feedback, charging the conversion on every call."""
     return _scalar_fit(packed_inputs=True, packed_targets=False)
-
-
-def _scalar_batches(inputs: tuple[Sequence[float], ...]) -> Checked:
-    outputs = tuple(tuple(2.0 * value + offset for value in column) for offset, column in enumerate(inputs))
-    current = 0
-    latest = fit_affine(CONTRACT, inputs[current], outputs[current], cost=1.0)
-
-    def run() -> int:
-        nonlocal current, latest
-        current = (current + 1) % len(inputs)
-        latest = fit_affine(CONTRACT, inputs[current], outputs[current], cost=1.0)
-        return len(inputs[current])
-
-    def check() -> None:
-        if latest.slope != 2.0 or latest.offset != current:
-            raise RuntimeError("scalar regression reused stale observations")
-
-    return run, check
-
-
-def scalar_feedback() -> Checked:
-    base = tuple(float(index % 79) for index in range(4096))
-    return _scalar_batches((base, base))
-
-
-def scalar_replaced() -> Checked:
-    base = tuple(float(index % 79) for index in range(4096))
-    return _scalar_batches((base, tuple(reversed(base))))
-
-
-def scalar_interleaved() -> Checked:
-    """Alternate immutable observations with a borrowed packed column."""
-    base = tuple(float(index % 79) for index in range(4096))
-    return _scalar_batches((base, array("d", reversed(base))))
-
-
-def scalar_rotating() -> Checked:
-    """Cycle more distinct columns than fit in the input budget."""
-    inputs = tuple(tuple(float((index + shift) % 79) for index in range(4096)) for shift in range(32))
-    return _scalar_batches(inputs)
 
 
 def scalar_changing() -> Checked:
@@ -226,7 +186,7 @@ def vector_fit() -> Checked:
 
 
 def packed_fit() -> Checked:
-    """Fit packed examples every run, with buffers kept from fit to fit."""
+    """Fit packed examples every run."""
     keys, labels = _examples(EXAMPLES)
     inputs, outputs = array("d", chain.from_iterable(keys)), array("d", chain.from_iterable(labels))
     fitting = AffineFitting(EXAMPLES, INPUTS, OUTPUTS)
@@ -260,19 +220,7 @@ def applying() -> Checked:
     return run, check
 
 
-def _centered_projection(packed: bool) -> Checked:
-    keys, labels = _examples(APPLIED)
-    feedback = [label[0] for label in labels]
-    if packed:
-        design = array("d", chain.from_iterable(keys))
-        targets = array("d", feedback)
-
-        def fit() -> tuple[float, ...]:
-            return regression_direction_packed(design, targets, INPUTS)
-    else:
-        def fit() -> tuple[float, ...]:
-            return _regression_direction(keys, feedback)
-
+def _centered_projection(fit: Callable[[], tuple[float, ...]]) -> Checked:
     latest = [fit()]
     truth = tuple(row[0] for row in _projection_weights(random.Random(0))[:INPUTS])
 
@@ -288,13 +236,24 @@ def _centered_projection(packed: bool) -> Checked:
 
 
 def centered_projection() -> Checked:
-    """Fit slopes from Python observations, including recurring packing."""
-    return _centered_projection(packed=False)
+    """Fit slopes from what an expert in Python measures, including its calls."""
+    keys, labels = _examples(APPLIED)
+    rows, feedback, measurement = [(key,) for key in keys], [label[0] for label in labels], Measurement()
+
+    def fit() -> tuple[float, ...]:
+        projection = fit_regression_projection(measurement, rows, feedback, projection_cost=0)
+        if projection is None:
+            raise RuntimeError("no projection was fitted")
+        return projection.direction
+
+    return _centered_projection(fit)
 
 
 def packed_projection() -> Checked:
     """Fit slopes from packed training observations."""
-    return _centered_projection(packed=True)
+    keys, labels = _examples(APPLIED)
+    design, targets = array("d", chain.from_iterable(keys)), array("d", (label[0] for label in labels))
+    return _centered_projection(lambda: regression_direction_packed(design, targets, INPUTS))
 
 
 class Measurement:

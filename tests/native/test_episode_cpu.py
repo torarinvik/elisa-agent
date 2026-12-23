@@ -63,7 +63,7 @@ def test_all_execution_streams_require_native_entries(monkeypatch: pytest.Monkey
         assert "native execution is disabled" in rows[0]
 
 
-def test_inquiry_rebuilds_require_native_image_selection_and_replay() -> None:
+def test_inquiry_rebuilds_require_the_native_learner() -> None:
     result = controls("inquiry rebuild")
     assert result.returncode == 1
     for provider in ("rebuilding", "rebuilding_long"):
@@ -116,17 +116,13 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     entries = [command[i + 1] for i, arg in enumerate(command) if arg == "--entry"] or [default]
     hosts = {
         "learning.acquisition:polynomial_graph_rows": ["pack_unary_examples"],
-        "learning.acquisition:polynomial_graph_callbacks": ["pack_feedback", "capture_regression_examples"],
-        "learning.acquisition:polynomial_snapshots": ["pack_feedback", "capture_regression_examples"],
-        "learning.acquisition:prototype_fit": ["pack_matrix"],
-        "learning.acquisition:centroid_fit": ["pack_matrix"],
-        "learning.acquisition:scalar_fit": ["pack_scalar_examples", "pack_feedback"],
-        "learning.acquisition:scalar_feedback": ["pack_scalar_examples", "pack_feedback"],
-        "learning.acquisition:scalar_replaced": ["pack_scalar_examples", "pack_feedback"],
-        "learning.acquisition:scalar_interleaved": ["pack_scalar_examples", "pack_feedback"],
-        "learning.acquisition:scalar_rotating": ["pack_scalar_examples"],
-        "learning.acquisition:scalar_mixed": ["pack_feedback"],
-        "learning.acquisition:centered_projection": ["pack_regression_examples"],
+        "learning.acquisition:polynomial_graph_callbacks": ["read_numbers", "measure_vectors"],
+        "learning.acquisition:polynomial_snapshots": ["read_numbers", "measure_vectors"],
+        "learning.acquisition:prototype_fit": ["measure_vectors"],
+        "learning.acquisition:centroid_fit": ["measure_vectors"],
+        "learning.acquisition:scalar_fit": ["read_numbers"],
+        "learning.acquisition:scalar_mixed": ["read_numbers"],
+        "learning.acquisition:centered_projection": ["read_numbers", "measure_vectors"],
         "planning:changing_watching": ["encode_observations"],
         "horizon:decisions": ["pack_episode", "episode_size"],
         "residency:fresh": ["encode_compact"],
@@ -136,10 +132,8 @@ def child_report(command: list[str], share: float, growth: bool | None = None) -
     rates = [int(command[i + 1]) for i, arg in enumerate(command) if arg == "--calls-per-batch"]
     calls = dict(zip(entries, rates or [1] * len(entries), strict=True))
     calls.update(dict.fromkeys(hosts, 1))
-    if provider in ("learning.acquisition:scalar_fit", "learning.acquisition:scalar_feedback",
-                    "learning.acquisition:scalar_replaced",
-                    "learning.acquisition:scalar_interleaved"):
-        calls["pack_scalar_examples"] = 0
+    if provider == "learning.acquisition:scalar_fit":
+        calls["read_numbers"] = 2
     entries.extend(hosts)
     outside_ns = round(share * 10_000_000)
     return dict(provider=provider, kernel=kernel, entry=entries if len(entries) > 1 else entries[0],
@@ -182,15 +176,16 @@ def test_suite_rejects_unverified_evidence(field: str, value: object, monkeypatc
     ("learning.testing:acquiring_packed_series", "acquire_packed_series", 8 * 16_384),
     ("learning.testing:streamed_certifying", "loss_tests", 4 * 16_384),
     ("learning.testing:sustained_evaluating", "score", 16_384),
-    ("learning.inquiry:replaying_histories", "relevance_replay", 64 * 64),
-    ("learning.inquiry:choosing_histories_narrow", "relevance_choices", 64 * 64),
-    ("learning.inquiry:costing", "image_set_costs", 20),
-    ("learning.inquiry:judging", "inquire", 400),
+    ("learning.inquiry:replaying_histories", "replayed_votes", 64 * 64),
+    ("learning.inquiry:choosing_histories_narrow", "replayed_choices", 64 * 64),
+    ("learning.inquiry:costing", "costs", 20),
+    ("learning.inquiry:judging", "run", 400),
 ])
 def test_fixed_case_evidence(provider: str, entry: str, cases: int) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     suite = runpy.run_path(str(script))
-    args = [provider, "--kernel", "episodes", "--entry", entry]
+    kernel = next(kernel for _, listed, kernel, *_ in suite["WORKLOADS"] if listed == provider)
+    args = [provider, "--kernel", kernel, "--entry", entry]
     plan = suite["_plan"](argparse.ArgumentParser(add_help=False), args)
     report = child_report([sys.executable, str(script), *args, "--cpu-budget", "10"], 0.5)
     for sample in report["samples"]:
@@ -298,11 +293,7 @@ def test_every_other_form_names_a_native_control() -> None:
     conversions = module["CONVERSIONS"]
     assert set(conversions) == {
         "learning.acquisition:prototype_fit", "learning.acquisition:centroid_fit",
-        "learning.acquisition:scalar_fit", "learning.acquisition:scalar_feedback",
-        "learning.acquisition:scalar_replaced",
-        "learning.acquisition:scalar_interleaved",
-        "learning.acquisition:scalar_rotating",
-        "learning.acquisition:scalar_mixed",
+        "learning.acquisition:scalar_fit", "learning.acquisition:scalar_mixed",
         "learning.acquisition:polynomial_graph_rows", "learning.acquisition:polynomial_graph_callbacks",
         "learning.acquisition:polynomial_snapshots", "learning.acquisition:centered_projection",
         "residency:fresh", "residency:labeled", "page_journal:mixed_records",
@@ -491,17 +482,9 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
     ("planning:fresh_watching", ("discover_observations", "goal_values", "encode_observations")),
     ("planning:changing_inverse", ("measure_paths", "encode_paths")),
     ("planning:inverse", ("install_paths", "discover_transitions", "inverse_features", "encode_paths")),
-    ("learning.acquisition:scalar_fit", ("pack_scalar_examples", "pack_feedback")),
-    ("learning.acquisition:scalar_feedback", ("pack_scalar_examples", "pack_feedback")),
-    ("learning.acquisition:scalar_replaced", ("pack_scalar_examples", "pack_feedback")),
-    ("learning.acquisition:scalar_interleaved", ("pack_scalar_examples", "pack_feedback")),
-    ("learning.acquisition:scalar_rotating", ("pack_scalar_examples",)),
-    ("learning.acquisition:scalar_mixed", ("pack_feedback",)),
-    ("learning.inquiry:replaying", ("pack_judgements",)),
-    ("learning.inquiry:replaying_narrow", ("pack_judgements",)),
-    ("learning.inquiry:replay_choice", ("pack_judgements",)),
-    ("learning.inquiry:appending", ("pack_judgements",)),
-    ("learning.inquiry:appending_typed", ("stage_typed_judgements",)),
+    ("learning.acquisition:scalar_fit", ("read_numbers",)),
+    ("learning.acquisition:scalar_mixed", ("read_numbers",)),
+    ("learning.acquisition:vector_fit", ("keep_vectors",)),
     ("forecasting:episodes", ("pack_episode",)),
     ("horizon:decisions", ("pack_episode", "episode_size")),
     ("residency:labeled", ("encode_compact",)),
@@ -510,14 +493,10 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
 def test_host_boundary_calls_are_counted_without_native_credit(provider: str, expected: tuple[str, ...]) -> None:
     script = Path(__file__).resolve().parents[2] / "benchmarks" / "episode_cpu.py"
     gate = runpy.run_path(str(script))
-    kernel = "episodes" if provider.startswith("learning.") else provider.split(":")[0]
+    kernel = "vectors" if provider.startswith("learning.acquisition:") else "episodes" if provider.startswith("learning.") else provider.split(":")[0]
     counts = gate["HOST_BOUNDARIES"][kernel, provider]
-    if provider in ("learning.acquisition:scalar_fit", "learning.acquisition:scalar_feedback",
-                    "learning.acquisition:scalar_replaced",
-                    "learning.acquisition:scalar_interleaved"):
-        assert counts == {"pack_scalar_examples": 0, "pack_feedback": 1}
-    else:
-        assert counts == dict.fromkeys(expected, 2 if provider.startswith("learning.inquiry:appending") else 1)
+    twice = provider in ("learning.acquisition:scalar_fit", "learning.acquisition:vector_fit")
+    assert counts == dict.fromkeys(expected, 2 if twice else 1)
     entries = tuple(counts)
     assert entries == expected
     wrapper = "#include <Python.h>\n" + "".join(
@@ -550,8 +529,7 @@ def test_inquiry_control_sizes_cover_the_whole_suite() -> None:
     assert online not in suite["FORMS"]
     assert sizes[online] == 64 * 512
     arguments = next(args for _, provider, _, args, _ in suite["WORKLOADS"] if provider == online)
-    assert arguments == ("--entry", "step_retained_inquiry", "--calls-per-batch", "64",
-                         "--entry", "close_indexed_inquiry", "--calls-per-batch", "1")
+    assert arguments == ("--entry", "step", "--calls-per-batch", "64", "--entry", "close", "--calls-per-batch", "1")
 
 
 def test_short_batch_cannot_be_compensated_by_a_larger_batch() -> None:

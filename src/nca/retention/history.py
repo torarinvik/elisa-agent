@@ -11,14 +11,13 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Sequence
-from dataclasses import asdict
 from fractions import Fraction
 from itertools import accumulate, chain
 from typing import NoReturn
 
 from nca.abi import Contract, TypeId, canonical_type
 from nca.memory import IndexedRecords, MemoryBackend
-from nca.objects import Ref, canonical
+from nca.objects import Ref
 from nca.retention.screening import ScreenResult
 
 
@@ -63,9 +62,15 @@ class AcquisitionHistory:
 
     def key(self, contract: Contract, tolerance: float, confidence: float,
             screening: Fraction | None) -> bytes:
-        return canonical({"version": 1, "context": self.context, "contract": asdict(contract),
-                          "tolerance": float(tolerance).hex(),
-                          "confidence": float(confidence).hex(), "screening": str(screening)})
+        """The bytes that an attempt at a contract is filed under, with all that its decision rests on."""
+        slots = [dict(inputs=inputs, output=output) for inputs, output in contract.slots]
+        terms = dict(context=self.context, contract=dict(inputs=contract.inputs, output=contract.output, slots=slots),
+                     marks=contract.relevant, tolerance=float(tolerance), confidence=float(confidence),
+                     screening="" if screening is None else str(screening))
+        try:
+            return bytes(self._kernel.history_key(terms))
+        except self._kernel.RootError as error:
+            raise ValueError("an attempt rests on finite rates and on a screen's part of them as a fraction") from error
 
     def _failed(self, error: Exception) -> NoReturn:
         self.memory.store._raise(error.variant)  # type: ignore[attr-defined]

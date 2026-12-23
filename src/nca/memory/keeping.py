@@ -127,15 +127,8 @@ class Groups(Generic[Item]):
 
     ``of`` gives the partners an item was used with in at least ``share`` of its uses and ``least`` times, the
     most frequent first and ``partners`` at most. An item may be a partner of many. Counts are kept for the
-    ``items`` used most lately. A kernel counts, by numbers given to the items here; without one this makes a
-    ``GroupsReference``.
+    ``items`` used most lately. A kernel counts, by numbers given to the items here.
     """
-
-    def __new__(cls, *_: object, **__: object) -> Groups[Item]:
-        if cls is Groups and native.load("working_memory") is None:
-            from nca.memory.working_reference import GroupsReference
-            return super().__new__(GroupsReference)
-        return super().__new__(cls)
 
     def __init__(self, *, partners: int = 8, share: float = 0.5, least: int = 2, items: int = 65536,
                  together: int = 16) -> None:
@@ -143,7 +136,7 @@ class Groups(Generic[Item]):
         self._open()
 
     def _open(self) -> None:
-        self._kernel = native.load("working_memory")
+        self._kernel = native.required("working_memory")
         self._counts = self._kernel.open_groups()
         self._numbers: dict[Item, int] = {}
         self._labels: dict[int, Item] = {}
@@ -159,9 +152,7 @@ class Groups(Generic[Item]):
         and do not count as reads. Reserve one row of ``partners`` cells per page.
         The result counts all qualifying entries across rows, padded with -1.
         """
-        kernel = native.load("residency")
-        if kernel is None:
-            raise ImportError("packed group replay requires the native Elisa extension")
+        kernel = native.required("residency")
         count: int = kernel.read_groups(steps, trace, output, self.partners, self.share,
                                        self.least, self.items, self.most)
         return count

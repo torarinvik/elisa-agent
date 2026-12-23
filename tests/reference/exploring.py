@@ -1,4 +1,4 @@
-"""The functions of the ``choosing`` kernel in Python alone, for ``NCA_NATIVE=0`` and for comparison with it.
+"""The functions of the ``choosing`` kernel as they were in Python, to compare it with.
 
 Experts, actions and things are numbers here, as they are in the kernel.
 """

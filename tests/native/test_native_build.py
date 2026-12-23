@@ -188,7 +188,7 @@ def test_standalone_expert_uses_explicit_learn_before_environment(
             Path(command[-1]).touch()
         else:
             includes = [command[i + 1] for i, flag in enumerate(command) if flag == "-I"]
-            assert includes == [str(native.ABI), str(learn.resolve())]
+            assert includes == [str(native.ABI), str(native.PUBLIC), str(learn.resolve())]
             # Without this, Linux on x86-64 refuses to link the object into a shared library.
             assert env is not None and env["ELISA_STAGE1_PIC"] == "1"
 
@@ -210,16 +210,16 @@ def test_build_searches_elisa_learn_sources_for_shared_algorithms(
     monkeypatch.delenv(native.LEARN_SOURCES, raising=False)
     native.build(tmp_path / "compiler", [tmp_path / "kernel.elisa"], learn)
     flags = calls[0]
-    assert [flags[i + 1] for i, flag in enumerate(flags) if flag == "-I"] == [str(native.ABI), str(learn.resolve())]
+    assert [flags[i + 1] for i, flag in enumerate(flags) if flag == "-I"] == [str(native.ABI), str(native.PUBLIC), str(learn.resolve())]
     monkeypatch.setenv(native.LEARN_SOURCES, str(learn))
     assert native.compile_flags()[-2:] == ("-I", str(learn.resolve()))
-    (learn / "objectives/grouping.elisa").unlink()
-    with pytest.raises(ValueError, match="objectives/grouping"):
+    (learn / "estimation/temperature.elisa").unlink()
+    with pytest.raises(ValueError, match="estimation/temperature"):
         native.compile_flags()
     with pytest.raises(ValueError, match="source folder"):
         native.compile_flags(tmp_path)
     monkeypatch.delenv(native.LEARN_SOURCES)
-    assert native.compile_flags()[-2:] == ("-I", str(native.ABI))
+    assert native.compile_flags()[-2:] == ("-I", str(native.PUBLIC))
 
 
 def test_native_integer_record_selection_matches_exhaustive_reference() -> None:

@@ -97,10 +97,6 @@ module ValueTexts:
             raise ValueTextError.Infinite if digits.count == 0
             text.extend(digits[:])
 
-        # Whether a tuple lies in so many others that a reader in Python, which takes two calls for each, could not take it in.
-        def too_deep(level: i32) -> bool:
-            level >= Py_GetRecursionLimit() / 2
-
         def add_tuple(value: py::Object, kinds: view[py::Object], level: i32, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise ValueTextError.Deep if too_deep(level)
             raise ValueTextError.Raised if Py_EnterRecursiveCall(" while writing a tuple") != 0
@@ -127,6 +123,22 @@ module ValueTexts:
                 text.extend("null"[:] if kind == Kind.Nothing.i64() else "true"[:] if Py_IsTrue(value) != 0 else "false"[:])
 
     public:
+        # How many types `kinds` names, and the place of that of tuples.
+        const Kinds: usize = 6
+        const TupleKind: usize = 5
+
+        # Whether a tuple lies in so many others that a reader in Python, which takes two calls for each, could not take it in.
+        def too_deep(level: i32) -> bool:
+            level >= Py_GetRecursionLimit() / 2
+
+        # Refuses a value that is no tuple and that JSON cannot write.
+        def check(value: py::Object, kinds: view[py::Object]) -> void error[ValueTextError] can[Abort.Panic, Unsafe.PointerCast]:
+            kind: i64 = try kind_of(value, kinds[0:Kinds])
+            raise ValueTextError.Unsupported if kind == Kind.Tuple.i64()
+            if kind == Kind.Text.i64():
+                _ = try bytes_of(value)
+            raise ValueTextError.Infinite if kind == Kind.Real.i64() and PyFloat_AsDouble(value) - PyFloat_AsDouble(value) != 0.0
+
         def add_text(value: py::Object, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             text.push(34)
             for byte in try bytes_of(value) |text|:

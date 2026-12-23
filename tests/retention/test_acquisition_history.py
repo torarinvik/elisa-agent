@@ -76,6 +76,23 @@ def test_scope_keys_distinguish_all_semantic_parameters(tmp_path: Path) -> None:
     log.memory.close()
 
 
+def test_keys_have_the_bytes_that_stores_hold(tmp_path: Path) -> None:
+    log = history(tmp_path / "history.sqlite", 'a "b"\\\t\x01\x7f é λ')
+    contract = Contract(("x", "list[y]"), "z", slots=(((), "q"), (("p", "r"), "s")), relevant=((), (1, 0)))
+    written = (
+        '{"confidence":"0x0.0000000000001p-1022","context":"a \\"b\\"\\\\\\t\\u0001\x7f é λ",'
+        '"contract":{"inputs":["x","list[y]"],"output":"z","relevant":[[],[1,0]],"slots":[[[],"q"],[["p","r"],"s"]]},'
+        '"screening":"3602879701896397/72057594037927936","tolerance":"0x1.999999999999ap-5","version":1}')
+    assert log.key(contract, 0.05, 5e-324, Fraction(0.05)) == written.encode()
+    assert log.key(Contract((), "z"), 0.5, 1e300, None) == (
+        '{"confidence":"0x1.7e43c8800759cp+996","context":"a \\"b\\"\\\\\\t\\u0001\x7f é λ",'
+        '"contract":{"inputs":[],"output":"z","relevant":[],"slots":[]},'
+        '"screening":"None","tolerance":"0x1.0000000000000p-1","version":1}').encode()
+    with pytest.raises(ValueError):
+        log.key(contract, float("nan"), 0.05, None)
+    log.memory.close()
+
+
 def test_context_change_retries_but_does_not_reset_spending(tmp_path: Path) -> None:
     path = tmp_path / "history.sqlite"
     with authority():

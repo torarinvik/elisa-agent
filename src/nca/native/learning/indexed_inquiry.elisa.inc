@@ -1,25 +1,30 @@
-# An indexed learner owns its admitted rows and relevance state between calls.
-extend InquiryLoop:
-    public:
-        struct IndexedInquiryConfig:
-            probes: usize
-            actions: usize
-            largest: usize
-            keep: f64
-            odds: bool
-            price: f64
-            limit: i64
+"""
+An inquiring learner given whole batches: judgements to learn from, then situations to vote on, each a
+row of codes for all probes (THEORY §54).
+"""
+include "./inquiry_learner.elisa.inc"
 
-        struct IndexedInquiry:
-            private:
-                settings: IndexedInquiryConfig
-                codes: mutable darray[i64]
-                actions: mutable darray[i64]
-                good: mutable darray[u8]
-                probes: mutable darray[i64]
-                offers: mutable darray[f64]
-                progress: mutable IndexedProgress
-                counted: mutable RelevanceCounts
+module IndexedInquiries:
+    public:
+        # Judgements, then situations to vote on.
+        struct InquiryBatch:
+            codes: view[i64]
+            actions: view[i64]
+            good: view[u8]
+            queries: view[i64]
+            asked: view[i64]
+
+        # Several batches, each up to a place among the judgements and one among the situations.
+        struct InquirySchedule:
+            batch: InquiryBatch
+            ends: view[i64]
+            query_ends: view[i64]
+
+        struct ScheduleVotes:
+            # The probes looked at, and how many of them were looked at after each batch, -1 where it was not reached.
+            probes: mutable view[i64]
+            lengths: mutable view[i64]
+            tallies: mutable view[f64]
 
         struct IndexedInquiryBuffers:
             codes: mutable view[i64]
@@ -34,147 +39,86 @@ extend InquiryLoop:
 
         effect IndexedInquiryStream:
             # Fill the prefixes described by the returned sizes. Null ends the stream.
-            def next(codes: mutable view[i64], actions: mutable view[i64], verdicts: mutable view[u8], queries: mutable view[i64], asked: mutable view[i64]) -> InquiryLoop::IndexedInquiryBatchSize? error[EpisodeError]
+            def next(codes: mutable view[i64], actions: mutable view[i64], verdicts: mutable view[u8], queries: mutable view[i64], asked: mutable view[i64]) -> IndexedInquiries::IndexedInquiryBatchSize? error[EpisodeError]
             def observe(probes: view[i64], tallies: view[f64]) -> void
 
-        def indexed_inquiry(settings: IndexedInquiryConfig) -> IndexedInquiry error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            raise EpisodeError.InvalidContract if:
-                not (settings.keep >= 0.0 and settings.keep < 1.0) or not (settings.price >= 0.0)
-                settings.limit < -1 or settings.largest > 0x7FFFFFFFFFFFFFFF.usize()
-            empty: darray[i64] = []
-            rules: RelevanceState::Settings = indexed_rules(0, settings.largest, settings.keep, settings.odds)
-            IndexedInquiry{settings: settings, codes: [], actions: [], good: [], probes: [0 for _ in 0..<probe_capacity(settings.probes, settings.limit)], offers: [0.0 for _ in 0..<settings.probes], progress: IndexedProgress{held: 0, values: 1, kinds: 1}, counted: try empty_counts(rules, 0, empty[:])}
+        # Learn from the judgements and vote on the situations. A batch that is not whole teaches nothing.
+        def step(state: mutable InquiryState&, batch: InquiryBatch&, tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if not whole(state, batch, tallies)
+            try admitted(state, batch, tallies)
 
-        def indexed_view[@owner](state: IndexedInquiry& @owner) -> view[i64] @owner:
-            state.probes[:state.progress.held]
-
-        def indexed_judgements(state: IndexedInquiry&) -> usize:
-            state.actions.count
-
-        def indexed_action_count(state: IndexedInquiry&) -> usize:
-            state.settings.actions
-
-        def judge_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            raise EpisodeError.InvalidContract if:
-                good.len != actions.len or not valid_replay_readings(codes, state.settings.probes, actions.len)
-                any verdict in good where verdict > 1
-                any action in actions where action < 0 or action.usize() >= state.settings.actions
-            return if actions.len == 0
-            start: usize = state.actions.count
-            stage_indexed(state, codes, actions, good)
-            catch admit_indexed_span(state, start, state.actions.count):
-                _:
-                    return
-                error failure:
-                    trim_indexed(state, start)
-                    raise failure
-
-        def indexed_votes(state: mutable IndexedInquiry&, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            try check_indexed_queries(state, queries, asked, tallies)
-            vote_indexed(state, queries, asked, tallies)
-
-        # Validate the following queries before admitting any rows in the batch.
-        def step_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64], probes: mutable view[i64]) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            try check_probe_capacity(state.settings.probes, state.settings.limit, probes.len)
-            try apply_indexed(state, codes, actions, good, queries, asked, tallies)
-            copy_indexed_view(state, probes)
-
-        # A negative length marks an uncommitted batch. On a recoverable failure the
-        # completed lengths, votes, and current probe order describe the admitted prefix.
-        def replay_retained_indexed(state: mutable IndexedInquiry&, batches: JudgedBatches&, output: mutable BatchVotes&) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        # The batches of a schedule in order, and how many probes are looked at in the end. A schedule that is not
+        # whole teaches nothing. Where a batch fails, those before it stay learned, with their lengths and votes.
+        def replay(state: mutable InquiryState&, schedule: InquirySchedule&, output: mutable ScheduleVotes&) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             for index in 0..<output.lengths.len |output|:
                 output.lengths[index] <- -1
-            raise EpisodeError.InvalidContract if batches.kinds != state.settings.actions
-            try check_judged_batches(state.settings.probes, state.settings.limit, batches, output)
-            _ = |state, output|
-                offset: usize = state.actions.count
-                stage_indexed(state, batches.codes, batches.actions, batches.good)
-                for index, end in batches.ends.enumerate() |state, output, start: mutable usize = offset, query_start: mutable usize = 0|:
-                    _ = |state, output, start, query_start|
-                        stop: usize = offset + end.usize()
-                        if stop > start:
-                            _ =
-                                catch admit_indexed_span(state, start, stop):
-                                    _: 0
-                                    error failure:
-                                        trim_indexed(state, start)
-                                        _ = copy_indexed_view(state, output.probes)
-                                        raise failure
-                        _ = |state, output, query_start|
-                            query_stop: usize = batches.query_ends[index].usize()
-                            _ = |state, output|
-                                width: usize = state.settings.probes
-                                vote_indexed(state, batches.queries[query_start * width:query_stop * width], batches.asked[query_start:query_stop], output.tallies[2 * query_start:2 * query_stop])
-                            output.lengths[index] <- state.progress.held.i64()
-                            query_start <- query_stop
-                        start <- stop
-            copy_indexed_view(state, output.probes)
-
-        # Borrow one workspace for the run. The handler sees each result before it fills the next batch.
-        def run_indexed(state: mutable IndexedInquiry&, input: mutable IndexedInquiryBuffers&, tallies: mutable view[f64], limit: usize) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic, IndexedInquiryStream]:
-            width: usize = state.settings.probes
             raise EpisodeError.InvalidContract if:
-                input.actions.len != input.verdicts.len
-                tallies.len % 2 != 0 or tallies.len / 2 != input.asked.len
-                not indexed_buffer_shape(input.codes.len, width, input.actions.len)
-                not indexed_buffer_shape(input.queries.len, width, input.asked.len)
-            for _ in 0..<limit |state, input, tallies, received: mutable usize = 0| -> received:
+                not whole(state, schedule.batch, output.tallies) or not room_for(state, output.probes.len)
+                output.lengths.len != schedule.ends.len or schedule.ends.len != schedule.query_ends.len
+                not rising(schedule.ends, schedule.batch.actions.len) or not rising(schedule.query_ends, schedule.batch.asked.len)
+            for index in 0..<schedule.ends.len |state, output|:
+                _ = |state, output|
+                    first: usize = 0 if index == 0 else schedule.query_ends[index - 1].usize()
+                    last: usize = schedule.query_ends[index].usize()
+                    try admitted(state, part(state, schedule, index), output.tallies[2 * first:2 * last])
+                output.lengths[index] <- looked_at(state, output.probes).i64()
+            looked_at(state, output.probes)
+
+        # Write the probes looked at, and give how many there are.
+        def looked_at(state: InquiryState&, probes: mutable view[i64]) -> usize can[Abort.Panic]:
+            for place, probe in state.view.enumerate() |probes| -> state.view.count:
+                probes[place] <- probe
+
+        # Whether there is room for as many probes as may be looked at.
+        def room_for(state: InquiryState&, room: usize) -> bool:
+            probes: usize = state.settings.probes
+            limit: i64 = state.settings.limit
+            room <= probes and (room == probes or (limit >= 0 and limit.usize() <= room))
+
+        # Step through at most `limit` batches of the stream in the same buffers, showing it what each came to before
+        # it fills the next. How many there were.
+        def run(state: mutable InquiryState&, input: mutable IndexedInquiryBuffers&, tallies: mutable view[f64], limit: usize) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic, IndexedInquiryStream]:
+            raise EpisodeError.InvalidContract if:
+                input.actions.len != input.verdicts.len or tallies.len != 2 * input.asked.len
+                not shaped(input.codes.len, state.settings.probes, input.actions.len) or not shaped(input.queries.len, state.settings.probes, input.asked.len)
+            for _ in 0..<limit |state, input, tallies, received: usize = 0| -> received:
                 size: IndexedInquiryBatchSize = get (try IndexedInquiryStream.next(input.codes, input.actions, input.verdicts, input.queries, input.asked)) else break
-                _ = |state, tallies, received|
-                    raise EpisodeError.InvalidContract if size.judgments > input.actions.len or size.queries > input.asked.len
-                    _ = |state, tallies|
-                        votes: mutable view[f64] = tallies[:size.queries * 2]
-                        try apply_indexed(state, input.codes[:size.judgments * width], input.actions[:size.judgments], input.verdicts[:size.judgments], input.queries[:size.queries * width], input.asked[:size.queries], votes)
-                        IndexedInquiryStream.observe(indexed_view(state), votes)
-                    received <- received + 1
+                received <- received + 1
+                try taken(state, input, size, tallies)
 
     private:
-        def stage_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
-            state.codes.extend(codes)
-            state.actions.extend(actions)
-            state.good.extend(good)
+        # Learn and vote as the stream's buffers ask, and show it what came of it.
+        def taken(state: mutable InquiryState&, input: IndexedInquiryBuffers&, size: IndexedInquiryBatchSize, tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, IndexedInquiryStream]:
+            raise EpisodeError.InvalidContract if size.judgments > input.actions.len or size.queries > input.asked.len
+            try step(state, filled(input, size, state.settings.probes), tallies[:2 * size.queries])
+            IndexedInquiryStream.observe(state.view[:], tallies[:2 * size.queries])
 
-        def trim_indexed(state: mutable IndexedInquiry&, stop: usize) -> void can[Memory.Allocate, Abort.Panic]:
-            state.codes.resize(stop * state.settings.probes)
-            state.actions.resize(stop)
-            state.good.resize(stop)
+        # What the stream filled of its buffers.
+        def filled(input: IndexedInquiryBuffers&, size: IndexedInquiryBatchSize, width: usize) -> InquiryBatch can[Abort.Panic]:
+            InquiryBatch{codes: input.codes[:size.judgments * width], actions: input.actions[:size.judgments], good: input.verdicts[:size.judgments], queries: input.queries[:size.queries * width], asked: input.asked[:size.queries]}
 
-        def copy_indexed_view(state: IndexedInquiry&, probes: mutable view[i64]) -> usize can[Abort.Panic]:
-            for index, probe in indexed_view(state).enumerate() |probes|:
-                probes[index] <- probe
-            state.progress.held
-
-        def indexed_buffer_shape(entries: usize, width: usize, rows: usize) -> bool can[Abort.Panic]:
+        def shaped(entries: usize, width: usize, rows: usize) -> bool can[Abort.Panic]:
             return entries == 0 if width == 0
             entries % width == 0 and entries / width == rows
 
-        def apply_indexed(state: mutable IndexedInquiry&, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            try check_indexed_queries(state, queries, asked, tallies)
-            try judge_indexed(state, codes, actions, good)
-            vote_indexed(state, queries, asked, tallies)
+        def rising(ends: view[i64], count: usize) -> bool can[Abort.Panic]:
+            last: usize =
+                for end in ends |previous: usize = 0| -> previous:
+                    return false if end < 0 or end.usize() < previous or end.usize() > count
+                    previous <- end.usize()
+            last == count
 
-        def check_indexed_queries(state: IndexedInquiry&, queries: view[i64], asked: view[i64], tallies: view[f64]) -> void error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.InvalidContract if:
-                tallies.len % 2 != 0 or tallies.len / 2 != asked.len
-                not valid_replay_readings(queries, state.settings.probes, asked.len)
-                any action in asked where action < 0 or action.usize() >= state.settings.actions
+        def whole(state: InquiryState&, batch: InquiryBatch&, tallies: view[f64]) -> bool can[Abort.Panic]:
+            Inquiries::valid(state, batch.codes, batch.actions, batch.good) and Inquiries::rows_valid(state, batch.queries, batch.asked) and tallies.len == 2 * batch.asked.len
 
-        def vote_indexed(state: mutable IndexedInquiry&, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
-            rules: RelevanceState::Settings = indexed_rules(state.progress.held, state.settings.largest, state.settings.keep, state.settings.odds)
-            RelevanceState::votes_family(rules, records_of(state.counted), classes_of(state.counted), state.counted.members[:], state.counted.ends[:], queries, asked, tallies, state.settings.probes.i64())
+        def part(state: InquiryState&, schedule: InquirySchedule&, index: usize) -> InquiryBatch can[Abort.Panic]:
+            width: usize = state.settings.probes
+            start: usize = 0 if index == 0 else schedule.ends[index - 1].usize()
+            stop: usize = schedule.ends[index].usize()
+            first: usize = 0 if index == 0 else schedule.query_ends[index - 1].usize()
+            last: usize = schedule.query_ends[index].usize()
+            InquiryBatch{codes: schedule.batch.codes[start * width:stop * width], actions: schedule.batch.actions[start:stop], good: schedule.batch.good[start:stop], queries: schedule.batch.queries[first * width:last * width], asked: schedule.batch.asked[first:last]}
 
-        struct IndexedProgress:
-            held: usize
-            values: usize
-            kinds: usize
-
-        def admit_indexed_span(state: mutable IndexedInquiry&, start: usize, stop: usize) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            state.progress <- |state|
-                held, values, kinds = |state|
-                    history, values, kinds =
-                        code_stop: usize = stop * state.settings.probes
-                        values: usize = highest_code(state.codes[start * state.settings.probes:code_stop], state.progress.values)
-                        kinds: usize = highest_code(state.actions[start:stop], state.progress.kinds)
-                        (ProbeCosts::Judgements{codes: state.codes[:code_stop], actions: state.actions[:stop], good: state.good[:stop], probes: state.settings.probes, values: values, kinds: kinds}, values, kinds)
-                    (try advance_indexed(state.settings, history, &state.counted, start, state.probes[:], state.progress.held, state.offers[:]), values, kinds)
-                IndexedProgress{held: held, values: values, kinds: kinds}
+        def admitted(state: mutable InquiryState&, batch: InquiryBatch&, tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            _ = try Inquiries::judge(state, batch.codes, batch.actions, batch.good)
+            try Inquiries::votes(state, batch.queries, batch.asked, tallies)

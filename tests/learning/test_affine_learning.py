@@ -102,13 +102,13 @@ def test_affine_identity_matches_canonical_object(cost: float) -> None:
             assert model.manifest.module_id == f"learned-affine/{expected}"
 
 
-def test_repeated_fits_share_only_immutable_metadata() -> None:
+def test_repeated_fits_keep_nothing_of_their_examples() -> None:
     contract = Contract(("input",), "output")
     keys = [0.0, 1.0]
     targets = [1.0, 3.0]
     first = fit_affine(contract, keys, targets, cost=1.0)
     second = fit_affine(contract, keys, targets, cost=1.0)
-    assert first is not second and first.manifest is second.manifest
+    assert first is not second and first.manifest == second.manifest
     targets[1] = 4.0
     changed = fit_affine(contract, keys, targets, cost=1.0)
     assert changed.manifest.module_id != first.manifest.module_id

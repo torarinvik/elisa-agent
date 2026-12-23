@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from reference import hypotheses as reference
+from reference import portfolio as portfolio_reference
 from without_kernel import without_kernel
 
 from nca import native
@@ -137,11 +138,18 @@ class Answers:
     def __init__(self, answer: Callable[[Any], Any]) -> None:
         self.answer, self.manifest = answer, Manifest("sample.answers", "1", CONTRACT, effects=frozenset())
 
-    def invoke(self, value: Any) -> Any:
+    def invoke(self, value: Any, _: Any = None) -> Any:
         return self.answer(value)
 
 
-def ranked(seed: int) -> list[object]:
+def names_ranked(chosen: Portfolio, contract: Contract, keys: Sequence[Any], labels: Sequence[Any]) -> list[str]:
+    """The learners in the order in which they are offered, each of which is then refitted."""
+    for build in chosen.ranked(contract, keys, labels).builders:
+        build()
+    return chosen.tried
+
+
+def ranked(ranking: Callable[..., list[str]], seed: int) -> list[object]:
     source, log = random.Random(seed), []  # type: ignore[var-annotated]
 
     def learner(name: int) -> Callable[[Contract, Sequence[Any], Sequence[Any]], Module | None]:
@@ -162,13 +170,35 @@ def ranked(seed: int) -> list[object]:
             return Answers(answer) if learns else None
         return learn
     chosen = Portfolio([(str(name), learner(name)) for name in range(source.randint(1, 6))])
-    keys = range(source.randrange(40))
-    log.append(guarded(lambda: [build() is None for build in chosen.ranked(CONTRACT, keys, [key + 1 for key in keys]).builders]))
-    return [*log, chosen.last, chosen.chosen, chosen.tried]
+    keys: Sequence[Any] = range(source.randrange(40))
+    labels = [key + 1 for key in keys]
+    contract = CONTRACT if source.random() < .5 else Contract(("left", "right"), "output")
+    if contract is not CONTRACT:
+        keys = [source.choice((tuple, list))((key, key % 3)) for key in keys]
+    order = guarded(lambda: ranking(chosen, contract, keys, labels))
+    # The native way refits those that it offers, which the reference only names.
+    return [*log[:len(log) - (len(chosen.tried))], order, chosen.last]
 
 
 def test_learners_are_ranked_as_the_reference_ranks_them() -> None:
     for seed in range(1000):
-        mine = ranked(seed)
-        with without_kernel("searches"):
-            assert ranked(seed) == mine, seed
+        assert ranked(names_ranked, seed) == ranked(portfolio_reference.ranked, seed), seed
+
+
+def test_what_learners_raise_and_answers_that_have_no_truth() -> None:
+    class Refusing:
+        def __bool__(self) -> bool:
+            raise ValueError("no truth")
+
+    def learner(answer: Callable[[Any], Any]) -> Callable[..., Module]:
+        return lambda contract, keys, labels: Answers(answer)
+    chosen = Portfolio([("odd", learner(lambda value: 0)), ("right", learner(lambda value: value))],
+                       agree=lambda left, right: Refusing() if left != right else True)
+    assert len(chosen.ranked(CONTRACT, range(1, 9), range(1, 9)).builders) == 1 and chosen.last == {"odd": 0, "right": 2}
+
+    def interrupted(value: Any) -> Any:
+        raise KeyboardInterrupt
+    stopped = Portfolio([("right", learner(lambda value: value)), ("stops", learner(interrupted)), ("later", learner(lambda value: value))])
+    with pytest.raises(KeyboardInterrupt):
+        stopped.ranked(CONTRACT, range(9), range(9))
+    assert stopped.last == {"right": 2}

@@ -3,7 +3,7 @@ The C interface of an acquirer's history, whose attempts and refusals are record
 
 `history_open` makes a handle for the records of the type `kind` that `producer` writes to a channel. It reads up to
 `entries` new records at once and knows as many refusals, those used last. A key is any bytes that stand for a contract
-and all that its decision rests on. Give the handle back with `history_close`. Calls on one handle must not overlap.
+and all that its decision rests on, such as `history_key` makes. Give the handle back with `history_close`. Calls on one handle must not overlap.
 
 `history_attempt` writes down an attempt before a case is drawn for it. `decision` receives how many records the channel
 had taken before, which no two attempts share, so that each spends a level of its own even after a crash.

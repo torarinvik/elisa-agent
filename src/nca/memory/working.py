@@ -77,23 +77,14 @@ class Scratchpad:
 
     A note is whatever its writer leaves, held as it is and never read here. Written under a name already
     there it takes the place of the note before it. Pass ``capacity=None`` to omit the note-count limit.
-    A kernel keeps the names and the times; without one this makes a ``ScratchpadReference``.
+    A kernel keeps the names and the times.
     """
-
-    def __new__(cls, *_: object, **__: object) -> Scratchpad:
-        if _NATIVE is None and cls is Scratchpad:
-            from nca.memory.working_reference import ScratchpadReference
-            return super().__new__(ScratchpadReference)
-        return super().__new__(cls)
 
     def __init__(self, capacity: int | None = 64) -> None:
         if capacity is not None and (type(capacity) is not int or capacity < 1):
             raise ValueError("a scratchpad's capacity must be a positive number of notes or None")
         self.capacity = capacity
-        self._open()
-
-    def _open(self) -> None:
-        self._names = _NATIVE.open_notes(-1 if self.capacity is None else self.capacity)
+        self._names = native.required("working_memory").open_notes(-1 if self.capacity is None else self.capacity)
         self._items: dict[int, object] = {}
 
     @property
@@ -195,13 +186,14 @@ class WorkingMemory:
     is read. Each time entries are moved out, the share ``spare`` of the budget is freed beyond it, so that a
     rule that is dear to ask is asked less often. A kernel holds the memory's state and
     decides what stays, and calls back the rules and codecs of the host; what is written to a channel without a
-    codec stays Python's object. Without a kernel, or on an SQLite store, this makes a ``WorkingMemoryReference``.
+    codec stays Python's object. On an SQLite store this makes a ``WorkingMemoryReference``.
     """
 
     def __new__(cls, *_: object, store: object = None, **__: object) -> WorkingMemory:
-        if cls is WorkingMemory and (_NATIVE is None or not (store is None or isinstance(store, Store | IndexedStore))):
+        if cls is WorkingMemory and not (store is None or isinstance(store, Store | IndexedStore)):
             from nca.memory.working_reference import WorkingMemoryReference
             return super().__new__(WorkingMemoryReference)
+        native.required("working_memory")
         return super().__new__(cls)
 
     def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | SQLiteStore | IndexedStore | None = None,

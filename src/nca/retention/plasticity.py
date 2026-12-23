@@ -23,8 +23,7 @@ The field only directs where proposals are made. Whether a change is admitted
 is the gate's decision, and Theorem 43.1 holds for any proposal rule, so no
 regulator, learned or contributed, can weaken non-regression. Pieces never
 report their own plasticity; callers derive signals from ledgers and audits.
-The state is a kernel's, in binary64. A field given ``Fraction``s for its rate or thresholds keeps exact rationals
-instead, in Python.
+The state is a kernel's, in binary64.
 """
 
 from __future__ import annotations
@@ -32,18 +31,13 @@ from __future__ import annotations
 from collections.abc import Hashable
 from dataclasses import dataclass
 from enum import Enum
-from fractions import Fraction
-from types import ModuleType
 from typing import Any, Final, Protocol
 
-from nca.retention import reference
-
-
-Real = float | Fraction
+from nca.native import required
 
 
 class Regulator(Protocol):
-    def __call__(self, plasticity: Real, surprise: Real, stability: Real) -> Real:
+    def __call__(self, plasticity: float, surprise: float, stability: float) -> float:
         """The next plasticity, in ``[0, 1]``."""
         ...
 
@@ -52,13 +46,13 @@ class Regulator(Protocol):
 class Smoothing:
     """Exponential smoothing toward ``surprise · (1 - stability)``."""
 
-    rate: Real = 0.2
+    rate: float = 0.2
 
     def __post_init__(self) -> None:
         if not 0 < self.rate <= 1:
             raise ValueError("smoothing rate must lie in (0, 1]")
 
-    def __call__(self, plasticity: Real, surprise: Real, stability: Real) -> Real:
+    def __call__(self, plasticity: float, surprise: float, stability: float) -> float:
         return (1 - self.rate) * plasticity + self.rate * (surprise * (1 - stability))
 
 
@@ -70,7 +64,7 @@ class Asked(Enum):
     BESIDE = "something beside it"
 
 
-def _unit(value: Real, name: str) -> Real:
+def _unit(value: float, name: str) -> float:
     if not 0 <= value <= 1:
         raise ValueError(f"{name} must lie in [0, 1]")
     return value
@@ -79,8 +73,8 @@ def _unit(value: Real, name: str) -> Real:
 class PlasticityField:
     """Per-key plasticity with hysteresis; unseen keys start closed at ``initial``."""
 
-    def __init__(self, regulator: Regulator | None = None, *, open_at: Real = 0.6,
-                 close_at: Real = 0.3, initial: Real = 0) -> None:
+    def __init__(self, regulator: Regulator | None = None, *, open_at: float = 0.6,
+                 close_at: float = 0.3, initial: float = 0) -> None:
         if not 0 <= close_at < open_at <= 1:
             raise ValueError("thresholds need 0 <= close_at < open_at <= 1")
         self.regulator = regulator if regulator is not None else Smoothing()
@@ -92,15 +86,14 @@ class PlasticityField:
         # The kernel smooths; what another regulator answers is only kept there.
         self._smooths = type(self.regulator) is Smoothing
         rate = self.regulator.rate if type(self.regulator) is Smoothing else 1
-        exact = any(isinstance(value, Fraction) for value in (open_at, close_at, initial, rate))
-        self._kernel: ModuleType = reference if exact else reference.kernel()
+        self._kernel = required("retaining")
         self._kept = self._kernel.open_plasticity(open_at, close_at, initial, rate)
         self._numbers: dict[Hashable, int] = {}
 
     def _state(self, key: Hashable) -> Any:
         return self._kernel.plasticity_of(self._kept, self._numbers.get(key, -1))
 
-    def observe(self, key: Hashable, surprise: Real, stability: Real) -> Real:
+    def observe(self, key: Hashable, surprise: float, stability: float) -> float:
         """Update ``key`` from one observation window; returns its plasticity."""
         surprise, stability = _unit(surprise, "surprise"), _unit(stability, "stability")
         if self._smooths:
@@ -120,7 +113,7 @@ class PlasticityField:
         further observations (``NCA.reopen_after_settle``)."""
         self._kernel.settle(self._kept, self._number(key))
 
-    def need(self, key: Hashable) -> Real:
+    def need(self, key: Hashable) -> float:
         return self._state(key)["need"]
 
     def is_needed(self, key: Hashable) -> bool:
@@ -132,7 +125,7 @@ class PlasticityField:
             return Asked.NOTHING
         return Asked.CHANGE if self.is_open(key) else Asked.BESIDE
 
-    def plasticity(self, key: Hashable) -> Real:
+    def plasticity(self, key: Hashable) -> float:
         return self._state(key)["plasticity"]
 
     def is_open(self, key: Hashable) -> bool:

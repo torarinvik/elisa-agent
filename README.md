@@ -149,6 +149,10 @@ tested where Python can neither start nor load by
     make -C src/nca/native/interface test-without-python \
         ELISA_LEARN_SOURCES=path/to/elisa-learn/src BUILD=/tmp/elisa-agent
 
+On Debian and Ubuntu `python-free-build` does so as root in a folder that holds
+no Python at all, and `python-free-run` runs there what was built outside,
+without any compiler.
+
 A released core is installed from `requirements.lock`, which pins every
 dependency and the build backend by hash. It is generated from `uv.lock`, and
 a test fails when the two differ. After changing a dependency, regenerate it:

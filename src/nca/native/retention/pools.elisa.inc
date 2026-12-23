@@ -5,10 +5,10 @@ drawn, whatever comes of it. Routes and cases are the host's numbers.
 """
 include "./sample_sizes.elisa.inc"
 include "../memory/ledger.elisa.inc"
-include "objectives/grouping.elisa"
+include "std:elisacore_rng.elisa"
 
 error PoolError:
-    # Columns that do not go together, or an empty shuffle state.
+    # Columns that do not go together.
     Shape
     # A trusted case was right before and is wrong now, or the other way.
     Disagree
@@ -41,8 +41,8 @@ struct RoutePools:
     known: mutable PageLedger
     kept: mutable i64
     decisions: mutable i64
-    # The shuffle's state.
-    state: mutable darray[u32]
+    # What shuffles the cases that come.
+    generator: mutable Xoshiro256
 
 # A decision's place in the budget, or -1 where a pool is too short and nothing was drawn, and the cases of each route.
 struct PoolDraw:
@@ -78,30 +78,33 @@ module PoolBooks:
                 raise PoolError.Full if total > pools.terms.most
 
         # Put the new cases into the routes' pools, making a pool for a route that has none.
-        def filed(pools: mutable RoutePools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8], fresh: view[bool]) -> void can[Memory.Allocate, Abort.Panic]:
-            for place, route in routes.enumerate() |pools|:
+        def filed(pools: mutable RoutePools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8], fresh: view[bool], room: mutable view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            for place, route in routes.enumerate() |pools, room|:
                 if place_of(pools, route) < 0:
                     pools.pools.push(RoutePool{route: route, cases: [], drawn: 0})
-                appended(pools, place_of(pools, route).usize(), ends[place - 1].usize() if place > 0 else 0, ends[place].usize(), numbers, right, fresh)
+                appended(pools, place_of(pools, route).usize(), ends[place - 1].usize() if place > 0 else 0, ends[place].usize(), numbers, right, fresh, room)
 
-        # Put a route's new cases behind its others, in a random order.
-        def appended(pools: mutable RoutePools&, place: usize, first: usize, stop: usize, numbers: view[i64], right: view[u8], fresh: view[bool]) -> void can[Memory.Allocate, Abort.Panic]:
-            start: usize = pools.pools[place].cases.count
-            for row in first..<stop |pools|:
-                if fresh[row]:
-                    pools.pools[place].cases.push(PoolCase{number: numbers[row], right: right[row] != 0})
-                    _ = PageLedgers::hold(&pools.known, pools.pools[place].route, numbers[row], 1 if right[row] != 0 else 0)
-                    pools.kept <- pools.kept + 1
-            if pools.pools[place].cases.count > start + 1:
-                Grouping::shuffle(pools.state[:], pools.pools[place].cases[start:pools.pools[place].cases.count])
+        # Put a route's new cases behind its others, in a random order. ROOM holds the rows of a batch.
+        def appended(pools: mutable RoutePools&, place: usize, first: usize, stop: usize, numbers: view[i64], right: view[u8], fresh: view[bool], room: mutable view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            count: usize =
+                for row in first..<stop |room, count: usize = 0| -> count:
+                    room[count] <- row.i64()
+                    count += 1 if fresh[row] else 0
+            if count > 1:
+                xoshiro256_shuffle_i64(&pools.generator, room[0:count])
+            for row in room[0:count] |pools|:
+                pools.pools[place].cases.push(PoolCase{number: numbers[row], right: right[row] != 0})
+                _ = PageLedgers::hold(&pools.known, pools.pools[place].route, numbers[row], 1 if right[row] != 0 else 0)
+            pools.kept <- pools.kept + count.i64()
 
     public:
-        def terms_fit(terms: PoolTerms, state: view[u32]) -> bool:
-            terms.tolerance > 0.0 and terms.tolerance < 1.0 and terms.risk > 0.0 and terms.risk < 1.0 and terms.most >= 0 and Grouping::valid_shuffle(state)
+        def terms_fit(terms: PoolTerms) -> bool:
+            terms.tolerance > 0.0 and terms.tolerance < 1.0 and terms.risk > 0.0 and terms.risk < 1.0 and terms.most >= 0
 
-        def empty(terms: PoolTerms, state: view[u32]) -> RoutePools can[Memory.Allocate, Abort.Panic]:
-            requires terms_fit(terms, state)
-            RoutePools{terms: terms, pools: [], known: PageLedgers::empty(), kept: 0, decisions: 0, state: [word for word in state]}
+        # Pools whose cases the generator puts into the order in which they are to be drawn.
+        def empty(terms: PoolTerms, generator: Xoshiro256) -> RoutePools can[Memory.Allocate, Abort.Panic]:
+            requires terms_fit(terms)
+            RoutePools{terms: terms, pools: [], known: PageLedgers::empty(), kept: 0, decisions: 0, generator: generator}
 
         # Add cases of several routes, whose rows end where ENDS says, or none of them. A route may be added without any.
         # A route is named once, and in one route each case once.
@@ -109,7 +112,8 @@ module PoolBooks:
             raise PoolError.Shape if ends.len != routes.len or right.len != numbers.len
             region scratch(4096):
                 fresh: darray[bool] = try fresh_rows(pools, routes, ends, numbers, right)
-                filed(pools, routes, ends, numbers, right, fresh[:])
+                room: mutable darray[i64] = [0 for _ in numbers]
+                filed(pools, routes, ends, numbers, right, fresh[:], room[:])
 
         # How many cases of a route were drawn and how many not, or -1 for a route without a pool.
         def drawn(pools: RoutePools&, route: i64) -> i64 can[Abort.Panic]:

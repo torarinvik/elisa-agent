@@ -13,7 +13,6 @@ include "./retention/acquiring.elisa.inc"
 include "./retention/sourcing.elisa.inc"
 include "./retention/series.elisa.inc"
 include "./asking/trust.elisa.inc"
-include "./learning/affine.elisa.inc"
 include "./learning/float_rows_binding.elisa.inc"
 include "./learning/polynomial_fit.elisa.inc"
 include "./learning/observations.elisa.inc"
@@ -26,15 +25,6 @@ include "./learning/witness_rounds.elisa.inc"
 include "./learning/enumeration.elisa.inc"
 include "./searches/python_compositions.elisa.inc"
 include "./searches/python_targets.elisa.inc"
-include "./learning/probe_costs.elisa.inc"
-include "./learning/relevance_state.elisa.inc"
-include "./learning/turn_alignment.elisa.inc"
-include "./learning/view_growth.elisa.inc"
-include "./learning/inquiry_loop.elisa.inc"
-include "./learning/indexed_inquiry.elisa.inc"
-include "./learning/indexed_inquiry_binding.elisa.inc"
-include "./learning/relevance_replay.elisa.inc"
-include "./learning/inquiry_worlds.elisa.inc"
 
 # The experts of `run`, `run_witness` and `plan` come packed as PackedExperts::unpacked reads them,
 # and `run` and `run_witness` leave a batch's counters as Outcomes::written does.
@@ -159,13 +149,6 @@ def run_graph_maps(program: view[i64], paths: view[u8], columns: view[i64], conf
 def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::admit_cases(route, owners, membership, cases)
 
-# The host gate owns opaque record references. Only their order crosses the boundary.
-def sample_order(state: mutable view[u32], order: mutable view[i64]) -> bool can[Abort.Panic]:
-    return false if not Grouping::valid_shuffle(state)
-    for index in 0..<order.len:
-        order[index] <- index.i64()
-    Grouping::shuffle(state, order)
-
 def pack_retained_slice(rows: darray[view[u8]], first: usize, stop: usize, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::pack_retained_slice(&rows, first, stop, start, ends)
 
@@ -174,12 +157,6 @@ def pack_retained(rows: darray[view[u8]], start: i64, ends: mutable view[i64]) -
 
 def withdraw_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], positions: mutable view[i64], removed: view[i64], retire: bool = false) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::withdraw_cases(route, owners, membership, cases, positions, removed, retire)
-
-def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
-    Native::pool_cases(route, owners, membership, cases, state)
-
-def pool_suffix(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
-    Native::pool_suffix(route, owners, membership, cases, state)
 
 # A fresh loss test of one frozen expert and its score on labelled cases (§20.22); see Native::loss_test.
 def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -238,338 +215,11 @@ def fit_trust(names: KeptNames, answers: i64, pulled: TrustPull, weights: mutabl
             raise EpisodeError.InvalidContract if reason == TrustError.Shape
             raise EpisodeError.InvalidObservation
 
-# Whether targets, solution and working space fit a design of `rows` × `columns`.
-def least_squares_shaped(rows: usize, columns: usize, targets: usize, solution: usize, work: usize) -> bool:
-    targets % rows == 0 and solution == columns * (targets / rows) and work == LeastSquares::work_needed(rows, columns)
-
-# The solution of least norm of design × solution ≈ targets, both row by row, and the rank
-# found (Elisa Learn's LeastSquares::solve). ResourceLimit when its rotations do not settle.
-def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f64, solution: mutable view[f64], work: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        columns < 1 or design.len == 0 or design.len % columns.usize() != 0 or not (cutoff >= 0.0)
-        not least_squares_shaped(design.len / columns.usize(), columns.usize(), targets.len, solution.len, work.len)
-    rank: i64 = LeastSquares::solve(design, targets, columns.usize(), cutoff, solution, work)
-    raise EpisodeError.ResourceLimit if rank < 0
-    rank
-
 # Python admission only. Immutable tuples keep borrowed items alive across callbacks.
 extern PyTuple_Size(items: py::Object) -> isize
 extern PyTuple_GetItem(items: py::Object, index: isize) -> py::Object?
-extern PyObject_GetItem(mapping: py::Object, key: py::Object) -> py::Object?
-extern PyObject_IsTrue(value: py::Object) -> i32
-extern PyLong_AsLongLong(value: py::Object) -> i64
 extern Py_DecRef(value: py::Object) -> void
 
-# Write unpublished history slots. Finish truth conversion before growing the action map.
-def pack_judgements(labels: py::Object, verdicts: py::Object, names: py::Object, actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
-    return false if:
-        actions.len != good.len
-        PyTuple_Size(labels) != actions.len.isize()
-        PyTuple_Size(verdicts) != good.len.isize()
-    for index in 0..<good.len |good|:
-        truth: i32 =
-            value: py::Object = get PyTuple_GetItem(verdicts, index.isize()) else return false
-            PyObject_IsTrue(value)
-        return false if truth < 0
-        good[index] <- truth.u8()
-    pack_judgement_labels(labels, names, actions)
-
-# Typed verdict producers bypass per-value Python truth conversion.
-# Copy the verdicts before hashing any label, which can call the host.
-def pack_typed_judgements(labels: py::Object, verdicts: view[u8], names: py::Object, actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
-    return false if not typed_judgements_shaped(labels, verdicts.len, actions.len, good.len)
-    pack_typed_values(labels, verdicts, names, actions, good)
-
-def typed_judgements_shaped(labels: py::Object, verdicts: usize, actions: usize, good: usize) -> bool:
-    ensure not result or verdicts == good
-    actions == good and verdicts == good and PyTuple_Size(labels) == actions.isize()
-
-def pack_typed_values(labels: py::Object, verdicts: view[u8], names: py::Object, actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
-    requires good.len == verdicts.len
-    for index, verdict in verdicts.enumerate() |good|:
-        good[index] <- 1 if verdict != 0 else 0
-    pack_judgement_labels(labels, names, actions)
-
-# Snapshot numeric observations and verdicts before resolving any Python label.
-def stage_typed_judgements(rows: view[i64], labels: py::Object, verdicts: view[u8], names: py::Object, readings: mutable view[i64], actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
-    return false if rows.len != readings.len or not typed_judgements_shaped(labels, verdicts.len, actions.len, good.len)
-    for index, reading in rows.enumerate() |readings|:
-        return false if reading < 0
-        readings[index] <- reading
-    pack_typed_values(labels, verdicts, names, actions, good)
-
-# The host supplies the stable catalog and owns the unpublished output.
-def encode_catalog_actions(labels: py::Object, names: py::Object, actions: mutable view[i64]) -> bool can[Abort.Panic]:
-    return false if PyTuple_Size(labels) != actions.len.isize()
-    pack_judgement_labels(labels, names, actions)
-
-# Exact built-in catalog keys match by identity. The pass reads only the
-# pointers of the pinned tuples, so no Python code runs. It returns how many
-# leading labels matched; the caller encodes the rest by lookup, in order.
-def match_text_catalog_actions(labels: view[py::Object], known: view[py::Object], actions: mutable view[i64]) -> i64 can[Abort.Panic]:
-    return -1 if labels.len != actions.len
-    matched: usize =
-        for index, label in labels.enumerate() |first_miss: mutable usize = labels.len, actions| -> first_miss:
-            if catalog_position(label, known) is code:
-                actions[index] <- code.i64()
-            else:
-                first_miss <- index
-                break
-    matched.i64()
-
-def catalog_position(label: py::Object, known: view[py::Object]) -> usize?:
-    for position, key in known.enumerate():
-        return position if label == key
-    null
-
-@inline(always)
-def lookup_judgement_label(names: py::Object, label: py::Object) -> i64:
-    number: py::Object = get PyObject_GetItem(names, label) else return -1
-    defer block:
-        Py_DecRef(number)
-    PyLong_AsLongLong(number)
-
-@inline(always)
-def pack_judgement_labels(labels: py::Object, names: py::Object, actions: mutable view[i64]) -> bool can[Abort.Panic]:
-    for index in 0..<actions.len |actions|:
-        code: i64 =
-            label: py::Object = get PyTuple_GetItem(labels, index.isize()) else return false
-            lookup_judgement_label(names, label)
-        return false if code < 0
-        actions[index] <- code
-    true
-
-# The destination is an unpublished tail of the history.
-def pack_indexed_judgements(codes: view[i64], actions: view[i64], verdicts: view[u8], count: usize, readings: mutable view[i64], judged: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
-    return false if codes.len != readings.len or actions.len != judged.len or actions.len != verdicts.len or verdicts.len != good.len
-    for index, code in codes.enumerate() |readings|:
-        return false if code < 0
-        readings[index] <- code
-    for index, action in actions.enumerate() |judged, good|:
-        return false if action < 0 or action.usize() >= count
-        judged[index] <- action
-        good[index] <- 1 if verdicts[index] != 0 else 0
-    true
-
-# Gather selected probe columns directly into row-major replay storage.
-def project_readings(codes: view[i64], probes: i64, selected: view[i64], result: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 1 or codes.len % probes.usize() != 0
-        any place in selected where place < 0 or place >= probes
-    rows: usize = codes.len / probes.usize()
-    raise EpisodeError.InvalidContract if:
-        rows == 0 and result.len != 0
-        rows != 0 and (result.len % rows != 0 or result.len / rows != selected.len)
-    for row in 0..<rows |result|:
-        for column in 0..<selected.len |result|:
-            result[row * selected.len + column] <- codes[row * probes.usize() + selected[column].usize()]
-
-# Project the first equivalent image of each retained row onto the current view or all probes.
-def project_images(codes: view[i64], probes: i64, actions: view[i64], turns: view[i64], offsets: view[i64], pivots: view[i64], selected: view[i64], result: mutable view[i64], full: bool = false) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 1 or codes.len % probes.usize() != 0 or codes.len / probes.usize() != actions.len
-        result.len != (codes.len if full else actions.len * selected.len) or offsets.len != pivots.len + 1
-        offsets[0] != 0 or offsets[pivots.len] != turns.len.i64()
-        any group in 0..<pivots.len where offsets[group] > offsets[group + 1] or offsets[group + 1] % probes != 0
-        any action in actions where action < 0 or action.usize() >= pivots.len
-        any pivot in pivots where pivot < -1 or pivot >= probes
-        any place in turns where place < 0 or place >= probes
-        any place in selected where place < 0 or place >= probes
-    FirstImages::project(codes, probes.usize(), actions, turns, offsets, pivots, selected, result, full)
-
-def check_image_order(probes: i64, turns: view[i64], selected: view[i64], pivot: i64) -> void error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 1 or pivot < -1 or pivot >= probes
-        turns.len == 0 or turns.len % probes.usize() != 0
-        any place in turns where place < 0 or place >= probes
-        any place in selected where place < 0 or place >= probes
-
-# Derive the comparison order from the pivot and selected probes before choosing images.
-def ordered_images(codes: view[i64], probes: i64, turns: view[i64], selected: view[i64], pivot: i64, turned: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    try check_image_order(probes, turns, selected, pivot)
-    raise EpisodeError.InvalidContract if codes.len % probes.usize() != 0 or turned.len != codes.len
-    order, width = FirstImages::ordered(turns, probes.usize(), selected, pivot)
-    FirstImages::first(codes, probes.usize(), turns, order[:], width, turned)
-
-# Each judgement through the turn whose image reads first (FirstImages::first).
-def first_images(codes: view[i64], probes: i64, turns: view[i64], order: view[i64], width: i64, turned: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if probes < 1 or width < 0 or not FirstImages::well_formed(codes, probes.usize(), turns, order, width.usize(), turned)
-    FirstImages::first(codes, probes.usize(), turns, order, width.usize(), turned)
-
-def check_probe_set(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, members: view[i64], action: i64) -> void error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 0 or action < 0 or good.len != actions.len
-        probes == 0 and codes.len != 0
-        probes > 0 and (codes.len % probes.usize() != 0 or codes.len / probes.usize() != actions.len)
-        any member in members where member < 0 or member >= probes
-        any verdict in good where verdict > 1
-
-# Minority verdicts plus the class price for one action and a specified probe set.
-def probe_set_cost(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, members: view[i64], action: i64, price: f64) -> f64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    try check_probe_set(codes, actions, good, probes, members, action)
-    RelevanceState::subset_cost(codes, actions, good, probes.usize(), members, action, price)
-
-# All candidate sets share the same projected observations and action.
-def probe_set_costs(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, members: view[i64], action: i64, price: f64, ends: view[i64], costs: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    try check_probe_set(codes, actions, good, probes, members, action)
-    raise EpisodeError.InvalidContract if:
-        ends.len != costs.len + 1 or ends[0] != 0 or ends[costs.len] != members.len.i64()
-        any index in 0..<costs.len where ends[index] > ends[index + 1]
-    for index in 0..<costs.len |costs|:
-        costs[index] <- RelevanceState::subset_cost(codes, actions, good, probes.usize(), members[ends[index].usize()..<ends[index + 1].usize()], action, price)
-
-# Resolve equivalent images only for the action whose candidate costs are requested.
-def image_set_costs(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, members: view[i64], action: i64, price: f64, ends: view[i64], turns: view[i64], selected: view[i64], pivot: i64, costs: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    try check_probe_set(codes, actions, good, probes, members, action)
-    try check_image_order(probes, turns, selected, pivot)
-    projected, kinds, verdicts =
-        rows: darray[usize] = [row for row in 0..<actions.len if actions[row] == action]
-        readings: darray[i64] =
-            size: usize = probes.usize()
-            order, width = FirstImages::ordered(turns, size, selected, pivot)
-            for index, row in rows.enumerate() |result: mutable darray[i64] = [0 for _ in 0..<(rows.count * size)]| -> result:
-                FirstImages::first(codes[row * size..<(row + 1) * size], size, turns, order[:], width, result[index * size..<(index + 1) * size])
-        (readings, [action for _ in rows], [good[row] for row in rows])
-    try probe_set_costs(projected[:], kinds[:], verdicts[:], probes, members, action, price, ends, costs)
-
-# What a view of probes leaves unexplained of judgements, and each probe's offer
-# (ProbeCosts::costs); `codes` holds `probes` codes a judgement.
-def probe_costs(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, view_probes: view[i64], largest: i64, price: f64, offers: mutable view[f64]) -> f64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 1 or largest < 1 or not (price >= 0.0) or offers.len != probes.usize()
-        not ProbeCosts::well_formed(codes, actions, good, probes.usize()) or actions.len == 0
-        any probe in view_probes where probe < 0 or probe >= probes
-    judged: ProbeCosts::Judgements =
-        values: usize = ((code if code > high else high for code in codes with high: i64 = 0) + 1).usize()
-        kinds: usize = ((action if action > high else high for action in actions with high: i64 = 0) + 1).usize()
-        ProbeCosts::Judgements{codes: codes, actions: actions, good: good, probes: probes.usize(), values: values, kinds: kinds}
-    ProbeCosts::costs(judged, view_probes, largest, price, offers)
-
-# The judgements a view grows over, once its arguments are checked.
-def growth_judgements(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, view: view[i64], length: i64, largest: i64, price: f64, offers: view[f64]) -> ProbeCosts::Judgements error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 1 or largest < 1 or not (price >= 0.0) or offers.len != probes.usize() or view.len != probes.usize()
-        not ProbeCosts::well_formed(codes, actions, good, probes.usize()) or actions.len == 0 or length < 0 or length > probes
-        any probe in view[0..<length.usize()] where probe < 0 or probe >= probes
-    values: usize = ((code if code > high else high for code in codes with high: i64 = 0) + 1).usize()
-    kinds: usize = ((action if action > high else high for action in actions with high: i64 = 0) + 1).usize()
-    ProbeCosts::Judgements{codes: codes, actions: actions, good: good, probes: probes.usize(), values: values, kinds: kinds}
-
-# Grows a view by the probes that lower its cost (ViewGrowth::grown); returns its new length.
-def view_growth(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, view: mutable view[i64], length: i64, largest: i64, price: f64, limit: i64, offers: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    judged: ProbeCosts::Judgements = try growth_judgements(codes, actions, good, probes, view, length, largest, price, offers)
-    ViewGrowth::grown(judged, view, length.usize(), largest, price, limit, offers).i64()
-
-# The `count` probes cheapest to explain judgements by alone, earliest among equals
-# (TurnAlignment::ranked); written to `listed`, their number returned.
-def pivot_candidates(codes: view[i64], probes: i64, good: view[u8], price: f64, listed: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if probes < 1 or codes.len != good.len * probes.usize() or not (price >= 0.0) or any code in codes where code < 0
-    chosen: darray[i64] = TurnAlignment::ranked(TurnAlignment::Imaging{codes: codes, probes: probes.usize(), good: good, images: codes[0..<0], view_probes: codes[0..<0], values: (code.usize() + 1 if code.usize() + 1 > most else most for code in codes with most: usize = 1)}, price, listed.len)
-    for place, probe in chosen.enumerate() |listed|:
-        listed[place] <- probe
-    chosen.count.i64()
-
-# The pivot that tells one action's alike images apart most cheaply (TurnAlignment::pivot), or -1.
-def turn_pivot(codes: view[i64], probes: i64, good: view[u8], images: view[i64], view_probes: view[i64], candidates: view[i64], held: i64, price: f64) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 1 or images.len == 0 or images.len % probes.usize() != 0 or codes.len != good.len * probes.usize() or good.len == 0 or held >= probes or not (price >= 0.0)
-        any code in codes where code < 0
-        any place in images where place < 0 or place >= probes
-        any probe in view_probes where probe < 0 or probe >= probes
-        any probe in candidates where probe < 0 or probe >= probes
-    imaging: TurnAlignment::Imaging = TurnAlignment::Imaging{codes: codes, probes: probes.usize(), good: good, images: images, view_probes: view_probes, values: (code.usize() + 1 if code.usize() + 1 > most else most for code in codes with most: usize = 1)}
-    TurnAlignment::pivot(imaging, candidates, held, price)
-
-# Each action's turns taken for likenesses (TurnAlignment::likenesses), a row of turns an action.
-def turn_likenesses(raw: view[i64], probes: i64, actions: view[i64], good: view[u8], turns: view[i64], price: f64, alike: mutable view[u8]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 1 or turns.len == 0 or turns.len % probes.usize() != 0 or raw.len != actions.len * probes.usize() or good.len != actions.len or alike.len % (turns.len / probes.usize()) != 0
-        any code in raw where code < 0
-        any place in turns where place < 0 or place >= probes
-        any action in actions where action < 0 or action.usize() >= alike.len / (turns.len / probes.usize())
-    judged: TurnAlignment::AlignedJudgements = TurnAlignment::AlignedJudgements{raw: raw, probes: probes.usize(), actions: actions, good: good, turns: turns, values: (code.usize() + 1 if code.usize() + 1 > most else most for code in raw with most: usize = 1)}
-    TurnAlignment::likenesses(judged, price, alike)
-
-# Apply the chosen frame to each newly recorded judgement.
-def apply_turns(raw: view[i64], probes: i64, turns: view[i64], chosen: view[i64], aligned: mutable view[i64]) -> void error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 1 or raw.len != aligned.len
-        raw.len % probes.usize() != 0 or raw.len / probes.usize() != chosen.len
-        turns.len % probes.usize() != 0
-        any probe in turns where probe < 0 or probe >= probes
-        any turn in chosen where turn < 0 or turn.usize() >= turns.len / probes.usize()
-    TurnAlignment::apply(raw, probes.usize(), turns, chosen, aligned)
-
-# Each action's group and turn under the turns that explain actions together (TurnAlignment);
-# `frames` and `held` hold two entries an action, numbered by first judgement.
-def turn_alignment(raw: view[i64], probes: i64, actions: view[i64], good: view[u8], turns: view[i64], weighted: bool, price: f64, held: view[i64], frames: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 1 or turns.len == 0 or turns.len % probes.usize() != 0 or raw.len != actions.len * probes.usize() or good.len != actions.len or frames.len != held.len or frames.len % 2 != 0
-        any code in raw where code < 0
-        any place in turns where place < 0 or place >= probes
-        any action in actions where action < 0 or action.usize() >= frames.len / 2
-    judged: TurnAlignment::AlignedJudgements = TurnAlignment::AlignedJudgements{raw: raw, probes: probes.usize(), actions: actions, good: good, turns: turns, values: (code.usize() + 1 if code.usize() + 1 > most else most for code in raw with most: usize = 1)}
-    TurnAlignment::aligned(judged, weighted, price, held, frames)
-
-# Keeps only the probes of each action's cheapest set of the view (ProbeCosts::shed); returns
-# how many, in their order at the start of `view`.
-def view_shed(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, view: mutable view[i64], length: i64, largest: i64, price: f64) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    offers: darray[f64] = [0.0 for _ in 0..<probes.usize()]
-    judged: ProbeCosts::Judgements = try growth_judgements(codes, actions, good, probes, view, length, largest, price, offers[:])
-    ProbeCosts::shed(judged, view, length.usize(), largest.usize(), price).i64()
-
-# `view_growth` with pairs and the coarsest choice (ViewGrowth::grown_by).
-def view_growth_by(codes: view[i64], actions: view[i64], good: view[u8], probes: i64, view: mutable view[i64], length: i64, largest: i64, price: f64, limit: i64, pairs: bool, coarsest: bool, shortlist: i64, offers: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    judged: ProbeCosts::Judgements = try growth_judgements(codes, actions, good, probes, view, length, largest, price, offers)
-    growth: ViewGrowth::Growth = ViewGrowth::Growth{largest: largest, price: price, limit: limit, pairs: pairs, coarsest: coarsest, shortlist: shortlist}
-    ViewGrowth::grown_by(judged, view, length.usize(), growth, offers).i64()
-
-# The view grown after each judgement past the first `start` (ViewGrowth::replayed); returns its length.
-def view_replay(codes: view[i64], actions: view[i64], good: view[u8], start: i64, probes: i64, view: mutable view[i64], length: i64, largest: i64, price: f64, limit: i64, offers: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    judged: ProbeCosts::Judgements = try growth_judgements(codes, actions, good, probes, view, length, largest, price, offers)
-    raise EpisodeError.InvalidContract if start < 0 or start.usize() > actions.len
-    ViewGrowth::replayed(judged, start.usize(), view, length.usize(), largest, price, limit, offers).i64()
-
-# Stage an indexed tail and replay its growth before publishing the new history.
-def stage_indexed_judgements(codes: view[i64], actions: view[i64], verdicts: view[u8], count: usize, readings: mutable view[i64], judged: mutable view[i64], good: mutable view[u8], probes: i64, view: mutable view[i64], length: i64, largest: i64, price: f64, limit: i64) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if:
-        probes < 0 or actions.len > judged.len or good.len != judged.len
-        probes == 0 and readings.len != 0
-        probes > 0 and (readings.len % probes.usize() != 0 or readings.len / probes.usize() != judged.len)
-    start: usize = judged.len - actions.len
-    return -1 if not pack_indexed_judgements(codes, actions, verdicts, count, readings[start * probes.usize():], judged[start:], good[start:])
-    return length if probes == 0 or largest < 1
-    offers: mutable darray[f64] = [0.0 for _ in 0..<probes.usize()]
-    try view_replay(readings, judged, good, start.i64(), probes, view, length, largest, price, limit, offers[:])
-
-# Run the complete numeric schedule with native relevance storage.
-def replay_indexed_inquiry(codes: view[i64], actions: view[i64], good: view[u8], ends: view[i64], queries: view[i64], asked: view[i64], query_ends: view[i64], kinds: i64, probes: i64, largest: i64, keep: f64, odds: bool, price: f64, limit: i64, selected: mutable view[i64], lengths: mutable view[i64], tallies: mutable view[f64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if probes < 0 or kinds < 0 or limit < -1
-    settings: InquiryLoop::Inquirer = InquiryLoop::Inquirer{probes: probes.usize(), largest: largest, keep: keep, odds: odds, price: price, limit: limit, pairs: false, coarsest: false, sheds: false, alike: false, shortlist: -1, turns: actions[:0]}
-    batches: InquiryLoop::JudgedBatches = InquiryLoop::JudgedBatches{codes: codes, actions: actions, good: good, ends: ends, queries: queries, asked: asked, query_ends: query_ends, kinds: kinds.usize()}
-    output: mutable InquiryLoop::BatchVotes = InquiryLoop::BatchVotes{probes: selected, lengths: lengths, tallies: tallies}
-    (try InquiryLoop::replay_judged(settings, batches, output)).i64()
-
-
-# An inquiring learner run against the world library at `world_path` (InquiryLoop::run): one
-# step per entry of `verdicts`, the chosen action and the verdict on it written for each.
-# Returns the view's length, its probes in `view`; `taken` gets the steps run before the world ended.
-def inquire(world_path: view[u8], seed: i64, probes: i64, largest: i64, keep: f64, odds: bool, price: f64, limit: i64, pairs: bool, coarsest: bool, sheds: bool, alike: bool, shortlist: i64, turns: view[i64], view: mutable view[i64], length: i64, actions: mutable view[i64], verdicts: mutable view[u8], taken: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    settings: InquiryLoop::Inquirer = InquiryLoop::Inquirer{probes: probes.usize() if probes > 0 else 0, largest: largest, keep: keep, odds: odds, price: price, limit: limit, pairs: pairs, coarsest: coarsest, sheds: sheds, alike: alike, shortlist: shortlist, turns: turns}
-    try InquiryWorlds::check(settings, view, length, actions.len, verdicts.len, taken.len)
-    steps: mutable InquiryLoop::ChosenSteps = InquiryLoop::ChosenSteps{actions: actions, verdicts: verdicts}
-    held, ran = try Native::inquire_world(world_path, settings, seed.u64(), view, length.usize(), steps) can Global{Read,Write}
-    taken[0] <- ran.i64()
-    held.i64()
-
-# Fits an affine map to packed examples and applies one to packed vectors (AffineMaps).
-def fit_affine(inputs: view[f64], outputs: view[f64], count: i64, width: i64, cutoff: f64, weights: mutable view[f64], design: mutable view[f64], work: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if count < 1 or width < 0
-    AffineMaps::fit(inputs, outputs, count.usize(), width.usize(), cutoff, weights, design, work)
-
-def apply_affine(weights: view[f64], count: i64, width: i64, inputs: view[f64], outputs: mutable view[f64]) -> void error[EpisodeError] can[Abort.Panic]:
-    raise EpisodeError.InvalidContract if count < 0 or width < 0
-    try AffineMaps::apply(weights, count.usize(), width.usize(), inputs, outputs)
 
 def version_fit(hypotheses: Hypotheses, cases: LabelledCases, kept: mutable view[u8], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::version_fit(hypotheses, cases, kept, counters) can Global{Read,Write}
@@ -594,86 +244,32 @@ def fit_regions(values: view[f64], labels: view[i64], classes: i64, purity: bool
     Partitions::refine(values, labels, classes.usize(), purity, starts, commonest)
 
 export pymodule episodes:
-    class RetainedInquiry = RetainedInquiry
     fn keep_libraries
     fn discover_libraries
     fn describe_library
     fn fit_trust
-    fn least_squares
-    fn pack_scalar_examples = FloatRows::pack_scalar
-    fn scalar_regression
-    fn centered_regression
     fn fit_centered_graph
     fn fit_centered_mapped_graph
-    fn pack_regression_examples = FloatRows::pack_regression
     fn pack_unary_examples = FloatRows::pack_unary
-    fn pack_feedback = PythonRows::column
-    fn capture_regression_examples = FloatRows::capture_regression
     fn fit_polynomial_projection
     fn grow_polynomial_projections
     fn grow_polynomial_graph
     fn grow_polynomial_mapped_graph
     fn project_polynomial_rows
     fn read_f64_observations
-    fn probe_set_cost
-    fn probe_set_costs
-    fn image_set_costs
-    fn probe_costs
-    fn pack_judgements
-    fn pack_typed_judgements
-    fn stage_typed_judgements
-    fn encode_catalog_actions
-    fn match_text_catalog_actions
-    fn stage_indexed_judgements
-    fn replay_indexed_inquiry
-    fn open_indexed_inquiry
-    fn close_indexed_inquiry
-    fn step_retained_inquiry
-    fn replay_retained_inquiry
-    fn project_readings
-    fn project_images
-    fn ordered_images
-    fn first_images
-    fn relevance_judge
-    fn relevance_replay
-    fn relevance_table_slots = RelevanceState::table_slots
-    fn relevance_replay_choice
-    fn relevance_choices
-    fn relevance_votes
-    fn relevance_options = InquiryLoop::relevance_options
-    fn relevance_grow_replay
-    fn relevance_projected_replay
-    fn relevance_expand_records
-    fn relevance_regrow
-    fn view_growth
-    fn view_growth_by
-    fn view_shed
-    fn apply_turns
-    fn turn_alignment
-    fn turn_likenesses
-    fn turn_pivot
-    fn pivot_candidates
-    fn view_replay
-    fn inquire
     fn version_fit
     fn version_predict
     fn version_question
     fn behaviour_classes
     fn version_narrow
     fn fit_regions
-    fn fit_affine
-    fn pack_affine_examples = FloatRows::pack_affine
-    fn apply_affine
     fn run_routed
     fn run_routed_hosted
     fn replay_graphs = Native::replay_graphs
     fn admit_cases
-    fn sample_order
     fn pack_retained
     fn pack_retained_slice
     fn withdraw_cases
-    fn pool_cases
-    fn pool_suffix
     fn loss_test
     fn loss_tests
     fn acquire_fitted

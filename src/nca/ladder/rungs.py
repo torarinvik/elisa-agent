@@ -15,6 +15,9 @@ from nca.abi import Module
 from nca.effects import invoke_scoped
 from nca.ladder import Decision, DecisionKey, RankedObservation, _ask, _flat, _packed, decision_key
 
+# What reads rows and decides by that reading in one call, for the types that keep the reading's own numbers.
+_READ_ALONG = {torch.float64: "rung_own_risks", torch.float32: "rung_own_risks_f32"}
+
 
 class _Temperatures(MutableMapping[DecisionKey, float]):
     """The temperatures a rung knows, by decision."""
@@ -35,7 +38,7 @@ class _Temperatures(MutableMapping[DecisionKey, float]):
         raise TypeError("a rung forgets its temperatures only when it is calibrated again")
 
     def __iter__(self) -> Iterator[DecisionKey]:
-        """The decisions in the order in which canonical JSON puts them, an entry of one class as that class."""
+        """The decisions in the order of their classes, the whole output first, an entry of one class as that class."""
         known = _ask("rung_temperatures", self._kept)
         sizes, classes = iter(known["sizes"]), iter(known["classes"])
         for entries in known["entries"]:
@@ -218,6 +221,12 @@ class Rung:
              output.reshape(-1))
         return torch.from_numpy(output)
 
+    def _own_risks(self, log: torch.Tensor, key: DecisionKey) -> torch.Tensor:
+        """The risks where the rows' own reading decides."""
+        output = np.empty(log.shape[:-1])
+        _ask(_READ_ALONG[log.dtype], self._kept, _flat(log, log.dtype), log.shape[-1], *_packed(key), output.reshape(-1))
+        return torch.from_numpy(output)
+
     def reading(self, log: torch.Tensor | RankedObservation) -> torch.Tensor:
         """Numerical probabilities; ranked ordering remains on the observation."""
         return self._entries(log, None, logarithmic=False)
@@ -245,6 +254,8 @@ class Rung:
         key = decision_key(classes)
         if isinstance(log, RankedObservation):
             log, choosers = log.logits, np.asarray(log.weights, dtype=np.float64)
+        elif reading is None and log.ndim == 1 and log.dtype in _READ_ALONG:
+            return float(self._own_risks(log.detach()[None], key)[0])
         else:
             weights = self.reading(log) if reading is None else reading
             if log.ndim != 1:
@@ -277,11 +288,14 @@ class Rung:
             raise ValueError("reused reading or ordering must match the observation's shape")
         if ordering is not None and not ordering.is_floating_point():
             raise ValueError("ordering weights must use a floating-point dtype")
-        weights = self.reading(log.detach()) if supplied is None else supplied
         _ladder._check_real(log, "log weights")
-        _ladder._check_real(weights, "reused reading or ordering")
         key = decision_key(classes)
-        return self._risks(log, key, _ladder._choosers(weights, key))
+        if supplied is None:
+            if log.dtype in _READ_ALONG and not (log.requires_grad and torch.is_grad_enabled()):
+                return self._own_risks(log, key)
+            supplied = self.reading(log.detach())
+        _ladder._check_real(supplied, "reused reading or ordering")
+        return self._risks(log, key, _ladder._choosers(supplied, key))
 
     def distribution(self, log: torch.Tensor | RankedObservation, classes: Decision = None) -> torch.Tensor:
         """Calibrated probabilities of the decision's entries: each entry's

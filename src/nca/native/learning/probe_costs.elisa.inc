@@ -32,27 +32,36 @@ module ProbeCosts:
         def shed(judged: Judgements&, view: mutable view[i64], length: usize, largest: usize, price: f64) -> usize can[Memory.Allocate, Abort.Panic]:
             members, ends = RelevanceState::family(length, largest)
             kept: darray[i64] =
-                chosen: darray[i64] =
-                    least, picked =
-                        for set in 0..<ends.count - 1 |least: mutable darray[f64] = [-log(0.0) for _ in 0..<judged.kinds], picked: mutable darray[i64] = [-1 for _ in 0..<judged.kinds]| -> (least, picked):
-                            costs: darray[f64] = set_costs(judged, view[0..<length], members[ends[set].usize()..<ends[set + 1].usize()], price)
-                            for kind in 0..<judged.kinds |least, picked|:
-                                continue if not (costs[kind] < least[kind])
-                                least[kind] <- costs[kind]
-                                picked[kind] <- set.i64()
-                    picked
+                chosen: darray[i64] = explaining(judged, view[0..<length], members[:], ends[:], price)
                 [view[place] for place in 0..<length if any set in chosen where set >= 0 and (any member in members[ends[set.usize()].usize()..<ends[set.usize() + 1].usize()] where member == place.i64())]
             for place, probe in kept.enumerate() |view|:
                 view[place] <- probe
             kept.count
 
+        # The set that explains each action most cheaply, the earliest of equals.
+        def explaining(judged: Judgements&, view_probes: view[i64], members: view[i64], ends: view[i64], price: f64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for set in 0..<ends.len - 1 |least: darray[f64] = [-log(0.0) for _ in 0..<judged.kinds], picked: darray[i64] = [-1 for _ in 0..<judged.kinds]| -> picked:
+                costs: darray[f64] = set_costs(judged, view_probes, members[ends[set].usize()..<ends[set + 1].usize()], price)
+                for kind in 0..<judged.kinds |least, picked|:
+                    continue if not (costs[kind] < least[kind])
+                    least[kind] <- costs[kind]
+                    picked[kind] <- set.i64()
+
         # The least summed cost through the view, and each probe's offer written to `offers`.
         def costs(judged: Judgements&, view_probes: view[i64], largest: i64, price: f64, offers: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            unasked: mutable darray[f64] = []
+            bounded_costs(judged, view_probes, largest, price, offers, unasked[:])
+
+        # The same, with each action's least cost through a probe outside the view written to `bounds`. No set
+        # gets cheaper with further judgements, so a view that explains the action within it needs no other probe.
+        def bounded_costs(judged: Judgements&, view_probes: view[i64], largest: i64, price: f64, offers: mutable view[f64], bounds: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             best: darray[f64] =
                 start: darray[f64] = [-log(0.0) for _ in 0..<(judged.probes * judged.kinds)]
                 deepest: i64 = (largest - 1) if largest - 1 < view_probes.len.i64() else view_probes.len.i64()
                 classes: darray[i64] = [0 for _ in 0..<judged.actions.len]
                 visit(judged, view_probes, classes, 1, 0, deepest, price, start)
+            for kind in 0..<bounds.len |bounds|:
+                bounds[kind] <- (best[probe * judged.kinds + kind] if best[probe * judged.kinds + kind] < low and not (any taken in view_probes where taken == probe.i64()) else low for probe in 0..<judged.probes with low: f64 = -log(0.0))
             least: darray[f64] =
                 for kind in 0..<judged.kinds |least: darray[f64] = alone(judged, price)| -> least:
                     least[kind] <- (best[probe.usize() * judged.kinds + kind] if best[probe.usize() * judged.kinds + kind] < low else low for probe in view_probes with low: f64 = least[kind])
@@ -138,6 +147,11 @@ module FirstImages:
                     probe: usize = place if full else selected[place].usize()
                     result[row * width + place] <- reading[probe if images == 0 else turns[base + probe].usize()]
 
+        # The image that reads first of a row, by its `width` places in `order`.
+        def earliest(reading: view[i64], order: view[i64], width: usize, images: usize) -> usize can[Abort.Panic]:
+            return 0 if images < 2
+            (image if earlier(reading, order, width, image, held) else held for image in 1..<images with held: usize = 0)
+
         def first(codes: view[i64], probes: usize, turns: view[i64], order: view[i64], width: usize, turned: mutable view[i64]) -> void can[Abort.Panic]:
             images: usize = turns.len / probes
             for row in 0..<(codes.len / probes) |turned|:
@@ -151,10 +165,6 @@ module FirstImages:
                 probes == 0 or codes.len % probes != 0 or turned.len != codes.len or turns.len == 0 or turns.len % probes != 0
                 order.len != (turns.len / probes) * width
             not (any place in turns where place < 0 or place.usize() >= probes) and not (any place in order where place < 0 or place.usize() >= probes)
-
-    def earliest(reading: view[i64], order: view[i64], width: usize, images: usize) -> usize can[Abort.Panic]:
-        return 0 if images < 2
-        (image if earlier(reading, order, width, image, held) else held for image in 1..<images with held: usize = 0)
 
     # Whether `image` reads strictly before `held` at the ordered places.
     def earlier(reading: view[i64], order: view[i64], width: usize, image: usize, held: usize) -> bool can[Abort.Panic]:

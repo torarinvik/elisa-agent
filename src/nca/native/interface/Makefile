@@ -7,7 +7,7 @@ $(if $(BUILD),,$(error set BUILD to a folder outside the source tree))
 $(if $(ELISA_LEARN_SOURCES),,$(error set ELISA_LEARN_SOURCES to the src folder of Elisa Learn))
 TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
-SOURCES := $(wildcard *.elisa.inc */*.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../choosing/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc ../runner/*.elisa.inc ../searches/*.elisa.inc ../teaching/*.elisa.inc ../credit/*.elisa.inc ../gaze/*.elisa.inc ../decoders/*.elisa.inc ../runtime/*.elisa.inc ../parts/*.elisa.inc ../discovery/*.elisa.inc ../relations/*.elisa.inc ../intervals/*.elisa.inc ../regions/*.elisa.inc ../features/*.elisa.inc ../policies/*.elisa.inc ../hypotheses/*.elisa.inc ../prototypes/*.elisa.inc ../acting/*.elisa.inc ../homes/*.elisa.inc)
+SOURCES := $(wildcard *.elisa.inc */*.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../public/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../choosing/*.elisa.inc ../learning/*.elisa.inc ../learning/*/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc ../runner/*.elisa.inc ../searches/*.elisa.inc ../teaching/*.elisa.inc ../credit/*.elisa.inc ../gaze/*.elisa.inc ../decoders/*.elisa.inc ../runtime/*.elisa.inc ../parts/*.elisa.inc ../discovery/*.elisa.inc ../relations/*.elisa.inc ../intervals/*.elisa.inc ../regions/*.elisa.inc ../features/*.elisa.inc ../policies/*.elisa.inc ../hypotheses/*.elisa.inc ../prototypes/*.elisa.inc ../vectors/*.elisa.inc ../acting/*.elisa.inc ../homes/*.elisa.inc)
 vpath elisa_agent_%.elisa $(sort $(dir $(wildcard */*.elisa)))
 SYSTEM := $(shell uname -s 2>/dev/null)
 PARTS := planning decoding causes choosing retention batches blocks searches runs judging gating agreements discovery acting homes
@@ -39,9 +39,9 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer memory records histories packages learner inquiry programs agent plans follow goals planner decoding causes choosing retention batches blocks)
+PROGRAMS := $(addprefix $(BUILD)/,consumer memory records histories packages learner inquiry relevance correspondence scene programs agent plans follow goals planner decoding causes choosing retention batches blocks)
 PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders runs judging gating parts machines agreements discovery)
-PROGRAMS += $(addprefix $(BUILD)/,amending relations probes intervals regions features policies hypotheses prototypes acquiring acting branches ways thinking homes)
+PROGRAMS += $(addprefix $(BUILD)/,amending relations probes intervals regions features policies hypotheses prototypes vectors acquiring acting branches ways thinking homes)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -79,6 +79,9 @@ test: library command $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/packages" "$(BUILD)/installed"
 	"$(BUILD)/programs" "$(BUILD)/experts/ports.so"
 	"$(BUILD)/inquiry" "$(BUILD)/experts/inquiry_world.so"
+	"$(BUILD)/relevance"
+	"$(BUILD)/correspondence"
+	"$(BUILD)/scene"
 	"$(BUILD)/learner" "$(BUILD)/experts"
 	"$(BUILD)/agent" "$(BUILD)/live" "$(BUILD)/store.agent"
 	"$(BUILD)/plans"
@@ -112,6 +115,7 @@ test: library command $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/policies"
 	"$(BUILD)/hypotheses"
 	"$(BUILD)/prototypes"
+	"$(BUILD)/vectors"
 	"$(BUILD)/acquiring"
 	"$(BUILD)/acting"
 	"$(BUILD)/branches"
@@ -131,3 +135,17 @@ WITHOUT_PYTHON := $(ELISA_LEARN_SOURCES)/../scripts/without_python.sh
 test-without-python:
 	"$(WITHOUT_PYTHON)" --self-test
 	ELISA_ALLOW_STALE_STAGE1=1 "$(WITHOUT_PYTHON)" $(MAKE) --always-make test
+
+# Debian and Ubuntu, as root: the same tests in a root folder that holds no Python at all. The first target also builds
+# there, with the compiler installed in COMPILER, and so shows what building needs. The second runs what was built
+# outside, in a root folder without any compiler, and so shows what running needs.
+COMPILER ?= $(HOME)/.elisac
+PYTHON_FREE_ROOT := $(ELISA_LEARN_SOURCES)/../scripts/python_free_root.sh
+IN_ROOT = make -j4 -C "$(CURDIR)" test ELISA_LEARN_SOURCES="$(shell cd "$(ELISA_LEARN_SOURCES)" && pwd)" \
+	BUILD="$(shell mkdir -p "$(BUILD)" && cd "$(BUILD)" && pwd)"
+.PHONY: python-free-build python-free-run
+python-free-build:
+	"$(PYTHON_FREE_ROOT)" "$(COMPILER)" . "$(ELISA_LEARN_SOURCES)" "$(BUILD)" -- $(IN_ROOT)
+
+python-free-run: test
+	"$(PYTHON_FREE_ROOT)" none . "$(ELISA_LEARN_SOURCES)" "$(BUILD)" -- $(IN_ROOT)

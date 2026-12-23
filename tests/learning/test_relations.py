@@ -3,6 +3,8 @@ from fractions import Fraction
 from itertools import permutations
 from random import Random
 
+import pytest
+from structure_references import reference_between
 
 from nca.learning.inquiry import Inquiry
 from nca.learning.relations import (
@@ -324,3 +326,16 @@ def test_the_words_between_two_names_pass_each_statement_the_way_it_is_met() -> 
     assert between(ringed, "a", "d") == [(("near", False),)]
     assert between(ringed, "a", "d", most=9) == [
         (("near", False),), (("far", False), ("above", False)), (("above", False), ("beside", True), ("above", False))]
+
+
+@pytest.mark.parametrize("seed", range(120))
+def test_the_words_between_names_are_those_of_the_reference(seed: int) -> None:
+    """Random statements, names of several types, names no statement holds, and tight limits: the same words in the
+    same order."""
+    drawn = Random(seed)
+    names: list[Hashable] = [None, 1.5, "a", True, (), 0, ("a", 1)][:drawn.randrange(1, 8)]
+    statements = [(drawn.choice("xyz"), drawn.choice(names), drawn.choice(names)) for _ in range(drawn.randrange(16))]
+    first, last = drawn.choice(names), drawn.choice([*names, "unheard of"])
+    most, reach = drawn.choice([0, 1, 3, 1000]), drawn.choice([0, 1, 7, 4096])
+    assert (between(iter(statements), first, last, most=most, reach=reach)
+            == reference_between(statements, first, last, most=most, reach=reach))

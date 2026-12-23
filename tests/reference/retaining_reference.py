@@ -1,4 +1,4 @@
-"""The functions of the ``retaining`` kernel in Python alone, for ``NCA_NATIVE=0`` and for comparison with it.
+"""The functions of the ``retaining`` kernel in plain Python, for comparison with it.
 
 Routes, records and keys are numbers here, as they are in the kernel. The functions of plasticity take exact
 rationals too, which the kernel rounds.
@@ -6,24 +6,15 @@ rationals too, which the kernel rounds.
 from __future__ import annotations
 
 import math
-import random
-import sys
 from collections import deque
 from collections.abc import MutableSequence, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from types import ModuleType
-from typing import TypedDict
+from typing import Any, TypedDict
 
-from nca import native
 from nca.stats import family_audit_alpha
 
 Real = float | Fraction
-
-
-def kernel() -> ModuleType:
-    """The compiled functions, or these where there is no kernel."""
-    return native.load("retaining") or sys.modules[__name__]
 
 
 class PoolError(RuntimeError):
@@ -50,6 +41,41 @@ def required_cases(tolerance: float, level: float) -> int:
     return max(1, (top + bottom - 1) // bottom)
 
 
+class Xoshiro:
+    """Xoshiro256** seeded by SplitMix64, as Blackman and Vigna publish them."""
+
+    _MASK = 2 ** 64 - 1
+
+    def __init__(self, seed: int) -> None:
+        self.words = []
+        for step in range(1, 5):
+            word = (seed + step * 0x9E3779B97F4A7C15) & self._MASK
+            word = ((word ^ (word >> 30)) * 0xBF58476D1CE4E5B9) & self._MASK
+            word = ((word ^ (word >> 27)) * 0x94D049BB133111EB) & self._MASK
+            self.words.append(word ^ (word >> 31))
+
+    def _turned(self, word: int, places: int) -> int:
+        return ((word << places) | (word >> (64 - places))) & self._MASK
+
+    def next(self) -> int:
+        first, second, third, fourth = self.words
+        found = self._turned((second * 5) & self._MASK, 7) * 9 & self._MASK
+        third, fourth = third ^ first, fourth ^ second
+        self.words = [first ^ fourth, second ^ third, third ^ ((second << 17) & self._MASK), self._turned(fourth, 45)]
+        return found
+
+    def below(self, bound: int) -> int:
+        """Any number below the bound, each as likely."""
+        while (found := self.next()) < 2 ** 64 % bound:
+            pass
+        return found % bound
+
+    def shuffle(self, items: MutableSequence[Any]) -> None:
+        for place in range(len(items) - 1, 0, -1):
+            other = self.below(place + 1)
+            items[place], items[other] = items[other], items[place]
+
+
 @dataclass
 class _Pool:
     cases: list[tuple[int, int]] = field(default_factory=list)
@@ -63,7 +89,7 @@ class _Pools:
     tolerance: float
     risk: float
     most: int
-    random: random.Random
+    generator: Xoshiro
     pools: dict[int, _Pool] = field(default_factory=dict)
     kept: int = 0
     decisions: int = 0
@@ -74,10 +100,8 @@ class Draw(TypedDict):
     cases: int
 
 
-def open_pools(tolerance: float, risk: float, most: int, shuffle: Sequence[int]) -> _Pools:
-    stream = random.Random()
-    stream.setstate((3, tuple(shuffle), None))
-    return _Pools(tolerance, risk, most, stream)
+def open_pools(tolerance: float, risk: float, most: int, seed: int) -> _Pools:
+    return _Pools(tolerance, risk, most, Xoshiro(seed))
 
 
 def admit(kept: _Pools, routes: Sequence[int], ends: Sequence[int], numbers: Sequence[int], right: Sequence[int]) -> None:
@@ -95,7 +119,7 @@ def admit(kept: _Pools, routes: Sequence[int], ends: Sequence[int], numbers: Seq
             raise PoolError("Full")
         pending[route], start = fresh, stop
     for route, fresh in pending.items():
-        kept.random.shuffle(fresh)
+        kept.generator.shuffle(fresh)
         pool = kept.pools.setdefault(route, _Pool())
         pool.cases.extend(fresh)
         pool.known.update(fresh)

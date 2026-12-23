@@ -8,8 +8,8 @@ from array import array
 import pytest
 
 from nca import native
-from nca.evidence import reference as weighing
-from nca.retention import reference
+import retaining_reference as reference
+import weighing_reference as weighing
 
 kernel, stats = (native.load(name) for name in ("retaining", "stats"))
 pytestmark = pytest.mark.skipif(None in (kernel, stats), reason="the retention kernels are not built")
@@ -19,8 +19,7 @@ SEEDS = range(30)
 @pytest.mark.parametrize("seed", SEEDS)
 def test_pools_draw_the_same_cases(seed: int) -> None:
     draw = random.Random(seed)
-    state = array("I", random.Random(seed).getstate()[1])
-    terms = draw.choice([0.5, 0.8]), 0.5, draw.choice([40, 400]), state
+    terms = draw.choice([0.5, 0.8]), 0.5, draw.choice([40, 400]), seed
     pools = [(kernel, kernel.open_pools(*terms)), (reference, reference.open_pools(*terms))]
     right = {(route, case): draw.randrange(2) for route in range(4) for case in range(60)}
     for _ in range(60):

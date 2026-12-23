@@ -17,6 +17,17 @@ struct LogRows[T]:
     values: view[T]
     width: usize
 
+# The shares that a row gives all its columns under a temperature. NARROW ones are rounded to 32 bits.
+struct RowReading:
+    temperature: f64
+    narrow: bool
+
+# What chooses a row's entry by its first largest number: weights that are given for every column of every row, or what
+# is read of the row itself.
+enum RowChoice:
+    Weights(view[f64])
+    Reading(RowReading)
+
 error RungError:
     # The arrays do not belong together.
     Shape
@@ -77,6 +88,9 @@ module AskedDecisions:
 
 module DecidedRows:
     private:
+        # The log weight of what has no weight.
+        const Nothing: f64 = -1.0e999
+
         def positive(temperature: f64) -> bool:
             temperature > 0.0 and temperature - temperature == 0.0
 
@@ -84,28 +98,71 @@ module DecidedRows:
         def gathered[T](row: view[T], columns: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
             [row[column].f64() for column in columns]
 
-        def largest(logs: view[f64]) -> f64 error[RungError] can[Abort.Panic]:
-            raise RungError.Mass if any value in logs where value != value or value == -log(0.0)
-            found: f64 = (value if value > found else found for value in logs with found: f64 = log(0.0))
-            raise RungError.Mass if found == log(0.0)
+        # The same into ROOM, with the largest of them.
+        def gather[T](row: view[T], columns: view[i64], room: mutable view[f64]) -> f64 error[RungError] can[Abort.Panic]:
+            for place, column in columns.enumerate() |room|:
+                room[place] <- row[column].f64()
+            try largest[f64](room)
+
+        # The first largest of some numbers and its place, where there is one above nothing.
+        def first_largest[T](values: view[T], columns: view[i64]) -> (place: i64, value: f64) can[Abort.Panic]:
+            for place, column in columns.enumerate() |best: i64 = 0, most: f64 = Nothing| -> (best, most):
+                value: f64 = values[column].f64()
+                best <- place.i64() if value > most else best
+                most <- value if value > most else most
+
+        def largest[T](logs: view[T]) -> f64 error[RungError] can[Abort.Panic]:
+            found, sound =
+                for number in logs |found: f64 = Nothing, sound: bool = true| -> (found, sound):
+                    value: f64 = number.f64()
+                    found <- value if value > found else found
+                    sound <- sound and value < -Nothing
+            raise RungError.Mass if not sound or found == Nothing
             found
+
+        # Whether the largest log weight has a larger share than those of the columns EARLIER. Rounding can make two that
+        # are close the same, and can leave nothing of shares that are far below the row's PEAK.
+        def is_plain[T](row: view[T], earlier: view[i64], most: f64, peak: f64, temperature: f64) -> bool can[Abort.Panic]:
+            Temperature::difference(most, peak, temperature) > -50.0 and not (any column in earlier where Temperature::difference(row[column].f64(), most, temperature) > -0.00001)
 
         # Every column's share of a row under a temperature.
         def shares_of(logs: view[f64], temperature: f64) -> darray[f64] error[RungError] can[Memory.Allocate, Abort.Panic]:
             weights: darray[f64] =
-                peak: f64 = try largest(logs)
+                peak: f64 = try largest[f64](logs)
                 [exp(Temperature::difference(value, peak, temperature)) for value in logs]
             total: f64 = (sum + weight for weight in weights with sum: f64 = 0.0)
             [weight / total for weight in weights]
+
+        # The weights that the shares of a decision's columns are proportional to, the largest being one.
+        def weigh[T](row: view[T], columns: view[i64], temperature: f64, room: mutable view[f64]) -> void error[RungError] can[Abort.Panic]:
+            peak: f64 = try gather[T](row, columns, room)
+            for place in 0..<room.len |room|:
+                room[place] <- 1.0 if room[place] == peak else exp(Temperature::difference(room[place], peak, temperature))
+
+        # What a row gives the columns outside a group.
+        def outside_share[T](row: view[T], decision: ResolvedDecision&, group: i64, temperature: f64, room: mutable view[f64]) -> f64 error[RungError] can[Abort.Panic]:
+            try weigh[T](row, decision.columns[:], temperature, room)
+            total, outside =
+                for place, weight in room.enumerate() |total: f64 = 0.0, outside: f64 = 0.0| -> (total, outside):
+                    total += weight
+                    outside += weight if decision.groups[place] != group else 0.0
+            outside / total
+
+        # The same where that comes to nought: as much as can be told of it, and more than nought if any of it is possible.
+        def faint_share[T](row: view[T], decision: ResolvedDecision&, group: i64, temperature: f64, room: mutable view[f64]) -> f64 error[RungError] can[Abort.Panic]:
+            wrong: (probability: f64, possible: bool) = |room|
+                peak: f64 = try gather[T](row, decision.columns[:], room)
+                Temperature::outside_group(room, decision.groups[:], group, temperature, peak)
+            nextafter(0.0, 1.0) if wrong.possible and wrong.probability == 0.0 else wrong.probability
 
         # Every column's share of its own group, also where the group has next to nothing of the row.
         def shares_within(logs: view[f64], decision: ResolvedDecision&, temperature: f64) -> darray[f64] error[RungError] can[Memory.Allocate, Abort.Panic]:
             weights: darray[f64] =
                 peaks: darray[f64] =
-                    for place, value in logs.enumerate() |peaks: darray[f64] = [log(0.0) for _ in 0..<decision.entries]| -> peaks:
+                    for place, value in logs.enumerate() |peaks: darray[f64] = [Nothing for _ in 0..<decision.entries]| -> peaks:
                         group: i64 = decision.groups[place]
                         peaks[group] <- value if value > peaks[group] else peaks[group]
-                [0.0 if value == log(0.0) else exp(Temperature::difference(value, peaks[decision.groups[place]], temperature)) for place, value in logs.enumerate()]
+                [0.0 if value == Nothing else exp(Temperature::difference(value, peaks[decision.groups[place]], temperature)) for place, value in logs.enumerate()]
             totals: darray[f64] = summed(weights[:], decision)
             [0.0 if weight == 0.0 else weight / totals[decision.groups[place]] for place, weight in weights.enumerate()]
 
@@ -171,38 +228,56 @@ module DecidedRows:
 
         # The place among COLUMNS of a row's first largest weight.
         def top(weights: view[f64], columns: view[i64]) -> i64 error[RungError] can[Abort.Panic]:
-            raise RungError.Weight if any column in columns where not (weights[column] >= 0.0 and weights[column] - weights[column] == 0.0)
-            (place.i64() if weights[column] > weights[columns[best]] else best for place, column in columns.enumerate() with best: i64 = 0)
+            raise RungError.Weight if any column in columns where not (weights[column] >= 0.0 and weights[column] < -Nothing)
+            first_largest[f64](weights, columns).place
 
         # The same for whole numbers, taken as unsigned where UNSIGNED says so.
         def whole_top(weights: view[i64], unsigned: bool, columns: view[i64]) -> i64 error[RungError] can[Abort.Panic]:
             raise RungError.Weight if not unsigned and any column in columns where weights[column] < 0
             (place.i64() if exceeds(weights[column], weights[columns[best]], unsigned) else best for place, column in columns.enumerate() with best: i64 = 0)
 
-        # The chance that a row's class lies outside the entry of the column TOP.
-        def risk[T](row: view[T], decision: ResolvedDecision&, top: i64, temperature: f64) -> f64 error[RungError] can[Memory.Allocate, Abort.Panic]:
-            wrong: (probability: f64, possible: bool) =
-                logs: darray[f64] = gathered[T](row, decision.columns[:])
-                Temperature::outside_group(logs[:], decision.groups[:], decision.groups[top], temperature, try largest(logs[:]))
-            # A possible mistake stays distinct from certain success.
-            nextafter(0.0, 1.0) if wrong.possible and wrong.probability == 0.0 else wrong.probability
+        # The place among COLUMNS of the first largest share of a row's reading.
+        def read_top[T](row: view[T], columns: view[i64], reading: RowReading) -> i64 error[RungError] can[Memory.Allocate, Abort.Panic]:
+            best, plain =
+                peak: f64 = try largest[T](row)
+                best: (place: i64, value: f64) = first_largest[T](row, columns)
+                (best.place, is_plain[T](row, columns[0:best.place], best.value, peak, reading.temperature))
+            return best if plain
+            shares: darray[f64] =
+                logs: darray[f64] = [value.f64() for value in row]
+                [share.f32().f64() if reading.narrow else share for share in try shares_of(logs[:], reading.temperature)]
+            try top(shares[:], columns)
+
+        # The chance that a row's class lies outside the entry of the column TOP. ROOM holds the decision's columns.
+        def risk[T](row: view[T], decision: ResolvedDecision&, top: i64, temperature: f64, room: mutable view[f64]) -> f64 error[RungError] can[Memory.Allocate, Abort.Panic]:
+            share: f64 = try outside_share[T](row, decision, decision.groups[top], temperature, room)
+            share if share != 0.0 else try faint_share[T](row, decision, decision.groups[top], temperature, room)
 
         # The risk of one row, deciding by its first largest weight.
         def row_risk(logs: view[f64], weights: view[f64], decision: AskedDecision, temperature: f64) -> f64 error[RungError] can[Memory.Allocate, Abort.Panic]:
             raise RungError.Shape if logs.len != weights.len
             try checked[f64](LogRows[f64]{values: logs, width: logs.len}, temperature)
             found: ResolvedDecision = try AskedDecisions::resolved(decision, logs.len)
-            try risk[f64](logs, &found, try top(weights, found.columns[:]), temperature)
+            room: mutable darray[f64] = [0.0 for _ in found.columns]
+            try risk[f64](logs, &found, try top(weights, found.columns[:]), temperature, room[:])
 
-        # Each row's risk, deciding by its first largest weight.
-        def risks[T](rows: LogRows[T], weights: view[f64], decision: AskedDecision, temperature: f64, output: mutable view[f64]) -> void error[RungError] can[Memory.Allocate, Abort.Panic]:
+        # Each row's risk.
+        def risks[T](rows: LogRows[T], choice: RowChoice, decision: AskedDecision, temperature: f64, output: mutable view[f64]) -> void error[RungError] can[Memory.Allocate, Abort.Panic]:
             try checked[T](rows, temperature)
-            raise RungError.Shape if weights.len != rows.values.len or output.len != rows.values.len / rows.width
+            raise RungError.Shape if output.len != rows.values.len / rows.width
+            match choice:
+                RowChoice.Weights(weights):
+                    raise RungError.Shape if weights.len != rows.values.len
+                RowChoice.Reading(reading):
+                    raise RungError.Temperature if not positive(reading.temperature)
             found: ResolvedDecision = try AskedDecisions::resolved(decision, rows.width)
-            for row in 0..<output.len |output|:
-                output[row] <-
-                    chosen: i64 = try top(weights[row * rows.width:(row + 1) * rows.width], found.columns[:])
-                    try risk[T](rows.values[row * rows.width:(row + 1) * rows.width], &found, chosen, temperature)
+            for row in 0..<output.len |output, room: mutable darray[f64] = [0.0 for _ in found.columns]|:
+                logs: view[T] = rows.values[row * rows.width:(row + 1) * rows.width]
+                chosen: i64 =
+                    match choice:
+                        RowChoice.Weights(weights): try top(weights[row * rows.width:(row + 1) * rows.width], found.columns[:])
+                        RowChoice.Reading(reading): try read_top[T](logs, found.columns[:], reading)
+                output[row] <- try risk[T](logs, &found, chosen, temperature, room[:])
 
         # Weights of nought and one, with the one at each row's first largest whole number among the decision's classes.
         def marks(weights: view[i64], width: usize, unsigned: bool, decision: AskedDecision, output: mutable view[f64]) -> void error[RungError] can[Memory.Allocate, Abort.Panic]:
@@ -222,7 +297,7 @@ module DecidedRows:
             for row in 0..<values.len / width |output|:
                 peak: i64 = (values[row * width + column.usize()] if exceeds(values[row * width + column.usize()], peak, unsigned) else peak for column in found.columns with peak: i64 = values[row * width + found.columns[0].usize()])
                 for place in row * width..<(row + 1) * width |output|:
-                    output[place] <- log(0.0)
+                    output[place] <- Nothing
                 for column in found.columns |output|:
                     output[row * width + column.usize()] <- shifted_integer(values[row * width + column.usize()], peak, unsigned)
 

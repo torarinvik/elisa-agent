@@ -1,0 +1,7 @@
+"""Values of a Python caller in the form in which they are stored (THEORY §36.11)."""
+include "./packages/python_stored.elisa.inc"
+
+export pymodule stored_values:
+    fn store = StoredValues::store
+    fn restore = StoredValues::restore
+    fn order = StoredValues::order

@@ -45,10 +45,12 @@ answer 21 and still tell its size.
 The `memory` calls keep an agent's working memory, in a store or without one, and are
 described in `memory.elisa.inc`. The `record` calls keep records with their sources in a store, and `store_check`
 and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says. The `history` calls write down in
-such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says.
+such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says,
+under keys that `history_key` makes, as `attempt_keys.elisa.inc` says.
 
-Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
-described in the files of those names beside this one, and statistics for
+Learners, inquiries, relevance, scenes, sameness of structures and programs (`learner`, `inquiry`,
+`relevance`, `scene`, `structures` and `programs` calls) are described in `learner`, `inquiry`,
+`relevance`, `scene`, `correspondence` and `programs` in the folder `learning`, and statistics for
 reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
 
 The `loop` calls run an agent and the `route` calls find and follow routes, as
@@ -99,6 +101,7 @@ include "./store_statuses.elisa.inc"
 include "./storage/memory.elisa.inc"
 include "./storage/records.elisa.inc"
 include "./storage/histories.elisa.inc"
+include "./storage/attempt_keys.elisa.inc"
 include "./evidence/statistics.elisa.inc"
 include "./evidence/judgement.elisa.inc"
 include "./evidence/evaluations.elisa.inc"
@@ -107,6 +110,9 @@ include "./evidence/asking.elisa.inc"
 include "../packages/interface.elisa.inc"
 include "./learning/learner.elisa.inc"
 include "./learning/inquiry.elisa.inc"
+include "./learning/relevance.elisa.inc"
+include "./learning/correspondence.elisa.inc"
+include "./learning/scene.elisa.inc"
 include "./learning/programs.elisa.inc"
 include "./running/loop.elisa.inc"
 include "./running/routes.elisa.inc"
@@ -268,6 +274,11 @@ module AgentInterface:
                 220: "a probe has a slot that stands nowhere, or that a move takes nowhere"
                 221: "readings of these types have no step, no order or no members"
                 222: "a place is too far away, or a step too large"
+                223: "a case measures another number of values than the first"
+                224: "a number that a case measures, or one worked out of these, is not finite"
+                225: "there are more prototypes, or more products of numbers, than allowed"
+                226: "no finite solution of least squares was found"
+                227: "a name is that of another hypothesis, or a test showed another outcome before"
                 240: "no invocation is left to the run"
                 241: "what is left to the run does not pay for the expert"
                 242: "the plan reads an input that is not there"

@@ -11,6 +11,7 @@ from nca import native
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
 from nca.learning.discovery import Decoded, Decoder, Proposal
+from nca.learning.observed import called, kept
 from nca.objects import Constructor, canonical
 
 
@@ -29,30 +30,16 @@ _PRECISION = 2.220446049250313e-16
 def least_squares(design: Sequence[Sequence[float]], targets: Sequence[Sequence[float]]) -> list[tuple[float, ...]]:
     """The solution of least norm of ``design @ solution ≈ targets``, one row for each design column.
 
-    Both matrices are given by their rows, already finite and aligned. The episodes kernel fits it
-    with Elisa Learn's Jacobi decomposition; singular values at or below the FP64 spacing at one
-    times the longer side of the design, relative to the largest, count as nought, as in NumPy's
-    ``lstsq`` with ``rcond=None``, so undetermined directions stay at nought.
+    Both matrices are given by their rows of finite floats. The vectors kernel fits it with Elisa
+    Learn's Jacobi decomposition; singular values at or below the FP64 spacing at one times the
+    longer side of the design, relative to the largest, count as nought, as in NumPy's ``lstsq``
+    with ``rcond=None``, so undetermined directions stay at nought.
     """
-    rows, columns = len(design), len(design[0]) if design else 0
-    outputs = len(targets[0]) if targets else 0
-    if (len(targets) != rows or any(len(row) != columns for row in design)
-            or any(len(row) != outputs for row in targets)):
-        raise ValueError("least squares needs a rectangular design and one target row for each of its rows")
-    if not columns:
-        return []
-    packed = array("d", (value for row in design for value in row))
-    wanted = array("d", (value for row in targets for value in row))
-    module = native.load("episodes")
-    if module is None or not hasattr(module, "least_squares"):
-        raise RuntimeError("least squares requires a compiled episodes extension with least_squares")
-    solution = array("d", bytes(8 * columns * outputs))
-    try:
-        module.least_squares(packed, wanted, columns, _PRECISION * max(rows, columns), solution,
-                             array("d", bytes(8 * (rows * columns + columns * columns))))
-    except module.EpisodeError as error:
-        raise ValueError("least-squares solver did not settle") from error
-    return [tuple(solution[column * outputs:(column + 1) * outputs]) for column in range(columns)]
+    shape = "least squares needs a rectangular design and one target row for each of its rows"
+    solution: list[tuple[float, ...]] = []
+    called(native.required("vectors").solve_rows, kept(design, listed=True, Uneven=shape), kept(targets, listed=True, Uneven=shape),
+           solution, Uneven=shape)
+    return solution
 
 
 def regression_direction_packed(design: array | memoryview, targets: array | memoryview,
@@ -60,15 +47,8 @@ def regression_direction_packed(design: array | memoryview, targets: array | mem
     """Fit centered least-norm slopes from row-major FP64 inputs and scalar feedback."""
     if width < 1 or len(design) % width or not len(targets) or len(design) // width != len(targets):
         raise ValueError("regression fit needs rectangular inputs and one target per row")
-    module = native.load("episodes")
-    if module is None or not hasattr(module, "centered_regression"):
-        raise RuntimeError("regression fit requires a compiled episodes extension with centered_regression")
-    direction = array("d", bytes(8 * width))
-    try:
-        module.centered_regression(design, targets, width, _PRECISION * max(len(targets), width), direction)
-    except module.EpisodeError as error:
-        raise ValueError("regression fit requires finite observations and a settled, finite solution") from error
-    return tuple(direction)
+    unfit = "regression fit requires finite observations and a settled, finite solution"
+    return tuple(called(native.required("vectors").fit_slopes, design, targets, width, Infinite=unfit, Unfitted=unfit))
 
 
 def _observation(value: Any) -> float:
@@ -125,11 +105,20 @@ def _fitted(values: array[float], labels: Sequence[Hashable], most: int | None,
     return tuple(boundaries[:count - 1]), list(map(labels.__getitem__, rows[:count]))
 
 
+def _code(boundaries: array[float], measured: Any) -> int:
+    """How many boundaries are at or below what an expert measured."""
+    kernel = native.required("intervals")
+    try:
+        return int(kernel.interval_of(boundaries, measured, float))
+    except kernel.IntervalError as error:
+        raise ValueError(REFUSALS.get(error.variant, str(error))) from None
+
+
 class PartitionEncoder:
     """A learned threshold, with a generated source/boundary-specific interface."""
 
     def __init__(self, measurement: Module, boundary: float, cost: float) -> None:
-        self.measurement, self.boundary = measurement, boundary
+        self.measurement, self.boundary, self._edges = measurement, boundary, array("d", (boundary,))
         self.constructor = Constructor("learned-numeric-partition", "1", 0,
             canonical({"source": measurement.manifest.contract.output, "boundary": boundary,
                        "meaning": "code 0 below boundary; code 1 at or above boundary"}).decode())
@@ -140,7 +129,7 @@ class PartitionEncoder:
                                 cost=measurement.manifest.cost + cost)
 
     def invoke(self, *inputs: Any) -> int:
-        return int(_observation(invoke_scoped(self.measurement, *inputs)) >= self.boundary)
+        return _code(self._edges, invoke_scoped(self.measurement, *inputs))
 
 
 def propose_partition(incumbent: Module, measurement: Module,
@@ -170,10 +159,16 @@ def _partition(incumbent: Module, measurement: Module, values: array[float], lab
     boundaries, names = _fitted(values, labels, None, place_boundary, None)
     if not boundaries:
         return []
-    encoder = PartitionEncoder(measurement, boundaries[0], encoding_cost)
+    return [separated(incumbent, measurement, boundaries[0], names, encoding_cost, decoder_cost)]
+
+
+def separated(incumbent: Module, measurement: Module, boundary: float, names: Sequence[Hashable], encoding_cost: float,
+              decoder_cost: float) -> Proposal:
+    """The proposal of a boundary with the labels named below and above it."""
+    encoder = PartitionEncoder(measurement, boundary, encoding_cost)
     decoder = Decoder(Contract((encoder.constructor.type(),), incumbent.manifest.contract.output),
                       dict(enumerate(names)), names[0], decoder_cost)
-    return [Proposal(Decoded(encoder, decoder, incumbent.manifest.contract), (encoder.constructor,))]
+    return Proposal(Decoded(encoder, decoder, incumbent.manifest.contract), (encoder.constructor,))
 
 
 def _check(incumbent: Module, measurement: Module, encoding_cost: float, decoder_cost: float) -> None:
@@ -221,8 +216,7 @@ class RegionsEncoder:
                                 cost=measurement.manifest.cost + cost)
 
     def invoke(self, *inputs: Any) -> int:
-        return int(native.required("intervals").interval_of(
-            self._edges, _observation(invoke_scoped(self.measurement, *inputs))))
+        return _code(self._edges, invoke_scoped(self.measurement, *inputs))
 
 
 def propose_regions(incumbent: Module, measurement: Module,

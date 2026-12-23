@@ -49,15 +49,20 @@ module TurnAlignment:
             requires judged.probes > 0 and judged.turns.len >= judged.probes
             turns: usize = judged.turns.len / judged.probes
             for kind in 0..<alike.len / turns |alike|:
-                rows: darray[i64] = [row.i64() for row in 0..<judged.actions.len if judged.actions[row] == kind.i64()]
-                twice: darray[i64] = [rows[index % rows.count] for index in 0..<(2 * rows.count)]
-                most: f64 =
-                    still: darray[i64] = [0 for _ in rows]
-                    2.0 * cost_through(judged, rows[:], still[:], price) + sqrt(rows.count.f64())
-                for place in 0..<turns |alike|:
-                    alike[kind * turns + place] <-
-                        turns_of: darray[i64] = [(0 if index < rows.count else place.i64()) for index in 0..<twice.count]
-                        (1 if place > 0 and cost_through(judged, twice[:], turns_of[:], price) < most else 0)
+                likeness(judged, kind.i64(), price, alike[kind * turns:(kind + 1) * turns])
+
+        # The same for one action, whose row of turns is `alike`.
+        def likeness(judged: AlignedJudgements&, kind: i64, price: f64, alike: mutable view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
+            requires judged.probes > 0 and alike.len == judged.turns.len / judged.probes
+            rows: darray[i64] = [row.i64() for row in 0..<judged.actions.len if judged.actions[row] == kind]
+            twice: darray[i64] = [rows[index % rows.count] for index in 0..<(2 * rows.count)]
+            most: f64 =
+                still: darray[i64] = [0 for _ in rows]
+                2.0 * cost_through(judged, rows[:], still[:], price) + sqrt(rows.count.f64())
+            for place in 0..<alike.len |alike|:
+                alike[place] <-
+                    turns_of: darray[i64] = [(0 if index < rows.count else place.i64()) for index in 0..<twice.count]
+                    (1 if place > 0 and cost_through(judged, twice[:], turns_of[:], price) < most else 0)
 
         # The alike images of one action's judgements: `codes` holds `probes` codes a judgement,
         # `images` holds `probes` places for each image, the first the identity, and `view` the

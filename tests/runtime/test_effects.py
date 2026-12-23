@@ -534,8 +534,8 @@ def test_selective_session_invocation_keeps_originating_expert_authority(
     assert len(accesses) == int(declared and not own_manifest)
 
 
-def test_snapshot_iterator_restores_parent_authority_before_each_yield() -> None:
-    from nca.effects import expert_scope, snapshot_results
+def test_a_snapshot_measurement_leaves_its_caller_the_authority_it_had() -> None:
+    from nca.effects import expert_scope, invoke_snapshot
 
     parent = frozenset({"outer"})
 
@@ -552,10 +552,10 @@ def test_snapshot_iterator_restores_parent_authority_before_each_yield() -> None
             return value
 
     source = Source()
-    results = snapshot_results(source, source.manifest.contract, [(1,), (2,)])
+    contract = source.manifest.contract
     with effect_scope(parent), expert_scope(parent):
-        assert next(results) == 1
+        assert invoke_snapshot(contract, source, 1) == 1
         require_effect("outer")
         with pytest.raises(ValueError, match="measurement stopped"):
-            next(results)
+            invoke_snapshot(contract, source, 2)
         require_effect("outer")

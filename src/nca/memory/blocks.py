@@ -11,7 +11,7 @@ to a small one does. ``KeyIndex`` holds a vector for each name in a file read in
 nearest a query; ``PartStore`` holds parts that do change, such as an expert with the state of its teaching,
 loaded when used and written back.
 
-The books are kept in Elisa, or by ``nca.memory.shelf_reference`` without it; Python holds the blocks. What is
+The books are kept in Elisa; Python holds the blocks. What is
 added is on the disk when the call returns, and what a killed writer left half done is not seen again.
 """
 from __future__ import annotations
@@ -21,17 +21,11 @@ from array import array
 from collections.abc import Callable, Mapping, Sequence
 from itertools import accumulate, pairwise
 from pathlib import Path
-from types import ModuleType
 from typing import Any, NoReturn
 
 import numpy as np
 
 from nca import native
-from nca.memory import shelf_reference
-
-
-def _functions() -> ModuleType:
-    return native.load("shelves") or shelf_reference
 
 
 def _texts(names: Mapping[str, Any]) -> tuple[str, ...]:
@@ -48,7 +42,7 @@ class _Shelf:
         self.folder, self.resident = Path(folder), resident
         self._save, self._load = save, load
         self.folder.mkdir(parents=True, exist_ok=True)
-        self._kernel = _functions()
+        self._kernel = native.required("shelves")
         self._shelf = self._kernel.open_shelf(os.fsencode(self.folder), ending, resident, logged)
         self._objects: dict[int, object] = {}
 
@@ -232,7 +226,7 @@ class KeyIndex:
     def __init__(self, folder: Path, width: int) -> None:
         self.folder, self.width = Path(folder), width
         self.folder.mkdir(parents=True, exist_ok=True)
-        self._kernel = _functions()
+        self._kernel = native.required("shelves")
         paths = (os.fsencode(self.folder / name) + b"\0" for name in ("keys.f32", "keys.names"))
         self._keys = self._kernel.open_keys(*paths, width)
         self._count = self._do(self._kernel.keys_refresh)

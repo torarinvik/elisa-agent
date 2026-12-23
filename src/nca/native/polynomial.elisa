@@ -1,4 +1,0 @@
-include "estimation/polynomial.elisa"
-
-export pymodule polynomial:
-    fn monomials = Polynomial::monomials
