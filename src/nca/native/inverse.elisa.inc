@@ -1,3 +1,5 @@
+include "std:collections.elisa"
+include "./assignments.elisa.inc"
 include "./stochastic.elisa.inc"
 include "estimation/softmax.elisa"
 

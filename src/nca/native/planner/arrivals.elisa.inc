@@ -3,7 +3,7 @@ How many of the rules installed first a type needs at least (THEORY §12). The r
 order, and each type is taken to be there as soon as they may make it: a rule without variables in its output once the
 types it needs are there, one with variables at once for every type of its root, and one whose output is a bare variable
 for every type. Sequences count as there from the start. With fewer rules the type is outside their closure, so no
-shorter run of them has a route to it (Theorems 12.17 to 12.19).
+shorter run of them has a route to it (Theorem 12.23).
 """
 include "./closures.elisa.inc"
 

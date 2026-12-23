@@ -11,6 +11,10 @@ from nca.abi import Binding, Contract, Module, TypeId, seq_type
 from nca.native import load
 
 
+class UnsupportedContract(ValueError):
+    """What native planning cannot do, so that the Python reference has to."""
+
+
 # The table cache is a resource policy, not a planning limit. Larger tables use
 # the same uncached reference enumeration. The cell budget bounds retained tuple
 # slots, including empty argument groups, rather than only assignment count.

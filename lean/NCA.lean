@@ -35,6 +35,7 @@ import NCA.Decoding.Detection
 import NCA.Decoding.Decoding
 import NCA.Execution.Slots
 import NCA.Planning.Eliminators
+import NCA.Planning.Arrivals
 import NCA.Execution.Relevance
 import NCA.Decoding.Banding
 import NCA.Decoding.BandSearch

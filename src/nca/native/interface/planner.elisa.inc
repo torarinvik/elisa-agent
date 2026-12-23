@@ -28,6 +28,11 @@ and the place of the input, or -1 for the first of that type; or -2, an element'
 a source, for a map over a sequence; or an expert, the nodes of its inputs, those of its slots and the types its
 variables stand for in the order of their names. `planner_type` writes a type's name.
 
+`planner_routes` answers a line of `requests` after the other in one call. Request r must use the inputs in
+`required` up to `required_ends[r]`, or none must where there are no ends. `runs`, `plans` and `statuses` have a
+place for each request, the last for 0 or why it was refused, which stops no other. `nodes` lists the nodes of all
+plans together, each once, and `words` receives how many words these take.
+
 `planner_call` plans a call of one expert on all of a request's types in their order, with a route for each slot of it.
 `found` receives the plan's number, or -1 where the expert does not fit or a slot has no route, and the words of `nodes`.
 
@@ -35,6 +40,17 @@ variables stand for in the order of their names. `planner_type` writes a type's 
 as often as at worst, or with `expected` nonzero as expected. If `rates` has every expert's error rate, not
 a number where it is unknown and the expert may not be used, it finds all plans none of which another beats in both cost
 and the bound on its error rate, the cheapest first. `sizes` receives how many there are and the words they take.
+
+`planner_prices` prices a line of `requests` after the other as `planner_price` does, for each of `lengths`. `rates`
+has a row of every expert's error rates for each length, or nothing. Where `limit` is not negative, only the cheapest plan
+whose error bound is at most that is wanted. Cell c, whose request comes before its length, has the plans, costs and
+risks up to `ends[c]`, and none where the request was refused, for which `statuses` has the reason. `sizes` receives how
+many plans there are and the words of `nodes`.
+
+`planner_subsets` writes what the cheapest plan of one request costs for each subset of the inputs at the places
+`optional`: subset r has the length `lengths[r]` and a byte for each of them in `masks`, zero where the input is missing.
+A subset without a plan gets a cost that is not a number. The ways to the goal are looked for once with every input
+there. Where the output of an expert is a bare variable, that can find a way that a request of its own does not.
 
 `planner_gaps` says what is missing where a request has no plan: each contract with up to `arity` inputs such that an
 expert with it would give the request one. `contracts` lists for each how many inputs it has, their types and its
@@ -44,6 +60,7 @@ the goal lacks: a source and a target for each, none a pair of `refused`, and in
 no such way. It follows experts without slots and variables alone, so ask for a route again once they are installed.
 """
 include "../planner/gaps.elisa.inc"
+include "../planner/batches.elisa.inc"
 include "../libraries/descriptions.elisa.inc"
 include "../libraries/resident.elisa.inc"
 include "../libraries/manifests.elisa.inc"
@@ -66,6 +83,7 @@ module PlannerInterface:
                 PlannerError.Exceeded: 102
                 PlannerError.Unknown: 103
                 PlannerError.Price: 104
+                PlannerError.Unsupported: 105
 
         def at(handle: uintptr) -> mutable RoutePlanner& can[Unsafe.PointerCast]:
             requires handle != 0
@@ -182,6 +200,17 @@ module PlannerInterface:
             else:
                 FoundRoute{run: Rules::count(&planner.state.rules), plan: try RoutePlans::direct(&planner.state, excluded, goal)}
 
+        def answered(planner: mutable RoutePlanner&, requests: RequestRows, excluded: view[i64], stable: bool) -> RouteAnswers? error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            raise PlannerError.Unknown if not installed(planner, excluded)
+            RouteBatches::answered(planner, requests, excluded, stable)
+
+        def answered_prices(planner: mutable RoutePlanner&, requests: RequestRows, excluded: view[i64], queries: PriceQueries) -> PriceAnswers? error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            raise PlannerError.Unknown if not installed(planner, excluded)
+            RouteBatches::priced(planner, requests, excluded, queries)
+
+        def status_of(reason: i64) -> i32:
+            99 + reason.i32() if reason > 0 else Success
+
         def called(planner: mutable RoutePlanner&, expert: i64, text: view[u8], excluded: view[i64], depth: i64) -> i64 error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             RoutePlans::rested(planner)
             asked: i64[1] = [expert]
@@ -235,6 +264,22 @@ module PlannerInterface:
                 error reason:
                     refused(reason)
 
+        def routes(handle: uintptr, requests: view[u8], required: view[i64], required_ends: view[i64], excluded: view[i64], depth: i64, stable: u32, runs: mutable view[i64], plans: mutable view[i64], statuses: mutable view[i32], nodes: mutable view[i64], words: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0 or words.len != 1 or runs.len != plans.len or statuses.len != plans.len
+            catch answered(at(handle), RequestRows{text: requests, inputs: required[0:0], required: required, required_ends: required_ends, called: required[0:0], depth: depth}, excluded, stable != 0):
+                kept:
+                    answers: RouteAnswers = get kept else return Shape
+                    return Shape if answers.plans.count != plans.len
+                    for index, plan in answers.plans.enumerate() |runs, plans, statuses|:
+                        runs[index] <- answers.runs[index]
+                        plans[index] <- plan
+                        statuses[index] <- status_of(answers.statuses[index])
+                    described: darray[i64] = RoutePlans::described(&at(handle).state, answers.plans[:])
+                    words[0] <- described.count.i64()
+                    copied(described[:], nodes)
+                error reason:
+                    refused(reason)
+
         def call(handle: uintptr, expert: i64, request: view[u8], excluded: view[i64], depth: i64, nodes: mutable view[i64], found: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or found.len != 2
             catch called(at(handle), expert, request, excluded, depth):
@@ -266,6 +311,38 @@ module PlannerInterface:
                 error reason:
                     refused(reason)
 
+        def prices(handle: uintptr, requests: view[u8], required: view[i64], required_ends: view[i64], excluded: view[i64], depth: i64, lengths: view[i64], rates: view[f64], limit: f64, expected: u32, ends: mutable view[i64], plans: mutable view[i64], costs: mutable view[f64], risks: mutable view[f64], statuses: mutable view[i32], nodes: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0 or sizes.len != 2 or costs.len != plans.len or risks.len != plans.len
+            catch answered_prices(at(handle), RequestRows{text: requests, inputs: required[0:0], required: required, required_ends: required_ends, called: required[0:0], depth: depth}, excluded, PriceQueries{lengths: lengths, rates: rates, limit: limit, expected: expected != 0, compensated: true}):
+                kept:
+                    answers: PriceAnswers = get kept else return Shape
+                    return Shape if answers.ends.count != ends.len or answers.statuses.count != statuses.len
+                    words: darray[i64] =
+                        numbers: darray[i64] = [found.plan for found in answers.plans]
+                        RoutePlans::described(&at(handle).state, numbers[:])
+                    sizes[0] <- answers.plans.count.i64()
+                    sizes[1] <- words.count.i64()
+                    for index, reason in answers.statuses.enumerate() |statuses|:
+                        statuses[index] <- status_of(reason)
+                    for index, end in answers.ends.enumerate() |ends|:
+                        ends[index] <- end
+                    return Small if answers.plans.count > plans.len
+                    for index, found in answers.plans.enumerate() |plans, costs, risks|:
+                        plans[index] <- found.plan
+                        costs[index] <- found.cost
+                        risks[index] <- found.risk
+                    copied(words[:], nodes)
+                error reason:
+                    refused(reason)
+
+        def subsets(handle: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, optional: view[i64], masks: view[u8], lengths: view[i64], expected: u32, costs: mutable view[f64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0 or masks.len != optional.len * lengths.len or costs.len != lengths.len
+            return refused(PlannerError.Unknown) if not installed(at(handle), excluded)
+            ends: i64[1] = [required.len.i64()]
+            catch RouteBatches::subsets(at(handle), RequestRows{text: request, inputs: required[0:0], required: required, required_ends: ends[:], called: required[0:0], depth: depth}, excluded, SubsetRows{optional: optional, masks: masks, lengths: lengths, expected: expected != 0, compensated: true}, costs):
+                _: Success
+                error reason: refused(reason)
+
         def gaps(handle: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, arity: i64, contracts: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or sizes.len != 2
             catch missing(at(handle), request, required, excluded, depth, arity):
@@ -295,8 +372,11 @@ export fn elisa_agent_planner_close(planner: uintptr) -> void = PlannerInterface
 export fn elisa_agent_planner_add(planner: uintptr, contracts: view[u8], costs: view[f64], calls: view[f64], count: mutable view[i64]) -> i32 = PlannerInterface::add
 export fn elisa_agent_planner_add_folder(planner: uintptr, folder: cstr, paths: mutable view[u8], sizes: mutable view[i64]) -> i32 = PlannerInterface::add_folder
 export fn elisa_agent_planner_route(planner: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, stable: u32, nodes: mutable view[i64], found: mutable view[i64]) -> i32 = PlannerInterface::route
+export fn elisa_agent_planner_routes(planner: uintptr, requests: view[u8], required: view[i64], required_ends: view[i64], excluded: view[i64], depth: i64, stable: u32, runs: mutable view[i64], plans: mutable view[i64], statuses: mutable view[i32], nodes: mutable view[i64], words: mutable view[i64]) -> i32 = PlannerInterface::routes
 export fn elisa_agent_planner_call(planner: uintptr, expert: i64, request: view[u8], excluded: view[i64], depth: i64, nodes: mutable view[i64], found: mutable view[i64]) -> i32 = PlannerInterface::call
 export fn elisa_agent_planner_price(planner: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, length: i64, expected: u32, rates: view[f64], plans: mutable view[i64], costs: mutable view[f64], risks: mutable view[f64], nodes: mutable view[i64], sizes: mutable view[i64]) -> i32 = PlannerInterface::price
+export fn elisa_agent_planner_prices(planner: uintptr, requests: view[u8], required: view[i64], required_ends: view[i64], excluded: view[i64], depth: i64, lengths: view[i64], rates: view[f64], limit: f64, expected: u32, ends: mutable view[i64], plans: mutable view[i64], costs: mutable view[f64], risks: mutable view[f64], statuses: mutable view[i32], nodes: mutable view[i64], sizes: mutable view[i64]) -> i32 = PlannerInterface::prices
+export fn elisa_agent_planner_subsets(planner: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, optional: view[i64], masks: view[u8], lengths: view[i64], expected: u32, costs: mutable view[f64]) -> i32 = PlannerInterface::subsets
 export fn elisa_agent_planner_gaps(planner: uintptr, request: view[u8], required: view[i64], excluded: view[i64], depth: i64, arity: i64, contracts: mutable view[i64], sizes: mutable view[i64]) -> i32 = PlannerInterface::gaps
 export fn elisa_agent_planner_connectors(planner: uintptr, request: view[u8], excluded: view[i64], most: i64, refused: view[i64], pairs: mutable view[i64], count: mutable view[i64]) -> i32 = PlannerInterface::connectors
 export fn elisa_agent_planner_type(planner: uintptr, type: i64, name: mutable view[u8], length: mutable view[i64]) -> i32 = PlannerInterface::type_name

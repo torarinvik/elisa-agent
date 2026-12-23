@@ -45,22 +45,6 @@ module Assignments:
             count: i64
 
     public:
-        # The last obligation is the least significant digit. Decode once
-        # per assignment and keep the original order for every argument.
-        effect Placement:
-            def place(index: usize, argument: i64) -> void
-
-        permission Destination:
-            includes Placement
-
-        def decode(arity: i64, code: i64, count: usize) -> void error[BucketError] can[Placement, Abort.Panic]:
-            raise BucketError.InvalidRange if code < 0 or (arity <= 0 and count > 0)
-            remaining: i64 =
-                for offset in 0..<count |rest: mutable i64 = code| -> rest:
-                    Placement.place(count - 1 - offset, rest % arity)
-                    rest <- rest / arity
-            raise BucketError.InvalidKey if remaining != 0
-
         def order(arity: i64, size: i64, limit: i64) -> darray[i64] error[BucketError] can[Memory.Allocate, Abort.Panic]:
             return [] if arity < 1 or size < 1 or limit < 1
             return [0] if arity == 1

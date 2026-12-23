@@ -726,10 +726,6 @@ Differential tests compare the retained library against the reference
 search on that point. The theorems say nothing about tie order or
 prices. A planner that orders the retained instances as the reference
 orders declarations keeps its choices. A pool that exceeds the memory
-allowed is reported as a resource limit, not as a missing route. That
-the native grounding computes such a pool, and the rounds as defined
-here, rests on `tests/planner/test_slot_grounding.py`, which compares its
-plans with the reference searches; the proofs concern the model, not the
-kernel.
+allowed is reported as a resource limit, not as a missing route.
 
 [Theory index](../../THEORY.md)

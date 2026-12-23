@@ -19,7 +19,7 @@ from nca import native
 from nca.abi import Manifest, Module, Slot, TypeId
 from nca.episodes import Packed, PortExpert, Result, Workspace
 from nca.planner import Apply, Given, Plan
-from nca.planner.scoped_batch import _FAILURES, _RESOURCE_LIMIT, _UNSUPPORTED, ScopedPlans
+from nca.planner.route_planner import PlannedRoutes
 
 _HEADER = 5
 
@@ -243,14 +243,14 @@ class SlotPrograms:
     plan uses a map or a module without an implementation cannot run here.
     """
 
-    def __init__(self, plans: ScopedPlans, calls: SlotCalls | Mapping[str, PortExpert]) -> None:
+    def __init__(self, plans: PlannedRoutes, calls: SlotCalls | Mapping[str, PortExpert]) -> None:
         self._run, self._run_all = _runner(), _runner("run_slotted_programs")
         if not isinstance(calls, SlotCalls):
-            calls = SlotCalls(plans.modules, calls)
-        elif len(calls.modules) != len(plans.modules) or any(a is not b for a, b in zip(calls.modules, plans.modules)):
+            calls = SlotCalls(plans.planner.modules, calls)
+        elif len(calls.modules) != len(plans.planner.modules) or any(a is not b for a, b in zip(calls.modules, plans.planner.modules)):
             raise ValueError("the calls were built for another library")
         self._paths, self._columns, self.references = calls.paths, calls.columns, calls.references
-        self._words, self._ends, self.statuses = plans.slotted(calls.calls)
+        self._planner, (self._words, self._ends, self.statuses) = plans.planner, plans.programs(calls.calls)
 
     def __len__(self) -> int:
         return len(self.statuses)
@@ -258,21 +258,19 @@ class SlotPrograms:
     def _span(self, index: int) -> tuple[int, int]:
         """Where request `index`'s program lies among the words, empty when it has no plan.
 
-        Raises `LookupError` when the plan cannot run here, `MemoryError` when its search
-        ran out of its budgets and `ValueError` for any other failure."""
-        status = self.statuses[index]
-        if status == _UNSUPPORTED:
-            raise LookupError(f"request {index}'s plan has a map or a module without a native implementation")
-        if status == _RESOURCE_LIMIT:
-            raise MemoryError(f"request {index} exceeds its grounding, expansion or decision budget")
-        if status:
-            raise ValueError(f"request {index}: {_FAILURES[status - 1]}")
+        Raises `LookupError` when the plan cannot run here, and otherwise what reading the plan
+        of a refused request raises."""
+        if status := self.statuses[index]:
+            error = self._planner.refusal(index, status)
+            if getattr(error, "variant", None) == "Unsupported":
+                raise LookupError(f"request {index}'s plan has a map or a module without a native implementation") from error
+            raise error
         return self._ends[index - 1] if index else 0, self._ends[index]
 
     def program(self, index: int) -> array[int] | None:
         """Request `index`'s program, or None when it has no plan; failures raise as `run_all`'s do."""
         start, stop = self._span(range(len(self))[index] if index < 0 else index)
-        return self._words[start:stop] if stop > start else None
+        return array("q", self._words[start:stop]) if stop > start else None
 
     def run(self, index: int, observations: Packed, *, steps: int, capacity: int, budget: int,
             confidence: float, intermediate_capacity: int | None = None,

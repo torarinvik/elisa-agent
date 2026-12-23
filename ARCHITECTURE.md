@@ -533,12 +533,12 @@ encoded plan. Compilation depth therefore depends on available storage.
 During execution, nested ABI 3 callbacks still consume native stack.
 
 Planned batches reach the runtime without decoding a plan.
-[ScopedBatch::slotted](src/nca/native/planning_parts/slotted_programs.elisa.inc)
-compiles every encoded plan of a batch into a program in one call: given
+[`RouteCompiler::programs`](src/nca/native/planner/programs.elisa.inc)
+compiles every plan of a batch into a program in one call: given
 nodes become argument codes, an application its arguments' codes and its
 call, and each slot a later body over the slot's input patterns grounded
 under the application's binding. A map, or a module without a call, gives
-the request the status `unsupported`. `SlotCalls` builds the call columns of
+the request the status `Unsupported`. `SlotCalls` builds the call columns of
 a library and its implementations once, `SlotObservations` packs a batch of
 observations for each request once, and `SlotPrograms.run_all` runs every
 program in one call of `run_slotted_programs`, which checks every program
@@ -839,7 +839,8 @@ This builds a shared library, a static one, `elisa_agent.h` and
 using them needs no Python. The `test` target also runs the
 [C caller](tests/interface/library/consumer.c), and
 [`test_library.py`](tests/interface/test_library.py) reads the store that
-caller wrote through `IndexedStore`. Pins, supersession, records, compaction
+caller wrote through `IndexedStore`. The *planner* calls keep a
+library and find routes in it, as [The planner](#the-planner) describes. Pins, supersession, records, compaction
 and the rest of the core have no C functions yet.
 [Running without Python](docs/standalone.md) lists what runs natively here, in
 Elisa Learn and in Elisa Distributed.
@@ -1255,610 +1256,142 @@ certificate remains a refinement obligation. Tests compare all 729 graphs
 on three distinct types with each non-loop edge absent or priced 1 or 2
 against walk enumeration, and exercise longer paths and overflow separately.
 
-## Depth-bounded minimum-cost search
+## The planner
 
-For ground contracts, `nca.optimize.GroundPlanner` installs a snapshot of
-a library and its available inputs. A vertex pairs a type with an input
-scope. A production has a target, base cost, slot fillings and arguments.
-Each slot sees only its declared inputs. Map bodies see just the element
-type and are priced once per element. Map alternatives follow direct
-producers in the original planner order. Rebuild the snapshot after
-declaration changes.
+One Elisa planner answers every request for a route. Its parts are in
+[`native/planner`](src/nca/native/planner), the Python module is
+[`planner.elisa`](src/nca/native/planner.elisa) and the class that calls it
+`nca.planner.route_planner.RoutePlanner`. `plan`, `plan_stable_indexed`, `plan_min`,
+`plan_pareto`, `gaps`, `repair` and `bound_route` use it, and so do the
+sessions that run plans over native experts. It searches
+backward from the goal (§2.1) with pattern goals for free variables (§2.2),
+over types that are numbered once, and keeps what it finds. A planner grows
+with its library: a `ProducerIndex` keeps one and installs only the modules
+that came since. A route of the shortest prefix that has one stays valid
+under later installations (Theorem 3.3), so it is found once.
 
-Python assigns type and scope indices and packs each declaration once.
-Repeated ground registrations can reuse one type and scope layout and
-its unexpanded declaration columns per process. Reuse requires the same
-ordered immutable manifests, root inputs, goals and pricing mode. Each
-planner owns a copy of the local input IDs before Elisa relocates them.
-Required positions are expanded separately for each request.
-Specialized instances and mutable charges bypass reuse. Ground registration
-reads each manifest once, binds the current experts, copies the template
-into private columns and runs native validation and expansion.
-Ground and specialized graphs share Elisa's sequence source ordering.
-Each scope considers its inputs before producer outputs, keeping only the
-first occurrence of each sequence type. Static handlers for `SourceOutput`
-append to an owned array during specialization or fill a caller buffer
-during ground registration. The latter reports the full count even for
-a short buffer. Registration passes only the written prefix to the graph
-builder and rejects truncation. A depth-limited map uses only
-its certified root sources. Elisa converts local input types into
-ordered absolute vertices and a bitmap in the same registration call.
-Duplicate inputs retain their positions while sharing one bitmap entry.
-[Scopes::populate](src/nca/native/scopes.elisa.inc)
-expands the templates into disjoint output columns in place. Each scope
-gets all declarations followed by its maps in target then source order.
-Callable ports are absolute indices. Ordinary ports start as local types
-and acquire the caller's scope offset. Negative origins encode map source
-elements as −1 − type index. For S scopes, D declarations, P template
-ports and M maps, reserve S × D + M rules and S × P + 2M ports.
-[`scopeTemplate_reads`](lean/NCA/Planning/MinCost.lean) proves the
-premise lookup identity in §13.10 under the table layout assumption.
-Validation and registration order are tested separately.
+The search tries only what may lead to the goal. The closure of the inputs
+bounds what can be derived, also with polymorphic producers (Theorems 12.17
+to 12.20). For stable routes one pass over the modules gives the least
+prefix that may reach the goal (Theorem 12.23), and the prefix returned has itself been
+searched. A route may need a module that it does not use: the element types
+a map may run over and what a free variable may stand for can come from the
+contract of a later one.
 
-```python
-from array import array
-from nca.optimize import GroundPlanner
+A request may take 2²⁴ steps and nest 2,000 goals deep, each of which needs
+about 2 KB of stack. Beyond that the kernel raises `PlannerError.Exceeded`
+and stays usable; there are no byte budgets. Stable routes and the types,
+plans and modules are kept for good. What was worked out on the way to them
+is dropped before a request once it passes four million words, which held
+planners of 300 modules at 250 to 560 MB over 16,000 different requests.
 
-planner = GroundPlanner(modules, available, goals=(goal,), expected=True)
-plans = planner.solve(array("q", [1, 8, 32]), fuel=12)
-costs = plans.costs(goal)  # borrowed, read-only, -1 for unreachable
-best = plans.result(1, goal)  # optional Python tree and cost, or None
-plans.refresh(array("q", [2, 4, 16]))  # same batch size, overwrites costs
-```
+Python's own search is the reference and runs with `NCA_NATIVE=0`. It also
+answers, with a warning, where the extension is missing, where a request's
+types are malformed or have variables, where a price or length is not a
+number the kernel takes, and in `plan_pareto` where a module has an `assess`
+method of its own.
 
-Pass additional target types through `goals` when absent from declarations
-and inputs. Each solve or refresh crosses the boundary once. A failed
-refresh invalidates results and all borrowed views until a successful
-refresh. Serialize access to a batch. Catalogs with many distinct sequence
-and slot scopes can be expensive to prepare. For B lengths, V vertices,
-E productions, P dependency occurrences and depth F, the dense solve
-takes O(B F (V + E + P)) time after validation, B V costs, B F V choices
-and one scratch row of V costs. Use smaller batches to bound storage.
-For one length and one goal, `planner.minimum(goal, length, fuel=12)`
-solves and extracts the winning tree in a single Elisa call. It uses the
-same decision ordering as the batch solver. The caller owns both scratch
-buffers and only the winning tree is materialized in Python.
+Prices come from a graph of every way to meet the request, worked out once
+([`graphs.elisa.inc`](src/nca/native/planner/graphs.elisa.inc)). Its nodes are goals at a
+depth, each after those its ways use, so one pass prices them all
+([`prices.elisa.inc`](src/nca/native/planner/prices.elisa.inc)). The graph is kept, and other
+lengths, error rates or missing inputs cost another pass and no search.
 
-When only prices matter, call `planner.solve(lengths, retain_plans=False)`
-or pass an empty decision buffer to Elisa. This omits the B F V choices,
-so storage is independent of depth. Refresh and price access still work.
-Calling `result` on a cost-only batch raises `RuntimeError`.
+Many requests go in one call. `RouteRequests` writes them once, to be asked
+again and of other libraries. A kept `RoutePlanner` answers them with
 
-Rebuild the planning extension with an Elisa compiler that shares arena
-state with the linked Python runtime (Elisa-compiler 3af322438 or later).
-Older compilers can leave stale collection pointers across calls.
+- `routes`, the plan of each, shallow or stable; `plan_batch` does the same
+  for a library used once;
+- `prices`, the cheapest plan of each for every length, or with the modules'
+  error rates every plan worth its cost, or the cheapest within an error
+  bound;
+- `subset_prices`, the cheapest cost of one request for each row of a mask
+  that tells which of its inputs are there;
+- `offers`, what the modules can be asked given each row of evidence, a list
+  of types: a module, the type it would give and the evidence it would take.
 
-[Witness::extract](src/nca/native/witness.elisa.inc) follows selected
-decisions iteratively. For a minimum it stays within the query's layers.
-For a frontier it visits linked roots in order and checks that each child
-precedes its parent in the node table. A sparse table gives shared nodes
-one ordinal per extraction. After the first fork in a layered search,
-the extractor also compares each rule with its latest emitted record.
-It reuses that ordinal only when the ordered child ordinals match exactly.
-Every parent port remains present, so sharing does not discount repeated
-uses. Frontier roots keep their distinct identities.
-Node records contain a rule, arity and ordered
-child ordinals. Negative rules encode givens as −1 − vertex. A root record
-contains the source index, −1 and its ordinal. Python converts these
-records to public immutable terms. The theorem
-[`replayWitness`](lean/NCA/Planning/MinCost.lean) (§13.13) proves value
-preservation for faithful dependency-ordered records. Traversal, packing
-and correspondence with the source graph are tested separately.
-
-[Planning::solve](src/nca/native/planning.elisa.inc) accepts disjoint
-buffers with zero-based vertex indices. Each cumulative split ends the
-slot part of a production, each cumulative end its argument part.
-The two coefficient arrays are indexed by port. For slot ports use
-fixed + rate × length. Select compensated summation for the Python 3.12+
-float reference. [The standalone test](tests/native/planning.elisa)
-executes the same kernel without CPython. Reject malformed tables,
-negative costs and nonfinite input prices. Discard scratch outputs on
-numerical failure.
-
-For shallow search, `planner.plan` installs the graph and calls
-[`Shallow::plan`](src/nca/native/shallow.elisa.inc). An installed
-`GroundPlanner.shallow(goal, fuel=...)` returns the first feasible route
-in declaration order. It records first arrivals in one integer per vertex
-and allocates decisions only through the successful depth. The decision
-budget defaults to 64 MiB. `scoped_depths(masks, goal, fuel=...)` accepts
-the same independent input masks as `scoped_prices` and returns depths
-without constructing witnesses. Zero means unreachable within the bound.
-
-[`Shallow.arrival_correct` and `Shallow.saturation`](lean/NCA/Planning/Routing.lean)
-prove the abstract layer properties in §3.1 under the first-arrival
-recurrence. Differential tests check the packed graph and witness order.
-The public planner warns on reference search unless disabled explicitly.
-This includes unsupported specializations and exhausted storage budgets.
-Installed native-only methods raise instead.
-
-When a rule repeats a supplied type, [Positions::expand](src/nca/native/positions.elisa.inc)
-pairs each scoped type with its ordered position requirements. Starting
-from all root targets, it interns child states and distributes the union
-of inherited and local requirements in stable assignment order.
-[Assignments::order](src/nca/native/assignments.elisa.inc) ranks each assignment
-by its busiest argument, preserving lexical order within ties. For multiple
-positions it decodes each digit once. A counter per argument records the
-last assignment that used it, so starting a new assignment needs no reset
-pass. The counter array has at most the square root of the number of
-assignments. A single position already has lexical order.
-
-During expansion, `Assignments::decode` visits the digits of each ordered
-code once, from the last obligation to the first. Its static `Placement`
-handler determines where each digit goes. Position search records argument
-indices and collects the matching positions in their original order using
-one reusable buffer per rule. A single argument borrows the entire list
-without partitioning. Requirement expansion copies each rule and
-applies each assigned bit directly to the destination argument. Callable
-dependencies stay outside this view. Discard partial output on error.
-
-Slots restart with empty requirements. An unconstrained free pattern preserves
-the arguments determined by pattern search. An output-determined
-producer closed inside a pattern follows the ordinary repeated-position
-rule. The installed graph retains
-the base declaration and generation of every rule and the scope-local
-position of each given. The packed columns, including temporary claims,
-have their own `max_expansion_bytes` cap. Cost and risk queries still use
-the explicit obligations alone. [PPlan.position_assignment](lean/NCA/Execution/Relevance.lean)
-proves the reader assignment equivalence in §2.11. Tests compare ordered
-witnesses, graph encoding and resource failures separately.
-
-`GroundPlanner.stable(goal, fuel=...)` returns the earliest feasible
-prefix length, the shallowest depth there and its route, or `None`.
-`planner.plan_stable_indexed` caches that route and its prefix in the
-producer index. On a cache miss [Elisa](src/nca/native/shallow.elisa.inc)
-uses two vertex arrays to propagate minimum prefixes, then runs shallow
-search restricted to the selected prefix. Position variants inherit their
-base rule's generation. Specializations retain original registration
-numbers even when earlier declarations have no matching instances.
-`scoped_prefixes` computes just the prefix lengths for independent input
-masks in one call. Zero denotes a given, −1 an unreachable target.
-
-[`WitnessBatch`](src/nca/planner/witnesses.py) installs multiple graphs
-and runs shallow and stable requests in a single Elisa call. A batch can
-mix fixed and depth-dependent binding orders. For the latter it retains
-the base producer columns and the mapping from position variants to rules.
+With `called`, a request of `RouteRequests` names the module that its plan must
+call, as `bound_route` does for one. `RequestTemplates.candidates` reads the
+offers for its messages as they are found
+([`offers.elisa.inc`](src/nca/native/planner/offers.elisa.inc)), and
+`RequestTemplates.offers` gives them for many rows of evidence.
 
 ```python
-from nca.planner.witnesses import WitnessBatch
+from nca.planner import RoutePlanner, RouteRequests
 
-batch = WitnessBatch([planner])
-requests = batch.pack([(0, goal, 4, False), (0, goal, 4, True)])
-batch.refresh(requests, fuel=6)  # Override both depths for this call.
-stable = batch.result(1)
+planner = RoutePlanner.available(modules)
+requests = RouteRequests([(("image",), "label"), (("image", "seq[text]"), "summary")])
+plans = planner.routes(requests, fuel=8)  # plans[0] is a Python plan or None
+prices = planner.prices(requests, [1, 8, 32], fuel=8, rates=rows, max_error=0.05)
+plan, cost, risk = prices.options(request=0, query=2)[0]
 ```
 
-Omit `fuel` to use the individual depths. Each result is
-`(prefix, depth, route)` or `None` for a miss. The shallow prefix is
-`None`. Only inspected routes become Python trees. Packed requests and
-`snapshot()` bytes use installation-local identifiers. Reinstall and
-repack after changing graphs or their order. The native kernel is
-required. Exceeding the batch output budget (`result_bytes`) or a
-search's decision or binding schedule budget (`decision_bytes` or
-`max_specialization_bytes`, respectively) raises `MemoryError`.
-Any failed refresh invalidates the whole result.
+Each request has its own steps and its own status, so a refused one leaves
+the others their plans. Python plans are built when the first is read, one
+object for equal plans, and the slotted runner takes a batch without any
+being built. For repeated batches `SlotPrograms.run_all` accepts a
+`SlotWorkspace` with the same request count, step count and output capacity,
+whose buffers it uses again: read the results before the next run.
+`subset_prices` looks for ways with every input there. Where the
+output of a module is a bare variable, that can find a way which the request
+for a subset alone does not: 9 of 406,800 random subsets.
 
-[`PrefixSearch.minimum_le`](lean/NCA/Planning/Routing.lean) proves the
-threshold equivalence of §3.2 for arbitrary rules and a sentinel above
-every queried prefix. `PrefixSearch.eligible_append` proves that additions
-beyond the prefix preserve its ordered list of eligible producers.
-The native encoding of absence, generation mapping,
-witness selection and cache integration are tested separately.
+`rates` has a row of the modules' error rates for each length, negative or
+not a number where a rate is unknown, which excludes the module.
+`RiskProgram.evaluate` gives such rows. Calls and rates that are only expected
+give no worst-case guarantee.
 
-`plan_min` packs a fresh problem and reconstructs the winning Python tree.
-It warns when using the Python reference for unsupported requests or
-absent extensions, unless the caller explicitly disabled native code.
-Use `GroundPlanner` to require native search. Mixed free and
-output-polymorphic contracts and discovery of polymorphic map sources
-still need Python.
-The proof in §13.10 covers the natural-cost recurrence for applications,
-givens and maps. Slot costs, floating-point behavior, table packing and
-reconstruction are tested separately.
+`MapPlanner` ([`graph_witness.py`](src/nca/planner/graph_witness.py)) takes types and
+requests as numbers and gives plans in the words that the episodes kernel
+reads, without a Python object for either
+([`witnesses.elisa.inc`](src/nca/native/planner/witnesses.elisa.inc)). `PlannedSession`
+and `GraphSession` plan with it. These words name an input by its type, so a
+plan that needs the second of two equal ones is refused.
 
-Pass `required=frozenset({...})` to require particular zero-based input
-positions, including distinct occurrences of the same type. At installation,
-[Requirements::size and expand](src/nca/native/requirements.elisa.inc)
-extend the packed graph. Root types occupy its first contiguous block.
-Each nonempty subset of r obligations gets another such block, with the
-full set last. Only singleton blocks can supply a given. An ordinary
-argument can inherit any share of the obligations. A map passes them
-all to its source. Callable slots and map bodies keep their own scopes.
-The coverage equivalence in §13.11 concerns the partition of obligations.
-Differential tests check assignment order, packing and decoding.
+From C the same planner is a handle, declared in `elisa_agent_planning.h` and
+described in [`planner.elisa.inc`](src/nca/native/interface/planner.elisa.inc).
+Contracts and requests are text, as in `image seq[text] -> label`.
 
-A root rule with *a* ordinary arguments adds (a + 1)^r − 1 rules, each
-copy retaining all ports. Without branching, multiple obligations need
-only one unreachable block. `max_expansion_bytes` defaults to 64 MiB
-and covers extra packed flags (one byte each), rules including origins
-(40 bytes each) and ports (24 bytes each). Exceeding it raises
-`MemoryError` before expansion. Account separately for temporary buffers,
-allocator overhead and the solve workspace calculated above using the
-expanded graph.
+| Function | Gives |
+|---|---|
+| `elisa_agent_planner_open`, `_close` | a planner with its limits |
+| `elisa_agent_planner_add`, `_add_folder` | modules from contracts and prices, or from the described libraries of a folder; all or none |
+| `elisa_agent_planner_route` | the shallowest or the stable route |
+| `elisa_agent_planner_routes` | the routes of many requests, one a line, with a status for each |
+| `elisa_agent_planner_call` | the call of one named module, with routes for its slots |
+| `elisa_agent_planner_price` | the cheapest route, or every one that none beats in both cost and error bound |
+| `elisa_agent_planner_prices`, `_subsets` | the same for many requests and lengths, and costs for subsets of a request's inputs |
+| `elisa_agent_planner_gaps`, `_connectors` | what the library lacks for a request |
+| `elisa_agent_planner_type` | a type's name |
 
-### Price queries with changing inputs
+A refused call answers 100 for malformed text, 101 for a request with a type
+variable, 102 past the limits, 103 for a module or position there is not and
+104 for a price, count or length that is not a number to add; 7 means too
+little room, 20 a buffer of the wrong shape and 31 a folder that cannot be
+read.
 
-Install the union of distinct possible input types once. For each query,
-supply one byte per input in installation order. A zero removes that
-given, without preventing a producer from deriving its type. For example,
-with two inputs these rows enable the first, second and both, respectively.
-
-```python
-prices = planner.scoped_prices(bytes([1, 0, 0, 1, 1, 1]), array("q", [1, 2, 3]), goal)
-```
-
-[Planning::scoped](src/nca/native/planning.elisa.inc) reuses the graph
-and two cost rows, returning one double per query (−1 if unreachable).
-Each mask resets the optional givens and leaves distinct slot contexts
-unchanged. Theorem 2.15 applies separately to each subset using the same
-candidate pool. This price-only API requires nonempty inputs, no position
-requirements, no sequence vertices and no slot sharing the root scope.
-Changing the union requires reinstallation.
-
-### Specializing generic contracts
-
-If every variable occurs in the output, pass explicit ground goals and
-a maximum depth to prepare instances for both search algorithms.
-
-```python
-planner = GroundPlanner(modules, available, goals=(goal,), specialization_fuel=12)
-plans = planner.solve(array("q", [1, 8, 32]), fuel=12)
-```
-
-Only the declared goals are queryable. A larger fuel requires a new
-catalog. `plan_min` and `plan_pareto` specialize automatically for one
-request. [Specialize::join](src/nca/native/specialize.elisa.inc) handles
-free input variables in one scope with ground outputs, no callable slots
-and no sequence among givens or outputs. It visits distinct givens then
-outputs in declaration order. [StableBuckets::order](src/nca/native/assignments.elisa.inc)
-schedules tests immediately after their variables are bound. Backtracking
-restores the binding prefix, while choices retain original port order.
-[Term.failed_input](lean/NCA/Types/Terms.lean) proves the rejection
-criterion in §2.16. Differential tests check the concrete order. The depth solver rejects
-unreachable combinations. If competing producers can change binding order,
-[Precedence::build](src/nca/native/precedence.elisa.inc) ranks givens and
-feasible outputs at each depth. Stable sorting puts declarations first,
-then the input ranks in port order. Position variants follow their base
-rule in the same assignment order. The minimum and Pareto solvers apply
-the same permutations, independently of prices and missing error rates.
-A schedule uses one eight-byte index per expanded rule per layer.
-For ground outputs it ends at the lesser of the requested fuel and
-the base vertex count plus two.
-Each schedule has its own cap equal to `max_specialization_bytes`.
-For stable witnesses, `Precedence::restricted` recomputes input ranks
-using only producers within the selected prefix. A later helper could
-otherwise enable an earlier producer. For positional witnesses, stable
-sorting by the base permutation preserves the assignment order even
-when variants of a rule occupy disjoint runs.
-[producerRank_stable](lean/NCA/Planning/MinCost.lean) proves the abstract
-stabilization bound in §2.17. Tests check concrete winner order.
-
-[Specialize::forward](src/nca/native/specialize.elisa.inc) handles a
-mixture of free inputs and generic outputs in one scope without
-slots when every variable occurs in an input. The program
-numbers variables in first input occurrence order even though each
-record begins with its output. Each layer matches the preceding pool,
-substitutes complete bindings into outputs and retains the resulting
-instances in declaration order. Expansion stops at the depth bound or
-a fixed pool. Goal lookup runs afterwards so a query cannot seed a
-derivation. Python retains the given names and native goal identifiers,
-decoding bindings only for inspected routes.
-
-A declaration can now produce several output types. Their ranks use the
-previous layer's ordering. Price and risk schedules retain every layer
-through the requested depth for this fragment. Ordered witness search
-computes its successful depth before allocating the corresponding
-schedule. [Derivable.forwardJoin](lean/NCA/Planning/MinCost.lean) proves
-the retention implication in §2.18 for ground derivations. Tests compare
-the concrete enumeration, tie order, input positions and prices with
-recursive search.
-
-When polymorphic producers can introduce additional map sources,
-forward expansion checks the supplied sequence constructor identifier
-(`source_head`) against the root of each new term before the final
-layer. Nested occurrences and goals appended after expansion cannot
-trigger the check. By default an earlier source raises
-`PlanningError.RequiresScope`. For output-determined contracts the
-adapter enables `probe`. A unique earliest source at depth d causes
-a second scan with only its element supplied, using the unused input
-column as scratch. If the body needs no earlier map, the result gives
-the source offset and map depth d + 1 instead of graph columns.
-When this first layer cannot settle the request,
-[Specialize::coverage](src/nca/native/specialize.elisa.inc) extends
-the input closure in separate singleton scopes. A stack suspends the
-outer search while each source element supplies the givens for its
-body. Cached results are keyed by that element and depth, with reuse
-at larger depths only after stabilization. A miss for every requested
-goal permits a graph with givens and no producers. A workspace error
-never counts as a miss.
-
-The traversal also bounds the depth before a competing source or a
-nested map can affect search. The adapter seeds output-directed
-expansion with the unique source alongside the goals. Only the root
-needs a map edge for each destination. A sequence row with body scope
-−1 is destination-only. `Scopes::populate` rejects it in the source
-list before writing any graph columns. If the unique source heads the
-candidate order (first supplied, or first declared without any supplied)
-and its body still needs no map, a nonnegative `priority_outputs` allows
-one additional shallow layer. Ordinary rules use complete children.
-The first `priority_outputs` entries in `origins`
-identify ground sequence producers in registration order, stopping before
-any incomplete body. These precede polymorphic sources. Only success is conclusive
-there, even when the probe consumes the last unit of fuel. This ordering
-argument uses [firstSome_congr and firstSome_append_of_isSome](lean/NCA/Planning/Routing.lean)
-assuming agreement on the retained candidates. It does not certify
-prices or installation prefixes. The direct planner rejects
-incomplete graphs and convenience APIs warn before using Python search.
-
-`Specialize::final_source` also examines the preceding root layer and
-its cached singleton bodies for a single goal. If exactly one source
-can map to it, the planner checks for an ordinary derivation of that
-source and excludes earlier nested body maps. `final_source` then
-indexes the encoded term in `inputs`. Backward expansion seeds both
-the earlier source and this final candidate. This is a success-only
-probe. [firstSome_sole_source](lean/NCA/Planning/MinCost.lean) proves
-order independence assuming enumeration, sound exclusion and agreement
-on the successful candidate. It does not verify the pattern enumerator.
-
-For unpositioned shallow queries, [Specialize::map_witness](src/nca/native/map_witness.elisa.inc)
-expands the goal and admitted sources, assigns dense type indices and
-builds a graph with one singleton scope per source. The final synthetic
-rule links each destination to its element. Root maps follow ordinary
-rules, in source order. Repeated supplied arguments require the
-position-aware graph. Witness nodes use expansion record offsets for
-applications and negative pool offsets (−1 − offset) for givens and
-maps, distinguished by arity. The Python adapter decodes the selected
-bindings, map elements and givens. Pool and records must remain live
-until decoding finishes.
-
-When a producer leaves an output variable open and a consumer needs its
-inputs to determine a binding, forward grounding alone can miss witnesses.
-Without required positions or callable slots, installation keeps the first
-occurrence of each given type. If two inputs of an output-determined rule
-can match a duplicated type under one binding, installation defers to
-position-aware planning. Otherwise,
-[`Specialize::pattern_plan`](src/nca/native/planning_parts/pattern_search.elisa.inc)
-searches in increasing depth and installation order. Each selected rule
-receives a fresh variable namespace. A trail records merged roots so
-backtracking restores the preceding siblings' bindings. Only a finite,
-fully determined substitution yields a witness. Reverse preorder writes
-children before their parent and preserves argument positions.
-
-The program starts with one ground term per given, then one output followed
-by the inputs per declaration. The result starts with its exclusive end
-offset, followed by the same node records as map search. An end of one is
-a completed miss. A possible map expansion at a sequence goal reports
-`RequiresScope` before trying a lower-priority alternative. The adapter
-reports this fallback explicitly. `DecisionLimit` counts candidate visits
-across depths and stops the search. Only exhaustion of the packed buffers
-triggers a retry with more workspace. The workspace limit covers the supplied
-buffers. Native rule metadata and temporary search stacks are additional.
-
-[`nca.planner.MapBatch`](src/nca/planner/specialize.py) packs independent
-(givens, single goal, positive depth) requests against a fixed library
-without slots or required positions. Both the inputs and the output
-must determine every variable. `Specialize::map_batch` takes the backward
-program, including the final synthetic projection, and renumbers variables
-for input-order joins. Each request triple gives the exclusive input and
-goal ends followed by depth. Elisa discovers sources, constructs scopes,
-searches and writes a self-contained witness before reusing scratch.
-When the initial source search cannot certify a result, a scoped
-reachability trace supplies candidate sequence types for each singleton
-map body. The bounded decision search preserves the source order of
-givens and declarations in each scope. For open source search, it
-bounds the first producing declaration using ordinary reachability
-and reachability that includes maps. Each selected source must be
-enumerable and must precede every potentially feasible alternative
-whose relative order is uncertain. The rank comparison uses
-`NCA.precedes_of_disjoint_rank_bounds`.
-An incomplete search raises `UnsupportedContract` for the whole batch.
-Inspect results only after a successful run.
-
-The first word per request is its exclusive end in the shared result
-buffer. An empty row is a miss. Nodes appear in child-first order,
-with the root last. Each node begins with declaration index and arity.
-An application carries its bindings in output occurrence order. A given
-(−1) carries its type and a map (−2) carries its element type. Each term
-is a token count followed by prefix tokens. Child ordinals follow the
-payload and are local to the row. `run()` returns a read-only view valid
-until the next run. `result(index)` decodes just the requested tree.
-The workspace budget covers four scratch columns and the result column.
-Graph temporaries and the decision table are separate, with
-`decision_cells` bounding the table and graph dimensions.
-
-[`nca.planner.MapPlanner`](src/nca/planner/specialize.py) registers a
-fixed rule library and canonical ground request types. Handles are
-zero-based and local to that planner. The input buffer is a stream of
-given type handles. Each request triple holds its exclusive given end,
-a goal type handle, and positive depth. `Specialize::map_indexed_batch`
-validates the handles and expands one input row at a time, preserving
-order and repeated positions. It runs the same search and produces the
-same packed witness format as `map_batch`. Its workspace budget includes
-a fifth scratch column for expanded input tokens. The result buffer is
-valid until the next call. Use separate planners for concurrent calls.
-Python inspection decodes a selected tree on demand. The corresponding
-list lookup property is `NCA.registered_givens_exact`.
-
-[`CoverageBatch`](src/nca/planner/specialize.py) packs independent
-(givens, alternative goals, fuel) requests for input-determined
-contracts without callable slots. Its read-only result contains pairs
-of first possible depth (zero for a miss) and single-source depth.
-An entry is valid until the next call. The Elisa entry point
-`Specialize::coverage_batch` takes cumulative input and goal ends plus
-fuel per request. Its three scratch buffers are reused between requests.
-Only consume the output on success.
-
-[Derivable.scopedReach, singleSource, forwardWithoutSources and firstMap](lean/NCA/Planning/MinCost.lean)
-prove the closure and retention arguments in §2.18. They do not verify
-the packed representation, caching or the backward enumerator.
-
-[Specialize::ground](src/nca/native/planning_parts/grounding.elisa.inc)
-grounds input-determined declarations scope by scope (§2.19): the root
-scope, every tuple of slot inputs and every element scope a derived
-sequence opens, in rounds that feed map results back as givens. Distinct
-scopes and instances are interned in a
-[WordTable](src/nca/native/planning_parts/word_table.elisa.inc), so the
-output lists each instance once, in first-seen order.
-[Specialize::install_scoped](src/nca/native/planning_parts/scoped_install.elisa.inc)
-then installs that list as the scoped graph in the same call: it numbers
-the types and scopes in first-seen order, packs each instance once with
-its rule's price and slot charges, and has `Scopes::populate` copy it into
-every scope and append the map rules. It also writes the layout Python
-needs to decode a type or an instance on demand, and reports whether the
-position graph is needed and whether the givens are independent.
-[install_scopes](src/nca/planner/scoped.py) reuses immutable declaration
-patterns and installs each request as a `ScopedGraph`. Charges are reusable
-only when the active pricing mode uses immutable data. Mutable charges are
-read at each installation. Type names and instances decode only when a
-plan names them. The grounding words share
-`max_specialization_bytes`, and each graph column holds at most that many
-bytes. `GroundPlanner` uses it for free contracts with slots,
-for free contracts that meet sequences, and wherever the map-source probe
-of §2.18 stops short of the requested depth. A library without complete
-prices still answers `shallow` and `stable` natively; `solve`, `frontiers`
-and the risk and scoped prices refuse it with `UnsupportedContract`.
-[Derivable.forwardScoped](lean/NCA/Planning/MinCost.lean) proves the
-retention argument for givens, applications and maps;
-[SlotDerivable.forwardScoped](lean/NCA/Planning/Scoped/Slots.lean) proves
-it for a model with callable slots, which derives what the slotless one
-does when no contract has slots, and `SlotDerivable.rounds` and
-`RoundDerivable.sound` prove the round schedule complete within the fuel
-and sound. These concern the model: that the kernel grounds such a pool
-and such rounds, and the candidate premise, rest on
-`tests/planner/test_slot_grounding.py`, which compares the native plans
-with the reference searches. The installed columns matched the Python
-packing they replaced on every request of the gate below at fuel 0 to 4.
-[ScopedBatch::shallow](src/nca/native/planning_parts/scoped_batch.elisa.inc)
-answers many shallow requests over one library in one call: for each it
-installs the scoped graph, expands input positions where a scope supplies a
-type an instance takes twice, runs `Shallow::plan` and writes the witness as
-an encoded plan of givens, maps and applications with their grounded
-bindings. Its buffers grow up to the request budgets and are reused from
-request to request; a request that exhausts one gets a status of its own
-and the rest are still answered.
-Use [nca.planner.plan_batch](src/nca/planner/scoped_batch.py) for a sequence
-of ground requests over an input-determined library. For example,
-`plan_batch(modules, [(available, goal), (other_inputs, other_goal)], fuel=3)`
-packs both requests. To reuse the encoding, pass `ScopedRequests(modules, requests)`
-and rebuild it when a manifest changes. The planner grounds each request
-and returns `ScopedPlans`, which builds a plan's terms when it is read and
-raises `MemoryError` for an exhausted request, as `GroundPlanner.shallow`
-does. `tests/planner/test_slot_grounding.py` compares every plan of a batch
-with the reference search.
-Run `python benchmarks/episode_cpu.py grounding.scopes:batched --kernel
-planning --entry scoped_shallow` to time batches of 64 requests over
-changing givens with every plan read back. On 13 December 2026 a request
-took 2.6 ms and 0.05–0.07% of the process CPU was outside Elisa;
-`grounding.scopes:installation` times the single-request planner.
-`ScopedRequests` packs requests once for batches planned again.
-`execution.slots:planned` plans 64 requests, compiles their plans and runs
-each program on 256 observations, every batch anew in three native calls.
-For repeated batches, `SlotPrograms.run_all` accepts a `SlotWorkspace` with
-the same request count, step count and output capacity. It reuses row
-boundaries, counters and output buffers across different plans. Read
-results before reusing the workspace. Each extracted `Result` owns its
-copy, and only the spans returned by `value` contain defined output.
-
-[Specialize::expand](src/nca/native/specialize.elisa.inc) takes prefix terms.
-A nonnegative token indexes a constructor and its arity. Negative tokens
-−1, −2, … denote local variables in first occurrence order. Each rule
-begins with its output, followed by the types to substitute. Cumulative
-ends delimit rules. The term pool stores the exclusive end before each
-term. Records contain the registration index, term offset, one half-open
-span per bound variable and one term offset per dependency.
-
-[Installation](src/nca/planner/specialize.py) packs names and signatures,
-seeds the requested goals and ground sequence outputs, and supplies a
-structural rule to reach map body goals. Elisa matches repeated variables,
-substitutes dependencies and explores distinct terms in breadth-first order.
-Python unpacks output-determined instances in registration order.
-For free inputs, `Specialize::install` converts join records directly
-to dense vertex indices, rule prices and argument lists. The vertex
-order is distinct givens followed by new outputs in registration order.
-Unproduced goals are appended as isolated vertices. Inspection uses the
-original record offsets to recover only the selected bindings.
-
-`max_specialization_bytes`
-defaults to 64 MiB split equally between term storage (including scratch
-for the next term) and records. Exhaustion raises `MemoryError`. Allow
-separately for program storage, temporary allocations and the resulting
-ground graph. During join installation the five graph columns can use
-up to three times the record capacity in bytes before trimming. Dense
-vertex indexing needs one temporary word per occupied pool word.
-Theorems 2.4 and 2.14 cover uniqueness and abstract closure.
-[Derivable.finiteJoin](lean/NCA/Planning/MinCost.lean) proves Theorem 2.15
-for the abstract ground library. Tests check the encoding, depth restriction
-and exact tree order.
-
-### Cost and risk frontiers
-
-For additive costs and error bounds, `plan_pareto` returns Python options
-for a single request. Use the same ground catalog for repeated batches.
-
-```python
-frontiers = planner.frontiers(array("q", [1, 8, 32]), goal, errors,
-                              fuel=12, max_error=0.05)
-prices = frontiers.prices()  # borrowed, -1 if no feasible option
-options = frontiers.result(1)  # inspect all tradeoffs, even above 0.05
-frontiers.refresh(array("q", [2, 4, 16]))
-```
-
-Rates must be finite, nonnegative and valid for every queried length.
-Mappings default missing entries to zero. A rate function is evaluated
-once per module during preparation and may return `None` to exclude it.
-When rates vary by request, use `risk_prices` to select a feasible price
-for each length. For example, given one mapping per request in `bounds`:
-
-```python
-rows = array("d", (row.get(m.manifest.ref, -1.) for row in bounds
-                   for m in planner.risk_modules))
-batch = planner.risk_prices(lengths, goal, rows, fuel=12, max_error=0.05)
-prices = batch.prices()  # read-only, borrowed until the next refresh
-batch.refresh(next_lengths, next_rows)  # same number of requests
-```
-
-Each row has one column per distinct active module object in first-rule
-order. Use −1 to exclude a module whose rate is unknown. All other entries
-must be finite and nonnegative. This example excludes missing bounds.
-`Pareto::columns` assigns the same column across bindings, contexts and
-required-position variants. Structural maps have zero direct error.
-`Pareto::project` expands a single snapshot for tree queries.
-`Pareto::profiled` reads each row directly and reuses the decision buffers
-between requests. Its workspace limit covers one query at a time. It
-retains prices only. Failed refreshes invalidate the batch until a
-successful refresh. Rebuild planning with Stage1 supporting indexed view
-iteration (Elisa-compiler a550b6b25 or later).
-
-Custom `assess` functions and unsupported pattern searches use Python
-through `plan_pareto` and trigger a warning when native mode is enabled.
-The native batch APIs reject custom assessments. Expected call counts price both objectives.
-Only justified upper bounds on calls and rates give worst-case guarantees.
-
-[Pareto::solve](src/nca/native/pareto.elisa.inc) takes the ground tables
-plus per-rule errors (−1 for unknown), target and limit. It enumerates
-products of previous-depth frontiers, including slots before arguments.
-Each frontier links nodes by increasing cost. An insertion skips dominated
-points, keeps the first witness on equality and unlinks points it dominates.
-Rule −(vertex + 1) marks a given. Each other node records the start of
-its child indices in port order. The first feasible node supplies the
-price. In §13.12, [`riskRow_spec`](lean/NCA/Planning/Pareto.lean) lifts the
-threshold result to all eligible options under ordering, soundness and
-coverage assumptions for each row. Tests
-check the concrete links, floating-point charges and reconstructed trees.
-
-The number of combinations may be exponential. The decision buffers
-retain all accepted insertions until refresh, including superseded ones.
-`max_workspace_bytes` defaults to 64 MiB for five eight-byte columns
-per node and a shared child pool of two indices per reserved node.
-This ratio imposes no individual arity limit. On exhaustion the wrapper
-grows the buffers and retries within the budget, then raises `MemoryError`
-if still insufficient. Allow separately for reallocation, the graph,
-per-query roots and prices, two scratch rows of vertex indices and one
-index per port. Discard outputs on failure. Refresh invalidates borrowed
-prices and requires the original batch size.
+The proofs concern the search as a mathematical model: Theorems 2.4 to 2.10
+(instances and unification), 3.3 (stability), 12.17 to 12.20 and 12.23 (closures and the
+shortest prefix),
+13.4 to 13.12 (cheapest and undominated plans, positions and error bounds),
+20.11 and 20.12 (gaps and repairs). That the Elisa code agrees with the model rests on tests: on random
+libraries [`test_route_planner.py`](tests/planner/test_route_planner.py),
+[`test_route_batches.py`](tests/planner/test_route_batches.py) and
+[`test_gaps.py`](tests/planner/test_gaps.py) compare its routes, prefixes, prices,
+frontiers, gaps and refusals with the reference, ties included.
+[`test_graph_witness.py`](tests/planner/test_graph_witness.py) reads the words back
+with a decoder of its own,
+[`planning.elisa`](tests/native/planning.elisa) plans in Elisa alone, and
+[`planner.c`](tests/interface/library/planner.c) runs the C functions without
+Python. Theorem 12.23 bounds the shortest prefix from below; that the pass over
+the modules computes its set `Arrives` rests on the same tests. Theorems 2.14 to
+2.19, 13.13 and those of §3.1 and §3.2 describe searches over a grounded library,
+which the code no longer has.
 
 ### Composing evidence for search
 
 [`RiskProgram`](src/nca/evidence/risk.py) snapshots the dependencies of
-fixed routes or of a planner's active modules. Supply in-situ bounds by
+fixed routes or of a library's modules. Supply in-situ bounds by
 primitive identity. The package's own route contributes its internal
 charge. A requirement has zero direct charge because the caller supplies
 the filling. Use the same lengths for charging and search.
@@ -1866,12 +1399,12 @@ the filling. Use the same lengths for charging and search.
 ```python
 from nca.evidence import RiskProgram
 
-program = RiskProgram.for_modules(planner.risk_modules)
+program = RiskProgram.for_modules(planner.modules)
 packed = program.pack(bounds_by_identity)
 rows = program.evaluate(lengths, packed)
-batch = planner.risk_prices(lengths, goal, rows, max_error=0.05)
+prices = planner.prices(requests, lengths, fuel=8, rates=rows, max_error=0.05)
 program.evaluate(next_lengths, packed, out=rows)
-batch.refresh(next_lengths, rows)
+prices = planner.prices(requests, next_lengths, fuel=8, rates=rows, max_error=0.05)
 ```
 
 One row of bounds broadcasts across all lengths. To change evidence
@@ -2274,9 +1807,6 @@ a quiet machine for the rows marked so):
 
 | Workload | Control | Outside Elisa | A batch |
 | --- | --- | --- | --- |
-| planning | `planning:batched` | 0.20–0.36% | 0.49 ms |
-| planning with slots | `grounding.scopes:batched` | 0.05–0.07% | 169 ms |
-| planning and running with slots | `execution.slots:planned` | 0.54–0.60% | 3.5 ms |
 | working memory, steps | `page_journal:working_steps` (quiet) | 0.37–0.52% | 3.9 ms |
 | working memory, reads | `page_journal:working_points` (quiet) | 0.33–0.51% | 2.6 ms |
 | residency | `residency:encoded` | 0.09–0.14% | 2.9 ms |
@@ -2298,8 +1828,7 @@ a quiet machine for the rows marked so):
 | expert execution | `execution.streams:sequence_execution` | 0.46–0.53% | 0.17 ms |
 | live judging | `learning.inquiry:judging` (18 December; `NCA_BENCH_WORLD` from `tests/learning/inquiry/inquiry_world.elisa`) | 0.30–0.52% | 2.7 ms |
 
-Remeasured on 14 December 2026 (five samples each; `execution.slots:planned` was not run,
-its slot library not being built): every row but two stays within the allowance, the
+Remeasured on 14 December 2026 (five samples each): every row but two stays within the allowance, the
 largest being simulation 0.82–0.96%, consolidation through a Python fitter 0.62–0.92% and
 evaluation 0.73–0.99%. Acquisition through a Python fitter reads 1.17–1.64% and
 certification 0.88–1.14%, both over. Certification's native batch now takes 0.090 ms
@@ -2608,59 +2137,7 @@ threads spend counts in the process total but not as native, so the share
 stays an upper bound. Figures taken before 13 December 2026 used the
 process clock and timed their checks with the workload.
 The object uses O2 and position-independent code to match the extension
-defaults. For search, run
-`python benchmarks/episode_cpu.py planning:batched --kernel planning`.
-Use `planning:shallow_depths --kernel planning --entry depths` for every
-subset of eight installed inputs, including comparison of all 256 depths.
-Run `planning:ordered_prefixes` and `planning:stable_prefixes` with
-`--kernel planning --entry prefixes` to check both declaration orders
-against an exhaustive prefix scan for those scopes.
-Use `planning:repeated_arguments --kernel planning --entry shallow --entry stable --calls-per-batch 8 --batches 256`
-to include constructing and checking both public witnesses for every
-subset of three input positions.
-Use `planning:packed_arguments --kernel planning --entry witnesses --batches 256`
-for the same sixteen searches with packed output comparison. Both
-small workloads exceed the allowance. Their sustained form,
-`planning:batched_arguments --kernel planning --entry witnesses`, checks both
-witnesses for every satisfiable requirement over eight independent type
-families of eight inputs, 320 searches a crossing (0.03% outside Elisa on
-20 December 2026). For 64 searches across a cyclic
-library, use `planning:route_catalog --kernel planning --entry witnesses`
-to include packing each batch, or `planning:installed_catalog` with
-the same flags to reuse requests and set depth at dispatch. Both
-compare every output byte against results checked before timing.
-Only the installed catalog met the allowance. These packed controls
-exclude graph installation and Python tree decoding.
-Use `planning:specialized` for nested output-determined types.
-`planning:competing_catalog --kernel planning --entry ordered_witnesses`
-alternates depths two and three for 68 packed queries with competing
-producers. Use `planning:forward_catalog` with the same flags and
-`--batches 8` for mixed input and output patterns at depths four and
-eight. Both installed workloads met the allowance.
-`planning:late_sources --kernel planning --entry ordered_witnesses --batches 256`
-alternates depths three and four on a catalog that first exposes
-sequence values at depth four. This sustained packed control passed.
-An eight-batch sample exceeded the allowance.
-`planning:first_maps --kernel planning --entry witnesses --batches 256`
-alternates depths two and three for a unique source and 33 sequence
-goals, including a miss. This installed control met the allowance.
-It excludes installation, request packing and Python tree decoding.
-`planning:nested_sources --kernel planning --entry coverage --batches 256`
-checks individual packed reachability queries and exceeded the allowance.
-For the public API, `planning:changing_sources --kernel planning --entry forward --entry map_witness --samples 3 --batches 1024`
-rotates element types and includes input construction, installation,
-search, tree decoding and comparison. This control exceeds the allowance.
-The corresponding `planning:source_batch --kernel planning --entry map_batch --samples 5 --batches 1024 --max-growth-bytes 8388608`
-control met the allowance with 32 requests per call. It compares the
-full packed result each time. Request packing and Python tree inspection
-occur once at setup. `planning:scoped_source_batch` uses the same
-benchmark options and checks 32 packed witnesses and misses with
-competing open source productions.
-`planning:indexed_source_batch --kernel planning --entry map_indexed_batch`
-uses the same scoped queries in changing orders. Each timed call copies
-given and goal handles into reused buffers, validates and expands them
-in Elisa, and compares the packed witnesses. It excludes registration,
-creation of external type handles, and Python tree inspection.
+defaults.
 `planning:witness_execution --kernel episodes --entry run_witness`
 profiles a two-expert packed chain over 256 observations. Set
 `NCA_BENCH_EXPERT` to a shared library built from
@@ -3134,159 +2611,45 @@ name digests its weights, is made when first read, so a candidate that is
 never installed is never digested. `learning.acquisition:applying --entry
 apply_affine` maps 4,096 packed vectors a crossing with a fitted interface:
 0.071 ms a batch, 0.39–0.44%. Neither the fit nor the map uses NumPy.
-`planning:nested_batch --kernel planning --entry coverage_batch --batches 16`
-checks the same 256 queries grouped by 16, including result comparison.
-For a sustained check use `--samples 3 --batches 1024 --max-growth-bytes 8388608`.
-The packed batch met both the CPU and memory limits. It excludes packing
-and witness construction. The optional growth limit checks the increase
-in process peak RSS from the first warm batch through the timed samples,
-before tracing Python allocations. Earlier peaks can mask small leaks.
-`planning:competing --kernel planning --entry ordered_solve --entry extract` alternates
-depths on a prepared graph and inspects each winning Python tree.
-As one request a crossing it exceeds the allowance (78% on 20 December
-2026). Its sustained form, `planning:competing_batch`, retains compact
-minimum-cost decisions for lengths 1 through 32 at each depth. Two
-`ordered_solve` calls refresh the decisions per batch. Independent checks
-decode all 64 winners before and after each sample. The separate
-`planning:competing_catalog` control tests prefix and depth search.
-Measure changing input scopes separately with
-`planning:binding_installation --kernel planning --entry install_joined`.
-Repeated installations of the same immutable contracts reuse the
-declaration checks for grounding. Input types and goals still determine
-whether the request needs separate scopes. Exact type strings reuse their
-canonical-form checks. Price completeness is checked once per immutable
-manifest set and pricing mode. Installations share the read-only declaration
-words and reuse encoded input types when their constructors belong to the
-declaration catalog. Constructors introduced by one request
-keep that request's numbering. Current prices and each newly grounded graph
-remain independent.
-Elisa grows the flat join's typed workspace within the term and record
-budget, then publishes only the initialized graph columns. The Python
-binding transfers them in one packed result. Ordinary solves borrow typed
-views of a single writable buffer. When a request requires input-position
-expansion, only the columns that grow are copied into resizable arrays.
-The control includes native growth and graph construction and excludes
-solving. One installation a crossing spends about half its CPU outside
-Elisa (51% on 20 December 2026). Its sustained form,
-`planning:batched_installation --kernel planning --entry scoped_shallow`,
-grounds the same eight scopes 64 at a time, each with the budgets of its
-own installation, times packing the scopes and keeps the plans packed for
-a native consumer: 2.7%. Its check decodes every plan and compares it with
-a planner installed for that scope. The companion control
-`planning:decoded_installation` includes conversion to a Python list in
-each timed batch. Within one traversal, identical encoded witnesses share
-an immutable plan tree. Each request keeps its own status.
-`planning:distinct_installation` shifts the seven input pairs for each
-request and checks that all 64 decoded witnesses differ. This control
-includes Python result construction even when no tree can be shared.
-Pricing, minimum depth and earliest prefix share one traversal of input
-masks. It verifies that optional vertices are distinct installed givens,
-preserves fixed givens and replaces every optional bit on each row. Static
-`ScopeQuery` handlers select the search once per batch. Pricing checks the
-row length before reading its mask and uses `PricesOnly` for the inner search.
-Only the earliest-prefix search needs a second arrival buffer.
 
-`GroundPlanner.scoped_prices(..., packed=True)` accepts byte-aligned rows
-of bits in installation order. Input zero uses the low bit of the first
-byte, input eight the low bit of the second. Unused high bits must be zero.
-The default remains one byte per input. Static `ScopeEncoding` handlers
-write directly into the reusable givens array. Neither encoding needs a
-second matrix of expanded masks. A rejected batch has no valid results.
+For the planner run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads prices routes 'plans for native'`.
+Each batch checks every answer against routes and prices worked out before.
+Of five samples each on 23 December 2026, on a busy machine:
 
-Use `planning:changing_inputs` and `planning:all_subsets` with
-`--kernel planning --entry scoped` to measure pricing on prepared masks.
-These include result allocation and comparison. They exclude installation
-and mask creation. Eight rows a crossing spend 25–27% outside Elisa and
-256 rows 5.3–5.7%; `planning:bound_subsets` binds the 256 rows once and
-spends 0.6–0.7% (20 December 2026).
+| Batch | Control | Outside Elisa | A batch |
+| --- | --- | --- | --- |
+| 32 lengths | `planning:batched` | 1.7–3.3% | 1.49 ms |
+| required inputs | `planning:constrained` | 0.8–2.5% | 0.80 ms |
+| undominated plans | `planning:pareto` | 1.0–1.3% | 1.51 ms |
+| changing error rates | `planning:changing_risk` | 0.6–0.9% | 2.89 ms |
+| composite charges | `planning:package_risk` | 1.1–1.4% | 2.21 ms |
+| equal costs | `planning:competing` | 4.3–4.9% | 0.07 ms |
+| 256 subsets of a request | `planning:all_subsets` | 1.2–2.3% | 0.37 ms |
+| subsets of 16 inputs | `planning:independent_inputs` | 0.13–0.17% | 86.3 ms |
+| routes in a kept library | `planning:route_batch` | 0.8–1.0% | 0.67 ms |
+| routes in a new library | `planning:batched_installation` | 4.1–5.3% | 2.04 ms |
+| changing inputs | `planning:shallow_routes` | 7.2–8.2% | 3.19 ms |
+| shortest prefixes | `planning:stable_routes` | 2.6–3.6% | 39.6 ms |
+| required inputs | `planning:required_arguments` | 1.2–1.9% | 24.3 ms |
+| requests that evidence allows | `planning:offers` | 2.7–3.5% | 11.4 ms |
+| generated types | `planning:generated_types` | 5.4–9.0% | 0.36 ms |
+| changing map sources | `planning:source_batch` | 6.8–7.8% | 2.03 ms |
+| words for native experts | `planning:indexed_source_batch` | 5.8–6.5% | 0.18 ms |
+| 64 plans with slots, each run on 256 observations | `execution.slots:planned` | 2.0–2.9% | 4.56 ms |
 
-For fixed-size frames, `refresh = planner.bind_scoped_prices(masks,
-lengths, goal, fuel=3)` binds the graph, goal and buffers once. Update
-the masks and lengths in place, then call `refresh()` to borrow a
-read-only view. The next attempt invalidates the previous prices even
-on failure. Copy the view before refreshing if a snapshot must survive.
-Each call still validates the inputs in Elisa. The binding reuses the
-output array and supports both byte and packed masks.
+These meet 10% and not all of them 1%: writing the requests as text and
+installing a library are Python's part. A single request costs a crossing and a
+Python plan. `planning:single` spends 51% outside Elisa of 0.35 ms,
+`planning:changing_sources` 81–90% of 0.04 ms, and decoding every plan of a
+batch 51% (`planning:decoded_installation`). `bound_route` takes 2 to 5 µs with
+an index that is kept, as `Kernel` keeps one for providers without slots, and 12
+to 21 µs without.
 
-Compare `planning:stream_eight` with `planning:bound_eight` and
-`planning:stream_subsets` with `planning:bound_subsets` using
-`--kernel planning --entry scoped`. They alternate paired and disjoint
-input frames at the same fixed sizes, including the input copy, native
-call, serialization and comparison of every price. Upstream production
-of the incoming bytes is separate. Small calls can still exceed the CPU
-allowance even with bound buffers.
-
-For feedback between decisions, [`Planning::price_frames`](src/nca/native/planning.elisa.inc)
-runs a bounded stream directly in Elisa. Install a static `ScopeEncoding`
-handler (`ByteMask` or `PackedMask`) and a static `ScopeFrames` handler.
-The caller provides disjoint masks, lengths and result buffers for one
-nonempty frame. Keep the graph and optional input indices fixed. The
-planner validates them once and reuses the givens, costs and scratch
-arrays throughout the stream.
-
-- `receive` fills all masks and lengths. Returning false ends the stream
-  before pricing that frame.
-- `publish` borrows the complete frame of prices. It can update the next
-  decision's state. Returning false stops after counting the current frame.
-- The limit and return value count frames. Errors propagate immediately.
-  An invalid row prevents publication of its entire frame. Prior feedback
-  remains in effect. Treat the scratch buffers as invalid on error.
-
-[The native control](benchmarks/planning_frames.elisa) generates and
-checks 20,000 eight-row frames without CPython. Build it with
-`elisac-stage1 -O2 -Wnever-leak=strict -fstrict-fp -emit exe -o /tmp/planning_frames benchmarks/planning_frames.elisa`
-and run `/tmp/planning_frames`. A zero exit status means that every
-decision matched the reference. This control consumes prices locally.
-The Python controls above also measure exporting them to the caller.
-
-For a sustained stream, compare `planning:independent_inputs --kernel planning
---entry scoped` with `planning:packed_inputs --kernel planning --entry
-scoped_packed`. Both price every independent subset of 16 installed
-inputs in one call, including result allocation, serialization and a
-byte-for-byte comparison against the expected prices. Both start with
-prepared masks and lengths. The eight-row and paired-subset controls
-above measure the smaller batches separately.
-Use `planning:constrained` to require all three input positions and
-`planning:prices` for the same requests without decision storage.
-The depth-bounded solver selects a static `Decisions` handler per query.
-`KeepChoices` records an improving rule in its depth and vertex slot.
-The table starts at −1, including givens and unreachable vertices.
-`PricesOnly` discards the same operation during specialization, so
-scoped pricing needs no decision buffer. Both paths use identical
-relaxation order and keep the first rule on an exact tie.
-For risk-constrained selection run
-`python benchmarks/episode_cpu.py planning:pareto --kernel planning --entry pareto`.
-For length-dependent bounds, `GroundPlanner.pack_risk_rates(rows)` converts
-one mapping per length into an owned row-major array for `risk_prices`
-or `RiskPrices.refresh`. Keys are active module references in the installed
-library. Missing keys raise `KeyError`. Use `-1` for an unknown bound.
-The planner caches the column references and reads fresh values on every
-call. Applications with packed bounds can supply their arrays directly.
-
-Run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads 'changing risk'`
-to compare both paths against independent frontier prices. The mapped
-control charges all of `pack_risk_rates` to the host, including the Elisa
-table traversal, Python mapping lookups and numeric conversion.
 Run `python benchmarks/episode_cpu.py --workloads 'route risk' --cpu-budget 10`
-to check route charging and composite search separately. The charge control
+to check route charging. The charge control
 compares all 4,096 finite, exactly representable doubles against a fixed
 Python reference each batch. A bytearray compares the output buffer in
 place, keeping the full check in host CPU time without boxing each charge.
-The composite control counts both `route_bounds` and `risk_prices` so it
-includes production of the rate rows and their consumption in search.
-Use `planning:single --kernel planning --entry register_ground --entry minimum`
-to include repeated registration and Python tree construction. As one
-request a crossing it spends about half its CPU outside Elisa;
-`planning:batched` is its sustained form. Ground templates defer repeated-argument
-detection until the first position-sensitive query. Elisa checks ordinary
-arguments against types supplied by any scope, resetting marks between rules.
-Scoped installation shares this check while its supply bitmap is available.
-Ground libraries preserve module order directly and recover slot boundaries
-from the packed template. Only specialized rules need per-instance bindings.
-Elisa validates packed costs and slot charges during
-registration. Invalid prices leave depth queries available and disable priced
-search. Generic libraries also check declarations before specialization,
-since some declarations may have no instances.
 Run `python benchmarks/episode_cpu.py --workloads 'inverse fit'` to check
 fixed paths, replacement paths and fresh installation separately.
 Use `python benchmarks/episode_cpu.py planning:changing_inverse --kernel planning --entry inverse_paths`
@@ -4338,6 +3701,7 @@ correctness of interactions between mechanisms.
 | [2.9](theory/foundations/02-planning.md) | `Skel.sound`, `Skel.complete`, `Skel.most_general` | `PatternSearch` |
 | [2.10](theory/foundations/02-planning.md) | `SeqMGU.isMGU`, `SeqMGU.exists` | `PatternSearch` |
 | [2.11](theory/foundations/02-planning.md) | `assignment_bucket_complete`, `assignment_bucket_unique` | `Execution/Relevance` |
+| [2.11](theory/foundations/02-planning.md) | `PPlan.position_assignment` | `Execution/Relevance` |
 | [2.12](theory/foundations/02-planning.md) | `first_consistent_minimal`, `followPath_append`, `filter_sequential`, `conditional_agree`, `append_preserves_admitted`, `observed_pair_congruent`, `map_agree_on_calls`, `positive_children_arity_bound` (ordered candidates and partial path composition; enumeration completeness unproved) | `Planning/RouteSearch` |
 | [2.12](theory/foundations/02-planning.md) | `frontier_lower_bound` (positive completion lengths bound a partial route's minimum size) | `Planning/RouteSearch` |
 | [2.12](theory/foundations/02-planning.md) | `TypedCompletion.lower`, `TypedCompletions.lower`, `TypedCompletion.relax`, `TypedCompletions.relax` (admissible potentials and lower-cost grammar relaxations for typed completions) | `Planning/Completion` |
@@ -4348,6 +3712,11 @@ correctness of interactions between mechanisms.
 | [2.12](theory/foundations/02-planning.md) | `mdl_extension_sound` (conditional compression, prior route typing and local Kraft bound) | `Planning/RouteSearch` |
 | [2.13](theory/foundations/02-planning.md#213-proposal-only-libraries-and-retained-certificates) | `acquisition_sound`, `occam_adaptive_fresh` (existing fresh-case guarantees; trusted history/route identity required, checkpoint transport not formally proved) | `Reliability/SampledGate`, `Reliability/Occam` |
 | [2.14](theory/foundations/02-planning.md) | `Derivable.specialize` | `MinCost` |
+| [2.15](theory/foundations/02-planning.md#215-finite-input-candidates) | `Derivable.finiteJoin` | `MinCost` |
+| [2.16](theory/foundations/02-planning.md#216-early-input-tests) | `Term.failed_input` | `Terms` |
+| [2.17](theory/foundations/02-planning.md#217-depth-dependent-producer-order) | `producerRank_stable` | `MinCost` |
+| [2.18](theory/foundations/02-planning.md#218-input-determined-output-types) | `Derivable.forwardJoin`, `Derivable.forwardWithoutSources`, `Derivable.firstMap`, `Derivable.scopedReach`, `Derivable.singleSource`, `firstSome_sole_source` | `MinCost` |
+| [2.18](theory/foundations/02-planning.md#218-input-determined-output-types) | `firstSome_congr`, `firstSome_append_of_isSome`, `precedes_of_disjoint_rank_bounds` | `Routing` |
 | [2.19](theory/foundations/02-planning.md#219-scoped-forward-grounding) | `Derivable.forwardScoped`; `SlotDerivable.forwardScoped`, `SlotDerivable.iff_derivable`, `SlotDerivable.rounds`, `RoundDerivable.sound` | `MinCost`, `Scoped.Slots` |
 | [3.1](theory/foundations/03-routing-stability.md) | `plan_not_stable` | `Routing` |
 | [3.2](theory/foundations/03-routing-stability.md) | `planStable_sound` | `Routing` |
@@ -4355,6 +3724,8 @@ correctness of interactions between mechanisms.
 | [3.2](theory/foundations/03-routing-stability.md) | `planShallow_complete`, `planShallowStable_sound`, `planShallowStable_complete` | `Routing` |
 | [3.3](theory/foundations/03-routing-stability.md) | `planStable_append` | `Routing` |
 | [3.3](theory/foundations/03-routing-stability.md) | `planShallowStable_append` | `Routing` |
+| [§3.1](theory/foundations/03-routing-stability.md#31-first-feasible-depth) | `Shallow.arrival_correct`, `Shallow.saturation` | `Routing` |
+| [§3.2](theory/foundations/03-routing-stability.md#32-computing-the-earliest-prefix) | `PrefixSearch.minimum_le`, `PrefixSearch.eligible_append` | `Routing` |
 | [4.1](theory/reliability/04-compositional-reliability.md) | `composition_error_le_sum` | `Reliability` |
 | [4.2](theory/reliability/04-compositional-reliability.md) | `composition_success_ge_prod` | `Reliability` |
 | [5.1](theory/reliability/05-reliability-under-distribution-shift.md) | `composition_error_le_shifted` | `Shift` |
@@ -4394,6 +3765,7 @@ correctness of interactions between mechanisms.
 | [12.20](theory/foundations/12-lazy-loading-and-scalable-discovery.md) | `HTyped.seq_source` | `Eliminators` |
 | [12.21](theory/foundations/12-lazy-loading-and-scalable-discovery.md) | `planDepth_eq` | `DepthPruning` |
 | [12.22](theory/foundations/12-lazy-loading-and-scalable-discovery.md) | `derivable_within` | `DepthPruning` |
+| [12.23](theory/foundations/12-lazy-loading-and-scalable-discovery.md) | `HTyped.arrives`, `HTypedArgs.arrives`, `goal_arrives`, `Arrives.mono`, `goal_arrives_later` | `Arrivals` |
 | [13.1](theory/foundations/13-efficiency.md) | `Plan.cost_le_pow` | `Cost` |
 | [13.2](theory/foundations/13-efficiency.md) | `Plan.cost_linear` | `Cost` |
 | [13.3](theory/foundations/13-efficiency.md) | `route_cost_append` | `Cost` |
@@ -4403,9 +3775,10 @@ correctness of interactions between mechanisms.
 | [13.7](theory/foundations/13-efficiency.md) | `planPareto_sound` | `Pareto` |
 | [13.8](theory/foundations/13-efficiency.md) | `planPareto_cover` | `Pareto` |
 | [13.9](theory/foundations/13-efficiency.md) | `planPareto_within` | `Pareto` |
-| [13.10](theory/foundations/13-efficiency.md) | `scan_best`, `minLayers_eq` | `MinCost` |
+| [13.10](theory/foundations/13-efficiency.md) | `scan_best`, `minLayers_eq`, `scopeTemplate_reads` | `MinCost` |
 | [13.11](theory/foundations/13-efficiency.md) | `positionCoverage` | `MinCost` |
-| [13.12](theory/foundations/13-efficiency.md) | `firstWithin_spec` | `Pareto` |
+| [13.12](theory/foundations/13-efficiency.md) | `firstWithin_spec`, `riskRow_spec` | `Pareto` |
+| [13.13](theory/foundations/13-efficiency.md) | `replayWitness` | `MinCost` |
 | [14.1](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `resolve_sound` | `Request` |
 | [14.2](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `resolve_avoids` | `Request` |
 | [14.3](theory/foundations/14-kernel-mediated-requests-and-refinement.md) | `RequestChain.length_le` | `Request` |
@@ -4872,7 +4245,8 @@ strict floating-point compilation for conservative numeric bounds.
 | `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
 | `forecasting.elisa` | `planner.foretelling.ForecastBatch`: sealed fixed-share scoring for complete episodes |
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
-| `planning.elisa` | `optimize.plan_min`, `planner.ground`: depth-bounded minimum costs and decisions |
+| `planner.elisa` | `planner.route_planner.RoutePlanner`: shallow, stable, cheapest and undominated routes, one at a time or in batches, gaps, connectors, calls of a named module and requests that evidence allows, over a growing library; `planner.graph_witness.MapPlanner`: plans for `episodes.elisa` |
+| `planning.elisa` | `planner.inverse`: goals and preferences from observed moves; `planner.agency`: meaningful choice; `evidence.risk`: charges of routes |
 | `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
 | `episodes.elisa` (`least_squares`) | `learning.numeric.least_squares`: least squares of least norm by Elisa Learn's Jacobi decomposition, with NumPy's `lstsq` cutoff; `tests/native/test_native_least_squares.py` checks ranks and solutions against `lstsq` |
 | `episodes.elisa` (`centered_regression`, `pack_regression_examples`, `pack_feedback`, `capture_regression_examples`) | Regression and polynomial projection fitting use Elisa Learn’s centered least-squares solver. It centers packed inputs and feedback under strict floating-point evaluation, preserves the least-norm cutoff, and checks finite results. `FloatRows` packs finite tuple observations and scalar feedback in one host boundary shared with affine training. When polynomial fitting reuses observations, a static handler consumes scoped measurement results and validates each row before requesting the next. Tuple subclasses use the Python normalization rules. The CPU gate charges feedback packing and callback capture to the host. The packed Python API borrows FP64 buffers, and native callers can call `LeastSquares::solve_centered` directly. |

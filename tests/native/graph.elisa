@@ -1,44 +1,26 @@
 include "../../src/nca/native/experts.elisa.inc"
-include "../../src/nca/native/pareto.elisa.inc"
-include "../../src/nca/native/planning_parts/word_table.elisa.inc"
-include "../../src/nca/native/specialize.elisa.inc"
-include "../../src/nca/native/witness.elisa.inc"
-include "../../src/nca/native/shallow.elisa.inc"
-include "../../src/nca/native/map_witness.elisa.inc"
+include "./planned.elisa.inc"
 
-def mapped_episode(polymorphic: bool) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    words: darray[i64] =
-        arities: i64[3] = [0, 1 if polymorphic else 0, 1]
-        program: darray[i64] = [1, -1, -1, 2, -1, -1] if polymorphic else [1, 0, 2, -1, -1]
-        rules: i64[2] = [3, 6] if polymorphic else [2, 5]
-        available: i64[2] = [2, 0]
-        goal: darray[i64] = [2, 1, 0] if polymorphic else [2, 1]
-        request: i64[3] = [2, goal.count.i64(), 3]
-        pool: mutable i64[64] = []
-        records: mutable i64[64] = []
-        cache: mutable i64[64] = []
-        terms: mutable i64[64] = []
-        witness: mutable i64[24] = []
-        catch Specialize::map_batch(arities[0:3], program[0:program.count], rules[0:2], available[0:2], goal[0:goal.count], request[0:3], 256, pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:24]):
-            used:
-                witness[1:used].clone()
-            error failure:
-                return 1
+def mapped_episode(polymorphic: bool) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     map_program: darray[i64] =
-        source: i64[2] = [2, 0]
-        element: PortType = PortType{handle: 0, tokens: [0]}
+        words: PlannedWords =
+            planner: mutable RoutePlanner = RoutePlans::created(1000, 10)
+            if polymorphic:
+                try planned(&planner, "?x -> box[?x]", "seq[a]\nseq[box[a]]\na\nbox[a]", 1, 3) else return 1
+            else:
+                try planned(&planner, "a -> b", "seq[a]\nseq[b]\na\nb", 1, 3) else return 1
+        element: PortType = PortType{handle: 0, tokens: row_of(&words.types, 2).clone()}
         episode: GraphEpisode = GraphEpisode{target: 1, budget: 2, confidence: 1.0, capacity: 1, intermediate_capacity: 1, tape_cells: 16}
         if polymorphic:
-            contracts: GraphContracts = GraphContracts{arities: [0, 1, 1], patterns: [1, -1, -1], ends: [3], costs: [1]}
-            target: i64[2] = [1, 0]
-            catch Native::prepare_typed_sequence_map(contracts, element, source[0:2], episode, target[0:2], words[0:words.count]):
+            contracts: GraphContracts = GraphContracts{arities: words.arities[:].clone(), patterns: words.contracts.words[:].clone(), ends: words.contracts.ends[:].clone(), costs: [1]}
+            catch Native::prepare_typed_sequence_map(contracts, element, row_of(&words.types, 0), episode, row_of(&words.types, 3), words.witness[:]):
                 prepared:
                     prepared
                 error failure:
                     return 2
         else:
             expert: PortExpert = PortExpert{library: "./ports.so", inputs: [0], output: 1, cost: 1, abi: 2}
-            catch Native::prepare_sequence_map([expert], element, source[0:2], episode, words[0:words.count]):
+            catch Native::prepare_sequence_map([expert], element, row_of(&words.types, 0), episode, words.witness[:]):
                 prepared:
                     prepared
                 error failure:
@@ -60,32 +42,18 @@ def mapped_episode(polymorphic: bool) -> i32 can[Abort.Panic, Memory.Allocate, U
             4
 
 
-def computed_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    words: darray[i64] =
-        arities: i64[4] = [0, 0, 0, 1]
-        program: i64[8] = [3, 1, 0, 2, 1, 3, -1, -1]
-        rules: i64[3] = [3, 5, 8]
-        available: i64[1] = [0]
-        goal: i64[2] = [3, 2]
-        request: i64[3] = [1, 2, 3]
-        pool: mutable i64[64] = []
-        records: mutable i64[64] = []
-        cache: mutable i64[64] = []
-        terms: mutable i64[64] = []
-        witness: mutable i64[24] = []
-        catch Specialize::map_batch(arities[0:4], program[0:8], rules[0:3], available[0:1], goal[0:2], request[0:3], 256, pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:24]):
-            used:
-                witness[1:used].clone()
-            error failure:
-                return 1
+def computed_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     installed: darray[i64] =
+        words: PlannedWords =
+            planner: mutable RoutePlanner = RoutePlans::created(1000, 10)
+            try planned(&planner, "a -> seq[b]\nb -> c", "a\nseq[c]\nb\nseq[b]", 1, 3) else return 1
         source: PortExpert = PortExpert{library: "./sequence_source.so", inputs: [0], output: 3, cost: 1, abi: 2}
         convert: PortExpert = PortExpert{library: "./ports.so", inputs: [1], output: 2, cost: 1, abi: 2}
-        given: PortType = PortType{handle: 0, tokens: [0]}
-        element: PortType = PortType{handle: 1, tokens: [1]}
-        sequence_type: PortType = PortType{handle: 3, tokens: [3, 1]}
+        given: PortType = PortType{handle: 0, tokens: row_of(&words.types, 0).clone()}
+        element: PortType = PortType{handle: 1, tokens: row_of(&words.types, 2).clone()}
+        sequence_type: PortType = PortType{handle: 3, tokens: row_of(&words.types, 3).clone()}
         episode: GraphEpisode = GraphEpisode{target: 2, budget: 3, confidence: 1.0, capacity: 1, intermediate_capacity: 1, tape_cells: 32}
-        catch Native::prepare_computed_map([source, convert], [given], element, sequence_type, 26, episode, words[0:words.count]):
+        catch Native::prepare_computed_map([source, convert], [given], element, sequence_type, 26, episode, words.witness[:]):
             prepared:
                 prepared
             error failure:
@@ -106,7 +74,7 @@ def computed_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.Point
             4
 
 
-def polymorphic_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def polymorphic_episode() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     prepared: darray[i64] =
         # a -> box[a] via the registered ?item -> box[?item] contract.
         contracts: GraphContracts = GraphContracts{arities: [0, 1], patterns: [1, -1, -1], ends: [3], costs: [2]}
@@ -135,7 +103,7 @@ def polymorphic_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.Pointe
             3
 
 
-def nested_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def nested_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     prepared: darray[i64] =
         contracts: GraphContracts = GraphContracts{arities: [0, 0, 1], patterns: [1, 0], ends: [2], costs: [2]}
         source: i64[3] = [2, 2, 0]
@@ -165,7 +133,7 @@ def nested_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.Pointer
             3
 
 
-def nested_computed_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def nested_computed_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     prepared: darray[i64] =
         contracts: GraphContracts = GraphContracts{arities: [0, 0, 0, 0, 1], patterns: [4, 4, 2, 0, 1, 3, 2], ends: [5, 7], costs: [1, 1]}
         givens: darray[PortType] = [PortType{handle: 0, tokens: [0]}, PortType{handle: 1, tokens: [1]}]
@@ -195,7 +163,7 @@ def nested_computed_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsaf
             3
 
 
-def computed_inner_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def computed_inner_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     prepared: darray[i64] =
         contracts: GraphContracts = GraphContracts{arities: [0, 0, 0, 1], patterns: [3, 1, 0, 2, 1], ends: [3, 5], costs: [1, 1]}
         outer: i64[2] = [3, 0]
@@ -226,7 +194,7 @@ def computed_inner_map_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe
             3
 
 
-def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     return 11 if (computed_inner_map_episode() can Global{Read,Write}) != 0
     return 10 if (nested_computed_map_episode() can Global{Read,Write}) != 0
     return 9 if (nested_map_episode() can Global{Read,Write}) != 0
@@ -234,28 +202,6 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.P
     return 6 if (computed_map_episode() can Global{Read,Write}) != 0
     return 8 if (mapped_episode(true) can Global{Read,Write}) != 0
     return 5 if (mapped_episode(false) can Global{Read,Write}) != 0
-    words: darray[i64] =
-        arities: i64[4] = [0, 0, 0, 1]
-        program: i64[6] = [2, 0, 1, 3, -1, -1]
-        rules: i64[2] = [3, 6]
-        types: i64[3] = [0, 1, 2]
-        type_ends: i64[3] = [1, 2, 3]
-        inputs: i64[2] = [1, 0]
-        requests: i64[3] = [2, 2, 2]
-        expanded: mutable i64[8] = []
-        pool: mutable i64[64] = []
-        records: mutable i64[64] = []
-        cache: mutable i64[64] = []
-        terms: mutable i64[64] = []
-        witness: mutable i64[16] = []
-        catch Specialize::map_indexed_batch(arities[0:4], program[0:6], rules[0:2], types[0:3], type_ends[0:3], inputs[0:2], requests[0:3], 256, expanded[0:8], pool[0:64], records[0:64], cache[0:64], terms[0:64], witness[0:16]):
-            used:
-                witness[1:used].clone()
-            error failure:
-                return 1
-    expert: PortExpert = PortExpert{library: "./ports.so", inputs: [0, 1], output: 2, cost: 2, abi: 2}
-    givens: darray[PortType] = [PortType{handle: 1, tokens: [1]}, PortType{handle: 0, tokens: [0]}]
-    episode: GraphEpisode = GraphEpisode{target: 2, budget: 3, confidence: 1.0, capacity: 2, intermediate_capacity: 2, tape_cells: 16}
     payload: u8[4] = [80, 65, 81, 66]
     ends: i64[4] = [1, 2, 3, 4]
     scratch: mutable u8[2] = []
@@ -263,7 +209,13 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.P
     lengths: mutable i64[2] = []
     choices: mutable i64[2] = []
     program: darray[i64] =
-        catch Native::prepare_graph([expert], givens, episode, words[0:words.count]):
+        words: PlannedWords =
+            planner: mutable RoutePlanner = RoutePlans::created(1000, 10)
+            try planned(&planner, "a b -> c", "b\na\nc", 2, 2) else return 1
+        expert: PortExpert = PortExpert{library: "./ports.so", inputs: [0, 1], output: 2, cost: 2, abi: 2}
+        givens: darray[PortType] = [PortType{handle: 1, tokens: row_of(&words.types, 0).clone()}, PortType{handle: 0, tokens: row_of(&words.types, 1).clone()}]
+        episode: GraphEpisode = GraphEpisode{target: 2, budget: 3, confidence: 1.0, capacity: 2, intermediate_capacity: 2, tape_cells: 16}
+        catch Native::prepare_graph([expert], givens, episode, words.witness[:]):
             prepared:
                 prepared
             error failure:

@@ -12,8 +12,7 @@ import pytest
 from nca import native
 from nca.abi import Calls, Contract, Manifest
 from nca.episodes import Packed, PortExpert, Workspace
-from nca.planner import Apply, Given, Map, Plan
-from nca.planner.scoped_batch import ScopedPlans, scoped_shallow
+from nca.planner import Apply, Given, Map, Plan, PlannedRoutes, plan_batch
 from nca.runtime.slots import SlotPrograms, SlotRoute, SlotWorkspace
 
 SOURCES = Path(__file__).parents[1] / "native"
@@ -135,42 +134,14 @@ def test_decoded_slot_compilation_uses_an_explicit_stack(implementations: dict[s
     assert (result.value(0), result.attempts, result.spent) == (b"\x05", 1, 2)
 
 
-def test_native_slot_compilation_preserves_argument_order_and_repeated_inputs() -> None:
-    kernel = native.load("planning")
-    assert kernel is not None
-    # Given 0, given 1, then a call taking nodes 1, 0, 1.
-    plan = [-1, 0, 1, 0, -1, 1, 1, 0, 0, 0, 3, 1, 0, 1, 0, 2]
-    program = array("q", [0]) * 11
-    ends, statuses = array("q", [0]), array("q", [0])
-    assert kernel.scoped_slotted([0], [], [], [], [], [0], [7], [0, 0], [2], plan, [len(plan)], [0],
-                                 0, program, ends, statuses) == 1
-    assert statuses[0] == 0 and ends[0] == len(program)
-    assert list(program[7:]) == [-2, -1, -2, 7]
-
-
-def test_native_slot_compilation_handles_deep_arguments_and_rejects_back_edges() -> None:
-    kernel = native.load("planning")
-    assert kernel is not None
-    depth = 50_000
-    # One given followed by a chain of unary applications in dependency order.
-    plan = array("q", [-1, 0, 1, 0])
-    for child in range(depth):
-        plan.extend((0, 0, 1, child, 0))
-    plan.append(depth)
-    program = array("q", [0]) * (depth + 8)
-    ends, statuses = array("q", [0]), array("q", [0])
-
-    def compile_plan() -> None:
-        assert kernel.scoped_slotted([0], [], [], [], [], [0], [7], [0], [1], plan, [len(plan)], [0],
-                                     0, program, ends, statuses) == 1
-
-    compile_plan()
-    assert statuses[0] == 0 and ends[0] == len(program)
-    assert list(program[:8]) == [1, 0, 0, 0, 1, depth + 1, 1, -1]
-    assert program[8:] == array("q", [7]) * depth
-    plan[-3] = depth
-    compile_plan()
-    assert statuses[0] == 1 and ends[0] == 0
+@pytest.mark.skipif(native.load("planner") is None, reason="native planner disabled")
+def test_a_compiled_program_keeps_the_order_of_arguments_and_repeats_inputs() -> None:
+    join = Declaration("join", Contract(("b", "a", "b"), "c"))
+    plans = plan_batch([join], [(("a", "b"), "c"), (("a",), "c")], fuel=2)
+    words, ends, statuses = plans.programs([7])
+    # Two inputs, one body of four codes over them: inputs 1, 0, 1 and call 7. The other request has no plan.
+    assert list(words) == [2, 0, 0, 0, 1, 4, 2, -2, -1, -2, 7]
+    assert list(ends) == [11, 11] and list(statuses) == [0, 0]
 
 
 @pytest.mark.parametrize(("order", "expected"), [
@@ -255,15 +226,14 @@ REQUESTS = ((("a",), "box[a]"), (("b",), "box[b]"), (("a",), "c"), (("a",), "a")
 
 
 def planned(implementations: dict[str, PortExpert],
-            requests: Sequence[tuple[tuple[str, ...], str]]) -> tuple[ScopedPlans, dict[str, PortExpert]]:
+            requests: Sequence[tuple[tuple[str, ...], str]]) -> tuple[PlannedRoutes, dict[str, PortExpert]]:
     """The library's plans for `requests`, and its implementations by the test experts."""
-    kernel = native.load("planning")
-    if kernel is None:
+    if native.load("planner") is None:
         pytest.skip("native planner disabled")
     by_ref = {STEPS[0].manifest.ref: implementations[FLIP.manifest.ref],
               STEPS[1].manifest.ref: implementations[FLIP.manifest.ref],
               CHOOSER.manifest.ref: implementations[CHOOSE.manifest.ref]}
-    return scoped_shallow(kernel, [CHOOSER, *STEPS, UNIMPLEMENTED], requests, fuel=4, specialization_fuel=4), by_ref
+    return plan_batch([CHOOSER, *STEPS, UNIMPLEMENTED], requests, fuel=4), by_ref
 
 
 def observed(generator: random.Random, available: Sequence[str], steps: int) -> Packed:
@@ -311,7 +281,7 @@ def test_request_indices_do_not_wrap_twice(implementations: dict[str, PortExpert
     batch = programs.run_all([observation, observation], steps=1, capacity=8, budget=100, confidence=0.)
     for index in (-2, -1):
         assert plans[index] == plans[index + 2]
-        assert programs.program(index) == programs.program(index + 2)
+        assert programs.program(index) == programs.program(index + 2) is not None
         assert batch[index] == batch[index + 2]
     for index in (-3, -4, 2):
         with pytest.raises(IndexError):

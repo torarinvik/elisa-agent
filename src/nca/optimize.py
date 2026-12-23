@@ -45,12 +45,9 @@ from itertools import product, starmap
 
 from nca.abi import Binding, Manifest, Module, TypeId, elem_type, seq_type
 from nca.index import ProducerIndex
-from nca.planner import (Apply, Given, Map, Plan, _ground_slots_possible, assignments,
+from nca.planner import (Apply, Given, Map, Plan, UnsupportedContract, _ground_slots_possible, assignments,
                          free_bindings, map_candidates, slot_goals)
-from nca.planner.ground import GroundPlanner as GroundPlanner
-from nca.planner.ground import supported as supported
 from nca.planner.route_planner import RoutePlanner
-from nca.planner.specialize import UnsupportedContract
 
 
 def slot_calls(manifest: Manifest, length: int, expected: bool = False) -> list[float]:
@@ -175,13 +172,13 @@ def plan_pareto(modules: Sequence[Module], available: Sequence[TypeId], goal: Ty
     ``errors`` maps a module's manifest ref to its per-invocation failure rate
     (absent means 0), or is a function giving a module's rate, ``None`` if it
     is unknown; a module with an unknown rate is not used, since no plan
-    through it has an error bound (§31.4). Both objectives are additive over invocations, with map
+    through it has an error bound (§31.4). A negative rate counts as unknown. Both objectives are additive over invocations, with map
     bodies counted ``length`` times, so combining the frontiers of sub-goals
     and discarding dominated results yields the exact frontier. Every plan
     uses the available inputs whose positions are in ``required``.
 
     Native search asks for each module's rate once. Supply rates valid for this
-    length. For repeated batches use GroundPlanner.frontiers.
+    length. Ask a kept RoutePlanner for many lengths, rates or requests at once.
     """
     if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
         return []
@@ -222,7 +219,7 @@ def _reference_pareto(modules: Sequence[Module], available: Sequence[TypeId], go
         options: list[Option] = []
         for module, binding in _instances(index, avail, t, n):
             own_error = rate(module)
-            if own_error is None:
+            if own_error is None or not own_error >= 0:
                 continue
             manifest = module.manifest
             contract = manifest.contract.instance(binding)

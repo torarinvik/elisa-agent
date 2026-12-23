@@ -1,99 +1,7 @@
-include "./pareto.elisa.inc"
-include "./planning_parts/word_table.elisa.inc"
-include "./specialize.elisa.inc"
-include "./planning_parts/joined_install.elisa.inc"
-include "./planning_parts/grounding.elisa.inc"
-include "./planning_parts/scoped_install.elisa.inc"
-include "./planning_parts/scoped_batch.elisa.inc"
-include "./planning_parts/slotted_programs.elisa.inc"
-include "./witness.elisa.inc"
-include "./shallow.elisa.inc"
-include "./map_witness.elisa.inc"
-include "./planning_parts/pattern_search.elisa.inc"
-include "./positions.elisa.inc"
-include "./planning_parts/position_table.elisa.inc"
-include "./scopes.elisa.inc"
+include "./planning.elisa.inc"
 include "./route_risk.elisa.inc"
 include "./inverse.elisa.inc"
 include "./choice.elisa.inc"
-
-def solve(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Planning::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
-
-
-def size(types: i64, count: i64, outputs: view[i64], splits: view[i64], ends: view[i64], limit: i64) -> Expansion error[PlanningError] can[Abort.Panic]:
-    Requirements::size(types, count, outputs, splits, ends, limit)
-
-def expand(types: i64, required: view[i64], base: Expansion, given: mutable view[u8], outputs: mutable view[i64], splits: mutable view[i64], ends: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], fixed: mutable view[f64], rates: mutable view[f64], origins: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Requirements::expand(types, required, base, given, outputs, splits, ends, inputs, prices, fixed, rates, origins)
-
-def pareto(given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], errors: view[f64], lengths: view[i64], fuel: i64, compensated: bool, goal: i64, limit: f64, roots: mutable view[i64], best: mutable view[f64], costs: mutable view[f64], risks: mutable view[f64], links: mutable view[i64], rules: mutable view[i64], starts: mutable view[i64], children: mutable view[i64]) -> FrontierSpace error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Pareto::solve(given, outputs, splits, ends, inputs, prices, fixed, rates, errors, lengths, fuel, compensated, goal, limit, roots, best, costs, risks, links, rules, starts, children)
-
-def specialize(arities: view[i64], program: view[i64], ends: view[i64], goals: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::expand(arities, program, ends, goals, fuel, pool, records)
-
-def join(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], pool: mutable view[i64], records: mutable view[i64]) -> Specialization error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::join(arities, program, ends, available, pool, records)
-
-def ground(arities: view[i64], program: view[i64], ends: view[i64], slot_program: view[i64], slot_ends: view[i64], rule_slots: view[i64], sequence: i64, available: view[i64], fuel: i64, pool: mutable view[i64], records: mutable view[i64], output: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::ground(arities, program, ends, slot_program, slot_ends, rule_slots, sequence, available, fuel, pool, records, output)
-
-def install_scoped(arities: view[i64], program: view[i64], ends: view[i64], slot_inputs: view[i64], slot_input_ends: view[i64], slot_targets: view[i64], slot_target_ends: view[i64], rule_slots: view[i64], sequence: i64, available: view[i64], goals: view[i64], fuel: i64, costs: view[f64], fixed_charges: view[f64], rate_charges: view[f64], pool: mutable view[i64], records: mutable view[i64], grounded: mutable view[i64], given: mutable view[u8], origins: mutable view[i64], outputs: mutable view[i64], splits: mutable view[i64], rule_ends: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], fixed: mutable view[f64], rates: mutable view[f64], layout: mutable view[i64]) -> ScopedLayout error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::install_scoped(arities, program, ends, SlotPatterns{inputs: slot_inputs, input_ends: slot_input_ends, targets: slot_targets, target_ends: slot_target_ends, rule_slots: rule_slots}, sequence, available, goals, fuel, RuleCharges{costs: costs, fixed: fixed_charges, rates: rate_charges}, pool, records, grounded, given, GraphColumns{origins: origins, outputs: outputs, splits: splits, ends: rule_ends, inputs: inputs, prices: prices, fixed: fixed, rates: rates}, layout)
-
-def scoped_shallow(arities: view[i64], program: view[i64], ends: view[i64], slot_inputs: view[i64], slot_input_ends: view[i64], slot_targets: view[i64], slot_target_ends: view[i64], rule_slots: view[i64], sequence: i64, costs: view[f64], fixed_charges: view[f64], rate_charges: view[f64], givens: view[i64], given_ends: view[i64], goals: view[i64], goal_ends: view[i64], words: i64, cells: i64, positions: i64, decisions: i64, grounding: i64, depth: i64, first: i64, plans: mutable view[i64], plan_ends: mutable view[i64], statuses: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    ScopedBatch::shallow(ScopedLibrary{arities: arities, program: program, ends: ends, slots: SlotPatterns{inputs: slot_inputs, input_ends: slot_input_ends, targets: slot_targets, target_ends: slot_target_ends, rule_slots: rule_slots}, sequence: sequence, charges: RuleCharges{costs: costs, fixed: fixed_charges, rates: rate_charges}}, ScopedRequests{givens: givens, given_ends: given_ends, goals: goals, goal_ends: goal_ends}, BatchLimits{words: words, cells: cells, positions: positions, decisions: decisions, grounding: grounding, depth: depth}, first, PlanColumns{words: plans, ends: plan_ends, statuses: statuses})
-
-def scoped_slotted(arities: view[i64], slot_inputs: view[i64], slot_input_ends: view[i64], slot_targets: view[i64], slot_target_ends: view[i64], rule_slots: view[i64], calls: view[i64], givens: view[i64], given_ends: view[i64], plans: view[i64], plan_ends: view[i64], plan_statuses: view[i64], first: i64, programs: mutable view[i64], program_ends: mutable view[i64], statuses: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    ScopedBatch::slotted(SlottedLibrary{arities: arities, slots: SlotPatterns{inputs: slot_inputs, input_ends: slot_input_ends, targets: slot_targets, target_ends: slot_target_ends, rule_slots: rule_slots}, calls: calls}, ScopedRequests{givens: givens, given_ends: given_ends, goals: given_ends[0:0], goal_ends: given_ends}, WrittenPlans{words: plans, ends: plan_ends, statuses: plan_statuses}, first, PlanColumns{words: programs, ends: program_ends, statuses: statuses})
-
-def scoped(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, result: mutable view[f64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Planning::scoped(base, optional, masks, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, target, result)
-
-def scoped_packed(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, target: i64, result: mutable view[f64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Planning::scoped(base, optional, masks, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, target, result, true)
-
-def install(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64]) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::install(arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices)
-
-def precedence(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], offsets: view[i64], records: view[i64], variants: view[i64], schedule: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Precedence::build(given, outputs, ends, inputs, offsets, records, variants, schedule)
-
-def minimum(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], target: i64, length: i64, fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Witness::minimum(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, target, length, fuel, compensated, costs, choices)
-
-def ordered_solve(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], lengths: view[i64], fuel: i64, compensated: bool, costs: mutable view[f64], choices: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Planning::ordered(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, lengths, fuel, compensated, costs, choices)
-
-def ordered_pareto(schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], errors: view[f64], lengths: view[i64], fuel: i64, compensated: bool, goal: i64, limit: f64, roots: mutable view[i64], best: mutable view[f64], costs: mutable view[f64], risks: mutable view[f64], links: mutable view[i64], rules: mutable view[i64], starts: mutable view[i64], children: mutable view[i64]) -> FrontierSpace error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Pareto::ordered(schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, errors, lengths, fuel, compensated, goal, limit, roots, best, costs, risks, links, rules, starts, children)
-
-def extract(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], rules: view[i64], starts: view[i64], children: view[i64], links: view[i64], floor: i64, first: i64, target: i64) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Witness::extract(given, outputs, ends, inputs, rules, starts, children, links, floor, first, target)
-
-def map_sources(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::map_sources(members, ends, row_of, order, limits)
-
-def map_sources_into(members: view[i64], ends: view[i64], row_of: view[i64], order: view[i64], limits: mutable view[i64], rows: mutable view[i64]) -> usize error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::map_sources_into(members, ends, row_of, order, limits, rows)
-
-def register_ground(given_limits: view[i64], members: mutable view[i64], given: mutable view[u8], types: i64, count: i64, sequences: view[i64], sources: view[i64], limits: view[i64], origins: mutable view[i64], outputs: mutable view[i64], splits: mutable view[i64], ends: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], fixed: mutable view[f64], rates: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic]:
-    raise PlanningError.InvalidGraph if given_limits.len != limits.len
-    try Scopes::pack_givens(types, given_limits, members, given)
-    try Scopes::populate(types, count, sequences, sources, limits, origins, outputs, splits, ends, inputs, prices, fixed, rates)
-
-def populate(types: i64, count: i64, sequences: view[i64], sources: view[i64], limits: view[i64], origins: mutable view[i64], outputs: mutable view[i64], splits: mutable view[i64], ends: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], fixed: mutable view[f64], rates: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic]:
-    Scopes::populate(types, count, sequences, sources, limits, origins, outputs, splits, ends, inputs, prices, fixed, rates)
-
-def risk_columns(identities: view[i64], origins: view[i64], records: view[i64], variants: view[i64], result: mutable view[i64]) -> darray[i64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Pareto::columns(identities, origins, records, variants, result)
-
-def risk_project(indices: view[i64], bounds: view[f64], errors: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic]:
-    Pareto::project(indices, bounds, errors)
-
-def risk_prices(indices: view[i64], width: i64, schedule: view[i64], given: view[u8], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], prices: view[f64], fixed: view[f64], rates: view[f64], errors: view[f64], lengths: view[i64], fuel: i64, compensated: bool, goal: i64, limit: f64, best: mutable view[f64], costs: mutable view[f64], risks: mutable view[f64], links: mutable view[i64], rules: mutable view[i64], starts: mutable view[i64], children: mutable view[i64]) -> FrontierSpace error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Pareto::profiled(indices, width, schedule, given, outputs, splits, ends, inputs, prices, fixed, rates, errors, lengths, fuel, compensated, goal, limit, best, costs, risks, links, rules, starts, children)
 
 def route_bounds(width: i64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], lengths: view[i64], bounds: view[f64], compensated: bool, result: mutable view[f64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
     RouteRisk::evaluate(width, sources, splits, ends, inputs, fixed, rates, roots, lengths, bounds, compensated, result)
@@ -104,99 +12,11 @@ def route_counts(width: i64, sources: view[i64], splits: view[i64], ends: view[i
 def audit_levels(beta: f64, weights: mutable view[f64]) -> void error[PlanningError] can[Abort.Panic]:
     try RouteRisk::allocate(beta, weights)
 
-def pattern_plan(arities: view[i64], program: view[i64], ends: view[i64], givens: i64, target: view[i64], sequence: i64, fuel: i64, cells: i64, terms: mutable view[i64], links: mutable view[i64], trail: mutable view[i64], result: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::pattern_plan(arities, program, ends, givens, target, sequence, fuel, cells, terms, links, trail, result)
-
-def map_batch(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], requests: view[i64], cells: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64], terms: mutable view[i64], result: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::map_batch(arities, program, ends, available, goals, requests, cells, pool, records, cache, terms, result)
-
-def map_indexed_batch(arities: view[i64], program: view[i64], ends: view[i64], types: view[i64], limits: view[i64], inputs: view[i64], requests: view[i64], cells: i64, expanded: mutable view[i64], pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64], terms: mutable view[i64], result: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::map_indexed_batch(arities, program, ends, types, limits, inputs, requests, cells, expanded, pool, records, cache, terms, result)
-
-def map_witness(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goal: view[i64], sources: view[i64], fuel: i64, cells: i64, pool: mutable view[i64], records: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Specialize::map_witness(arities, program, ends, available, goal, sources, fuel, cells, pool, records)
-
-def shallow(schedule: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Shallow::plan(schedule, given, outputs, ends, inputs, goal, fuel, cells)
-
-def depths(base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Shallow::depths(base, optional, masks, outputs, ends, inputs, goal, fuel, result)
-
-def generations(given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], registrations: view[i64], origins: view[i64], records: view[i64], variants: view[i64], result: mutable view[i64]) -> void error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    try Shallow::generations(given, outputs, ends, inputs, registrations, origins, records, variants, result)
-
-def stable(generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64, prefix: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Shallow::stable(generations, given, outputs, ends, inputs, goal, fuel, cells, prefix)
-
-def prefixes(generations: view[i64], base: view[u8], optional: view[i64], masks: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Shallow::masked(true, generations, base, optional, masks, outputs, ends, inputs, goal, fuel, result)
-
-def needs_positions(width: usize, given: view[u8], splits: view[i64], ends: view[i64], inputs: view[i64]) -> bool error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Positions::needs_positions(width, given, splits, ends, inputs)
-
-# The position graph of a scoped graph's rules, in at most `budget` bytes.
-def position_table(width: i64, limits: view[i64], supplied: view[i64], required: view[i64], outputs: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], installed: view[i64], patterns: view[u8], budget: i64) -> PositionTable error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    source = PositionTables::PositionSource{width: width, limits: limits, supplied: supplied, required: required, outputs: outputs, splits: splits, ends: ends, inputs: inputs, installed: installed, patterns: patterns}
-    PositionTables::table(&source, budget)
-
-@python_lend
-def position_vertices(table: PositionTable&) -> view[i64]:
-    table.vertices
-
-@python_lend
-def position_given(table: PositionTable&) -> view[u8]:
-    table.given
-
-@python_lend
-def position_positions(table: PositionTable&) -> view[i64]:
-    table.positions
-
-@python_lend
-def position_outputs(table: PositionTable&) -> view[i64]:
-    table.outputs
-
-@python_lend
-def position_origins(table: PositionTable&) -> view[i64]:
-    table.origins
-
-@python_lend
-def position_ends(table: PositionTable&) -> view[i64]:
-    table.ends
-
-@python_lend
-def position_inputs(table: PositionTable&) -> view[i64]:
-    table.inputs
-
-@python_lend
-def position_generations(table: PositionTable&) -> view[i64]:
-    table.generations
-
-def witnesses(layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Shallow::batch(layout, allowed, given, outputs, ends, inputs, generations, requests, override_depth, cells, result)
-
-def ordered_witness(base: view[u8], producers: view[i64], boundaries: view[i64], ports: view[i64], installed: view[i64], origins: view[i64], generations: view[i64], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], goal: i64, fuel: i64, cells: i64, capacity: i64, stable_order: bool, prefix: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Shallow::ordered_witness(base, producers, boundaries, ports, installed, origins, generations, given, outputs, ends, inputs, goal, fuel, cells, capacity, stable_order, prefix)
-
-def ordered_witnesses(orders: view[i64], base: view[u8], producers: view[i64], boundaries: view[i64], dependencies: view[i64], installed: view[i64], origins: view[i64], layout: view[i64], allowed: view[u8], given: view[u8], outputs: view[i64], ends: view[i64], inputs: view[i64], generations: view[i64], requests: view[i64], override_depth: i64, cells: i64, result: mutable view[i64]) -> i64 error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-    Shallow::ordered_batch(orders, base, producers, boundaries, dependencies, installed, origins, layout, allowed, given, outputs, ends, inputs, generations, requests, override_depth, cells, result)
-
-def coverage_batch(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], requests: view[i64], head: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64], result: mutable view[i64]) -> i64 error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::coverage_batch(arities, program, ends, available, goals, requests, head, pool, records, cache, result)
-
-def coverage(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goals: view[i64], fuel: i64, head: i64, pool: mutable view[i64], records: mutable view[i64], cache: mutable view[i64]) -> Reachability error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::coverage(arities, program, ends, available, goals, fuel, head, pool, records, cache)
-
-def forward(fuel: i64, goals: view[i64], identifiers: mutable view[i64], arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], charges: view[f64], pool: mutable view[i64], records: mutable view[i64], origins: mutable view[i64], outputs: mutable view[i64], limits: mutable view[i64], inputs: mutable view[i64], prices: mutable view[f64], source_head: i64 = -1, probe: bool = false) -> InstalledGraph error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Specialize::forward(fuel, goals, identifiers, arities, program, ends, available, charges, pool, records, origins, outputs, limits, inputs, prices, source_head, probe)
-
 def inverse(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], observations: view[i64], limits: view[i64], root: i64, initial: view[f64], spread: f64, rate: f64, rounds: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Inverse::solve(actions, ends, targets, chances, features, observations, limits, root, initial, spread, rate, rounds)
 
 def inverse_paths(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], features: view[f64], choices: view[i64], boundaries: view[i64], initial: view[f64], spread: f64, rate: f64, rounds: i64) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
     Inverse::paths(actions, ends, targets, chances, features, choices, boundaries, initial, spread, rate, rounds)
-
-def infer_goals(actions: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], requests: view[i64], priors: view[f64], sureness: f64, along: bool) -> darray[f64] error[PlanningError] can[Memory.Allocate, Abort.Panic]:
-    Inverse::infer_goals(actions, ends, targets, chances, values, requests, priors, sureness, along)
 
 # The goal posterior written into the caller's `weights`, one for each prior, so that a sustained
 # caller builds nothing for each batch.
@@ -500,7 +320,6 @@ def fixed_transitions(states: py::Object, actions: py::Object, model: py::Object
                         transition_rows(empty[0:0], 0, states, actions, model, ids, base)
                     return rows.valid and publish(rows.ends[:], rows.targets[:], rows.chances[:])
 
-
 def discover_transitions(groups: py::Object, depths: view[i64], actions: py::Object, model: py::Object, ids: py::Object, reached: py::Object, publish: fn(view[i64], view[i64], view[f64]) -> bool) -> bool can[Abort.Panic, Memory.Allocate]:
     count: isize = PyTuple_Size(groups)
     return false if:
@@ -525,7 +344,6 @@ export pymodule planning:
     fn inverse_features
     fn goal_values
     fn choice_values
-    fn pack_risk_rates
     fn install_paths
     fn measure_paths
     fn encode_paths
@@ -534,64 +352,11 @@ export pymodule planning:
     fn encode_observations
     fn encode_queries
     fn meaningful_choice
-    fn infer_goals
     fn infer_goals_into
     fn expected_moves = Inverse::expected_moves
     fn infer_labeled_goals_into
     fn inverse_paths
     fn inverse
-    fn forward
-    fn coverage
-    fn coverage_batch
-    fn ordered_witnesses
-    fn ordered_witness
-    fn witnesses
-    fn needs_positions
-    class PositionTable = PositionTable
-    fn position_table
-    fn position_vertices
-    fn position_given
-    fn position_positions
-    fn position_outputs
-    fn position_origins
-    fn position_ends
-    fn position_inputs
-    fn position_generations
-    fn generations
-    fn stable
-    fn prefixes
-    fn shallow
-    fn pattern_plan
-    fn map_batch
-    fn map_indexed_batch
-    fn map_witness
-    fn depths
     fn audit_levels
     fn route_counts
     fn route_bounds
-    fn risk_prices
-    fn risk_project
-    fn risk_columns
-    fn map_sources
-    fn map_sources_into
-    fn register_ground
-    fn populate
-    fn solve
-    fn minimum
-    fn size
-    fn expand
-    fn pareto
-    fn specialize
-    fn join
-    fn ground
-    fn install_scoped
-    fn scoped_shallow
-    fn scoped_slotted
-    fn scoped
-    fn scoped_packed
-    fn install
-    fn install_joined
-    fn precedence
-    fn ordered_solve
-    fn ordered_pareto
-    fn extract

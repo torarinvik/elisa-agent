@@ -1,24 +1,17 @@
-"""Install a library with callable slots and maps on changing givens, then plan.
+"""Plan with a library that has callable slots and maps, for changing givens.
 
-Each request grounds the generic declarations scope by scope in Elisa (THEORY
-§2.19), installs the scoped graph and answers one shallow query: one request a
-call through `GroundPlanner` (`installation`), or a batch of them in one native
-call whose plans are all read back (`batched`, the sustained form). Setup checks
-every request against the independent reference search.
+`batched` installs the library, answers a batch of requests in one native call and
+reads all plans back. Setup checks every request against the independent reference search.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from itertools import cycle
 
-from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
 from nca.index import ProducerIndex
-from nca.optimize import GroundPlanner
-from nca.planner import Plan, _shallow
-from nca.planner.scoped_batch import scoped_shallow
+from nca.planner import _shallow, plan_batch
 
 
 @dataclass
@@ -52,43 +45,18 @@ FUEL = 3
 BATCH = 64
 
 
-def installation() -> Callable[[], int]:
-    """Ground, install and answer one request per call, cycling the givens."""
-    modules = library()
-    index = ProducerIndex(modules)
-
-    def answer(available: tuple[str, ...], goal: str) -> Plan | None:
-        planner = GroundPlanner(modules, available, goals=(goal,), specialization_fuel=FUEL)
-        return planner.shallow(goal, fuel=FUEL)
-
-    for available, goal in REQUESTS:
-        if answer(available, goal) != _shallow(index, len(modules), available, goal, FUEL, frozenset()):
-            raise RuntimeError("scoped grounding disagrees with the reference search")
-    requests = cycle(REQUESTS)
-
-    def run() -> int:
-        answer(*next(requests))
-        return 1
-
-    return run
-
-
 def batched() -> Callable[[], int]:
     """Answer a batch of requests over changing givens in one call and read every plan."""
     modules = library()
     index = ProducerIndex(modules)
-    kernel = native.load("planning")
-    if kernel is None:
-        raise RuntimeError("the native planning kernel is not available")
     requests = [REQUESTS[item % len(REQUESTS)] for item in range(BATCH)]
     expected = [_shallow(index, len(modules), available, goal, FUEL, frozenset())
                 for available, goal in requests]
-    if list(scoped_shallow(kernel, modules, requests, fuel=FUEL, specialization_fuel=FUEL)) != expected:
-        raise RuntimeError("the scoped batch disagrees with the reference search")
+    if list(plan_batch(modules, requests, fuel=FUEL)) != expected:
+        raise RuntimeError("the batch disagrees with the reference search")
 
     def run() -> int:
-        # Reading builds every plan's terms, so their decoding is timed too.
-        return len(list(scoped_shallow(kernel, modules, requests, fuel=FUEL,
-                                       specialization_fuel=FUEL)))
+        # A new library and reading every plan, whose terms this builds, are timed too.
+        return len(list(plan_batch(modules, requests, fuel=FUEL)))
 
     return run

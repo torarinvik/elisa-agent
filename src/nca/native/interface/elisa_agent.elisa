@@ -211,6 +211,7 @@ module AgentInterface:
                 102: "the request took more steps, or nested deeper, than the planner may"
                 103: "no input, expert or type has this number"
                 104: "a price is not a number, or prices do not match the experts, or a length is negative"
+                105: "a plan has a map or an expert that what is to run it cannot call"
                 120: "a weight, an alphabet, an automaton or a rule is malformed"
                 121: "finite weights have no finite sum"
                 122: "the shares or the best sequence lost precision"

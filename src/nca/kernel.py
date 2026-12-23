@@ -57,6 +57,8 @@ class Kernel:
         self.recursive = recursive
         self.requests = 0
         self._borrowed_index = index is not None
+        self._asked, self._asked_refs = ProducerIndex(), set[str]()
+        """The providers without slots that were asked by name, whose calls need no other module."""
         self._indexes: dict[frozenset[str], ProducerIndex] = (
             {} if index is None else {frozenset(): index})
 
@@ -113,7 +115,13 @@ class Kernel:
             selected = self._providers.get(request.provider)
             if selected is None or selected.manifest.module_id in excluded:
                 return None
-            index = self._planning_index(excluded) if selected.manifest.contract.slots else None
+            if selected.manifest.contract.slots:
+                index = self._planning_index(excluded)
+            else:
+                index = self._asked
+                if request.provider not in self._asked_refs:
+                    self._asked_refs.add(request.provider)
+                    index.append(selected)
             return bound_route(selected, request.types, request.type_id, index, self.fuel)
         return plan_stable_indexed(self._planning_index(excluded), request.types, request.type_id, self.fuel,
                                    request.required)
