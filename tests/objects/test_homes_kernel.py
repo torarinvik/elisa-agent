@@ -79,20 +79,21 @@ def test_names_of_agents() -> None:
 
 def test_what_a_host_starts_keeps_the_instance(tmp_path: Path) -> None:
     kernel, home = native.required("homes"), os.fsencode(tmp_path)
-    kernel.register(home, b"worker", b"{}")
+    kernel.create_agent(home, b"", b"worker")
     ready = tmp_path / "ready"
     child = f"import pathlib, time; pathlib.Path({str(ready)!r}).touch(); time.sleep(1)"
     host = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}], close_fds=False)"
     quick = b"".join(part.encode() + b"\0" for part in (sys.executable, "-c", ""))
-    assert kernel.run_host(home, b"worker", 0, b"".join(part.encode() + b"\0" for part in (sys.executable, "-c", host))) == 0
+    lasting = b"".join(part.encode() + b"\0" for part in (sys.executable, "-c", host))
+    assert kernel.host_agent(home, b"", b"worker", 0, lasting)["status"] == 0
     with pytest.raises(kernel.HomeError):
-        kernel.run_host(home, b"worker", 1, quick)
+        kernel.host_agent(home, b"", b"worker", 1, quick)
     while not ready.exists():
         pass
     limit = monotonic() + 30
     while monotonic() < limit:
         try:
-            assert kernel.run_host(home, b"worker", 1, quick) == 0
+            assert kernel.host_agent(home, b"", b"worker", 1, quick)["status"] == 0
             return
         except kernel.HomeError:
             sleep(.05)
@@ -103,13 +104,14 @@ def test_a_host_answers_its_status_or_signal_while_other_threads_run(tmp_path: P
     kernel, home = native.required("homes"), os.fsencode(tmp_path)
 
     def run(*command: str, number: int = 0) -> int:
-        return kernel.run_host(home, b"worker", number, b"".join(part.encode() + b"\0" for part in command))
+        words = b"".join(part.encode() + b"\0" for part in command)
+        return kernel.host_agent(home, b"", b"worker", number, words)["status"]
 
     with pytest.raises(kernel.HomeError):
         run(sys.executable, "-c", "")
-    kernel.register(home, b"worker", b"{}")
+    kernel.create_agent(home, b"", b"worker")
     with pytest.raises(kernel.HomeError):
-        kernel.register(home, b"worker", b"{}")
+        kernel.create_agent(home, b"", b"worker")
     assert run(sys.executable, "-c", "raise SystemExit(7)") == 7
     assert run(sys.executable, "-c", f"import os; os.kill(os.getpid(), {signal.SIGKILL.value})", number=1) == -signal.SIGKILL
     seen: list[int] = []

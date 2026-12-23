@@ -40,11 +40,9 @@ from typing import Any
 
 from nca import native
 
-PUBLIC_INDEX = "https://github.com/torarinvik/elisa-agent-index"
-
 
 def index_location() -> str:
-    return os.environ.get("ELISA_AGENT_INDEX") or PUBLIC_INDEX
+    return os.fsdecode(native.required("homes").index_location())
 
 
 def _asked(function: str, *arguments: object) -> Any:
@@ -52,8 +50,8 @@ def _asked(function: str, *arguments: object) -> Any:
     try:
         return getattr(kernel, function)(*arguments)
     except kernel.HomeError as error:
-        raise RuntimeError("git cannot be started" if error.variant == "Program" else
-                           "the index cannot be read or written") from error
+        raise RuntimeError("a program that is needed cannot be started" if error.variant == "Program" else
+                           "the agent home or the index cannot be read or written") from error
 
 
 def refresh(root: Path, location: str) -> Path:
@@ -111,8 +109,4 @@ def add(root: Path, name: str, version: str | None = None, wanted: Sequence[str]
 
 def notices(record: dict[str, Any]) -> list[str]:
     """What the licences of a record's parts oblige a user to be told."""
-    lines = [f"code: {record['code'].get('license') or 'no licence stated'}"]
-    for blob in record["blobs"]:
-        lines.append(f"{blob['name']}: {blob.get('license') or 'no licence stated'}"
-                     + (f"; {blob['attribution']}" if blob.get("attribution") else ""))
-    return lines
+    return _asked("record_notices", json.dumps(record).encode()).decode().splitlines()

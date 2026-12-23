@@ -1,7 +1,5 @@
 """Named agents, their locks, blobs and instances, for a Python caller. Paths and names come as bytes without a nought."""
-include "./homes/hosts.elisa.inc"
-include "./homes/blobs.elisa.inc"
-include "./homes/adding.elisa.inc"
+include "./homes/commands.elisa.inc"
 
 # The version of the core, and the texts of the packages with where each ends.
 struct LockedPackages:
@@ -31,9 +29,31 @@ def lock_differences(core: view[u8], wanted_core: view[u8], held_core: view[u8],
 def admit_blob(home: view[u8], source: view[u8]) -> darray[u8] error[HomeError] can[Blocking.IO, Abort.Panic, Memory{Allocate,Release}, Unsafe.PointerCast]:
     try HomeBlobs::admitted(home, HomeFiles::ended(source)[:])
 
+# Runs a host program on an agent, for which the folders have to offer what its lock names. Every row of texts below has a
+# nought after each.
 @python_release_gil
-def run_host(home: view[u8], name: view[u8], number: i64, arguments: view[u8]) -> i64 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-    try AgentHosts::run(home, name, number, arguments)
+def host_agent(home: view[u8], folders: view[u8], name: view[u8], instance: i64, host: view[u8]) -> HostedAgent error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+    try AgentOffers::hosted(home, folders, name, instance, host) can Global{Read,Write}
+
+@python_release_gil
+def create_agent(home: view[u8], folders: view[u8], name: view[u8]) -> usize error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+    try AgentOffers::created(home, folders, name) can Global{Read,Write}
+
+# Makes an agent of the lock at a path, or answers why the folders do not offer what it names.
+@python_release_gil
+def install_agent(home: view[u8], folders: view[u8], lock: view[u8], name: view[u8]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+    (try (AgentOffers::installed(home, folders, HomeFiles::ended(lock)[:], name) can Global{Read,Write})).reasons
+
+# Whether a command is about the packages that agents can be made of, which `run_command` then needs in folders.
+def command_needs_packages(words: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    asked: AgentRequest = try AgentRequests::read(HomeFiles::separated(words)[:]) else return false
+    AgentRequests::needs_packages(asked)
+
+# Does what `elisa-agent` does with these words, and answers the status to end with.
+@python_release_gil
+def run_command(words: view[u8], home: view[u8], folders: view[u8], python: view[u8]) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+    place = AgentPlace{home: home.clone(), folders: folders.clone(), index: AgentPlaces::index(), python: python.clone()}
+    AgentCommands::run(HomeFiles::separated(words)[:], &place) can Global{Read,Write}
 
 def record_problem(record: view[u8], local: bool) -> darray[u8] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     PackageRecords::problem(record, local) can Global{Read,Write}
@@ -48,13 +68,13 @@ def find_record(index: view[u8], name: view[u8], version: view[u8], local: bool)
 def refresh_index(home: view[u8], location: view[u8]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
     try PackageIndexes::refreshed(home, location)
 
-# Fetches a file into a home from one of the addresses, each with a nought, and answers why it could not.
+# Fetches a file into a home from one of the addresses, and answers why it could not.
 @python_release_gil
 def fetch_blob(home: view[u8], digits: view[u8], bytes: i64, addresses: view[u8], protocols: view[u8]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
     raise HomeError.File if bytes < 1
     try HomeDownloads::admitted(home, PromisedFile{digits: digits.sview(), bytes: bytes}, HomeFiles::separated(addresses)[:], protocols.sview())
 
-# Adds a package from the index at a location. The names of the files wanted beside those required have a nought each.
+# Adds a package from the index at a location, with the files named beside those required.
 @python_release_gil
 def add_package(home: view[u8], location: view[u8], name: view[u8], version: view[u8], files: view[u8], python: view[u8], protocols: view[u8]) -> AddedPackage error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
     wanted = WantedPackage{location: location.sview(), name: name.sview(), version: version.sview(), files: HomeFiles::separated(files)[:], python: python.sview(), protocols: protocols.sview()}
@@ -67,14 +87,20 @@ export pymodule homes:
     fn valid_name = AgentHomes::valid
     fn agent_names = AgentHomes::names
     fn lock_path = AgentHomes::lock
-    fn register = AgentHomes::registered
     fn blob_path = HomeBlobs::path
     fn read_lock
     fn lock_text
     fn lock_differences
     fn admit_blob
-    fn run_host
+    fn host_agent
+    fn create_agent
+    fn install_agent
+    fn command_needs_packages
+    fn run_command
+    fn home_path = AgentPlaces::home
+    fn index_location = AgentPlaces::index
     fn record_problem
+    fn record_notices = AgentAdding::obligations
     fn source_address
     fn find_record
     fn refresh_index

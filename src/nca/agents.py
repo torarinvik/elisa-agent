@@ -25,15 +25,16 @@ from the index; a lock itself fetches nothing.
 
 from __future__ import annotations
 
-import argparse
 import os
 import sys
 from array import array
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from importlib import metadata
 from itertools import accumulate
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from nca import native
@@ -75,7 +76,8 @@ def _asked(function: str, about: object, *arguments: object) -> Any:
             "NoInstance": (ValueError, "has no such instance"), "Running": (ValueError, "already has a running host"),
             "Program": (FileNotFoundError, "names a host program that cannot be started"),
             "File": (OSError, "cannot be read or written"), "Changed": (OSError, "changed while it was admitted"),
-            "Lock": (ValueError, "is not an elisa-agent lock of version 1")}[error.variant]
+            "Lock": (ValueError, "is not an elisa-agent lock of version 1"),
+            "Packages": (ValueError, "is not a sound folder of packages")}[error.variant]
         raise kind(f"{about} {reason}") from error
 
 
@@ -98,11 +100,9 @@ class Lock:
 
 def home() -> Path:
     """The agent home of the current user."""
-    if configured := os.environ.get("ELISA_AGENT_HOME"):
-        return Path(configured)
-    if elisapkg := os.environ.get("ELISAPKG_HOME"):
-        return Path(elisapkg) / "agent"
-    return Path.home() / ".elisapkg" / "agent"
+    if path := native.required("homes").home_path():
+        return Path(os.fsdecode(path))
+    raise RuntimeError("state the agent home in ELISA_AGENT_HOME, for this user has none")
 
 
 def _blob_path(sha256: str) -> Path:
@@ -181,42 +181,39 @@ def write_package_folder(folder: Path, store: Store, packages: Sequence[Package]
     (folder / "agent.lock").write_text(lock.text())
 
 
-def _check(lock: Lock, root: Path) -> None:
-    """Refuse a lock this environment cannot run, and keep its objects."""
-    store = Store()
-    found = differences(lock, installed(store), core_version())
-    if found:
-        raise ValueError("this environment does not match the lock:\n  " + "\n  ".join(found))
-    _save(store, root)
+def _row(texts: Sequence[str]) -> bytes:
+    """The texts as the kernel takes them, with a nought after each."""
+    return b"".join(os.fsencode(text) + b"\0" for text in texts)
 
 
-def _save(store: Store, root: Path) -> None:
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (root / "store").mkdir(mode=0o700, exist_ok=True)
-    store.save(root / "store")
+@contextmanager
+def _offered() -> Iterator[bytes]:
+    """The packages this environment contributes, in a package folder that lasts as long as they are asked for."""
+    with TemporaryDirectory(prefix="elisa-agent.") as folder:
+        store = Store()
+        write_package_folder(Path(folder), store, installed(store))
+        yield _row([folder])
 
 
-def _register(root: Path, name: str, lock: Lock) -> None:
-    _asked("register", f"agent {name}", os.fsencode(root), name.encode(), lock.text().encode())
+def _mismatch(reasons: bytes) -> ValueError:
+    return ValueError("this environment does not match the lock:\n  " + "\n  ".join(reasons.decode().splitlines()))
 
 
 def create(root: Path, name: str) -> Lock:
     """Make agent ``name`` from every package this environment contributes."""
-    _lock_path(root, name)
-    store = Store()
-    lock = Lock(core_version(), installed(store))
-    _save(store, root)
-    _register(root, name, lock)
-    return lock
+    path = _lock_path(root, name)
+    with _offered() as folders:
+        _asked("create_agent", f"agent {name}", os.fsencode(root), folders, name.encode())
+    return Lock.read(path)
 
 
 def install(root: Path, lock_path: Path, name: str) -> Lock:
     """Register agent ``name`` from a lock made elsewhere."""
-    _lock_path(root, name)
-    lock = Lock.read(lock_path)
-    _check(lock, root)
-    _register(root, name, lock)
-    return lock
+    path = _lock_path(root, name)
+    with _offered() as folders:
+        if reasons := _asked("install_agent", lock_path, os.fsencode(root), folders, os.fsencode(lock_path), name.encode()):
+            raise _mismatch(reasons)
+    return Lock.read(path)
 
 
 def instance_kernel() -> Kernel:
@@ -233,77 +230,23 @@ def instance_kernel() -> Kernel:
 
 def spawn(root: Path, name: str, command: Sequence[str], *, resume: int | None = None) -> int:
     """Launch a host with fresh state or reopen an existing numbered instance."""
-    lock_path = _lock_path(root, name)
-    if not lock_path.exists():
-        raise ValueError(f"agent {name} does not exist")
-    _check(Lock.read(lock_path), root)
-    if resume is not None and resume < 1:
-        raise ValueError(f"agent {name} has no instance {resume}")
+    _lock_path(root, name)
     about = f"agent {name}" if resume is None else f"agent {name} instance {resume}"
-    arguments = b"".join(os.fsencode(part) + b"\0" for part in command)
-    return _asked("run_host", about, os.fsencode(root), name.encode(), resume or 0, arguments)
-
-
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="elisa-agent", description="Manage named agents.")
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("packages", help="list the expert packages this environment contributes")
-    commands.add_parser("list", help="list the agents in the agent home")
-    adding = commands.add_parser("add", help="install an expert package from the index")
-    adding.add_argument("package", metavar="NAME[@VERSION]")
-    adding.add_argument("--with", dest="wanted", action="append", default=[], metavar="BLOB",
-                        help="also fetch this optional blob (repeatable)")
-    creating = commands.add_parser("create", help="make an agent from the installed packages")
-    creating.add_argument("name")
-    exporting = commands.add_parser("export", help="print an agent's lock")
-    exporting.add_argument("name")
-    installing = commands.add_parser("install", help="register an agent from a lock file")
-    installing.add_argument("lock", type=Path)
-    installing.add_argument("--name", required=True)
-    spawning = commands.add_parser("spawn", help="run a host program as a new instance")
-    spawning.add_argument("name")
-    spawning.add_argument("host", nargs=argparse.REMAINDER, metavar="-- COMMAND ...")
-    resuming = commands.add_parser("resume", help="run a host with an existing instance’s state")
-    resuming.add_argument("name")
-    resuming.add_argument("instance", type=int)
-    resuming.add_argument("host", nargs=argparse.REMAINDER, metavar="-- COMMAND ...")
-    return parser
-
-
-def _run(arguments: argparse.Namespace, root: Path) -> int:
-    if arguments.command == "packages":
-        for package in installed(Store()):
-            print(f"{package.name}  {package.distribution} {package.version}  {package.ref}")
-    elif arguments.command == "list":
-        for name in _asked("agent_names", root, os.fsencode(root)).decode().split("\0")[:-1]:
-            print(f"{name}  {len(Lock.read(_lock_path(root, name)).packages)} packages")
-    elif arguments.command == "add":
-        from nca import catalog
-        name, _, version = arguments.package.partition("@")
-        record = catalog.add(root, name, version or None, arguments.wanted)
-        print(f"added {record['name']} {record['version']} at {record['code']['commit'][:12]}")
-        for line in catalog.notices(record):
-            print(f"  {line}")
-    elif arguments.command == "create":
-        lock = create(root, arguments.name)
-        print(f"created agent {arguments.name} with {len(lock.packages)} packages")
-    elif arguments.command == "export":
-        sys.stdout.write(_lock_path(root, arguments.name).read_text())
-    elif arguments.command == "install":
-        lock = install(root, arguments.lock, arguments.name)
-        print(f"installed agent {arguments.name} with {len(lock.packages)} packages")
-    else:
-        host = arguments.host[1:] if arguments.host[:1] == ["--"] else arguments.host
-        if not host:
-            raise ValueError(f"{arguments.command} needs a host program after --")
-        return spawn(root, arguments.name, host, resume=getattr(arguments, "instance", None))
-    return 0
+    with _offered() as folders:
+        ended = _asked("host_agent", about, os.fsencode(root), folders, name.encode(), 0 if resume is None else resume or -1,
+                       _row(command))
+    if ended["reasons"]:
+        raise _mismatch(ended["reasons"])
+    return ended["status"]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    arguments = _parser().parse_args(argv)
+    """The command ``elisa-agent``, for the packages of this environment and its interpreter."""
+    words, kernel = _row(sys.argv[1:] if argv is None else argv), native.required("homes")
+    sys.stdout.flush()
     try:
-        return _run(arguments, home())
+        with _offered() if kernel.command_needs_packages(words) else nullcontext(b"") as folders:
+            return kernel.run_command(words, os.fsencode(home()), folders, os.fsencode(sys.executable))
     except (OSError, RuntimeError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

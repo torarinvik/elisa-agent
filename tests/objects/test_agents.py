@@ -64,16 +64,16 @@ def test_created_agent_locks_packages_and_shares_one_store(root: Path) -> None:
 
 
 def test_install_refuses_a_lock_the_environment_does_not_match(
-        root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        root: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
     assert agents.main(["create", "source"]) == 0
     assert agents.main(["export", "source"]) == 0
     exported = root / "exported.lock"
-    exported.write_text(capsys.readouterr().out.split("\n", 1)[1])
+    exported.write_text(capfd.readouterr().out.split("\n", 1)[1])
     assert agents.main(["install", str(exported), "--name", "copy"]) == 0
 
     contributions(monkeypatch, "reader")
     assert agents.main(["install", str(exported), "--name", "partial"]) == 1
-    assert "package counter" in capsys.readouterr().err
+    assert "package counter" in capfd.readouterr().err
     assert not (root / "agents" / "partial").exists()
 
     contributions(monkeypatch, "reader", "counter")
@@ -81,7 +81,7 @@ def test_install_refuses_a_lock_the_environment_does_not_match(
     changed["packages"][0]["ref"] = "sha256:" + "0" * 64
     exported.write_text(json.dumps(changed))
     assert agents.main(["install", str(exported), "--name", "changed"]) == 1
-    assert "the lock needs sha256:0000" in capsys.readouterr().err
+    assert "the lock needs sha256:0000" in capfd.readouterr().err
 
 
 def test_spawn_gives_each_instance_its_own_state(root: Path, tmp_path: Path) -> None:
@@ -94,7 +94,7 @@ def test_spawn_gives_each_instance_its_own_state(root: Path, tmp_path: Path) -> 
     assert (instances / "2" / "seen").read_text() == "worker"
     assert agents.main(["spawn", "worker", "--", sys.executable, "-c", "raise SystemExit(3)"]) == 3
     assert agents.main(["spawn", "missing", "--", sys.executable]) == 1
-    assert agents.main(["spawn", "worker"]) == 1
+    assert agents.main(["spawn", "worker"]) == 2
 
 
 def test_resume_reopens_state_and_rejects_a_second_host(root: Path) -> None:

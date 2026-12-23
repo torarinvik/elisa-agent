@@ -9,6 +9,9 @@ struct ToldProgram:
 
 module HomePrograms:
     private:
+        # The status by which a shell says that it cannot start a program.
+        const Unstarted: i64 = 127
+
         # An empty file of its own for what a program writes.
         def scratch() -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             name: mutable darray[u8] =
@@ -55,9 +58,17 @@ module HomePrograms:
         def told(arguments: view[sview]) -> ToldProgram error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             try told_within(arguments, AgentHosts::unlimited())
 
+        # The same, where a program that cannot be started counts as one that failed and says so.
+        def tried(arguments: view[sview]) -> ToldProgram error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            catch told(arguments):
+                done: done
+                error reason:
+                    raise reason if reason != HomeError.Program
+                    ToldProgram{status: Unstarted, text: joined([arguments[0], " is needed and cannot be started"][:])}
+
         # Runs a program that has to succeed. Otherwise what it wrote as an error follows PARTS.
         def needed(said: mutable darray[u8]&, arguments: view[sview], parts: view[sview]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            done: ToldProgram = try told(arguments)
+            done: ToldProgram = try tried(arguments)
             if done.status != 0:
                 said.extend(joined(parts)[:])
                 try refuse(said, [done.text[:].sview()][:])

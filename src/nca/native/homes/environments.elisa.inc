@@ -16,12 +16,7 @@ module PythonEnvironments:
         const Contributions: sview = "import sys\nfrom importlib import metadata\nfor entry in metadata.entry_points(group=sys.argv[1]):\n    print(entry.name)\n"
 
         def answered(said: mutable darray[u8]&, python: sview, question: sview, about: sview) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            catch HomePrograms::needed(said, [python, "-I", "-c", question, about][:], ["listing what the environment of ", python, " holds failed: "][:]):
-                text: text
-                error reason:
-                    if reason == HomeError.Program:
-                        try HomePrograms::refuse(said, [python, " cannot be started, and it is the interpreter to install for"][:])
-                    raise reason
+            try HomePrograms::needed(said, [python, "-I", "-c", question, about][:], ["listing what the environment of ", python, " holds failed: "][:])
 
         # Whether a program of this name can be started.
         def startable(name: sview) -> bool can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:

@@ -133,20 +133,20 @@ def test_a_malformed_lock_is_refused(tmp_path: Path, lock: Any) -> None:
 
 def test_a_lock_that_differs_from_its_record_installs_nothing(
         root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str]) -> None:
+        capfd: pytest.CaptureFixture[str]) -> None:
     entry = release(tmp_path / "reader", "1.0.0", "")
     entry["lock"]["sha256"] = hashlib.sha256(b"another lock").hexdigest()
     publish(tmp_path / "index", entry)
     installers = standing_in(tmp_path, monkeypatch)
     assert agents.main(["add", "reader"]) == 1
     assert not installers.installs
-    assert "does not match the SHA-256 in its record" in capsys.readouterr().err
+    assert "does not match the SHA-256 in its record" in capfd.readouterr().err
     assert not (root / "added").exists()
 
 
 def test_a_package_without_a_lock_says_its_dependencies_are_not_pinned(
         root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str]) -> None:
+        capfd: pytest.CaptureFixture[str]) -> None:
     entry = release(tmp_path / "reader", "1.0.0", "")
     del entry["lock"]
     publish(tmp_path / "index", entry)
@@ -154,14 +154,14 @@ def test_a_package_without_a_lock_says_its_dependencies_are_not_pinned(
     assert agents.main(["add", "reader"]) == 0
     assert installers.installs == [f"pip install --python {installers.python} "
                                    f"git+{(tmp_path / 'reader').as_uri()}@{entry['code']['commit']}"]
-    warnings = capsys.readouterr().err.splitlines()
+    warnings = capfd.readouterr().err.splitlines()
     assert warnings == ["warning: reader 1.0.0 has no lock, so its dependencies are not pinned"]
 
 
 @pytest.mark.parametrize("tool", ["uv", "pip"])
 def test_only_the_pinned_bytes_are_installed_and_held_versions_stay(
         tool: str, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str]) -> None:
+        capfd: pytest.CaptureFixture[str]) -> None:
     uv = shutil.which("uv")
     if tool == "uv" and uv is None:
         pytest.skip("uv is not installed")
@@ -191,7 +191,7 @@ def test_only_the_pinned_bytes_are_installed_and_held_versions_stay(
 
     wheel(links, "1.0", value="altered")
     assert agents.main(["add", "reader@1.0.0"]) == 1
-    assert "differs from its hash is refused" in capsys.readouterr().err
+    assert "differs from its hash is refused" in capfd.readouterr().err
     assert holds("import held") == "absent" and holds("import reader") == "absent"
     assert not (root / "added").exists()
 
@@ -200,6 +200,6 @@ def test_only_the_pinned_bytes_are_installed_and_held_versions_stay(
     assert holds("import held, reader; print(held.VALUE, reader.VERSION)") == "pinned 1.0.0"
 
     assert agents.main(["add", "reader@2.0.0"]) == 1
-    assert "would change a version this environment already holds" in capsys.readouterr().err
+    assert "would change a version this environment already holds" in capfd.readouterr().err
     assert holds("import held, reader; print(held.VERSION, reader.VERSION)") == "1.0 1.0.0"
     assert json.loads((root / "added" / "reader.json").read_text())["version"] == "1.0.0"

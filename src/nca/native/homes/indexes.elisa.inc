@@ -21,12 +21,12 @@ module PackageIndexes:
             elsewhere if elsewhere.count > 0 else try fetched(copy)
 
         def fetched(copy: sview) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            done: ToldProgram = try HomePrograms::told(["git", "-C", copy, "pull", "--quiet", "--ff-only"][:])
+            done: ToldProgram = try HomePrograms::tried(["git", "-C", copy, "pull", "--quiet", "--ff-only"][:])
             failure(&done, "pull")
 
         # Why a copy cannot follow a location: it follows another, or git cannot say.
         def moved(copy: sview, location: sview) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
-            origin: ToldProgram = try HomePrograms::told(["git", "-C", copy, "remote", "get-url", "origin"][:])
+            origin: ToldProgram = try HomePrograms::tried(["git", "-C", copy, "remote", "get-url", "origin"][:])
             if origin.status != 0 or origin.text[:].sview() == location:
                 failure(&origin, "remote")
             else:
@@ -34,7 +34,7 @@ module PackageIndexes:
 
         def cloned(home: view[u8], copy: sview, location: sview) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             try HomeFiles::folder(HomeFiles::ended(home)[:])
-            done: ToldProgram = try HomePrograms::told(["git", "clone", "--quiet", "--", location, copy][:])
+            done: ToldProgram = try HomePrograms::tried(["git", "clone", "--quiet", "--", location, copy][:])
             failure(&done, "clone")
 
         # The versions of a package in a folder, the lowest first.

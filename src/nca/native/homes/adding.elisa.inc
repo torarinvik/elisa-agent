@@ -18,10 +18,12 @@ struct WantedPackage:
     python: sview
     protocols: sview
 
-# The record of the package added, what its licences oblige to tell and what else to say of it, a line each, or why it could
-# not be added.
+# The record of the package added with its version and commit, what its licences oblige to tell and what else to say of it, a
+# line each, or why it could not be added.
 struct AddedPackage:
     record: darray[u8]
+    version: darray[u8]
+    commit: darray[u8]
     notices: darray[u8]
     warning: darray[u8]
     problem: darray[u8]
@@ -167,10 +169,10 @@ module AgentAdding:
             package: JsonValueHandle[r] = json_handle_from_result(document)
             try taken(said, home, wanted, package)
             try noted(home, wanted.name, record)
-            AddedPackage{record: record.clone(), notices: notices(package), warning: unpinned(package), problem: []}
+            AddedPackage{record: record.clone(), version: PackageRecords::text(package, "version")[:].clone(), commit: field(package, "code", "commit")[:].clone(), notices: notices(package), warning: unpinned(package), problem: []}
 
         def refused(problem: darray[u8]) -> AddedPackage can[Memory.Allocate]:
-            AddedPackage{record: [], notices: [], warning: [], problem: problem}
+            AddedPackage{record: [], version: [], commit: [], notices: [], warning: [], problem: problem}
 
         def added_record(home: view[u8], wanted: WantedPackage, record: view[u8]) -> AddedPackage error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
             said: mutable darray[u8] = []
@@ -180,7 +182,15 @@ module AgentAdding:
                     raise reason if reason != HomeError.Refused
                     refused(said)
 
+        def parsed_notices[@r](record: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            document: JsonParseResult[r] = json_parse_checked[r](record) can Global{Read,Write}
+            notices(json_handle_from_result(document)) if document.code == JsonErrorCode.OK else []
+
     public:
+        # What the licences of the parts of a sound record oblige to tell, a line each.
+        def obligations(record: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            parsed_notices(record.sview()) can Global{Read,Write}
+
         # Adds a package, or answers why it could not be added.
         def added(home: view[u8], wanted: WantedPackage) -> AddedPackage error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
             found: FoundRecord = try looked_up(home, wanted) can Global{Read,Write}
