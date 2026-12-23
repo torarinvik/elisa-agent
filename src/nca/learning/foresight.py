@@ -16,6 +16,8 @@ held against the action.
 from collections.abc import Callable, Hashable, Sequence
 from typing import Any
 
+from nca import native
+
 Bad = Callable[[Any, Hashable], bool]
 Follow = Callable[[Any, Hashable], Any]
 Options = Callable[[Any], Sequence[Hashable]]
@@ -25,27 +27,16 @@ def lasts(situation: Any, action: Hashable, depth: int, *, bad: Bad, follow: Fol
     """How many steps ``action`` can be carried forward by actions not ruled out, up to ``depth``.
 
     ``follow`` gives the situation after an action, or ``None`` where it
-    cannot say; a situation with no options ends the run.
+    cannot say; a situation with no options ends the run. No more options are asked
+    about once one lasts as long as any could.
     """
-    if depth <= 0 or bad(situation, action):
-        return 0
-    if depth == 1:
-        return 1
-    after = follow(situation, action)
-    if after is None:
-        return depth
-    return 1 + max((lasts(after, further, depth - 1, bad=bad, follow=follow, options=options)
-                    for further in options(after)), default=0)
+    steps: int = native.required("passing").lasts((bad, follow, options, [situation], [(action,)]), depth)
+    return steps
 
 
 def furthest(situation: Any, actions: Sequence[Hashable], depth: int, *, bad: Bad, follow: Follow,
              options: Options) -> list[Hashable]:
     """The actions that last longest, in the order given: those lasting ``depth`` steps if any does."""
-    reach, kept = -1, []
-    for action in actions:
-        steps = lasts(situation, action, depth, bad=bad, follow=follow, options=options)
-        if steps > reach:
-            reach, kept = steps, [action]
-        elif steps == reach:
-            kept.append(action)
-    return kept
+    actions = tuple(actions)
+    caller = bad, follow, options, [situation], [actions]
+    return list(map(actions.__getitem__, native.required("passing").furthest(caller, len(actions), depth)))
