@@ -20,7 +20,8 @@ export pymodule causal:
     fn learner_among = StructureLearners::among
     fn save_learner = StructureLearners::saved
     fn open_learner = StructureLearners::opened
-    fn recall_learner = StructureLearners::recalled
+    fn limit_learner = StructureLearners::limited
+    fn learner_predictive = StructureLearners::predictive
     fn candidate_count = StructureLearners::count
     fn update_learner = StructureLearners::updated
     fn observe_learner = StructureLearners::observe
