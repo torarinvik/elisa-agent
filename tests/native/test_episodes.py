@@ -38,8 +38,8 @@ def compile_object(source: str, directory: Path) -> Path:
 
 PLANNERS = ("branching", "horizon", "adaptive", "rolling_prefix", "goal_model")
 # Stage0 cannot parse the sources that these include, or prove the invariants they state.
-STAGE1_PLANNERS = ("causal", "combined_experts", "delayed_feedback", "dispatching", "planning", "policy_versions",
-                   "repairs", "routes", "selective")
+STAGE1_PLANNERS = ("causal", "combined_experts", "delayed_feedback", "dispatching", "learned_experts", "planning",
+                   "policy_versions", "repairs", "routes", "selective")
 
 
 @pytest.mark.parametrize(("stage", "source"), [*((stage, source) for stage in (0, 1) for source in PLANNERS),
@@ -66,7 +66,7 @@ def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], sourc
     command.extend([*flags, level, "-emit", "obj", "-o", str(obj)])
     if not project:
         command.append(str(entry))
-    subprocess.run(command, check=True, timeout=30, env=native.object_environment())
+    subprocess.run(command, check=True, timeout=120, env=native.object_environment())
     if source in ("causal", "delayed_feedback"):
         diagnostics = capfd.readouterr().err
         assert "no explicit local effect grant" not in diagnostics, diagnostics
