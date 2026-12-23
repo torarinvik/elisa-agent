@@ -21,12 +21,16 @@ second reading is consistent with a machine no larger than the rule
 apart the histories at which a part errs (``NCA.erring_part_is_not_the_choice``).
 """
 
+from __future__ import annotations
+
+from array import array
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
+from nca import native
 from nca.learning.state_machine import UNBOUNDED, Delegate, Helper, Machine, Word
-from nca.learning.takeover import UNLABELLED, Choices, Start, Taught, Teacher, merge_choices, practise
+from nca.learning.takeover import UNLABELLED, Numbers, Start, Taught, Teacher, _Classroom
 
 UNJUDGED = ("unjudged",)
 """Stands for the right action at a step about which nothing was shown."""
@@ -34,84 +38,112 @@ Shown = tuple[Word, tuple[Any, ...]]
 """The observations of one episode and the right action after each, or ``UNJUDGED``."""
 
 
-@dataclass(frozen=True, eq=False)
-class Amendable:
-    """A machine merged from the episodes it was shown, answering histories as a helper does."""
+class _Family:
+    """Machines that share episodes and parts, which the kernel keeps, and the caller's helpers that they delegate to."""
 
-    shown: tuple[Shown, ...] = ()
-    helpers: tuple[Helper, ...] = ()
-    machine: Machine = field(init=False)
-    _answers: dict[Word, Any] = field(init=False, default_factory=dict)
+    def __init__(self) -> None:
+        self.kernel: Any = native.kernel("teaching")
+        self.machines = self.kernel.amended_machines()
+        self.numbers = Numbers(actions=(UNLABELLED, UNJUDGED))
+        self.functions: list[Helper] = []
+        self.made: dict[int, Amendable] = {}
+        # In the order in which the kernel reads it (`AmendingHeld`).
+        self.caller = (self.functions, ValueError, self.numbers.symbols, self.numbers.symbol_numbers,
+                       self.numbers.actions, self.numbers.action_numbers, TypeError)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "machine", merge_choices(map(self._judged, self.shown)))
-
-    def _helped(self, history: Word) -> list[Any]:
-        answers = []
-        for helper in self.helpers:
-            try:
-                answers.append(helper(history))
-            except ValueError:
-                answers.append(UNJUDGED)
-        return answers
-
-    def _judged(self, episode: Shown) -> tuple[Word, list[Choices | None]]:
+    def shown(self, episode: Shown) -> int:
+        """The number of an episode, which is kept."""
         seen, right = episode
-        evidence: list[Choices | None] = []
-        for step, action in enumerate(right):
-            if action == UNJUDGED:
-                evidence.append(None)
-                continue
-            helped = self._helped(seen[:step + 1])
-            evidence.append((action, *(Delegate(position) for position, answer in enumerate(helped) if answer == action)))
-        return seen, evidence
+        if len(seen) != len(right):
+            raise ValueError("an episode has observations and as many actions")
+        return int(self.kernel.show_episode(self.machines, tuple(seen), tuple(right), self.caller))
+
+    def helper(self, helper: Helper) -> int:
+        """The number of a function, or -1 - m for a part, which joins the family as machine m."""
+        if not isinstance(helper, Amendable):
+            self.functions.append(helper)
+            return len(self.functions) - 1
+        helpers = array("q", map(self.helper, helper.helpers))
+        machine = helper.machine
+        moves = array("q", [number for (state, symbol), following in machine.transitions.items()
+                            for number in (state, self.numbers.symbol(symbol), following)])
+        number = self.kernel.keep_machine(self.machines, array("q", map(self.shown, helper.shown)), helpers, moves,
+                                          array("q", map(self.numbers.choice, machine.outputs)))
+        self.made[number] = helper
+        return -1 - number
+
+    def named(self, episode: int) -> Shown:
+        """The observations of an episode and the right action after each."""
+        return (tuple(map(self.numbers.symbols.__getitem__, self.kernel.shown_symbols(self.machines, episode))),
+                tuple(map(self.numbers.actions.__getitem__, self.kernel.shown_actions(self.machines, episode))))
+
+    def machine(self, number: int) -> Amendable:
+        """The caller's object for a machine of the family."""
+        if number not in self.made:
+            self.made[number] = made = Amendable.__new__(Amendable)
+            made._family, made._number = self, number
+        return self.made[number]
+
+
+class Amendable:
+    """A machine merged from the episodes it was shown, answering histories as a helper does.
+
+    It does not change: ``amended`` gives another. Helpers must answer a history alike whenever they are asked; a
+    machine and those amended from it ask each once about a history that was shown.
+    """
+
+    _family: _Family
+    _number: int
+
+    def __init__(self, shown: Sequence[Shown] = (), helpers: Sequence[Helper] = ()) -> None:
+        self._family = family = _Family()
+        self.helpers = tuple(helpers)
+        numbers = array("q", map(family.helper, self.helpers))
+        self._number = family.kernel.merge_machine(family.machines, array("q", map(family.shown, shown)), numbers, family.caller)
+
+    @cached_property
+    def shown(self) -> tuple[Shown, ...]:
+        """The episodes that the machine is merged from."""
+        return tuple(map(self._family.named, self._family.kernel.amended_shown(self._family.machines, self._number)))
+
+    @cached_property
+    def helpers(self) -> tuple[Helper, ...]:
+        """What a ``Delegate`` of the machine may name: the caller's functions, and parts, which may be amended."""
+        return tuple([self._family.functions[number] if number >= 0 else self._family.machine(-1 - number)
+                      for number in self._family.kernel.amended_helpers(self._family.machines, self._number)])
+
+    @cached_property
+    def machine(self) -> Machine:
+        """The machine, whose answers may be ``Delegate``."""
+        kernel, machines = self._family.kernel, self._family.machines
+        return self._family.numbers.machine(kernel.amended_moves(machines, self._number), kernel.amended_answers(machines, self._number))
 
     def choice(self, history: Word) -> Any:
         """What the state after a history holds: a fixed action, a ``Delegate``, or ``UNLABELLED``."""
-        state: int | None = 0
-        for symbol in history:
-            state = self.machine.transitions.get((state, symbol))
-            if state is None:
-                return UNLABELLED
-        return self.machine.outputs[state]
+        family = self._family
+        number = family.kernel.amended_choice(family.machines, self._number, tuple(history), family.numbers.symbol_numbers)
+        return family.numbers.actions[number] if number >= 0 else Delegate(-1 - number)
 
     def __call__(self, history: Word) -> Any:
-        if history not in self._answers:
-            answer = self.choice(history)
-            if answer == UNLABELLED:
-                raise ValueError("the machine has no answer for this history")
-            self._answers[history] = self.helpers[answer.helper](history) if isinstance(answer, Delegate) else answer
-        return self._answers[history]
+        answer = self.choice(history)
+        if answer == UNLABELLED:
+            raise ValueError("the machine has no answer for this history")
+        return self.helpers[answer.helper](history) if isinstance(answer, Delegate) else answer
 
     @property
     def states(self) -> int:
         """The states of the machine and of every amendable part beneath it."""
-        return len(self.machine.outputs) + sum(helper.states for helper in self.helpers
-                                               if isinstance(helper, Amendable))
+        return int(self._family.kernel.amended_states(self._family.machines, self._number))
 
-    def amended(self, episode: Shown) -> "Amendable":
+    def amended(self, episode: Shown) -> Amendable:
         """This machine shown one more episode, with its parts shown what leaves the whole smallest.
 
         At each judged step where the machine delegates to an amendable part
         that does not give the right action, the part is shown that action
         if the whole then has fewer states than when it is not.
         """
-        seen, right = episode
-        current = replace(self, shown=(*self.shown, episode))
-        for step, action in enumerate(right):
-            history = seen[:step + 1]
-            choice = self.choice(history)
-            if action == UNJUDGED or not isinstance(choice, Delegate):
-                continue
-            part = current.helpers[choice.helper]
-            if not isinstance(part, Amendable) or current._helped(history)[choice.helper] == action:
-                continue
-            below = part.amended((history, (*(UNJUDGED,) * step, action)))
-            passed = replace(current, helpers=(*current.helpers[:choice.helper], below,
-                                               *current.helpers[choice.helper + 1:]))
-            if passed.states < current.states:
-                current = passed
-        return current
+        family = self._family
+        return family.machine(family.kernel.machine_shown_more(family.machines, self._number, family.shown(episode), family.caller))
 
 
 def teach_amendable(start: Start, teacher: Teacher, *, clean: int, max_episodes: int,
@@ -132,11 +164,11 @@ def teach_amendable(start: Start, teacher: Teacher, *, clean: int, max_episodes:
     if learner is not None and helpers:
         raise ValueError("a learner taught on keeps its own helpers")
     learner = learner or Amendable(helpers=tuple(helpers))
-    takeovers = demonstrated = episodes = run = 0
-    while run < clean and episodes < max_episodes and takeovers < max_takeovers:
-        done = practise(start, teacher, learner.machine, learner.helpers, clean=clean, max_episodes=max_episodes - episodes)
-        episodes, run = episodes + done.clean, done.clean
-        if done.shown is not None:
-            episodes, run, takeovers, demonstrated = episodes + 1, 0, takeovers + 1, demonstrated + done.demonstrated
-            learner = learner.amended(done.shown)
+    family, counts = learner._family, array("q", bytes(32))
+    classroom = _Classroom(start, teacher, None, (), None, None)
+    classroom.numbers = family.numbers
+    number = family.kernel.teach_amended(family.machines, learner._number, min(clean, UNBOUNDED), min(max_episodes, UNBOUNDED),
+                                         min(max_takeovers, UNBOUNDED), counts, family.caller, classroom.ask)
+    learner = family.machine(number)
+    run, takeovers, demonstrated, episodes = counts
     return learner, Taught(learner.machine, run >= clean, takeovers, demonstrated, 0, episodes)

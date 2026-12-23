@@ -200,6 +200,7 @@ module Lessons:
             clean: bool = standing.taken < 0 and standing.wrong < 0
             TeachingCounts{run: before.run + 1 if clean else 0, takeovers: before.takeovers + (0 if clean else 1), demonstrated: before.demonstrated + (steps - standing.taken if standing.taken >= 0 else 0), episodes: before.episodes + 1, mistakes: before.mistakes + standing.mistakes}
 
+    public:
         # Whether numbers describe a machine: the state, the observation and the state it leads to of each move, and the
         # choice of each state.
         def machine_fits(moves: view[i64], answers: view[i64]) -> bool can[Abort.Panic]:
@@ -207,7 +208,6 @@ module Lessons:
             return false if any place in 0..<moves.len where moves[place] < 0
             not any number in 0..<moves.len / 3 where moves[3 * number] >= answers.len.i64() or moves[3 * number + 1] >= HistoryTrees::Symbols or moves[3 * number + 2] >= answers.len.i64()
 
-    public:
         def opened() -> Teaching can[Memory.Allocate, Abort.Panic]:
             Teaching{tree: HistoryTrees::empty(), machine: Machines::unlabelled(), table: AnswerTables::empty(), lesson: Lesson{seen: [], right: [], told: Rows::empty(), helped: []}}
 

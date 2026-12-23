@@ -43,7 +43,7 @@
 27 228 src/nca/ladder/engine.py
 23 297 src/nca/ladder/rungs.py
 5 15 src/nca/learning/affine.py
-8 56 src/nca/learning/amending.py
+4 25 src/nca/learning/amending.py
 14 46 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py
 3 7 src/nca/learning/behaviour_table.py
