@@ -1,0 +1,46 @@
+"""
+Cases answered by the cheapest experts that can, for hosts written in Elisa.
+
+The caller names the experts and gives every case as bytes. While the budget lasts, the expert asked is the one with the
+most expected reward for its cost, (paid + 1) / (confirmed + 1) / cost, and an answer is taken where its expert holds
+it right with enough confidence. What the caller rewards counts towards the expert's tallies, which are the caller's to
+keep from one call to the next.
+"""
+include "./experts.elisa"
+include "./internal/experts.elisa"
+
+module Episodes:
+    public:
+        # For each expert how many of its answers were rewarded, if only with 0, and the sum of the rewards.
+        struct Tallies:
+            confirmed: mutable view[i64]
+            paid: mutable view[f64]
+
+        # The cases one after another, where each ends, and for each the reward of an answer, or -1 where
+        # nobody judges it.
+        struct Requests:
+            payload: view[u8]
+            ends: view[i64]
+            feedback: view[f64]
+
+        # Room for the answers, `Episode.capacity` bytes for each case, for the length of each, 0 for none, and for the place
+        # of the expert that gave it.
+        struct Answers:
+            bytes: mutable view[u8]
+            lengths: mutable view[i64]
+            choices: mutable view[i64]
+
+        enum Search:
+            # Only an expert that takes the case and gives the answer.
+            Direct
+            # Also experts one after another, each taking what the one before gave, in at most so many bytes.
+            Chains(cheapest: bool, intermediate_capacity: usize)
+
+        def run(experts: view[Experts::Expert], tallies: Tallies, episode: Experts::Episode, observations: view[darray[u8]], requests: Requests, answers: Answers, search: Search = Search.Direct) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            cheapest, room =
+                match search:
+                    Search.Direct: (false, episode.capacity)
+                    Search.Chains(first, bytes): (first, bytes.i64())
+            asked: darray[Expert] = darray[Expert](experts)
+            seen: darray[darray[u8]] = [observation.clone() for observation in observations]
+            try Native::execute(cheapest, room, asked, tallies.confirmed, tallies.paid, episode, seen, requests.payload, requests.ends, requests.feedback, answers.bytes, answers.lengths, answers.choices) can Global{Read,Write}
