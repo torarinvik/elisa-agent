@@ -186,7 +186,7 @@ class NativeReplay:
                         routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
         """Retain the cases of trusted evaluation attestations, validated as ``replay_gate`` does: ``routes`` names
         the route of each attested identity and ``case`` reads a record's input and label."""
-        for route, batch in self._prepare_attested(memory, retained, issuers, routes, case, {}).items():
+        for route, batch in self._prepare_attested(memory, retained, issuers, routes, case).items():
             self._retain_prepared(route, batch)
 
     def _pack_page(self, inputs: Sequence[bytes], labels: Sequence[bytes]) -> _Columns:
@@ -205,17 +205,10 @@ class NativeReplay:
             self._kernel.retain_columns(self._store, route, *page, memoryview(batch.baseline)[first:stop])
             first = stop
 
-    def _known(self, held: int | Mapping[int, int] | None, route: int) -> int:
-        """Whether the baseline of a record's case on a route was right, or -1 where the route has no such case."""
-        index = held if held is None or isinstance(held, int) else held.get(route)
-        if index is None or index is held and self.owner(index) != route:
-            return -1
-        return self._standing(index)[1]
-
     def _prepare_attested(
         self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
         routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]],
-        by_record: Mapping[Ref, int | Mapping[int, int]],
+        known: Callable[[int, tuple[Ref, ...]], Sequence[int]] | None = None,
     ) -> dict[int, _Prepared]:
         """Resolve owners, conflicts, capacity and payloads before retaining any case."""
         start = self.cases
@@ -227,8 +220,8 @@ class NativeReplay:
             if type(route) is not int or not 0 <= route < len(self):
                 raise IndexError("no route has this index")
             owners.append(numbers.setdefault(route, len(numbers)))
-            if by_record:
-                standing.extend(self._known(by_record.get(reference), route) for reference in baseline.references)
+            if known is not None:
+                standing.extend(known(route, baseline.references))
         pending: dict[int, _Baseline] = dict(zip(numbers, _merge_cases(
             owners, tuple(rows.values()), len(numbers), self.max_cases - start, standing), strict=True))
 

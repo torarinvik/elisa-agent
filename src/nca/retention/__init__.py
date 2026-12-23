@@ -111,8 +111,8 @@ def _merge_cases(routes: array[int], rows: Sequence[_Baseline], count: int, max_
     right = rows[0].right if len(rows) == 1 else b"".join(row.right for row in rows)
     try:
         merged = kernel.merge_evaluations(
-            routes, array("q", accumulate(len(row.references) for row in rows)), kernel.number_names(references), right,
-            count, standing, min(max_cases, _MOST))
+            routes, array("q", accumulate(len(row.references) for row in rows)), references, right, count,
+            standing, min(max_cases, _MOST))
     except kernel.GateError as error:
         raise ValueError(_REFUSALS[error.variant]) from None
     if len(rows) == count and len(merged["places"]) == len(references):

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from nca.memory import MemoryBackend
+from nca.native import required
 from nca.objects import Ref
 from nca.retention.routes import RouteCatalog
 
@@ -64,14 +65,14 @@ def candidates(memory: MemoryBackend, guard: frozenset[Ref],
                sampler: RecordSampler | None = None, *, page: int = 1024) -> list[Ref]:
     """Eviction order: drawn sampled cases first, then other unprotected
     records in append order."""
-    order: dict[Ref, None] = {}
-    if sampler is not None:
-        order.update((ref, None) for ref in sampler.record_refs(drawn=True) if ref not in guard)
+    drawn = [] if sampler is None else list(sampler.record_refs(drawn=True))
+    stored: list[Ref] = []
     after = 0
     while rows := memory.scan(after=after, limit=page):
-        order.update((ref, None) for _, ref in rows if ref not in guard)
+        stored.extend(ref for _, ref in rows)
         after = rows[-1][0]
-    return list(order)
+    offered = drawn + stored
+    return [offered[place] for place in required("gating").eviction_order(drawn, stored, tuple(guard))]
 
 
 @runtime_checkable

@@ -8,9 +8,9 @@ from __future__ import annotations
 import random
 import sys
 from array import array
-from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import accumulate
 from typing import Any
 
 from nca.evidence import Issuers
@@ -20,6 +20,12 @@ from nca.retention.native import NativeReplay
 
 # A sampled decision's index, cases, acceptance and calls.
 _VERDICT_COLUMNS = 4
+
+
+def _packed(names: Iterable[str]) -> tuple[bytes, array[int]]:
+    """Names one after another, and where each ends."""
+    rows = [name.encode() for name in names]
+    return b"".join(rows), array("q", accumulate(map(len, rows)))
 
 
 @dataclass(frozen=True)
@@ -64,10 +70,6 @@ class NativeSampledGate:
         self._kernel = kernel
         self._samples = kernel.open_samples(float(tolerance), float(confidence), words, type(seed) is not int)
         self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
-        self._records: dict[int, Ref] = {}
-        # A single case already identifies its route in replay. Only shared
-        # evidence needs a route-to-case map.
-        self._by_record: dict[Ref, int | dict[int, int]] = {}
 
     @property
     def decisions(self) -> int:
@@ -111,58 +113,27 @@ class NativeSampledGate:
     def add_attested(self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
                      routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
         """Pool each trusted route/record once, even across aliases and retries."""
-        prepared = self.replay._prepare_attested(memory, retained, issuers, routes, case, self._by_record)
+        def standing(route: int, references: tuple[Ref, ...]) -> Sequence[int]:
+            return self._kernel.record_standing(self._samples, self.replay._store, route, *_packed(references))
+
+        prepared = self.replay._prepare_attested(memory, retained, issuers, routes, case, standing)
         for route, batch in prepared.items():
-            if not batch.references and self.knows(route):
-                continue
-            start = self.replay.cases
-            self.replay._retain_prepared(route, batch)
-            # At 32 cases the saved lookups outweigh creating two new dictionaries.
-            if not self._records and len(batch.references) >= 32:
-                # Preparation guarantees distinct references. Invert the ordered
-                # index once, sharing case numbers even beyond small integers.
-                self._records = dict(enumerate(batch.references, start))
-                self._by_record = dict(zip(self._records.values(), self._records, strict=True))
-            else:
-                for index, reference in enumerate(batch.references, start):
-                    self._records[index] = reference
-                    previous = self._by_record.get(reference)
-                    if previous is None:
-                        self._by_record[reference] = index
-                    elif isinstance(previous, int):
-                        self._by_record[reference] = {self.replay.owner(previous): previous, route: index}
-                    else:
-                        previous[route] = index
-            self._kernel.add_latest(self._samples, self.replay._store, route, len(batch.references))
+            if batch.references or not self.knows(route):
+                self.replay._retain_prepared(route, batch)
+                self._kernel.add_attested(self._samples, self.replay._store, route, *_packed(batch.references))
 
     def record_refs(self, *, drawn: bool) -> Iterator[Ref]:
         """Yield only cases with durable provenance, in route and pool order."""
-        for route in range(len(self.replay)):
-            for index in self._pooled(route, drawn=drawn):
-                if (reference := self._records.get(index)) is not None:
-                    yield reference
+        return iter(self._kernel.pooled_records(self._samples, self.replay._store, drawn))
 
     def withdraw_records(self, references: frozenset[Ref]) -> dict[str, int]:
         """Permanently retire deleted evidence. Losses use decimal route indices."""
-        batches: defaultdict[int, array[int]] = defaultdict(lambda: array("q"))
-        for reference in references:
-            owners = self._by_record.get(reference)
-            if owners is None:
-                continue
-            if isinstance(owners, int):
-                batches[self.replay.owner(owners)].append(owners)
-            else:
-                for route, index in owners.items():
-                    batches[route].append(index)
-        lost = {}
-        for route, batch in batches.items():
-            if count := self._withdraw(route, batch, retire=True):
-                lost[str(route)] = count
-        return lost
+        lost = self._kernel.forget_records(self._samples, self.replay._store, *_packed(references))
+        return {str(route): count for route, count in enumerate(lost) if count}
 
     def record(self, case: int) -> Ref | None:
         """The attested record a case was retained from, if ``add_attested`` retained it."""
-        return self._records.get(case)
+        return bytes(self._kernel.case_record(self._samples, case)).decode() or None
 
     def knows(self, route: int) -> bool:
         """Whether cases were ever added for a route."""

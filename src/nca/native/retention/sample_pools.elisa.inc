@@ -3,6 +3,7 @@ The pools that sampled admission draws a store's cases from (THEORY §43.7). Eve
 are to be drawn, and how many of them were.
 """
 include "./store.elisa.inc"
+include "./case_names.elisa.inc"
 
 struct SampleTerms:
     # The loss rate an admitted version exceeds on a route only with chance RISK, over all decisions.
@@ -29,10 +30,19 @@ struct SamplePools:
     order: mutable darray[i64]
     ends: mutable darray[i64]
     whole: mutable bool
+    # The records that cases came from.
+    names: mutable CaseNames
 
 module SampledPools:
     private:
         const StateWords: usize = 625
+
+        def cases_named(names: CaseNames&, references: RecordNames) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for place in 0..<references.ends.len |cases: darray[i64] = []| -> cases:
+                case: mutable i64 = CaseNaming::newest(names, CaseNaming::at(references, place))
+                while case >= 0 |cases, case|:
+                    cases.push(case)
+                    case <- names.earlier[case]
 
         def laid_out(pools: mutable SamplePools&) -> void can[Memory.Allocate, Abort.Panic]:
             pools.order.clear()
@@ -59,7 +69,7 @@ module SampledPools:
             requires terms_fit(terms)
             state: mutable darray[u32] = words.clone() if started else [0.u32() for _ in 0..<StateWords]
             raise StoreError.Shape if words.len == 0 or not (Grouping::valid_shuffle(state[:]) if started else Grouping::seed_shuffle_words(words, state[:]))
-            SamplePools{terms: terms, state: state, pools: [], positions: [0], trial: [], membership: [], order: [], ends: [], whole: true}
+            SamplePools{terms: terms, state: state, pools: [], positions: [0], trial: [], membership: [], order: [], ends: [], whole: true, names: CaseNaming::empty()}
 
         # Give routes and cases that came to the store since the last call their places here.
         def grown(pools: mutable SamplePools&, store: ReplayStore&) -> void can[Memory.Allocate, Abort.Panic]:
@@ -90,6 +100,41 @@ module SampledPools:
                 joined(pools, route, batch[:kept])
 
         # Take cases out of a route's pool, for good if they are to be retired. Gives how many were not drawn yet.
+        # Pool the newest cases of a route, which came from these records.
+        def attested(pools: mutable SamplePools&, store: ReplayStore&, route: i64, references: RecordNames) -> void error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            requires StoreParts::is_route(store, route) and references.ends.len <= store.cases.owners.count and CaseNaming::fits(references)
+            for place in 0..<references.ends.len |pools|:
+                CaseNaming::noted(&pools.names, (store.cases.owners.count - references.ends.len + place).i64(), CaseNaming::at(references, place))
+            try latest_added(pools, store, route, references.ends.len)
+
+        # Whether the baseline of a record's case on a route was right, or -1 where the route has no such case.
+        def standing(pools: SamplePools&, store: ReplayStore&, route: i64, references: RecordNames) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            cases: darray[i64] = [CaseNaming::of_route(&pools.names, store.cases.owners[:], route, CaseNaming::at(references, place)) for place in 0..<references.ends.len]
+            [(store.cases.baseline[case].i64() if case >= 0 else -1) for case in cases]
+
+        # Take the cases of removed records out for good. How many undrawn ones each route lost.
+        def forgotten(pools: mutable SamplePools&, store: ReplayStore&, references: RecordNames) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            grown(pools, store)
+            lost: mutable darray[i64] = [0 for _ in pools.pools[:]]
+            region scratch(4096):
+                cases: darray[i64] = cases_named(&pools.names, references)
+                touched: darray[bool] =
+                    for case in cases |touched: darray[bool] = [false for _ in lost]| -> touched:
+                        touched[store.cases.owners[case]] <- true
+                for route, hit in touched.enumerate() |pools, lost|:
+                    if hit:
+                        own: darray[i64] = [case for case in cases if store.cases.owners[case] == route.i64()]
+                        lost[route] <- try withdrawn(pools, store, route.i64(), own[:], true)
+            lost
+
+        # The records of the pooled cases that have one, those drawn or those not, by route and place in the pool.
+        def records(pools: mutable SamplePools&, store: ReplayStore&, drawn: bool) -> darray[sview] can[Memory.Allocate, Abort.Panic]:
+            grown(pools, store)
+            for route in 0..<pools.pools.count |records: darray[sview] = []| -> records:
+                position: usize = pools.positions[route].usize()
+                for case in (pools.pools[route].cases[:position] if drawn else pools.pools[route].cases[position:]) |records|:
+                    records.push(CaseNaming::name(&pools.names, case).sview()) if CaseNaming::is_named(&pools.names, case)
+
         def withdrawn(pools: mutable SamplePools&, store: ReplayStore&, route: i64, cases: view[i64], retire: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             requires StoreParts::is_route(store, route)
             grown(pools, store)

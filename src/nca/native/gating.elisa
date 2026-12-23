@@ -10,11 +10,13 @@ struct KeptPairing:
     memory: owned region
     state: mutable Pairing @memory
 
-def number_names(names: darray[sview]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    KeptEvidence::numbered(names[:])
+# The records are names here.
+def merge_evaluations(routes: view[i64], ends: view[i64], records: darray[sview], right: view[u8], count: usize, standing: view[i64], capacity: i64) -> RouteCases error[GateError] can[Memory.Allocate, Abort.Panic]:
+    numbers: darray[i64] = KeptEvidence::numbered(records[:])
+    try KeptEvidence::merged(Evaluations{routes: routes, ends: ends, records: numbers[:], right: right}, count, standing, capacity)
 
-def merge_evaluations(routes: view[i64], ends: view[i64], records: view[i64], right: view[u8], count: usize, standing: view[i64], capacity: i64) -> RouteCases error[GateError] can[Memory.Allocate, Abort.Panic]:
-    try KeptEvidence::merged(Evaluations{routes: routes, ends: ends, records: records, right: right}, count, standing, capacity)
+def eviction_order(drawn: darray[sview], stored: darray[sview], guard: darray[sview]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    KeptEvidence::eviction_order(drawn[:], stored[:], guard[:])
 
 # How many cases only the earlier outcomes have right, and how many only the later ones.
 def compare_outcomes(earlier: view[u8], later: view[u8]) -> darray[i64] error[GateError] can[Memory.Allocate, Abort.Panic]:
@@ -44,8 +46,8 @@ def changed_nodes(nodes: view[i64], links: view[i64], root: i64, changed: view[u
 
 export pymodule gating:
     class Pairs = KeptPairing
-    fn number_names
     fn merge_evaluations
+    fn eviction_order
     fn compare_outcomes
     fn mean_reports
     fn open_pairing

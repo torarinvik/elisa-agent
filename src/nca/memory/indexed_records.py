@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterator, Sequence
+from itertools import compress
+from operator import not_
 from pathlib import Path
 from secrets import randbits
 from typing import Literal, TypedDict, TypeVar, overload
@@ -14,6 +16,8 @@ from nca.memory.channels import provision, transaction_id
 from nca.memory.indexed import IndexedStore, PageReceipt
 from nca.memory.records import MemoryRecord
 from nca.objects import Ref
+
+_MOST_BYTES = (1 << 64) - 1
 
 
 def _check_window(after: int, limit: int) -> None:
@@ -441,61 +445,32 @@ class IndexedRecords:
     def evict_ordered_into(self, references: Sequence[Ref], guard: frozenset[Ref], removed: list[Ref], *,
                            forced: bool, needed: int | None) -> tuple[int, tuple[Ref, ...]]:
         """Append confirmed removals to the caller's list even if a later candidate fails."""
-        kept: list[Ref] = []
-        freed = 0
-        # Bound temporary bindings and native call-arena lifetimes. Each page
-        # starts with the remaining target, even if its predecessor freed zero.
-        page = 128
-        for start in range(0, len(references), page):
-            if needed is not None and freed >= needed:
-                break
-            window = references[start:start + page]
-            if not forced and guard.issuperset(window):
-                kept.extend(window)
-                continue
-            self._check_writer()
-            # Borrow each UTF-8 key with its own length. Keep custom encoders
-            # on the structured path for nonstandard reference objects.
-            plain = all(type(ref) is str for ref in window)
-            maximum = (1 << 64) - 1
-            target = maximum if needed is None else min(needed - freed, maximum)
-            charges = array("Q", [0]) * len(window)
-            try:
-                if plain:
-                    flags = bytes(map(guard.__contains__, window)) if guard else bytes(len(window))
-                    summary = self.store._kernel.evict_text_summary(
-                        self.store._path, self._writer_name(), randbits(63) or 1,
-                        window, flags, target, forced, charges,
-                        self.store._budget, self._budget)
-                    processed = summary["processed"]
-                    released = summary["released"]
-                    if released == maximum:
-                        released = sum(charges)
-                    all_removed = summary["removed"] == processed
-                else:
-                    # Fixed-width subclasses previously travelled through str.join,
-                    # which uses their underlying text even with an encode override.
-                    fixed = all(len(ref) == 71 and ref.isascii() for ref in window)
-                    requests = [{"reference": str.encode(ref) if fixed else ref.encode(),
-                                 "protected": ref in guard} for ref in window]
-                    processed = self.store._kernel.evict_records_into(
-                        self.store._path, self._writer_name(), randbits(63) or 1, requests,
-                        target, forced, charges, self.store._budget, self._budget)
-                    released = sum(charges)
-                    all_removed = False
-            except self.store._kernel.RootError as error:
-                removed.extend(ref for ref, charge in zip(window, charges, strict=True) if charge)
-                self.store._raise(error.variant)
-                raise
-            if all_removed:
-                removed.extend(window[:processed])
-            else:
-                for index in range(processed):
-                    (removed if charges[index] else kept).append(window[index])
-            if processed < len(window) and released < target:
-                raise KeyError(window[processed])
-            freed += released
-        return freed, tuple(kept)
+        requested = tuple(references)
+        flags = bytes(map(guard.__contains__, requested)) if guard else bytes(len(requested))
+        if not requested or needed is not None and needed <= 0:
+            return 0, ()
+        if not forced and all(flags):
+            return 0, requested
+        self._check_writer()
+        # Keep custom encoders. Fixed-width references travel as their underlying text even with one.
+        fixed = all(len(ref) == 71 and ref.isascii() for ref in requested)
+        keys = (requested if all(type(ref) is str for ref in requested)
+                else tuple(str.encode(ref) if fixed else ref.encode() for ref in requested))
+        target = _MOST_BYTES if needed is None else min(needed, _MOST_BYTES)
+        charges = array("Q", [0]) * len(requested)
+        try:
+            summary = self.store._kernel.evict_text_summary(
+                self.store._path, self._writer_name(), randbits(62) or 1, keys, flags, target, forced, charges,
+                self.store._budget, self._budget)
+        except self.store._kernel.RootError as error:
+            self.store._raise(error.variant)
+            raise
+        finally:
+            removed.extend(compress(requested, charges))
+        processed = summary["processed"]
+        if processed < len(requested) and summary["released"] < target:
+            raise KeyError(requested[processed])
+        return summary["released"], tuple(compress(requested[:processed], map(not_, charges)))
 
     def remove(self, reference: Ref) -> int:
         require_effect(self.write_effect)
