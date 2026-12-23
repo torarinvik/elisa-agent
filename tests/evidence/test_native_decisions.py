@@ -7,6 +7,7 @@ from typing import Any
 
 import ladder_reference
 import pytest
+import signs_reference
 import torch
 
 import nca.evidence as evidence
@@ -23,7 +24,7 @@ pytestmark = pytest.mark.skipif(STATS is None, reason="Elisa statistics kernel i
 
 
 def _without_native(monkeypatch: pytest.MonkeyPatch) -> None:
-    for module in (evidence, router, verification):
+    for module in (evidence, verification):
         monkeypatch.setattr(module, "_STATS", None)
 
 
@@ -31,7 +32,7 @@ def _flags(random: Random, count: int, rate: float) -> list[bool]:
     return [random.random() < rate for _ in range(count)]
 
 
-def test_sign_test_is_exact_at_every_level(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sign_test_is_exact_at_every_level() -> None:
     random = Random(3)
     cases = [(_flags(random, count, 0.5), _flags(random, count, random.random()),
               random.choice([0.05, 0.5, 2.0 ** -random.randrange(1, 60), 5e-324]))
@@ -43,9 +44,7 @@ def test_sign_test_is_exact_at_every_level(monkeypatch: pytest.MonkeyPatch) -> N
                   ([False] * wins, [True] * wins, math.nextafter(level, 1.0))]
     # Chances below the range of a float.
     cases += [([False] * wins + [True], [True] * wins + [False], 0.05) for wins in (1075, 1100, 2000)]
-    found = [router.sign_test(*case) for case in cases]
-    _without_native(monkeypatch)
-    assert found == [router.sign_test(*case) for case in cases]
+    assert [router.sign_test(*case) for case in cases] == [signs_reference.sign_test(*case) for case in cases]
 
 
 def test_audits_and_verifiers_match(monkeypatch: pytest.MonkeyPatch) -> None:

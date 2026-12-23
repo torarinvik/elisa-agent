@@ -192,11 +192,14 @@ module RoutePlans:
             raise PlannerError.Malformed if wanted.slots.targets.count > 0
             try goal_of(state, wanted.inputs[:], wanted.output, fuel, required)
 
+        # The types that texts spell, none of which may have a variable.
+        def terms(state: mutable PlannerState&, texts: view[sview]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            for text in texts |state, found: darray[i64] = []| -> found:
+                found.push(try (Spellings::of(&state.spelled, &state.search.tables.types, text[:]) can Global{Read,Write}))
+
         # The same where each type stands alone.
         def spelled(state: mutable PlannerState&, inputs: view[sview], output: view[u8], fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            given: darray[i64] =
-                for text in inputs |state, given: darray[i64] = []| -> given:
-                    given.push(try (Spellings::of(&state.spelled, &state.search.tables.types, text[:]) can Global{Read,Write}))
+            given: darray[i64] = try (terms(state, inputs) can Global{Read,Write})
             wanted: i64 = try (Spellings::of(&state.spelled, &state.search.tables.types, output) can Global{Read,Write})
             try goal_of(state, given[:], wanted, fuel, required)
 

@@ -7,6 +7,7 @@ and plans, which it returns as rows of numbers, become ``Plan`` objects.
 from __future__ import annotations
 
 from array import array
+import sys
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence, Set
 from dataclasses import dataclass
 from functools import partial
@@ -220,6 +221,41 @@ class RoutePlanner:
         if number >= 0 and number not in self._plans:
             self.decoded(self.kernel.described(self.native, number))
         return self._plans.get(number)
+
+    def made_by(self, nodes: Sequence[Plan], available: Sequence[TypeId]) -> TypeId | None:
+        """The type that a plan of installed modules makes, or ``None`` if a part of it does not fit. ``nodes`` are all of
+        its nodes, each after those that it is made of."""
+        types, places, rows, words, ends = list(available), {}, {}, array("q"), array("q")
+
+        def place(type_id: TypeId) -> int:
+            if type_id not in places:
+                places[type_id] = len(types)
+                types.append(type_id)
+            return places[type_id]
+
+        for row, node in enumerate(nodes):
+            rows[id(node)] = row
+            if isinstance(node, Given):
+                # A position below nought is none that there is, and -1 says that the plan names none.
+                position = -1 if node.position is None else node.position if node.position >= 0 else sys.maxsize
+                words.extend((-1, place(node.type_id), position))
+            elif isinstance(node, Map):
+                words.extend((-2, place(node.element), rows[id(node.body)], rows[id(node.source)]))
+            else:
+                contract, binding = node.module.manifest.contract, dict(node.binding)
+                if (len(node.args) != len(contract.inputs) or len(node.slots) != len(contract.slots)
+                        or len(binding) != len(node.binding) or binding.keys() != contract.variables):
+                    return None
+                words.extend((self.places[id(node.module)], *(rows[id(part)] for part in (*node.args, *node.slots)),
+                              *(place(binding[name]) for name in sorted(binding))))
+            ends.append(len(words))
+        try:
+            made = self.kernel.plan_type(self.native, types, len(available), words, ends)
+        except self.kernel.PlannerError as error:
+            if error.variant not in ("Malformed", "Open"):
+                raise
+            return None
+        return None if made < 0 else self.type_name(made)
 
     def routes(self, requests: RouteRequests, fuel: int, *, stable: bool = False) -> PlannedRoutes:
         """The plan of every request in one call: the first at the least depth, or with ``stable`` the one

@@ -1,5 +1,6 @@
 include "./planner/repairs.elisa.inc"
 include "./planner/resolving.elisa.inc"
+include "./planner/checking.elisa.inc"
 include "./planner/programs.elisa.inc"
 include "./planner/witnesses.elisa.inc"
 include "./planner/offers.elisa.inc"
@@ -94,6 +95,15 @@ def described(planner: RoutePlanner&, plan: i64) -> darray[i64] error[PlannerErr
     raise PlannerError.Unknown if plan < 0 or plan >= RoutePlans::plans(&planner.state)
     plans: i64[1] = [plan]
     RoutePlans::described(&planner.state, plans[:])
+
+# The type that a plan makes from the first `inputs` of `types`, or -1 where a part of it does not fit. The words of its nodes
+# name types by their places in `types` (`PlanTypes::read`).
+def plan_type(planner: mutable RoutePlanner&, types: view[sview], inputs: i64, words: view[i64], ends: view[i64]) -> i64 error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
+    raise PlannerError.Unknown if inputs < 0 or inputs > types.len.i64()
+    terms: darray[i64] = try (RoutePlans::terms(&planner.state, types) can Global{Read,Write})
+    list: i64 = WordTables::intern(&planner.state.search.tables.lists, terms[0:inputs])
+    plan: NumberRows = try PlanTypes::read(&planner.state.rules, terms[:], words, ends)
+    try PlanTypes::made_by(&planner.state.rules, &planner.state.search, &plan, list)
 
 # The cheapest plan, or with the rules' error rates every plan worth its cost.
 def priced(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], length: i64, expected: bool, rates: view[f64]) -> Frontier error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
@@ -473,6 +483,7 @@ export pymodule planner:
     fn name_experts
     fn described
     fn resolve
+    fn plan_type
     fn bound
     fn priced
     fn priced_by
