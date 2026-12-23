@@ -1,0 +1,62 @@
+"""
+An Elisa program that seals what two models foretell, scores them by what came, keeps them as bytes and goes on from those,
+without Python. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/public/sealed_forecasts.elisa"
+
+def near(value: f64, wanted: f64) -> bool:
+    value - wanted < 1e-12 and wanted - value < 1e-12
+
+# Two actions and two outcomes. The first model foretells the first outcome of both actions, the second model the other.
+def sealed(least: f64, share: f64) -> SealedForecasts error[ForecastError] can[Memory.Allocate, Abort.Panic]:
+    chances: f64[8] = [0.9, 0.1, 0.2, 0.8, 1.0, 0.0, 0.5, 0.5]
+    weights: f64[3] = [log(0.2), log(0.4), log(0.4)]
+    try ForecastBooks::sealed(2, 2, chances[:], weights[:], ForecastTerms{least: least, broad: log(0.5), share: share})
+
+def scored(held: mutable SealedForecasts&) -> i32 error[ForecastError] can[Memory.Allocate, Abort.Panic]:
+    # A tenth of each weight is spread over the other two first: 0.2 becomes 0.22, and 0.4 becomes 0.39.
+    _ = |held|
+        first: i64[2] = [0, 0]
+        return 1 if not near(try ForecastBooks::scored(held, first[:]), -log(0.22 * 0.5 + 0.39 * 0.9 + 0.39 * 0.2))
+    return 2 if not near(ForecastBooks::weights(held)[1], 0.351 / 0.539)
+    # An action that was not declared is refused, and the weights stay.
+    unknown: i64[4] = [0, 1, 2, 0]
+    catch ForecastBooks::scored(held, unknown[:]):
+        _: 3
+        error _: 0 if near(ForecastBooks::weights(held)[1], 0.351 / 0.539) else 4
+
+# What goes through bytes scores the same, and changed bytes are refused.
+def continued(held: mutable SealedForecasts&) -> i32 error[ForecastError] can[Memory.Allocate, Abort.Panic]:
+    image: mutable darray[u8] = ForecastImages::saved(held)
+    _ = |held|
+        episode: i64[6] = [1, 1, 0, -1, 1, 0]
+        return 5 if (try ForecastBooks::scored(held, episode[:])) != (try afterwards(image[:], episode[:]))
+    image[60] <- image[60] ^ 1
+    catch ForecastImages::opened(image[:]):
+        _: 6
+        error _: 0
+
+def afterwards(image: view[u8], episode: view[i64]) -> f64 error[ForecastError] can[Memory.Allocate, Abort.Panic]:
+    again: mutable SealedForecasts = try ForecastImages::opened(image)
+    try ForecastBooks::scored(&again, episode)
+
+def refused(least: f64, share: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch sealed(least, share):
+        _: false
+        error _: true
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 7 if not refused(0.0, 0.1) or not refused(0.001, 1.0)
+    catch sealed(0.001, 0.1):
+        made:
+            held: mutable SealedForecasts = made
+            failed: i32 =
+                catch scored(&held):
+                    failed: failed
+                    error _: 10
+            return failed if failed != 0
+            catch continued(&held):
+                failed: failed
+                error _: 20
+        error _: 30

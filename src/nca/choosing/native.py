@@ -1,19 +1,19 @@
 """Choosing native experts in Elisa, a batch of observations at a time (§83, §84, §87.5).
 
-``NativeChooser`` keeps the experts, keys, records and exploring state of native choosing in arrays that Elisa
-reads and updates in one call per batch. Elisa describes each situation with a native describer, ranks the experts
-that fit it by their keys, follows routers into further groups, explores within an allowance, and judges what was
-explored by each observation's feedback, publishing records and exploring state only when the whole batch succeeds.
+``NativeChooser`` holds a ``RoutedChooser`` of ``native/public/routed_choosing.elisa``, which an Elisa program uses by
+itself: the experts, their keys and records and the exploring state. Elisa describes each situation with a native
+describer, ranks the experts that fit it by their keys, follows routers into further groups, explores within an
+allowance, and judges what was explored by each observation's feedback, publishing what it learned only when the whole
+batch succeeds.
 """
 from __future__ import annotations
 
-import hashlib
-import math
 import uuid
 from array import array
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, NoReturn
 
 from nca import native, objects
 from nca.episodes import Expert, HostedExpert, Packed, Result, Step, Workspace
@@ -23,54 +23,87 @@ SIGNALS = ("given", "seldom", "stale")
 ago it was last asked, as ``nca.exploring.allowance.Counts`` reads them when every asking is noted."""
 
 
-@dataclass(frozen=True)
-class _RoutingIdentity:
-    width: int
-    sharpness: float
-    signals: tuple[str, ...]
-    types: tuple[str, ...]
-    columns: tuple[bytes, ...]
-    hosted_owner: uuid.UUID | None
-    libraries: tuple[objects.Ref, ...] = ()
+_REFUSALS = {"Setting": "the width, the sharpness of keys and how long a look lasts are positive",
+             "Expert": "a native expert needs input and output types, a positive cost and groups numbered from nought",
+             "Key": "a key must have the description's width and finite values",
+             "Doubts": "an expert needs one finite value for each given signal",
+             "Allowance": "the allowance, the trusts and the opportunities are finite and not negative",
+             "Pace": "the pace is a share above nought",
+             "Group": "groups are distinct and numbered from nought",
+             "Exploring": "a group explores with one exploring",
+             "OtherConfiguration": "the state was not taken from a chooser with this routing configuration",
+             "Damaged": "the state is damaged"}
 
 
-@dataclass(frozen=True)
+def _refused(error: Any) -> NoReturn:
+    if error.variant == "Unknown":
+        raise IndexError("no expert or exploring has this index") from error
+    raise ValueError(_REFUSALS[error.variant]) from error
+
+
+_EARLIER = ("this chooser state was saved in an earlier form that is no longer read; "
+            "take a new snapshot of the chooser and save that")
+
+
+def __getattr__(name: str) -> NoReturn:
+    # States pickled in the earlier form name this class before their own.
+    if name == "_RoutingIdentity":
+        raise ValueError(_EARLIER)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+@dataclass(frozen=True, eq=False, init=False)
 class ChooserState:
     """What a ``NativeChooser`` has learned: its records, its explorings' allowances and trusts, and how often and
-    when each expert was asked, as copies."""
+    when each expert was asked, with the digest of the configuration that gave them their meaning."""
 
-    confirmed: array[int]
-    paid: array[float]
-    allowances: array[float]
-    given_up: array[float]
-    trust: array[float]
-    taken: array[int]
-    last: array[int]
-    tally: array[int]
-    usual: array[float]
-    # Equality compares learned values, including across different backends.
-    # Restore additionally requires the configuration that gave the slots meaning.
-    identity: _RoutingIdentity | None = field(default=None, repr=False, compare=False)
-    layout: tuple[tuple[str, int], ...] = field(init=False, repr=False, compare=False)
-    """The typecode and length of each array, in the order of the fields. A state lends out each of its arrays
-    for as long as it lives, so none of them can be resized and the layout stays true."""
-    _lent: tuple[memoryview, ...] = field(init=False, repr=False, compare=False)
+    image: bytes
+    """The state as ``ChooserStates::saved`` writes it."""
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "layout", _layout(self.arrays()))
-        object.__setattr__(self, "_lent", tuple(map(memoryview, self.arrays())))
+    def __init__(self, image: bytes, *earlier: object) -> None:
+        if earlier or not isinstance(image, bytes):
+            raise ValueError(_EARLIER)
+        object.__setattr__(self, "image", image)
 
-    def __reduce__(self) -> tuple[type[ChooserState], tuple[object, ...]]:
-        return ChooserState, (*self.arrays(), self.identity)
+    def __reduce__(self) -> tuple[type[ChooserState], tuple[bytes]]:
+        return ChooserState, (self.image,)
 
-    def arrays(self) -> tuple[array, ...]:
-        """The learned arrays, in the order of the fields."""
-        return (self.confirmed, self.paid, self.allowances, self.given_up, self.trust, self.taken, self.last,
-                self.tally, self.usual)
+    def __setstate__(self, state: object) -> NoReturn:
+        raise ValueError(_EARLIER)
+
+    def __eq__(self, other: object) -> bool:
+        """Whether both learned the same values, though experts of another kind may have taught them."""
+        return bool(native.required("episodes").alike_states(self.image, other.image)
+                    if isinstance(other, ChooserState) else NotImplemented)
+
+    __hash__ = None  # type: ignore[assignment]
 
 
-def _layout(arrays: Iterable[array]) -> tuple[tuple[str, int], ...]:
-    return tuple((kept.typecode, len(kept)) for kept in arrays)
+class _Steps:
+    """The steps of the experts that Python answers for, by number."""
+
+    def __init__(self) -> None:
+        self.steps: dict[int, Step] = {}
+
+    def __call__(self, index: int, message: bytes, previous: bytes, output: bytearray, confidence: bytearray) -> int:
+        length = self.steps[index](memoryview(message), memoryview(previous), memoryview(output),
+                                   memoryview(confidence).cast("d"))
+        if type(length) is not int:
+            raise TypeError(f"a hosted step returns the length of its answer, not {type(length).__name__}")
+        return length
+
+
+class _Fixed:
+    """A setting that a chooser keeps, since what it learned has its meaning only with it."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    def __get__(self, chooser: object, owner: type | None = None) -> Any:
+        return self if chooser is None else chooser.__dict__[self.name]
+
+    def __set__(self, chooser: object, value: object) -> NoReturn:
+        raise AttributeError(f"a chooser's {self.name} cannot be changed; make a new chooser with the other {self.name}")
 
 
 class NativeChooser:
@@ -95,54 +128,34 @@ class NativeChooser:
     step when it asks it (§93.5).
     """
 
+    width, sharpness, signals = _Fixed(), _Fixed(), _Fixed()
+
     def __init__(self, describer: Path, *, width: int, sharpness: float = 14.0, signals: Sequence[str] = (),
                  lasting: float = 50.0) -> None:
         if type(width) is not int or width <= 0:
             raise ValueError("a description needs a positive width")
-        if not (math.isfinite(sharpness) and sharpness > 0):
-            raise ValueError("the sharpness of keys must be positive")
         if any(signal not in SIGNALS for signal in signals):
             raise ValueError(f"signals are among {SIGNALS}")
-        if not (math.isfinite(lasting) and lasting > 0):
-            raise ValueError("how long a look lasts is positive")
-        module = native.load("episodes")
-        if module is None or not hasattr(module, "run_routed"):
-            raise RuntimeError("native choosing requires a compiled episodes extension with run_routed")
-        self._run, self._run_hosted = module.run_routed, module.run_routed_hosted
-        # The steps of the hosted experts, by index, and what one raised in the latest run.
-        self._steps: dict[int, Step] = {}
-        self._raised: BaseException | None = None
-        self._describer = native.library_path(describer)
-        # A registered path denotes one immutable artifact for this chooser.
-        self._libraries = {self._describer: objects.file_digest(describer)}
-        self.width, self.sharpness, self.signals = width, sharpness, tuple(signals)
-        self._types: dict[str, int] = {}
-        self._paths = bytearray()
-        self._columns = array("q")
-        self._keys, self._owners = array("d"), array("q")
-        self._confirmed, self._paid = array("q"), array("d")
-        self._missing = array("d")
-        self._kinds = array("q", [SIGNALS.index(signal) for signal in signals])
-        self._lasting = array("d", [lasting]) * len(signals)
-        self._given, self._taken, self._last = array("d"), array("q"), array("q")
-        self._parameters, self._allowances, self._given_up, self._trust = (array("d") for _ in range(4))
-        self._groups, self._tally, self._usual = array("q"), array("q", [0, 0]), array("d", [0.0])
-        self._learned = (self._confirmed, self._paid, self._allowances, self._given_up, self._trust, self._taken,
-                         self._last, self._tally, self._usual)
-        # The layout of the learned arrays, kept until an expert or an exploring grows them.
-        self._identity: _RoutingIdentity | None = None
-        self._hosted_owner: uuid.UUID | None = None
-        self._shape: tuple[tuple[str, int], ...] | None = None
-        # The routing record of the latest run, reused while its terms stay the same.
-        self._routing: tuple[tuple[object, ...], dict[str, int | float]] | None = None
-        # The arrays only grow in place, so one record names them for every run.
-        self._exploration = dict(parameters=self._parameters, allowances=self._allowances, given_up=self._given_up,
-                                 trust=self._trust, groups=self._groups, kinds=self._kinds, lasting=self._lasting,
-                                 given=self._given, taken=self._taken, last=self._last, tally=self._tally,
-                                 usual=self._usual)
+        self._kernel = native.required("episodes")
+        self.__dict__.update(width=width, sharpness=sharpness, signals=tuple(signals))
+        self._steps = _Steps()
+        # A registered path denotes one immutable artifact for this chooser, so its file is read once.
+        self._digests: dict[bytes, bytes] = {}
+        path = native.library_path(describer)
+        try:
+            self._kept = self._kernel.open_chooser(path, self._digest(path, describer),
+                                                   dict(width=width, sharpness=sharpness, lasting=lasting),
+                                                   array("q", map(SIGNALS.index, signals)))
+        except self._kernel.ChooserError as error:
+            _refused(error)
+
+    def _digest(self, path: bytes, library: Path) -> bytes:
+        if path not in self._digests:
+            self._digests[path] = objects.file_digest(library).encode()
+        return self._digests[path]
 
     def __len__(self) -> int:
-        return len(self._confirmed)
+        return int(self._kernel.chooser_size(self._kept))
 
     def install(self, expert: Expert | HostedExpert, key: Sequence[float] | None = None, *, group: int = 0,
                 leads_to: int | None = None, doubts: Sequence[float] = ()) -> int:
@@ -151,138 +164,96 @@ class NativeChooser:
         each ``given`` signal, in order."""
         if isinstance(expert, HostedExpert) and not callable(expert.step):
             raise TypeError("a hosted expert's step must be callable")
-        if type(expert.cost) is not int or expert.cost <= 0:
-            raise ValueError("a native expert's cost must be a positive integer")
-        if type(group) is not int or group < 0 or (leads_to is not None and (type(leads_to) is not int or leads_to < 0)):
-            raise ValueError("groups are numbered from nought")
+        if type(expert.cost) is not int or type(group) is not int or (leads_to is not None and (type(leads_to) is not int
+                                                                                                or leads_to < 0)):
+            raise ValueError(_REFUSALS["Expert"])
         if max(expert.cost, group, leads_to or 0) >= 2**63:
             raise OverflowError("expert costs and groups must fit signed 64-bit columns")
-        if not all(isinstance(name, str) and name for name in (expert.input_type, expert.output_type)):
-            raise ValueError("a native expert needs input and output types")
-        values = self._validated_key(key) if key is not None else None
-        given = iter(doubts)
-        row = array("d", [next(given, math.nan) if signal == "given" else 0.0 for signal in self.signals])
-        if any(True for _ in given) or not all(math.isfinite(value) for value in row):
-            raise ValueError("an expert needs one finite value for each given signal")
-        # An expert the host steps has an empty path.
+        if not isinstance(expert.input_type, str) or not isinstance(expert.output_type, str):
+            raise ValueError(_REFUSALS["Expert"])
+        values = array("d", () if key is None else key)
+        if key is not None and not values:
+            raise ValueError(_REFUSALS["Key"])
         if isinstance(expert, HostedExpert):
-            if self._hosted_owner is None:
-                self._hosted_owner = uuid.uuid4()
-            self._steps[len(self)] = expert.step
-            path = b"\0"
+            # What a function does has no digest, so a state fits only the chooser that it was taken from.
+            path, named = b"", uuid.uuid4().bytes
         else:
             path = native.library_path(expert.library)
-            if path not in self._libraries:
-                self._libraries[path] = objects.file_digest(expert.library)
-        self._paths += path
-        self._columns.extend((len(self._paths), self._type(expert.input_type), self._type(expert.output_type),
-                              expert.cost, group, -1 if leads_to is None else leads_to))
-        self._confirmed.append(0)
-        self._paid.append(0.0)
-        self._given.extend(row)
-        self._taken.append(0)
-        self._last.append(-1)
-        # A new expert may bring a type the cached routing record did not know.
-        self._shape, self._routing, self._identity = None, None, None
-        if values is not None:
-            self._keys.extend(values)
-            self._owners.append(len(self) - 1)
-        return len(self) - 1
+            named = self._digest(path, expert.library)
+        try:
+            index = int(self._kernel.install_expert(self._kept, dict(
+                path=path, named=named, input_type=expert.input_type.encode(), output_type=expert.output_type.encode(),
+                cost=expert.cost, group=group, leads_to=-1 if leads_to is None else leads_to), values, array("d", doubts)))
+        except self._kernel.ChooserError as error:
+            _refused(error)
+        if isinstance(expert, HostedExpert):
+            self._steps.steps[index] = expert.step
+        return index
 
     def add_key(self, index: int, key: Sequence[float]) -> None:
         """Give an expert one more key; an expert serving unlike situations may have one for each kind."""
-        if not 0 <= index < len(self):
-            raise IndexError("no expert has this index")
-        self._keys.extend(self._validated_key(key))
-        self._owners.append(index)
-        self._identity = None
-
-    def _validated_key(self, key: Sequence[float]) -> array[float]:
-        values = array("d", key)
-        if len(values) != self.width or not all(math.isfinite(value) for value in values):
-            raise ValueError("a key must have the description's width and finite values")
-        return values
+        try:
+            self._kernel.add_expert_key(self._kept, index, array("d", key))
+        except self._kernel.ChooserError as error:
+            _refused(error)
 
     def explore(self, groups: Iterable[int], *, rate: float, cap: float, start: float = 0.0, trust: float = 1.0,
                 floor: float = 0.05, pace: float = 0.02, opportunities: float = 1.0) -> int:
         """Let the groups named explore on one shared allowance, with the terms of ``nca.exploring.Exploring`` and
         a ``Weighing`` of ``opportunities``, and return the exploring's index."""
-        if not all(math.isfinite(amount) and amount >= 0.0 for amount in (rate, cap, start, trust, floor, opportunities)):
-            raise ValueError("the allowance, the trusts and the opportunities are finite and not negative")
-        if not 0.0 < pace <= 1.0:
-            raise ValueError("the pace is a share above nought")
-        groups = list(groups)
-        if any(type(group) is not int or group < 0 for group in groups) or len(set(groups)) != len(groups):
-            raise ValueError("groups are distinct and numbered from nought")
-        if any(group < len(self._groups) and self._groups[group] >= 0 for group in groups):
-            raise ValueError("a group explores with one exploring")
-        index = len(self._allowances)
-        for group in groups:
-            self._groups.extend([-1] * (group + 1 - len(self._groups)))
-            self._groups[group] = index
-        self._parameters.extend((rate, cap, floor, pace, opportunities))
-        self._allowances.append(min(start, cap))
-        self._given_up.append(0.0)
-        self._trust.extend([max(trust, floor)] * len(self.signals))
-        self._shape, self._identity = None, None
-        return index
+        try:
+            return int(self._kernel.explore_groups(self._kept, array("q", groups), dict(
+                rate=rate, cap=cap, start=start, trust=trust, floor=floor, pace=pace, opportunities=opportunities)))
+        except self._kernel.ChooserError as error:
+            _refused(error)
+
+    def _exploring(self, exploring: int) -> Any:
+        try:
+            return self._kernel.exploring_record(self._kept, exploring)
+        except self._kernel.ChooserError as error:
+            _refused(error)
+
+    def _expert(self, index: int) -> Any:
+        try:
+            return self._kernel.expert_record(self._kept, index)
+        except self._kernel.ChooserError as error:
+            _refused(error)
 
     def allowance(self, exploring: int) -> float:
         """What an exploring may still give up."""
-        return self._allowances[exploring]
+        return float(self._exploring(exploring)["allowance"])
 
     def given_up(self, exploring: int) -> float:
         """The sum of the gaps an exploring has paid."""
-        return self._given_up[exploring]
+        return float(self._exploring(exploring)["given_up"])
 
     def trust(self, exploring: int) -> tuple[float, ...]:
         """How far an exploring trusts each signal, in the unit of worth."""
-        width = len(self.signals)
-        return tuple(self._trust[exploring * width:(exploring + 1) * width])
+        return tuple(self._exploring(exploring)["trust"])
 
     def evidence(self, index: int) -> tuple[int, float]:
         """How often an expert's output was paid for, and the sum of what it was paid."""
-        return self._confirmed[index], self._paid[index]
+        record = self._expert(index)
+        return int(record["confirmed"]), float(record["paid"])
 
     def belief(self, index: int) -> float:
         """How far an expert that confirms is believed: one until it has failed."""
-        return (self._paid[index] + 1.0) / (self._confirmed[index] + 1.0)
+        return float(self._expert(index)["belief"])
 
     def asked(self, index: int) -> int:
         """How often an expert has been asked."""
-        return self._taken[index]
-
-    def _routing_identity(self) -> _RoutingIdentity:
-        # Hash each packed column separately without copying the key matrix.
-        # Only registration changes these columns. Repeated restores reuse the result.
-        identity = self._identity
-        if (identity is None or identity.width != self.width or identity.sharpness != self.sharpness
-                or identity.signals != self.signals):
-            columns = (self._describer, self._paths, self._columns, self._keys, self._owners,
-                       self._parameters, self._groups, self._given, self._kinds, self._lasting)
-            identity = _RoutingIdentity(self.width, self.sharpness, self.signals, tuple(self._types),
-                                        tuple(hashlib.sha256(column).digest() for column in columns),
-                                        self._hosted_owner, tuple(self._libraries.values()))
-            self._identity = identity
-        return identity
+        return int(self._expert(index)["asked"])
 
     def snapshot(self) -> ChooserState:
-        """A copy of what the chooser has learned."""
-        return ChooserState(self._confirmed[:], self._paid[:], self._allowances[:], self._given_up[:],
-                            self._trust[:], self._taken[:], self._last[:], self._tally[:], self._usual[:],
-                            self._routing_identity())
+        """What the chooser has learned."""
+        return ChooserState(bytes(self._kernel.chooser_state(self._kept)))
 
     def restore(self, state: ChooserState) -> None:
         """Return to what a snapshot of this chooser held, with the same experts and explorings."""
-        if self._shape is None:
-            self._shape = _layout(self._learned)
-        identity = self._routing_identity()
-        if state.layout != self._shape or (state.identity is not identity and state.identity != identity):
-            raise ValueError("the state was not taken from a chooser with this routing configuration")
-        confirmed, paid, allowances, given_up, trust, taken, last, tally, usual = self._learned
-        confirmed[:], paid[:], allowances[:], given_up[:], trust[:] = (state.confirmed, state.paid, state.allowances,
-                                                                       state.given_up, state.trust)
-        taken[:], last[:], tally[:], usual[:] = state.taken, state.last, state.tally, state.usual
+        try:
+            self._kernel.restore_chooser(self._kept, state.image)
+        except self._kernel.ChooserError as error:
+            _refused(error)
 
     def run(self, observations: Packed, *, input_type: str, output_type: str, budget: int, confidence: float,
             workspace: Workspace, feedback: Sequence[float] | None = None, step_budget: int | None = None,
@@ -293,48 +264,12 @@ class NativeChooser:
         capacity = len(workspace._storage) // max(len(workspace._lengths), 1)
         if len(workspace._lengths) != count or capacity <= 0:
             raise ValueError("workspace does not fit this batch")
-        if feedback is None:
-            if len(self._missing) != count:
-                self._missing = array("d", [-1.0]) * count
-            feedback = self._missing
-        terms = (input_type, output_type, budget, step_budget, confidence, capacity, situation_capacity,
-                 self.sharpness, self.width, offered)
-        if self._routing is None or self._routing[0] != terms:
-            self._routing = terms, dict(
-                input_type=self._types.get(input_type, -1), output_type=self._types.get(output_type, -1),
-                budget=budget, step_budget=-1 if step_budget is None else step_budget, confidence=confidence,
-                capacity=capacity, situation_capacity=capacity if situation_capacity is None else situation_capacity,
-                sharpness=self.sharpness, width=self.width, offered=-1 if offered is None else offered)
-        arguments = (self._paths, self._columns, self._describer, self._keys, self._owners, self._confirmed,
-                     self._paid, self._routing[1], self._exploration, observations.data, observations.ends, feedback,
-                     workspace._storage, workspace._lengths, workspace._choices)
-        if not self._steps:
-            outcome = self._run(*arguments)
-        else:
-            self._raised = None
-            try:
-                outcome = self._run_hosted(*arguments, self._host)
-            except Exception as failure:
-                if self._raised is None:
-                    raise
-                raise self._raised from failure
-            finally:
-                self._raised = None
+        outcome = self._kernel.choose_experts(
+            self._kept, dict(input_type=input_type.encode(), output_type=output_type.encode(), budget=budget,
+                             step_budget=-1 if step_budget is None else step_budget, confidence=confidence,
+                             capacity=capacity, offered=-1 if offered is None else offered,
+                             situation_capacity=capacity if situation_capacity is None else situation_capacity),
+            observations.data, observations.ends, array("d") if feedback is None else feedback, workspace._storage,
+            workspace._lengths, workspace._choices, self._steps)
         return Result(outcome["spent"], outcome["attempts"], outcome["accepted"], workspace._choices,
                       workspace._lengths, capacity, workspace._storage)
-
-    def _host(self, index: int, input: memoryview, previous: memoryview, output: memoryview,
-              confidence: memoryview) -> int:
-        # A step that raises or answers with no length fails as a library's does, with a negative length, so
-        # Elisa publishes nothing of the batch; the run raises what it raised.
-        try:
-            length = self._steps[index](input, previous, output, confidence)
-            if type(length) is not int:
-                raise TypeError(f"a hosted step returns the length of its answer, not {type(length).__name__}")
-        except BaseException as error:
-            self._raised = error
-            return -1
-        return length
-
-    def _type(self, name: str) -> int:
-        return self._types.setdefault(name, len(self._types))

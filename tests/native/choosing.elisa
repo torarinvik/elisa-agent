@@ -7,7 +7,7 @@ def close(value: f64, expected: f64) -> bool:
     value - expected < 1.0e-9 and expected - value < 1.0e-9
 
 # A native host can implement one expert without a Python callback or a library.
-handler static Hesitant() for Native::HostStep:
+handler static Hesitant() for ExpertSteps:
     def step(index: i64, message: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable view[f64]) -> i64?:
         return null if index != 0
         return -1 if message.len < 2 or output.len == 0 or confidence.len != 1
@@ -32,7 +32,7 @@ def exploring_episode(hosted: bool) -> i32 can[Abort.Panic, Memory.Allocate, Uns
     output: mutable u8[6] = []
     lengths: mutable i64[2] = []
     choices: mutable i64[2] = []
-    can Native::HostStep with Hesitant():
+    can ExpertSteps with Hesitant():
         outcome: Outcome =
             # "./hesitant.so" and "./expert.so", each ended by a nought.
             paths: u8[26] = [46, 47, 104, 101, 115, 105, 116, 97, 110, 116, 46, 115, 111, 0, 46, 47, 101, 120, 112, 101, 114, 116, 46, 115, 111, 0]

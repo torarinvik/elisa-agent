@@ -1,0 +1,169 @@
+"""
+An Elisa program that learns, tests what it learned and keeps the record of it, without Python or a library of a learner.
+It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/public/attempt_history.elisa"
+
+struct Example:
+    input: i64
+    label: i64
+
+struct Line:
+    slope: i64
+    offset: i64
+
+error HistoryError:
+    Unopened
+    Undecided
+
+# A stream of examples of one line, and a learner that lays a line through the first and the last it is shown. Before it is
+# shown four it offers a wrong line first.
+struct LineLearner:
+    # How many inputs repeat, and whether equal inputs get other labels each time.
+    period: i64
+    contradicts: bool
+    position: mutable i64
+    cases: mutable darray[Example]
+    candidates: mutable Line[2]
+    chosen: mutable i64
+
+handler static Learning(learner: mutable LineLearner&) for Acquiring:
+    def draw(count: i64) -> i64 error[CertificationError]:
+        for _ in 0..<count |learner| -> count:
+            learner.cases.push(Example{input: learner.position % learner.period, label: 3 * (learner.position % learner.period) + 7 + (learner.position if learner.contradicts else 0)})
+            learner.position <- learner.position + 1
+
+    def keep(count: i64) -> void error[CertificationError]:
+        learner.cases.resize(count.usize())
+
+    def fit(count: i64) -> i64 error[CertificationError]:
+        learner.candidates[1] <- |learner|
+            first: Example = learner.cases[0]
+            slope: i64 =
+                last: Example = learner.cases[count - 1]
+                return 0 if first.input == last.input
+                (last.label - first.label) / (last.input - first.input)
+            learner.candidates[0] <- Line{slope: slope + 1, offset: 0}
+            Line{slope: slope, offset: first.label - slope * first.input}
+        2 if count >= 4 else 1
+
+    def build(rank: i64) -> bool error[CertificationError]:
+        learner.chosen <- rank
+        true
+
+    def right(case: i64) -> bool error[CertificationError]:
+        line: Line = learner.candidates[learner.chosen]
+        line.slope * learner.cases[case].input + line.offset == learner.cases[case].label
+
+    def examine(plan: TestPlan, room: i64) -> CandidateTest? error[CertificationError]:
+        null
+
+    def name() -> darray[u8] error[CertificationError]:
+        "line"[:].clone()
+
+handler static Repeats(learner: LineLearner&) for Screening:
+    def kind(case: i64) -> i64 error[CertificationError]:
+        case % learner.period
+
+    def apart(earlier: i64, later: i64) -> bool error[CertificationError]:
+        learner.cases[earlier].label != learner.cases[later].label
+
+def learner(period: i64, contradicts: bool) -> LineLearner:
+    LineLearner{period: period, contradicts: contradicts, position: 0, cases: [], candidates: [Line{slope: 0, offset: 0} for _ in 0..<2], chosen: 0}
+
+def terms() -> CertificationTerms:
+    CertificationTerms{tolerance: 0.05, confidence: 0.05, validation_cases: 0, batch_limit: 0, known_decisions: 0}
+
+def decided(acquirer: mutable CertifiedAcquirer&, student: mutable LineLearner&) -> Acquired error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    screen: mutable FeasibilityScreen = FeasibilityScreens::none()
+    can Acquiring with Learning(student):
+        can Screening with Unscreened():
+            can AttemptLog with Unlogged():
+                return try CertifiedAcquirers::acquired(acquirer, &screen)
+
+def decided_in(history: mutable AttemptHistory&, logged: mutable LoggedAttempt&, acquirer: mutable CertifiedAcquirer&, screen: mutable FeasibilityScreen&, student: mutable LineLearner&) -> Acquired error[CertificationError] can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    can Acquiring with Learning(student):
+        can Screening with Repeats(student):
+            return try AttemptHistories::acquired(history, logged, acquirer, screen) can Global{Read,Write}
+
+def admitted(outcome: Acquired, stage: i64, rank: i64) -> bool:
+    match outcome:
+        Acquired.Admitted(at, chosen): at == stage and chosen == rank
+        Acquired.Refused(_): false
+
+def refused(outcome: Acquired, reason: RefusalReason) -> bool:
+    match outcome:
+        Acquired.Admitted(_, _): false
+        Acquired.Refused(given): given == reason
+
+# The first stage fails, with one of its test's cases going to the next, whose second candidate is the line.
+def learns() -> i32 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    acquirer: mutable CertifiedAcquirer =
+        stages: i64[2] = [2, 4]
+        try CertifiedAcquirers::opened(terms(), stages[:])
+    _ = |acquirer|
+        student: mutable LineLearner = learner(1000000, false)
+        return 1 if not admitted(try decided(&acquirer, &student), 1, 1)
+        level: f64 = try Certification::shared(try Certification::shared(try Certification::level_of(acquirer.terms, 0), 2), 2)
+        # Four training cases, one drawn by the test that the wrong line failed, and the whole test of the right one.
+        return 2 if acquirer.labels != 4 + 1 + (try Certification::planned(acquirer.terms, level)).cases or acquirer.labels != student.position
+    return 3 if acquirer.decisions != 1 or (get CertifiedAcquirers::rate(&acquirer, "line"[:]) else 1.0) != 0.05
+    reopened(&acquirer)
+
+def reopened(acquirer: CertifiedAcquirer&) -> i32 can[Memory.Allocate, Abort.Panic]:
+    image: mutable darray[u8] = AcquirerImages::saved(acquirer)
+    catch AcquirerImages::restored(image[:]):
+        opened:
+            return 4 if not alike(&opened, acquirer)
+            0
+        error _: return 5
+    image[20] <- image[20] ^ 1
+    catch AcquirerImages::restored(image[:]):
+        _: 6
+        error _: 0
+
+def alike(opened: CertifiedAcquirer&, acquirer: CertifiedAcquirer&) -> bool can[Abort.Panic]:
+    return false if opened.decisions != acquirer.decisions or opened.labels != acquirer.labels or opened.stages.count != 2
+    (get CertifiedAcquirers::rate(opened, "line"[:]) else 1.0) == 0.05 and (get CertifiedAcquirers::rate(opened, "curve"[:]) else 1.0) == 1.0
+
+# A contract that no line can serve is refused before anything is fitted, once. The history knows it afterwards.
+def refuses(path: cstr) -> i32 error[HistoryError] can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    _ =
+        catch AttemptHistories::created(path, 7, 1048576):
+            _: true
+            error _: raise HistoryError.Unopened
+    history: mutable AttemptHistory = AttemptHistories::opened(path, "attempts", "host", 8)
+    for round in 0..<2 |history| -> 0:
+        failed: i32 =
+            catch (refused_in(&history, round) can Global{Read,Write}):
+                failed: failed
+                error _: raise HistoryError.Undecided
+        return failed if failed != 0
+
+# The first of two decisions screens the contract, and the second finds it refused.
+def refused_in(history: mutable AttemptHistory&, round: i64) -> i32 error[CertificationError] can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    acquirer: mutable CertifiedAcquirer =
+        stages: i64[1] = [64]
+        try CertifiedAcquirers::opened(terms(), stages[:])
+    outcome: Acquired = |history, acquirer|
+        screen: mutable FeasibilityScreen = try FeasibilityScreens::opened(64, 0.05)
+        student: mutable LineLearner = learner(1, true)
+        logged: mutable LoggedAttempt = AttemptHistories::begun("a line"[:])
+        try decided_in(history, &logged, &acquirer, &screen, &student) can Global{Read,Write}
+    if round == 0:
+        0 if refused(outcome, RefusalReason.Contradicted) and acquirer.labels == 64 else 10
+    else:
+        0 if refused(outcome, RefusalReason.Known) and acquirer.labels == 0 and acquirer.known == 1 else 11
+
+def main() -> i32 can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    failed: i32 =
+        catch learns():
+            failed: failed
+            error _: 20
+    failed if failed != 0 else (kept() can Global{Read,Write})
+
+def kept() -> i32 can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    catch (refuses("history.store") can Global{Read,Write}):
+        failed: failed
+        error _: 30

@@ -85,25 +85,26 @@ def test_readiness_and_reasons_agree(seed: int) -> None:
 @pytest.mark.parametrize("seed", SEEDS)
 def test_explanations_weigh_the_same(seed: int) -> None:
     draw = random.Random(seed)
-    logs = array("d", [math.log(0.25)] * 4)
-    share = draw.choice([0.0, 0.1])
-    held = [(functions, functions.open_explanations(share, logs)) for functions in (stats, weighing)]
+    share, room = draw.choice([0.0, 0.1]), draw.choice([0, 3, 5])
+    held = [(functions, functions.open_explanations(array("d", [0.25] * 3), share, room) if seed % 2 else
+             functions.open_even_explanations(seed % 3, 0.1, share, room)) for functions in (stats, weighing)]
     for _ in range(100):
-        count, choice = len(weighing.explanation_weights(held[1][1])), draw.random()
-        likely = array("d", [draw.choice([-math.inf, -draw.random() * 5, -1.0]) for _ in range(count)])
+        numbers, choice = weighing.explanation_numbers(held[1][1]), draw.random()
+        likely = array("d", [draw.choice([-math.inf, -draw.random() * 5, -1.0]) for _ in numbers])
         told = []
         for functions, kept in held:
-            places = array("q", [0, 0])
             if choice < 0.6:
                 functions.explanations_spread(kept)
                 try:
-                    told.append([functions.explanations_observe(kept, likely, places), *places])
+                    told.append(functions.explanations_observe(kept, likely))
                 except functions.ExplanationError:
                     told.append(None)
-            elif choice < 0.8 or count == 1:
-                functions.explanations_propose(kept, choice)
+                    functions.explanations_miss(kept)
+            elif choice < 0.8 or len(numbers) == 1:
+                told.append(functions.explanations_propose(kept, choice))
             else:
-                functions.explanations_drop(kept, 1 + int(choice * 100) % (count - 1))
-            told.append([functions.explanation_best(kept), functions.explanations_lightest(kept),
-                         functions.explanation_weights(kept)])
+                told.append(functions.explanations_drop(kept, numbers[1 + int(choice * 100) % (len(numbers) - 1)]))
+            told.append([functions.explanation_best(kept), functions.explanation_numbers(kept), functions.explanation_logs(kept),
+                         functions.explanation_weights(kept), functions.explanation_revisions(kept),
+                         functions.explanations_observed(kept), functions.explanations_surprise(kept)])
         assert told[:len(told) // 2] == told[len(told) // 2:]

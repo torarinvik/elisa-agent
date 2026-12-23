@@ -1,13 +1,14 @@
 """
-Retention for Python: pools of fresh cases for sampled admission, how ready each key is to change, why it surprises, and
-tests of a fixed candidate. Routes, records and keys are numbers here, whose names Python keeps.
+Retention for Python: pools of fresh cases for sampled admission, how ready each key is to change, why it surprises,
+tests of a fixed candidate, and decisions about what a learner makes. Routes, records and keys are numbers here, whose names
+Python keeps.
 """
 include "std:elisacore_runtime_prelude.elisa"
 include "./retention/pools.elisa.inc"
 include "./retention/plasticity.elisa.inc"
 include "./retention/reasons.elisa.inc"
-include "./retention/loss_tests.elisa.inc"
-include "./evidence/contradictions.elisa.inc"
+include "./retention/certifying/python_acquisition.elisa.inc"
+include "./retention/certifying/python_votes.elisa.inc"
 
 struct KeptPools:
     memory: owned region
@@ -151,6 +152,9 @@ export pymodule retaining:
     class Cases = KeptCases
     class Due = KeptDue
     class Test = KeptTest
+    class Acquirer = KeptAcquirer
+    class Screen = KeptScreen
+    class Search = KeptSearch
     fn open_pools
     fn admit
     fn pool_sizes
@@ -183,3 +187,16 @@ export pymodule retaining:
     fn test_finished
     fn test_counts
     fn contradictions_needed
+    fn open_acquirer
+    fn decide_acquisition
+    fn acquirer_refused
+    fn acquirer_counts
+    fn acquirer_names
+    fn open_search
+    fn search_votes
+    fn search_counts
+    fn open_screen
+    fn no_screen
+    fn screen_cases
+    fn screen_counts
+    fn screen_result

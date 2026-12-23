@@ -1,58 +1,36 @@
-"""Certified acquisition of learned connectors (THEORY §20.9).
+"""Certified acquisition of learned connectors (THEORY §20.9), decided in Elisa.
 
 An acquirer for ``planner.gaps.repair`` built from any fitter and a source of
 paired cases. For each requested contract it fits on training cases, then
-by default draws fresh cases and admits only if it agrees on all of them. The
-``k``-th new request is tested at level ``decision_level(confidence, k)`` with
-``required_cases`` fresh cases, so across all requests the probability of
-admitting any connector whose error rate exceeds ``tolerance`` is at most
-``confidence`` (``NCA.zeroLoss_miss``, ``NCA.acquisition_sound``), assuming
-the fresh cases are independent draws from the distribution of use. Fresh
-cases are drawn in doubling batches and the test stops at the first
-disagreement: it admits exactly when the full test would and never draws more
-(``NCA.earlyTest_admits``, ``NCA.earlyTest_reads``), so a rejection costs at
-most about twice the cases read up to the first error. Each
-admitted connector carries ``tolerance`` as its certified rate, for
-``evidence.route_risk``. What generalizes is the fitter's concern; the test
-only measures it.
+draws fresh cases and admits only what passes a test on them. Across all
+requests the probability of admitting any connector whose error rate exceeds
+``tolerance`` is at most ``confidence`` (``NCA.zeroLoss_miss``,
+``NCA.acquisition_sound``), assuming the fresh cases are independent draws from
+the distribution of use. Each admitted connector carries ``tolerance`` as its
+certified rate, for ``evidence.route_risk``. What generalizes is the fitter's
+concern; the test only measures it.
 
-With ``validation_cases``, a fixed-size binomial test permits a conservatively
-chosen number of errors (§20.22). Its cutoff is fixed before fitting or draws.
-The same confidence allocation applies under the fresh IID count law and
-conservative numerical CDF assumptions; insufficient sizes are inconclusive.
-
-Optional history replaces the local index by a durable reservation position,
-possibly skipping levels, and reuses screened refusals in the same semantic
-context. The confidence bound is unchanged when those positions are never
-reused. Final admission cases remain fresh, separate from the training prefix.
-
-Optional increasing ``stages`` stop training at the first certified candidate.
-Each stage receives an equal share of the request's admission level
-(``NCA.staged_acquisition_sound``); failed-test observations may train later
-candidates, whose tests must still be fresh. This makes no assumption about
-how fast a fitter learns and need not reduce either labels or compute.
-
-A fitter may instead return ``Ranked`` candidates. Training alone fixes their
-number and order; each stage's share is split equally among them, and they are
-tested in order until one passes (§45.6, ``NCA.ranked_acquisition_sound``). A sole
-candidate keeps the whole share.
+The decision is ``CertifiedAcquirers::acquired`` in
+``native/public/certified_acquiring.elisa``, which an Elisa program calls with a
+learner of its own. Here the functions of a Python caller are asked in its place.
 """
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
-from nca.retention.sampled import decision_level, required_cases
-from nca.retention.screening import FeasibilityScreen
+from nca.native import required
+from nca.retention.certification import validate_batch_limit, validate_validation_cases
 from nca.retention.history import AcquisitionHistory
-from nca.retention.certification import (loss_test, validate_batch_limit,
-                                        validate_validation_cases, validation_plan)
+from nca.retention.sampled import required_cases
+from nca.retention.screening import FeasibilityScreen, certification_failed
 from nca.retention.testing import NativeTests
-from nca.stats import DecisionPlans, family_audit_alpha
 
 
 @dataclass(frozen=True)
@@ -74,12 +52,35 @@ Sampler = Callable[[Contract, int], Sequence[tuple[Any, Any]] | None]
 ``None`` if none exist; for several inputs, the input is their tuple."""
 
 
+_CONTRADICTED = 4
+"""`RefusalReason`: the screen refuses the contract."""
+
+
 def _equal(output: Any, label: Any) -> bool:
     return bool(output == label)
 
 
-def _invoke(module: Module, contract: Contract, key: Any) -> Any:
-    return invoke_scoped(module, key) if len(contract.inputs) == 1 else invoke_scoped(module, *key)
+def _makers(fit: Fitter, contract: Contract, keys: Sequence[Hashable],
+            labels: Sequence[Hashable]) -> tuple[Callable[[], Module | None], ...]:
+    """The makers of what a fitter offers, best first."""
+    fitted = fit(contract, keys, labels)
+    if isinstance(fitted, Ranked):
+        return fitted.builders
+    return () if fitted is None else (lambda: fitted,)
+
+
+def _tested(native: NativeTests, contract: Contract, batch_limit: int | None, module: Module, cases: int,
+            max_errors: int, room: int) -> tuple[int, int, list[tuple[Any, Any]]] | None:
+    """A candidate's test on its contract's native stream: the verdict (0 rejected, 1 admitted, 2 too few cases), the
+    cases drawn, and up to ``room`` of them after a rejection. ``None`` where it has no native form."""
+    examiner, stream = native.examiner(module, contract), native.stream(contract)
+    if examiner is None or stream is None:
+        return None
+    start = stream.position
+    tested = examiner.draw(stream, cases=cases, max_errors=max_errors, batch_limit=batch_limit)
+    if tested.passed is False:
+        return 0, tested.drawn, stream.pairs(start, start + min(room, tested.whole))
+    return 1 if tested.passed else 2, tested.drawn, []
 
 
 class CertifiedAcquirer:
@@ -129,122 +130,62 @@ class CertifiedAcquirer:
         required_cases(tolerance, confidence)
         self.fit, self.sample, self.train, self.agree = fit, sample, train, agree
         self.tolerance, self.confidence = tolerance, confidence
-        self.screen = screen
-        self.history = history
-        self.stages = schedule
-        self.batch_limit = batch_limit
-        self.validation_cases = validation_cases
-        self.known_decisions = known_decisions
-        self.native = native
-        self.cache_hits = 0
-        self.decisions = 0
-        self._plans = DecisionPlans()
-        self.labels = 0
-        self.certified: dict[str, float] = {}
+        self.screen, self.history, self.native = screen, history, native
+        self.stages, self.batch_limit = schedule, batch_limit
+        self.validation_cases, self.known_decisions = validation_cases, known_decisions
+        self._kernel = required("retaining")
+        self._screen = self._kernel.no_screen() if screen is None else screen._kept
+        self._kept = self._kernel.open_acquirer(
+            dict(tolerance=tolerance, confidence=confidence, validation_cases=validation_cases or 0,
+                 batch_limit=batch_limit or 0, known_decisions=known_decisions or 0), array("q", schedule))
+
+    @property
+    def decisions(self) -> int:
+        """New attempts."""
+        return int(self._kernel.acquirer_counts(self._kept)[0])
+
+    @property
+    def labels(self) -> int:
+        """Cases drawn."""
+        return int(self._kernel.acquirer_counts(self._kept)[1])
+
+    @property
+    def cache_hits(self) -> int:
+        """Refusals that the history already knew."""
+        return int(self._kernel.acquirer_counts(self._kept)[2])
+
+    @property
+    def certified(self) -> dict[str, float]:
+        """The certified error rate of each admitted expert."""
+        return {name.decode(): self.tolerance for name in self._kernel.acquirer_names(self._kept)}
 
     def __call__(self, contract: Contract) -> Module | None:
-        key = ticket = None
-        index = self.decisions
+        key, index, ticket = b"", -1, ""
         if self.history is not None:
             key = self.history.key(contract, self.tolerance, self.confidence,
-                                   self.screen.confidence if self.screen is not None else None)
+                                   None if self.screen is None else self.screen.confidence)
             if self.history.refused(key):
-                self.cache_hits += 1
+                self._kernel.acquirer_refused(self._kept)
                 return None
             index, ticket = self.history.reserve(key)
-        planned = None
-        if self.known_decisions is None:
-            planned = self._plans.plan(self.confidence, index, len(self.stages), self.validation_cases, self.tolerance)
-            level = decision_level(self.confidence, index) if planned is None else planned[0]
-        elif index >= self.known_decisions:
-            return None
-        else:
-            level = family_audit_alpha(self.confidence, self.known_decisions)
-        self.decisions += 1
-        if planned is None or self.validation_cases is None:
-            level = level if len(self.stages) == 1 else family_audit_alpha(level, len(self.stages))
-            whole = validation_plan(self.tolerance, level, self.validation_cases)
-        else:
-            whole = self.validation_cases, planned[1]
-        if whole[1] < 0:
-            return None
-        training: list[tuple[Any, Any]] = []
-        prefix = min(self.screen.cases, self.stages[0]) if self.screen is not None else 0
-        if prefix >= 2:
-            drawn = self.sample(contract, prefix)
-            if drawn is not None:
-                self.labels += len(drawn)
-                training.extend(drawn)
-            if len(training) != prefix:
-                return None
-            if self.screen is not None and self.screen.reject(
-                    training, self.tolerance, index=index if self.history is not None else None):
-                if self.history is not None and key is not None and ticket is not None:
-                    assert self.screen.last is not None
-                    self.history.remember(key, ticket, self.screen.last)
-                return None
-        for stage, size in enumerate(self.stages):
-            remaining = size - len(training)
-            if remaining > 0:
-                drawn = self.sample(contract, remaining)
-                if drawn is not None:
-                    self.labels += len(drawn)
-                    training.extend(drawn)
-                if drawn is None or len(drawn) != remaining:
-                    return None
-            examples = training if len(training) == size else training[:size]
-            fitted = self.fit(contract, [k for k, _ in examples], [v for _, v in examples])
-            if fitted is None:
-                continue
-            count = len(fitted.builders) if isinstance(fitted, Ranked) else 1
-            if not count:
-                continue
-            share = level if count == 1 else family_audit_alpha(level, count)
-            cases, allowance = whole if share == level else validation_plan(
-                self.tolerance, share, self.validation_cases)
-            if allowance < 0:
-                return None
-            for rank in range(count):
-                module = fitted.builders[rank]() if isinstance(fitted, Ranked) else fitted
-                if module is None:
-                    continue
-                if module.manifest.contract != contract:
-                    raise ValueError("the fitted expert does not have the requested contract")
-                retain = self.train - len(training) if stage + 1 < len(self.stages) else 0
-                admitted, observed = self._test(module, contract, cases, allowance, retain)
-                if admitted is None:
-                    return None
-                if admitted:
-                    self.certified[module.manifest.module_id] = self.tolerance
-                    return module
-                training.extend(observed)
+        cases: list[tuple[Any, Any]] = []
+        chosen: list[Module | None] = []
+        # What the kernel asks and where it keeps the caller's objects, `AcquirerHeld`.
+        caller = (contract, self.sample, partial(_makers, self.fit), cases, [], chosen, invoke_scoped, self.agree,
+                  len(contract.inputs) != 1,
+                  None if self.native is None else partial(_tested, self.native, contract, self.batch_limit),
+                  (ValueError, "the fitted expert does not have the requested contract"),
+                  None if self.screen is None else self.screen._asked(cases))
+        try:
+            outcome = self._kernel.decide_acquisition(self._kept, self._screen, caller, index)
+        except self._kernel.CertificationError as error:
+            certification_failed(error)
+        if outcome["admitted"]:
+            return chosen[0]
+        if self.history is not None and outcome["reason"] == _CONTRADICTED:
+            assert self.screen is not None and self.screen.last is not None
+            self.history.remember(key, ticket, self.screen.last)
         return None
-
-    def _test(self, module: Module, contract: Contract, cases: int, allowance: int,
-              retain: int) -> tuple[bool | None, Sequence[tuple[Any, Any]]]:
-        """Freeze this candidate for one fresh test. Retain bounded drawn
-        examples for fitting a later candidate only after this test returns."""
-        if self.native is not None:
-            examiner, stream = self.native.examiner(module, contract), self.native.stream(contract)
-            if examiner is not None and stream is not None:
-                start = stream.position
-                tested = examiner.draw(stream, cases=cases, max_errors=allowance, batch_limit=self.batch_limit)
-                self.labels += tested.drawn
-                if tested.passed is not False or not retain:
-                    return tested.passed, ()
-                return False, stream.pairs(start, start + min(retain, tested.whole))
-
-        def draw(count: int) -> Sequence[tuple[Any, Any]] | None:
-            held = self.sample(contract, count)
-            if held is not None:
-                self.labels += len(held)
-            return held
-
-        result = loss_test(draw, lambda case: self.agree(
-            _invoke(module, contract, case[0]), case[1]),
-            cases=cases, max_errors=allowance, retain=retain,
-            batch_limit=self.batch_limit)
-        return result.passed, result.retained
 
     def rate(self, module: Module) -> float | None:
         """The certified error rate of an expert this acquirer admitted."""

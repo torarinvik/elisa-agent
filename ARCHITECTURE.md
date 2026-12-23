@@ -41,8 +41,10 @@ actual router invocations across repeated passes. The external
 `nca-recogniser` package learns the description from the cases experts came with.
 
 `choosing.NativeChooser` (`src/nca/choosing/native.py`) runs the same choice
-for native experts in Elisa, a batch of observations per call (`run_routed`
-in the episodes kernel, `src/nca/native/choosing/`). Experts belong to numbered groups, and
+for native experts in Elisa, a batch of observations per call. It holds a
+`RoutedChooser` (`native/public/routed_choosing.elisa`), the value that an Elisa
+program uses by itself: `RoutedChoosers::{opened, installed, key_added, explored,
+chosen, state, restored}`. The search is in `src/nca/native/choosing/`. Experts belong to numbered groups, and
 each observation starts in group 0. The chooser validates the initial key,
 type names, cost, group numbers and signal values before assigning an expert
 slot. A native describer writes the
@@ -69,30 +71,30 @@ learned columns. Restore checks layout and configuration before copying.
 Native registrations can share snapshots when the ordered library paths, file digests,
 type names, costs, groups, keys, description settings and exploration
 parameters match. Hosted callbacks bind a snapshot to its original chooser.
-Snapshots without this information cannot be restored. Equality still
-compares learned values so independent implementations can be compared.
+A snapshot is the bytes that `ChooserStates::saved` writes, with the digest of
+the configuration, and bytes that changed are refused. Equality compares
+learned values so independent implementations can be compared.
 Registration reads each distinct native path once per chooser. Missing or
 unreadable files fail registration. Snapshot and restore reuse the recorded
 digests. Keep registered files immutable because a loaded handle can outlive
 a path replacement. For self-contained libraries, `agents.blob(agents.admit_blob(path))`
 provides a path named by content. Version external weights and dependencies
-separately. Older snapshots without library digests cannot establish compatibility.
+separately. Snapshots pickled by earlier versions cannot be read.
 
-Native callers can supply an expert for an empty library path by installing
-a static `Native::HostStep` handler around `Native::run_routed_controlled`.
+An Elisa program steps an expert itself by installing it as `ChooserStep.Program`
+and a static handler for `ExpertSteps` (`native/public/expert_steps.elisa`) around `RoutedChoosers::chosen`.
 The handler receives the expert index, message, previous answer, output
 buffer and one confidence slot. Return `null` for an unavailable expert,
 zero to abstain, or the number of output bytes written. Negative lengths,
 lengths beyond capacity and confidence outside [0, 1] fail the batch.
 The search owns the budget and publishes evidence only on success.
-`Native::run_routed` installs the library-only handler. The standalone
+`NoSteps` is the handler where all experts are libraries. The standalone
 [chooser test](tests/native/choosing.elisa) checks that a static host and
 the corresponding library produce the same answers, costs and exploration state.
 
 An installed `episodes.HostedExpert` is a Python expert with an empty path
-(§93.5): `run_routed_hosted` gives Elisa the chooser's `_host`, a callable
-through which Elisa calls the expert's step with its index, its views lent as
-copies by the compiler's callable parameters. It is chosen, asked and charged
+(§93.5): the handler `CallerSteps` calls the caller's function with its index
+and copies of what a library's step is lent. It is chosen, asked and charged
 its cost in Elisa as a library is; a step that raises or returns no length
 answers -1, so the batch fails, nothing is published, and the run raises what
 the step raised.
@@ -103,8 +105,8 @@ each expert, or how seldom or how long ago it was asked, counting every
 asking), proposes within the allowance, admits a waiting proposal only while
 the allowance still covers it, commits it when its expert is asked, credits
 the way to the accepted answer and pays each explored expert by the
-observation's feedback. The allowances, trusts and asking counts live in
-host arrays and, like the records, are published only when the batch
+observation's feedback. The allowances, trusts and asking counts are
+the chooser's and, like the records, are published only when the batch
 succeeds; `snapshot` and `restore` copy them. `tests/native/test_native_choosing.py`
 compares it with `Chooser`, `Keys`, `Records`, `Router`, `Exploring`,
 `Counts` and `thinking.think` over random libraries, including routers that
@@ -124,10 +126,7 @@ Saving admits a typed observation before working memory expires. At a later
 query the chooser can act, recall the admitted value, or consult a fresh expert.
 A lookup returns a typed result, including an explicit miss. A returned reading
 can change the next decision. The store holds records under a byte budget.
-The legacy SQLite schema 4 binds each channel to either records or pages. It imports schemas
-1 and 2 with their append cursors and infers the kind of each nonempty
-schema 3 channel, rejecting mixed channels. Empty channels retain their
-high-water marks. The single-channel `MemoryStore` API remains available.
+Each channel holds either records or pages. The single-channel `MemoryStore` API remains available.
 
 A working-memory advance expires pages, admits the pending batch and moves
 the clock in one native checkpoint. A rejected write leaves the previous clock,
@@ -136,7 +135,7 @@ resident budget covers cached encodings, excluding pending writes, returned
 values, transient query results and policy metadata. Each read decodes a
 fresh snapshot under the host codec's round-trip and isolation assumptions.
 The chooser's checkpoint separately retains estimates of subsequent demand
-and realized returns. The two SQLite symbols in the diagram refer to the same
+and realized returns. The two store symbols in the diagram refer to the same
 store before and after the delay.
 
 The shared next-action model exposes the complete scored menu with
@@ -756,8 +755,14 @@ are internal: they move and change without notice, and no package includes them.
   `working_channel.elisa` and `page_window.elisa` (the layout of route storage and of pages read from memory).
 - [`native/public`](src/nca/native/public) holds sources that a program compiles into itself and shares
   with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later,
-  `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back, and
-  `channel_store.elisa`, named channels of bytes in a file, written step by step. `package_objects.elisa`
+  `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back,
+  `channel_store.elisa`, named channels of bytes in a file, written step by step,
+  `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
+  `competing_explanations.elisa`, explanations weighed by the evidence, whose weights and history go to bytes,
+  `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came,
+  `routed_choosing.elisa`, which experts to ask about an observation, learned from what their answers were paid,
+  `certified_votes.elisa`, the same for a vote over routes, `certification.elisa`, which both include, and
+  `attempt_history.elisa`, their spent levels and refusals kept in a file. `package_objects.elisa`
   makes and reads the objects that packages consist of, whose bytes and references are those of `nca.objects`,
   `package_stores.elisa` keeps them by reference and in a folder, `package_folders.elisa` writes and reads
   folders of packages with their `agent.lock` and blobs, `package_scopes.elisa` lists what installing objects
@@ -978,9 +983,10 @@ during the call. A stale update raises `StoreConflict`. On `UncertainCommit`,
 inspect the generation and transaction identity before retrying. Raw file
 access belongs to the trusted host.
 
-Existing SQLite files require the [SQLite reference entry point](tests/interface/sqlite_runner.elisa)
-with the same build flags plus `-l sqlite3`. Neither executable converts
-stores or automatically switches formats.
+The runner opens indexed stores only. A runner's store of the earlier format,
+an SQLite file, is imported with `nca.memory.legacy.import_sqlite_runner`. The
+[reference runner](tests/interface/sqlite_runner.elisa) of the tests still
+keeps its batches in such a file, and the two are compared.
 Keep configuration and trusted libraries fixed across restarts. The runner
 discovers experts by identity and version and accepts unary ABI v1 steps with
 positive integral costs, no slots and an explicitly empty effect list.
@@ -1898,8 +1904,6 @@ which had a limit until 23 December 2026, with five samples each on
 
 | Workload | Control | Outside Elisa | A batch |
 | --- | --- | --- | --- |
-| working memory, steps | `page_journal:working_steps` (quiet) | 0.37–0.52% | 3.9 ms |
-| working memory, reads | `page_journal:working_points` (quiet) | 0.33–0.51% | 2.6 ms |
 | residency | `residency:encoded` | 0.09–0.14% | 2.9 ms |
 | training, trust | `learning.trust:fitting` | 0.70–0.86% | 0.12 ms |
 | training, interfaces | `learning.acquisition:packed_fit` | 0.51–0.76% | 0.14 ms |
@@ -2118,7 +2122,7 @@ map of four items feeds a summary that joins a second input: seven
 applications per observation. The control checks accounting and the
 exact output bytes; planning, preparation and input construction are
 setup.
-`choosing:routed --kernel episodes --entry run_routed` chooses among 32 keyed
+`choosing:routed --kernel episodes --entry choose_experts` chooses among 32 keyed
 experts for 256 observations of 16 bytes, about 2.5 askings each, paying
 every accepted answer. `choosing:routers` puts the same experts in three
 groups behind three routers, about 4.7 askings each. They need
@@ -2170,9 +2174,18 @@ stream whose place the training draws and the tests both advance, so no case
 is read twice. Validation cases stay packed unless a rejection leaves a
 later training stage that can use them. Only its bounded training prefix
 is decoded. `tests/native/test_native_acquisition.py` checks that it
-admits, refuses and spends labels as the Python path does. Fitting,
-screening and the durable history still run as Python orchestration, once a
-decision.
+admits, refuses and spends labels as the Python path does.
+
+The decision itself, its stages, ranked candidates, screen, levels and counts,
+is `CertifiedAcquirers::acquired` (`native/public/certified_acquiring.elisa`). An Elisa
+program gives it a learner, a sampler and a judge through the effect
+`Acquiring`, a screen through `Screening`, and keeps spent levels and refusals
+in a file with `AttemptHistories::acquired`
+(`native/public/attempt_history.elisa`). `AcquirerImages` saves an acquirer or a
+screen as bytes. The Python class holds one and passes its caller's functions
+on. `tests/native/acquiring.elisa` learns, certifies and reopens its record
+without Python, and `tests/retention/test_native_acquiring.py` compares random
+decisions with the plain Python ones.
 
 Agent plans a fixed-size test (`validation_plan`). Its `stats.certified_cutoff`
 asks Learn's `BinomialBound::lower_cutoff` for a verified error count.
@@ -2205,8 +2218,8 @@ Python bisection; the bound's soundness rests on IEEE rounding of single
 operations, not on a Lean proof.
 
 `learning.testing:acquiring` measures four training cases, a Python fit,
-the plan and a native test of 16,384 fresh cases. `DecisionPlans` refills
-16 decisions per `stats.decision_cutoffs` call. The downward-rounded
+the plan and a native test of 16,384 fresh cases. `DecisionPlans` plans
+16 decisions ahead per `stats.decision_cutoffs` call. The downward-rounded
 `audit_share` quotients produce nonincreasing levels. Agent reserves the zero-level
 suffix for exact arithmetic (−2) and passes the positive prefix to
 Learn's `BinomialBound::lower_cutoffs`. For any shared bisection interval, the levels above its midpoint CDF bound form a prefix.
@@ -2216,11 +2229,8 @@ that numerical CDF bounds increase with the count. The zero-error check
 and the exact-arithmetic fallback for small shares still apply individually.
 `tests/native/test_stats.py` compares table entries with scalar decisions.
 
-Measure both entries with `--kernel episodes --entry loss_test --with
-stats:decision_cutoffs:1/16`. At 32 decisions this accounts for 32 tests
-and two refills. The Python fitter, sampler and candidate loop still
-exceed the CPU budget. The native learner control below measures a
-different interface.
+Measure it with `--kernel episodes --entry loss_test`, which times the test
+alone. The native learner control below measures a different interface.
 
 `retention.native_acquisition.NativeAcquirer` takes a whole decision with
 a native learner (the learner ABI of `consolidate_fitted`) in one Elisa call
@@ -3314,51 +3324,19 @@ grouped trims, spare capacity, history limits and expiry. Both shadows
 observe the live prefetches. A rule that mutates state during prediction
 can diverge from its isolated run.
 
-`page_journal:encoded --kernel page_journal --entry write_encoded`
-advances three durable channels with a fixed retention window in batches of
-256 clock steps. `page_journal:labeled --kernel page_journal --entry write_labeled`
-also converts Python frames at each call. Both controls must pass independently.
-The labeled path interns channel names for the batch and passes their indices
-in expiry order followed by write order within each frame. Elisa groups writes
-by channel, preserving expiry precedence and page order, and releases the
-decoded pages after each frame. Both paths use the same transaction and
-include SQLite CPU time inside the native call.
-
-`page_journal:working_steps --kernel page_journal --entry advance_encoded`
+`page_journal:shared_working_steps --kernel working_memory --entry advance_encoded`
 advances a live working memory by 256 steps per call across three paged
-channels. The gate includes channel and retention setup, transaction
-dispatch, clock publication and scratchpad advancement. It assumes packed
-inputs, an empty scratchpad and zero resident bytes.
-
-`page_journal:working_points --kernel page_journal --entry read_working_into`
+channels, with packed inputs, an empty scratchpad and zero resident bytes.
+`page_journal:shared_working_points --kernel working_memory --entry read_encoded_into`
 replays the point-read trace through live working memory with three
-768-step channels and a 16 KiB budget. Each call includes Python channel
-configuration and receipt construction. Inputs and outputs are packed.
+768-step channels and a 16 KiB budget. The `indexed_working_steps` and
+`indexed_working_points` controls do the same on an `IndexedStore`.
 
-`page_journal:shared_long_history --kernel indexed_pages --entry advance_encoded`
+`page_journal:shared_long_history --kernel working_memory --entry advance_encoded`
 advances the public working memory by 32,768 steps per transaction. Each
 timed call checks the clock and logical usage. Before and after each sample
 a fresh reader verifies the committed clock and all 64 retained addresses
-and values in each of three channels. The SQLite comparison uses the
-same packed input and retention window.
-
-`page_journal:long_history --kernel page_journal --entry advance_encoded
---batches 3 --samples 3` writes 32,768 steps per transaction while keeping
-3 KiB of logical page data. The first measured increase in peak RSS is
-relative to the process high-water mark after preparing the packed inputs.
-An earlier allocation peak can mask later growth.
-
-`page_journal:encoded_reads --kernel page_journal --entry read_into`
-fetches 8,192 packed address ranges across three channels in one
-read snapshot. A reference check compares all addresses and payload
-bytes with `Store.read` before measuring CPU time. Timed calls reuse
-their input and output buffers and check the snapshot clock and counts.
-
-`page_journal:cached_points --kernel page_journal --entry read_cached_into`
-replays 24,576 hot and cold point requests at a 16 KiB residency limit.
-`page_journal:uncached_points --kernel page_journal --entry read_cached_into`
-uses the same trace with residency disabled. Both verify the rows, payloads
-and exact SQLite lookup counts before measurement.
+and values in each of three channels.
 
 The gate checks the crossing count and fails if **any** sample spends more than
 1% outside the call. This conservative residual includes Python, binding
@@ -3376,8 +3354,9 @@ result applies only to the named workload and its input preparation.
 Install and test the independent core with `uv sync`,
 `.venv/bin/python -m pytest -q`, and
 `NCA_NATIVE=0 .venv/bin/python -m pytest -q`. Build core kernels with
-`uv run python -m nca.native`. For the full comparison suite, also run
-`uv run python -m nca.native page_journal` with SQLite installed.
+`uv run python -m nca.native`. The import of stores of the
+earlier format is built by `uv run python -m nca.native old_stores` where
+SQLite is installed.
 Elisa Learn owns reusable numerical kernels. Agent supplies the observations,
 chooses which evidence to retain and decides when to admit a fitted model.
 For example, Agent defines the source trust objective and stopping policy,
@@ -3527,8 +3506,8 @@ and sublinear scaling have not yet been established.
 | Deterministic state threading under replay | Open | Process tests cover supplied deterministic experts. Model transitions, nested execution and replay; expert determinism and immutable payloads remain trusted assumptions. |
 | Authority only narrows; every mediated operation is declared and granted | Open | Effect-scope tests cover runtime and compiled callbacks. `effects.invoke_scoped` applies each immediate learning-component invocation's own declaration, including training observations and learned model interpreters. `composed_child_allowance` proves that a composite union gives its child no sibling authority. Scalar/compiled composition tests and finite permission sets link the model to execution. Immediate invocation scopes now also cover evidence evaluation, calibration, retention recording, certification and selective consumers/fusers. Reference risk reports and evidence-demand callbacks use their owners' scopes. Selective per-solve helpers retain their originating expert's declaration without requiring a helper manifest; a supplied helper manifest further narrows that authority. `effectPath_gateway_owner` proves ownership along arbitrary finite callback paths; evaluator/candidate, calibration, reference and delegated-session tests link these paths. Other non-invocation callbacks and returned deferred objects still need audit and complete origin authority. Prove the full nested, batched, deferred and generator execution model. Cooperative gateways are trusted; arbitrary expert code is not isolated. |
 | Failed transitions preserve state, memory and ledgers | Open; not currently satisfied | `Execution/Workspace` proves prior bindings survive fresh suffix writes and reverse suffix erasure restores the index; log truncation restores the prefix. `Workspace.post` rejects identifier collisions and makes exact-object reposts idempotent; runtime input admission uses the same gate. Tests exhaust 3,125 post/checkpoint/rollback traces and check input collisions before invocation. Python object identity, immutable payloads, serialized operations and container fidelity remain assumptions. Process cursors retain the committed state, but execution can retain charges and memory writes. Joint transaction semantics are required before claiming failure atomicity. |
-| Exact durable recall and bounded capacity | Open | `memoryInsert_recall`, `memoryInsert_preserves` and `memory_capacity` model a functional map and arithmetic admission. Model serialization, hash validation, concurrent transactions and persistent accounting; SQLite durability and hash collision resistance are trusted backend assumptions. |
-| Append cursors survive eviction and reopening | Model proved; finite-linked | `cursorAppend_valid`, `cursorErase_valid` and `cursor_after_eviction` model a retained high-water mark, independent of live records. `memory.store.Records` schema 4 updates that mark in the same transaction as admission; removal never decreases it. `tests/memory/test_memory_cursors.py` exhausts 256 four-operation append/evict/reopen/duplicate traces against the model and injects transaction failure. SQLite isolation, crash durability and serialization remain trusted, not proved. Schema-1 migration requires a caller-certified upper bound covering deleted positions; it cannot be reconstructed from surviving records. These cursors support durable enumeration; statistical allocation and refusal replay use the separate history mechanism below. |
+| Exact durable recall and bounded capacity | Open | `memoryInsert_recall`, `memoryInsert_preserves` and `memory_capacity` model a functional map and arithmetic admission. Model serialization, hash validation, concurrent transactions and persistent accounting; filesystem durability and hash collision resistance are trusted backend assumptions. |
+| Append cursors survive eviction and reopening | Model proved; finite-linked | `cursorAppend_valid`, `cursorErase_valid` and `cursor_after_eviction` model a retained high-water mark, independent of live records. `IndexedPages` updates that mark in the same transaction as admission; removal never decreases it. `tests/memory/test_memory_cursors.py` exhausts 256 four-operation append/evict/reopen/duplicate traces against the model, on the present store and on the earlier one. Locking, crash durability and serialization remain trusted, not proved. The import of a version 1 store requires a caller-certified upper bound covering deleted positions; it cannot be reconstructed from surviving records. These cursors support durable enumeration; statistical allocation and refusal replay use the separate history mechanism below. |
 | Pinned routes and rejected updates preserve behavior | Open | Routing and publication lemmas cover abstract snapshots. Tests exercise old snapshots and rejected updates. Prove actual graph traversal, version pinning and publication; immutable expert implementations and resettable replay callbacks remain trusted. |
 | Every affected route is replayed | Open | Tests cover arguments, maps, slots and reverse-index rebuilding. Model the real dependency traversal and reverse index, including shared nodes; opaque implementations must remain pinned. |
 | Zero-loss admission preserves retained successes | Open end-to-end | `retained_zero_losses` proves the finite Boolean-list special case. Link attestation merging, record decoding, actual execution, scoring, both comparisons and atomic publication to that proposition. Scorer correctness is supplied by the caller. |
@@ -3536,7 +3515,7 @@ and sublinear scaling have not yet been established.
 | Regional corrections preserve behavior outside their region | Open end-to-end | Existing regional tests and mathematical special cases do not verify the implementation and router error jointly for arbitrary contributed experts. |
 | Stable bounded plasticity | Proved for the default regulator; empirically linked | `smooth_unit`, `smooth_step`, `hysteresis_gap` and `reopen_after_settle` prove bounds, per-step movement and no flapping; `retention.plasticity` matches `Reliability/PlasticityReplay.lean` exactly over rationals on 64 generated trajectories. Other regulators are checked only for staying in [0, 1]. `retention.signals` derives inputs from runtime ledgers, audits and dependents; `meanSignal_unit`, `dependentStability_unit` and `dependentStability_mono` prove them in range. Signal quality depends on expert calibration, which audits check. |
 | Safe consolidation | Proved; empirically checked | `published_only_if_admitted` and `allocate_skips_drawn` prove that a consolidated piece is published only through the gate and that training on drawn cases keeps later gate cases fresh; `retention.consolidation.consolidate` enforces the freshness rule. Distiller quality is the caller's; the gate checks it. |
-| Bounded retained evidence and safe eviction | Proved; empirically checked | `evict_keeps_protected` and `withdraw_fresh` prove that ordinary eviction keeps protected records and that withdrawal keeps later draws fresh; `MemoryStore.remove` refuses parents. SQLite deletion durability is a trusted backend assumption. Forced deletions are assumed independent of the estimated loss. |
+| Bounded retained evidence and safe eviction | Proved; empirically checked | `evict_keeps_protected` and `withdraw_fresh` prove that ordinary eviction keeps protected records and that withdrawal keeps later draws fresh; `MemoryStore.remove` refuses parents. Durability of deletions is a trusted assumption about the filesystem. Forced deletions are assumed independent of the estimated loss. |
 | Safe migration | Open; not implemented | Shared-representation migration, and its composition with updates, consolidation and eviction, is not established. |
 | Bounded connectors through a hub | Proved; empirically checked | `hubConnectors_card`, `hub_routes`, `direct_connectors_lower`, `hubConnectors_mono` and `hub_route_risk` prove 2N connectors, two-step routes, the N(N−1) pairwise lower bound, locality and additive route risk; `tests/planner/test_hub.py` checks planning through a hub. |
 | Hub learned by attachment | Proved; empirically checked | `attached_risk` and `attachment_depth_risk` bound a type's hub risk by its fit risk plus its partner's, and by `dε` at depth `d`; `tests/learning/test_hub_learning.py` checks `learning.hub.attach`. The sampling bound for each fit is not formalized. |
@@ -3552,9 +3531,9 @@ and sublinear scaling have not yet been established.
 | Staged training with fresh certification | Proved under the existing sampling hypothesis; finite-linked | `staged_acquisition_sound` specializes the nested confidence union bound to declared training stages and early stopping. `CertifiedAcquirer(stages=…)` splits each request level conservatively with `family_audit_alpha`, fits bounded training prefixes and tests each frozen candidate on new cases. Failed-test cases can train later candidates, never certify them; retained cases are capped by `train`. Default acquisition has one stage. `tests/retention/test_staged_acquisition.py` checks unseen-case memorizer refusal, reuse without double charging, early/later acceptance, contract matching, stage validation and exact-rational budget bounds over all subsets of up to eight stages. Conditional IID sampling, candidate immutability and the existing floating-point sample-size implementation remain trusted boundaries. No learning-rate or universal efficiency claim is made. |
 | Supplied acquisition priorities preserve valid candidates | Model proved; finite-linked | `acquisition_order_valid` proves that permutation preserves candidate validity. `planner.gaps.gaps(priority=…)` stably sorts already-confirmed candidates with finite scores, and `repair(priority=…)` uses that order in its single-gap search without pruning; `Kernel(priority=…, arity=…)` exposes it to mediated acquisition requests. Multi-step fewest-missing paths retain their order. `acquisition_swap_difference` and `acquisition_swap` prove the local expected-cost exchange criterion for fixed independent success chances and costs; supplied estimates need not satisfy those assumptions. `tests/planner/test_acquisition_priority.py` checks candidate preservation, tie order, complete refusal traversal, nonfinite-score rejection, preferred repair, kernel-mediated multi-input acquisition and exact rational exchange costs. Python sorting and scorer purity remain trusted. The learned success-frequency scorer lives only in the benchmark; calibrated semantic prediction, context transfer and performance guarantees for adaptive scores remain open. |
 | Majority risk without independent failures | Proved under marginal-risk and measurability hypotheses; finite-linked | `vote_omit_forces`, `dependent_vote_risk` and `dependent_majority_bound` prove that omitting r indices leaves at least t−r failures, then bound the remaining count by Markov without independence. `evidence.redundancy.dependent_vote_risk` minimizes the resulting bounds by omitting the largest marginals; exact rational evaluation and upward float conversion prevent numerical understatement. The independent `vote_risk` now uses the same conservative numerical discipline and both reject invalid probabilities. Tests enumerate dependent two-atom joint laws, all omitted-subset bounds for small risk vectors, exact independent products and subnormal underflow. Sorting, probability inputs and runtime failure semantics remain trusted; measured marginals need separate coverage guarantees outside an exactly enumerated distribution. No reliability amplification or risk-targeted acquisition is claimed from dependence alone. |
-| Acquire toward a jointly certified vote target | Proved under stated fresh-case hypotheses; empirically linked | `ensemble_miss` applies the default zero-loss bound to the entire vote error, including abstention; `ensemble_search_sound` reuses the staged confidence union bound, without any route-independence hypothesis. `retention.ensembles.EnsembleSearch` asks a supplied route acquirer up to declared counts and returns the first vote passing a fresh test. `retention.certification.loss_test` is shared with `CertifiedAcquirer`; bounded retention, early stopping, insufficient draws and exception-time label accounting are tested. Exhaustive small Boolean histories link its admission to `earlyTest_admits`. Tests distinguish abstention from a unanimous None payload and cover stopping, common-mode refusal, unavailable/wrong-output routes and durable confidence continuation. Conditional IID sampling, truthful agreement, typed route/runtime fidelity, fixed expert/resolver behavior and backend durability remain assumptions; no saved-certificate restoration or learned proposal policy is proved. Refusal is not cached as impossibility. |
+| Acquire toward a jointly certified vote target | Proved under stated fresh-case hypotheses; empirically linked | `ensemble_miss` applies the default zero-loss bound to the entire vote error, including abstention; `ensemble_search_sound` reuses the staged confidence union bound, without any route-independence hypothesis. `EnsembleSearches::searched` (`native/public/certified_votes.elisa`) asks a supplied route acquirer up to declared counts and returns the first vote passing a fresh test; an Elisa program gives routes and cases through the effect `Voting` (`tests/native/voting.elisa`), `SearchImages` saves a search, and `retention.ensembles.EnsembleSearch` holds one for Python callers. The rule of `LossTests` is shared with `CertifiedAcquirers`; bounded retention, early stopping, insufficient draws and exception-time label accounting are tested. Exhaustive small Boolean histories link its admission to `earlyTest_admits`. Tests distinguish abstention from a unanimous None payload and cover stopping, common-mode refusal, unavailable/wrong-output routes and durable confidence continuation. Conditional IID sampling, truthful agreement, typed route/runtime fidelity, fixed expert/resolver behavior and backend durability remain assumptions; no saved-certificate restoration or learned proposal policy is proved. Refusal is not cached as impossibility. |
 | Counterexamples inform later acquisition | Conditional progress proved; transport empirically linked | `EnsembleSearch(feedback=…)` emits one `VoteFailure` after a scored rejection, including the last stage; admission, insufficient data and execution/scoring exceptions emit no counterexample. The handler receives the failed vote, case and drawn count and may inform later proposals or searches. It cannot make old draws fresh; `ensemble_search_sound` still requires new conditional IID certification cases and fixed candidate behavior. `feedback_repair_progress` and `feedback_chain_bound` prove strict error-count progress only when the supplied learner removes the reported error without new errors. Tests check callback order, first-failure selection within a batch, no admission-data leakage, exception accounting, new draw identifiers and exhaustive finite-set progress. The benchmark supplies domain-specific simulator labels outside the core and audits regressions; inference of intermediate supervision, monotonicity of arbitrary fitters and persistent feedback retention remain open. |
-| Whole-candidate revision from endpoint feedback | Proved conditionally; empirically linked | `EnsembleSearch.revise` requests a fresh nonempty candidate family within each declared cap and supplies earlier closed-test failures. Repeated caps support same-size revisions. Both growth and revision use one `_search` path and the existing `ensemble_search_sound` confidence allocation; no old implementation is mutated or automatically published. `keyCorrection_outside` and `endpoint_correction_errors` prove pointwise preservation for a supplied injective key and truthful endpoint label, linked to the existing `learning.discovery.Corrected` interpreter by exhaustive finite tests. These hypotheses are not inferred for arbitrary features or noisy targets. Tests cover curriculum order, candidate caps, immutable incumbents and configurable export/kernel planning depth. `install`, `install_scopes` and `Kernel` now expose planning fuel separately from execution budget. Export result-cache identities include planning/execution configuration while artifact bindings remain stable; binding-level purity refutations still disable caching. Generic `cache_identity` overrides are tested against different routes selected at different fuel values. The benchmark uses the existing correction learner through an exported public interface, with no new intermediate supervision; initial pretraining remains supervised. Unrestricted repair-feature discovery, certificate persistence and automatic publication remain open. |
+| Whole-candidate revision from endpoint feedback | Proved conditionally; empirically linked | `EnsembleSearch.revise` requests a fresh nonempty candidate family within each declared cap and supplies earlier closed-test failures. Repeated caps support same-size revisions. Both growth and revision use one search, `VoteGrowth`, and the existing `ensemble_search_sound` confidence allocation; no old implementation is mutated or automatically published. `keyCorrection_outside` and `endpoint_correction_errors` prove pointwise preservation for a supplied injective key and truthful endpoint label, linked to the existing `learning.discovery.Corrected` interpreter by exhaustive finite tests. These hypotheses are not inferred for arbitrary features or noisy targets. Tests cover curriculum order, candidate caps, immutable incumbents and configurable export/kernel planning depth. `install`, `install_scopes` and `Kernel` now expose planning fuel separately from execution budget. Export result-cache identities include planning/execution configuration while artifact bindings remain stable; binding-level purity refutations still disable caching. Generic `cache_identity` overrides are tested against different routes selected at different fuel values. The benchmark uses the existing correction learner through an exported public interface, with no new intermediate supervision; initial pretraining remains supervised. Unrestricted repair-feature discovery, certificate persistence and automatic publication remain open. |
 | Remaining foundation guarantees | Open | Adaptive label efficiency, compression, shape-parametric refinement, semantic planning, arbitrary-policy preservation and distributed consistency require their own mechanism-level proofs and scaling curves. Existing numbered lemmas alone do not close these obligations. |
 
 
@@ -3965,13 +3944,13 @@ correctness of interactions between mechanisms.
 | [85.1–85.5](theory/memory/85-what-to-keep-resident.md) | `first_miss_without`, `later_used_misses_later` (85.1) and `resident_prefix_iff` (85.2) in `Memory/Keeping.lean` | `memory/keeping.py`: `Keeping`, `Recent`, `Guarded`, `Ahead`, `Groups`, `ReadTogether`, `hindsight`; asked by `memory/working.py`. `memory/replay.py`: `ResidencyReplay` runs the byte-budget replay in Elisa. `Groups.replay_into` runs §85.4 association replay in Elisa with differential coverage in `tests/memory/test_residency.py`. | Lean proves the first-miss result for one eviction and the inclusive byte threshold for a recency prefix. Store differential and standalone tests check the native replay. `tests/memory/test_keeping.py` checks the learning and prefetch interfaces. |
 | [86.1–86.4](theory/adapting/86-when-to-change-and-when-to-add.md) | `permission_le_need`, `need_after`, `need_passes`, `permission_stays_below` (86.1) in `Reliability/Need.lean` | `retention/plasticity.py`: `PlasticityField.need`, `asked`; `retention/reasons.py`: `reason`, `Cases`, `Due`; `choosing.Chooser.install` | 86.1 proved. 86.3's bound on noise is Hoeffding's, cited and checked by trial; the table of reasons and 86.4 are definitions |
 | [87.1–87.7](theory/exploring/87-what-to-explore-and-practise.md) | `shown_never_lowers` (87.1), `given_up_bounded` (87.2), `allowance_recovers` (87.3), `returns_few` (87.4), `refuted_stays` (87.5), `out_of_turn_costs` (87.6), `seldom_doubt_bounded`, `seldom_doubt_falls`, `stale_doubt_bounded`, `stale_doubt_grows` (87.7) in `Reliability/Exploring.lean` | `exploring/worth.py`: `Offer`, `Weighing`; `exploring/allowance.py`: `Exploring`, `Counts`; `exploring/practice.py`: `Practice`, `Windows`; `exploring/hypotheses.py`: `Hypotheses`; `exploring/wondering.py`: `Wondering`; `choosing.Chooser(exploring=)`; `native/choosing/exploring.elisa.inc`: `doubt`, `stale_doubt` | 87.1–87.3 and 87.5–87.7 proved; 87.7 over the reals, while `doubt` computes in binary64 and clamps to `[0, 1]`, and its agreement with `Chooser` is checked by test. Of 87.4 the count of returns is proved; that each thing is practised within `K·m` turns is argued and checked by test |
-| [88.1–88.6](theory/believing/88-competing-explanations.md) | `mixture_step`, `mixture_ge_member` (88.1), `share_sums`, `share_floor` (88.2), `odds_grow` (88.3) in `Reliability/Explanations.lean` | `evidence/explanations.py`: `Explanations`, `Explanation`, `Revision`, `OPEN` | 88.1–88.3 proved. 88.6 is the Bayes step of 88.1 applied to the explanations "all work" and "one is broken"; it is used by the external package `nca-beliefs` and checked by its tests |
-| [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8), `forecast_episode_surprise`, `linear_branch_mass`, `branch_choice_normalized`, `stochastic_branch_mass`, `horizon_loss_bounds`, `depth_audit_regret`, `observation_posterior_mass` in `Planning/Acting.lean` | `native/acting/`: `Looking`, `BranchPlans`, `ShownBeliefs`, `Ways`, `FollowedWays`, `Waypoints`; `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `ContingentModel`, `rollout`, `narrowed`; `native/branching.elisa.inc`: `BranchSearch::decide`, `BranchSearch::plan`, `BranchSearch::stochastic_plan`; `planner/foretelling.py`: `Foretelling`, `Forecast`, `ForecastBatch`; `native/forecasting.elisa.inc`: `Forecasting::score`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `HorizonBatch`, `AdaptivePlanner`, `hindsight`; `native/horizon.elisa.inc`: `AdaptiveHorizon::run`; `native/adaptive.elisa.inc`: `AdaptivePlanning::run`, `AdaptivePlanning::simulate` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
+| [88.1–88.6](theory/believing/88-competing-explanations.md) | `mixture_step`, `mixture_ge_member` (88.1), `share_sums`, `share_floor` (88.2), `odds_grow` (88.3) in `Reliability/Explanations.lean` | `native/public/competing_explanations.elisa`: `ExplanationBooks`, `ExplanationImages`; its handle `evidence/explanations.py`: `Explanations`, `Explanation`, `Revision`, `OPEN` | 88.1–88.3 proved. 88.6 is the Bayes step of 88.1 applied to the explanations "all work" and "one is broken"; it is used by the external package `nca-beliefs` and checked by its tests |
+| [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8), `forecast_episode_surprise`, `linear_branch_mass`, `branch_choice_normalized`, `stochastic_branch_mass`, `horizon_loss_bounds`, `depth_audit_regret`, `observation_posterior_mass` in `Planning/Acting.lean` | `native/acting/`: `Looking`, `BranchPlans`, `ShownBeliefs`, `Ways`, `FollowedWays`, `Waypoints`; `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `ContingentModel`, `rollout`, `narrowed`; `native/branching.elisa.inc`: `BranchSearch::decide`, `BranchSearch::plan`, `BranchSearch::stochastic_plan`; `planner/foretelling.py`: `Foretelling`, `Forecast`, `ForecastBatch`; `native/public/sealed_forecasts.elisa`: `Forecasting::score`, `ForecastBooks`, `ForecastImages`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `HorizonBatch`, `AdaptivePlanner`, `hindsight`; `native/horizon.elisa.inc`: `AdaptiveHorizon::run`; `native/adaptive.elisa.inc`: `AdaptivePlanning::run`, `AdaptivePlanning::simulate` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
 | [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5), `choice_bellman_step` in `Agency/Choice.lean` | `native/choice.elisa.inc`: `AgencyChoice::evaluate`; `native/acting/`: `Choices`, `Floors`, `Prospecting`; `planner/agency.py`: `ChoiceModel`, `meaningful_choice`, `Choice`, `Plans`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
 | [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `native/acting/watching.elisa.inc`: `Watchers`; `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
 | [93.1](theory/interface/93-manifests-in-expert-libraries.md) | `manifest_read_iff` (93.1), `manifest_lawful`, `manifest_refuses_version`, `read_eq_some_iff`, `versioned_refuses` in `Execution/Manifest.lean` | `native/abi/manifest.elisa`: `Manifests::written`, `Manifests::read`, `Manifests::checked`; `native/libraries/manifests.elisa.inc`: `LibraryManifests::written`; `native/manifests.py`: `read`, `decoded`, `discovered` | Proved of the model, whose words are unbounded; the writer checks that every text byte length and list count fits in four bytes before conversion. The reader borrows bounded slices of the input without pointer casts. The Elisa codec and the Python decoder are tested, not proved: `tests/interface/codec.elisa` round-trips manifests and checks every refusal of the reader and every condition of §93.3, and `tests/interface/test_manifests.py` reads libraries through the core. |
-| [93.5](theory/interface/93-manifests-in-expert-libraries.md) | `batch_congr`, `batch_fails` (93.5) in `Execution/Manifest.lean` | `native/choosing/routing.elisa.inc`: `Native::HostStep`, `Native::run_routed_controlled`, `Native::run_routed_hosted`, `stepped`, `reply_of`; `episodes.HostedExpert`; `choosing.NativeChooser.install`, `_host` | Proved of a batch as a fold that may fail, with the experts' steps behind `next`. The kernel is tested, not proved: `tests/native/test_native_choosing.py` runs eight seeds with Python twins of the test libraries standing for some of them and checks the same choices, answers, spending and saved state, a raising or lengthless step publishing nothing, and the cost charged on each asking. |
+| [93.5](theory/interface/93-manifests-in-expert-libraries.md) | `batch_congr`, `batch_fails` (93.5) in `Execution/Manifest.lean` | `native/choosing/routing.elisa.inc`: `ExpertSteps`, `Native::run_routed_controlled`, `CallerSteps`, `stepped`, `reply_of`; `episodes.HostedExpert`; `choosing.NativeChooser.install`, `_host` | Proved of a batch as a fold that may fail, with the experts' steps behind `next`. The kernel is tested, not proved: `tests/native/test_native_choosing.py` runs eight seeds with Python twins of the test libraries standing for some of them and checks the same choices, answers, spending and saved state, a raising or lengthless step publishing nothing, and the cost charged on each asking. |
 
 ### Additional theorem declarations
 
@@ -4134,7 +4113,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
 | `wayfinding.elisa` | `planner.dynamics`, `planner.waypoints`: shortest ways over predictions, ways through learned waypoints, and what is kept of the way followed |
 | `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight_into` extracts observed and censored waits. |
-| `page_journal.elisa` | `memory.PageJournal`: atomic durable frames, snapshot range reads and bounded point residency through the system SQLite library |
+| `old_stores.elisa` | `memory.legacy`: imports memory stores of the earlier format, SQLite databases of versions 1 to 4. It alone links with the system SQLite library, and is built only by name |
 | `acting.elisa` | `planner.agency`, `planner.wanting`, `planner.asked`, `planner.looking`: goals weighed by moves seen, finite-horizon worths, meaningful choice, floors with their price, and where to look. A world's functions are asked once for each question |
 | `adaptive.elisa` | `planner.horizon.AdaptivePlanner`: horizon selection, contingent search, audits and closed-loop simulation |
 | `homes.elisa` | `agents`, `catalog`: named agents, their locks, blobs, instances and hosts, packages added from an index, and the command `elisa-agent` |
@@ -4142,7 +4121,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
 | `digests.elisa` | `cache`: SHA-256 of a value by its content (§28.5) |
 | `foresight.elisa` | `planner.branching.Branching`: plans that branch on what is seen, over beliefs that the kernel holds |
-| `forecasting.elisa` | `planner.foretelling.ForecastBatch`: sealed fixed-share scoring for complete episodes |
+| `forecasting.elisa` | `planner.foretelling.ForecastBatch`, a handle of `SealedForecasts` in `public/sealed_forecasts.elisa`: sealed fixed-share scoring for complete episodes |
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
 | `planner.elisa` | `planner.route_planner.RoutePlanner`: shallow, stable, cheapest and undominated routes, one at a time or in batches, gaps, connectors, calls of a named module and requests that evidence allows, over a growing library; `planner.graph_witness.MapPlanner`: plans for `episodes.elisa` |
 | `planning.elisa` | `planner.inverse`: goals and preferences from observed moves; `planner.agency`: meaningful choice; `evidence.risk`: charges of routes |
@@ -4314,18 +4293,30 @@ The copy preserves store identity and has only one recovery root. Quiesce
 writers across copy and cutover, keep one authoritative copy and retain
 the old path until its snapshot readers finish.
 The public record store and indexed working memory use this native storage
-path. The legacy store and comparison journal use SQLite.
+path. A store that is given an SQLite file, the earlier format, refuses it as
+`RootError.EarlierFormat` (status 249 in C) and names the import.
 
-For explicit offline conversion use
-`nca.memory.legacy.import_sqlite(source, destination, workspace=private_path)`
-with three separate paths. Keep writers stopped through cutover. The optional
-importer verifies one read-only v4 snapshot, rejects unknown tables, and
-checks accounting, record digests, supersession and parent edges. Retry
-with the same paths to verify the committed prefix and continue. The owner
-retains the source and private staging directory for rollback and inspection.
-Publication uses exclusive compaction. Reopening an existing destination
-only verifies it. Directory admission counts expanded entries. Batch size
-limits page count, not bytes, so allow room for the largest batch.
+For explicit offline conversion, Elisa programs call `OldStores::imported`
+(`legacy/importing.elisa.inc`) and Python programs
+`nca.memory.legacy.import_sqlite(source, destination)`. Keep writers of the
+source stopped. `OldForms` shows the tables of versions 1 to 3 as those of
+version 4, in temporary views, so one reader serves all versions and the
+source is only read. Versions 1 and 2 held records alone, which come to one
+named channel; version 1 also needs the highest position it gave out. A
+version 3 channel takes the kind of its entries, and one that mixes records
+and pages is refused. The reader rejects unknown tables and checks accounting,
+record digests, supersession and parent edges. Pages at negative addresses
+have no place in the present format and are refused.
+
+The copy is staged beside the destination, under its name with `.importing`
+behind it, and published by exclusive compaction, which removes the stage. A
+retry verifies the committed prefix and continues. The new store's identity is
+derived from the fingerprint of what was imported. Importing the same file
+again verifies the destination; one that has the identity but was written to
+since is recognised and left alone, and any other file there is refused.
+Directory admission counts expanded entries. Batch size limits page count, not
+bytes, so allow room for the largest batch. `tests/memory/old_stores` keeps a
+file of each version with what its own code read from it.
 
 For a dedicated SQLite v4 runner store, use
 `nca.memory.legacy.import_sqlite_runner(source, destination, workspace=private_path, upgrade=tool)`.
@@ -4437,8 +4428,7 @@ accesses to raise `StoreConflict`. Local hits and pending reads may
 still be served without contacting storage. Reopen to observe the new
 generation and reconcile pending writes explicitly. The
 `indexed_working_steps` and `indexed_working_points` controls measure
-the packed public API. Passing the legacy `Store` selects SQLite.
-The original page journal still requires SQLite.
+the packed public API.
 
 `IndexedStore.records(read_effect=..., write_effect=..., channel=...)`
 opens an effect-checked `MemoryBackend` in the same file. Provision
@@ -4820,31 +4810,12 @@ The public `nca.memory.MemoryStore` and `nca.memory.record_store` create or reop
 native named store and expose its default `IndexedRecords` channel. Build
 `indexed_pages` first. Reopening requires the original shared capacity.
 The path suffix does not select the backend. A missing kernel fails
-explicitly. Use `nca.memory.sqlite.record_store` for legacy access,
-including certification of schema 1 cursors. Migrate a version 4 database
-to a separate indexed file before using the native factory. Use the
-`MemoryBackend` protocol for clients supporting both implementations.
+explicitly. Clients that take any store of records use the `MemoryBackend`
+protocol.
 
-The default extension build excludes the SQLite comparison journal.
-Build it separately with `python -m nca.native page_journal` before
-running the legacy journal tests or comparison workloads. It links the
-system SQLite library. Indexed working memory and records can run without
-Python's SQLite module. The legacy `nca.memory.store.Store`,
-`nca.memory.sqlite.MemoryStore` and SQLite migration tools still require it. Existing files are never converted implicitly
-by `IndexedStore`.
-
-For the SQLite journal, a host
-provisions a version 4 store, then submits one or more frames through
-`PageJournal.write` or `write_encoded`. The native writer opens one
-connection per batch. `PageJournal.read_into` fills caller-owned buffers
-with ranges and byte payloads from one committed snapshot. It opens a
-query-only connection so the system SQLite library can reopen a WAL
-store after other connections have closed. `PageJournal.read_cached_into`
-reads point addresses and reuses payload spans already staged for the same
-snapshot. Its least-recently-used directory is bounded by resident bytes
-and entries and discarded after the read. Row or byte overflow leaves
-both output buffers intact. The journal binding releases the GIL during
-execution. Keep borrowed buffers unchanged until the call returns.
+The default extension build leaves out `old_stores`, which links the system
+SQLite library. Nothing else in the package uses SQLite, and existing files are
+never converted implicitly.
 
 `WorkingMemory.advance_encoded` commits consecutive steps in one native
 transaction. Each step supplies a pair of signed 64-bit byte lengths per
@@ -4854,12 +4825,9 @@ the starting clock, expires unpinned pages at each step and checks the
 starting clock under the writer lock. The host publishes the final clock,
 expires notes and trims local history after commit. Use an open store at
 its provisioned path and flush pending writes before submitting a batch.
-The SQLite packed writers borrow input buffers and decode one frame at a
-time. Each frame owns a temporary region for its channel, page and name
-tables. SQLite copies bound values before that region is released.
-Batch writes bypass the resident cache and access log. Individual steps
-and decoded reads use Python for interactive cache management and
-codecs, with persistence handled by the selected backend.
+Batch writes bypass the resident cache and access log. The kernel also
+manages the cache for individual steps and decoded reads, and calls the
+host's codecs.
 
 `WorkingMemory.read_encoded_into` accepts signed 64-bit pairs of paged
 channel index and step in the same registration order. It reads at the
@@ -4885,8 +4853,7 @@ the actual read receipt and a cold residency report in budget order. Each
 simulation uses the remaining entry limit and the requested byte budget.
 Pending values participate as ordinary pages in replay. Fixed handles
 require the original receipt. Shared handles can follow newer commits at
-the same clock. Both reject clock drift before publishing output. Legacy
-SQLite journals support separate reads and replay only.
+the same clock. Both reject clock drift before publishing output.
 
 Numerical bounds rely on compiler, ABI and IEEE behavior stated in the relevant
 chapters and source docstrings. Differential tests provide implementation
@@ -4967,12 +4934,12 @@ with the commands above.
 | §82 rules learned by parts and exchanged | `NCA.parts_no_more_than_wholes`, `NCA.taken_part_right_on_held`, `NCA.challenges_bounded`, `NCA.unmet_not_mended`, `NCA.unmet_values_need_as_many_cases`, `NCA.amended_right_on_held`, `NCA.shared_rule_shown_sooner`, `NCA.belief_follows_record`, `NCA.shared_credit_is_one`, `NCA.more_believed_larger_share`, `NCA.taken_by_place_right_on_held`, `NCA.borne_out_less_believed_less`, `NCA.borne_out_as_most_unchanged`, `NCA.unseen_place_passes_belief`, `NCA.seen_place_draws_belief`, `NCA.taken_alone_no_worse`, `NCA.record_within_table_separates`, `NCA.place_votes_one`, `NCA.vote_unchanged_by_more_of_the_same`, `NCA.trust_sets_distance_from_guess`, `NCA.belief_anywhere_between`, `NCA.fitted_trust_no_worse`, `NCA.uncredited_part_keeps_start`, `NCA.credited_part_shares_more`, `NCA.part_share_floor`, `NCA.sign_apart_leaves_belief`, `NCA.sign_with_part_raises_belief`, `NCA.sign_weight_bounded`, `NCA.sign_that_decides_nothing_counts_nothing`, `NCA.held_case_multiplies`, `NCA.held_lead_overcome`, `NCA.held_part_foretold_better`, `NCA.added_credit_keeps_lead`, `NCA.sign_factor_between`, `NCA.sign_holding_nothing_leans`, `NCA.hold_chance_rises_with_evidence`, `NCA.share_found_is_a_chance`, `NCA.counted_under_context_free_of_belief`, `NCA.expert_shares_sum_to_its_belief`, `NCA.offered_for_every_answer_favours_none`, `NCA.expert_credited_by_share_on_the_answer`, `NCA.lone_part_belief_is_its_chance`, `NCA.sure_part_share_free_of_its_belief`, `NCA.belief_over_shared_part_unbounded`, `NCA.rival_shrinks_by_its_rate`, `NCA.rival_after_rounds`, `NCA.no_number_of_rounds_is_enough`, `NCA.settled_rounds_leave_little`, `NCA.rival_keeps_its_start`, `NCA.round_foretells_better`, `NCA.untold_apart_stays` | `nca.learning.exchange`: `ByParts` fits a rule for each place of an answer and one of whole answers and answers by the parts where they ask no more (82.1), `offer` takes a peer's `Part` only if it is right on all that is held, and then the one with most cases behind it, and gives back the cases it failed on (82.2), `challenged` and `exchange` send refused parts back until nothing is sent, every learner's part or, with `leading`, one part a place (82.3), `tell_apart` and `least_met` name what to ask of the world (82.5), a taken part that a later case contradicts is `Amended` (82.6), `Kept` holds rules that recur and gives the first that is right on a place's cases (82.7), `believed` and `offer` with `by` keep each peer's record and count its parts by it (82.8), `Proposed` learns how much each proposed way is believed by sharing a case's credit among the ways that wrote its value, and takes a peer's table place by place under the same check (82.9, 82.10), and with `chance` believes a way less at first for each time fewer the case at hand bore it out (82.11), and with `wider` draws belief at a place towards each wider place it lies in before anywhere (82.12), and `take` first judges a place's rows standing alone on the cases held there, and takes nothing of a table that failed at more of the judged places than it stood at (82.13), and with `trust` gives every place one vote anywhere and, given several trusts, keeps the one under which each group of places is best foretold by the others (82.14), and with `parts` believes a way at first by the credit of its parts (82.15); `nca.learning.signs.Signed` learns from cases and their answers which parts of a way go with which signs of a case, a part believed by its share times each shown sign's factor (82.16), the factor raised to how much the sign decides in the part's slot (82.17), or, where the sign holds one part of the slot in every case showing it, by the part's share times how much likelier it made each such answer in turn (82.18), the two mixed by the chance that the sign holds, with credit shared under leaning alone so that no hold is judged by beliefs it shaped (82.19), the hold chosen among several by what foretells cases set aside, the middle kept unless another is better by more than a standard error, and the first chance of holding taken on request as the share of signs found to hold (82.20), and a part given a context by `under` counted among the right ways of that context whatever the belief in them (82.21), and the ways of a case that share their leading parts believed together what those parts are, shared among them by their other parts, in sharing credit, in what a held part foretold and in answering, a part that does not lead being judged by the belief on the right ways were it sure (82.22), and a round of sharing past the first kept only where the answers of the cases held are foretold better for it (82.23); taking an answer apart, fitting a rule and counting its questions are an expert package's |
 | §83 which experts to ask | `NCA.unfitting_changes_nothing`, `NCA.installing_keeps_order`, `NCA.shortlist_gains_only_newest`, `NCA.shortlisted_if_few_score_more`, `NCA.some_confirms_iff`, `NCA.only_confirmer_found`, `NCA.mistakes_bounded` | `choosing/`; `tests/runtime/test_choosing.py` checks over random keys with many ties that installing an expert moves the others one place at most and that a shortlist gains only the new one, that every order finds the only expert that confirms at a cost of its place in the order, and that an expert which always confirms is passed over once it has failed. Lean's order inserts by score; the code sorts stably, and `NCA.native_order_is_asking_order` shows that the native chooser's heap order, higher chance per cost and then the earlier installed, is the same order. `tests/native/test_native_choosing.py` checks the native chooser against the Python one. 83.4 and 83.5 have no implementation. The learned description is external (`nca-recogniser`) and meets the assumptions of 83.6 only as far as it is measured to. |
 | §84 routers that call routers | `NCA.asked_before_is_likelier`, `NCA.asked_over_levels`, `NCA.likelier_for_its_cost_first` | `choosing/` (`Router`, `Choice`, `Chain`, and `NativeChooser` for native routers); `tests/native/test_native_choosing.py` checks the native search against `Choice`; `tests/runtime/test_choosing.py` checks the level bound on uniform-depth trees and a counterexample to using only target depth on uneven trees. It also checks that a wrong branch is left when something else is likelier, that routers leading to one another ask nothing twice, and that the likelier for its cost comes first. Lean's search is over a list of what waits; the code keeps a heap of branches. The stopping rule of 84.5 has no implementation: the thinking loop's budget ends a search. |
-| §64.10 one address wherever an entry lies | `NCA.Paged.read_after_moving_out`, `NCA.Paged.read_after_fetching`, `NCA.Paged.read_after_paging`, `NCA.Paged.moved_out_differs_from_forgotten`, `NCA.Paged.read_after_write` (`Execution/Paged.lean`) | `memory/working.py`, `memory/store.py`; `tests/memory/test_paging.py` compares a paged channel with one held in RAM over random reads, pins and releases at every retention limit and four resident budgets, and checks the budget, reopening, keys, the shared byte limit and the access log. Lean's store is a map; SQLite's faithfulness and crash recovery are assumed. |
-| §64.10 durable journal accounting | `NCA.chargePageFrame_spec`, `NCA.chargePageJournal_safe` (`Execution/Paged.lean`) | `PageJournal::write` opens an existing version 4 file and commits expiry, page writes, the shared balance and clock under one SQLite writer transaction. `tests/memory/test_page_journal.py` compares database state against the Python store and checks rollback on a late rejection. Lean covers the abstract charge and clock model. SQLite provides concurrency and durability. |
+| §64.10 one address wherever an entry lies | `NCA.Paged.read_after_moving_out`, `NCA.Paged.read_after_fetching`, `NCA.Paged.read_after_paging`, `NCA.Paged.moved_out_differs_from_forgotten`, `NCA.Paged.read_after_write` (`Execution/Paged.lean`) | `working_memory.elisa`, `storage/session.elisa.inc`; `tests/memory/test_paging.py` compares a paged channel with one held in RAM over random reads, pins and releases at every retention limit and four resident budgets, and checks the budget, reopening, keys, the shared byte limit and the access log. `tests/memory/test_native_memory.py` compares random runs with `WorkingMemoryReference`. Lean's store is a map; the filesystem's durability is assumed. |
+| §64.10 durable journal accounting | `NCA.chargePageFrame_spec`, `NCA.chargePageJournal_safe` (`Execution/Paged.lean`) | `IndexedPages::write_frame` commits expiry, page writes, the shared balance and clock under one published generation. `tests/memory/test_encoded_steps.py` compares packed frames and steps with the earlier Python store. Lean covers the abstract charge and clock model. The file lock and alternating roots provide concurrency and recovery. |
 | §64.10 indexed checkpoint retries | `NCA.Checkpoint.publication_identity`, `retryStart_spec`, `retry_unique` (`Execution/Paged.lean`) | `storage/recovery.elisa.inc` and `storage/checkpoint.elisa.inc`. Both predecessor forms fix store and generation. A retained snapshot also fixes the descriptor. Given the installed successor and payload length, admissible retries agree on transaction and append position. The model assumes validated descriptors, checked arithmetic and a stable read under lock. It does not prove payload equality or filesystem durability. `tests/memory/test_indexed.py` and `test_storage_roots.py` exercise orphan tails, stale writes and recovery. |
 | §64.10 private page histories | `NCA.PageEdit.lookup_append`, `lookup_retained`, `unpublished_unchanged`, `published_retained` (`Execution/Paged.lean`) | `PageBranches` in `storage/branches.elisa.inc`. Lean proves read stability for append and order-preserving copies of live ancestry, plus successful publication semantics. Complete roots, faithful copying, validated selection and atomic publication are assumptions. The standalone storage tests exercise remapping, stale handles and selected writes. |
-| §64.10 snapshot range reads | `NCA.readPageRange_spec`, `NCA.readPageRange_order` (`Execution/Paged.lean`) | `PageJournal::read_into` reads inclusive ranges against one SQLite snapshot, excluding expert records. Lean proves the abstract selection and order properties. The store differential and standalone tests check the concrete reader, including output-capacity failure and visibility of committed data. |
-| §64.10 working snapshot reads | `NCA.visiblePage_age`, `NCA.workingPage_pending`, `NCA.workingPage_other` (`Execution/Paged.lean`) | Lean relates the cutoff to age and confines pending overrides to the current step. Journal tests compare `PageJournal::read_working_into` with individual working-memory reads. |
+| §64.10 snapshot range reads | `NCA.readPageRange_spec`, `NCA.readPageRange_order` (`Execution/Paged.lean`) | `IndexedPages` reads inclusive ranges of a named channel from one locked snapshot, excluding records. Lean proves the abstract selection and order properties. `tests/memory/test_legacy.py` compares ranges and keys with the earlier Python store. |
+| §64.10 working snapshot reads | `NCA.visiblePage_age`, `NCA.workingPage_pending`, `NCA.workingPage_other` (`Execution/Paged.lean`) | Lean relates the cutoff to age and confines pending overrides to the current step. `tests/memory/test_encoded_steps.py` compares packed reads with individual working-memory reads. |
 | §64.10 consecutive working-memory steps | `NCA.consecutiveCharges_clock` (`Execution/Paged.lean`) | Each admitted step advances the abstract clock once. Differential tests compare live batched and individual commits, including empty steps, pins, retention, keys and late failures. |
 | §85.1 multiple victims | `NCA.eviction_fits`, `NCA.eviction_minimal` (`Memory/Keeping.lean`) | For a fixed victim order Lean proves feasibility and minimal prefix length. `tests/native/residency.elisa` checks the separate slot and score updates in `Hindsight::trim`. |
 | §85.2 lesson extraction | `NCA.waitRows_open`, `NCA.waitRows_bound`, `NCA.censored_wait_bound` (`Memory/Keeping.lean`) | Lean bounds the abstract per-page row count and censored wait. Differential and standalone residency tests check the concrete history, ordering and buffer writes. |
@@ -4982,7 +4949,7 @@ with the commands above.
 | §85 what to keep resident | `NCA.first_miss_without`, `NCA.later_used_misses_later` (`Memory/Keeping.lean`) | `memory/keeping.py`; `tests/memory/test_keeping.py` checks that no rule changes a read, that the fixed rule is least recently used, that a guarded rule is followed only where it misses less, groups, and the lessons of a log. Fitted rules live in packages. |
 | §86 when to change and when to add | `NCA.permission_le_need`, `NCA.need_after`, `NCA.need_passes`, `NCA.permission_stays_below` (`Reliability/Need.lean`) | `retention/plasticity.py`, `retention/reasons.py`; `tests/retention/test_plasticity.py`, `tests/retention/test_reasons.py` and `test_an_expert_installed_is_given_its_place`. Making an expert, judging what is familiar and trying other experts are the host's. |
 | §87 what to explore and practise | `NCA.shown_never_lowers`, `NCA.given_up_bounded`, `NCA.allowance_recovers`, `NCA.returns_few`, `NCA.refuted_stays`, `NCA.out_of_turn_costs`, `NCA.seldom_doubt_bounded`, `NCA.seldom_doubt_falls`, `NCA.stale_doubt_bounded`, `NCA.stale_doubt_grows` (`Reliability/Exploring.lean`) | `exploring/`: `Weighing` orders offers by one worth within a risk limit, `Exploring` pays gaps from an allowance and trusts signals by what they found, `Practice` follows progress and returns to what was set aside, `Hypotheses` keeps what was shown apart from what was proposed in a store channel, `Wondering` is a concept that answers from them or has the kernel make a test; `choosing.Chooser(exploring=)` asks one expert out of its turn within the allowance and credits it in `judge`, and `NativeChooser.explore` does the same in Elisa (`src/nca/native/choosing/exploring.elisa.inc`); `tests/exploring/test_exploring.py`, the two out-of-turn tests in `tests/runtime/test_choosing.py`, and the exploring seeds of `tests/native/test_native_choosing.py`. The estimates of usefulness, knowledge, cost and risk, the signals, the scores and the maker of hypotheses are the host's. |
-| §88 competing explanations | `NCA.mixture_step`, `NCA.mixture_ge_member`, `NCA.share_sums`, `NCA.share_floor`, `NCA.odds_grow` (`Reliability/Explanations.lean`) | `evidence/explanations.py`: `Explanations` weighs named explanations against an open "none of these" in the log domain, shares a fixed part of the weight before each observation, takes in a newcomer at a share of the open weight and scores it only on what follows, drops the lightest past `room`, records each change of the best as a `Revision`, and reports the surprise; `tests/evidence/test_explanations.py`. What the explanations are, and the open likelihood, are the host's; `nca-beliefs` keeps beliefs about things, places and senses with it. |
+| §88 competing explanations | `NCA.mixture_step`, `NCA.mixture_ge_member`, `NCA.share_sums`, `NCA.share_floor`, `NCA.odds_grow` (`Reliability/Explanations.lean`) | `native/public/competing_explanations.elisa`: `ExplanationBooks`, `ExplanationImages`; its handle `evidence/explanations.py`: `Explanations` weighs named explanations against an open "none of these" in the log domain, shares a fixed part of the weight before each observation, takes in a newcomer at a share of the open weight and scores it only on what follows, drops the lightest past `room`, records each change of the best as a `Revision`, and reports the surprise; `tests/evidence/test_explanations.py`. What the explanations are, and the open likelihood, are the host's; `nca-beliefs` keeps beliefs about things, places and senses with it. |
 | §89 acting on what is believed | `NCA.look_never_lowers`, `NCA.look_worthless`, `NCA.branch_never_worse`, `NCA.log_score_proper`, `NCA.forecast_after_scores_most`, `NCA.legs_cost_less`, `NCA.estimates_lose_little`, `NCA.rollout_improves` (`Planning/Acting.lean`) | The rules are in `native/acting/` and Python passes the host's functions on. `planner/looking.py` takes a look only where it adds to acting more than it costs, with `evidence.expected_test_gain`; `planner/branching.py` plans over a belief in worlds and states, branching on what is seen, with a discount, and values the horizon by the `rollout` of a simple policy where the host gives one; `planner/foretelling.py` seals forecasts before acting and weighs models by them as §88 explanations; `planner/waypoints.py` learns waypoints with the steps left from them and plans legs best-first, doubling a leg that finds nothing; `planner/horizon.py` learns in hindsight what each depth loses in each context; `tests/planner/test_acting.py`. Worlds, looks, values, models, contexts and costs are the host's; the external package `nca-controls` finds unfamiliar controls with them. `tests/planner/test_foresight_kernel.py`, `test_wayfinding_kernel.py` and `test_acting_kernel.py` compare the kernels with the Python they replaced. |
 | §90 meaningful choice | `NCA.average_at_most_best`, `NCA.parts_ordered`, `NCA.no_choice_no_worth`, `NCA.more_choices_add_nothing`, `NCA.floored_unbeaten`, `NCA.price_chooses_same` (`Agency/Choice.lean`) | `planner/agency.py` measures an entity's choice in five parts from three host models (the world as it is with others idle, with others acting, and as the entity believes it) by finite-horizon planning in one model judged in another, and chooses among actions by the greatest total that keeps every floor; `priced` gives the floors a price for the value of information of `planner/looking.py`; `tests/planner/test_agency.py`. Entities, goals, models, defaults and floors are the host's; the external package `nca-agency` uses them in rooms shared by several entities. |
 | §91 watching, doing, and what would have been | `NCA.watching_is_doing`, `NCA.watching_cannot_tell_direction`, `NCA.unchanged_is_what_was`, `NCA.doing_does_not_settle` (`Causes/Rungs.lean`) | `evidence/causes.py` answers watching and doing (`Causal.chances`) and what would have been (`Causal.would_have`) on a finite causal model by enumerating its noises, and weighs competing structures by rows watched or made with the score-equivalent Dirichlet prior, choosing the setting that is expected to tell most with `expected_test_gain` (`Structures.telling`); `tests/evidence/test_causes.py`. Variables, values, mechanisms and candidate structures are the host's. |

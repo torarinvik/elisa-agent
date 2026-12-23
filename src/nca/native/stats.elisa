@@ -34,13 +34,18 @@ export pymodule stats:
     fn vote_risk_dependent
     class Explanations = KeptExplanations
     fn open_explanations
+    fn open_even_explanations
+    fn explanation_numbers
     fn explanation_weights
     fn explanation_logs
     fn explanation_best
+    fn explanations_observed
+    fn explanations_surprise
+    fn explanation_revisions
     fn explanations_spread
     fn explanations_observe
+    fn explanations_miss
     fn explanations_propose
-    fn explanations_lightest
     fn explanations_drop
     fn trust_verifies
     fn signer_open

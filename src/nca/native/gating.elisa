@@ -3,12 +3,7 @@ What retained evidence says of proposals, for Python: routes, records, keys and 
 """
 include "std:elisacore_runtime_prelude.elisa"
 include "./retention/kept_evidence.elisa.inc"
-include "./retention/pairing.elisa.inc"
 include "./retention/rewiring.elisa.inc"
-
-struct KeptPairing:
-    memory: owned region
-    state: mutable Pairing @memory
 
 # The records are names here.
 def merge_evaluations(routes: view[i64], ends: view[i64], records: darray[sview], right: view[u8], count: usize, standing: view[i64], capacity: i64) -> RouteCases error[GateError] can[Memory.Allocate, Abort.Panic]:
@@ -26,31 +21,12 @@ def compare_outcomes(earlier: view[u8], later: view[u8]) -> darray[i64] error[Ga
 def mean_reports(keys: view[i64], reports: view[f64], refuted: view[u8]) -> darray[f64] error[GateError] can[Memory.Allocate, Abort.Panic]:
     try KeptEvidence::surprises(keys, reports, refuted)
 
-def open_pairing(keys: view[i64]) -> KeptPairing error[GateError] can[Memory.Allocate, Abort.Panic]:
-    raise GateError.Shape if any key in keys where key < 0 or key.usize() >= keys.len
-    region memory(4096)
-    KeptPairing{memory: move memory, state: Pairings::begun(keys)}
-
-# Tell whether the last two cases contradict each other, and get the two to compare next, or nothing at the end. The first
-# call has nothing to tell.
-def next_pair(kept: mutable KeptPairing&, contradicts: bool) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    Pairings::told(&kept.state, contradicts)
-    [] if Pairings::finished(&kept.state) else [kept.state.other, kept.state.case]
-
-# The contradicting pairs found so far, two cases for each.
-def pairs_found(kept: KeptPairing&) -> darray[i64] can[Memory.Allocate]:
-    kept.state.pairs[:].clone()
-
 def changed_nodes(nodes: view[i64], links: view[i64], root: i64, changed: view[u8]) -> darray[i64] error[RewiringError] can[Memory.Allocate, Abort.Panic]:
     try Rewiring::changed(nodes, links, root, changed)
 
 export pymodule gating:
-    class Pairs = KeptPairing
     fn merge_evaluations
     fn eviction_order
     fn compare_outcomes
     fn mean_reports
-    fn open_pairing
-    fn next_pair
-    fn pairs_found
     fn changed_nodes
