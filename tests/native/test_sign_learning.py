@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import random
 import sys
 from collections.abc import Callable, Hashable, Iterable
@@ -91,6 +93,48 @@ def test_a_part_does_not_inherit_the_share_of_one_that_was_forgotten(monkeypatch
     monkeypatch.setattr("nca.learning.signs._MOST_ASKED", 2)
     for seed in range(60):
         assert World(seed, Signed).run(settled) == World(seed, Reference).run(settled), seed
+
+
+def reopened(learner: Signed[Met]) -> Signed[Met]:
+    """The learner saved and opened again, which saves as it was saved."""
+    opened = copy.copy(learner)
+    assert opened._learner is not learner._learner
+    assert opened.__getstate__()["_learner"] == learner.__getstate__()["_learner"]
+    return opened
+
+
+def test_a_learner_that_was_saved_goes_on_as_if_it_had_not_been() -> None:
+    for seed in range(250):
+        assert World(seed, Signed).run(reopened) == World(seed, Signed).run(), seed
+
+
+def test_names_met_by_asking_alone_are_forgotten_after_saving_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nca.learning.signs._MOST_ASKED", 2)
+    for seed in range(60):
+        assert World(seed, Signed).run(reopened) == World(seed, Signed).run(), seed
+
+
+def test_a_damaged_learner_is_refused() -> None:
+    kernel, source, world = native.required("signs"), random.Random(5), World(9, Signed)
+    world.learner.learn([world.case() for _ in range(30)])
+    image = world.learner.__getstate__()["_learner"]
+    body = image[:-32]
+
+    def refused(damaged: bytes) -> bool:
+        try:
+            kernel.resumed(damaged)
+        except kernel.SavedLearnerError:
+            return True
+        return False
+
+    assert not refused(image) and refused(b"") and refused(body) and refused(image + b"\0") and refused(image[:-1] + bytes([image[-1] ^ 1]))
+    # Numbers that somebody else wrote, under the right digest: refused or read, and never a fault.
+    for _ in range(3000):
+        at = 8 * source.randrange(len(body) // 8)
+        number = source.choice((-1, 0, 1, 2, 7, 1 << 31, 1 << 62, -1 << 63))
+        changed = body[:at] + number.to_bytes(8, "little", signed=True) + body[at + 8:]
+        refused(changed + hashlib.sha256(changed).digest())
+    assert all(refused(body[:cut] + hashlib.sha256(body[:cut]).digest()) for cut in range(0, len(body), 97))
 
 
 def test_the_belief_in_each_way_offered_is_its_share_of_its_experts() -> None:

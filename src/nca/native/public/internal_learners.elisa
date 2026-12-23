@@ -1,0 +1,6 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Learners that public modules hand out, with the bytes that they are saved as.
+"""
+include "../signs/image.elisa.inc"
