@@ -2,7 +2,6 @@
 
 import math
 from array import array
-from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
@@ -20,12 +19,8 @@ SplitTieBreak = Callable[[Mapping[Hashable, int], Mapping[Hashable, int]], float
 
 def purity_tiebreak(left: Mapping[Hashable, int], right: Mapping[Hashable, int]) -> float:
     """Weighted child purity; labels are opaque and both children must be nonempty."""
-    return sum(count * count for count in left.values()) / sum(left.values()) + (
-        sum(count * count for count in right.values()) / sum(right.values()))
+    return float(native.required("intervals").cut_purity(array("q", left.values()), array("q", right.values())))
 
-
-# The most observations the kernel fits cuts for in one call (Partitions::MaxObservations).
-_MAX_NATIVE_OBSERVATIONS = 1 << 26
 
 # The spacing of FP64 numbers at one, the relative cutoff of least squares per row or column.
 _PRECISION = 2.220446049250313e-16
@@ -87,16 +82,47 @@ def midpoint_boundary(lower: float, upper: float) -> float:
     lower, upper = _observation(lower), _observation(upper)
     if not lower < upper:
         raise ValueError("boundary placement requires an increasing observed gap")
-    midpoint = lower / 2 + upper / 2
-    return midpoint if lower < midpoint <= upper else upper
+    return float(native.required("intervals").middle(lower, upper))
 
 
-def _placed_boundary(lower: float, upper: float,
-                     policy: Callable[[float, float], float] | None) -> float:
-    boundary = upper if policy is None else _observation(policy(lower, upper))
-    if not lower < boundary <= upper:
-        raise ValueError("placed boundary must stay inside the observed gap (lower, upper]")
-    return boundary
+# What the kernel's refusals mean.
+REFUSALS = {"Unmeasured": "numeric observations must be finite floats", "Unranked": "split tie score must be finite",
+             "Misplaced": "placed boundary must stay inside the observed gap (lower, upper]"}
+
+
+def _measured(measurement: Module, rows: Sequence[tuple[Any, ...]], labels: Sequence[Hashable]) -> array[float]:
+    """What an expert measures of each row."""
+    if len(rows) < 2 or len(rows) != len(labels):
+        raise ValueError("partition training needs at least two aligned observations")
+    contract, inputs = measurement.manifest.contract, tuple(map(tuple, rows))
+    if set(map(len, inputs)) != {len(contract.slots) + len(contract.inputs)}:
+        raise ValueError("rows must supply slot fillings followed by inputs")
+    kernel, values = native.required("intervals"), array("d", bytes(8 * len(rows)))
+    try:
+        kernel.measure_cases(values, (invoke_scoped, measurement, inputs, float))
+    except kernel.IntervalError as error:
+        raise ValueError(REFUSALS.get(error.variant, str(error))) from None
+    return values
+
+
+def _fitted(values: array[float], labels: Sequence[Hashable], most: int | None,
+            place: Callable[[float, float], float] | None, tie_break: SplitTieBreak | None
+            ) -> tuple[tuple[float, ...], list[Hashable]]:
+    """The boundaries of at most ``most`` intervals and the commonest label in each; without ``most`` of the one best cut."""
+    kernel = native.required("intervals")
+    numbers: dict[Hashable, int] = {}
+    places, limit = array("q", bytes(8 * len(values))), min(most or 2, len(values))
+    kernel.number_labels(list(labels), numbers, places)
+    boundaries, rows = array("d", bytes(8 * limit)), array("q", bytes(8 * limit))
+    ranking = 0 if tie_break is None else 1 if tie_break is purity_tiebreak else 2
+    placing = 0 if place is None else 1 if place is midpoint_boundary else 2
+    try:
+        count = (kernel.fit_intervals if most else kernel.fit_cut)(
+            values, places, len(numbers), ranking, placing, boundaries, rows,
+            (None, None, None, float, list(numbers), Counter, tie_break, place))
+    except kernel.IntervalError as error:
+        raise ValueError(REFUSALS.get(error.variant, str(error))) from None
+    return tuple(boundaries[:count - 1]), list(map(labels.__getitem__, rows[:count]))
 
 
 class PartitionEncoder:
@@ -132,60 +158,30 @@ def propose_partition(incumbent: Module, measurement: Module,
     Sorting costs O(n log n); modal-count scans also depend on label cardinality.
     No persistence, calibration or unrestricted feature discovery is claimed.
     """
-    ordered = _ordered(incumbent, measurement, rows, labels, encoding_cost, decoder_cost)
-    return _partition_from_ordered(incumbent, measurement, ordered, encoding_cost,
-                                   decoder_cost, place_boundary)
+    _check(incumbent, measurement, encoding_cost, decoder_cost)
+    return _partition(incumbent, measurement, _measured(measurement, rows, labels), labels, encoding_cost,
+                      decoder_cost, place_boundary)
 
 
-def _partition_from_ordered(incumbent: Module, measurement: Module,
-                            ordered: Sequence[tuple[float, Hashable]], encoding_cost: float,
-                            decoder_cost: float,
-                            place_boundary: Callable[[float, float], float] | None
-                            ) -> list[Proposal]:
-    """Build a proposal from validated observations sorted by measured value."""
-    best = _fitted_split(ordered, place_boundary)
-    if best is None:
+def _partition(incumbent: Module, measurement: Module, values: array[float], labels: Sequence[Hashable],
+               encoding_cost: float, decoder_cost: float,
+               place_boundary: Callable[[float, float], float] | None) -> list[Proposal]:
+    """The proposal of the best cut of what was measured, if there is one."""
+    boundaries, names = _fitted(values, labels, None, place_boundary, None)
+    if not boundaries:
         return []
-    boundary, lower_label, upper_label = best
-    encoder = PartitionEncoder(measurement, boundary, encoding_cost)
+    encoder = PartitionEncoder(measurement, boundaries[0], encoding_cost)
     decoder = Decoder(Contract((encoder.constructor.type(),), incumbent.manifest.contract.output),
-                      {0: lower_label, 1: upper_label}, lower_label, decoder_cost)
+                      dict(enumerate(names)), names[0], decoder_cost)
     return [Proposal(Decoded(encoder, decoder, incumbent.manifest.contract), (encoder.constructor,))]
 
 
-def _ordered(incumbent: Module, measurement: Module,
-             rows: Sequence[tuple[Any, ...]], labels: Sequence[Hashable],
-             encoding_cost: float, decoder_cost: float) -> list[tuple[float, Hashable]]:
-    if any(not math.isfinite(c) or c < 0 for c in (encoding_cost, decoder_cost)):
+def _check(incumbent: Module, measurement: Module, encoding_cost: float, decoder_cost: float) -> None:
+    if not all(math.isfinite(cost) and cost >= 0 for cost in (encoding_cost, decoder_cost)):
         raise ValueError("declared costs must be finite and nonnegative")
     contract = incumbent.manifest.contract
     if replace(measurement.manifest.contract, output=contract.output) != contract:
         raise ValueError("measurement must preserve inputs, slots and relevance")
-    return _observations(measurement, rows, labels)
-
-
-def _observations(measurement: Module, rows: Sequence[tuple[Any, ...]],
-                  labels: Sequence[Hashable]) -> list[tuple[float, Hashable]]:
-    if len(rows) < 2 or len(rows) != len(labels):
-        raise ValueError("partition training needs at least two aligned observations")
-    contract = measurement.manifest.contract
-    if any(len(row) != len(contract.slots) + len(contract.inputs) for row in rows):
-        raise ValueError("rows must supply slot fillings followed by inputs")
-    return sorted(((_observation(invoke_scoped(measurement, *row)), label)
-                      for row, label in zip(rows, labels, strict=True)), key=lambda item: item[0])
-
-
-def _fitted_split(ordered: Sequence[tuple[float, Hashable]],
-                  place_boundary: Callable[[float, float], float] | None,
-                  tie_break: SplitTieBreak | None = None) -> tuple[float, Hashable, Hashable] | None:
-    best, _ = _best_split(ordered, tie_break)
-    if best is None:
-        return None
-    boundary, lower_label, upper_label = best
-    if place_boundary is not None:
-        lower = next(value for value, _ in reversed(ordered) if value < boundary)
-        boundary = _placed_boundary(lower, boundary, place_boundary)
-    return boundary, lower_label, upper_label
 
 
 def fit_partition_encoder(measurement: Module, rows: Sequence[tuple[Any, ...]],
@@ -195,23 +191,8 @@ def fit_partition_encoder(measurement: Module, rows: Sequence[tuple[Any, ...]],
     """Fit only the representation; labels supervise fitting without becoming an output type."""
     if not math.isfinite(encoding_cost) or encoding_cost < 0:
         raise ValueError("encoding cost must be finite and nonnegative")
-    best = _fitted_split(_observations(measurement, rows, labels), place_boundary, tie_break)
-    return None if best is None else PartitionEncoder(measurement, best[0], encoding_cost)
-
-
-def _packed(ordered: Sequence[tuple[float, Hashable]]) -> tuple[array[float], array[int], list[Hashable]]:
-    """Ordered observations as the kernel reads them: the numbers, each label's index, and the labels."""
-    index: dict[Hashable, int] = {}
-    labels = array("q", [index.setdefault(label, len(index)) for _, label in ordered])
-    return array("d", [value for value, _ in ordered]), labels, list(index)
-
-
-def _kernel(tie_break: SplitTieBreak | None) -> Any | None:
-    """The episodes kernel where it fits cuts ranked this way: by nothing more, or by ``purity_tiebreak``."""
-    if tie_break is not None and tie_break is not purity_tiebreak:
-        return None
-    module = native.load("episodes")
-    return module if module is not None and hasattr(module, "fit_regions") else None
+    boundaries, _ = _fitted(_measured(measurement, rows, labels), labels, None, place_boundary, tie_break)
+    return PartitionEncoder(measurement, boundaries[0], encoding_cost) if boundaries else None
 
 
 def fit_intervals(values: array[float], labels: array[int], classes: int, starts: array[int],
@@ -222,57 +203,14 @@ def fit_intervals(values: array[float], labels: array[int], classes: int, starts
     interval begins and its commonest label, and returns how many there are. ``purity`` ranks equally accurate
     cuts as ``purity_tiebreak`` does.
     """
-    module = _kernel(None)
-    if module is None:
-        raise RuntimeError("fitting packed intervals requires a compiled episodes extension with fit_regions")
-    return int(module.fit_regions(values, labels, classes, purity, starts, commonest))
-
-
-def _best_split(ordered: Sequence[tuple[float, Hashable]],
-                tie_break: SplitTieBreak | None = None) -> tuple[
-        tuple[float, Hashable, Hashable] | None, int]:
-    """The best cut, fitted in Elisa (``Partitions``) unless a caller's own tie score must be asked."""
-    module = _kernel(tie_break)
-    if module is None or len(ordered) > _MAX_NATIVE_OBSERVATIONS:
-        return _best_split_reference(ordered, tie_break)
-    values, labels, names = _packed(ordered)
-    split = array("q", bytes(32))
-    module.fit_split(values, labels, len(names), tie_break is not None, split)
-    position, lower, upper, score = split
-    return (None if position == 0 else (values[position], names[lower], names[upper])), score
-
-
-def _best_split_reference(ordered: Sequence[tuple[float, Hashable]],
-                          tie_break: SplitTieBreak | None = None) -> tuple[
-        tuple[float, Hashable, Hashable] | None, int]:
-    left: Counter[Hashable] = Counter()
-    right = Counter(label for _, label in ordered)
-    best: tuple[float, Hashable, Hashable] | None = None
-    best_score, best_secondary = -1, 0.0
-    for i in range(1, len(ordered)):
-        label = ordered[i - 1][1]
-        left[label] += 1
-        right[label] -= 1
-        if not right[label]:
-            del right[label]
-        if ordered[i - 1][0] == ordered[i][0]:
-            continue
-        lower, upper = left.most_common(1)[0], right.most_common(1)[0]
-        score = lower[1] + upper[1]
-        secondary = 0.0 if tie_break is None else tie_break(left, right)
-        if not math.isfinite(secondary):
-            raise ValueError("split tie score must be finite")
-        if (score, secondary) > (best_score, best_secondary):
-            best, best_score = (ordered[i][0], lower[0], upper[0]), score
-            best_secondary = secondary
-    return best, best_score
+    return int(native.required("episodes").fit_regions(values, labels, classes, purity, starts, commonest))
 
 
 class RegionsEncoder:
     """Codes a learned, resource-bounded collection of scalar intervals."""
 
     def __init__(self, measurement: Module, boundaries: tuple[float, ...], cost: float) -> None:
-        self.measurement, self.boundaries = measurement, boundaries
+        self.measurement, self.boundaries, self._edges = measurement, boundaries, array("d", boundaries)
         self.constructor = Constructor("learned-numeric-regions", "1", 0,
             canonical({"source": measurement.manifest.contract.output, "boundaries": boundaries,
                        "meaning": "code is the count of boundaries at or below the observation"}).decode())
@@ -283,7 +221,8 @@ class RegionsEncoder:
                                 cost=measurement.manifest.cost + cost)
 
     def invoke(self, *inputs: Any) -> int:
-        return bisect_right(self.boundaries, _observation(invoke_scoped(self.measurement, *inputs)))
+        return int(native.required("intervals").interval_of(
+            self._edges, _observation(invoke_scoped(self.measurement, *inputs))))
 
 
 def propose_regions(incumbent: Module, measurement: Module,
@@ -301,58 +240,12 @@ def propose_regions(incumbent: Module, measurement: Module,
     """
     if type(max_regions) is not int or max_regions < 1:
         raise ValueError("maximum regions must be a positive integer")
-    ordered = _ordered(incumbent, measurement, rows, labels, encoding_cost, decoder_cost)
-    boundaries, table = _region_parameters(ordered, max_regions, place_boundary, tie_break)
+    _check(incumbent, measurement, encoding_cost, decoder_cost)
+    boundaries, names = _fitted(_measured(measurement, rows, labels), labels, max_regions, place_boundary, tie_break)
     encoder = RegionsEncoder(measurement, boundaries, encoding_cost)
     decoder = Decoder(Contract((encoder.constructor.type(),), incumbent.manifest.contract.output),
-                      table, table[0], decoder_cost)
+                      dict(enumerate(names)), names[0], decoder_cost)
     return [Proposal(Decoded(encoder, decoder, incumbent.manifest.contract), (encoder.constructor,))]
-
-
-def _region_parameters(ordered: Sequence[tuple[float, Hashable]], max_regions: int,
-                       place_boundary: Callable[[float, float], float] | None,
-                       tie_break: SplitTieBreak | None
-                       ) -> tuple[tuple[float, ...], dict[int, Hashable]]:
-    module = _kernel(tie_break)
-    if module is not None and len(ordered) <= _MAX_NATIVE_OBSERVATIONS:
-        packed, labels, names = _packed(ordered)
-        limit = min(max_regions, len(ordered))
-        starts, commonest = array("q", bytes(8 * limit)), array("q", bytes(8 * limit))
-        count = module.fit_regions(packed, labels, len(names), tie_break is not None, starts, commonest)
-        return (tuple(_placed_boundary(packed[start - 1], packed[start], place_boundary) for start in starts[1:count]),
-                {index: names[commonest[index]] for index in range(count)})
-    return _region_parameters_reference(ordered, max_regions, place_boundary, tie_break)
-
-
-def _region_parameters_reference(ordered: Sequence[tuple[float, Hashable]], max_regions: int,
-                                 place_boundary: Callable[[float, float], float] | None,
-                                 tie_break: SplitTieBreak | None
-                                 ) -> tuple[tuple[float, ...], dict[int, Hashable]]:
-    values = [value for value, _ in ordered]
-    regions = [(0, len(ordered))]
-    while len(regions) < max_regions:
-        chosen: tuple[int, int] | None = None
-        best_gain = -1
-        for index, (start, end) in enumerate(regions):
-            count = Counter(label for _, label in ordered[start:end])
-            if len(count) == 1:
-                continue
-            split, score = _best_split_reference(ordered[start:end], tie_break)
-            if split is not None:
-                gain = score - count.most_common(1)[0][1]
-                if gain > best_gain:
-                    chosen = index, bisect_left(values, split[0], start, end)
-                    best_gain = gain
-        if chosen is None:
-            break
-        index, middle = chosen
-        start, end = regions[index]
-        regions[index:index + 1] = [(start, middle), (middle, end)]
-    boundaries = tuple(_placed_boundary(values[start - 1], values[start], place_boundary)
-                       for start, _ in regions[1:])
-    table = {index: Counter(label for _, label in ordered[start:end]).most_common(1)[0][0]
-             for index, (start, end) in enumerate(regions)}
-    return boundaries, table
 
 
 def fit_regions_encoder(measurement: Module, rows: Sequence[tuple[Any, ...]],
@@ -364,6 +257,5 @@ def fit_regions_encoder(measurement: Module, rows: Sequence[tuple[Any, ...]],
         raise ValueError("maximum regions must be a positive integer")
     if not math.isfinite(encoding_cost) or encoding_cost < 0:
         raise ValueError("encoding cost must be finite and nonnegative")
-    boundaries, _ = _region_parameters(_observations(measurement, rows, labels), max_regions,
-                                       place_boundary, tie_break)
+    boundaries, _ = _fitted(_measured(measurement, rows, labels), labels, max_regions, place_boundary, tie_break)
     return RegionsEncoder(measurement, boundaries, encoding_cost)

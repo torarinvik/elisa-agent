@@ -1,0 +1,131 @@
+"""
+The C interface of causal models, from which the compiler also generates `elisa_agent_causes.h`: watching, doing, and
+what would have been (THEORY §91). It is part of the same library as `elisa_agent.elisa`, whose rules on ownership,
+errors, threads and compatibility hold here too, and whose `elisa_agent_status_text` describes these calls' statuses.
+An opened learner of structures takes one call at a time.
+
+Variables are numbered so that parents come before their children, and `domains` says how many values each has,
+numbered from 0.
+
+`causes_infer` answers questions of a model that is known. The parents of variable v end at `parent_ends[v]` in
+`parents`, and the chances of its own noise at `noise_ends[v]` in `noise`. `responses` tells what each variable
+becomes: one value for every choice of its parents' values, the last parent varying fastest, and then of its noise. A
+question is a row of 1 + 3 × variables numbers: the variable asked for, what was set in the world that was watched,
+what was seen there, and what is set in the world asked about, with -1 for nothing. `chances` receives a chance for
+each value of the variable asked for, question after question, and -1 for a value that cannot occur. Going through
+more than `most_cases` choices of noise is refused with 91, and evidence that cannot occur with 92.
+
+The `structures` calls weigh every graph without cycles in which no variable has more than `most_parents` parents, all
+alike at first, by rows of what was seen. In `structures_observe` a row holds every variable's value, or -1 - value
+where the variable was set, which says nothing of how it is made. `structures_weights` gives each graph's chance.
+`structures_telling` says for each row of `settings`, with -1 for a variable that is left alone, how much one more row
+made so is expected to tell of which graph holds, in nats. `structures_graphs` writes the graphs in the order of their
+weights: for each variable how many parents it has, and then which. `size` receives how many numbers that takes; where
+`graphs` is too small the call answers 7 and writes none.
+
+The `explanations` calls weigh any explanations of the caller's own, as `explanations.elisa.inc` says.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../evidence/structure_learner.elisa.inc"
+include "./explanations.elisa.inc"
+
+extern calloc(count: usize, size: usize) -> uintptr
+
+module CausesInterface:
+    private:
+        const Success: i32 = 0
+        const Small: i32 = 7
+        const Shape: i32 = 20
+
+        def status(reason: CausalError) -> i32:
+            match reason:
+                CausalError.InvalidGraph: 90
+                CausalError.InvalidCost: 23
+                CausalError.ResourceLimit: 91
+                CausalError.Unavailable: 92
+
+        def at(handle: uintptr) -> mutable StructureLearner& can[Unsafe.PointerCast]:
+            requires handle != 0
+            handle.cast[mutable StructureLearner&] can Unsafe.PointerCast
+
+        # Move a learner to memory of its own, which `close` gives back.
+        def settled(learner: StructureLearner, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            handle[0] <-
+                address = calloc(1, size_of(StructureLearner))
+                assert address != 0
+                _ =
+                    place: mutable StructureLearner& = at(address)
+                    place[0] <- move learner
+                address
+            Success
+
+        def dropped(learner: StructureLearner) -> void can[Memory.Release]:
+            destroy learner
+
+        def given(numbers: view[f64], output: mutable view[f64]) -> i32 can[Abort.Panic]:
+            return Shape if numbers.len != output.len
+            for place, number in numbers.enumerate() |output| -> Success:
+                output[place] <- number
+
+        # The records without their count, which comes first.
+        def listed(records: view[i64], graphs: mutable view[i64], size: mutable view[i64]) -> i32 can[Abort.Panic]:
+            size[0] <- records.len.i64() - 1
+            return Small if graphs.len + 1 < records.len
+            for place, number in records[1:].enumerate() |graphs| -> Success:
+                graphs[place] <- number
+
+    public:
+        def infer(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], questions: view[i64], most_cases: i64, chances: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            catch Causal::infer(domains, parent_ends, parents, noise_ends, noise, responses, questions, most_cases):
+                found: given(found[:], chances)
+                error reason: status(reason)
+
+        def open(domains: view[i64], most_parents: i64, most_graphs: i64, most_counts: i64, sample_size: f64, structures: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if structures.len != 1
+            catch StructureLearners::generated(domains, most_parents, most_graphs, most_counts, sample_size):
+                learner: settled(move learner, structures)
+                error reason: status(reason)
+
+        def count(structures: uintptr) -> i64 can[Unsafe.PointerCast]:
+            return 0 if structures == 0
+            StructureLearners::count(at(structures))
+
+        def graphs(domains: view[i64], most_parents: i64, most_graphs: i64, graphs: mutable view[i64], size: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if size.len != 1
+            catch CausalGraphs::enumerate(domains.len.i64(), most_parents, most_graphs):
+                records: listed(records[:], graphs, size)
+                error reason: status(reason)
+
+        def observe(structures: uintptr, rows: view[i64]) -> i32 can[StructureLearning::ObservationInput, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if structures == 0
+            catch (StructureLearners::observe(at(structures), rows)):
+                _: Success
+                error reason: status(reason)
+
+        def weights(structures: uintptr, weights: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if structures == 0
+            catch (StructureLearners::posterior(at(structures))):
+                found: given(found[:], weights)
+                error reason: status(reason)
+
+        def telling(structures: uintptr, settings: view[i64], most_outcomes: i64, gains: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if structures == 0
+            catch (StructureLearners::information(at(structures), settings, most_outcomes)):
+                found: given(found[:], gains)
+                error reason: status(reason)
+
+        def close(structures: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            return if structures == 0
+            region place_scope:
+                place: mutable StructureLearner& = at(structures)
+                dropped(move place[0])
+            free(structures.cast[heap void&] can Unsafe.PointerCast)
+
+export fn elisa_agent_causes_infer(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], questions: view[i64], most_cases: i64, chances: mutable view[f64]) -> i32 = CausesInterface::infer
+export fn elisa_agent_structures_open(domains: view[i64], most_parents: i64, most_graphs: i64, most_counts: i64, sample_size: f64, structures: mutable view[uintptr]) -> i32 = CausesInterface::open
+export fn elisa_agent_structures_count(structures: uintptr) -> i64 = CausesInterface::count
+export fn elisa_agent_structures_graphs(domains: view[i64], most_parents: i64, most_graphs: i64, graphs: mutable view[i64], size: mutable view[i64]) -> i32 = CausesInterface::graphs
+export fn elisa_agent_structures_observe(structures: uintptr, rows: view[i64]) -> i32 = CausesInterface::observe
+export fn elisa_agent_structures_weights(structures: uintptr, weights: mutable view[f64]) -> i32 = CausesInterface::weights
+export fn elisa_agent_structures_telling(structures: uintptr, settings: view[i64], most_outcomes: i64, gains: mutable view[f64]) -> i32 = CausesInterface::telling
+export fn elisa_agent_structures_close(structures: uintptr) -> void = CausesInterface::close

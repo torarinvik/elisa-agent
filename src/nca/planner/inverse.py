@@ -34,9 +34,7 @@ class InverseBatch(Generic[S, A]):
     def __init__(self, actions: Sequence[A], model: Model[S, A], features: Callable[[S], Sequence[float]],
                  paths: Sequence[tuple[Sequence[S], Sequence[A]]], width: int, spread: float,
                  *, query: tuple[S, int] | None = None) -> None:
-        kernel = native.load("planning")
-        if kernel is None:
-            raise RuntimeError("inverse planning requires the native planning extension")
+        kernel = native.required("planning")
         self._kernel = kernel
         self._spread = spread
         self._width = width
@@ -147,9 +145,7 @@ class GoalBatch(Generic[G, S, A]):
     def __init__(self, goals: Mapping[G, float], actions: Sequence[A], model: Model[S, A],
                  value: Callable[[G, S], float], events: Sequence[tuple[S, A, int]],
                  sureness: float, along: bool) -> None:
-        kernel = native.load("planning")
-        if kernel is None:
-            raise RuntimeError("batch goal inference requires the native planning extension")
+        kernel = native.required("planning")
         self._kernel = kernel
         records = tuple(events)
         self._keys = tuple(goals)

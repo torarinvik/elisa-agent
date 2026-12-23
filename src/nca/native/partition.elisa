@@ -1,22 +1,21 @@
-# Incremental selected/alternative path partitions for weighted automata.
-# Every table row describes the prefixes before the corresponding input row.
-include "./decoding_parts/log_weights.elisa.inc"
-include "./decoding_parts/errors.elisa.inc"
-include "./decoding_parts/formats.elisa.inc"
-include "./decoding_parts/selections.elisa.inc"
-include "./decoding_parts/cursors.elisa.inc"
-include "./decoding_parts/automata.elisa.inc"
-include "./decoding_parts/partitions.elisa.inc"
+# The weights of one sequence and of all others under a weighted automaton, summed anew from the first position that
+# changed (THEORY §27.2). The handle keeps the automaton, the last rows and the sums before each position.
+include "./decoding_parts/library.elisa.inc"
 
-# Mutates rows after `start`; the caller must supply a valid prefix at `start`.
-# Empty output signals arithmetic failure; otherwise returns selected and other log mass.
-def update(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], prior: view[f64], final: view[f64], selected: view[i64], alternatives: mutable view[f64], bounds: mutable view[i64], matched_states: mutable view[i64], matched_weights: mutable view[f64], start: i64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    summed: PartitionWeights =
-        automaton = Automaton{alphabet: alphabet, transitions: transitions, weights: prior, final: final, start: 0}
-        tables = PartitionTables{others: alternatives, bounds: bounds, states: matched_states, weights: matched_weights}
-        get IncrementalPartition::updated(ReadRows{weights: log_probs, alphabet: alphabet}, automaton, selected, tables, start) else return []
-    [summed.chosen, summed.others]
+# The caller has checked the automaton.
+def kept_partition(alphabet: view[i64], transitions: view[i64], log_weights: view[f64], final: view[f64], start: i64) -> KeptPartition error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    raise DecodingError.Shape if transitions.len != final.len * alphabet.len or log_weights.len != transitions.len
+    KeptPartitions::opened(Automaton{alphabet: alphabet, transitions: transitions, weights: log_weights, final: final, start: start})
+
+# Writes the log weight of the sequence and that of all others, and answers from which position they were summed.
+def split(kept: mutable KeptPartition&, log_weights: view[f64], selected: view[i64], weights: mutable view[f64]) -> i64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    raise DecodingError.Shape if weights.len != 2
+    found: PartitionWeights = try KeptPartitions::weights(kept, log_weights, selected)
+    weights[0] <- found.chosen
+    weights[1] <- found.others
+    kept.state.start
 
 export pymodule partition:
-    fn update
-    fn first_change = IncrementalPartition::first_change
+    class KeptPartition = KeptPartition
+    fn kept_partition
+    fn split

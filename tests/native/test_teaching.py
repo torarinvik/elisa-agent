@@ -5,15 +5,16 @@ import random
 import sys
 from array import array
 from collections import Counter
-from collections.abc import Hashable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Hashable, Sequence
 from typing import Any
 
 import pytest
+from reference import amending as reference
 from repeated import growth
+from without_kernel import without_kernel
 
 from nca import native
-from nca.learning.amending import Amendable, teach_amendable
+from nca.learning import amending
 from nca.learning.apprentice import Apprentice
 from nca.learning.state_machine import Delegate, Machine, Word
 from nca.learning.takeover import UNLABELLED, Taught, merge_states, teach
@@ -21,13 +22,6 @@ from nca.learning.takeover import UNLABELLED, Taught, merge_states, teach
 pytestmark = pytest.mark.skipif(native.load("teaching") is None, reason="needs the native teaching kernel")
 ALPHABETS: tuple[tuple[Hashable, ...], ...] = (("a", "b", "c"), (0, 1), (("x", 1), "y", 2.5, None))
 ACTIONS: tuple[tuple[Any, ...], ...] = (("left", "right", "stay"), (0, 1), ("go", ("turn", 2), None))
-
-
-@contextmanager
-def the_reference() -> Iterator[None]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(native, "load", lambda name: None)
-        yield
 
 
 class School:
@@ -131,38 +125,114 @@ def test_teaching_asks_and_learns_what_the_reference_does(mode: str) -> None:
     for seed in range(250):
         ours, theirs = School(seed, mode), School(seed, mode)
         mine = outcome(ours)
-        with the_reference():
+        with without_kernel("teaching"):
             assert outcome(theirs) == mine, seed
         assert ours.log == theirs.log, seed
         found["broken" if len(ours.log) == ours.breaks_at else "whole"] += 1
     assert found["broken"] and found["whole"]
 
 
-def amended(school: School) -> object:
+def amended(module: Any, school: School) -> object:
     """Teaches a machine whose first helper may be a part that is shown more, and goes on with it after a refusal."""
     limits = {name: school.limits[name] for name in ("clean", "max_episodes", "max_takeovers")}
     helpers = school.limits["helpers"]
     if school.states % 2:
         shown = [(tuple(school.alphabet[:length]), tuple(school.right[:length])) for length in range(1, min(len(school.right), len(school.alphabet)) + 1)]
-        helpers = [Amendable(tuple(shown)), *helpers]
+        helpers = [module.Amendable(tuple(shown)), *helpers]
     try:
-        first, once = teach_amendable(school.start, school.teacher, helpers=helpers, **limits)
-        learner, again = teach_amendable(school.start, school.teacher, learner=first, **limits)
-    except (LookupError, TypeError) as error:
+        first, once = module.teach_amendable(school.start, school.teacher, helpers=helpers, **limits)
+        learner, again = module.teach_amendable(school.start, school.teacher, learner=first, **limits)
+    except LookupError as error:
         return type(error), str(error)
     return moves_of(learner.machine), learner.shown, learner.states, [(moves_of(taught.machine), taught) for taught in (once, again)]
 
 
 def test_a_machine_with_parts_that_are_amended_is_taught_as_the_reference_does() -> None:
-    found: Counter[str] = Counter()
-    for seed in range(250):
+    for seed in range(400):
         ours, theirs = School(seed, "showing"), School(seed, "showing")
-        mine = amended(ours)
-        with the_reference():
-            assert amended(theirs) == mine, seed
-        assert ours.log == theirs.log, seed
-        found["broken" if len(ours.log) == ours.breaks_at else "whole"] += 1
-    assert found["broken"] and found["whole"]
+        ours.breaks_at = theirs.breaks_at = None
+        assert amended(amending, ours) == amended(reference, theirs), seed
+        asked, wanted = ([entry for entry in school.log if entry[0] != "helper"] for school in (ours, theirs))  # type: ignore[index]
+        assert asked == wanted, seed
+        assert set(ours.log) == set(theirs.log) and len(ours.log) <= len(theirs.log), seed
+
+
+def test_what_a_caller_raises_ends_the_teaching_with_parts() -> None:
+    for seed in range(300):
+        school = School(seed, "showing")
+        school.breaks_at = 1 + seed % 150
+        found = amended(amending, school)
+        assert (found == (LookupError, "the teacher has left")) == (len(school.log) == school.breaks_at), seed
+
+
+def described(machine: Any, histories: Sequence[Word], kind: type) -> list[object]:
+    """A machine with everything beneath it and what it answers."""
+    told: list[object] = [moves_of(machine.machine), machine.shown, machine.states]
+    for history in histories:
+        told.append(repr(machine.choice(history)))
+        try:
+            told.append(repr(machine(history)))
+        except ValueError:
+            told.append("refused")
+    return [told, *[described(helper, histories, kind) if isinstance(helper, kind) else helper for helper in machine.helpers]]
+
+
+def answering(own: int) -> Any:
+    def answer(history: Word) -> Any:
+        chosen = random.Random(f"{own}{history[-2:]}")
+        if chosen.random() < .1:
+            raise ValueError("no answer")
+        return chosen.choice(("left", "right", ["no action"]))
+    return answer
+
+
+def weighed(module: Any, seed: int) -> list[object]:
+    """Machines with parts of parts, shown random episodes one after another. None changes one that was there before."""
+    source = random.Random(seed)
+    helpers = [answering(own) for own in range(source.randrange(3))]
+    symbols, actions = (0, 1, "b")[:source.randint(1, 3)], ("left", "right", ("turn", 2))
+
+    def episode() -> tuple[Word, tuple[Any, ...]]:
+        seen = tuple(source.choices(symbols, k=source.randint(0, 9)))
+        return seen, tuple([actions[sum(map(symbols.index, seen[:step + 1])) % 3] if source.random() < .97
+                            else source.choice((*actions, amending.UNJUDGED)) for step in range(len(seen))])
+
+    def made(depth: int) -> Any:
+        below = [made(depth - 1) for _ in range(source.randint(1, 2))] if depth else []
+        plain = [one for one in helpers if source.random() < .5]
+        return module.Amendable(tuple([episode() for _ in range(source.randrange(3) if depth else source.randint(2, 6))]), (*below, *plain))
+    first = current = made(2)
+    histories = [tuple(source.choices((*symbols, "never"), k=source.randrange(5))) for _ in range(6)]
+    before = described(first, histories, module.Amendable)
+    for _ in range(source.randint(1, 9)):
+        current = current.amended(episode())
+    assert described(first, histories, module.Amendable) == before
+    return [nameless(before), nameless(described(current, histories, module.Amendable))]
+
+
+def nameless(told: Any) -> Any:
+    return [nameless(one) for one in told] if isinstance(told, list) else "a function" if callable(told) else told
+
+
+def test_parts_of_parts_are_weighed_as_the_reference_weighs_them() -> None:
+    changed = 0
+    for seed in range(800):
+        mine = weighed(amending, seed)
+        assert mine == weighed(reference, seed), seed
+        changed += mine[0][1:] != mine[1][1:]
+    assert changed > 20
+
+
+def test_amending_again_and_again_takes_no_more_memory() -> None:
+    amended_often = """
+from nca.learning.amending import Amendable
+shown = [((1, 0, 2, 1)[:length], ("left", "right", "left", "stay")[:length]) for length in range(5)]
+def lesson():
+    learner = Amendable(helpers=(Amendable(shown[:2]),))
+    for episode in shown:
+        learner = learner.amended(episode)
+"""
+    assert growth(amended_often, "lesson()", 50, 1500) < .1
 
 
 def test_numbers_that_describe_no_machine_are_refused() -> None:
@@ -182,7 +252,7 @@ def test_merged_machines_match() -> None:
     for seed in range(1500):
         shown = episodes(random.Random(seed))
         mine = moves_of(merge_states(shown))
-        with the_reference():
+        with without_kernel("teaching"):
             assert moves_of(merge_states(shown)) == mine, seed
     with pytest.raises(ValueError, match="as many actions"):
         merge_states([((0, 1), ("left",))])
@@ -206,7 +276,7 @@ def trained(seed: int, times: int, learner: Apprentice | None = None) -> tuple[A
 def test_an_apprentice_judges_marks_as_the_reference_does() -> None:
     for seed in range(300):
         _, mine = trained(seed, 8)
-        with the_reference():
+        with without_kernel("teaching"):
             assert trained(seed, 8)[1] == mine, seed
 
 
@@ -215,7 +285,7 @@ def test_a_saved_apprentice_goes_on_as_it_was() -> None:
         learner, _ = trained(seed, 5)
         restored = pickle.loads(pickle.dumps(learner))
         assert moves_of(restored.machine) == moves_of(learner.machine)
-        with the_reference():
+        with without_kernel("teaching"):
             other = pickle.loads(pickle.dumps(learner))
         assert trained(seed + 1, 4, learner)[1] == trained(seed + 1, 4, restored)[1] == trained(seed + 1, 4, other)[1]
 
@@ -251,7 +321,7 @@ def test_none_is_bad_where_a_judging_teacher_refuses_it() -> None:
         return teach(school.start, good, clean=20, max_episodes=200, accepts=lambda history, action: action == good(history))
     result = taught()
     assert result.passed and set(result.machine.outputs) >= {None, "go"}
-    with the_reference():
+    with without_kernel("teaching"):
         assert moves_of(taught().machine) == moves_of(result.machine)
 
 

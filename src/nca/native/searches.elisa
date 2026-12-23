@@ -2,7 +2,7 @@ include "./searches/proposals.elisa.inc"
 include "./searches/questions.elisa.inc"
 include "./searches/value_keys.elisa.inc"
 include "./searches/attempts.elisa.inc"
-include "./searches/subjects.elisa.inc"
+include "./searches/python_subjects.elisa.inc"
 
 # Asks a Python function, which gets the numbers for the length of the call, writes its reply into `reply` and may read
 # `counts`. What it raises ends the search.
@@ -40,10 +40,23 @@ def attempts_spent(shared: SharedBudget&) -> i64:
     shared.total
 
 # The hypothesis left or -1, how many labels were read and how many answers.
-def narrow_hypotheses(hypotheses: i64, cases: i64, function: fn(i64, i64) -> i64) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
-    can SubjectCaller with AskedSubjects(function):
+def narrow_hypotheses(hypotheses: i64, cases: i64, caller: py::Object) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
+    can SubjectCaller with AskedNarrowing(caller):
         found: Narrowed = try Subjects::narrowed(hypotheses, cases)
         return [found.hypothesis, found.labels, found.evaluations]
+
+# The hypotheses that agree with every case, and the inputs that they answer or are told apart by.
+def fit_hypotheses(ends: view[i64], cases: i64, kept_ends: mutable view[i64], evaluations: mutable view[i64], caller: py::Object) -> darray[i64] error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+    can AgreementCaller with AskedHypotheses(caller):
+        return try Agreements::fitted(ends, cases, kept_ends, evaluations)
+
+def ask_hypotheses(ends: view[i64], evaluations: mutable view[i64], caller: py::Object) -> void error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+    can AgreementCaller with AskedHypotheses(caller):
+        try Agreements::united(ends, evaluations)
+
+def choose_question(ends: view[i64], inputs: i64, evaluations: mutable view[i64], caller: py::Object) -> i64 error[AgreementError] can[Memory.Allocate, Abort.Panic]:
+    can AgreementCaller with AskedHypotheses(caller):
+        return try Agreements::question(ends, inputs, evaluations)
 
 def rank_learners(learners: i64, cases: i64, every: i64, scores: mutable view[i64], function: fn(i64, i64) -> i64) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
     can SubjectCaller with AskedSubjects(function):
@@ -61,6 +74,10 @@ export pymodule searches:
     class BehaviourClasses = BehaviourClasses
     fn behaviour_classes = Subjects::classes
     fn add_behaviour = Subjects::add
+    fn key_numbers = PythonSubjects::key_numbers
+    fn fit_hypotheses
+    fn ask_hypotheses
+    fn choose_question
     fn behaviour_of = Subjects::behaviour
     fn narrow_hypotheses
     fn rank_learners

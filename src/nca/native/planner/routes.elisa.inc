@@ -281,7 +281,7 @@ module RoutePlans:
                 ([number for number in nodes if not state.graph.varies[number]], [number for number in nodes if state.graph.varies[number]], nodes[nodes.len - 1])
             for row, length in rows.lengths.enumerate() |state, costs, charges: darray[f64] = []|:
                 _ = |state, charges|
-                    pricing: Pricing = Pricing{length: length, expected: rows.expected, compensated: rows.compensated, rates: costs[0:0]}
+                    pricing: Pricing = Pricing{length: length, expected: rows.expected, rates: costs[0:0]}
                     if row == 0 or length != rows.lengths[row - 1]:
                         raise PlannerError.Price if not priceable(&state.rules, pricing)
                         charges <- Prices::charges(&state.rules, pricing)

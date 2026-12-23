@@ -8,13 +8,12 @@ include "./graphs.elisa.inc"
 
 extern fabs(x: f64) -> f64
 
-# How plans are priced: the elements a sequence has, whether slots are called as often as expected or as at worst, and
-# whether sums make good what rounding loses. `rates` has each rule's error rate, or nothing to ask for the cheapest plan
-# alone. A rule whose rate is negative or not a number has an unknown one and is not used.
+# How plans are priced: the elements a sequence has, and whether slots are called as often as expected or as at worst.
+# `rates` has each rule's error rate, or nothing to ask for the cheapest plan alone. A rule whose rate is negative or not a
+# number has an unknown one and is not used.
 struct Pricing:
     length: i64
     expected: bool
-    compensated: bool
     rates: view[f64]
 
 # One request priced for each row of `masks`, which has a byte for each input in `optional`, zero where it is missing.
@@ -23,7 +22,6 @@ struct SubsetRows:
     masks: view[u8]
     lengths: view[i64]
     expected: bool
-    compensated: bool
 
 struct PricedPlan:
     plan: i64
@@ -74,18 +72,21 @@ module Prices:
                 first, stop = Rules::slots_of(rules, kind)
                 slots = (step(sum, charges[first + slot.i64()] * values[part]) for slot, part in parts[0:stop - first].enumerate() with sum: (whole: f64, dropped: f64) = (0.0, 0.0))
                 arguments = (step(sum, values[part]) for part in parts[stop - first:] with sum: (whole: f64, dropped: f64) = (0.0, 0.0))
-                own + rounded(slots, pricing.compensated) + rounded(arguments, pricing.compensated)
+                own + rounded(slots) + rounded(arguments)
 
     private:
-        # Sums as Python's `sum` gives them: where `compensated`, what rounding drops is kept and added last.
+        # What rounding drops from a sum is kept and added last. A plan's total then does not hang on the order of its
+        # parts, so that plans of the same parts cost the same and the first of them stays, and error bounds that differ
+        # by many powers of ten add up without losing the small ones.
         def step(sum: (whole: f64, dropped: f64), value: f64) -> (whole: f64, dropped: f64):
             next = sum.whole + value
             larger = sum.whole if fabs(sum.whole) >= fabs(value) else value
             smaller = value if fabs(sum.whole) >= fabs(value) else sum.whole
             (next, sum.dropped + ((larger - next) + smaller))
 
-        def rounded(sum: (whole: f64, dropped: f64), compensated: bool) -> f64:
-            sum.whole + sum.dropped if compensated and sum.dropped - sum.dropped == 0.0 else sum.whole
+        # The sum with what was dropped, or the sum alone where it left the range of the numbers.
+        def rounded(sum: (whole: f64, dropped: f64)) -> f64:
+            sum.whole + sum.dropped if sum.dropped - sum.dropped == 0.0 else sum.whole
 
 module NodePricing:
     private:

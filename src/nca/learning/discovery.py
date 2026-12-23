@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import math
-from collections import Counter, deque
+from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import combinations
+from functools import reduce
+from itertools import islice, repeat
+from operator import eq
 from typing import Any
 
 from nca import native
@@ -17,7 +19,6 @@ from nca.learning.evaluation import invoke_unary
 from nca.objects import (Constructor, Json, Primitive, Ref, Store, canonical,
                          contract_data, contract_from, digest)
 from nca.packages import install
-from nca.router import sign_probability
 from nca.value_codec import decode_value, encode_value
 
 
@@ -186,16 +187,21 @@ def joint_features(features: Sequence[Module], *, max_size: int, limit: int,
     if features and any(replace(f.manifest.contract, output=features[0].manifest.contract.output)
                         != features[0].manifest.contract for f in features):
         raise ValueError("joint features must share inputs, slots and relevance")
-    candidates = []
-    for size in range(1, min(max_size, len(features)) + 1):
-        for subset in combinations(features, size):
-            feature = subset[0]
-            for other in subset[1:]:
-                feature = JointFeature(feature, other, pair_cost)
-            candidates.append(feature)
-            if len(candidates) == limit:
-                return candidates
-    return candidates
+    # The length and the members of each subset.
+    listed = iter(native.required("discovery").list_subsets(len(features), min(max_size, len(features)), min(limit, _MOST)))
+    return [reduce(lambda left, right: JointFeature(left, right, pair_cost), map(features.__getitem__, islice(listed, size)))
+            for size in listed]
+
+
+_MOST = 1 << 62
+"""More than any count, for limits beyond the kernel's numbers."""
+
+
+def _answers(expert: Module, rows: Sequence[Sequence[Any]]) -> list[Any]:
+    """What an expert says of each row of inputs."""
+    answers: list[Any] = []
+    native.required("discovery").ask_expert(invoke_scoped, expert, tuple(map(tuple, rows)), answers)
+    return answers
 
 
 def propose_decoders(incumbent: Module, features: Sequence[Module],
@@ -225,7 +231,7 @@ def propose_decoders(incumbent: Module, features: Sequence[Module],
     proposals = []
     for feature in features:
         decoder = fit_decoder(Contract((feature.manifest.contract.output,), contract.output),
-                              tuple(invoke_scoped(feature, *row) for row in rows), labels,
+                              _answers(feature, rows), labels,
                               cost=decoder_cost)
         proposals.append(Proposal(Decoded(feature, decoder, contract)))
     return proposals
@@ -252,14 +258,8 @@ class FeatureTree:
         return self._state(*inputs).fallback
 
     def _state(self, *inputs: Any) -> _Decision:
-        node = self.root
-        while node.feature is not None:
-            key = invoke_scoped(self.features[node.feature], *inputs)
-            child = node.children.get(key)
-            if child is None:
-                return node
-            node = child
-        return node
+        return native.required("discovery").follow_tree(  # type: ignore[no-any-return]
+            invoke_scoped, self.features, self.root, inputs, ("feature", "children"))
 
 
 class TreeStateEncoder:
@@ -313,6 +313,18 @@ def factor_tree(tree: FeatureTree, *, encoding_cost: float, decoder_cost: float)
     return Proposal(Decoded(encoder, decoder, tree.manifest.contract), (constructor,))
 
 
+def _decisions(kernel: Any, grown: Any, labels: Sequence[Hashable], columns: Sequence[Sequence[Any]]) -> _Decision:
+    """The root of a tree that the kernel grew, whose cases have these labels and are so told apart by its features."""
+    rows = array("q", kernel.tree_nodes(grown))
+    nodes = [_Decision(labels[label], tuple(zip(map(labels.__getitem__, counts[::2]), counts[1::2], strict=True)),
+                       feature if feature >= 0 else None)
+             for feature, label, counts in zip(rows[::4], rows[2::4], map(kernel.node_counts, repeat(grown), range(len(rows) // 4)),
+                                               strict=True)]
+    for node, parent, place in zip(nodes[1:], rows[5::4], rows[7::4], strict=True):
+        nodes[parent].children[columns[rows[4 * parent]][place]] = node
+    return nodes[0]
+
+
 def train_tree(incumbent: Module, features: Sequence[Module],
                rows: Sequence[tuple[Any, ...]], labels: Sequence[Hashable], *,
                max_nodes: int, overhead_cost: float, lookahead: int = 1,
@@ -345,10 +357,13 @@ def train_tree(incumbent: Module, features: Sequence[Module],
     if lookahead > 1 and lookahead_budget is None:
         raise ValueError("lookahead above one needs an explicit work budget")
     contract = incumbent.manifest.contract
-    features, rows, labels = list(features), tuple(rows), tuple(labels)
+    features, rows, labels = list(features), tuple(map(tuple, rows)), tuple(labels)
     if any(len(row) != len(contract.slots) + len(contract.inputs) for row in rows):
         raise ValueError("rows must supply slot fillings followed by inputs")
-    def validate(feature: Module) -> None:
+    costs: list[float] = []
+    columns: list[list[Any]] = []
+
+    def admit(feature: Module) -> None:
         manifest = feature.manifest
         if replace(manifest.contract, output=contract.output) != contract:
             raise ValueError("features must preserve inputs, slots and relevance")
@@ -356,98 +371,41 @@ def train_tree(incumbent: Module, features: Sequence[Module],
                 not math.isfinite(c.fixed) or not math.isfinite(c.per_element)
                 or c.fixed < 0 or c.per_element < 0 for c in manifest.calls):
             raise ValueError("feature costs and slot counts must be finite and nonnegative")
+        costs.append(manifest.cost)
+        columns.append([])
+        numbers.append({})
+
+    def propose(cases: list[int]) -> int:
+        """Has features proposed for these cases, and says how many there are now."""
+        assert refine is not None
+        acquired = tuple(refine(tuple(map(rows.__getitem__, cases)), tuple(map(labels.__getitem__, cases))))
+        for feature in acquired:
+            admit(feature)
+        features.extend(acquired)
+        return len(features)
+
+    numbers: list[dict[Any, int]] = []
     for feature in features:
-        validate(feature)
-    values: list[Sequence[Any] | Mapping[int, Any]] = [
-        tuple(invoke_scoped(feature, *row) for row in rows) for feature in features]
-
-    def groups_for(indices: tuple[int, ...], feature: int) -> dict[Hashable, list[int]]:
-        groups: dict[Hashable, list[int]] = {}
-        for i in indices:
-            groups.setdefault(values[feature][i], []).append(i)
-        return groups
-
-    expanded, exhausted = 0, False
-    projections: dict[tuple[tuple[int, ...], tuple[int, ...], int], tuple[int, float]] = {}
-
-    def project(indices: tuple[int, ...], available: tuple[int, ...],
-                depth: int) -> tuple[int, float]:
-        nonlocal expanded, exhausted
-        key = indices, available, depth
-        if key in projections:
-            return projections[key]
-        modal = Counter(labels[i] for i in indices).most_common(1)[0][1]
-        best = modal, 0.0
-        if depth == 0 or modal == len(indices) or not available:
-            return best
-        if expanded >= (lookahead_budget or 0):
-            exhausted = True
-            return best
-        expanded += 1
-        for feature in available:
-            groups = groups_for(indices, feature)
-            if len(groups) < 2:
-                continue
-            others = tuple(f for f in available if f != feature)
-            children = [project(tuple(group), others, depth - 1) for group in groups.values()]
-            score = sum(child[0] for child in children)
-            effort = features[feature].manifest.cost * len(indices) + sum(c[1] for c in children)
-            if (score, -effort) > (best[0], -best[1]):
-                best = score, effort
-        projections[key] = best
-        return best
-
-    root_counts = Counter(labels)
-    root = _Decision(root_counts.most_common(1)[0][0], tuple(root_counts.items()))
-    pending = deque([(root, tuple(range(len(rows))), tuple(range(len(features))))])
-    remaining, used = max_nodes - 1, set()
-    while pending:
-        node, indices, available = pending.popleft()
-        if len({labels[i] for i in indices}) == 1 or remaining < 2:
-            continue
-        if refine is not None:
-            acquired = tuple(refine(tuple(rows[i] for i in indices),
-                                    tuple(labels[i] for i in indices)))
-            for feature in acquired:
-                validate(feature)
-            new_indices = tuple(range(len(features), len(features) + len(acquired)))
-            for feature in acquired:
-                values.append({i: invoke_scoped(feature, *rows[i]) for i in indices})
-            features.extend(acquired)
-            available += new_indices
-        best: tuple[int, dict[Hashable, list[int]]] | None = None
-        best_rank: tuple[int, float] = (-1, 0)
-        for feature in available:
-            groups = groups_for(indices, feature)
-            if not 1 < len(groups) <= remaining:
-                continue
-            others = tuple(f for f in available if f != feature)
-            children = [project(tuple(group), others, lookahead - 1) for group in groups.values()]
-            score = sum(child[0] for child in children)
-            effort = features[feature].manifest.cost * len(indices) + sum(c[1] for c in children)
-            rank = score, -effort
-            if rank > best_rank:
-                best, best_rank = (feature, groups), rank
-        if best is None:
-            continue
-        feature, groups = best
-        node.feature = feature
-        used.add(feature)
-        remaining -= len(groups)
-        for key, group in groups.items():
-            counts = Counter(labels[i] for i in group)
-            child = _Decision(counts.most_common(1)[0][0], tuple(counts.items()))
-            node.children[key] = child
-            pending.append((child, tuple(group), tuple(f for f in available if f != feature)))
-    manifests = [features[i].manifest for i in sorted(used)]
+        admit(feature)
+    kernel = native.required("discovery")
+    try:
+        grown = kernel.grow_tree(kernel.number_values(list(labels), {}), len(features), min(max_nodes, _MOST), min(lookahead, _MOST),
+                                 min(lookahead_budget or 0, _MOST), refine is not None,
+                                 (features, costs, rows, columns, numbers, invoke_scoped, propose))
+    except kernel.TreeError as error:
+        if error.variant != "Deep":
+            raise
+        raise RecursionError("splits follow on more of each other than can be looked ahead") from None
+    root = _decisions(kernel, grown, labels, columns)
+    manifests = [features[i].manifest for i in kernel.features_used(grown)]
     effects = (None if any(m.effects is None for m in manifests)
                else frozenset().union(*(m.effects for m in manifests)))
     manifest = Manifest("learned-feature-tree", "1", contract,
-                        cost=overhead_cost + sum(m.cost for m in manifests),
+                        cost=overhead_cost + kernel.tree_cost(grown),
                         calls=(_total_calls(manifests) if manifests else
                                tuple(Calls() for _ in contract.slots)), effects=effects)
-    return FeatureTree(features, root, manifest, projection_states=expanded,
-                       projection_exhausted=exhausted)
+    return FeatureTree(features, root, manifest, projection_states=kernel.tree_parts(grown),
+                       projection_exhausted=kernel.tree_exhausted(grown))
 
 
 class Corrected:
@@ -499,24 +457,16 @@ def propose_corrections(incumbent: Module, features: Sequence[Module],
         raise ValueError("rows must supply slot fillings followed by inputs")
     if any(replace(f.manifest.contract, output=contract.output) != contract for f in features):
         raise ValueError("features must preserve inputs, slots and relevance")
-    baseline = [invoke_scoped(incumbent, *row) == label for row, label in zip(rows, labels, strict=True)]
+    kernel = native.required("discovery")
+    right = bytes(map(bool, map(eq, _answers(incumbent, rows), labels)))
+    label_numbers: dict[Hashable, int] = {}
+    targets = kernel.number_values(list(labels), label_numbers)
     proposals = []
     for feature in features:
-        counts: dict[Hashable, Counter[Hashable]] = {}
-        successes: Counter[Hashable] = Counter()
-        protected: dict[Hashable, set[Hashable]] = {}
-        for row, label, correct in zip(rows, labels, baseline, strict=True):
-            key = invoke_scoped(feature, *row)
-            counts.setdefault(key, Counter())[label] += 1
-            successes[key] += int(correct)
-            if correct:
-                protected.setdefault(key, set()).add(label)
-        corrections = {}
-        for key, count in counts.items():
-            label, mass = count.most_common(1)[0]
-            if mass > successes[key] and (not preserve_successes or
-                                         protected.get(key, set()) <= {label}):
-                corrections[key] = label
+        keys: dict[Hashable, int] = {}
+        places = kernel.fit_corrections(kernel.number_values(_answers(feature, rows), keys), targets, right,
+                                        len(keys), len(label_numbers), preserve_successes)
+        corrections = {key: labels[place] for key, place in zip(keys, places, strict=True) if place >= 0}
         if corrections:
             proposals.append(Proposal(Corrected(incumbent, feature, corrections, correction_cost)))
     return proposals
@@ -550,20 +500,16 @@ def discover(incumbent: Module,
     for proposal in proposals:
         if proposal.expert.manifest.contract != incumbent.manifest.contract:
             raise ValueError("proposals must preserve the external contract")
-    held = tuple(zip(samples[half:], targets[half:], strict=True))
-    baseline = tuple(bool(correct(invoke_scoped(incumbent, *row), label)) for row, label in held)
-    trials = []
-    probabilities = []
-    for proposal in proposals:
-        outcomes = tuple(bool(correct(invoke_scoped(proposal.expert, *row), label)) for row, label in held)
-        probability = sign_probability(baseline, outcomes)
-        probabilities.append(probability)
-        trials.append(Trial(proposal, outcomes, float(probability),
-                            probability * len(proposals) < alpha))
-    accepted_indices = [i for i, trial in enumerate(trials) if trial.accepted]
-    chosen = (trials[min(accepted_indices, key=lambda i: probabilities[i])].proposal
-              if accepted_indices else None)
-    return Discovery(baseline, tuple(trials), chosen)
+    cases = len(samples) - half
+    outcomes = bytearray(cases * (len(proposals) + 1))
+    chances, accepted = array("d", bytes(8 * len(proposals))), bytearray(len(proposals))
+    # In the order in which the kernel reads it (`SelectingHeld`).
+    caller = ((incumbent, *[proposal.expert for proposal in proposals]), tuple(map(tuple, samples[half:])), targets[half:],
+              invoke_scoped, correct)
+    chosen = native.required("discovery").select_expert(cases, alpha, outcomes, chances, accepted, caller)
+    judged = [tuple(map(bool, outcomes[start:start + cases])) for start in range(0, len(outcomes), cases)]
+    return Discovery(judged[0], tuple(map(Trial, proposals, judged[1:], chances, map(bool, accepted))),
+                     proposals[chosen] if chosen >= 0 else None)
 
 
 def discover_packages(

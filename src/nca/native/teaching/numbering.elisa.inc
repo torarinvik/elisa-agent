@@ -4,14 +4,8 @@ ones the same, and the caller's function numbers those it does not hold.
 """
 include "./lessons.elisa.inc"
 include "./apprentices.elisa.inc"
+include "../credit/values.elisa.inc"
 
-extern PyErr_Occurred() -> py::Object?
-extern PySequence_Tuple(value: py::Object) -> py::Object?
-extern PyTuple_Size(value: py::Object) -> isize
-extern PyTuple_GetItem(value: py::Object, index: isize) -> py::Object?
-extern PyDict_GetItemWithError(value: py::Object, key: py::Object) -> py::Object?
-extern PyLong_AsLongLong(value: py::Object) -> i64
-extern Py_DecRef(value: py::Object) -> void
 
 # What the caller has numbered: the observations and the actions, and the functions that number another.
 struct NumberedValues:

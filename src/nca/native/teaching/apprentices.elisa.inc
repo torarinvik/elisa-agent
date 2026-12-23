@@ -218,6 +218,7 @@ module Apprentices:
             _ = |learner|
                 made: FinishedMachine = Merges::machine_of(&learner.tree)
                 Machines::replace(&learner.machine, &made)
+                destroy made
 
         # Learns from an episode the teacher took over. `actions` answered the observations of `seen`, the first `played` of
         # them the learner's own, and -1 stands for a step the teacher did not show. Unless the learner `asked`, the action

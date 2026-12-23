@@ -120,7 +120,7 @@ def map_price(planner: mutable RoutePlanner&) -> f64 error[PlannerError] can[Mem
     goal: Goal = |planner|
         try RoutePlans::requested(&planner.state, bytes_of("box[seq[a]] -> seq[b]")[:], 3, nothing[0:0])
     prices: darray[PricedPlan] = |planner|
-        try RoutePlans::priced(&planner.state, nothing[0:0], goal, Pricing{length: 4, expected: false, compensated: true, rates: costs[0:0]})
+        try RoutePlans::priced(&planner.state, nothing[0:0], goal, Pricing{length: 4, expected: false, rates: costs[0:0]})
     prices[0].cost if prices.count == 1 else -1.0
 
 # A map over a sequence that one expert makes, with a body that another completes, and what it costs.

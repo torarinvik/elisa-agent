@@ -25,8 +25,9 @@ which may be alike at a stride (§60.8).
 written beforehand, and ``moved`` offers a relation at every place that stands alike (§59).
 """
 
+from array import array
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
-from itertools import combinations, pairwise, permutations, product
+from itertools import combinations, islice, pairwise, permutations
 from math import log2
 from typing import Any
 
@@ -35,6 +36,10 @@ import numpy as np
 from nca import native
 
 Probe = tuple[Hashable, ...]
+_MOST = 1 << 62
+"""More than any count, for limits beyond the kernel's numbers."""
+_AT_ONCE = 64
+"""How many cuts are taken from the kernel in one call."""
 
 
 def value(slot: Hashable) -> Probe:
@@ -220,37 +225,9 @@ def continued(line: Sequence[Any], ways: Sequence[Way] = (STEPS,), strides: int 
     then the fewest steppings, then the earlier ways. Where no line is alike, the first way is followed down
     to a single step.
     """
-    def unwound(lasts: Sequence[tuple[Way, Any, int]], by: Any) -> Any:
-        for (_, lead), last, place in reversed(lasts):
-            by = lead(last, by, place)
-        return by
-
-    if not line:
-        return None
-    towers: list[tuple[list[Any], list[tuple[Way, Any, int]]]] = [(list(line), [])]
-    bottom = None
-    found: tuple[int, int, Any] | None = None
-    depth = 0
-    while towers and (found is None or found[:2] > (depth + 2, 1)):
-        depth += 1
-        below = []
-        for held, lasts in towers:
-            for way in ways:
-                steps = [way[0](first, second, place) for place, (first, second) in enumerate(pairwise(held), 1)]
-                if not steps or any(step is None for step in steps):
-                    continue
-                under = [*lasts, (way, held[-1], len(held))]
-                for stride in range(1, min(strides, len(steps) - 1) + 1):
-                    alike = all(step == back for back, step in zip(steps, steps[stride:], strict=False))
-                    if alike and (found is None or (depth + stride, stride) < found[:2]):
-                        found = (depth + stride, stride, unwound(under, steps[-stride]))
-                if len(steps) == 1 and bottom is None:
-                    bottom = unwound(under, steps[0])
-                below.append((steps, under))
-        towers = below
-    if found is not None:
-        return found[2]
-    return line[0] if bottom is None else bottom
+    values = list(line)
+    found = native.required("relations").continue_line(len(values), len(ways), min(strides, len(values)), (values, list(ways)))
+    return values[found] if found >= 0 else None
 
 
 def between(statements: Iterable[tuple[Hashable, Hashable, Hashable]], first: Hashable, last: Hashable, *,
@@ -263,22 +240,13 @@ def between(statements: Iterable[tuple[Hashable, Hashable, Hashable]], first: Ha
     where no statements join the names, and the empty word where the names are one. At most ``reach`` ways
     on from the first name are followed.
     """
-    joins: dict[Hashable, list[tuple[Hashable, tuple[Hashable, bool]]]] = {}
-    for label, one, two in statements:
-        joins.setdefault(one, []).append((two, (label, False)))
-        joins.setdefault(two, []).append((one, (label, True)))
-    found: list[tuple[tuple[Hashable, bool], ...]] = []
-    waiting: list[tuple[tuple[Hashable, ...], tuple[tuple[Hashable, bool], ...]]] = [((first,), ())]
-    for passed, word in waiting:
-        if len(found) >= most:
-            break
-        if passed[-1] == last:
-            found.append(word)
-            continue
-        for there, symbol in joins.get(passed[-1], ()):
-            if there not in passed and len(waiting) < reach:
-                waiting.append(((*passed, there), (*word, symbol)))
-    return found
+    if most < 1:
+        return []
+    names: dict[Hashable, int] = {}
+    labels, ones, twos = tuple(zip(*statements, strict=True)) or ((), (), ())
+    ends = [array("q", [names.setdefault(name, len(names)) for name in side]) for side in (ones, twos, (first, last))]
+    symbols = iter(native.required("relations").join_names(*ends[:2], *ends[2], min(most, _MOST), min(max(reach, 0), _MOST)))
+    return [tuple([(labels[symbol // 2], symbol % 2 == 1) for symbol in islice(symbols, size)]) for size in symbols]
 
 
 def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple[tuple[tuple[Hashable, ...], ...],
@@ -288,19 +256,13 @@ def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple
     Each is given as its whole lines, those without ``last``, and the slots left to stand before ``last`` in
     some order. Lines exchanged whole are one cut and given once.
     """
-    def parted(held: Sequence[Hashable]) -> Iterator[tuple[tuple[Hashable, ...], ...]]:
-        if not held:
-            yield ()
-            return
-        for others in combinations(held[1:], long - 1):
-            for tail in parted([slot for slot in held[1:] if slot not in others]):
-                yield ((held[0], *others), *tail)
-
-    rest = [slot for slot in slots if slot != last]
-    for spare in combinations(rest, long - 1):
-        for lines in parted([slot for slot in rest if slot not in spare]):
-            for ordered in product(*(permutations(line) for line in lines)):
-                yield ordered, spare
+    if long < 1:
+        raise ValueError("a line has at least one slot")
+    kernel = native.required("relations")
+    rest = tuple([slot for slot in slots if slot != last])
+    cutting = kernel.cutting(len(rest), long)
+    while kernel.next_cuts(cutting, rest, _AT_ONCE, found := []):
+        yield from found
 
 
 def melds(lines: Iterable[tuple[Hashable, Hashable, Hashable]]) -> tuple[Probe, ...]:

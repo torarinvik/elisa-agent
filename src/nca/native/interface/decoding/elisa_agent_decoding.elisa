@@ -1,0 +1,21 @@
+"""
+The C interface of the agent core's decoding, from which the compiler also generates `elisa_agent_decoding.h`.
+It is part of the same library as `elisa_agent.elisa`, whose rules on ownership, errors, threads and compatibility
+hold here too, and whose `elisa_agent_status_text` describes these calls' statuses. It is compiled on its own
+to keep builds short. A cursor, an automaton, a partition, a selection, a reader and a correction take one call at a time each; an automaton
+may be read by several at once.
+
+Weights. A sequence is read from rows of log weights, one row for each position and in it one for each entry of the
+alphabet, minus infinity where a class has no weight. No call wants them normalized unless it says so. Where a
+sum of large weights would lose precision, a call tries once more with the weights common to a row taken off, and
+answers 122 or 123 where that is not enough, rather than with what it cannot vouch for. Status 129 says that no
+sequence at all has any weight; it is an answer, not a failure.
+"""
+include "../../decoding_parts/library.elisa.inc"
+include "./decoding_statuses.elisa.inc"
+include "./terms.elisa.inc"
+include "./term_cursors.elisa.inc"
+include "./automata.elisa.inc"
+include "./selections.elisa.inc"
+include "./readings.elisa.inc"
+include "./rungs.elisa.inc"

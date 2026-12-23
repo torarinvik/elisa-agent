@@ -1,0 +1,29 @@
+"""Cutting a measured number into intervals by labels (THEORY §36.13, §36.14), for a Python caller that has the cases."""
+include "./intervals/python_cases.elisa.inc"
+
+# Writes what each case of the caller measures.
+def measure_cases(values: mutable view[f64], caller: py::Object) -> void error[IntervalError] can[Abort.Panic]:
+    can IntervalCaller with AskedIntervals(caller):
+        try Intervals::measure(values)
+
+def fit_cut(values: view[f64], labels: view[i64], classes: i64, ranking: i64, placing: i64, boundaries: mutable view[f64], rows: mutable view[i64], caller: py::Object) -> i64 error[IntervalError] can[Memory.Allocate, Abort.Panic]:
+    can IntervalCaller with AskedIntervals(caller):
+        return try Intervals::cut(values, labels, classes, (try Intervals::way(ranking, placing)), boundaries, rows)
+
+def fit_intervals(values: view[f64], labels: view[i64], classes: i64, ranking: i64, placing: i64, boundaries: mutable view[f64], rows: mutable view[i64], caller: py::Object) -> i64 error[IntervalError] can[Memory.Allocate, Abort.Panic]:
+    can IntervalCaller with AskedIntervals(caller):
+        return try Intervals::refined(values, labels, classes, (try Intervals::way(ranking, placing)), boundaries, rows)
+
+# Writes the numbers of a list of labels, equal ones alike, in the order in which they come first.
+def number_labels(labels: py::Object, numbers: py::Object, output: mutable view[i64]) -> void error[NumberingError] can[Abort.Panic]:
+    for at in 0..<output.len |output|:
+        output[at] <- try PythonValues::value_number((try PythonCalls::listed(labels, at.i64())), numbers, PyDict_Size(numbers).i64())
+
+export pymodule intervals:
+    fn measure_cases
+    fn number_labels
+    fn fit_cut
+    fn fit_intervals
+    fn cut_purity = Intervals::cut_purity
+    fn middle = Intervals::middle
+    fn interval_of = Intervals::interval_of

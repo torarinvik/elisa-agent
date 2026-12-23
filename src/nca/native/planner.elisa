@@ -56,8 +56,8 @@ def bound(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: 
     Route{run: Rules::count(&planner.state.rules), plan: plan, nodes: RoutePlans::described(&planner.state, plans[:])}
 
 # The cheapest plan, or with the rules' error rates every plan worth its cost.
-def priced(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], length: i64, expected: bool, compensated: bool, rates: view[f64]) -> Frontier error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
-    kept: darray[PricedPlan] = try RoutePlans::priced(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required), Pricing{length: length, expected: expected, compensated: compensated, rates: rates})
+def priced(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], length: i64, expected: bool, rates: view[f64]) -> Frontier error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    kept: darray[PricedPlan] = try RoutePlans::priced(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required), Pricing{length: length, expected: expected, rates: rates})
     plans: darray[i64] = [found.plan for found in kept]
     Frontier{plans: plans, costs: [found.cost for found in kept], risks: [found.risk for found in kept], nodes: RoutePlans::described(&planner.state, plans[:])}
 
@@ -137,8 +137,8 @@ struct PriceBatch:
 
 # The cheapest plan of each request for each length, or with a row of the rules' error rates for each length every plan
 # worth its cost, or the cheapest with at most `limit` for an error bound where that is not negative.
-def prices(planner: mutable RoutePlanner&, requests: view[u8], inputs: view[i64], fuel: i64, required: view[i64], required_ends: view[i64], lengths: view[i64], rates: view[f64], limit: f64, expected: bool, compensated: bool) -> PriceBatch error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
-    answers: PriceAnswers = get RouteBatches::priced(planner, RequestRows{text: requests, inputs: inputs, required: required, required_ends: required_ends, called: required[0:0], depth: fuel}, required[0:0], PriceQueries{lengths: lengths, rates: rates, limit: limit, expected: expected, compensated: compensated}) else raise PlannerError.Price
+def prices(planner: mutable RoutePlanner&, requests: view[u8], inputs: view[i64], fuel: i64, required: view[i64], required_ends: view[i64], lengths: view[i64], rates: view[f64], limit: f64, expected: bool) -> PriceBatch error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    answers: PriceAnswers = get RouteBatches::priced(planner, RequestRows{text: requests, inputs: inputs, required: required, required_ends: required_ends, called: required[0:0], depth: fuel}, required[0:0], PriceQueries{lengths: lengths, rates: rates, limit: limit, expected: expected}) else raise PlannerError.Price
     plans: darray[i64] = [found.plan for found in answers.plans]
     kept_prices(&answers, plans[:], RoutePlans::described(&planner.state, plans[:])[:])
 
@@ -177,10 +177,10 @@ def price_nodes(batch: PriceBatch&) -> view[i64]:
     batch.nodes
 
 # Prices one request for each row of `masks`, a byte for each input in `optional`, into `costs`.
-def subset_prices(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], optional: view[i64], masks: view[u8], lengths: view[i64], expected: bool, compensated: bool, costs: mutable view[f64]) -> void error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+def subset_prices(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], optional: view[i64], masks: view[u8], lengths: view[i64], expected: bool, costs: mutable view[f64]) -> void error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     counts: i64[1] = [inputs]
     ends: i64[1] = [required.len.i64()]
-    try RouteBatches::subsets(planner, RequestRows{text: request, inputs: counts[:], required: required, required_ends: ends[:], called: required[0:0], depth: fuel}, required[0:0], SubsetRows{optional: optional, masks: masks, lengths: lengths, expected: expected, compensated: compensated}, costs)
+    try RouteBatches::subsets(planner, RequestRows{text: request, inputs: counts[:], required: required, required_ends: ends[:], called: required[0:0], depth: fuel}, required[0:0], SubsetRows{optional: optional, masks: masks, lengths: lengths, expected: expected}, costs)
 
 # The plans of a batch as programs of the slotted runner. `calls` has the number of each rule's call, or -1.
 def programs(planner: mutable RoutePlanner&, batch: RouteBatch&, calls: view[i64]) -> ProgramBatch error[PlannerError] can[Memory.Allocate, Abort.Panic]:

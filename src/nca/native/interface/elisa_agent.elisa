@@ -56,8 +56,10 @@ the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
 its decoding of sequences and priors over them, `elisa_agent_causes.h` its
 causal models, `elisa_agent_choosing.h` which experts to ask in what order, and
 `elisa_agent_retention.h` what governs whether something may change; `elisa_agent_batches.h` runs routed batches
-that a store keeps, `elisa_agent_blocks.h` keeps blocks and vectors in folders, and
-`elisa_agent_searches.h` declares searches that ask their caller.
+that a store keeps, `elisa_agent_blocks.h` keeps blocks and vectors in folders,
+`elisa_agent_searches.h` declares searches that ask their caller, `elisa_agent_agreements.h` the choice
+among hypotheses by what they answer, and `elisa_agent_discovery.h` proposing experts from labelled cases
+and choosing among them.
 
 Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
 learner, until it is closed, and for expert libraries it has loaded,
@@ -93,19 +95,19 @@ include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
 include "./store_statuses.elisa.inc"
-include "./memory.elisa.inc"
-include "./records.elisa.inc"
-include "./statistics.elisa.inc"
-include "./judgement.elisa.inc"
-include "./evaluations.elisa.inc"
-include "./ladder.elisa.inc"
-include "./asking.elisa.inc"
+include "./storage/memory.elisa.inc"
+include "./storage/records.elisa.inc"
+include "./evidence/statistics.elisa.inc"
+include "./evidence/judgement.elisa.inc"
+include "./evidence/evaluations.elisa.inc"
+include "./evidence/ladder.elisa.inc"
+include "./evidence/asking.elisa.inc"
 include "../packages/interface.elisa.inc"
-include "./learner.elisa.inc"
-include "./inquiry.elisa.inc"
-include "./programs.elisa.inc"
-include "./loop.elisa.inc"
-include "./routes.elisa.inc"
+include "./learning/learner.elisa.inc"
+include "./learning/inquiry.elisa.inc"
+include "./learning/programs.elisa.inc"
+include "./running/loop.elisa.inc"
+include "./running/routes.elisa.inc"
 
 module AgentInterface:
     private:
@@ -249,6 +251,18 @@ module AgentInterface:
                 202: "the caller ended the search, or answered what was not asked"
                 203: "the questions do not fit within the limit"
                 207: "an attempt reports less than it had spent, more than it was allowed, or without being asked"
+                208: "no machine fits, or none was found within the limits"
+                209: "no hypothesis of a family agrees with what was observed"
+                210: "hypotheses that agree with all that was observed answer differently"
+                211: "splits follow on more of each other than can be looked ahead"
+                212: "what a case measures or where a boundary is put is no finite number"
+                213: "how a cut is liked is no finite number"
+                214: "a boundary is outside the gap that it divides"
+                215: "a proposed expert cannot stand in for the one in use"
+                216: "what an expert costs is not finite and nonnegative"
+                217: "a learned measurement does not take what the expert in use does"
+                218: "the score of a rule is no finite number"
+                219: "a mean or a distance of prototypes is no finite number"
                 240: "no invocation is left to the run"
                 241: "what is left to the run does not pay for the expert"
                 242: "the plan reads an input that is not there"
@@ -257,6 +271,30 @@ module AgentInterface:
                 245: "there are more cases than allowed"
                 246: "a score is no number"
                 247: "the decision ranges over the right class of no observation"
+                280: "a state, a goal, a move, a weight or a number of steps is out of range, or the world leads nowhere"
+                281: "the world could not say where a move leads or what a state is worth"
+                282: "what a move is worth is not a finite number"
+                283: "no goal still weighed gives the moves seen a chance"
+                284: "no way that the predictions support leads to the goal"
+                285: "the search would keep more states than allowed"
+                286: "a cost is not a number from nought on"
+                287: "a chance or a risk does not lie between nought and one"
+                288: "an opinion has no chance, or not one for each hypothesis"
+                289: "chances are no distribution, a price is not a number from nought on, or a count is below nought"
+                290: "depths do not ascend with a cost each, or a rate, a count or a loss is out of its range"
+                291: "a context, a depth or a value of an audit does not fit"
+                292: "a count of choices has no room"
+                293: "a name is not one that an agent may have"
+                294: "the home has an agent of this name already"
+                295: "the home has no agent of this name"
+                296: "the agent has no such instance"
+                297: "a program runs on the instance already"
+                298: "the program cannot be found or started"
+                299: "a file or a folder of the home cannot be read or written"
+                300: "the file changed while it was copied"
+                301: "the lock is damaged or of another version"
+                302: "a folder of packages lacks something, or holds what it should not"
+                303: "the folders do not offer what the lock names"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

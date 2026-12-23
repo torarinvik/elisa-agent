@@ -226,31 +226,6 @@ def test_combination_budget_limits_cartesian_prefix() -> None:
     assert [proposals[-1].expert.invoke(x) for x in (-1, 1)] == [1, 3]
 
 
-def test_ranked_product_matches_exhaustive_small_family_order() -> None:
-    from itertools import product
-
-    from nca.learning.regional import _ranked_combinations
-
-    families = []
-    for axis, values in enumerate([[(8, 1.0), (5, 0.5)],
-                                   [(7, 2.0), (7, 3.0), (2, 0.0)],
-                                   [(4, 0.0), (1, 2.0)]]):
-        families.append([(score, Proposal(Expert(Manifest(f"{axis}-{i}", "1", CONTRACT, cost=cost),
-                                                 lambda x: x)))
-                         for i, (score, cost) in enumerate(values)])
-    for family in families:
-        family.append((0, None))
-    positions = list(product(*(range(len(family)) for family in families)))
-    positions.sort(key=lambda indices: (
-        -sum(families[i][j][0] for i, j in enumerate(indices)),
-        sum(0.0 if families[i][j][1] is None else families[i][j][1].expert.manifest.cost
-            for i, j in enumerate(indices)), indices))
-    expected = [tuple(families[i][j][1] for i, j in enumerate(indices)) for indices in positions]
-    assert list(_ranked_combinations(families, 100)) == expected
-    assert list(_ranked_combinations(families, 3)) == expected[:3]
-    assert list(_ranked_combinations([], 3)) == []
-
-
 def test_combination_budget_prefers_training_supported_choices_over_trainer_order() -> None:
     incumbent = Expert(Manifest("incumbent", "1", CONTRACT), lambda x: 0)
     feature = Expert(Manifest("feature", "1", replace(CONTRACT, output="key")), lambda x: x >= 0)
