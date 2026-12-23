@@ -518,6 +518,24 @@ made. An Elisa program handles the effect `ExpertHost` to say how its experts ru
 [`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native libraries, and C
 programs pass a function (`elisa_agent_dispatch.elisa`).
 
+**Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
+keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
+proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
+`Catalogs::changed` installs the composites around it anew. The present and the proposed experts run through `Dispatch`
+on all retained cases of these routes. A route may lose only so many cases that it once got right, and so many that it
+gets right now; the change is made for all routes or for none. The caller gives the values of a case and judges answers
+through the effect `ReplayHost`, and sees to it that the types of a proposed expert fit. `tests/native/routes.elisa`
+checks this, and random composites that were made anew. `RouteCatalog` in Python still has a loop of its own.
+
+**Answering selectively from Elisa.** `Refining` in
+[`ladder/refining.elisa.inc`](src/nca/native/ladder/refining.elisa.inc) reads items by ladders of calibrated experts until
+their charges meet every target, the caller's policy stops, or no reading can help (§16, §22); each answer rests on the
+first state that meets its target. `Selective` in
+[`ladder/selective.elisa.inc`](src/nca/native/ladder/selective.elisa.inc) finds what an answer reads of a value and which
+decision each reading serves. The caller gives readings, accounts, floors and scores through the effects `RefinementHost`
+and `SelectionHost`, and computes the answer from the chances that it rests on. `tests/native/selective.elisa` checks it.
+The Python functions `refine` and `solve` still have loops of their own.
+
 An expert whose contract has slots (§20.2) implements ABI version 3:
 version 2 with a `SlotCalls` table, declared with `Slots::call` in
 [`native/abi/expert_abi.elisa`](src/nca/native/abi/expert_abi.elisa),

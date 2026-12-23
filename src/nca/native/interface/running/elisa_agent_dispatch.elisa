@@ -76,6 +76,7 @@ module DispatchInterface:
                 CatalogError.Undeclared(expert, needed): about(315, expert.number, needed.number)
                 CatalogError.Cost: about(216, 0, 0)
                 CatalogError.InUse(expert): about(316, expert.number, 0)
+                CatalogError.Change(expert): about(320, expert.number, 0)
 
         def of_dispatch(reason: DispatchError) -> Refusal:
             match reason:

@@ -55,6 +55,8 @@ error CatalogError:
     Cost
     # A composite calls the expert, so it stays as it is.
     InUse(expert: ExpertNumber)
+    # An expert is to give way to itself, to one that takes another number of values, or to two others.
+    Change(expert: ExpertNumber)
 
 const enum StepKind of i64:
     Call = 0
@@ -103,6 +105,17 @@ struct CatalogState:
 struct ExpertCatalog:
     memory: owned region
     state: mutable CatalogState @memory
+
+# An expert that gives way to another.
+struct ExpertChange:
+    earlier: ExpertNumber
+    later: ExpertNumber
+
+# How much a catalog held, to forget what was installed since.
+struct CatalogMark:
+    experts: usize
+    steps: usize
+    called: darray[bool]
 
 # A step that is being installed: its last dominator or -1, and how many values its dominators make.
 struct StepWay:
@@ -243,6 +256,55 @@ module Catalogs:
             state.targets.extend(targets)
             state.steps.count.i64() - steps.len.i64()
 
+        def takes_as_many(state: CatalogState&, change: ExpertChange) -> bool can[Abort.Panic]:
+            state.experts[change.earlier.number].arity == state.experts[change.later.number].arity
+
+        # Which expert stands for each: itself, or the one that it gives way to.
+        def standing_for(state: CatalogState&, changes: view[ExpertChange]) -> darray[ExpertNumber] error[CatalogError] can[Memory.Allocate, Abort.Panic]:
+            for change in changes |experts: darray[ExpertNumber] = [ExpertNumber{number: number.i64()} for number in 0..<state.experts.count]| -> experts:
+                raise CatalogError.Unknown(change.earlier) if not has(state, change.earlier)
+                raise CatalogError.Unknown(change.later) if not has(state, change.later)
+                raise CatalogError.Change(change.earlier) if not takes_as_many(state, change) or change.earlier.number == change.later.number or experts[change.earlier.number].number != change.earlier.number
+                experts[change.earlier.number] <- change.later
+
+        def calls_of(state: CatalogState&, expert: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            entry: InstalledExpert = state.experts[expert]
+            [step.number for step in state.steps[entry.first_step:entry.first_step + entry.steps] if step.kind == StepKind.Call]
+
+        # The experts that these run, themselves included, without those within one that gives way.
+        def reached(state: CatalogState&, experts: view[ExpertNumber], standing: view[ExpertNumber]) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
+            begun: mutable darray[bool] = [false for _ in standing]
+            for expert in experts |begun|:
+                begun[expert.number] <- true
+            for back in 0..<standing.len |begun| -> begun:
+                expert: usize = standing.len - 1 - back
+                if begun[expert] and standing[expert].number == expert.i64():
+                    for called in calls_of(state, expert) |begun|:
+                        begun[called] <- true
+
+        # That the experts which stand for the called ones may do no more than a composite declares.
+        def fitting(state: CatalogState&, entry: InstalledExpert, standing: view[ExpertNumber]) -> void error[CatalogError] can[Abort.Panic]:
+            for step in state.steps[entry.first_step:entry.first_step + entry.steps]:
+                if step.kind == StepKind.Call:
+                    try attenuated(state, standing[step.number], DeclaredEffects{known: entry.known, effects: state.effects[entry.first_effect:entry.first_effect + entry.effects]})
+
+        # Installs a composite again, with its calls going to the experts that stand for the called ones.
+        def remade(state: mutable CatalogState&, expert: usize, standing: view[ExpertNumber]) -> ExpertNumber error[CatalogError] can[Memory.Allocate, Abort.Panic]:
+            _ = |state|
+                entry: InstalledExpert = state.experts[expert]
+                try fitting(state, entry, standing)
+                first_step: i64 = state.steps.count.i64()
+                for step in state.steps[entry.first_step:entry.first_step + entry.steps].clone() |state|:
+                    if step.kind == StepKind.Call:
+                        state.called[standing[step.number].number] <- true
+                        state.steps.push(PlacedStep{..step, number: standing[step.number].number})
+                    else:
+                        state.steps.push(step)
+                most_calls, most_funds = (entry.most_calls, entry.most_funds) if entry.whole else dearest(state, first_step)
+                state.experts.push(InstalledExpert{..entry, first_step: first_step, most_calls: most_calls, most_funds: most_funds})
+            state.called.push(false)
+            ExpertNumber{number: state.experts.count.i64() - 1}
+
     public:
         def empty() -> ExpertCatalog can[Memory.Allocate]:
             region memory(4096)
@@ -311,3 +373,24 @@ module Catalogs:
                 if not (any allowed in granted.effects where allowed.number == needed.number):
                     refused <- needed
                     break
+
+        # The experts that stand for these once some give way to others: composites that call one of them, however deep, are
+        # installed anew, and the earlier ones stay as they are. An error leaves some of the new ones, for `forgotten`.
+        def changed(state: mutable CatalogState&, experts: view[ExpertNumber], changes: view[ExpertChange]) -> darray[ExpertNumber] error[CatalogError] can[Memory.Allocate, Abort.Panic]:
+            for expert in experts:
+                raise CatalogError.Unknown(expert) if not has(state, expert)
+            standing: mutable darray[ExpertNumber] = try standing_for(state, changes)
+            # A composite calls only experts that were installed before it.
+            for expert, is_wanted in reached(state, experts, standing[:]).enumerate() |state, standing|:
+                if is_wanted and standing[expert].number == expert.i64() and (any called in calls_of(state, expert) where standing[called].number != called):
+                    standing[expert] <- try remade(state, expert, standing[:])
+            [standing[expert.number] for expert in experts]
+
+        def mark(state: CatalogState&) -> CatalogMark can[Memory.Allocate]:
+            CatalogMark{experts: state.experts.count, steps: state.steps.count, called: state.called.clone()}
+
+        # Forgets the composites that `changed` installed since.
+        def forgotten(state: mutable CatalogState&, mark: CatalogMark&) -> void can[Memory.Allocate, Abort.Panic]:
+            state.experts.resize(mark.experts)
+            state.steps.resize(mark.steps)
+            state.called <- mark.called.clone()

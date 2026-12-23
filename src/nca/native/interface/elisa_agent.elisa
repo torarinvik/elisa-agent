@@ -329,6 +329,7 @@ module AgentInterface:
                 317: "the expert may have an effect that is not granted"
                 318: "the experts were chosen under another revision"
                 319: "an allowance is no number from nought on"
+                320: "an expert gives way only once, and to another that takes as many values"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

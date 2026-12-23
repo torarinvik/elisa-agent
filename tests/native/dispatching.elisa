@@ -186,6 +186,7 @@ def refusal(steps: view[Step], operands: view[i64], targets: view[i64], price: P
             CatalogError.Undeclared(expert, needed): 600 + expert.number if needed.number < 0 else -1
             CatalogError.Cost: 700
             CatalogError.InUse(expert): 800
+            CatalogError.Change(expert): 900
 
 def refused_composites() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
     steps: Step[17] = [
