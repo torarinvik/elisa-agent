@@ -225,8 +225,18 @@ module PartLearning:
             learner.given.cases.extend(cases)
             group(learner)
 
+        # Finds again what follows from the tables of a learner that was saved: the cases at each place, and the case that
+        # stands over a taken part where this was met.
+        def regroup(learner: mutable PartLearner&) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            raise PartsError.Malformed if learner.amended.met.count != learner.amended.rows.places.count or any met in learner.amended.met where met < 0 or met >= Most
+            raise PartsError.Malformed if any place in learner.amended.rows.places where learner.taken.cases[place] < 0
+            for at, met in learner.amended.met.enumerate() |learner|:
+                NumberMaps::put(&learner.amended.entries, learner.amended.rows.places[at] * Most + met, learner.amended.rows.cases[at])
+            group(learner)
+
         # Gives equal cases one number: `firsts` has for each case from `compared` on the first that is equal to it.
-        def unify(learner: mutable PartLearner&, firsts: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+        def unify(learner: mutable PartLearner&, firsts: view[i64]) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            raise PartsError.Malformed if any case in learner.given.cases where case - learner.compared >= firsts.len.i64()
             if any place in 0..<firsts.len where firsts[place] != learner.compared + place.i64():
                 for at, case in learner.given.cases.enumerate() |learner|:
                     learner.given.cases[at] <- firsts[case - learner.compared] if case >= learner.compared else case

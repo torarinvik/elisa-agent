@@ -501,14 +501,14 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("simulation, encoded", "adaptive:encoded_simulations", "adaptive", ("--entry", "simulate"), ()),
     ("simulation", "adaptive:simulations", "adaptive", ("--entry", "simulate"), ()),
     ("causal inference", "causal:encoded_queries", "causal", ("--entry", "infer_into"), ()),
-    ("causal learning, separate flags", "causal:flagged_learning", "causal", ("--entry", "observe_flagged_structures"), ()),
-    ("causal learning", "causal:encoded_learning", "causal", ("--entry", "observe_structures"), ()),
+    ("causal learning, separate flags", "causal:flagged_learning", "causal", ("--entry", "observe_flagged_learner"), ()),
+    ("causal learning", "causal:encoded_learning", "causal", ("--entry", "observe_learner"), ()),
     ("forecasting", "forecasting:encoded_episodes", "forecasting", (), ()),
     ("causal inference, labeled", "causal:queries", "causal", (), ()),
-    ("causal learning, encoded posterior", "causal:encoded_posterior", "causal", ("--entry", "learn_structures"), ()),
+    ("causal learning, encoded posterior", "causal:encoded_posterior", "causal", ("--entry", "update_learner"), ()),
     ("causal learning, generated posterior", "causal:generated_posterior", "causal", ("--entry", "update_learner"), ()),
-    ("causal learning, labeled", "causal:learning", "causal", ("--entry", "learn_structures"), ()),
-    ("causal intervention scores", "causal:information", "causal", ("--entry", "structure_telling"), ()),
+    ("causal learning, labeled", "causal:learning", "causal", ("--entry", "update_learner"), ()),
+    ("causal intervention scores", "causal:information", "causal", ("--entry", "learner_information"), ()),
     ("causal graph search, setup", "causal:graph_search", "causal", ("--entry", "enumerate_structures"), ()),
     ("causal learner installation", "causal:graph_installation", "causal",
      ("--entry", "generate_learner", "--entry", "candidate_count"), ()),
@@ -709,8 +709,8 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     parser.add_argument("provider", help="installed module:factory, or --workloads [NAME ...] for every workload")
     parser.add_argument("--kernel", choices=("episodes", "replaying", "vectors", "asking", "planning", "planner", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "indexed_pages", "working_memory", "decoding", "inquiry", "relevance"), default="episodes")
-    causal_entries = ("infer_into", "learn_structures", "observe_structures", "observe_flagged_structures", "structure_telling",
-                      "enumerate_structures", "compile_structures", "generate_learner", "candidate_count", "update_learner")
+    causal_entries = ("infer_into", "observe_learner", "observe_flagged_learner", "learner_information",
+                      "enumerate_structures", "generate_learner", "candidate_count", "update_learner")
     episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "prepare_explicit_graph", "run_prepared_graph", "grow_polynomial_graph", "fit_centered_graph", "grow_polynomial_mapped_graph", "fit_centered_mapped_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "choose_experts", "fit_polynomial_projection", "grow_polynomial_projections", "project_polynomial_rows", "read_f64_observations", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_readings", "probe_set_costs", "score_windows",

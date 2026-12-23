@@ -5,7 +5,7 @@ open libraries.
 """
 include "../library_experts.elisa.inc"
 include "../graph_execution.elisa.inc"
-include "./dispatching.elisa.inc"
+include "../public/dispatching.elisa"
 include "../caching/named_places.elisa.inc"
 
 # The expert with number e stands in library `paths[path_starts[e]:]`, whose text ends with a zero byte, under a version of

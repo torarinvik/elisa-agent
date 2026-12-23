@@ -502,7 +502,7 @@ a shared library built from `ELISA_RUNTIME_OBJ` to supply these symbols.
 At `-O2` it needs only `runtime/profile_hooks.c` from `ELISA_STAGE0_SOURCE_ROOT`.
 
 **Running experts over many cases.** `Dispatch` in
-[`runtime/dispatching.elisa.inc`](src/nca/native/runtime/dispatching.elisa.inc) runs one expert, or a composite of
+[`public/dispatching.elisa`](src/nca/native/public/dispatching.elisa) runs one expert, or a composite of
 experts, on every case of a set (`run`), or an expert of its own on each (`run_each`). It checks the catalog's
 revision, the effects and the allowance before anything runs. Experts whose effects are all declared empty are asked
 once for all cases that need them, if the allowance covers the dearest way through every case; otherwise one case ends
@@ -510,7 +510,7 @@ before the next begins. Should an expert stop in the first order, the cases from
 one by one, so the answers, what was spent and where a run stopped are the same in both orders.
 `tests/native/dispatching.elisa` compares them on random nested composites with failures and tight allowances.
 
-`Catalogs` in [`runtime/expert_catalog.elisa.inc`](src/nca/native/runtime/expert_catalog.elisa.inc) holds the experts. A
+`Catalogs` in [`public/expert_catalog.elisa`](src/nca/native/public/expert_catalog.elisa) holds the experts. A
 composite is a list of steps that ask an expert, do work of the composite's own, decide where to go on, or end the case.
 Steps lead only forward, so no composite runs forever, and `compose` refuses a value that some way to its use has not
 made. It also refuses composites more than 64 deep within one another, since a run follows them by calls of its own, and
@@ -518,7 +518,16 @@ work under a number that `Catalogs::operation` did not give out. An Elisa progra
 how its experts run. [`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native
 libraries. A program that does composites' own work beside libraries handles the effect itself and calls `Native::asked` for
 the libraries, as `tests/native/library_work.elisa` does. C programs pass a function (`elisa_agent_dispatch.elisa`).
-Public modules reach all of this through `public/internal_dispatching.elisa`.
+Public modules reach the host for native libraries through `public/internal_dispatching.elisa`.
+
+A `Kernel` ([`public/kernel.elisa`](src/nca/native/public/kernel.elisa)) joins the planner and a run for an Elisa program:
+it installs the libraries of a folder, finds the plan for a goal among types, and runs it on bytes.
+[`runtime/plan_programs.elisa.inc`](src/nca/native/runtime/plan_programs.elisa.inc) turns the planner's nodes into the
+columns of a run. [`runtime/hosted_runs.elisa.inc`](src/nca/native/runtime/hosted_runs.elisa.inc) follows a run for a host
+that keeps the messages, which handles the effect `MessageHost`, and
+[`runtime/byte_messages.elisa.inc`](src/nca/native/runtime/byte_messages.elisa.inc) is the host that keeps bytes.
+Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
+they are installed. `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
 **Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
@@ -757,7 +766,11 @@ are internal: they move and change without notice, and no package includes them.
   with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later,
   `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back,
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
+  `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
+  many cases,
+  `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
+  `causal_structures.elisa`, causal structures weighed by the rows seen, which go to bytes,
   `competing_explanations.elisa`, explanations weighed by the evidence, whose weights and history go to bytes,
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came,
   `routed_choosing.elisa`, which experts to ask about an observation, learned from what their answers were paid,
@@ -767,7 +780,10 @@ are internal: they move and change without notice, and no package includes them.
   `package_stores.elisa` keeps them by reference and in a folder, `package_folders.elisa` writes and reads
   folders of packages with their `agent.lock` and blobs, `package_scopes.elisa` lists what installing objects
   takes, each part once and after what it needs, and `canonical_values.elisa` writes the JSON in the
-  objects, each value in its one spelling.
+  objects, each value in its one spelling. `sign_learners.elisa` learns which ways of answering go with which
+  signs, `credit_learners.elisa` how much each way is believed at each place, and `part_learners.elisa` answers by
+  their parts, which learners pass to each other. `gazes.elisa` follows blocks through a scene with few looks. Each
+  saves what it holds as bytes that another process goes on from.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
@@ -1810,9 +1826,9 @@ flags)` accepts nonnegative 64-bit domain indices and one unsigned byte per
 value (0 observed, 1 fixed). The values and flags must have equal lengths
 and contain complete rows. Both buffers are borrowed for the call.
 
-Elisa callers use `StructureLearning::observe` for signed codes or
-`StructureLearning::observe_flagged` for separate views. Both require
-`StructureLearning::ObservationInput`. Static handlers validate the entire
+Elisa callers use `StructureBooks::observed` for signed codes or
+`StructureBooks::observed_flagged` for separate views
+(`native/public/causal_structures.elisa`). Static handlers validate the entire
 batch before updating counts and select which children contribute evidence.
 A fixed variable remains visible as a parent. Neither handler needs a
 repacked observation matrix.
@@ -1837,9 +1853,9 @@ cycle eliminates the whole prefix. `cyclic_prefix_prunes` proves that
 the cycle survives every extension. `StructureBatch.generate(domains,
 most_parents)` generates the same candidates with uniform prior weights
 and installs their shared numeric family tables directly. An Elisa
-`StructureLearner` owns the generated tables, domain sizes, counts and
-log weights in one region. Python keeps the label mapping and a handle
-to the learner. Observations borrow it for the duration of an update.
+`CausalStructures` holds the tables, domain sizes, counts and log weights,
+whether its graphs were generated or given, and `StructureImages` keeps it
+as bytes. Python keeps the label mapping and a handle to it. Observations borrow it for the duration of an update.
 The public `structures` function projects labeled graphs for inspection. Both
 paths accept a graph count budget, and learner generation also accepts
 a count cell budget. The standalone causal test feeds the generated
@@ -2733,21 +2749,21 @@ queries packed once by `CausalBatch.encode`, with `evaluate_encoded`
 writing the masses into a reused buffer (`infer_into`): 0.06–0.07% outside
 Elisa at 0.70 ms a batch of 16 queries.
 
-Use `python benchmarks/episode_cpu.py causal:learning --kernel causal --entry learn_structures`
+Use `python benchmarks/episode_cpu.py causal:learning --kernel causal --entry update_learner`
 for successive labeled batches with posterior output. The control
 includes packing the rows and constructing the posterior. Its sustained
-counterpart `causal:encoded_posterior --kernel causal --entry learn_structures`
+counterpart `causal:encoded_posterior --kernel causal --entry update_learner`
 receives integer codes and returns the same posterior on every batch.
 Both check normalization inside the timed operation. The labeled path used
 49.54–51.37% outside Elisa on 20 December 2026 and fails the 10% gate.
 `causal:generated_posterior --kernel causal --entry update_learner`
 checks the same sequence using a generated, region-owned learner. Use
-`causal:encoded_learning --kernel causal --entry observe_structures` when
+`causal:encoded_learning --kernel causal --entry observe_learner` when
 the input already arrives as integer codes and the caller needs only
 assimilation during the run. That control verifies posterior extraction
 against the sequential reference during setup.
 
-Use `python benchmarks/episode_cpu.py causal:information --kernel causal --entry structure_telling`
+Use `python benchmarks/episode_cpu.py causal:information --kernel causal --entry learner_information`
 to score batches of candidate interventions on an installed posterior.
 The control includes packing each batch and checking every information
 gain against the Python reference: 0.88–0.97% outside Elisa on
@@ -3947,7 +3963,7 @@ correctness of interactions between mechanisms.
 | [88.1–88.6](theory/believing/88-competing-explanations.md) | `mixture_step`, `mixture_ge_member` (88.1), `share_sums`, `share_floor` (88.2), `odds_grow` (88.3) in `Reliability/Explanations.lean` | `native/public/competing_explanations.elisa`: `ExplanationBooks`, `ExplanationImages`; its handle `evidence/explanations.py`: `Explanations`, `Explanation`, `Revision`, `OPEN` | 88.1–88.3 proved. 88.6 is the Bayes step of 88.1 applied to the explanations "all work" and "one is broken"; it is used by the external package `nca-beliefs` and checked by its tests |
 | [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8), `forecast_episode_surprise`, `linear_branch_mass`, `branch_choice_normalized`, `stochastic_branch_mass`, `horizon_loss_bounds`, `depth_audit_regret`, `observation_posterior_mass` in `Planning/Acting.lean` | `native/acting/`: `Looking`, `BranchPlans`, `ShownBeliefs`, `Ways`, `FollowedWays`, `Waypoints`; `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `ContingentModel`, `rollout`, `narrowed`; `native/branching.elisa.inc`: `BranchSearch::decide`, `BranchSearch::plan`, `BranchSearch::stochastic_plan`; `planner/foretelling.py`: `Foretelling`, `Forecast`, `ForecastBatch`; `native/public/sealed_forecasts.elisa`: `Forecasting::score`, `ForecastBooks`, `ForecastImages`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `HorizonBatch`, `AdaptivePlanner`, `hindsight`; `native/horizon.elisa.inc`: `AdaptiveHorizon::run`; `native/adaptive.elisa.inc`: `AdaptivePlanning::run`, `AdaptivePlanning::simulate` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
 | [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5), `choice_bellman_step` in `Agency/Choice.lean` | `native/choice.elisa.inc`: `AgencyChoice::evaluate`; `native/acting/`: `Choices`, `Floors`, `Prospecting`; `planner/agency.py`: `ChoiceModel`, `meaningful_choice`, `Choice`, `Plans`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
-| [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
+| [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/public/causal_structures.elisa`: `StructureBooks`, `StructureImages`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `native/acting/watching.elisa.inc`: `Watchers`; `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
 | [93.1](theory/interface/93-manifests-in-expert-libraries.md) | `manifest_read_iff` (93.1), `manifest_lawful`, `manifest_refuses_version`, `read_eq_some_iff`, `versioned_refuses` in `Execution/Manifest.lean` | `native/abi/manifest.elisa`: `Manifests::written`, `Manifests::read`, `Manifests::checked`; `native/libraries/manifests.elisa.inc`: `LibraryManifests::written`; `native/manifests.py`: `read`, `decoded`, `discovered` | Proved of the model, whose words are unbounded; the writer checks that every text byte length and list count fits in four bytes before conversion. The reader borrows bounded slices of the input without pointer casts. The Elisa codec and the Python decoder are tested, not proved: `tests/interface/codec.elisa` round-trips manifests and checks every refusal of the reader and every condition of §93.3, and `tests/interface/test_manifests.py` reads libraries through the core. |
 | [93.5](theory/interface/93-manifests-in-expert-libraries.md) | `batch_congr`, `batch_fails` (93.5) in `Execution/Manifest.lean` | `native/choosing/routing.elisa.inc`: `ExpertSteps`, `Native::run_routed_controlled`, `CallerSteps`, `stepped`, `reply_of`; `episodes.HostedExpert`; `choosing.NativeChooser.install`, `_host` | Proved of a batch as a fold that may fail, with the experts' steps behind `next`. The kernel is tested, not proved: `tests/native/test_native_choosing.py` runs eight seeds with Python twins of the test libraries standing for some of them and checks the same choices, answers, spending and saved state, a raising or lengthless step publishing nothing, and the cost charged on each asking. |

@@ -1,6 +1,7 @@
 """Learning which of the ways proposed for a case are believed (THEORY §82.9–82.15), for a Python caller that proposes them."""
 include "./credit/numbering.elisa.inc"
 include "./credit/reading.elisa.inc"
+include "./credit/image.elisa.inc"
 
 # Cases to learn from or to judge a peer's table on.
 struct ProposedCases:
@@ -106,3 +107,5 @@ export pymodule credit:
     fn seen_places
     fn seen_counts
     fn least_met
+    fn saved = CreditImage::saved
+    fn resumed = CreditImage::resumed

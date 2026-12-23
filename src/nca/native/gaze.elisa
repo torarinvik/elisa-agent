@@ -1,5 +1,6 @@
 """Looking at a scene within a budget (THEORY §54.7), for a Python caller that has the scene."""
 include "./gaze/numbering.elisa.inc"
+include "./gaze/image.elisa.inc"
 
 # Asks a Python function and numbers what it sees in a dictionary. What it raises ends the frame.
 handler static AskedLook(function: py::Object, names: py::Object) for LookCaller:
@@ -82,3 +83,5 @@ export pymodule gaze:
     fn frame_studied
     fn frame_positions
     fn frame_values
+    fn saved = GazeImage::saved
+    fn resumed = GazeImage::resumed

@@ -201,6 +201,10 @@ module RoutePlans:
             for text in texts |state, found: darray[i64] = []| -> found:
                 found.push(try (Spellings::of(&state.spelled, &state.search.tables.types, text[:]) can Global{Read,Write}))
 
+        # The type that a text spells, or null where no request has spelled it.
+        def known(state: PlannerState&, text: sview) -> i64? can[Abort.Panic]:
+            Spellings::known(&state.spelled, text[:])
+
         # The same where each type stands alone.
         def spelled(state: mutable PlannerState&, inputs: view[sview], output: view[u8], fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             given: darray[i64] = try (terms(state, inputs) can Global{Read,Write})
