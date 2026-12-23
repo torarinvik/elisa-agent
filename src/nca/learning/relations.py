@@ -261,10 +261,7 @@ def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple
     kernel = native.kernel("relations")
     rest = tuple([slot for slot in slots if slot != last])
     cutting = kernel.cutting(len(rest), long)
-    found: list[tuple[tuple[tuple[Hashable, ...], ...], tuple[Hashable, ...]]] = [((), ())]
-    while found:
-        found = []
-        kernel.next_cuts(cutting, rest, _AT_ONCE, found)
+    while kernel.next_cuts(cutting, rest, _AT_ONCE, found := []):
         yield from found
 
 

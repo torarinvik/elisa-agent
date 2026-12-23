@@ -39,6 +39,19 @@ module PythonCalls:
             arguments: py::Object[2] = [first, second]
             get PyObject_Vectorcall(function, &arguments[0], 2, 0) else raise NumberingError.Raised
 
+        # What a caller's function says of an expert and the inputs of a case, which is the caller's to let go.
+        def said(invoke: py::Object, expert: py::Object, inputs: py::Object) -> py::Object error[NumberingError]:
+            arguments: py::Object = get PyTuple_New(PyTuple_Size(inputs) + 1) else raise NumberingError.Raised
+            defer block:
+                Py_DecRef(arguments)
+            Py_IncRef(expert)
+            raise NumberingError.Raised if PyTuple_SetItem(arguments, 0, expert) != 0
+            for at in 0..<PyTuple_Size(inputs):
+                input: py::Object = try PythonValues::item(inputs, at)
+                Py_IncRef(input)
+                raise NumberingError.Raised if PyTuple_SetItem(arguments, at + 1, input) != 0
+            get PyObject_CallObject(invoke, arguments) else raise NumberingError.Raised
+
         # Adds a value to a list, which then has it alone.
         def append_new(values: py::Object, value: py::Object) -> void error[NumberingError]:
             defer block:

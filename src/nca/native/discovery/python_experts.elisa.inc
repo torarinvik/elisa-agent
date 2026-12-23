@@ -40,26 +40,13 @@ module PythonExperts:
         def held(caller: py::Object, place: i64) -> py::Object error[NumberingError]:
             try PythonValues::item(caller, place.isize())
 
-        # What an expert says of a case, which is the caller's to let go.
-        def said(invoke: py::Object, expert: py::Object, inputs: py::Object) -> py::Object error[NumberingError]:
-            arguments: py::Object = get PyTuple_New(PyTuple_Size(inputs) + 1) else raise NumberingError.Raised
-            defer block:
-                Py_DecRef(arguments)
-            Py_IncRef(expert)
-            raise NumberingError.Raised if PyTuple_SetItem(arguments, 0, expert) != 0
-            for at in 0..<PyTuple_Size(inputs):
-                input: py::Object = try PythonValues::item(inputs, at)
-                Py_IncRef(input)
-                raise NumberingError.Raised if PyTuple_SetItem(arguments, at + 1, input) != 0
-            get PyObject_CallObject(invoke, arguments) else raise NumberingError.Raised
-
         # Adds what an expert says of each case to a list.
         def ask(invoke: py::Object, expert: py::Object, cases: py::Object, answers: py::Object) -> void error[NumberingError]:
             for at in 0..<PyTuple_Size(cases):
-                try PythonCalls::append_new(answers, (try said(invoke, expert, (try PythonValues::item(cases, at)))))
+                try PythonCalls::append_new(answers, (try PythonCalls::said(invoke, expert, (try PythonValues::item(cases, at)))))
 
         def value(caller: py::Object, feature: i64, case: i64) -> i64 error[NumberingError]:
-            given: py::Object = try said((try held(caller, GrowingHeld.Invoke.i64())), (try PythonCalls::listed((try held(caller, GrowingHeld.Features.i64())), feature)), (try PythonValues::item((try held(caller, GrowingHeld.Cases.i64())), case.isize())))
+            given: py::Object = try PythonCalls::said((try held(caller, GrowingHeld.Invoke.i64())), (try PythonCalls::listed((try held(caller, GrowingHeld.Features.i64())), feature)), (try PythonValues::item((try held(caller, GrowingHeld.Cases.i64())), case.isize())))
             defer block:
                 Py_DecRef(given)
             raise NumberingError.Raised if PyList_Append((try PythonCalls::listed((try held(caller, GrowingHeld.Columns.i64())), feature)), given) != 0
@@ -86,7 +73,7 @@ module PythonExperts:
         # The child of a node for what its feature says of a case, or null where there is none. `names` are those of the
         # node's feature and children.
         def child(invoke: py::Object, features: py::Object, node: py::Object, feature: py::Object, inputs: py::Object, names: py::Object) -> py::Object? error[NumberingError]:
-            given: py::Object = try said(invoke, (try PythonValues::item(features, (try PythonValues::whole(feature)).isize())), inputs)
+            given: py::Object = try PythonCalls::said(invoke, (try PythonValues::item(features, (try PythonValues::whole(feature)).isize())), inputs)
             defer block:
                 Py_DecRef(given)
             children: py::Object = get PyObject_GetAttr(node, (try PythonValues::item(names, 1))) else raise NumberingError.Raised
@@ -96,20 +83,18 @@ module PythonExperts:
             raise NumberingError.Raised if found == null and PyErr_Occurred() != null
             found
 
-        # The node that a case comes to from `root`, whose tree holds every other.
+        # The node that a case comes to from `root`, whose tree holds every other. Python takes a reference to
+        # what it is given.
         def followed(invoke: py::Object, features: py::Object, root: py::Object, inputs: py::Object, names: py::Object) -> py::Object error[NumberingError]:
-            reached: py::Object =
-                while true |node: py::Object = root| -> node:
-                    feature: py::Object = get PyObject_GetAttr(node, (try PythonValues::item(names, 0))) else raise NumberingError.Raised
-                    defer block:
-                        Py_DecRef(feature)
-                    break if Py_IsNone(feature) != 0
-                    node <- get (try child(invoke, features, node, feature, inputs, names)) else break
-            Py_IncRef(reached)
-            reached
+            while true |node: py::Object = root| -> node:
+                feature: py::Object = get PyObject_GetAttr(node, (try PythonValues::item(names, 0))) else raise NumberingError.Raised
+                defer block:
+                    Py_DecRef(feature)
+                break if Py_IsNone(feature) != 0
+                node <- get (try child(invoke, features, node, feature, inputs, names)) else break
 
         def right(caller: py::Object, expert: i64, case: i64) -> i64 error[NumberingError]:
-            answer: py::Object = try said((try held(caller, SelectingHeld.Invoke.i64())), (try PythonValues::item((try held(caller, SelectingHeld.Experts.i64())), expert.isize())), (try PythonValues::item((try held(caller, SelectingHeld.Rows.i64())), case.isize())))
+            answer: py::Object = try PythonCalls::said((try held(caller, SelectingHeld.Invoke.i64())), (try PythonValues::item((try held(caller, SelectingHeld.Experts.i64())), expert.isize())), (try PythonValues::item((try held(caller, SelectingHeld.Rows.i64())), case.isize())))
             defer block:
                 Py_DecRef(answer)
             told: py::Object = try PythonCalls::called((try held(caller, SelectingHeld.Correct.i64())), answer, (try PythonValues::item((try held(caller, SelectingHeld.Labels.i64())), case.isize())))

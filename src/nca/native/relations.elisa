@@ -99,10 +99,10 @@ module PythonCuts:
             try PythonCalls::pair(lines, before)
 
     public:
-        # Adds the next cuts to a list, no more than `most`.
-        def next(cutting: mutable Cutting&, slots: py::Object, most: i64, cuts: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            for _ in 0..<most |cutting|:
-                return if not Cuts::next(cutting)
+        # Adds the next cuts to a list, no more than `most`, and says whether there were any.
+        def next(cutting: mutable Cutting&, slots: py::Object, most: i64, cuts: py::Object) -> bool error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            for given in 0..<most |cutting| -> most > 0:
+                return given > 0 if not Cuts::next(cutting)
                 try PythonCalls::append_new(cuts, (try in_hand(cutting, slots)))
 
 export pymodule relations:

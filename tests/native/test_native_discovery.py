@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import sys
 from collections.abc import Callable, Hashable, Sequence
 from typing import Any
 
@@ -94,6 +95,13 @@ def test_a_tree_is_grown_within_its_limits_from_many_cases() -> None:
         count += 1
         pending.extend(pending.pop().children.values())
     assert count <= 50
+
+
+def test_a_tree_that_decided_is_let_go() -> None:
+    grown = discovery.train_tree(Feature("expert", 2, 1, []), [Feature("one", 3, 0, [])], [(0, 0), (1, 1), (2, 2)], "aba",
+                                 max_nodes=9, overhead_cost=0)
+    before = [sys.getrefcount(grown._state(place, place)) for place in range(3)]
+    assert [sys.getrefcount(grown._state(place, place)) for place in range(3)] == before
 
 
 def corrections(module: Any, seed: int) -> list[object]:

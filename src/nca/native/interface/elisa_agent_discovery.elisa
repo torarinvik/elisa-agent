@@ -37,6 +37,7 @@ include "./handles.elisa.inc"
 include "../discovery/trees.elisa.inc"
 include "../discovery/corrections.elisa.inc"
 include "../discovery/selecting.elisa.inc"
+include "./intervals.elisa.inc"
 
 struct ElisaAgentTreeLimits layout(c):
     nodes: i64

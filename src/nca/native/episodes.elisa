@@ -609,18 +609,6 @@ def behaviour_classes(hypotheses: Hypotheses, kept: view[u8], inputs: view[u8], 
 def version_narrow(hypotheses: Hypotheses, cases: LabelledCases, kept: mutable view[u8], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::version_narrow(hypotheses, cases, kept, counters) can Global{Read,Write}
 
-# The best cut of ordered, labelled measurements (Partitions): writes its position, the commonest
-# label below and above it and the observations those account for; position nought where none cuts.
-def fit_split(values: view[f64], labels: view[i64], classes: i64, purity: bool, split: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if classes <= 0 or split.len != 4
-    raise EpisodeError.ResourceLimit if values.len > Partitions::MaxObservations
-    raise EpisodeError.InvalidObservation if not Partitions::well_formed(values, labels, classes.usize())
-    row: i64[4] =
-        best: Partitions::Split = Partitions::best_split(values, labels, classes.usize(), purity)
-        [best.position, best.lower, best.upper, best.score]
-    for column in 0..<split.len |split|:
-        split[column] <- row[column]
-
 # Refines ordered, labelled measurements into at most `starts.len` intervals and returns how many.
 def fit_regions(values: view[f64], labels: view[i64], classes: i64, purity: bool, starts: mutable view[i64], commonest: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if classes <= 0 or starts.len == 0 or commonest.len != starts.len or values.len == 0
@@ -696,7 +684,6 @@ export pymodule episodes:
     fn version_question
     fn behaviour_classes
     fn version_narrow
-    fn fit_split
     fn fit_regions
     fn fit_affine
     fn pack_affine_examples = FloatRows::pack_affine

@@ -18,7 +18,7 @@ from nca.episodes import Packed
 from nca.learning.discovery import Proposal
 from nca.native import load
 from nca.learning.numeric import (
-    _PRECISION, _observation, _partition_from_ordered, propose_partition, regression_direction_packed,
+    _PRECISION, _observation, _partition, propose_partition, regression_direction_packed,
 )
 from nca.learning.observations import GraphFloatRows
 from nca.learning.polynomial import PolynomialEncoder as PolynomialEncoder
@@ -394,10 +394,9 @@ def propose_projections(incumbent: Module, measurement: Module,
     proposals = []
     for projection in projections:
         if reuse_observations:
-            ordered = sorted(((projection.project(value), label) for value, label in observations),
-                             key=lambda item: item[0])
-            fitted = _partition_from_ordered(incumbent, projection, ordered, encoding_cost,
-                                             decoder_cost, place_boundary)
+            values, targets = zip(*observations, strict=True)
+            fitted = _partition(incumbent, projection, array("d", map(projection.project, values)), targets,
+                                encoding_cost, decoder_cost, place_boundary)
         else:
             fitted = propose_partition(incumbent, projection, rows, labels,
                                        encoding_cost=encoding_cost, decoder_cost=decoder_cost,

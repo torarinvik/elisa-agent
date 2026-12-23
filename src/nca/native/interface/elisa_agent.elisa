@@ -255,6 +255,9 @@ module AgentInterface:
                 209: "no hypothesis of a family agrees with what was observed"
                 210: "hypotheses that agree with all that was observed answer differently"
                 211: "splits follow on more of each other than can be looked ahead"
+                212: "what a case measures or where a boundary is put is no finite number"
+                213: "how a cut is liked is no finite number"
+                214: "a boundary is outside the gap that it divides"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
