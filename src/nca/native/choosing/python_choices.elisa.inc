@@ -28,6 +28,8 @@ const enum ChoiceHeld of i64:
 struct KeptStep:
     memory: owned region
     state: mutable ChoiceStep @memory
+    # The turns that the caller was told of, by their numbers.
+    turns: mutable darray[ChoiceTurn] @memory
 
 module PythonChoices:
     private:
@@ -149,6 +151,12 @@ module PythonChoices:
         # Notes a chooser and a situation, and gives their numbers.
         def place(caller: py::Object, chooser: py::Object, situation: py::Object) -> (chooser: i64, situation: i64) error[NumberingError]:
             (try appended((try held(caller, ChoiceHeld.Choosers)), chooser), try situation_number(caller, situation))
+
+        # Adds the chooser, the situation and the name of an expert to a list.
+        def tell(caller: py::Object, branch: ChoiceBranch, expert: i64, told: py::Object) -> void error[NumberingError]:
+            _ = try appended(told, (try PythonCalls::listed((try held(caller, ChoiceHeld.Choosers)), branch.chooser)))
+            _ = try appended(told, (try PythonCalls::listed((try held(caller, ChoiceHeld.Situations)), branch.situation)))
+            _ = try appended(told, (try PythonCalls::listed((try held(caller, ChoiceHeld.Names)), expert)))
 
         # Notes the way to an asking: that to its router and its own name.
         def note(caller: py::Object, router: i64?, expert: i64) -> void error[NumberingError]:

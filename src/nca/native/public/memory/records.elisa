@@ -198,9 +198,9 @@ module RecordStores:
         # there comes into being.
         def opened(path: cstr, channel: sview, budget: usize = Budget, room: usize = Room) -> RecordStore error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires channel.len > 0
-            for _ in 0..<64:
-                return named(path, channel, budget, room) if try claimed(path, channel, budget, room)
-            raise RecordError.Conflict
+            catch IndexedPages::claim_records(path, channel, budget, room):
+                _: named(path, channel, budget, room)
+                error reason: raise RecordRefusals::of(reason)
 
         # The same without a look at the file, for a channel that is known to be there. In a store that has none of this name,
         # nothing is found, and what is appended makes it.
@@ -351,25 +351,6 @@ module RecordStores:
         def sequence() -> u64 error[RecordError] can[Abort.Panic, Blocking.IO]:
             catch Transactions::drawn(0):
                 number: (number >> 1) | 1
-                error reason: raise RecordRefusals::of(reason)
-
-        # Whether the channel is there now and takes records. Another writer may have been faster.
-        def claimed(path: cstr, channel: sview, budget: usize, room: usize) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            receipt: PageReceipt = try state(path, budget)
-            transaction: u64 = try sequence()
-            catch IndexedPages::change_record(path, receipt, transaction, RecordChange{name: channel, reference: channel[0:0], encoded: channel[0:0], remove: 0}, budget, room):
-                _: true
-                error reason:
-                    raise RecordRefusals::of(reason) if reason != RootError.Conflict
-                    raise RecordError.Refused if same(try state(path, budget), receipt)
-                    false
-
-        def same(left: PageReceipt, right: PageReceipt) -> bool:
-            left.store == right.store and left.generation == right.generation
-
-        def state(path: cstr, budget: usize) -> PageReceipt error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-            catch IndexedPages::inspect(path, budget):
-                receipt: receipt
                 error reason: raise RecordRefusals::of(reason)
 
         def input(record: Record) -> RecordInput can[Abort.Panic, Memory.Allocate]:

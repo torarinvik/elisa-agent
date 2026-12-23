@@ -135,7 +135,7 @@ def ranked(chances: view[f64], costs: view[f64]) -> darray[i64] error[ChoosingEr
 
 def open_step() -> KeptStep can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
-    KeptStep{memory: move memory, state: ChoiceSteps::empty()}
+    KeptStep{memory: move memory, state: ChoiceSteps::empty(), turns: []}
 
 # Goes through the experts again.
 def restart_step(kept: mutable KeptStep&) -> void can[Abort.Panic]:
@@ -159,27 +159,30 @@ def lead(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, chooser: py
     can Promotions with PromotedInPython(caller, &pay.state):
         try ChoiceSteps::led(&kept.state, place.chooser, place.situation, offers[:], offers.count if limit < 0 else limit.usize(), null if router < 0 else router)
 
-# The expert to ask next, whose branch is -1 where none waits.
-def next_turn(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&) -> ChoiceTurn error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
+def following(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&) -> ChoiceTurn? error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
     can Promotions with PromotedInPython(caller, &pay.state):
-        return get (try ChoiceSteps::following(&kept.state)) else ChoiceTurn{branch: -1, offer: -1, expert: -1, chance: 0.0, promoted: false}
+        return try ChoiceSteps::following(&kept.state)
+
+# The number of the turn that is next, or -1 where none waits. The chooser, the situation and the name of its expert go to a list.
+def next_turn(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, told: py::Object) -> i64 error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
+    turn: ChoiceTurn = get (try following(kept, caller, pay)) else return -1
+    kept.turns.push(turn)
+    catch PythonChoices::tell(caller, kept.state.branches[turn.branch], turn.expert, told):
+        _: kept.turns.count.i64() - 1
+        error _: raise ChoiceError.Stopped
 
 def asked(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, turn: ChoiceTurn) -> i64 error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
     can Promotions with PromotedInPython(caller, &pay.state):
         return try ChoiceSteps::asked(&kept.state, turn)
 
-# Asks the expert that was next. Gives the number of the asking, which is its place in the caller's list.
-def ask(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, turn: ChoiceTurn) -> i64 error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
+# Asks the expert of a turn. Gives the number of the asking, which is its place in the caller's list.
+def ask(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, number: usize) -> i64 error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
+    requires number < kept.turns.count
+    turn: ChoiceTurn = kept.turns[number]
     asking: i64 = try asked(kept, caller, pay, turn)
     catch PythonChoices::note(caller, kept.state.askings[asking].router, turn.expert):
         _: asking
         error _: raise ChoiceError.Stopped
-
-def situation_of(kept: KeptStep&, branch: i64) -> i64 can[Abort.Panic]:
-    kept.state.branches[branch].situation
-
-def chooser_of(kept: KeptStep&, branch: i64) -> i64 can[Abort.Panic]:
-    kept.state.branches[branch].chooser
 
 def hold(kept: mutable KeptStep&, asking: i64) -> void:
     ChoiceSteps::answered(&kept.state, asking)
@@ -298,8 +301,6 @@ export pymodule choosing:
     fn lead
     fn next_turn
     fn ask
-    fn situation_of
-    fn chooser_of
     fn hold
     fn promoted_askings
     fn judge_choice
