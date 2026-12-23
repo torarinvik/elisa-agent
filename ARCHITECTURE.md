@@ -818,6 +818,11 @@ are internal: they move and change without notice, and no package includes them.
   `causal_errors.elisa`), `competing_explanations.elisa`, explanations weighed by the evidence,
   `foretelling.elisa`, models that foretell outcomes before acting and are believed by how well they did, and
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came.
+  [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
+  `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
+  [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:
+  `step_choosers.elisa`, the likeliest first for its cost, those that others lead to among them, and at times one
+  out of its turn.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same

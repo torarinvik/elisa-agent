@@ -1,0 +1,221 @@
+"""
+Which of a program's experts to ask at a step, and in what order (THEORY §83, §84, §87.5): the likeliest first for what they
+cost. An expert may lead to others in another situation, and these wait among the rest at no more than its own chance. The
+chances come from keys that point the way the description of a situation does, or from the order of the experts.
+
+    chooser: mutable ProgramChooser = try ProgramChoosers::opened(ChoosingRule{})
+    ProgramChoosers::begin(&chooser)
+    try ProgramChoosers::offer(&chooser, 0, experts[:], costs[:], null)
+    while ProgramChoosers::next(&chooser) is turn |chooser|:
+        ...
+
+The program asks the expert that is next. It says when the expert holds an answer (`answered`), offers further experts where it
+leads to these, and says at the end what the step was paid (`judge`), from which the chooser learns. Experts and situations are
+the program's numbers from 0 on. A step may end before all were asked. Nothing is asked twice in one situation.
+"""
+include "../internal/step_choosing.elisa"
+
+error ProgramChoosingError:
+    # A number of a rule is out of range.
+    Rule
+    # An expert has no number from 0 on or no cost from 0 on, or there is not one cost for each.
+    Expert
+    # A key or a description is empty, has a number that is not finite or another width than the keys before it.
+    Key
+    # A payment is no share from 0 to 1.
+    Payment
+
+# How a chooser may ask an expert out of its turn, so that one which the order passes over can still be found. What this may
+# give up grows by `rate` with each asking, up to `cap`.
+struct OutOfTurn:
+    rate: f64
+    cap: f64
+    start: f64 = 0.0
+    # How far each sign of doubt is trusted at first and at least, and how fast that follows what experts were found worth.
+    trust: f64 = 1.0
+    floor: f64 = 0.05
+    pace: f64 = 0.02
+    # After how many askings a look at an expert is half forgotten.
+    lasting: f64 = 50.0
+    # Over how many steps to come it counts what an expert is found worth.
+    opportunities: f64 = 0.0
+
+struct ChoosingRule:
+    # How much more a key counts that points nearer.
+    sharpness: f64 = 14.0
+    # The most experts to offer of those given for a situation.
+    offered: i64? = null
+    exploring: OutOfTurn? = null
+
+# An expert to be asked, and how likely it is the one wanted.
+struct ExpertTurn:
+    expert: i64
+    situation: i64
+    chance: f64
+
+struct ProgramChooser:
+    rule: ChoosingRule
+    state: mutable StepChooser
+
+module ProgramChoosers:
+    public:
+        def opened(rule: ChoosingRule) -> ProgramChooser error[ProgramChoosingError] can[Memory.Allocate]:
+            raise ProgramChoosingError.Rule if not sound(rule)
+            state: StepChooser =
+                exploring: OutOfTurn = get rule.exploring else OutOfTurn{rate: 0.0, cap: 0.0}
+                terms: ChooserTerms = ChooserTerms{lasting: exploring.lasting, opportunities: exploring.opportunities, explores: rule.exploring != null}
+                allowance: AllowanceTerms = AllowanceTerms{rate: exploring.rate, cap: exploring.cap, floor: exploring.floor, pace: exploring.pace}
+                StepChoosers::empty(terms, rule.sharpness, allowance, exploring.start, exploring.trust)
+            ProgramChooser{rule: rule, state: move state}
+
+        # Give an expert a key, which it keeps beside those that it has.
+        def key_added(chooser: mutable ProgramChooser&, expert: i64, key: view[f64]) -> void error[ProgramChoosingError] can[Memory.Allocate, Abort.Panic]:
+            raise ProgramChoosingError.Expert if expert < 0
+            raise ProgramChoosingError.Key if not KeyBooks::fits(&chooser.state.keys, key)
+            KeyBooks::added(&chooser.state.keys, expert, key)
+
+        # Begin a step, in which nothing was offered or asked yet.
+        def begin(chooser: mutable ProgramChooser&) -> void can[Abort.Panic]:
+            StepChoosers::begun(&chooser.state)
+
+        # Let experts wait to be asked in a situation: the first of a step, or those that the expert asked last leads to. Their
+        # chances come from the description of the situation, or from their order without one.
+        def offer(chooser: mutable ProgramChooser&, situation: i64, experts: view[i64], costs: view[f64], description: view[f64]?) -> void error[ProgramChoosingError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            raise ProgramChoosingError.Expert if costs.len != experts.len or (any expert in experts where expert < 0) or (any cost in costs where not (cost >= 0.0 and finite(cost)))
+            if description is given:
+                raise ProgramChoosingError.Key if not KeyBooks::fits(&chooser.state.keys, given)
+            return if experts.len == 0
+            limit: usize = (get chooser.rule.offered else experts.len.i64()).usize()
+            StepChoosers::offered(&chooser.state, situation, experts, costs, get description else costs[0:0], limit)
+
+        # The expert to ask now, which counts as asked, or null where none waits.
+        def next(chooser: mutable ProgramChooser&) -> ExpertTurn? can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            turn: AskedTurn = StepChoosers::following(&chooser.state)
+            return null if turn.expert < 0
+            ExpertTurn{expert: turn.expert, situation: chooser.state.branches[turn.branch].situation, chance: turn.chance}
+
+        # The expert asked last holds an answer. Gives how far it is believed, 1 until an answer of it was paid less.
+        def answered(chooser: mutable ProgramChooser&) -> f64 can[Abort.Panic]:
+            requires chooser.state.asked.expert >= 0
+            StepChoosers::answered(&chooser.state)
+
+        # The step was paid a share from 0 to 1. `used` tells whether the last answer held was put out. Gives the expert that
+        # it came from, or null where none did.
+        def judge(chooser: mutable ProgramChooser&, paid: f64, used: bool) -> i64? error[ProgramChoosingError] can[Memory.Allocate, Abort.Panic]:
+            raise ProgramChoosingError.Payment if not (paid >= 0.0 and paid <= 1.0)
+            expert: i64 = StepChoosers::judged(&chooser.state, paid, used)
+            expert if expert >= 0 else null
+
+        # What asking out of turn may give up now, before the next asking adds to it.
+        def allowance(chooser: ProgramChooser&) -> f64:
+            chooser.state.allowance.allowance
+
+    private:
+        def finite(value: f64) -> bool:
+            value - value == 0.0
+
+        def sound(rule: ChoosingRule) -> bool:
+            return false if not (rule.sharpness > 0.0 and finite(rule.sharpness)) or (get rule.offered else 1) < 1
+            exploring: OutOfTurn = get rule.exploring else return true
+            return false if any amount in [exploring.rate, exploring.cap, exploring.start, exploring.trust, exploring.floor, exploring.opportunities] where not (amount >= 0.0 and finite(amount))
+            exploring.pace > 0.0 and exploring.pace <= 1.0 and exploring.lasting > 0.0 and finite(exploring.lasting)
+
+"""
+What a chooser has learned and its rule as bytes, to be kept and opened again. A step that is under way is not kept.
+"""
+module ProgramChooserImages:
+    public:
+        def saved(chooser: ProgramChooser&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            LearnerBytes::sealed(with_paid(with_allowance(with_keys(with_rule(chooser.rule), &chooser.state.keys), &chooser.state.allowance), &chooser.state))
+
+        # A chooser from its bytes, or null where these are none or have changed.
+        def opened(image: view[u8]) -> ProgramChooser? can[Memory.Allocate, Abort.Panic]:
+            catch read(image):
+                chooser: move chooser
+                error _: null
+
+    private:
+        # "STEPASK" with the format's number.
+        const Format: i64 = 0x014B534150455453
+
+        def with_rule(rule: ChoosingRule) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            amounts: f64[9] =
+                exploring: OutOfTurn = get rule.exploring else OutOfTurn{rate: 0.0, cap: 0.0}
+                [rule.sharpness, exploring.rate, exploring.cap, exploring.start, exploring.trust, exploring.floor, exploring.pace, exploring.lasting, exploring.opportunities]
+            head: i64[3] = [Format, get rule.offered else 0, LearnerBytes::flag(rule.exploring != null)]
+            KeptNumbers::written(LearnerBytes::with_numbers([], head[:]), amounts[:])
+
+        def with_keys(output: darray[u8], keys: KeyBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            KeptNumbers::written(LearnerBytes::with_numbers(output, keys.owners[:]), keys.values[:])
+
+        def with_allowance(output: darray[u8], book: AllowanceBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            amounts: f64[2] = [book.allowance, book.given_up]
+            KeptNumbers::written(KeptNumbers::written(output, amounts[:]), book.trust[:])
+
+        def with_paid(output: darray[u8], state: StepChooser&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            paid: darray[u8] =
+                confirmed: darray[i64] = [row.confirmed for row in state.pay.rows]
+                amounts: darray[f64] = [row.paid for row in state.pay.rows]
+                usual: f64[1] = [state.pay.usual]
+                KeptNumbers::written(KeptNumbers::written(LearnerBytes::with_numbers(output, confirmed[:]), amounts[:]), usual[:])
+            times: darray[i64] = [row.times for row in state.looks.rows]
+            last: darray[i64] = [row.last for row in state.looks.rows]
+            counts: i64[2] = [state.pay.judged, state.looks.step]
+            LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(paid, times[:]), last[:]), counts[:])
+
+        def read(image: view[u8]) -> ProgramChooser error[ProgramChoosingError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            try read_whole(LearnerBytes::body(image))
+
+        def read_whole(body: view[u8]) -> ProgramChooser error[ProgramChoosingError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            chooser, end =
+                place: mutable usize = 0
+                chooser: mutable ProgramChooser = try ProgramChoosers::opened(try rule_at(body, &place))
+                try take_keys(&chooser, body, &place)
+                try take_allowance(&chooser.state.allowance, body, &place)
+                try take_paid(&chooser.state, body, &place)
+                (move chooser, place)
+            raise SavedLearnerError.Damaged if end != body.len
+            move chooser
+
+        def rule_at(body: view[u8], place: mutable usize&) -> ChoosingRule error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            head: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            amounts: darray[f64] = try KeptNumbers::at(body, place)
+            raise SavedLearnerError.Damaged if head.count != 3 or amounts.count != 9 or head[0] != Format
+            exploring: OutOfTurn = OutOfTurn{rate: amounts[1], cap: amounts[2], start: amounts[3], trust: amounts[4], floor: amounts[5], pace: amounts[6], lasting: amounts[7], opportunities: amounts[8]}
+            ChoosingRule{sharpness: amounts[0], offered: head[1] if head[1] > 0 else null, exploring: exploring if head[2] != 0 else null}
+
+        def take_keys(chooser: mutable ProgramChooser&, body: view[u8], place: mutable usize&) -> void error[ProgramChoosingError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            owners: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            values: darray[f64] = try KeptNumbers::at(body, place)
+            raise SavedLearnerError.Damaged if (owners.count == 0 and values.count > 0) or (owners.count > 0 and values.count % owners.count != 0)
+            for row, owner in owners.enumerate() |chooser|:
+                width: usize = values.count / owners.count
+                try ProgramChoosers::key_added(chooser, owner, values[row * width:(row + 1) * width])
+
+        def take_allowance(book: mutable AllowanceBook&, body: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            _ = |book, place|
+                amounts: darray[f64] = try KeptNumbers::at(body, place)
+                raise SavedLearnerError.Damaged if amounts.count != 2
+                book.allowance <- amounts[0]
+                book.given_up <- amounts[1]
+            trust: darray[f64] = try KeptNumbers::at(body, place)
+            raise SavedLearnerError.Damaged if trust.count != book.trust.count
+            for signal, share in trust.enumerate() |book|:
+                book.trust[signal] <- share
+
+        def take_paid(state: mutable StepChooser&, body: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            confirmed: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            paid: darray[f64] = try KeptNumbers::at(body, place)
+            usual: darray[f64] = try KeptNumbers::at(body, place)
+            times: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            last: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            counts: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            raise SavedLearnerError.Damaged if confirmed.count != paid.count or times.count != last.count or usual.count != 1 or counts.count != 2
+            for number, count in confirmed.enumerate() |state|:
+                state.pay.rows.push(PayRow{confirmed: count, paid: paid[number]})
+            for number, count in times.enumerate() |state|:
+                state.looks.rows.push(LookRow{times: count, last: last[number]})
+            state.pay.usual <- usual[0]
+            state.pay.judged <- counts[0]
+            state.looks.step <- counts[1]
