@@ -131,7 +131,29 @@ static void surprised(void) {
     elisa_agent_surprises_close(surprises);
 }
 
+/* However often cases leave a gate and come back, it holds no more than the cases. */
+static void lasting(void) {
+    static int64_t cases[MANY];
+    static uint8_t right[MANY];
+    const int64_t routes[2] = {3, 8}, both[2] = {MANY / 2, MANY};
+    int64_t held = 0;
+    uintptr_t gate;
+    for (int64_t place = 0; place < MANY; place++)
+        cases[place] = place;
+    ANSWERS(0, elisa_agent_gate_open(0.2, 0.1, MANY, 7, &gate, 1));
+    for (int turn = 0; turn < 1000; turn++) {
+        ANSWERS(0, elisa_agent_gate_add(gate, routes, 2, both, 2, cases, MANY, right, MANY));
+        ANSWERS(0, elisa_agent_gate_withdraw(gate, cases, MANY));
+        if (turn == 100)
+            held = most_held();
+    }
+    /* A byte for each case left behind by each turn would come to about half of this. */
+    REQUIRE(most_held() - held < 800000);
+    elisa_agent_gate_close(gate);
+}
+
 int main(void) {
+    lasting();
     sampled();
     losses();
     ready();

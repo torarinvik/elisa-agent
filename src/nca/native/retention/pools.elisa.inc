@@ -77,6 +77,13 @@ module PoolBooks:
                     total += 1 if held < 0 else 0
                 raise PoolError.Full if total > pools.terms.most
 
+        # Put the new cases into the routes' pools, making a pool for a route that has none.
+        def filed(pools: mutable RoutePools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8], fresh: view[bool]) -> void can[Memory.Allocate, Abort.Panic]:
+            for place, route in routes.enumerate() |pools|:
+                if place_of(pools, route) < 0:
+                    pools.pools.push(RoutePool{route: route, cases: [], drawn: 0})
+                appended(pools, place_of(pools, route).usize(), ends[place - 1].usize() if place > 0 else 0, ends[place].usize(), numbers, right, fresh)
+
         # Put a route's new cases behind its others, in a random order.
         def appended(pools: mutable RoutePools&, place: usize, first: usize, stop: usize, numbers: view[i64], right: view[u8], fresh: view[bool]) -> void can[Memory.Allocate, Abort.Panic]:
             start: usize = pools.pools[place].cases.count
@@ -98,13 +105,11 @@ module PoolBooks:
 
         # Add cases of several routes, whose rows end where ENDS says, or none of them. A route may be added without any.
         # A route is named once, and in one route each case once.
-        def admitted(pools: mutable RoutePools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8]) -> void error[PoolError] can[Memory.Allocate, Abort.Panic]:
+        def admitted(pools: mutable RoutePools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8]) -> void error[PoolError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             raise PoolError.Shape if ends.len != routes.len or right.len != numbers.len
-            fresh: darray[bool] = try fresh_rows(pools, routes, ends, numbers, right)
-            for place, route in routes.enumerate() |pools|:
-                if place_of(pools, route) < 0:
-                    pools.pools.push(RoutePool{route: route, cases: [], drawn: 0})
-                appended(pools, place_of(pools, route).usize(), ends[place - 1].usize() if place > 0 else 0, ends[place].usize(), numbers, right, fresh[:])
+            region scratch(4096):
+                fresh: darray[bool] = try fresh_rows(pools, routes, ends, numbers, right)
+                filed(pools, routes, ends, numbers, right, fresh[:])
 
         # How many cases of a route were drawn and how many not, or -1 for a route without a pool.
         def drawn(pools: RoutePools&, route: i64) -> i64 can[Abort.Panic]:
@@ -147,16 +152,19 @@ module PoolBooks:
 
         # Take cases out of every pool. LOST receives how many unused ones each pool loses, in the order the routes came.
         # A drawn one cannot be made fresh by adding it again, and an unused one may be.
-        def withdrawn(pools: mutable RoutePools&, numbers: view[i64], lost: mutable view[i64]) -> void error[PoolError] can[Memory.Allocate, Abort.Panic]:
+        def withdrawn(pools: mutable RoutePools&, numbers: view[i64], lost: mutable view[i64]) -> void error[PoolError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             raise PoolError.Shape if lost.len != pools.pools.count
-            gone: PageLedger =
-                for number in numbers |gone: PageLedger = PageLedgers::empty()| -> gone:
-                    if PageLedgers::held_row(&gone, 0, number) < 0:
-                        _ = PageLedgers::hold(&gone, 0, number, 0)
-            for place in 0..<pools.pools.count |pools, lost|:
-                lost[place] <- without(pools, place, &gone)
+            region scratch(4096):
+                gone: PageLedger = named_once(numbers)
+                for place in 0..<pools.pools.count |pools, lost|:
+                    lost[place] <- without(pools, place, &gone)
 
     private:
+        def named_once(numbers: view[i64]) -> PageLedger can[Memory.Allocate, Abort.Panic]:
+            for number in numbers |named: PageLedger = PageLedgers::empty()| -> named:
+                if PageLedgers::held_row(&named, 0, number) < 0:
+                    _ = PageLedgers::hold(&named, 0, number, 0)
+
         # A pool without some cases. Gives how many unused ones went.
         def without(pools: mutable RoutePools&, place: usize, gone: PageLedger&) -> i64 can[Memory.Allocate, Abort.Panic]:
             kept, lost = |pools|

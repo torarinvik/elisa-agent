@@ -124,11 +124,14 @@ module HostGates:
                 error reason:
                     status(reason)
 
-        def withdrawn(gate: mutable HostPools&, cases: view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
-            lost: mutable darray[i64] = [0 for _ in gate.state.pools]
-            catch PoolBooks::withdrawn(&gate.state, cases, lost[:]):
-                _: 0
-                error reason: status(reason)
+        def withdrawn(gate: mutable HostPools&, cases: view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            region scratch(4096):
+                lost: mutable darray[i64] = [0 for _ in gate.state.pools]
+                catch PoolBooks::withdrawn(&gate.state, cases, lost[:]):
+                    _:
+                        return 0
+                    error reason:
+                        return status(reason)
 
 module HostRegulation:
     private:
