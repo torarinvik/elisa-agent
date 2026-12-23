@@ -1,0 +1,190 @@
+"""
+Named channels of bytes in one file, which survive a restart, for programs written in Elisa.
+
+A store counts steps. Each step takes at most one entry for a channel, of any length, and an entry is found again by
+its channel and its step. Channels come into being with their first entry. The caller names the channels in every call,
+in any order and any number, and says how many steps each keeps what it was given.
+
+A store is a value: `advanced` gives the store after a step in place of the one before it. If another writer has
+changed the file since, the call raises `Conflict` and changes nothing: open the store again and decide again. The file
+grows with every step, also by what is no longer kept.
+
+A step is written as a whole. If the process ends while `advanced` runs, the file opens as it was before the step or as
+it is after it, never as a mixture. `tests/native/stores` kills a writer again and again and checks this. After
+`Uncertain` it is not known which of the two holds: open the store again.
+"""
+include "./internal_storage.elisa"
+
+error StoreError:
+    # The file is damaged.
+    Corrupt
+    # It was written in a form that this version does not know.
+    Unsupported
+    # The file has changed since the store was opened.
+    Conflict
+    # The file could not be opened, read or written, or `created` found one there.
+    Storage
+    # The step may have been written or not.
+    Uncertain
+    # The budget of memory, or the room lent for what is read, is too small.
+    Exhausted
+    # The entries would take more bytes than the store may hold.
+    Capacity
+    # A channel of this name holds records, which are not written by steps.
+    Refused
+    # The file is a store of another identity.
+    OtherStore
+    # The file is a memory store of the earlier format, an SQLite database, which is to be imported.
+    EarlierFormat
+
+# Which state of the file a store stands for.
+struct StoreReceipt:
+    identity: u64
+    generation: u64
+    transaction: u64
+    # The steps taken, and so the number of the next.
+    steps: u64
+    entries: usize
+
+struct ChannelStore:
+    # With its zero byte.
+    path: darray[u8]
+    receipt: StoreReceipt
+
+# What a step gives to the channel at a place among those named.
+struct ChannelEntry:
+    channel: usize
+    bytes: view[u8]
+
+struct StorePoint:
+    channel: usize
+    step: u64
+
+# Where an entry's bytes stand among those that were read.
+struct ReadPoint:
+    first: usize
+    length: usize
+
+struct StoreReading:
+    # For each point its entry, or null where its channel has none or keeps it no longer.
+    found: darray[ReadPoint?]
+    # How many entries were looked for in the file.
+    fetches: usize
+
+module ChannelStores:
+    public:
+        # The most memory that a call may take for the file's directory, and for a step.
+        const Budget: usize = 67108864
+        # The largest number of a step, an identity, or bytes that a store may hold.
+        const Largest: u64 = 0x7fffffffffffffff
+
+        # Make a store whose entries take at most `room` bytes. It never replaces a file.
+        def created(path: cstr, identity: u64, room: u64, budget: usize = Budget) -> ChannelStore error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires identity > 0 and room <= Largest
+            catch IndexedPages::create_channels(path, identity, 1, room, budget):
+                receipt: ChannelStore{path: owned(path), receipt: receipt_of(receipt)}
+                error reason: raise refusal(reason)
+
+        # Open the store at `path`, which has to be the one made with `identity`.
+        def opened(path: cstr, identity: u64, budget: usize = Budget) -> ChannelStore error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            catch IndexedPages::inspect(path, budget):
+                receipt:
+                    raise StoreError.OtherStore if receipt.store != identity
+                    ChannelStore{path: owned(path), receipt: receipt_of(receipt)}
+                error reason: raise refusal(reason)
+
+        # How many steps the store has taken.
+        def steps(store: ChannelStore&) -> u64:
+            store.receipt.steps
+
+        # Take one step. The entries are found again under the number that `steps` gave before it. `kept` says for each
+        # channel of how many steps, the newest ones, the entries are kept, or null for all.
+        def advanced(store: ChannelStore&, channels: view[sview], kept: view[u64?], entries: view[ChannelEntry], budget: usize = Budget) -> ChannelStore error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires named(channels, kept) and distinct(entries, channels.len) and store.receipt.steps < Largest
+            # A length for each channel, and none for a key.
+            sizes: darray[i64] = [(length_for(entries, channel) if part == 0 else -1) for channel in 0..<channels.len for part in 0..<2]
+            payload: darray[u8] =
+                for channel in 0..<channels.len |payload: darray[u8] = []| -> payload:
+                    if bytes_for(entries, channel) is given:
+                        payload.extend(given)
+            names: darray[sview] = [name for name in channels]
+            limits: darray[i64] = limits_of(kept)
+            receipt: PageReceipt = page_receipt(store.receipt)
+            catch IndexedPages::advance_channels_encoded(spelled(store), receipt, receipt.transaction + 1, &names, limits[:], sizes[:], payload[:], budget, budget):
+                after: ChannelStore{path: store.path.clone(), receipt: receipt_of(after)}
+                error reason: raise refusal(reason)
+
+        # Read the entries at `points` into `bytes`, one after another, all from one state of the file. `kept` has the
+        # meaning it has in `advanced`. Where `bytes` is too small, or anything else fails, `bytes` stays as it was.
+        def read(store: ChannelStore&, channels: view[sview], kept: view[u64?], points: view[StorePoint], bytes: mutable view[u8], budget: usize = Budget) -> StoreReading error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global.Read, Global.Write]:
+            requires named(channels, kept)
+            requires all point in points where point.channel < channels.len and point.step <= Largest
+            names: darray[sview] = [name for name in channels]
+            nothing: u8[1] = []
+            states: darray[ChannelState] = [ChannelState{retention: limit, pending: false, encoded: nothing[0:0]} for limit in limits_of(kept)]
+            places: darray[i64] = [(point.channel.i64() if part == 0 else point.step.i64()) for point in points for part in 0..<2]
+            rows: mutable darray[i64] = [0 for _ in 0..<(3 * points.len)]
+            catch (IndexedPages::read_working_into(spelled(store), page_receipt(store.receipt), &states, &names, places[:], rows[:], bytes, ResidentBudget{bytes: 0, entries: 0}, budget) can Global{Read,Write}):
+                result: StoreReading{found: found_in(rows[0:3 * result.rows.usize()], points.len), fetches: result.fetches.usize()}
+                error reason: raise refusal(reason)
+
+        # Whether these are channels that a call takes: each with a name of its own and a count of steps to keep.
+        def named(channels: view[sview], kept: view[u64?]) -> bool can[Abort.Panic]:
+            return false if channels.len == 0 or channels.len != kept.len
+            return false if any steps in kept where (get steps else 1) == 0 or (get steps else 1) >= Largest
+            all place, name in channels.enumerate() where name.len > 0 and not (any earlier in channels[0:place] where earlier == name)
+
+        # Whether these are entries that a step takes: each for one of the channels, and none for the same one.
+        def distinct(entries: view[ChannelEntry], channels: usize) -> bool can[Abort.Panic]:
+            all place, entry in entries.enumerate() where entry.channel < channels and not (any earlier in entries[0:place] where earlier.channel == entry.channel)
+
+    private:
+        def owned(path: cstr) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            spelling: mutable darray[u8] = darray[u8](path[:])
+            spelling <- spelling.push(0)
+            spelling
+
+        def spelled(store: ChannelStore&) -> cstr can[Abort.Panic, Unsafe.PointerCast]:
+            (&store.path[0]).cast[cstr]
+
+        def bytes_for(entries: view[ChannelEntry], channel: usize) -> view[u8]?:
+            for entry in entries:
+                return entry.bytes if entry.channel == channel
+            null
+
+        def length_for(entries: view[ChannelEntry], channel: usize) -> i64:
+            if bytes_for(entries, channel) is given:
+                given.len.i64()
+            else:
+                -1
+
+        # The store counts the step to come among those it keeps, and takes 0 for all.
+        def limits_of(kept: view[u64?]) -> darray[i64] can[Abort.Panic, Memory.Allocate]:
+            [(count.i64() + 1 if steps is count else 0) for steps in kept]
+
+        # The rows name the points that were found, in their order, and where the bytes of each end.
+        def found_in(rows: view[i64], points: usize) -> darray[ReadPoint?] can[Abort.Panic, Memory.Allocate]:
+            for row in 0..<(rows.len / 3) |found: darray[ReadPoint?] = [null for _ in 0..<points], first: usize = 0| -> found:
+                first <- |found|
+                    last: usize = rows[3 * row + 2].usize()
+                    found[rows[3 * row]] <- ReadPoint{first: first, length: last - first}
+                    last
+
+        def receipt_of(receipt: PageReceipt) -> StoreReceipt:
+            StoreReceipt{identity: receipt.store, generation: receipt.generation, transaction: receipt.transaction, steps: receipt.clock, entries: receipt.entries}
+
+        def page_receipt(receipt: StoreReceipt) -> PageReceipt:
+            PageReceipt{store: receipt.identity, generation: receipt.generation, transaction: receipt.transaction, clock: receipt.steps, entries: receipt.entries}
+
+        def refusal(reason: RootError) -> StoreError:
+            match reason:
+                RootError.Unsupported: StoreError.Unsupported
+                RootError.Conflict: StoreError.Conflict
+                RootError.Storage: StoreError.Storage
+                RootError.Uncertain: StoreError.Uncertain
+                RootError.Exhausted: StoreError.Exhausted
+                RootError.Capacity: StoreError.Capacity
+                RootError.Refused: StoreError.Refused
+                RootError.EarlierFormat: StoreError.EarlierFormat
+                # The others are about links between records, which channels of steps do not have.
+                _: StoreError.Corrupt

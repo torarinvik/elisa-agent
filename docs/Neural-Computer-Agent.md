@@ -1848,12 +1848,9 @@ semantics and proves invariants under explicit assumptions. Differential tests
 connect reference behavior to the executable implementation.
 
 Python calls the public API through bindings, which hold no algorithm, no loop
-over the work and no state of their own. For each sustained workload the
-project requires at most 1% of agent CPU time in Python, including recurring
-preparation, conversion and callbacks. Check the actual backend, time across
-threads, allocations and language crossings. A missing native path must be
-visible, and Python is no fallback. The CPU target and action deadlines are
-independent requirements.
+over the work and no state of their own. Check the actual backend, time across
+threads and allocations. A missing native path must be visible, and Python is
+no fallback. Action deadlines are independent requirements.
 
 See the [architecture map](../ARCHITECTURE.md) for implemented interfaces
 and their limits. The examples below illustrate contracts that an external

@@ -1,4 +1,4 @@
-include "./policy_versions.elisa.inc"
+include "../public/policy_versions.elisa"
 include "../public/delayed_feedback.elisa"
 
 # The serialized owner keeps one publication history per decision stream.

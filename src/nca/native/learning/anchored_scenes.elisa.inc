@@ -77,9 +77,6 @@ module AnchoredScenes:
         def row_of[@held](scene: GivenScene&, probes: view[i64] @held, row: usize) -> view[i64] @held can[Abort.Panic]:
             probes[row * (SceneProbes::Head + scene.axes):(row + 1) * (SceneProbes::Head + scene.axes)]
 
-        def is_probe(row: view[i64], axes: usize) -> bool can[Abort.Panic]:
-            row[0] == SceneProbes::At or (row[0] == SceneProbes::Beside and row[1] >= 0) or (row[0] == SceneProbes::Toward and row[1] >= 0 and row[2] >= 0 and row[3] >= 0 and row[3].usize() < axes)
-
         def is_marked(found: SceneAnchors&, value: i64) -> bool can[Abort.Panic]:
             value.usize() < found.marks.count and found.marks[value.usize()]
 
@@ -112,6 +109,10 @@ module AnchoredScenes:
                 0
 
     public:
+        # Whether a row is a probe of a scene with so many axes.
+        def is_probe(row: view[i64], axes: usize) -> bool can[Abort.Panic]:
+            row[0] == SceneProbes::At or (row[0] == SceneProbes::Beside and row[1] >= 0) or (row[0] == SceneProbes::Toward and row[1] >= 0 and row[2] >= 0 and row[3] >= 0 and row[3].usize() < axes)
+
         # Where each of `kinds` values lies. The positions of a scene are taken to differ.
         def anchors(scene: GivenScene&, kinds: usize) -> SceneAnchors error[SceneError] can[Memory.Allocate, Abort.Panic]:
             raise SceneError.Shape if not whole(scene) or any value in scene.values where value.usize() >= kinds

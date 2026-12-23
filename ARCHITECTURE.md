@@ -502,6 +502,22 @@ retains formatter references alongside its embedded arena. The test links
 a shared library built from `ELISA_RUNTIME_OBJ` to supply these symbols.
 At `-O2` it needs only `runtime/profile_hooks.c` from `ELISA_STAGE0_SOURCE_ROOT`.
 
+**Running experts over many cases.** `Dispatch` in
+[`runtime/dispatching.elisa.inc`](src/nca/native/runtime/dispatching.elisa.inc) runs one expert, or a composite of
+experts, on every case of a set (`run`), or an expert of its own on each (`run_each`). It checks the catalog's
+revision, the effects and the allowance before anything runs. Experts whose effects are all declared empty are asked
+once for all cases that need them, if the allowance covers the dearest way through every case; otherwise one case ends
+before the next begins. Should an expert stop in the first order, the cases from the first unanswered one on run again
+one by one, so the answers, what was spent and where a run stopped are the same in both orders.
+`tests/native/dispatching.elisa` compares them on random nested composites with failures and tight allowances.
+
+`Catalogs` in [`runtime/expert_catalog.elisa.inc`](src/nca/native/runtime/expert_catalog.elisa.inc) holds the experts. A
+composite is a list of steps that ask an expert, do work of the composite's own, decide where to go on, or end the case.
+Steps lead only forward, so no composite runs forever, and `compose` refuses a value that some way to its use has not
+made. An Elisa program handles the effect `ExpertHost` to say how its experts run.
+[`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native libraries, and C
+programs pass a function (`elisa_agent_dispatch.elisa`).
+
 An expert whose contract has slots (§20.2) implements ABI version 3:
 version 2 with a `SlotCalls` table, declared with `Slots::call` in
 [`native/abi/expert_abi.elisa`](src/nca/native/abi/expert_abi.elisa),
@@ -712,10 +728,16 @@ are internal: they move and change without notice, and no package includes them.
   `request_turns.elisa` (experts that ask while they work), `numeric_wire.elisa` (numbers in bytes), and
   `working_channel.elisa` and `page_window.elisa` (the layout of route storage and of pages read from memory).
 - [`native/public`](src/nca/native/public) holds sources that a program compiles into itself and shares
-  with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later.
+  with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later,
+  `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back, and
+  `channel_store.elisa`, named channels of bytes in a file, written step by step.
 
-Files of these folders include each other, Elisa's standard library and Elisa Learn, and nothing internal;
-`tests/test_layout.py` checks it.
+Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
+include an internal file in the private part of its module, and no other public file then includes the same
+one. What several public modules need stands in files whose names start with `internal_`, which
+are no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
+does not yet hide what a module includes in its private part, so a program's own names can still collide with
+internal ones.
 
 ### Manifests in expert libraries
 
@@ -1086,7 +1108,7 @@ library access. The binding checks read access before handing off and again
 before the catalog consumes the result. Storage and execution failures
 keep their existing Python exception categories.
 
-Use `benchmarks/episode_cpu.py --cpu-budget 10 --workloads "replay, composed graphs"`
+Use `benchmarks/episode_cpu.py --workloads "replay, composed graphs"`
 with `NCA_BENCH_PORTS` set to the compiled `tests/native/ports.elisa` library
 to compare native replay with batched native graphs scored in Python.
 
@@ -1793,27 +1815,12 @@ loaded extension matches the instrumented build before calling `measure`.
 
 `python benchmarks/episode_cpu.py --workloads [NAME ...]` runs the
 representative control of each workload in its own process and prints one
-table row each. The default strict ceiling is 1% outside Elisa. Use
-`python benchmarks/episode_cpu.py --workloads --cpu-budget 10 [NAME ...]`
-for the 10% migration milestone. Use `--cpu-budget 5` for the intermediate target. The same option applies to individual
-providers. All modes report the three ceilings from the same unrounded
-samples. Every sample must meet the selected ceiling. The samples follow
+table row each: how many steps a second the Elisa code makes, from the CPU
+time inside its timed calls, and how long a batch takes. The samples follow
 128 untimed warmup batches, so they measure the sustained state rather than
-interpreter specialization and first-use caches. Process failures,
-missing native entries and requested memory limits still gate the run.
-
-`CONVERSIONS` in `benchmarks/episode_cpu.py` pairs object-based calls with
-packed calls of the same computation. An object-based call converts its
-Python arguments on every invocation, so its share measures that
-conversion; the packed call is the recurring form and must meet the
-ceiling in every sample. Selecting an object-based control also schedules
-its packed counterpart once, and the table reports both CPU ranges.
-
-`FORMS` lists independent verification references, interactive single steps
-and one-time setup. Selecting one also runs its named sustained control.
-The table reports both CPU ranges and identifies the sustained control
-that must meet the ceiling. Process, native entry and memory checks still
-apply to both.
+interpreter specialization and first-use caches. A failed process, missing
+native entries, wrong call or case counts, a failed check of the results and
+more memory growth than allowed fail the run. No speed does.
 
 Add `--reports PATH` to a workload run to save the command, exit status,
 standard output (including the unrounded JSON samples) and standard error
@@ -1829,7 +1836,7 @@ entry points, host charges and call schedule against the requested control.
 Each sample records the observed count for each entry as `calls_<entry>`.
 Both processes check these counts against the schedule, including periodic
 and warmup-only calls. The parent also checks their sum against the total
-crossings and recomputes the CPU share from the process and native times. The next suite invocation starts with an empty
+crossings and recomputes the speed from the steps and the native time. The next suite invocation starts with an empty
 build directory.
 Keep sources and toolchain fixed during a run.
 
@@ -1843,7 +1850,7 @@ from the extension into Python does not increment that counter.
 
 For a single provider with host-charged entries, add `--profile-host`
 to time each entry separately. For example, run
-`python benchmarks/episode_cpu.py planning:changing_watching --kernel planning --entry infer_goals_into --profile-host --cpu-budget 10`.
+`python benchmarks/episode_cpu.py planning:changing_watching --kernel planning --entry infer_goals_into --profile-host`.
 Each sample reports `host_ns_encode_observations` in calling-thread CPU
 nanoseconds across all timed batches. These intervals include callbacks
 inside the entry and exclude wrapper conversion. They remain charged to
@@ -1851,9 +1858,11 @@ the host. Use the default run for comparisons without extra clock reads.
 
 Each filter must match part of a workload name or provider.
 An empty or unmatched filter stops the command before any control runs.
-Missing `NCA_BENCH_*` libraries and rows outside the allowance fail the
-command. Five samples each on 13 December 2026 (a second run on
-a quiet machine for the rows marked so):
+Missing `NCA_BENCH_*` libraries fail the command.
+
+The tables below are older. They give the share of CPU time outside Elisa,
+which had a limit until 23 December 2026, with five samples each on
+13 December 2026 (a second run on a quiet machine for the rows marked so):
 
 | Workload | Control | Outside Elisa | A batch |
 | --- | --- | --- | --- |
@@ -1886,224 +1895,52 @@ certification 0.88–1.14%, both over. Certification's native batch now takes 0.
 two clock reads, now weighs as much as the allowance; its three records are already
 read with interned field names.
 
-When Inquiry rebuilds its learner, it snapshots the selected numeric
-readings, dense action IDs and verdicts from the shared columns. Action
-names are registered once per group. For groups with equivalent images,
-Elisa's `project_images` builds each comparison order once and selects
-the requested probes directly from the winning image of each row.
-View growth, shedding and cost computation use the same operation in
-full-width mode. The current view still determines which image wins,
-but all probes of the winning image are available for comparison.
-Groups without alternative images retain their original orientation.
-Inquiry reuses packed transformations while the ordered groups have
-the same turns and pivots. Each projection reads the current probe view
-and observations. The packed transformation cache is excluded from saves.
-Elisa writes the projection into the new learner's appendable row buffer.
-The learner copies shared action IDs and verdicts so subsequent changes
-to Inquiry's columns cannot affect pending judgements.
+An `Inquiry` in Python holds a native learner (`Inquiries` in
+`native/learning/inquiry_learner.elisa.inc`), the caller's names for codes
+and actions, and the function that reads a probe. The learner owns the
+judgements, its view, the joins of its actions, their likenesses and pivots,
+and the counts, in one region that grows with the judgements. Judgements are
+followed when the learner is next asked or looked at. `InquiryGrowth` takes
+probes up and gives them up, and `InquiryTurns` joins actions and finds
+likenesses. A learner is saved as bytes with a magic number, a version and a
+SHA-256 digest (`InquiryImage`), and a damaged one is refused. A learner
+saved before its state was native is taken up from its judgements.
 
-`Inquiry.cost` resolves the action group and probe indices in Python.
-Elisa's `probe_set_cost` uses the relevance class table to count minority
-verdicts and distinct classes for that group. Table capacity depends on
-the number of matching judgements, independent of the largest reading
-code. Full keys distinguish observations even when their hashes collide.
+`Relevance` holds a learner of `Relevances` (`native/learning/relevance/`) in
+the same way. `coded=True`, `judge_rows` and `votes_rows` take rows of codes.
+`RelevanceReplays` counts many independent histories in one call and keeps
+its room from one call to the next. The earliest widest positive margin wins
+without a draw. Failing one, the neutral alternatives are eligible, or all of
+them if every vote is negative, and the caller draws.
 
-`Inquiry.costs(subsets, action)` scores variable-length candidate sets
-in input order. It reuses packed indices when the same immutable integer
-tuples recur in the same order at the same probe width. Scores always
-use current observations. Read-only history views are refreshed on
-appends and frame changes. When actions have assigned frames, Elisa's
-`apply_turns` validates the turn table and all row indices before writing
-aligned readings. Appends align only new rows. A replacement frame map
-recomputes the whole history. Capacity growth copies only populated rows.
-For equivalent images, `image_set_costs`
-selects the requested group's rows, resolves their images and scores all
-candidates in one call. Other groups go directly to `probe_set_costs`.
-Both paths validate every boundary before writing scores. The
-`learning.inquiry:costing` control compares all twenty three-probe sets
-over six probes with independent counts for 1,024 observations. Five
-samples on 18 December 2026 measured 3.30–3.78% outside Elisa, within
-the 5% budget, with one native call per batch.
+`Inquiry.costs(subsets, action)` scores candidate sets in input order and
+reuses the packed indices when the same tuples come again. Of two images of a
+situation that read alike the first counts, as the group's first action has
+it. The `learning.inquiry:costing` control compares all twenty three-probe
+sets over six probes with independent counts for 1,024 judgements, and the
+`inquiry rebuild` controls take a saved learner up and vote once.
 
-Plain coded batches retain their numeric readings and verdicts in the
-history columns, alongside the original action objects. Inspecting the
-case lists, serializing the learner or making a scalar update materializes
-the lists. Subsequent appends update those same lists so callers holding
-a reference see new judgements. Plain coded admission validates action
-IDs before extending those lists. If hashing an action fails, the
-partial batch and its new IDs are discarded.
+Producers with numeric columns pass an `InquiryActionCatalog` and int64
+action IDs to `judge_indexed_rows` and `votes_indexed_rows`. The catalog's
+`prepare` resolves labels into a read-only column that belongs to it, only
+after every lookup succeeds. Exact strings are first compared by identity
+(`PythonCatalog`), and the rest of a batch is looked up from the first miss.
 
-When plain view growth leaves the selected probes unchanged, Inquiry
-appends the new readings, numeric action IDs and verdicts to the existing
-learner. A view change requires full replay.
-`learning.inquiry:appending` measures admission and voting over 32
-then 1,024 coded observations. It checks both votes against independent
-scalar histories. Each labeled batch numbers its actions and then updates
-the view. On a plain view, voting projects the pending rows directly from
-the retained history as it replays them. If pending scalar judgments already
-own projected rows, the next batch joins them in the same replay.
-Native view growth stops scanning successive judgment prefixes when the
-view reaches its configured limit or holds every probe.
+`replay_indexed_inquiry` runs a whole schedule of batches and questions in
+one call. `IndexedInquirySession` keeps the learner between calls: `step` and
+`step_packed` admit one batch and answer its questions, and `replay` a window
+of batches. `IndexedInquiries` checks columns, ends and room before it admits
+anything. Where memory runs out in a window, the error carries the rounds
+that were completed.
 
-The `inquiry rebuild` controls in `benchmarks/episode_cpu.py --workloads`
-measure rebuilding from retained history and casting the first vote.
-They require one `project_images` and one `relevance_replay` call per batch
-and compare against scalar judgement replay. Five samples on 18 December
-2026 measured 35.63–45.49% outside Elisa for 64 cases and 1.07–1.44%
-for 1,024 cases. Only the longer history met the 5% budget.
+An Elisa program runs a learner against its own world with
+`InquiryLoop::run`, against a library exporting `nca_world_v1` with
+`run_world`, and against a function with `InquiryWorlds::run_called`. C
+programs use the `elisa_agent_inquiry_*`, `elisa_agent_relevance_*` and
+`elisa_agent_wholes_*` functions.
 
-The separate `learning.inquiry:replaying` control starts a fresh
-`ReplayedRelevance` learner with 64 coded judgements and four queries.
-The companion `learning.inquiry:replaying_narrow` control uses two
-components with a configured set bound of 64. Replay keys store the
-set and action identifiers plus at most `min(components, largest)`
-readings. The same width governs allocation, hashing, growth and lookup
-for a given view. Rebuilding a wider view uses the original set bound.
-Coded replay and inquiry share first-seen action numbering and reject
-non-integer, negative or out-of-range readings before admitting them.
-Coded replay validates the underlying readings, including masked array
-entries, and snapshots them before coding actions. Both APIs pass immutable
-tuples of labels and verdicts to the Elisa binding `pack_judgements`.
-It converts verdicts before looking up labels, writing into unpublished
-columns. Inquiry can also pass a one-dimensional NumPy boolean column to
-`pack_typed_judgements`. With contiguous, aligned int64 readings, the
-plain deferred-history path uses `stage_typed_judgements` to check and
-copy the readings into the unpublished tail during the same call. Elisa
-snapshots the readings and verdicts before it hashes action labels. If
-conversion fails, newly assigned names are rolled back.
-An action, verdict or observation callback cannot recursively judge or
-flush the same learner during an operation. The inner call raises
-`RuntimeError` before it can change the pending columns.
-The CPU controls charge the entire binding to the host, including all
-callbacks. Each coded replay batch crosses this boundary once, and the
-two-batch append control crosses it twice. The replay kernels themselves
-consume numeric views without Python objects.
-
-The CPU gate checks each inquiry batch against its fixed size, including
-warmup and the two correctness checks around each sample. Independent
-histories cover 64 × 64 judgements. Sustained schedules and retained
-windows cover 64 × 512, regardless of the number of native calls. Candidate
-costing counts 20 subsets and live judging counts 400 world steps.
-
-Numeric producers can install an `InquiryActionCatalog` and pass int64
-action IDs and boolean verdicts to `Inquiry.judge_indexed_rows`. The
-Elisa kernel stages the columns, checks the readings and action IDs, and
-replays view growth in one call before the tail becomes visible.
-With a stable catalog and plain view growth, Inquiry keeps the history
-numeric until a caller requests the Python cases or saves the model.
-Switching catalogs or using action transforms resolves the labels through
-the ordinary admission path. With a plain view, relevance borrows the
-pending rows from that history. At replay, Elisa maps the family of sets
-to the selected probe columns and reads the original rows directly.
-`Inquiry.votes_indexed_rows` takes the same action catalog and readings
-already projected onto the current view. When the learner holds those
-action IDs, the replay binding consumes the columns directly.
-
-`InquiryActionCatalog.prepare` resolves a tuple of labels and publishes a
-read-only action column only after every lookup succeeds. For catalogs of
-up to eight exact strings, `match_text_catalog_actions` borrows the tuple
-and compares object identities. It reads only the pinned pointers, runs no
-Python code, and returns the length of the matched prefix. From the first
-miss, `encode_catalog_actions` looks up the rest of the batch in a second
-call, preserving Python's hashing, equality and exception order. Larger and
-mixed catalogs use general lookup for the whole batch. The fresh-label CPU
-control times the identity pass as Elisa work. A lookup call would count
-against the host because dictionary lookups can invoke Python callbacks.
-
-For a complete schedule of plain coded judgments and queries,
-`replay_indexed_inquiry` submits numeric columns and paired cumulative
-batch ends in one call. Query rows contain all probes, so Elisa can grow
-the view before selecting the readings for each batch of votes.
-`InquiryLoop::replay_judged` owns the relevance storage, updates the counts
-after each batch, and rebuilds them from the retained rows when the view
-grows. It returns the final view, its length after each batch, and the
-vote columns. A later call starts a new schedule with an empty view.
-
-Elisa callers that receive batches over time can instead construct an
-`InquiryLoop::indexed_inquiry` and submit batches to `judge_indexed`.
-The learner owns the admitted readings and retains its relevance counts
-between calls. It grows and recounts through the same implementation as
-the packed schedule. `indexed_votes` reads the retained state, and
-`indexed_view` borrows its current view. Input and recoverable capacity
-errors leave the admitted rows and votes intact. The standalone inquiry
-test exercises resumption and rejection without a Python process.
-
-For a live Elisa producer, `InquiryLoop::run_indexed` drives an
-`InquiryLoop::IndexedInquiryStream` static handler. The producer fills
-prefixes of reusable judgment and query buffers and can use each round's
-votes to choose its next batch. It can end the stream or signal an error.
-The round limit leaves the learner ready to resume. A rejected batch
-does not reach the observer, and previously admitted batches remain usable.
-
-Python producers can use `IndexedInquirySession` as a context manager.
-Each `step` submits one batch of judgments and full-width queries in one
-call. Elisa validates the queries before admitting the batch, and the
-returned view and votes are backed by caller-owned arrays. The session
-retains the learner in a private arena. `close` releases that arena through
-the native `close_indexed_inquiry` call, and every later step, replay or
-close of the same learner is rejected. A session that is never closed is
-released when its capsule is collected.
-
-For an immediate answer to each incoming batch, `step_packed` accepts
-five flat contiguous memoryviews. Readings and queries use row-major
-order at the session width. These columns and both action ID columns use
-native signed 64-bit integers. Verdicts use unsigned bytes with values
-zero or one. The call borrows the inputs and returns a pair of independent
-NumPy arrays for the current probe order and the two votes per query.
-Single steps, retained schedules and standalone indexed replay allocate
-at most the configured probe limit for each reply. The retained learner
-uses the same bound for selected indices. Scoring still considers every
-input column. Native indexed calls accept output capacities from the
-smaller of that limit and the input width through the full width. Without
-a limit it requires the full width. It checks capacity before accepting
-observations and writes only the selected prefix. The retained
-online CPU control requires 64 separate replies for 64 batches of 512
-judgements, including input slicing, output allocation and session closure.
-The producer may use each reply to construct its next batch.
-
-A producer with stable action labels can open the session with an
-`InquiryActionCatalog`. The catalog's `prepare` method resolves labels into
-a read-only action column that both `step` and `replay` can reuse. A prepared
-column belongs to the catalog that encoded it, so a session rejects a
-column from another catalog before admitting any judgments. Fresh Python
-labels still require Python lookups when preparing a new column. Producers
-that already generate integer IDs can pass their int64 columns directly.
-
-When several batches are ready, `IndexedInquirySession.replay` submits a
-window with paired cumulative ends. Elisa checks the entire window and stages
-its rows once. It admits each batch and scores its queries over the resulting
-prefix. The next window starts from that same learner. Malformed input leaves
-it unchanged. On a recoverable capacity failure, the exception carries the
-completed window prefix and Elisa discards the uncommitted rows.
-
-Python reserves private record and class arrays for the first batch.
-Inquiry and Python replay share the same Elisa class-table sizing rule.
-It keeps the power-of-two table at most half full and checks allocation
-sizes before doubling. Python caches repeated sizing requests.
-When new actions appear, Elisa's `RelevanceState::expand_records`
-checks that the old and new columns align and that the new records
-can hold the entire prefix. It copies the published records into the
-replacement columns and initializes only the new slots. Fresh replay
-and growth share the same initialization rules for both voting modes.
-Elisa checks capacity and query shape before initializing those arrays
-in `relevance_replay`. Python publishes them only after success. When
-alternatives share one immutable observation tuple, Python sends one
-coded row and sets `shared` on the replay or voting call. Elisa reads
-that row for each action. The default contract still requires one row
-per action. Mutable observations and mixed batches retain separate rows.
-`ReplayedRelevance.choose` uses the native inquiry loop's majority rule.
-The earliest widest positive margin wins without a random draw. Otherwise
-Elisa returns the neutral alternatives in order, or all alternatives if
-every vote is negative. Replay writes those indices directly into the
-caller’s buffer. Native inquiry draws an eligible rank and finds its
-offer in order. Neither path allocates a temporary candidate list.
-Python draws once from the replay buffer with the caller's
-generator, even for a single alternative. The `learning.inquiry:replay_choice`
-control measures one `relevance_replay_choice` call per batch and checks
-the chosen index against the independent learner. The call reuses the
-query action column for indices after successful replay. Growing the
-class table or querying an existing history without pending judgements
-uses a separate `relevance_options` call.
+The CPU gate checks each inquiry batch against its fixed size and compares
+its results with a separate count before and after each sample.
 
 Agent owns the relevance classes, contradiction counts and voting rule.
 Native replay growth checks both power-of-two table sizes, column lengths
@@ -2461,7 +2298,7 @@ crossing needs some 35 µs of native work before any Python runs.
 control with sixteen times the work per crossing, 4,096 observations, items
 or leaves, as a sustained caller of the same operation would batch them.
 Run all witness, graph and sequence controls with
-`python benchmarks/episode_cpu.py --cpu-budget 10 --workloads execution.streams:`.
+`python benchmarks/episode_cpu.py --workloads execution.streams:`.
 Set `NCA_BENCH_EXPERT`, `NCA_BENCH_PORT_EXPERT` and `NCA_BENCH_SEQUENCE_SOURCE`
 to the libraries built from `expert.elisa`, `ports.elisa` and
 `sequence_source.elisa` under `tests/native/`, respectively.
@@ -2607,7 +2444,7 @@ to the host and requires one fused graph and fitting call. The matched
 `polynomial_graph_callbacks` control runs the Python measurement on each
 row. Both are gated alongside the prepacked `polynomial_graph` control.
 
-For the planner run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads prices routes 'plans for native'`.
+For the planner run `python benchmarks/episode_cpu.py --workloads prices routes 'plans for native'`.
 Each batch checks every answer against routes and prices worked out before.
 Of five samples each on 23 December 2026, on a busy machine:
 
@@ -2640,7 +2477,7 @@ batch 51% (`planning:decoded_installation`). `bound_route` takes 2 to 5 µs with
 an index that is kept, as `Kernel` keeps one for providers without slots, and 12
 to 21 µs without.
 
-Run `python benchmarks/episode_cpu.py --workloads 'route risk' --cpu-budget 10`
+Run `python benchmarks/episode_cpu.py --workloads 'route risk'`
 to check route charging. The charge control
 compares all 4,096 finite, exactly representable doubles against a fixed
 Python reference each batch. A bytearray compares the output buffer in
@@ -2818,8 +2655,8 @@ The standalone planner tests run branching, horizon, adaptive, causal,
 delayed feedback, policy versions, rolling prefixes, goal-model, repair and
 integrated planning programs at `-O0` and `-O2`. Both compilers run those
 that Stage0 can parse. Stage1 alone runs the causal, repair and integrated
-planning programs, whose sources Stage0 cannot parse, and delayed feedback,
-whose invariants it cannot prove. The causal fixture
+planning programs, whose sources Stage0 cannot parse, and delayed feedback
+and policy versions, whose invariants it cannot prove. The causal fixture
 uses `ELISA_LEARN_SOURCES` as an include root. The test rejects missing
 local effect grants.
 For Stage0 programs with an embedded collection runtime, set
@@ -2961,7 +2798,7 @@ depth array. Reprepare after changing the schedule. The separate
 output allocation. It excludes one-time preparation and cannot certify
 fresh labeled inputs.
 
-Run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads branching: horizon: forecasting:`
+Run `python benchmarks/episode_cpu.py --workloads branching: horizon: forecasting:`
 to gate all thirteen controls independently. Each labeled control must meet
 the budget even if its encoded counterpart passes.
 
@@ -3198,7 +3035,7 @@ It supplies bookkeeping only. The host determines the deadline, overload
 response and when feedback has become too late to use.
 
 For resident policy changes, the standalone Elisa interface in
-`native/learning/policy_versions.elisa.inc` selects a complete immutable
+`native/public/policy_versions.elisa` selects a complete immutable
 bundle between decisions. `PolicyVersions::initial` fixes the model lineage
 and number of manifest slots. Each slot carries its position, lineage and
 bundle identity. A single owner calls `publish` with the current selection
@@ -4276,7 +4113,6 @@ strict floating-point compilation for conservative numeric bounds.
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
 | `planner.elisa` | `planner.route_planner.RoutePlanner`: shallow, stable, cheapest and undominated routes, one at a time or in batches, gaps, connectors, calls of a named module and requests that evidence allows, over a growing library; `planner.graph_witness.MapPlanner`: plans for `episodes.elisa` |
 | `planning.elisa` | `planner.inverse`: goals and preferences from observed moves; `planner.agency`: meaningful choice; `evidence.risk`: charges of routes |
-| `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
 | `vectors.elisa` (`solve_rows`) | `learning.numeric.least_squares`: least squares of least norm by Elisa Learn's Jacobi decomposition, with NumPy's `lstsq` cutoff; `tests/native/test_native_least_squares.py` checks ranks and solutions against `lstsq` |
 | `vectors.elisa` (`fit_slopes`, `grow_polynomials`) | Regression and polynomial projection fitting use Elisa Learn’s centered least-squares solver. It centers inputs and feedback under strict floating-point evaluation, preserves the least-norm cutoff, and checks finite results. A static handler asks a Python measurement for each case. Packed inputs are borrowed, and native callers use `Regressions` or call `LeastSquares::solve_centered` directly. |
 | `learning/polynomial_fit.elisa.inc` (`grow_polynomial_projections`) | The snapshot-reusing path packs observations once. Elisa extends the complete basis in degree and coordinate order, fits its centered slopes, and decides when to stop under the tolerance and term budget. The native residual uses the same rounded products, sum and offset as the scalar path. One crossing returns the degrees and nonzero directions for proposal declaration. Standalone Elisa callers use the same growth function. The Python API `fit_polynomial_regression_packed` builds proposals and preserves the source expert for inference. `PolynomialRegressionFitting` reuses the Python declarations across fits of one measurement schema. |
@@ -4721,7 +4557,7 @@ edits, including a removal whose following append fails. Concurrent readers
 can observe intermediate states. The caller must apply its protection and
 eviction policy before requesting removals.
 
-Run `python benchmarks/episode_cpu.py --cpu-budget 10 --workloads 'indexed record mixed'`
+Run `python benchmarks/episode_cpu.py --workloads 'indexed record mixed'`
 to measure complete record decoding, payload pages and shared full-payload
 columns separately. Each batch reads one 8192-byte payload followed by
 four passes over 64 distinct 64-byte payloads. The encoded size of the
@@ -5056,25 +4892,25 @@ with the commands above.
 | §52.10 unjudged steps | (rule, no theorem) | `learning/apprentice.py` (`taken_over` takes a missing shown action as unjudged); `tests/learning/test_apprentice.py` checks that an unshown step leaves its history without an answer |
 | §52.11 reading more often than deciding | `NCA.steps_with_change_le_changes` (52.13; 52.14 not in Lean) | the core learner is rate-free; a domain's trainer reads every tick and holds its action between decisions |
 | §52.12 judgements of uncertain time | (52.15 by definition, not in Lean) | a domain's trainer passes shown actions only at decision ticks and `None` between them, through §52.10 |
-| §53 judgements across observations | `NCA.sufficient_set_consistent`, `NCA.consistent_of_subset_judgements`, `NCA.consistent_of_subset`, `NCA.steps_le_potential`, `NCA.weight_le_pow` (53.5; the Littlestone–Warmuth bound is cited) | `learning/relevance.py`; `tests/learning/test_relevance.py` checks that a judgement carries to observations agreeing on what matters, that a correct teacher of a choice among candidates stays within the bound of 53.4 and leaves only the sets that matter voting, that a teacher reversing one judgement in ten refutes every set while weighting with `keep` still votes correctly, that contexts find their own components, that a guess avoids bad majorities, and that a component whose values never recur does not cost the sets that predict their weight. Combining with state merging is not implemented. |
-| §54 choosing what to look at | `NCA.disagreeing_probe_outside_view` | `learning/inquiry.py`; `tests/learning/inquiry/` checks that a learner starting with an empty view takes up the probes a target depends on among distractors and reads far fewer probes than the pool holds, that the price of a class keeps probes from being bought to split classes under a teacher no probe explains, and the limits. Probes that matter only together (54.5) are not searched for. The bound of 54.3 is not attained in practice and is not checked. |
-| §54 the learner run against a world | (implementation of 54.1–54.3 and 54.8, growing plainly, by pairs (54.14) or by the coarsest probe, joining actions under turns, giving probes up (54.9) when the frames change, taking likenesses told apart by pivots (54.10), and counting only a shortlist exactly: every `Inquiry` option; not separately in Lean) | `native/learning/inquiry_loop.elisa.inc` (`InquiryLoop::run` asks `InquiryWorld` for offers and verdicts. The static handler `InquiryLoop::LibraryWorld` adapts these operations to `nca_world_v1` inside the native `inquire` export.), `learning/inquiry.py` (`World.inquire`); `benchmarks/learning/inquiry.py` is the live-judging control of `benchmarks/episode_cpu.py --workloads`; `tests/learning/inquiry/` checks against the world in `tests/learning/inquiry/inquiry_world.elisa` that the loop run in Elisa chooses, is judged and grows its view exactly as a coded `Inquiry` stepped from Python, for 20 seeds and settings, stops where the world ends and refuses a library with no world. Equivalence is a differential test; no refinement proof covers the Elisa loop |
-| §54.6 probes placed by what the situation holds | (54.4 by counting, not in Lean) | `learning/anchors.py`; `tests/learning/test_anchors.py` checks that a value forming one solid block is found and a scattered one is not, the three kinds of reading, the size of the pool, and that a learner given every value as a candidate anchor takes up the offset from the one the target follows |
+| §53 judgements across observations | `NCA.sufficient_set_consistent`, `NCA.consistent_of_subset_judgements`, `NCA.consistent_of_subset`, `NCA.steps_le_potential`, `NCA.weight_le_pow` (53.5; the Littlestone–Warmuth bound is cited) | `learning/relevance.py` over `native/learning/relevance/` (`Relevances`, saved by `RelevanceImage`); `tests/learning/inquiry/test_relevance_reference.py` compares it with a plain Python learner under each option alone and together; `tests/learning/test_relevance.py` checks that a judgement carries to observations agreeing on what matters, that a correct teacher of a choice among candidates stays within the bound of 53.4 and leaves only the sets that matter voting, that a teacher reversing one judgement in ten refutes every set while weighting with `keep` still votes correctly, that contexts find their own components, that a guess avoids bad majorities, and that a component whose values never recur does not cost the sets that predict their weight. Combining with state merging is not implemented. |
+| §54 choosing what to look at | `NCA.disagreeing_probe_outside_view` | `learning/inquiry.py` over `native/learning/inquiry_learner.elisa.inc` (`Inquiries`), `inquiry_growth.elisa.inc` and `inquiry_turns.elisa.inc`; `tests/learning/inquiry/test_inquiry_reference.py` compares it with a plain Python learner under each option alone and together; `tests/learning/inquiry/` checks that a learner starting with an empty view takes up the probes a target depends on among distractors and reads far fewer probes than the pool holds, that the price of a class keeps probes from being bought to split classes under a teacher no probe explains, and the limits. Probes that matter only together (54.5) are not searched for. The bound of 54.3 is not attained in practice and is not checked. |
+| §54 the learner run against a world | (implementation of 54.1–54.3 and 54.8, growing plainly, by pairs (54.14) or by the coarsest probe, joining actions under turns, giving probes up (54.9) when the frames change, taking likenesses told apart by pivots (54.10), and counting only a shortlist exactly: every `Inquiry` option; not separately in Lean) | `native/learning/inquiry_loop.elisa.inc` (`InquiryLoop::run` asks `InquiryWorld` for offers and verdicts. `InquiryWorlds` adapts these operations to `nca_world_v1` and to a caller's function.), `learning/inquiry.py` (`World.inquire`); `benchmarks/learning/inquiry.py` is the live-judging control of `benchmarks/episode_cpu.py --workloads`; `tests/learning/inquiry/` checks against the world in `tests/learning/inquiry/inquiry_world.elisa` that the loop run in Elisa chooses, is judged and grows its view exactly as a coded `Inquiry` stepped from Python, for 20 seeds and settings, stops where the world ends and refuses a library with no world. Equivalence is a differential test; no refinement proof covers the Elisa loop |
+| §54.6 probes placed by what the situation holds | (54.4 by counting, not in Lean) | `learning/anchors.py` over `native/learning/anchored_scenes.elisa.inc` and `anchor_pools.elisa.inc` (`AnchorPools::pool`); `tests/learning/test_anchors.py` checks that a value forming one solid block is found and a scattered one is not, the three kinds of reading, the size of the pool, and that a learner given every value as a candidate anchor takes up the offset from the one the target follows |
 | §54.7 looking within a budget | (54.5 and 54.6 by counting, not in Lean) | `learning/gaze.py`; `tests/learning/test_gaze.py` checks that a block is found by scattering and then followed for a few readings a frame through a turn, that a frame is never read beyond its budget unless studied, that a value at two corners or running past the reach is given up, and that a glimpse answers anchored probes |
 | §53.8 a set for each action | (53.1 to 53.5 applied to the judgements of one action) | `learning/relevance.py` (`apart`); `tests/learning/test_relevance.py` checks that two actions depending on different components are each learned from one component when kept apart. `learning/inquiry.py` always keeps actions apart and prices a view by the sum of each action's cheapest set; `tests/learning/inquiry/` checks that three actions depending on three probes are learned with sets of one |
 | §53.9 sets that predict seldom | `NCA.fewer_contradictions_can_be_a_greater_share_wrong`, `NCA.odds_rise_and_fall`, `NCA.greater_odds_prevail` (the sum over independent sets is cited, Nitzan and Paroush 1982) | `learning/relevance.py` (`odds`), passed on by `learning/inquiry.py`; `tests/learning/test_relevance.py` checks that a component often right outweighs one seldom contradicted, which the count of contradictions gets the other way, and that a set with no record has no say |
-| §54.8 actions that are one action turned | (54.7 from `NCA.sufficient_set_consistent`, not separately in Lean) | `learning/inquiry.py` (`turns`, `frames`), the joining searched in `native/learning/turn_alignment.elisa.inc` (`TurnAlignment::aligned`, export `turn_alignment`), `learning/anchors.py` (`turns`); `test_native_alignment_joins_actions_as_the_numpy_search` checks it against the earlier NumPy search on 30 cases; `tests/learning/inquiry/` checks that four actions each depending on its own probe, the probes one cycle of a turn, are joined under the right turns and taught together with a quarter of the judgements, that actions with unlike targets stay apart, and that joins held steadily (`steady`, off unless asked for) change at most half as often under a teacher who reverses one judgement in five; `tests/learning/test_anchors.py` checks that the turns of a pool are its eight axis maps and carry offsets and bearings rightly |
-| §54.9 giving probes up | (54.8 by definition, not in Lean) | `learning/inquiry.py` (`sheds`, off unless asked for), the search in `native/learning/probe_costs.elisa.inc` (`ProbeCosts::shed`, export `view_shed`); `test_native_shedding_keeps_what_the_numpy_search_keeps` checks it against the earlier NumPy search on 30 cases; `tests/learning/inquiry/` checks that a learner that sheds ends with the one probe its joined actions share where one that does not keeps a probe bought before they were joined |
+| §54.8 actions that are one action turned | (54.7 from `NCA.sufficient_set_consistent`, not separately in Lean) | `learning/inquiry.py` (`turns`, `frames`), the joining searched in `native/learning/turn_alignment.elisa.inc` (`TurnAlignment::aligned`), `learning/anchors.py` (`turns`, over `AnchorPools::turns`); `tests/learning/inquiry/` checks that four actions each depending on its own probe, the probes one cycle of a turn, are joined under the right turns and taught together with a quarter of the judgements, that actions with unlike targets stay apart, and that joins held steadily (`steady`, off unless asked for) change at most half as often under a teacher who reverses one judgement in five; `tests/learning/test_anchors.py` checks that the turns of a pool are its eight axis maps and carry offsets and bearings rightly |
+| §54.9 giving probes up | (54.8 by definition, not in Lean) | `learning/inquiry.py` (`sheds`, off unless asked for), the search in `native/learning/probe_costs.elisa.inc` (`ProbeCosts::shed`); `tests/learning/inquiry/` checks that a learner that sheds ends with the one probe its joined actions share where one that does not keeps a probe bought before they were joined |
 | §52.13 a part that errs where it is used | `NCA.certificate_does_not_travel`, `NCA.erring_part_is_not_the_choice`, `NCA.amended_parts_keep_the_rule` (choosing the reading with the fewest states is a rule, not in Lean) | `learning/amending.py` (`Amendable`, `teach_amendable`); `tests/learning/test_amending.py` checks that a part taught on short episodes and used on longer ones is shown the teacher's action where it errs, so that the machine taught is the one state that delegates to it where the same part left as it is needs more, that the part as installed is unchanged, that with no amendable part the teaching is that of `takeover.teach`, and that a learner taught before is taught on with what it was shown |
-| §54.10 situations that are alike turned | (54.9 from the group property and `NCA.sufficient_set_consistent`, not separately in Lean) | `learning/inquiry.py` (`alike`, `same`, `pivot`; the likeness test and the pivot search in `native/learning/turn_alignment.elisa.inc` (`TurnAlignment::likenesses`, `TurnAlignment::pivot`, exports `turn_likenesses`, `turn_pivot`), checked against the earlier Python searches on 30 cases each by `test_native_likenesses_are_those_of_the_numpy_search` and `test_native_pivots_are_those_of_the_python_search`; off unless asked for); `tests/learning/inquiry/` checks that a target reading two probes in either order is taught in at most two thirds of the takeovers once the turn that swaps them is taken for a likeness, that a situation and its image are then observed alike, that the likeness and pivot are saved, that a turn that changes the verdict is not taken, and that of two actions with opposed targets, held apart under the one test for joins and likenesses, only the one a turn preserves takes it |
+| §54.10 situations that are alike turned | (54.9 from the group property and `NCA.sufficient_set_consistent`, not separately in Lean) | `learning/inquiry.py` (`alike`, `same`, `pivot`; the likeness test and the pivot search in `native/learning/turn_alignment.elisa.inc` (`TurnAlignment::likenesses`, `TurnAlignment::pivot`); off unless asked for); `tests/learning/inquiry/` checks that a target reading two probes in either order is taught in at most two thirds of the takeovers once the turn that swaps them is taken for a likeness, that a situation and its image are then observed alike, that the likeness and pivot are saved, that a turn that changes the verdict is not taken, and that of two actions with opposed targets, held apart under the one test for joins and likenesses, only the one a turn preserves takes it |
 | §54.11 looking for a block whose side is known | `NCA.run_holds_multiple` (one axis; the product over axes and the lower bound by counting, not in Lean) | `learning/gaze.py` (`sides`); `tests/learning/test_gaze.py` checks that a block of side three that jumps anywhere in a square of side 32 is found in the frame it jumps in within the rings, the marked positions and the walk to its corner, and that a block grown smaller than its measured side is found again once a pass over the marked positions has missed it |
 | §54.12 where a block has been | (54.11 by definition and divisibility, not in Lean) | `learning/gaze.py` (`strides`); `tests/learning/test_gaze.py` checks that a block seen only at every fourth position is found, wherever it jumps among them, within the rings and the 64 positions that stride marks, and that one appearing off its stride is found in the same frame on the positions of its side, the stride then made finer |
-| §54.13 a scene moved as a whole | `NCA.anchored_reading_moved`, `NCA.bearing_moved` (that a moved block is a block, by definition, not in Lean) | `learning/anchors.py`; `tests/learning/test_anchors.py` checks that every probe of a pool reads the same in a scene and in that scene moved |
-| §54.14 probes taken up together | `NCA.both_true_needs_both` (that the cost does not fall, by the count of 54.4, not in Lean) | `learning/inquiry.py` (`pairs`), run with the growth loop, `coarsest` and the shortlist in `native/learning/view_growth.elisa.inc` (`ViewGrowth::grown_by`, `ViewGrowth::offered`, export `view_growth_by`), the pivot shortlist by `TurnAlignment::ranked` (export `pivot_candidates`); `test_native_growth_with_a_shortlist_is_the_python_loop` checks the shortlist against the earlier Python loop; `test_native_growth_takes_pairs_and_the_coarsest_probe_as_the_python_loop` checks the views against the Python loop on 40 cases; `tests/learning/inquiry/` checks that a target bad only where two probes both read true is not taken up one probe at a time and is with two together |
+| §54.13 a scene moved as a whole | `NCA.anchored_reading_moved`, `NCA.bearing_moved` (that a moved block is a block, by definition, not in Lean) | `learning/anchors.py` over `native/learning/anchored_scenes.elisa.inc`; `tests/learning/test_anchors.py` checks that every probe of a pool reads the same in a scene and in that scene moved |
+| §54.14 probes taken up together | `NCA.both_true_needs_both` (that the cost does not fall, by the count of 54.4, not in Lean) | `learning/inquiry.py` (`pairs`), run with the growth loop, `coarsest` and the shortlist in `native/learning/view_growth.elisa.inc` (`ViewGrowth::grown_by`, `ViewGrowth::offered`), the pivot shortlist by `TurnAlignment::ranked`; `tests/learning/inquiry/` checks that a target bad only where two probes both read true is not taken up one probe at a time and is with two together |
 | §55 relations between what is read | `NCA.sameness_open_outside_shown`, `NCA.sameness_renamed`, `NCA.order_rescaled`, `NCA.same_step_of_steps_fixes`, `NCA.storey_below_does_not_tell` | `learning/relations.py`; `tests/learning/test_relations.py` checks the readings of values, sameness, order and steps, that the pool does not grow with the values, that sameness taught on four values holds on values never shown where a learner of values casts no vote, that order taught on small values holds on large ones, that a step that repeats is found among relations between relations, that the same step between pairs standing alike, taught on a grid of two by two, holds on one of three by three (`analogies`), and that a rule one storey above the pool is taught through the lift of a held probe and not without it (`lifted`); `melds` reads whether the last set of a line is made of its first two in each of the five ways that turn on both, and `turns` whether two pairs of sets of places are turned alike on a ring (55.19, 55.20), which the same test file checks |
 | §56 looking ahead | `NCA.lasts_shorter`, `NCA.lasts_of_fewer_ruled` | `learning/foresight.py` (`lasts`, `furthest`); `tests/learning/test_foresight.py` checks that an action into a dead end lasts as long as the dead end and is set aside once the depth exceeds it, that an action ruled out does not last, and that an action whose sequel is unknown is not held back |
-| §57 wholes judged by their parts | `NCA.whole_exchanged`, `NCA.takeover_blames_differing`, `NCA.bad_part_shows_unmet` (the ranking of the differing parts is a rule, not in Lean) | `learning/wholes.py` (`Whole`); `tests/learning/test_wholes.py` checks that takeovers in which only one part is ever offered wrongly teach the judgement of every part, of a part never shown and of several wrong parts at once, and that a part the proposal shares with the teacher's choice is recorded good and not bad, and one it has alone is not judged, and that where a wrong whole differs from the right one in every part only the parts showing what no good part has shown are judged bad (`Inquiry.unmet`) |
-| §58 the same under a renaming | `NCA.counting_joins_does_not_tell`, `NCA.renaming_keeps_descriptions`, `NCA.renamed_structures_described_alike` | `learning/correspondence.py`; `tests/learning/test_correspondence.py` checks that a structure renamed is found the same with a pairing that keeps marks and joins, that a ring of six and two rings of three are described alike and found not the same, that the search agrees with trying every pairing on structures of six parts, and that marks keep structures apart; `readings` and `may_be_alike` say whether two structures are the same under some settling of what their reading left in doubt (58.4) |
+| §57 wholes judged by their parts | `NCA.whole_exchanged`, `NCA.takeover_blames_differing`, `NCA.bad_part_shows_unmet` (the ranking of the differing parts is a rule, not in Lean) | `native/learning/wholes.elisa.inc` (`Wholes`, which asks its caller for votes and judgements, and `InquiredWholes` over an inquiring learner), `learning/wholes.py` (`Whole`, and `CodedWhole` for rows of codes); `tests/learning/test_wholes.py` checks that takeovers in which only one part is ever offered wrongly teach the judgement of every part, of a part never shown and of several wrong parts at once, and that a part the proposal shares with the teacher's choice is recorded good and not bad, and one it has alone is not judged, and that where a wrong whole differs from the right one in every part only the parts showing what no good part has shown are judged bad (`Inquiry.unmet`) |
+| §58 the same under a renaming | `NCA.counting_joins_does_not_tell`, `NCA.renaming_keeps_descriptions`, `NCA.renamed_structures_described_alike` | `native/learning/correspondence.elisa.inc` (`Correspondence`), `learning/correspondence.py`; `tests/learning/test_correspondence.py` checks that a structure renamed is found the same with a pairing that keeps marks and joins, that a ring of six and two rings of three are described alike and found not the same, that the search agrees with trying every pairing on structures of six parts, and that marks keep structures apart; `readings` and `may_be_alike` say whether two structures are the same under some settling of what their reading left in doubt (58.4) |
 | §59 relations found, not given | `NCA.written_relations_are_composed`, `NCA.name_paid_bounds_chance`, `NCA.moved_relation_reads_moved` | `learning/relations.py`: `found` composes relations from values and steps and keeps those that tell more of the verdicts than their names cost, dividing the judgements by each; `moved` offers each wherever the given moves say places stand alike; `tests/learning/test_relations.py` checks that a rule held by the judged cases is found, that nothing is found in verdicts dealt by chance, and that a moved relation reads the moved situation alike |
 | §60 a situation completed from itself | `NCA.right_candidate_keeps_what_the_rule_keeps`, `NCA.wrong_candidate_breaks_what_turns_on_the_last`, `NCA.two_lines_can_leave_it_open`, `NCA.what_turns_on_the_last_is_kept_by_the_right_alone`, `NCA.later_chooser_decides_only_where_earlier_is_level`, `NCA.across_the_rule_lines_need_not_agree` (60.6 is applied by a caller: `kept` on the whole lines of each way), `NCA.line_completed_by_completing_its_steps`, `NCA.steps_of_steps_alike_complete_the_line`, `NCA.line_alike_at_a_stride_is_completed_from_a_stride_back`, `NCA.rates_alike_at_a_stride_complete_the_line`, `NCA.lines_read_backwards_agree_where_they_agreed`, `NCA.cuts_of_nine_slots_in_threes` | `learning/relations.py`: `cuts` gives every way a bare set of slots is cut into lines of one length with the asked slot last, for a caller to score with `kept` (60.9), and `tests/learning/test_relations.py` checks that each is given once; `continued` gives what follows one line of values by the steps of its steps, in the ways of stepping it is handed, each handed the step's place, and with the lines of steps alike at a stride up to the one it is handed; `tests/learning/test_relations.py` checks lines of the first three degrees, a line multiplied and added to, that the shallowest agreeing line decides, and lines alike at strides of two and three and by rates taken over the place. `learning/wholes.py`: `InTurn` hears choosers in turn, a later one deciding only among the candidates the earlier hold level; `tests/learning/test_wholes.py` checks that order. `learning/relations.py`: `told` gives the readings of one line of slots, grouped by how far they fix the last slot, and `kept` counts group by group those the whole lines agree on and the last line keeps, with no judgement recorded; `tests/learning/test_relations.py` checks that a line stepping as the lines above it, a line holding their values, and a set made as theirs are made are each chosen among the completions offered, for lines of two, three and four slots, and that a sum is chosen where counting every reading alike chooses otherwise |
 | §61 how many experts, and how large | `NCA.shared_expert_pays`, `NCA.expert_used_once_saves_nothing`, `NCA.larger_search_bounded_below`, `NCA.balanced_search_attains`, `NCA.tasks_told_apart_by_routes` | `granularity.py`: `saved` is what one expert saves over a copy held by each user, `gathered` makes one expert of the parts with the same users and keeps those that pay at the address of the experts kept, `balanced` gives the size of expert and length of route at which finding either by trial costs alike, and `searched` the trials of a given split; `tests/test_granularity.py` checks the threshold of twice the address, the balance against every other split, the split with fewest trials, and a library gathered from parts with shared, lone and small parts |

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import dataclass, field
 from random import Random
 from typing import Any
 
-from nca.learning.state_machine import UNBOUNDED, Delegate, Exhausted, Helper, Machine, Word
+from nca.abi import Contract, Module
+from nca.learning.state_machine import (NO_DIFFERENCE, UNBOUNDED, Delegate, Exhausted, Helper, Machine, MachineExpert,
+                                        SummingExpert, Word)
 
 
 def state(machine: Machine, word: Sequence[Hashable]) -> int:
@@ -191,3 +194,102 @@ def learn_changes(change: Callable[[Word], Any], alphabet: Sequence[Hashable], s
             cases.update({prefix: change(prefix) for prefix in prefixes})
     except Exhausted:
         return None
+
+
+@dataclass
+class _Asking:
+    """The learners' account of answers in Python."""
+
+    query: Callable[[Word], Any]
+    max_queries: int
+    max_states: int
+    undefined: Any = None
+    seed: str = ""
+    answers: dict[Word, Any] = field(default_factory=dict)
+    paid: int = 0
+    """Answers this learner asked for itself; ``max_queries`` bounds it over all calls."""
+
+    def _ask(self, word: Word, labelled: Mapping[Word, Any]) -> Any:
+        if word in labelled:
+            return labelled[word]
+        if word not in self.answers:
+            if self.paid >= self.max_queries:
+                raise Exhausted
+            self.answers[word] = self.query(word)
+            self.paid += 1
+        return self.answers[word]
+
+    @staticmethod
+    def _sample(contract: Contract, keys: Sequence[Hashable], labels: Sequence[Hashable]
+                ) -> tuple[list[tuple[Word, Any]], list[Hashable]] | None:
+        if len(contract.inputs) != 1 or not keys:
+            return None
+        sample = [(tuple(key), label) for key, label in zip(keys, labels, strict=True)]  # type: ignore[arg-type]
+        symbols = {symbol for word, _ in sample for symbol in word}
+        if not symbols:
+            return None
+        try:
+            return sample, sorted(symbols)  # type: ignore[type-var]
+        except TypeError:
+            return sample, sorted(symbols, key=repr)
+
+
+@dataclass
+class MachineLearner(_Asking):
+    """A portfolio learner for contracts with one sequence input, given answers to chosen inputs.
+
+    ``query`` answers any sequence, with ``undefined`` where the task has no
+    answer. Training labels are not asked again. The alphabet is the symbols of
+    the supplied keys.
+    """
+
+    def __call__(self, contract: Contract, keys: Sequence[Hashable], labels: Sequence[Hashable]) -> Module | None:
+        prepared = self._sample(contract, keys, labels)
+        if prepared is None:
+            return None
+        sample, alphabet = prepared
+        labelled = dict(sample)
+        machine = learn_machine(lambda word: self._ask(word, labelled), alphabet, sample, rng=Random(self.seed),
+                                max_length=max(len(word) for word, _ in sample), max_queries=UNBOUNDED,
+                                max_states=self.max_states)
+        return None if machine is None else MachineExpert(contract, machine, self.undefined)
+
+
+@dataclass
+class DifferenceLearner(_Asking):
+    """As ``MachineLearner``, for answers that count: it learns how one more symbol changes the answer.
+
+    ``subtract`` and ``add`` give the answers' group; a ``TypeError`` from
+    ``subtract`` marks a pair with no difference, and labels that cannot be
+    subtracted at all make the learner decline before any query. With no answer
+    on the empty sequence nothing can be rebuilt, and it declines after that one
+    query. A rebuilt answer that misses a training case adds that case's prefixes
+    as cases and learning repeats, until no new case is added or the queries run
+    out.
+    """
+
+    add: Callable[[Any, Any], Any] | None = None
+    subtract: Callable[[Any, Any], Any] | None = None
+
+    def __call__(self, contract: Contract, keys: Sequence[Hashable], labels: Sequence[Hashable]) -> Module | None:
+        prepared = self._sample(contract, keys, labels)
+        if prepared is None or self.add is None or self.subtract is None:
+            return None
+        sample, alphabet = prepared
+        labelled = dict(sample)
+        mark = NO_DIFFERENCE if self.undefined is None else self.undefined
+        try:
+            self.subtract(sample[0][1], sample[0][1])
+        except TypeError:
+            return None
+
+        def difference(word: Word) -> Any:
+            if not word:
+                return self._ask(word, labelled)
+            try:
+                return self.subtract(self._ask(word, labelled), self._ask(word[:-1], labelled))  # type: ignore[misc]
+            except TypeError:
+                return mark
+
+        machine = learn_changes(difference, alphabet, sample, self.add, mark, self.seed, self.max_states)
+        return None if machine is None else SummingExpert(contract, machine, self.add, mark)

@@ -9,12 +9,16 @@ the sorts are the caller's.
 leave candidates level (§60.5).
 """
 
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from itertools import accumulate
 from random import Random
 from typing import Any, Protocol
 
-SLACK = 1e-9
-"""Two grounds within this share of one another are taken as equal."""
+import numpy as np
+
+from nca import native
+from nca.learning.inquiry import Inquiry
+
 Parts = Mapping[Hashable, tuple[Hashable, Any]]
 """What is seen of each named part of a situation, with the part's sort."""
 
@@ -28,23 +32,37 @@ class Learner(Protocol):
 
 
 class Whole:
-    """Chooses the whole with the fewest parts judged bad, and is corrected part by part."""
+    """Chooses the whole with the fewest parts judged bad, and is corrected part by part.
+
+    The learners may be any Python objects, and every part they are asked about crosses into Python and back. With
+    cheap learners that is about 30 % slower than a loop in Python. Where one coded ``Inquiry`` serves all parts,
+    ``CodedWhole`` makes three to five times as many rounds as such a loop; a sustained run belongs in Elisa
+    (``InquiredWholes``) or C (``elisa_agent_wholes_weigh`` and its kin).
+    """
 
     def __init__(self, parts: Callable[[Any], Parts], learners: Mapping[Hashable, Learner], together: int = 1) -> None:
         """``together`` is how many readings at once may mark a part as showing what no good part has."""
         self.parts, self.learners, self.together = parts, learners, together
 
+    def _laid(self, pairs: Iterable[tuple[Any, Hashable]]) -> tuple[list[int], list[int], list[tuple[Any, ...]]]:
+        """The parts of each situation, a number for the name of each, and where the parts of each situation end."""
+        calls = {sort: (learner.votes, learner.judge, learner.unmet) for sort, learner in self.learners.items()}
+        numbers: dict[Hashable, int] = {}
+        split = [(self.parts(situation), action) for situation, action in pairs]
+        return ([numbers.setdefault(name, len(numbers)) for parts, _ in split for name in parts],
+                list(accumulate(len(parts) for parts, _ in split)),
+                [(part, *calls[part[0]], part[1], action) for parts, action in split for part in parts.values()])
+
+    def _against(self, pairs: Sequence[tuple[Any, Hashable]]) -> list[float]:
+        return native.required("wholes").against(*self._laid(pairs))
+
     def against(self, situation: Any, action: Hashable) -> tuple[int, float]:
         """The parts judged bad, and how far the votes against all the parts outweigh those for them."""
-        count, weight = 0, 0.0
-        for sort, seen in self.parts(situation).values():
-            good, bad = self.learners[sort].votes(seen, action)
-            count, weight = count + (bad > good), weight + bad - good
-        return count, weight
+        count, weight = self._against([(situation, action)])
+        return int(count), weight
 
     def choose(self, pairs: Sequence[tuple[Any, Hashable]], guesses: Random) -> int:
-        scores = [self.against(situation, action) for situation, action in pairs]
-        return guesses.choice([index for index, score in enumerate(scores) if score == min(scores)])
+        return guesses.choice(_level(self._against(pairs), len(pairs)))
 
     def correct(self, proposed: Any, right: Any, action: Hashable) -> None:
         """Record a takeover: every part of ``right`` is good, and of the parts ``proposed`` has otherwise, the
@@ -55,20 +73,7 @@ class Whole:
         the lowest are judged bad. Where nothing tells the differing parts apart, all of them are.
         A part that only one of the two has is not judged: what differs there is that the part is present.
         """
-        mine, theirs = self.parts(proposed), self.parts(right)
-        for sort, seen in theirs.values():
-            self.learners[sort].judge(seen, action, True)
-        differing = [part for name, part in mine.items() if name in theirs and theirs[name] != part]
-        grounds = []
-        for sort, seen in differing:
-            good, bad = self.learners[sort].votes(seen, action)
-            grounds.append(good - bad)
-        least = min(grounds, default=0.0) + SLACK * max(1.0, abs(min(grounds, default=0.0)))
-        lowest = [part for part, ground in zip(differing, grounds, strict=True) if ground <= least]
-        unmet = [self.learners[sort].unmet(seen, action, self.together) for sort, seen in lowest]
-        for (sort, seen), count in zip(lowest, unmet, strict=True):
-            if count == max(unmet):
-                self.learners[sort].judge(seen, action, False)
+        native.required("wholes").correct(*self._laid([(proposed, action), (right, action)]), self.together)
 
     def study(self, wholes: Sequence[Any], right: int, action: Hashable) -> None:
         """Record what every whole offered tells once the right one is known (§57.5).
@@ -77,20 +82,60 @@ class Whole:
         part any other whole has otherwise is bad. Only what the votes do not already give is recorded. A
         part that only one of the two has is not judged.
         """
-        theirs = self.parts(wholes[right])
-        for sort, seen in theirs.values():
-            good, bad = self.learners[sort].votes(seen, action)
-            if not good > bad:
-                self.learners[sort].judge(seen, action, True)
-        told: list[tuple[Hashable, Any]] = []
-        for place, whole in enumerate(wholes):
-            for name, (sort, seen) in self.parts(whole).items() if place != right else ():
-                if name not in theirs or theirs[name][1] == seen or (name, seen) in told:
-                    continue
-                told.append((name, seen))
-                good, bad = self.learners[sort].votes(seen, action)
-                if not bad > good:
-                    self.learners[sort].judge(seen, action, False)
+        native.required("wholes").study(*self._laid((whole, action) for whole in wholes), range(len(wholes))[right])
+
+
+def _level(scores: Sequence[float], rows: int) -> list[int]:
+    """The places of the least of several rows of numbers."""
+    kernel = native.required("wholes")
+    try:
+        return kernel.level(scores, rows)
+    except kernel.PartError as error:
+        raise ValueError("a choice is among candidates, each with as many numbers against it") from error
+
+
+class CodedWhole:
+    """Wholes given as rows of codes whose parts one coded learner serves, each call one step into native code.
+
+    Of a round, one choice among six wholes and one lesson, Python's share of the time was 48 % with 5 parts of
+    4 probes each, 17 % with 40 of 4 and 5.1 % with 200 of 12.
+
+    Wholes lie end to end: ``rows`` has a row of readings for each part, ``names`` a number for its name, which no
+    other part of its whole has, and ``ends`` tells after which row each whole ends."""
+
+    def __init__(self, learner: Inquiry, together: int = 1) -> None:
+        learner._expect_codes()
+        self.learner, self.together = learner, together
+
+    def _asked(self, function: str, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, *rest: Any) -> None:
+        kernel = self.learner._kernel
+        if rows.dtype != np.int64 or rows.ndim != 2 or rows.shape[1] != len(self.learner.probes):
+            raise ValueError(f"the parts are int64 rows of {len(self.learner.probes)} readings")
+        try:
+            getattr(kernel, function)(self.learner._learner, np.ascontiguousarray(names, dtype=np.int64),
+                                      np.ascontiguousarray(ends, dtype=np.int64), np.ascontiguousarray(rows).ravel(), *rest)
+        except kernel.PartError as error:
+            raise ValueError("the parts, their codes and names and the ends of the wholes do not fit") from error
+
+    def against(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, actions: Sequence[Hashable]) -> np.ndarray:
+        """For each whole the two numbers of ``Whole.against``, in a row."""
+        numbers = np.fromiter(map(self.learner._numbers.__getitem__, actions), dtype=np.int64, count=len(actions))
+        against = np.zeros((len(numbers), 2))
+        self._asked("wholes_weigh", rows, names, ends, numbers, against.ravel())
+        return against
+
+    def correct(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, action: Hashable) -> None:
+        """``Whole.correct`` of two wholes, the one proposed and the right one."""
+        self._taught("wholes_correct", rows, names, ends, self.learner._numbers[action], self.together)
+
+    def study(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, right: int, action: Hashable) -> None:
+        self._taught("wholes_study", rows, names, ends, right, self.learner._numbers[action])
+
+    def _taught(self, function: str, *asked: Any) -> None:
+        try:
+            self._asked(function, *asked)
+        finally:
+            self.learner._ask_anew()
 
 
 class Chooser(Protocol):
@@ -110,4 +155,6 @@ class InTurn:
 
     def choose(self, pairs: Sequence[tuple[Any, Hashable]], guesses: Random) -> int:
         scores = [self.against(situation, action) for situation, action in pairs]
-        return guesses.choice([index for index, score in enumerate(scores) if score == min(scores)])
+        if len(set(map(len, scores))) > 1:
+            raise ValueError("the choosers hold as many numbers against each candidate")
+        return guesses.choice(_level([float(held) for score in scores for held in score], len(scores)))

@@ -209,14 +209,11 @@ def test_equal_prices_deep_routes_and_rounding() -> None:
     assert isinstance(node, Apply) and node.module is constant
 
 
-def test_prices_with_required_positions_match_the_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_prices_with_required_positions_match_the_reference() -> None:
     from nca.planner import terms
 
     if native.load("planner") is None:
         pytest.skip("native planning disabled")
-    # Keep the reference's order of positions independent of the native histogram.
-    monkeypatch.setattr(terms, "_ASSIGNMENT_NATIVE", None)
-    terms._assignment_table.cache_clear()
     rng = random.Random(803)
     available = ("a", "b", "a", "seq[a]")
     requests = [(available, goal) for goal in ("a", "b", "c", "d", "seq[b]") for _ in range(15)]
@@ -231,7 +228,6 @@ def test_prices_with_required_positions_match_the_reference(monkeypatch: pytest.
                 reference = pricing_reference.plan_min(modules, available, goal, length, 4, expected, places)
                 assert found == ([] if reference is None else [reference])
                 assert all(places <= terms.uses(route, available) for route, _ in found)
-    terms._assignment_table.cache_clear()
 
 
 def test_required_duplicate_inputs_slots_and_maps() -> None:

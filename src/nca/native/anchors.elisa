@@ -1,4 +1,4 @@
-include "./learning/anchored_scenes.elisa.inc"
+include "./learning/anchor_pools.elisa.inc"
 
 # Which values mark a place in a scene, and the least corners of their boxes row by row (AnchoredScenes).
 def anchors(axes: i64, positions: view[i64], values: view[i64], kinds: i64) -> SceneAnchors error[SceneError] can[Memory.Allocate, Abort.Panic]:
@@ -10,6 +10,24 @@ def readings(axes: i64, positions: view[i64], values: view[i64], probes: view[i6
     raise SceneError.Shape if axes < 0
     try AnchoredScenes::read(GivenScene{axes: axes.usize(), positions: positions, values: values}, probes)
 
+# The rows of a pool of probes, and the turns that carry one onto itself, as `AnchorPools` lays them out.
+def pool(kinds: i64, reach: i64, axes: i64) -> darray[i64] error[PoolError] can[Memory.Allocate, Abort.Panic]:
+    raise PoolError.Shape if kinds < 0 or axes < 0
+    try AnchorPools::pool(kinds.usize(), reach, axes.usize())
+
+def turns(probes: view[i64], axes: i64) -> darray[i64] error[PoolError] can[Memory.Allocate, Abort.Panic]:
+    raise PoolError.Shape if axes < 0
+    try AnchorPools::turns(probes, axes.usize())
+
+# A pool without probes is carried onto itself by every turn, which no row can show.
+def turn_count(axes: i64) -> i64 error[PoolError]:
+    raise PoolError.Shape if axes < 0
+    raise PoolError.TooLarge if axes.usize() > AnchorPools::MostAxes
+    AnchorPools::turn_count(axes.usize()).i64()
+
 export pymodule anchors:
     fn anchors
     fn readings
+    fn pool
+    fn turns
+    fn turn_count

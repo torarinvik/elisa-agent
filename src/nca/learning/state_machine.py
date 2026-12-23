@@ -20,7 +20,7 @@ A learned machine is a proposal: it has been compared with finitely many
 sequences and must still pass independent fresh cases.
 """
 
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from random import Random
@@ -105,11 +105,18 @@ def learn_machine(query: Callable[[Word], Any], alphabet: Sequence[Hashable], sa
     if not alphabet or any(type(limit) is not int or limit < 1 for limit in (max_queries, max_states)):
         raise ValueError("an alphabet and positive limits are required")
     known = answers if answers is not None else {}
+    return _learned_machine(query, alphabet, sample, rng, max_length, max_queries, max_states, checks, known, len(known), known)
+
+
+def _learned_machine(query: Callable[[Word], Any], alphabet: Sequence[Hashable], sample: Sequence[tuple[Word, Any]], rng: Random,
+                     max_length: int, max_queries: int, max_states: int, checks: int, known: dict[Word, Any], spent: int,
+                     kept: dict[Word, Any]) -> Machine | None:
+    """``known`` need not be asked for, ``spent`` answers were asked for before, and what is asked for is ``kept``."""
     caller = _Caller(alphabet, max_length)
-    asked = caller.asked(query, known, rng)
+    asked = caller.asked(query, kept, rng)
     return _found(caller.kernel, lambda: caller.kernel.question_machine(
         caller.alphabet, max_queries, max_states, checks, caller.sequences(list(map(tuple, sample))),
-        caller.sequences(list(known.items())), len(known), asked), caller.names, caller.answers)
+        caller.sequences(list(known.items())), spent, asked), caller.names, caller.answers)
 
 
 def learn_changes(change: Callable[[Word], Any], alphabet: Sequence[Hashable], sample: Sequence[tuple[Word, Any]],
@@ -121,11 +128,15 @@ def learn_changes(change: Callable[[Word], Any], alphabet: Sequence[Hashable], s
     One whose sum is wrong, or where ``add`` raises ``ValueError``, adds its prefixes as cases and learning repeats,
     until all are right or no case is new.
     """
-    caller = _Caller(alphabet, len(max(sample, key=lambda case: len(case[0]))[0]))
+    caller = _Caller(alphabet, _longest(sample))
     asked = caller.asked(change, None, Random(seed), add, seed)
     return _found(caller.kernel, lambda: caller.kernel.question_changes(
         caller.alphabet, UNBOUNDED, max_states, 100, caller.sequences(list(sample)), caller.number(mark), asked),
         caller.names, caller.answers)
+
+
+def _longest(sample: Sequence[tuple[Word, Any]]) -> int:
+    return len(max(sample, key=lambda case: len(case[0]))[0])
 
 
 class _Caller:
@@ -256,15 +267,18 @@ class _Asking:
     paid: int = 0
     """Answers this learner asked for itself; ``max_queries`` bounds it over all calls."""
 
-    def _ask(self, word: Word, labelled: Mapping[Word, Any]) -> Any:
-        if word in labelled:
-            return labelled[word]
-        if word not in self.answers:
-            if self.paid >= self.max_queries:
-                raise Exhausted
-            self.answers[word] = self.query(word)
-            self.paid += 1
-        return self.answers[word]
+    def _learned(self, learn: Callable[[dict[Word, Any]], Machine | None], sample: list[tuple[Word, Any]]) -> Machine | None:
+        """What is learned with the sample's labels known beside the answers, and what it asked for paid."""
+        held = len(self.answers)
+        try:
+            return learn(self.answers | dict(sample))
+        finally:
+            self.paid += len(self.answers) - held
+
+    def _account(self) -> tuple[int, int]:
+        """The most answers, as the kernel takes it, and how many are gone. It wants at least one, and with none left asks none."""
+        most = max(1, min(self.max_queries, UNBOUNDED))
+        return most, max(self.paid, most) if self.max_queries < 1 else min(self.paid, UNBOUNDED)
 
     @staticmethod
     def _sample(contract: Contract, keys: Sequence[Hashable], labels: Sequence[Hashable]
@@ -295,10 +309,10 @@ class MachineLearner(_Asking):
         if prepared is None:
             return None
         sample, alphabet = prepared
-        labelled = dict(sample)
-        machine = learn_machine(lambda word: self._ask(word, labelled), alphabet, sample, rng=Random(self.seed),
-                                max_length=max(len(word) for word, _ in sample), max_queries=UNBOUNDED,
-                                max_states=self.max_states)
+        most, spent = self._account()
+        machine = self._learned(lambda known: _learned_machine(
+            self.query, alphabet, sample, Random(self.seed), _longest(sample), most, self.max_states,
+            100, known, spent, self.answers), sample)
         return None if machine is None else MachineExpert(contract, machine, self.undefined)
 
 
@@ -323,20 +337,15 @@ class DifferenceLearner(_Asking):
         if prepared is None or self.add is None or self.subtract is None:
             return None
         sample, alphabet = prepared
-        labelled = dict(sample)
         mark = NO_DIFFERENCE if self.undefined is None else self.undefined
         try:
             self.subtract(sample[0][1], sample[0][1])
         except TypeError:
             return None
-
-        def difference(word: Word) -> Any:
-            if not word:
-                return self._ask(word, labelled)
-            try:
-                return self.subtract(self._ask(word, labelled), self._ask(word[:-1], labelled))  # type: ignore[misc]
-            except TypeError:
-                return mark
-
-        machine = learn_changes(difference, alphabet, sample, self.add, mark, self.seed, self.max_states)
+        most, spent = self._account()
+        caller = _Caller(alphabet, _longest(sample))
+        asked = (*caller.asked(self.query, self.answers, Random(self.seed), self.add, self.seed), self.subtract, TypeError)
+        machine = self._learned(lambda known: _found(caller.kernel, lambda: caller.kernel.question_differences(
+            caller.alphabet, most, self.max_states, 100, caller.sequences(sample), caller.sequences(list(known.items())),
+            spent, caller.number(mark), asked), caller.names, caller.answers), sample)
         return None if machine is None else SummingExpert(contract, machine, self.add, mark)

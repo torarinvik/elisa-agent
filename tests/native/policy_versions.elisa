@@ -1,4 +1,4 @@
-include "../../src/nca/native/learning/policy_versions.elisa.inc"
+include "../../src/nca/native/public/policy_versions.elisa"
 
 def part(bundle: u64, slot: usize, lineage: u64 = 7) -> PolicyVersions::Component:
     PolicyVersions::Component{lineage: lineage, bundle: bundle, slot: slot}
