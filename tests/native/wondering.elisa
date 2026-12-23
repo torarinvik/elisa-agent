@@ -1,0 +1,180 @@
+"""
+A concept that wonders in the thinking frame, with no Python in the process (THEORY §76, §87.6). There are eight things in a
+row. Those from some even place on are good and the rest are not, and there is a rule for each place where that may begin. The
+thing in question is like the one before it, so that another test can tell.
+"""
+include "thinking/wondering.elisa"
+
+const Things: i64 = 8
+const Rules: i64 = 5
+
+# Where the good things begin in truth, what is wanted, and what a test costs.
+struct World:
+    begins: i64
+    wanted: i64
+    price: f64
+    # The outcome of the test that was served, until the concept has read it.
+    answer: mutable i64?
+    served: mutable i64
+    kept: mutable i64
+
+handler static Looking(world: mutable World&) for Wonders:
+    def answer(test: i64) -> TestAnswer error[ThinkingError]:
+        outcome: i64 = get world.answer else return TestAnswer.Unmade
+        world.answer <- null
+        TestAnswer.Showed(outcome)
+
+    def wanted() -> i64? error[ThinkingError]:
+        world.wanted
+
+    def tests() -> darray[i64] error[ThinkingError]:
+        [test for test in 0..<Things if test != world.wanted]
+
+    def proposals() -> darray[ProposedRule] error[ThinkingError]:
+        [Worlds::rule(2 * half) for half in 0..<Rules]
+
+    def keep(entry: WonderEntry) -> void error[ThinkingError]:
+        world.kept <- world.kept + 1
+
+handler static Priced(price: f64) for TestPricing:
+    def terms(place: usize, test: i64) -> TestTerms error[TestingError]:
+        TestTerms{cost: price}
+
+module Worlds:
+    public:
+        def new(begins: i64, wanted: i64, price: f64) -> World:
+            World{begins: begins, wanted: wanted, price: price, answer: null, served: 0, kept: 0}
+
+        def shows(begins: i64, thing: i64) -> i64:
+            1 if thing >= begins else 0
+
+        def rule(begins: i64) -> ProposedRule can[Memory.Allocate]:
+            ProposedRule{tests: [thing for thing in 0..<Things], outcomes: [shows(begins, thing) for thing in 0..<Things]}
+
+        def opinion(world: mutable World&, wondering: mutable Wondering&) -> Opinion error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            can Wonders with Looking(world):
+                can TestPricing with Priced(world.price):
+                    return try Wonderings::think(wondering)
+
+handler static Minds(world: mutable World&, wondering: mutable Wondering&) for Concepts:
+    def cost(place: usize) -> f64? error[ThinkingError]:
+        wondering.rule.cost if place == 0 else null
+
+    def opinion(place: usize) -> Opinion error[ThinkingError]:
+        try Worlds::opinion(world, wondering)
+
+    def bounds(state: ThinkingState&) -> ThinkingBounds error[ThinkingError]:
+        ThinkingBounds{chance: 0.0, ratio: 0.0}
+
+    def servable(hypothesis: Hypothesis) -> bool error[ThinkingError]:
+        hypothesis is Hypothesis.Asking(test)
+
+    def serve(hypothesis: Hypothesis, left: f64) -> f64 error[ThinkingError]:
+        if hypothesis is Hypothesis.Asking(test):
+            world.answer <- Worlds::shows(world.begins, test)
+        world.served <- world.served + 1
+        world.price
+
+# The chance of the answer that is put out, or null where that is wrong or there is none.
+def right_with(world: mutable World&, wondering: mutable Wondering&) -> f64? can[Memory.Allocate, Abort.Panic]:
+    can Concepts with Minds(world, wondering):
+        catch Thinking::think(ThinkingRule{budget: 100.0, rounds: 20}):
+            state: return state.chance if state.taken and answered(state.best) == Worlds::shows(world.begins, world.wanted) else null
+            error _: return null
+
+def answers_right(world: mutable World&, wondering: mutable Wondering&) -> bool can[Memory.Allocate, Abort.Panic]:
+    right_with(world, wondering) != null
+
+def answered(best: Hypothesis?) -> i64:
+    if best is Hypothesis.Answer(outcome):
+        return outcome
+    -1
+
+# Wherever the good things begin, tests that cost little are made until the answer is certain, and what they showed is kept.
+def asks_until_certain() -> i32 can[Memory.Allocate, Abort.Panic]:
+    for half in 0..<Rules |failed: i32 = 0| -> failed:
+        begins: i64 = 2 * half
+        world: mutable World = Worlds::new(begins, 3, 0.001)
+        wondering: mutable Wondering =
+            catch Wonderings::opened(WonderingRule{}):
+                wondering: wondering
+                error _: return 1
+        return 2 if not answers_right(&world, &wondering)
+        return 3 if world.served < 1 or world.served > 4
+        return 4 if world.kept != Rules + world.served
+        tests: i64 = world.served
+        # Asked again it knows.
+        return 5 if not answers_right(&world, &wondering) or world.served != tests
+        return 6 if not goes_on(&wondering, begins)
+
+# Whether the concept saved and opened again knows as much without a test.
+def goes_on(wondering: Wondering&, begins: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    image: darray[u8] = WonderingImages::saved(wondering)
+    opened: mutable Wondering = get WonderingImages::opened(image[:]) else return false
+    world: mutable World = Worlds::new(begins, 3, 0.001)
+    return false if not answers_right(&world, &opened) or world.served != 0
+    again: darray[u8] = WonderingImages::saved(&opened)
+    return false if again.count != image.count or (any place in 0..<image.count where image[place] != again[place])
+    damaged: darray[u8] = [byte ^ 1 if place == 20 else byte for place, byte in image.enumerate()]
+    WonderingImages::opened(damaged[:]) == null
+
+# A test that costs more than it can be worth is not made.
+def answers_at_once() -> i32 can[Memory.Allocate, Abort.Panic]:
+    world: mutable World = Worlds::new(4, 3, 0.9)
+    wondering: mutable Wondering =
+        catch Wonderings::opened(WonderingRule{}):
+            wondering: wondering
+            error _: return 11
+    # Three of the five rules say that the wanted thing is not good.
+    chance: f64 = get right_with(&world, &wondering) else return 12
+    0 if world.served == 0 and chance == 3.0 / 5.0 else 13
+
+# The chance of the right answer where the program serves the askings between turns, or null.
+def right_in_turns(world: mutable World&, wondering: mutable Wondering&, rounds: i64) -> f64? can[Memory.Allocate, Abort.Panic]:
+    turns: mutable ThinkingTurns =
+        catch Thinking::turns(ThinkingRule{budget: 100.0, rounds: rounds}):
+            turns: turns
+            error _: return null
+    while true |world, wondering, turns| -> null:
+        turn: ThinkingTurn = get turn_of(world, wondering, &turns) else return null
+        if turn.asking is Hypothesis.Asking(test):
+            world.answer <- Worlds::shows(world.begins, test)
+            world.served <- world.served + 1
+        else:
+            right: bool = turn.state.taken and answered(turn.state.best) == Worlds::shows(world.begins, world.wanted)
+            return turn.state.chance if right and turn.state.asks == world.served else null
+
+def turn_of(world: mutable World&, wondering: mutable Wondering&, turns: mutable ThinkingTurns&) -> ThinkingTurn? can[Memory.Allocate, Abort.Panic]:
+    can Concepts with Minds(world, wondering):
+        catch Thinking::turn(turns):
+            turn: return turn
+            error _: return null
+
+# A step in turns comes to the same as one that serves its askings itself.
+def takes_turns() -> i32 can[Memory.Allocate, Abort.Panic]:
+    whole: mutable World = Worlds::new(4, 3, 0.001)
+    parted: mutable World = Worlds::new(4, 3, 0.001)
+    first: mutable Wondering =
+        catch Wonderings::opened(WonderingRule{}):
+            wondering: wondering
+            error _: return 21
+    second: mutable Wondering =
+        catch Wonderings::opened(WonderingRule{}):
+            wondering: wondering
+            error _: return 22
+    chance: f64 = get right_with(&whole, &first) else return 23
+    other: f64 = get right_in_turns(&parted, &second, 20) else return 24
+    return 25 if chance != other or whole.served != parted.served
+    third: mutable Wondering =
+        catch Wonderings::opened(WonderingRule{}):
+            wondering: wondering
+            error _: return 26
+    # Without a round left the asking is not given.
+    fresh: mutable World = Worlds::new(4, 3, 0.001)
+    0 if right_in_turns(&fresh, &third, 0) == null and fresh.served == 0 else 27
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    check() if status == 0 else status
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    asks_until_certain().and_then(answers_at_once).and_then(takes_turns)

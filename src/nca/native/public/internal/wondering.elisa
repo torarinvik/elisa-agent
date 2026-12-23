@@ -1,0 +1,7 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Hypotheses with what tests showed, the choice of a test, and the bytes of saved forms, for concepts that wonder.
+"""
+include "../../hypotheses/testing.elisa.inc"
+include "./keeping.elisa"

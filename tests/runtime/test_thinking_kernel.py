@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from random import Random
 from typing import Any
 
@@ -12,7 +12,7 @@ import thinking_reference as reference
 
 from nca.abi import Request
 from nca.memory.working import WorkingMemory
-from nca.thinking import Answer, Concept, Opinion, Thought, Thresholds, think
+from nca.thinking import Answer, Concept, Opinion, Thought, Thresholds, think, thinking
 
 
 class Drawn:
@@ -74,6 +74,25 @@ def run(thinker: Callable[..., Thought], seed: int) -> tuple[object, list[object
 def test_thinking_matches_the_reference_question_for_question(first: int) -> None:
     for seed in range(first, first + 250):
         assert run(think, seed) == run(reference.think, seed), seed
+
+
+def served(thinker: Callable[..., Generator[Request, object, Thought]]) -> Callable[..., Thought]:
+    """A thinker whose askings, taken from it one after another, are served by ``ask``."""
+    def through(*given: Any, ask: Callable[[Request], Answer] | None, **settings: Any) -> Thought:
+        step = thinker(*given, **settings)
+        try:
+            request = next(step)
+            while True:
+                request = step.send(None if ask is None else ask(request).value)
+        except StopIteration as done:
+            return done.value
+    return through
+
+
+@pytest.mark.parametrize("first", range(0, 3000, 250))
+def test_a_step_in_turns_matches_the_reference_question_for_question(first: int) -> None:
+    for seed in range(first, first + 250):
+        assert run(served(thinking), seed) == run(served(reference.thinking), seed), seed
 
 
 def test_errors_of_the_host_pass() -> None:
