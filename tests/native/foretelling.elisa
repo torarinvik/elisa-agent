@@ -1,0 +1,96 @@
+"""
+An Elisa program that lets two models foretell the weather, believes the one that does better, keeps that as bytes and goes on
+from them, without Python. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/public/foretelling.elisa"
+
+const Sun: i64 = 0
+const Rain: i64 = 1
+
+# Model one expects sun eight times in ten, model two rain nine times in ten, and later ones are sure of rain. Model two cannot
+# say anything of action nine.
+handler static Weather() for Foreseeing:
+    def chances(model: i64, action: i64, chances: mutable view[f64]) -> bool:
+        chances[Sun] <- 0.8 if model == 1 else (0.1 if model == 2 else 0.0)
+        chances[Rain] <- 1.0 - chances[Sun]
+        not (model == 2 and action == 9)
+
+def near(value: f64, wanted: f64) -> bool:
+    value - wanted < 1e-12 and wanted - value < 1e-12
+
+def opened() -> Foretelling error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    try Foretellings::opened(2, 0.2, null, 2, ForecastTerms{least: 0.001, broad: log(0.5), share: 0.0})
+
+def day(held: mutable Foretelling&, outcome: i64?) -> f64 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    can Foreseeing with Weather():
+        try Foretellings::foretold(held, 7)
+    try Foretellings::seen(held, outcome)
+
+def refuses_afterwards(held: mutable Foretelling&) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch Foretellings::seen(held, Sun):
+        _: false
+        error _: true
+
+# An outcome counts only for a forecast made before it, and one that is missing moves no weight.
+def rules_hold(held: mutable Foretelling&) -> bool error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    return false if not refuses_afterwards(held) or (try day(held, null)) != 0.0 or held.record.count != 0
+    can Foreseeing with Weather():
+        catch Foretellings::foretold(held, 9):
+            _: false
+            error _: not Foretellings::is_waiting(held)
+
+def learned(held: mutable Foretelling&) -> i32 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    return 1 if not (try rules_hold(held))
+    return 2 if not near(try day(held, Rain), -log(0.2 * 0.5 + 0.4 * 0.2 + 0.4 * 0.9))
+    return 3 if held.record.count != 2 or held.record[1].model != 2 or not near(held.record[1].score, log(0.9)) or held.record[0].action != 7
+    return 4 if ExplanationBooks::greatest_of(&held.beliefs) != 2 or Foretellings::unforeseen(held, 0.5)
+    entered: EnteredExplanation = try Foretellings::entered(held, 0.5)
+    try Foretellings::left(held, 1)
+    5 if entered.number != 3 or held.beliefs.numbers.count != 3 else 0
+
+# What goes through bytes goes on as the first does, also between a forecast and its outcome, and so does a table of forecasts.
+def continued(held: mutable Foretelling&) -> i32 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    return 6 if not (try same_as_table(held))
+    can Foreseeing with Weather():
+        try Foretellings::foretold(held, 1)
+    image: mutable darray[u8] = ForetellingImages::saved(held)
+    _ = try Foretellings::seen(held, Rain)
+    return 7 if (try after_rain(image[:]))[:].sview() != ForetellingImages::saved(held)[:].sview()
+    image[70] <- image[70] ^ 1
+    catch ForetellingImages::opened(image[:]):
+        _: 8
+        error _: 0
+
+def after_rain(image: view[u8]) -> darray[u8] error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    again: mutable Foretelling = try ForetellingImages::opened(image)
+    _ = try Foretellings::seen(&again, Rain)
+    ForetellingImages::saved(&again)
+
+def tabled(held: Foretelling&) -> SealedForecasts error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    can Foreseeing with Weather():
+        return try Foretellings::sealed(held, 8)
+
+# A table made now surprises by a day of rain as the models do.
+def same_as_table(held: mutable Foretelling&) -> bool error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    told: f64 =
+        table: mutable SealedForecasts = try tabled(held)
+        rows: i64[2] = [7, Rain]
+        catch ForecastBooks::scored(&table, rows[:]):
+            told: told
+            error _: return false
+    near(try day(held, Rain), told)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch opened():
+        made:
+            held: mutable Foretelling = made
+            failed: i32 =
+                catch learned(&held):
+                    failed: failed
+                    error _: 10
+            return failed if failed != 0
+            catch continued(&held):
+                failed: failed
+                error _: 20
+        error _: 30
