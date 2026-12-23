@@ -101,17 +101,18 @@ module LearnedKeeping:
 
         # An expert that stands alone, by the fields that say what it does. Its input is of the type that `contract` says.
         def alone(store: mutable PackageStore&, entry: LearnedEntry, name: sview, own: view[CanonicalField], contract: CanonicalValue, declaration: LearnedDeclaration) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            arguments: CanonicalValue =
-                fields: darray[CanonicalField] = [CanonicalField{name: "contract", value: contract}, CanonicalField{name: "cost", value: declaration.overhead}]
-                try Spellings::joined(own, fields[:])
-            manifest: CanonicalValue =
-                none: darray[CanonicalValue] = []
-                try new_manifest(name, try DerivedManifests::derived(entry, &arguments, none[:]))
-            identity: CanonicalValue = try Spellings::identity(name, &arguments)
-            # The arguments of a table have its name too.
-            known: CanonicalValue = (try named(&arguments, identity)) if entry is LearnedEntry.Decoder else arguments
+            manifest, known =
+                arguments: CanonicalValue =
+                    fields: darray[CanonicalField] = [CanonicalField{name: "contract", value: contract}, CanonicalField{name: "cost", value: declaration.overhead}]
+                    try Spellings::joined(own, fields[:])
+                identity: CanonicalValue = try Spellings::identity(name, &arguments)
+                manifest: CanonicalValue =
+                    none: darray[CanonicalValue] = []
+                    try new_manifest(name, try DerivedManifests::derived(entry, &arguments, none[:]))
+                # The arguments of a table have its name too.
+                (try named(&manifest, identity)), ((try named(&arguments, identity)) if entry is LearnedEntry.Decoder else arguments)
             parts: darray[NamedObject] = []
-            try put_expert(store, try named(&manifest, identity), LearnedEntries::name(entry), known, declaration.size, parts[:])
+            try put_expert(store, manifest, LearnedEntries::name(entry), known, declaration.size, parts[:])
 
         # Work that stands alone as a head for others, or null for other work.
         def head(store: mutable PackageStore&, work: LearnedWork, contract: CanonicalValue, declaration: LearnedDeclaration) -> usize? error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
