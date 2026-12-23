@@ -38,7 +38,8 @@ module RecordTexts:
                 count <- count + 1 if byte == 47 else count
                 started <- byte != 47
 
-        # Whether one version comes strictly before another, number by number.
+        # Whether one version comes strictly before another, number by number. A number that a version leaves out is nought,
+        # so that 1.2 and 1.2.0 are the same version.
         def before(left: sview, right: sview) -> bool can[Abort.Panic]:
             while found == 0 and (left_at <= left.len or right_at <= right.len) |left_at: i64 = 0, right_at: i64 = 0, found: i32 = 0| -> found < 0:
                 found <- compared(number(left, left_at), number(right, right_at))
@@ -51,9 +52,9 @@ module RecordTexts:
             while place < text.len and text[place] != 46 |place: i64 = start| -> place:
                 place <- place + 1
 
-        # The number that starts at a place, without the noughts that lead it, or nothing past the end.
+        # The number that starts at a place, without the noughts that lead it, or nought past the end.
         def number(text: sview, start: i64) -> sview can[Abort.Panic]:
-            return "" if start > text.len
+            return "0" if start > text.len
             while first + 1 < end(text, start) and text[first] == 48 |first: i64 = start| -> text[first:end(text, start)]:
                 first <- first + 1
 

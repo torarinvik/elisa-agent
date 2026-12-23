@@ -89,8 +89,9 @@ module PackageIndexes:
             sort[darray[u8]](found, lower)
             found
 
+        # The order of versions, and of two ways to write the same one by their bytes.
         def lower(left: darray[u8], right: darray[u8]) -> bool can[Abort.Panic]:
-            RecordTexts::before(left[:].sview(), right[:].sview())
+            RecordTexts::before(left[:].sview(), right[:].sview()) or (CanonicalJson::before(left[:], right[:]) and not RecordTexts::before(right[:].sview(), left[:].sview()))
 
         def missing(name: sview, version: sview, published: darray[darray[u8]]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             return joined(["the index has no package ", name][:]) if published.count == 0

@@ -66,11 +66,15 @@ def test_addresses_match_the_reference(source: Any) -> None:
 
 
 def test_versions_go_by_their_numbers(tmp_path: Path) -> None:
+    def padded(version: str) -> tuple[int, ...]:
+        """The reference orders tuples, where 1.2 comes before 1.2.0. To the kernel they are the same version."""
+        return (reference._numbers(version) + (0, 0, 0))[:4]
+
     kernel, random = native.required("homes"), Random(5)
     drawn = [".".join(random.choice(("0", "1", "2", "10", "010", "9" * 25)) for _ in range(random.randint(1, 4))) for _ in range(60)]
     for left in drawn:
         for right in drawn:
-            assert kernel.version_before(left, right) == (reference._numbers(left) < reference._numbers(right))
+            assert kernel.version_before(left, right) == (padded(left) < padded(right))
     folder = tmp_path / "packages" / "reader"
     folder.mkdir(parents=True)
     for version in ("1.2.0", "1.10.0", "0.9", "2.0.0", "notes", "1.2.3.4.5"):
@@ -83,6 +87,17 @@ def test_versions_go_by_their_numbers(tmp_path: Path) -> None:
         found, expected = outcome(lambda: asked(catalog)), outcome(lambda: asked(reference))
         assert found[0] == expected[0]
         assert found == expected or "None" in expected[1] or "describes" in found[1]
+
+
+
+def test_two_spellings_of_one_version_have_a_fixed_order(tmp_path: Path) -> None:
+    folder = tmp_path / "packages" / "reader"
+    folder.mkdir(parents=True)
+    for version in ("1.2.0", "1.2", "1.2.0.0", "1.1.9"):
+        (folder / f"{version}.json").write_text(json.dumps(dict(SOUND, version=version)))
+    assert catalog.find(tmp_path, "reader", None, local=False)["version"] == "1.2.0.0"
+    with pytest.raises(ValueError, match="it has 1.1.9, 1.2, 1.2.0, 1.2.0.0"):
+        catalog.find(tmp_path, "reader", "3", local=False)
 
 
 def test_the_copy_of_an_index_only_moves_forward(tmp_path: Path) -> None:
