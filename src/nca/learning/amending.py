@@ -25,9 +25,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from nca.learning.references.takeover import watch
 from nca.learning.state_machine import UNBOUNDED, Delegate, Helper, Machine, Word
-from nca.learning.takeover import UNLABELLED, Choices, Start, Taught, Teacher, merge_choices
+from nca.learning.takeover import UNLABELLED, Choices, Start, Taught, Teacher, merge_choices, practise
 
 UNJUDGED = ("unjudged",)
 """Stands for the right action at a step about which nothing was shown."""
@@ -135,12 +134,9 @@ def teach_amendable(start: Start, teacher: Teacher, *, clean: int, max_episodes:
     learner = learner or Amendable(helpers=tuple(helpers))
     takeovers = demonstrated = episodes = run = 0
     while run < clean and episodes < max_episodes and takeovers < max_takeovers:
-        watched = watch(start, teacher, learner.machine, learner.helpers, None, 0, None)
-        episodes += 1
-        if watched.clean:
-            run += 1
-            continue
-        run, takeovers = 0, takeovers + 1
-        demonstrated += len(watched.seen) - (watched.taken or 0)
-        learner = learner.amended((watched.seen, watched.right))
+        done = practise(start, teacher, learner.machine, learner.helpers, clean=clean, max_episodes=max_episodes - episodes)
+        episodes, run = episodes + done.clean, done.clean
+        if done.shown is not None:
+            episodes, run, takeovers, demonstrated = episodes + 1, 0, takeovers + 1, demonstrated + done.demonstrated
+            learner = learner.amended(done.shown)
     return learner, Taught(learner.machine, run >= clean, takeovers, demonstrated, 0, episodes)

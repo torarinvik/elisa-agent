@@ -24,6 +24,21 @@ def teach(clean: i64, episodes: i64, takeovers: i64, states: i64, helpers: i64, 
             counts[place] <- count
     Machines::finished(&teaching.machine)
 
+def practised_by(teaching: mutable Teaching&, rule: TeachingRule, moves: view[i64], answers: view[i64], function: fn(i64, i64, view[i64]) -> i64) -> TeachingCounts error[TeachingError] can[Memory.Allocate, Abort.Panic]:
+    can TeachingCaller with AskedTeacher(function):
+        return try Lessons::practised(teaching, rule, moves, answers)
+
+# Lets a machine act until the teacher takes over once, and writes the same counts as `teach`.
+def practise(moves: view[i64], answers: view[i64], clean: i64, episodes: i64, helpers: i64, counts: mutable view[i64], function: fn(i64, i64, view[i64]) -> i64) -> void error[TeachingError] can[Memory.Allocate, Abort.Panic]:
+    raise TeachingError.Malformed if counts.len != 6
+    teaching: mutable Teaching = Lessons::opened()
+    _ = |teaching, counts|
+        row: i64[6] =
+            told: TeachingCounts = try practised_by(&teaching, TeachingRule{clean: clean, episodes: episodes, takeovers: 1, states: 1, helpers: helpers, unjudged: 0, answering: false, delayed: false, judging: false}, moves, answers, function)
+            [told.run, told.takeovers, told.demonstrated, 0, told.episodes, told.mistakes]
+        for place, count in row.enumerate() |counts|:
+            counts[place] <- count
+
 # The machine's moves, three numbers each: a state, an observation and the state it leads to.
 def taught_moves(machine: FinishedMachine&) -> darray[i64] can[Memory.Allocate]:
     machine.moves.clone()
@@ -47,6 +62,7 @@ def apprentice_answers(learner: Apprenticeship&) -> darray[i64] can[Memory.Alloc
 export pymodule teaching:
     class FinishedMachine = FinishedMachine
     fn teach
+    fn practise
     fn merge_histories = Lessons::merged
     fn merge_episodes = Numbering::merged
     fn taught_moves

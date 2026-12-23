@@ -175,6 +175,7 @@ class _Classroom:
         self.seen: Word = ()
         self.helped: list[Any] = []
         self.shown: Any = None
+        self.right: list[Any] = []
         self.answers = (self._begin, self._observe, self._help, self._show, self._judge, self._late, self._act,
                         self._follow, self._answer)
 
@@ -185,7 +186,7 @@ class _Classroom:
         return self.numbers.actions[choice] if choice >= 0 else self.helped[-1 - choice]
 
     def _begin(self, number: int, history: memoryview) -> int:
-        self.session, self.seen = self.start(), ()
+        self.session, self.seen, self.right = self.start(), (), []
         return 0
 
     def _observe(self, number: int, history: memoryview) -> int:
@@ -211,6 +212,7 @@ class _Classroom:
 
     def _show(self, number: int, history: memoryview) -> int:
         self.shown = self.teacher(self.seen)
+        self.right.append(self.shown)
         return self.numbers.action(self.shown)
 
     def _judge(self, number: int, history: memoryview) -> int:
@@ -287,3 +289,31 @@ def teach(start: Start, teacher: Teacher, *, clean: int, max_episodes: int, ask:
     run, takeovers, demonstrated, questions, episodes, mistakes = counts
     return Taught(caller.numbers.machine(kernel.taught_moves(taught), kernel.taught_answers(taught)), run >= clean,
                   takeovers, demonstrated, questions, episodes, mistakes)
+
+
+@dataclass(frozen=True)
+class Practice:
+    """How a machine did until the teacher took over once, or none was needed for long enough."""
+
+    clean: int
+    """The episodes that needed no takeover; one more had it if ``shown`` is there."""
+    shown: Episode | None
+    """The observations of the episode that the teacher took over and the right action after each."""
+    demonstrated: int
+    """How many of them the teacher made take effect."""
+
+
+def practise(start: Start, teacher: Teacher, machine: Machine, helpers: Sequence[Helper], *, clean: int,
+             max_episodes: int) -> Practice:
+    """Let a machine act until the teacher corrects it once, or for ``clean`` episodes, or ``max_episodes`` if fewer."""
+    kernel = native.load("teaching")
+    if kernel is None:
+        from nca.learning.references import takeover as reference
+        return reference.practise(start, teacher, machine, helpers, clean=clean, max_episodes=max_episodes)
+    caller, counts = _Classroom(start, teacher, None, helpers, None, None), array("q", bytes(48))
+    moves = [number for (state, symbol), following in machine.transitions.items()
+             for number in (state, caller.numbers.symbol(symbol), following)]
+    kernel.practise(array("q", moves), array("q", map(caller.numbers.choice, machine.outputs)), min(clean, UNBOUNDED),
+                    min(max_episodes, UNBOUNDED), len(helpers), counts, caller.ask)
+    _, takeovers, demonstrated, _, episodes, _ = counts
+    return Practice(episodes - takeovers, (caller.seen, tuple(caller.right)) if takeovers else None, demonstrated)

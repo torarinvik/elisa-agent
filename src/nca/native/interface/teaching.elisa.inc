@@ -23,6 +23,10 @@ ends the teaching, which then answers 202.
     7                    0 or more; the action that the teacher showed last takes effect
     8                    the teacher's action after a history that did not occur; asked if `answering`
 
+`teaching_practise` lets a given machine act the same way until the teacher takes over once, and leaves the machine as it
+is: `moves` has a state, an observation and the state it leads to for each move, and `answers` each state's choice. Its
+rule takes no teacher who answers any history, and the limits on takeovers and states say nothing.
+
 `teaching_merge` makes the machine that merging the states of given histories leaves. Those end at `ends` in `seen`, and
 what is known after each observation is a row of numbers that ends at `told_ends` in `told`, an empty one for nothing: 1
 if the action is limited to some choices and else 0, to how many, how many choices are known to be good, and then these:
@@ -129,6 +133,19 @@ module TeachingInterface:
             can TeachingCaller with CalledTeacher(ask, context):
                 return try Lessons::taught(teaching, rule)
 
+        def practised(rule: ElisaAgentTeachingRule&, moves: view[i64], answers: view[i64], ask: void&, context: uintptr, counts: mutable view[i64]) -> void error[TeachingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            teaching: mutable Teaching = Lessons::opened()
+            _ = |teaching, counts|
+                row: i64[6] =
+                    told: TeachingCounts = try practised_by(&teaching, TeachingRule{clean: rule.clean, episodes: rule.episodes, takeovers: 1, states: 1, helpers: rule.helpers, unjudged: rule.unjudged, answering: rule.answering != 0, delayed: rule.delayed != 0, judging: rule.judging != 0}, moves, answers, ask, context)
+                    [told.run, told.takeovers, told.demonstrated, 0, told.episodes, told.mistakes]
+                for place, count in row.enumerate() |counts|:
+                    counts[place] <- count
+
+        def practised_by(teaching: mutable Teaching&, rule: TeachingRule, moves: view[i64], answers: view[i64], ask: void&, context: uintptr) -> TeachingCounts error[TeachingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can TeachingCaller with CalledTeacher(ask, context):
+                return try Lessons::practised(teaching, rule, moves, answers)
+
         def copy(words: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
             for place, word in words.enumerate() |output|:
                 output[place] <- word
@@ -138,6 +155,12 @@ module TeachingInterface:
             return Shape if ask == 0 or counts.len != 6 or machine.len != 1 or rule.reserved != 0
             catch taught(rule, (ask.cast[void&] can Unsafe.PointerCast), context, counts):
                 made: keep_machine(move made, machine)
+                error reason: status(reason)
+
+        def practise(rule: ElisaAgentTeachingRule&, moves: view[i64], answers: view[i64], ask: uintptr, context: uintptr, counts: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Shape if ask == 0 or counts.len != 6 or rule.reserved != 0
+            catch practised(rule, moves, answers, (ask.cast[void&] can Unsafe.PointerCast), context, counts):
+                _: Success
                 error reason: status(reason)
 
         def merge(seen: view[i64], ends: view[i64], told: view[i64], told_ends: view[i64], machine: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -211,6 +234,7 @@ module TeachingInterface:
 export type ElisaAgentTeachingRule
 export type ElisaAgentApprenticeRule
 export fn elisa_agent_teaching_teach(rule: ElisaAgentTeachingRule&, ask: uintptr, context: uintptr, counts: mutable view[i64], machine: mutable view[uintptr]) -> i32 = TeachingInterface::teach
+export fn elisa_agent_teaching_practise(rule: ElisaAgentTeachingRule&, moves: view[i64], answers: view[i64], ask: uintptr, context: uintptr, counts: mutable view[i64]) -> i32 = TeachingInterface::practise
 export fn elisa_agent_teaching_merge(seen: view[i64], ends: view[i64], told: view[i64], told_ends: view[i64], machine: mutable view[uintptr]) -> i32 = TeachingInterface::merge
 export fn elisa_agent_taught_sizes(machine: uintptr, sizes: mutable view[usize]) -> i32 = TeachingInterface::sizes
 export fn elisa_agent_taught_read(machine: uintptr, moves: mutable view[i64], answers: mutable view[i64]) -> i32 = TeachingInterface::read

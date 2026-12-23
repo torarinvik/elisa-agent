@@ -126,6 +126,23 @@ static void teach(void) {
     ANSWERS(SHAPE, elisa_agent_teaching_teach(&rule, 0, 0, counts, 6, &handle, 1));
 }
 
+/* A machine that always answers 1 is corrected at the first history with one 1; one that knows the rule never is. */
+static void practise(void) {
+    ElisaAgentTeachingRule rule = {.clean = 40, .episodes = 2000, .takeovers = 1, .states = 1};
+    const int64_t same[] = {0, 0, 0, 0, 1, 0}, rows[] = {0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 2, 2, 0, 2, 2, 1, 0}, one[] = {1}, all[] = {1, 2, 3};
+    School school = {.random = 5};
+    int64_t counts[6];
+    REQUIRE(elisa_agent_teaching_practise(&rule, same, 6, one, 1, (uintptr_t)ask, (uintptr_t)&school, counts, 6) == 0);
+    REQUIRE(counts[0] == 0 && counts[1] == 1 && counts[2] > 0 && counts[2] <= LENGTH && counts[4] == school.begun);
+    REQUIRE(elisa_agent_teaching_practise(&rule, rows, 18, all, 3, (uintptr_t)ask, (uintptr_t)&school, counts, 6) == 0);
+    REQUIRE(counts[0] == 40 && counts[1] == 0 && counts[2] == 0 && counts[4] == 40);
+    ANSWERS(MALFORMED, elisa_agent_teaching_practise(&rule, rows, 18, all, 2, (uintptr_t)ask, (uintptr_t)&school, counts, 6));
+    ANSWERS(MALFORMED, elisa_agent_teaching_practise(&rule, rows, 17, all, 3, (uintptr_t)ask, (uintptr_t)&school, counts, 6));
+    ANSWERS(SHAPE, elisa_agent_teaching_practise(&rule, rows, 18, all, 3, 0, 0, counts, 6));
+    School stopping = {.random = 5, .stop_at = 30};
+    ANSWERS(STOPPED, elisa_agent_teaching_practise(&rule, rows, 18, all, 3, (uintptr_t)ask, (uintptr_t)&stopping, counts, 6));
+}
+
 static void merge(void) {
     /* 0 0 0 0 with a, b, a, b and then 1 0 with a, b: two states and the first one's twin. */
     const int64_t seen[] = {0, 0, 0, 0, 1, 0}, ends[] = {4, 6};
@@ -191,6 +208,7 @@ static void apprentice(void) {
 
 int main(void) {
     teach();
+    practise();
     merge();
     apprentice();
     return 0;

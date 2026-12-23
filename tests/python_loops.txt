@@ -41,7 +41,7 @@
 27 228 src/nca/ladder/engine.py
 23 297 src/nca/ladder/rungs.py
 5 15 src/nca/learning/affine.py
-8 59 src/nca/learning/amending.py
+8 56 src/nca/learning/amending.py
 14 46 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py
 4 14 src/nca/learning/behaviour_table.py
@@ -71,7 +71,7 @@
 4 39 src/nca/learning/references/rounds.py
 99 311 src/nca/learning/references/signs.py
 7 18 src/nca/learning/references/subjects.py
-32 177 src/nca/learning/references/takeover.py
+33 185 src/nca/learning/references/takeover.py
 18 142 src/nca/learning/references/witness.py
 46 163 src/nca/learning/regional.py
 87 196 src/nca/learning/relations.py
@@ -84,7 +84,7 @@
 2 25 src/nca/learning/rounds.py
 26 101 src/nca/learning/signs.py
 36 175 src/nca/learning/state_machine.py
-16 52 src/nca/learning/takeover.py
+18 62 src/nca/learning/takeover.py
 8 31 src/nca/learning/vector.py
 10 69 src/nca/learning/version_space.py
 16 44 src/nca/learning/wholes.py

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from nca.learning.state_machine import Delegate, Helper, Machine, Word
-from nca.learning.takeover import UNLABELLED, Episode, Start, Taught, Teacher
+from nca.learning.takeover import UNLABELLED, Episode, Practice, Start, Taught, Teacher
 
 Choices = frozenset[Any]
 """The answers that explain one action: the action itself and each helper that gave it."""
@@ -303,3 +303,15 @@ def teach(start: Start, teacher: Teacher, *, clean: int, max_episodes: int, ask:
         pass
     return Taught(machine, run >= clean, takeovers, demonstrated, 0 if table is None else table.questions, episodes,
                   mistakes)
+
+
+def practise(start: Start, teacher: Teacher, machine: Machine, helpers: Sequence[Helper], *, clean: int,
+             max_episodes: int) -> Practice:
+    """``nca.learning.takeover.practise`` in Python."""
+    run = 0
+    while run < clean and run < max_episodes:
+        watched = watch(start, teacher, machine, helpers, None, 0, None)
+        if not watched.clean:
+            return Practice(run, (watched.seen, watched.right), len(watched.seen) - (watched.taken or 0))
+        run += 1
+    return Practice(run, None, 0)

@@ -3,6 +3,7 @@
 import pickle
 import random
 import sys
+from array import array
 from collections import Counter
 from collections.abc import Hashable, Iterator, Sequence
 from contextlib import contextmanager
@@ -12,6 +13,7 @@ import pytest
 from repeated import growth
 
 from nca import native
+from nca.learning.amending import Amendable, teach_amendable
 from nca.learning.apprentice import Apprentice
 from nca.learning.state_machine import Delegate, Machine, Word
 from nca.learning.takeover import UNLABELLED, Taught, merge_states, teach
@@ -134,6 +136,40 @@ def test_teaching_asks_and_learns_what_the_reference_does(mode: str) -> None:
         assert ours.log == theirs.log, seed
         found["broken" if len(ours.log) == ours.breaks_at else "whole"] += 1
     assert found["broken"] and found["whole"]
+
+
+def amended(school: School) -> object:
+    """Teaches a machine whose first helper may be a part that is shown more, and goes on with it after a refusal."""
+    limits = {name: school.limits[name] for name in ("clean", "max_episodes", "max_takeovers")}
+    helpers = school.limits["helpers"]
+    if school.states % 2:
+        shown = [(tuple(school.alphabet[:length]), tuple(school.right[:length])) for length in range(1, min(len(school.right), len(school.alphabet)) + 1)]
+        helpers = [Amendable(tuple(shown)), *helpers]
+    try:
+        first, once = teach_amendable(school.start, school.teacher, helpers=helpers, **limits)
+        learner, again = teach_amendable(school.start, school.teacher, learner=first, **limits)
+    except (LookupError, TypeError) as error:
+        return type(error), str(error)
+    return moves_of(learner.machine), learner.shown, learner.states, [(moves_of(taught.machine), taught) for taught in (once, again)]
+
+
+def test_a_machine_with_parts_that_are_amended_is_taught_as_the_reference_does() -> None:
+    found: Counter[str] = Counter()
+    for seed in range(250):
+        ours, theirs = School(seed, "showing"), School(seed, "showing")
+        mine = amended(ours)
+        with the_reference():
+            assert amended(theirs) == mine, seed
+        assert ours.log == theirs.log, seed
+        found["broken" if len(ours.log) == ours.breaks_at else "whole"] += 1
+    assert found["broken"] and found["whole"]
+
+
+def test_numbers_that_describe_no_machine_are_refused() -> None:
+    kernel, counts = native.load("teaching"), array("q", bytes(48))
+    for moves, answers in (([], []), ([0, 0], [0]), ([0, 0, 1], [0]), ([1, 0, 0], [0]), ([0, -1, 0], [0]), ([0, 1 << 31, 0], [0])):
+        with pytest.raises(kernel.TeachingError):
+            kernel.practise(array("q", moves), array("q", answers), 1, 1, 0, counts, lambda question, number, history: -1)
 
 
 def episodes(source: random.Random) -> list[tuple[Word, tuple[Any, ...]]]:
