@@ -16,7 +16,6 @@ decision ever admits an update whose loss rate on an affected route exceeds
 
 from __future__ import annotations
 
-import random
 from array import array
 from copy import deepcopy
 from collections.abc import Callable, Collection, Iterator, Sequence
@@ -25,10 +24,10 @@ from itertools import count
 
 from nca.evidence import Issuers, trusted
 from nca.memory import MemoryBackend, MemoryRecord
+from nca.native import required
 from nca.objects import Attestation, Ref
-from nca.retention import _Baseline, _validated_baselines, reference
+from nca.retention import _Baseline, _validated_baselines
 from nca.stats import family_audit_alpha
-
 
 
 def decision_level(confidence: float, index: int) -> float:
@@ -47,9 +46,17 @@ def required_cases(tolerance: float, level: float) -> int:
     """
     if not 0 < tolerance < 1 or not 0 < level < 1:
         raise ValueError("tolerance and level must lie in (0, 1)")
-    cases = reference.kernel().required_cases(tolerance, level)
-    # A count that binary64 does not hold is still a count.
-    return cases if cases > 0 else reference.required_cases(tolerance, level)
+    cases: int = required("retaining").required_cases(tolerance, level)
+    if cases < 0:
+        raise ValueError("tolerance and level need more cases than can be counted")
+    return cases
+
+
+def checked_seed(seed: int) -> int:
+    """A seed of Elisa's generator."""
+    if type(seed) is not int or not 0 <= seed < 2 ** 64:
+        raise ValueError("a seed is a whole number from 0 below 2 ** 64")
+    return seed
 
 
 @dataclass(frozen=True)
@@ -102,8 +109,8 @@ class SampledGate:
         self._numbers: dict[Ref, int] = {}
         self._references: dict[int, Ref] = {}
         self._next, self._room = count(), 1024
-        self._kernel = reference.kernel()
-        self._kept = self._kernel.open_pools(tolerance, confidence, max_cases, array("I", random.Random(seed).getstate()[1]))
+        self._kernel = required("retaining")
+        self._kept = self._kernel.open_pools(tolerance, confidence, max_cases, checked_seed(seed))
         self.add(retained)
 
     def add(self, retained: Sequence[Attestation]) -> None:

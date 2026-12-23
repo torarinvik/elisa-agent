@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Final
 
-from nca.retention.reference import kernel
+from nca.native import required
 
 
 class Reason(Enum):
@@ -80,13 +80,13 @@ class Levels:
     def allowance(self, earlier: int, latest: int) -> float:
         """How far the latest share may lie above the earlier by chance alone."""
         _check_counts(earlier, latest)
-        return kernel().allowance(earlier, latest, self.delta)
+        return required("retaining").allowance(earlier, latest, self.delta)
 
 
 def reason(evidence: Evidence, levels: Levels = Levels()) -> Reason:
     """The first reason of §86.3 that holds."""
     shown = asdict(evidence) | {"elsewhere": -1.0 if evidence.elsewhere is None else evidence.elsewhere}
-    return _REASONS[kernel().reason(shown, asdict(levels))]
+    return _REASONS[required("retaining").reason(shown, asdict(levels))]
 
 
 class Cases:
@@ -102,7 +102,7 @@ class Cases:
         self.latest: Final = latest
         self.levels: Final = levels
         self._numbers: dict[Hashable, int] = {}
-        self._kernel = kernel()
+        self._kernel = required("retaining")
         self._kept = self._kernel.open_cases(latest, levels.low, levels.nearly, levels.half, levels.delta)
 
     def note(self, key: Hashable, failed: bool, familiar: bool = True) -> None:
@@ -128,7 +128,7 @@ class Due:
             raise ValueError("the number of windows must be positive")
         self.windows: Final = windows
         self._numbers: dict[Hashable, int] = {}
-        self._kernel = kernel()
+        self._kernel = required("retaining")
         self._kept = self._kernel.open_due(windows)
 
     def note(self, key: Hashable, why: Reason) -> bool:

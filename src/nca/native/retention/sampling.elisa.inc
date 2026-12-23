@@ -1,4 +1,4 @@
-include "objectives/grouping.elisa"
+include "std:elisacore_rng.elisa"
 include "./sample_sizes.elisa.inc"
 
 # Sampled admission on fresh retained cases (§43.7, Theorem 43.1).
@@ -216,12 +216,11 @@ extend Native:
                     else:
                         admitted
 
-        # Reject an invalid stream before marking membership. Only new cases
-        # consume draws, so replaying an admission preserves the stream.
-        def pool_from(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[CaseSource, Abort.Panic]:
-            raise EpisodeError.InvalidObservation if not Grouping::valid_shuffle(state)
+        # Only new cases consume draws, so replaying an admission preserves the stream.
+        def pool_from(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], generator: mutable Xoshiro256&) -> usize error[EpisodeError] can[CaseSource, Abort.Panic]:
             count: usize = try admit_from(route, owners, membership, cases)
-            _ = Grouping::shuffle(state, cases[0:count])
+            if count > 1:
+                xoshiro256_shuffle_i64(generator, cases[0:count])
             count
 
         effect Withdrawal:
@@ -309,15 +308,15 @@ extend Native:
             can CaseSource with ExplicitCases():
                 return try admit_from(route, owners, membership, cases)
 
-        def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
+        def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], generator: mutable Xoshiro256&) -> usize error[EpisodeError] can[Abort.Panic]:
             can CaseSource with ExplicitCases():
-                return try pool_from(route, owners, membership, cases, state)
+                return try pool_from(route, owners, membership, cases, generator)
 
         # The output length selects the most recently retained cases.
-        def pool_suffix(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
+        def pool_suffix(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], generator: mutable Xoshiro256&) -> usize error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidObservation if cases.len > owners.len
             can CaseSource with RecentCases(owners.len - cases.len):
-                return try pool_from(route, owners, membership, cases, state)
+                return try pool_from(route, owners, membership, cases, generator)
 
         # Decide proposals in order by sampled admission, the libraries opened once for all of them.
         # `candidates` holds a row for each decision, each route's candidate library or -1; `positions`

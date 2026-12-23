@@ -1,7 +1,10 @@
 include "./planner/repairs.elisa.inc"
+include "./planner/resolving.elisa.inc"
+include "./planner/checking.elisa.inc"
 include "./planner/programs.elisa.inc"
 include "./planner/witnesses.elisa.inc"
 include "./planner/offers.elisa.inc"
+include "./planner/python_judging.elisa.inc"
 
 def create(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
     RoutePlans::created(most_steps, most_nested)
@@ -55,11 +58,69 @@ def bound(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: 
     plans: i64[1] = [plan]
     Route{run: Rules::count(&planner.state.rules), plan: plan, nodes: RoutePlans::described(&planner.state, plans[:])}
 
+# The names of the experts of a planner, for `resolve`.
+struct KeptNames:
+    memory: owned region
+    state: mutable ExpertNames @memory
+
+def expert_names() -> KeptNames can[Memory.Allocate]:
+    region memory(4096)
+    KeptNames{memory: move memory, state: Resolving::unnamed()}
+
+# Names the next experts in the order in which they are installed, each by its module and by its reference.
+def name_experts(names: mutable KeptNames&, modules: view[sview], references: view[sview]) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    raise PlannerError.Malformed if modules.len != references.len
+    for place, module_name in modules.enumerate() |names|:
+        Resolving::named(&names.state, module_name[:], references[place][:]) can Global{Read,Write}
+
+# The plan for a request without the experts of the modules `chain`, through the expert `provider` where it names one; or -1.
+# `described` says what a plan does, which stays as it is while the planner lives.
+def resolve(planner: mutable RoutePlanner&, names: KeptNames&, inputs: view[sview], output: sview, fuel: i64, required: view[i64], chain: view[sview], provider: sview?) -> i64 error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
+    RoutePlans::rested(planner)
+    found: FoundRoute = |planner|
+        goal: Goal = try (RoutePlans::spelled(&planner.state, inputs, output[:], fuel, required) can Global{Read,Write})
+        waiting: darray[i64] =
+            for name in chain |waiting: darray[i64] = []| -> waiting:
+                waiting <- waiting.extend(Resolving::members(&names.state, name[:])[:])
+        expert: AskedExpert =
+            if provider is reference:
+                Resolving::of(&names.state, reference[:])
+            else:
+                Resolving::nobody()
+        try Resolving::resolved(&planner.state, goal, expert, waiting[:])
+    found.plan
+
+# The nodes of a plan that this planner found, each after those that it uses.
+def described(planner: RoutePlanner&, plan: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    raise PlannerError.Unknown if plan < 0 or plan >= RoutePlans::plans(&planner.state)
+    plans: i64[1] = [plan]
+    RoutePlans::described(&planner.state, plans[:])
+
+# The type that a plan makes from the first `inputs` of `types`, or -1 where a part of it does not fit. The words of its nodes
+# name types by their places in `types` (`PlanTypes::read`).
+def plan_type(planner: mutable RoutePlanner&, types: view[sview], inputs: i64, words: view[i64], ends: view[i64]) -> i64 error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
+    raise PlannerError.Unknown if inputs < 0 or inputs > types.len.i64()
+    terms: darray[i64] = try (RoutePlans::terms(&planner.state, types) can Global{Read,Write})
+    list: i64 = WordTables::intern(&planner.state.search.tables.lists, terms[0:inputs])
+    plan: NumberRows = try PlanTypes::read(&planner.state.rules, terms[:], words, ends)
+    try PlanTypes::made_by(&planner.state.rules, &planner.state.search, &plan, list)
+
 # The cheapest plan, or with the rules' error rates every plan worth its cost.
 def priced(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], length: i64, expected: bool, rates: view[f64]) -> Frontier error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     kept: darray[PricedPlan] = try RoutePlans::priced(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required), Pricing{length: length, expected: expected, rates: rates})
+    frontier_of(&planner.state, kept)
+
+# The plans worth their cost where `judge` says what the slots of the rules `judged`, in rising order, come to
+# (`PythonJudging::share`). It knows the names of the first `types` types.
+def priced_by(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], length: i64, expected: bool, rates: view[f64], judged: view[i64], judge: py::Object, types: i64) -> Frontier error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    goal: Goal = try asked(planner, request, inputs, fuel, required)
+    named: mutable i64 = types
+    can FillingJudge with JudgedInPython(judge, judged, &named):
+        return frontier_of(&planner.state, try RoutePlans::judged(&planner.state, required[0:0], goal, Pricing{length: length, expected: expected, rates: rates}))
+
+def frontier_of(state: PlannerState&, kept: darray[PricedPlan]) -> Frontier can[Memory.Allocate, Abort.Panic]:
     plans: darray[i64] = [found.plan for found in kept]
-    Frontier{plans: plans, costs: [found.cost for found in kept], risks: [found.risk for found in kept], nodes: RoutePlans::described(&planner.state, plans[:])}
+    Frontier{plans: plans, costs: [found.cost for found in kept], risks: [found.risk for found in kept], nodes: RoutePlans::described(state, plans[:])}
 
 # The contracts one missing expert could have, their inputs row after row, and for each the rule that stood in for it
 # and the plan with it.
@@ -417,8 +478,15 @@ export pymodule planner:
     fn install
     fn shallow
     fn stable
+    class KeptNames = KeptNames
+    fn expert_names
+    fn name_experts
+    fn described
+    fn resolve
+    fn plan_type
     fn bound
     fn priced
+    fn priced_by
     class RouteBatch = RouteBatch
     class ProgramBatch = ProgramBatch
     fn routes

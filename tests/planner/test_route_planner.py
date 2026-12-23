@@ -9,10 +9,12 @@ import pytest
 from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
 from nca.index import ProducerIndex
-from nca.optimize import _reference_min, _reference_pareto, plan_min, plan_pareto
-from nca.planner import Given, _shallow, plan, plan_stable_indexed, route_planner
+from nca.optimize import plan_min, plan_pareto
+from nca.planner import Given, plan, plan_stable_indexed, route_planner
 from nca.planner.requests import bound_route
 from nca.planner.route_planner import RoutePlanner, contract_text
+from nca.planner.terms import UnsupportedContract
+from reference import planning_reference, pricing_reference, requests_reference
 
 pytestmark = pytest.mark.skipif(native.load("planner") is None, reason="native planner disabled")
 
@@ -65,8 +67,7 @@ def random_request(rng: Random, modules: list[Module]) -> tuple[tuple[str, ...],
 
 
 @pytest.mark.parametrize("general", [False, True])
-def test_the_shortest_prefix_with_a_route_is_found_in_a_longer_library(
-        general: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_shortest_prefix_with_a_route_is_found_in_a_longer_library(general: bool) -> None:
     """Where the least prefix that may have a route has one, where only the first route's has, and in between."""
     rng, between = Random(7), 0
     names = [f"t{k}" for k in range(12)]
@@ -78,42 +79,36 @@ def test_the_shortest_prefix_with_a_route_is_found_in_a_longer_library(
             contracts[rng.randrange(36)] = Contract(("seq[?x]",), "?x")
             contracts[rng.randrange(36)] = Contract(("?x",), "box[?x]")
         modules = [declared(contract, f"m{k}") for k, contract in enumerate(contracts)]
-        found, reference = ProducerIndex(modules), ProducerIndex(modules)
+        found, reference = ProducerIndex(modules), planning_reference.ProducerIndex(modules)
         for _ in range(10):
             request = ((rng.choice(names[:4]),), rng.choice([*names[4:], "seq[t9]", "box[t6]"]), rng.randint(3, 7))
-            route = plan_stable_indexed(found, *request)
-            with monkeypatch.context() as patch:
-                patch.setenv("NCA_NATIVE", "0")
-                assert route == plan_stable_indexed(reference, *request)
-                first = plan(modules, *request)
-            between += route is not None and route != first
-        assert found.routes == reference.routes
+            prefix, route = found.planner.stable(*request, frozenset())
+            assert (prefix, route) == planning_reference.plan_stable(reference, *request)
+            assert plan_stable_indexed(found, *request) is route
+            between += route is not None and route != plan(modules, *request)
     assert between > (1 if general else 5)
 
 
 @pytest.mark.parametrize(("polymorphic", "slotted", "seed"), [(0.0, 0.0, 1), (0.0, 0.3, 2), (0.4, 0.3, 3), (0.8, 0.2, 4)])
 def test_routes_are_those_of_the_reference_search_as_modules_are_installed(
-        polymorphic: float, slotted: float, seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+        polymorphic: float, slotted: float, seed: int) -> None:
     rng = Random(seed)
     routes = 0
     for _ in range(250):
         modules = random_library(rng, polymorphic, slotted)
         requests = [(*random_request(rng, modules), rng.randint(1, 3)) for _ in range(4)]
         cut = rng.randint(0, len(modules))
-        found, reference = ProducerIndex(modules[:cut]), ProducerIndex(modules[:cut])
+        found, reference = ProducerIndex(modules[:cut]), planning_reference.ProducerIndex(modules[:cut])
         for later in ((), modules[cut:]):
             for module in later:
                 found.append(module)
                 reference.append(module)
             for available, goal, required, fuel in requests:
-                expected = _shallow(reference, reference.size, available, goal, fuel, required)
+                expected = planning_reference._shallow(reference, reference.size, available, goal, fuel, required)
                 assert plan(found.modules, available, goal, fuel, required) == expected
-                with monkeypatch.context() as patch:
-                    patch.setenv("NCA_NATIVE", "0")
-                    stable = plan_stable_indexed(reference, available, goal, fuel, required)
-                assert plan_stable_indexed(found, available, goal, fuel, required) == stable
-                routes += stable is not None
-        assert found.routes == reference.routes
+                stable = planning_reference.plan_stable(reference, available, goal, fuel, required)
+                assert found.planner.stable(available, goal, fuel, required) == stable
+                routes += stable[1] is not None
     assert routes > 150
 
 
@@ -127,11 +122,11 @@ def test_prices_are_those_of_the_reference_recursions(polymorphic: float, slotte
         for _ in range(2):
             available, goal, required = random_request(rng, modules)
             length, fuel, expected = rng.choice((0, 1, 7)), rng.randint(1, 3), rng.random() < 0.5
-            assert plan_min(modules, available, goal, length, fuel, expected, required) == _reference_min(
+            assert plan_min(modules, available, goal, length, fuel, expected, required) == pricing_reference.plan_min(
                 modules, available, goal, length, fuel, expected, required)
             frontier = plan_pareto(modules, available, goal, length, lambda m: errors[m.manifest.ref], fuel,
                                    expected, required)
-            assert frontier == _reference_pareto(
+            assert frontier == pricing_reference.plan_pareto(
                 modules, available, goal, length, lambda m: errors[m.manifest.ref], fuel, expected, required)
             options += len(frontier)
     assert options > 60
@@ -145,28 +140,25 @@ def test_routes_stay_the_same_once_a_planner_lets_go_of_what_it_worked_out() -> 
     index = ProducerIndex(modules)
     requests = list(dict.fromkeys((tuple(rng.sample(types, 3)), rng.choice(types)) for _ in range(9000)))
     routes = [plan_stable_indexed(index, *request, 6) for request in requests]
-    index.routes.clear()
     for place in rng.sample(range(len(requests)), 300):
         assert plan_stable_indexed(index, *requests[place], 6) == routes[place]
         assert plan_stable_indexed(ProducerIndex(modules), *requests[place], 6) == routes[place]
     assert sum(route is not None for route in routes) > 5000
 
 
-@pytest.mark.parametrize("native_search", ["1", "0"])
-def test_a_route_may_need_a_later_module_that_it_does_not_use(
-        native_search: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_route_may_need_a_later_module_that_it_does_not_use() -> None:
     """The route uses the first and third module. That a map may run over ``a`` is known from the fourth."""
-    monkeypatch.setenv("NCA_NATIVE", native_search)
     contracts = [Contract((), "seq[?y]"), Contract(("e", "?y"), "seq[?z]"), Contract(("seq[a]", "?z", "?z"), "?y"),
                  Contract(("c", "seq[a]"), "seq[a]")]
     modules = [declared(contract, f"m{k}") for k, contract in enumerate(contracts)]
     index = ProducerIndex(modules)
     assert plan(modules[:3], (), "b", 3) is None
     assert plan_stable_indexed(index, (), "b", 3) == plan(modules, (), "b", 3) is not None
-    assert index.routes[(), "b", 3, frozenset()][0] == 4
+    assert index.planner.stable((), "b", 3, frozenset()) == planning_reference.plan_stable(
+        planning_reference.ProducerIndex(modules), (), "b", 3) == (4, plan(modules, (), "b", 3))
 
 
-def test_a_call_of_a_named_module_is_the_one_the_reference_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_call_of_a_named_module_is_the_one_the_reference_plans() -> None:
     """Also with slots, whose routes are stable, and where the module does not fit the request."""
     rng, routes, through_slots = Random(5), 0, 0
     for _ in range(150):
@@ -179,9 +171,8 @@ def test_a_call_of_a_named_module_is_the_one_the_reference_plans(monkeypatch: py
             inputs = instance.inputs if rng.random() < 0.8 else ("a",) * len(instance.inputs)
             fuel = rng.randint(1, 4)
             found = bound_route(module, inputs, instance.output, index, fuel)
-            with monkeypatch.context() as reference:
-                reference.setenv("NCA_NATIVE", "0")
-                assert found == bound_route(module, inputs, instance.output, ProducerIndex(modules), fuel)
+            assert found == requests_reference.bound_route(
+                module, inputs, instance.output, planning_reference.ProducerIndex(modules), fuel)
             routes += found is not None
             through_slots += found is not None and bool(contract.slots)
     assert routes > 100 and through_slots > 10
@@ -191,7 +182,7 @@ def test_a_prefix_keeps_its_closure_when_a_consumer_is_installed() -> None:
     """Results are kept per prefix, so a module after it must not change them (Theorem 12.18)."""
     wrap, use = declared(Contract(("?x",), "box[?x]")), declared(Contract(("box[a]",), "b"))
     for modules in ([wrap], [wrap, use]):
-        index = ProducerIndex(modules)
+        index = planning_reference.ProducerIndex(modules)
         assert index.reachable((), 1) == frozenset() and index.depths((), 1) == {}
 
 
@@ -230,9 +221,9 @@ def test_contracts_are_written_with_their_slots_first() -> None:
         "(?a -> ?b) (-> c) seq[?a] -> seq[?b]")
 
 
-def test_a_price_that_is_no_number_is_left_to_the_reference_recursion() -> None:
+def test_a_price_that_is_no_number_is_refused_where_plans_are_compared_by_price() -> None:
     free = declared(Contract((), "a"), cost=math.nan)
-    with pytest.warns(RuntimeWarning, match="Python search .a price"):
-        found = plan_min([free], (), "a", 1)
-    assert found is not None and math.isnan(found[1])
+    for search in (lambda: plan_min([free], (), "a", 1), lambda: plan_pareto([free], (), "a", 1, {})):
+        with pytest.raises(UnsupportedContract, match="a price"):
+            search()
     assert plan([free], ("a",), "a") == Given("a")

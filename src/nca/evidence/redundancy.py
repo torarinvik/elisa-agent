@@ -26,7 +26,6 @@ from typing import Any
 from nca import native
 from nca.abi import Message, Module, TypeId
 from nca.evidence.alternatives import numbered
-from nca.evidence.reference import kernel, upper_float
 from nca.planner import Plan, plan
 from nca.runtime import BudgetExceeded, Resolver, UnresolvedRequest, execute
 from nca.runtime.columns import columns_of
@@ -91,7 +90,13 @@ def vote_risk(risks: Sequence[float]) -> float:
     """A bound on the probability that a vote over routes with these
     independent risks is wrong or abstains: ``e_t(risks)`` for
     ``t = threshold(len(risks))``, capped at 1."""
-    return float(kernel().vote_risk_independent(_risk_values(risks)))
+    return float(native.required("stats").vote_risk_independent(_risk_values(risks)))
+
+
+def upper_float(bound: Fraction) -> float:
+    """The least double that is not below a rational."""
+    value = float(bound)
+    return math.nextafter(value, math.inf) if Fraction(value) < bound else value
 
 
 def _risk_values(risks: Sequence[float]) -> array[float]:
@@ -113,4 +118,4 @@ def dependent_vote_risk(risks: Sequence[float]) -> float:
     the bound for the supplied floating-point risks. No amplification from
     independent failures is claimed. Empty votes always abstain.
     """
-    return float(kernel().vote_risk_dependent(_risk_values(risks)))
+    return float(native.required("stats").vote_risk_dependent(_risk_values(risks)))

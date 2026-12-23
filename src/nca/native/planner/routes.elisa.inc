@@ -6,6 +6,7 @@ rules are installed.
 """
 include "./prices.elisa.inc"
 include "./arrivals.elisa.inc"
+include "./spellings.elisa.inc"
 
 # The rules left out, the types, the goal, its greatest depth and the inputs it must use, asked for a stable route.
 # Beside each, the length of the shortest run of rules that has one, and its plan; or how many rules there were, and -1.
@@ -20,6 +21,7 @@ struct PlannerState:
     kept: mutable KeptRoutes
     graph: mutable WayGraph
     room: mutable PriceRoom
+    spelled: mutable SpelledTypes
 
 # Owns the contracts of installed experts and all that was found with them. A type, a plan's node and a rule keep
 # their numbers as long as it lives.
@@ -45,30 +47,12 @@ module RoutePlans:
         # elements a map may run over, and what a free variable may stand for, can come from a later rule's contract.
         def rules_used(rules: RuleTable&, plans: PlanTable&, plan: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             wanted: i64[1] = [plan]
-            for node in RoutePlans::parts(rules, plans, wanted[:]) |longest: i64 = 0| -> longest:
+            for node in PlanNodes::parts(rules, plans, wanted[:]) |longest: i64 = 0| -> longest:
                 rule: i64 = WordTables::entry(&plans.nodes, node)[0]
                 longest <- rule + 1 if rule >= longest else longest
 
         def nothing_kept() -> KeptRoutes can[Memory.Allocate]:
             KeptRoutes{asked: WordTables::empty(), runs: NumberMaps::empty(), plans: NumberMaps::empty()}
-
-        # `found` with those of the nodes that are new to it. -1 is none.
-        def joined(found: mutable darray[i64], met: mutable NumberMap&, nodes: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for node in nodes |found, met| -> found:
-                continue if node < 0 or NumberMaps::holds(met, node)
-                NumberMaps::put(met, node, 0)
-                found.push(node)
-
-        # The nodes a plan's node is made of.
-        def inner[@plans](rules: RuleTable&, plans: PlanTable& @plans, node: i64) -> view[i64] @plans can[Abort.Panic]:
-            words: view[i64] = WordTables::entry(&plans.nodes, node)
-            if words[0] == Planner::Given:
-                words[0:0]
-            elif words[0] == Planner::Mapped:
-                words[2:4]
-            else:
-                first, stop = Rules::slots_of(rules, words[0])
-                words[1:(1 + Rows::size(&rules.inputs, words[0]) + stop - first)]
 
         def excluded_run(state: mutable PlannerState&, excluded: view[i64], run: i64) -> Selection can[Memory.Allocate, Abort.Panic]:
             Closures::selected(&state.search.tables, run, run, excluded)
@@ -124,7 +108,11 @@ module RoutePlans:
             search.tables.types <- state.search.tables.types.clone()
             search.tables.lists <- state.search.tables.lists.clone()
             search.plans.nodes <- state.search.plans.nodes.clone()
-            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: state.kept.clone(), graph: WayGraphs::empty(), room: NodePricing::no_room()}}
+            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: state.kept.clone(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}}
+
+        def goal_of(state: mutable PlannerState&, inputs: view[i64], output: i64, fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            raise PlannerError.Unknown if any place in required where place < 0 or place >= inputs.len.i64()
+            Goal{list: WordTables::intern(&state.search.tables.lists, inputs), term: output, depth: fuel, required: WordTables::intern(&state.search.tables.lists, Closures::ascending(required)[:])}
 
         def dropped(planner: RoutePlanner) -> void can[Memory.Release]:
             destroy planner
@@ -141,7 +129,7 @@ module RoutePlans:
 
         def created(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
             region memory(65536)
-            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room()}}
+            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}}
 
         # Before a request: lets go of what was worked out on the way to earlier answers, once that has grown large. The
         # rules, the types, the plans and the stable routes stay as they are, with their numbers.
@@ -157,14 +145,7 @@ module RoutePlans:
             region memory(65536)
             search: mutable RouteSearch = Planner::empty(state.search.cost.most_steps, state.search.cost.most_nested)
             search.tables.types <- state.search.tables.types.clone()
-            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room()}}
-
-        # The nodes of the plans, each once, so that a node comes after those it is made of.
-        def parts(rules: RuleTable&, plans: PlanTable&, wanted: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            met: mutable NumberMap = NumberMaps::empty()
-            while next < found.count |met, found: darray[i64] = joined([], &met, wanted), next: usize = 0| -> Closures::ascending(found[:]):
-                found <- joined(found, &met, inner(rules, plans, found[next]))
-                next <- next + 1
+            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}}
 
         # Installs the experts whose contracts are the lines of `contracts`, all or none, and gives how many rules
         # there are then. `calls` has four numbers for each slot.
@@ -197,11 +178,11 @@ module RoutePlans:
 
         # For each node of the plans, one after those it is made of, its number, how many words it has and these.
         def described(state: PlannerState&, plans: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for node in parts(&state.rules, &state.search.plans, plans) |words: darray[i64] = []| -> words:
-                own: view[i64] = WordTables::entry(&state.search.plans.nodes, node)
-                words.push(node)
-                words.push(own.len.i64())
-                words.extend(own)
+            PlanNodes::described(&state.rules, &state.search.plans, plans)
+
+        # How many plans have a number. The first is 0.
+        def plans(state: PlannerState&) -> i64:
+            WordTables::count(&state.search.plans.nodes)
 
         # The goal a request states: the types to start from, an arrow and the type wanted, as in a contract, and which
         # of the first a plan must use. The types may have no variable.
@@ -209,8 +190,18 @@ module RoutePlans:
             wanted: Declaration = try Rules::read(&state.search.tables.types, text)
             raise PlannerError.Open if wanted.names.count > 0
             raise PlannerError.Malformed if wanted.slots.targets.count > 0
-            raise PlannerError.Unknown if any place in required where place < 0 or place >= wanted.inputs.count.i64()
-            Goal{list: WordTables::intern(&state.search.tables.lists, wanted.inputs[:]), term: wanted.output, depth: fuel, required: WordTables::intern(&state.search.tables.lists, Closures::ascending(required)[:])}
+            try goal_of(state, wanted.inputs[:], wanted.output, fuel, required)
+
+        # The types that texts spell, none of which may have a variable.
+        def terms(state: mutable PlannerState&, texts: view[sview]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            for text in texts |state, found: darray[i64] = []| -> found:
+                found.push(try (Spellings::of(&state.spelled, &state.search.tables.types, text[:]) can Global{Read,Write}))
+
+        # The same where each type stands alone.
+        def spelled(state: mutable PlannerState&, inputs: view[sview], output: view[u8], fuel: i64, required: view[i64]) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            given: darray[i64] = try (terms(state, inputs) can Global{Read,Write})
+            wanted: i64 = try (Spellings::of(&state.spelled, &state.search.tables.types, output) can Global{Read,Write})
+            try goal_of(state, given[:], wanted, fuel, required)
 
         # Gives a new request all its steps.
         def begun(state: mutable PlannerState&) -> void can[Memory.Allocate, Abort.Panic]:
@@ -252,8 +243,17 @@ module RoutePlans:
             raise PlannerError.Price if not priceable(&state.rules, pricing)
             try priced_ways(state, try ways(state, excluded, goal, Planner::NoPositions), pricing)
 
-        # The same for a row of the graph's orders, or none for -1.
+        # The same where a caller judges what the slots of some rules come to.
+        def judged(state: mutable PlannerState&, excluded: view[i64], goal: Goal, pricing: Pricing) -> darray[PricedPlan] error[PlannerError] can[FillingJudge, Memory.Allocate, Abort.Panic]:
+            raise PlannerError.Price if not priceable(&state.rules, pricing)
+            try judged_ways(state, try ways(state, excluded, goal, Planner::NoPositions), pricing)
+
+        # The plans for a row of the graph's orders, or none for -1.
         def priced_ways(state: mutable PlannerState&, order: i64, pricing: Pricing) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            can FillingJudge with SlotsAddUp():
+                return try judged_ways(state, order, pricing)
+
+        def judged_ways(state: mutable PlannerState&, order: i64, pricing: Pricing) -> darray[PricedPlan] error[PlannerError] can[FillingJudge, Memory.Allocate, Abort.Panic]:
             return [] if order < 0
             NodePricing::fit(&state.room, &state.graph)
             nodes: darray[i64] = Rows::row(&state.graph.orders, order).clone()
@@ -289,11 +289,22 @@ module RoutePlans:
                     NodePricing::settle(&state.rules, &state.graph, varying[:], pricing, charges[:], rows.masks[row * rows.optional.len:(row + 1) * rows.optional.len], &state.room.prices)
                 costs[row] <- state.room.prices.costs[root] if state.room.prices.ways[root] >= 0 else costs[row]
 
+        # The number of a question for a stable route.
+        def question(state: mutable PlannerState&, excluded: view[i64], goal: Goal) -> i64 can[Memory.Allocate, Abort.Panic]:
+            words: i64[5] = [WordTables::intern(&state.search.tables.lists, Closures::ascending(excluded)[:]), goal.list, goal.term, goal.depth, goal.required]
+            WordTables::intern(&state.kept.asked, words[:])
+
+        def answered(state: PlannerState&, number: i64) -> FoundRoute can[Abort.Panic]:
+            FoundRoute{run: NumberMaps::found(&state.kept.runs, number, -1), plan: NumberMaps::found(&state.kept.plans, number, -1)}
+
+        # The route of the shortest run of rules, without the excluded ones, that has any.
         def stable(state: mutable PlannerState&, excluded: view[i64], goal: Goal) -> FoundRoute error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            number: i64 = |state|
-                words: i64[5] = [WordTables::intern(&state.search.tables.lists, Closures::ascending(excluded)[:]), goal.list, goal.term, goal.depth, goal.required]
-                WordTables::intern(&state.kept.asked, words[:])
-            known = FoundRoute{run: NumberMaps::found(&state.kept.runs, number, -1), plan: NumberMaps::found(&state.kept.plans, number, -1)}
+            if excluded.len > 0:
+                # A route that needs only rules before the first excluded one stays as it is.
+                whole: FoundRoute = answered(state, question(state, excluded[0:0], goal))
+                return whole if whole.plan >= 0 and (all rule in excluded where rule >= whole.run)
+            number: i64 = question(state, excluded, goal)
+            known: FoundRoute = answered(state, number)
             if known.plan >= 0 or known.run == Rules::count(&state.rules):
                 known
             else:

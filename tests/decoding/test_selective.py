@@ -870,6 +870,33 @@ def test_missing_calibration_does_not_break_serialization() -> None:
         restored.temperature(((1,), (2,)))
 
 
+def test_claims_are_read_in_the_order_in_which_earlier_versions_wrote_them() -> None:
+    from nca.ladder import CALIBRATION, attested, calibration
+    from nca.objects import Attestation
+
+    earlier = {"temperatures": [
+        [[0, 1, 2], 2.0], [[0, [1, 2]], 7e-05], [[10, 2], 3.0], [[2, 10], 0.1], [[[0, 1], 2], 1e+22], [[[3, 4]], 5e-324],
+        [None, 1]]}
+    expert = Constant(Manifest("constant", "1", Contract(("x",), "dist")), (1.0,))
+    rung = attested(expert, Attestation("expert", CALIBRATION, earlier))
+    assert dict(rung.temperatures) == {None: 1.0, (0, 1, 2): 2.0, (0, (1, 2)): 7e-05, ((0, 1), 2): 1e+22, (2, 10): 0.1,
+                                       ((3, 4),): 5e-324, (10, 2): 3.0}
+    assert calibration(rung, "expert").claim == {"temperatures": [
+        [None, 1.0], [[0, 1, 2], 2.0], [[0, [1, 2]], 7e-05], [[[0, 1], 2], 1e+22], [[2, 10], 0.1], [[[3, 4]], 5e-324],
+        [[10, 2], 3.0]]}
+
+
+@pytest.mark.parametrize("pairs", [
+    3, [[None]], [[None, 0.0]], [[None, "1"]], [[[], 1.0]], [[[[]], 1.0]], [[[0, 0], 1.0]], [[[-1], 1.0]], [[[0.5], 1.0]]])
+def test_a_claim_must_state_a_temperature_for_each_decision(pairs: Any) -> None:
+    from nca.ladder import CALIBRATION, attested
+    from nca.objects import Attestation
+
+    expert = Constant(Manifest("constant", "1", Contract(("x",), "dist")), (1.0,))
+    with pytest.raises(ValueError):
+        attested(expert, Attestation("expert", CALIBRATION, {"temperatures": pairs}))
+
+
 def test_older_serialized_rung_state_restores_missing_calibration() -> None:
     from nca.ladder import MissingCalibrationError
 
@@ -2117,13 +2144,8 @@ def test_reused_risk_rejects_quantized_reading() -> None:
         reading = torch.quantize_per_tensor(torch.tensor([1.0, 0.0]), 0.1, 0, torch.quint8)
     with pytest.raises(ValueError, match="finite.*nonnegative"):
         Rung(None).risk(torch.tensor([0.0, -1000.0]), reading=reading)
-
-    class InvalidReadingRung(Rung):
-        def reading(self, log: Any) -> Any:
-            return torch.tensor([1 + 2j, 0j])
-
     with pytest.raises(ValueError, match="finite.*nonnegative"):
-        InvalidReadingRung(None).risk(torch.tensor([0.0, -1000.0]))
+        Rung(None).risk(torch.tensor([0.0, -1000.0]), reading=torch.tensor([1 + 2j, 0j]))
 
 
 @pytest.mark.parametrize("scale", [1e-320, 1.0, 1e308])
@@ -2737,3 +2759,31 @@ def test_log_groups_match_the_reference_across_extreme_rows() -> None:
         np.testing.assert_allclose(Rung(None).log_distribution(row, decision).numpy(),
                                    ladder_reference.Rung(None).log_distribution(row, decision).numpy(),
                                    rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("seed", range(40))
+def test_batched_risks_decide_by_the_reading_that_is_not_written_down(seed: int, dtype: torch.dtype) -> None:
+    """Also where rounding makes shares of close weights the same, or leaves nothing of a decision's shares."""
+    draw = np.random.default_rng(seed)
+    width = int(draw.integers(1, 9))
+    rung = Rung(None)
+    rung.temperatures[None] = float(draw.choice([1e-3, 0.5, 1.0, 7.0, 1e9]))
+    classes = draw.permutation(width)[:int(draw.integers(1, width + 1))].tolist()
+    cuts = sorted(draw.choice(len(classes) + 1, 2).tolist())
+    parts = [tuple(part) for part in (classes[:cuts[0]], classes[cuts[0]:cuts[1]], classes[cuts[1]:]) if part]
+    decision = None if draw.random() < 0.3 else tuple(parts)
+    if decision is not None:
+        rung.temperatures[decision] = float(draw.choice([0.5, 1.0, 3.0]))
+    rows = draw.normal(size=(64, width)) * float(draw.choice([1e-16, 1e-7, 1.0, 300.0, 1e5]))
+    rows += draw.choice([0.0, 1.0, 40.0])
+    rows[draw.random(rows.shape) < 0.1] = -math.inf
+    rows[:, int(draw.integers(width)) if decision is None else classes[0]] = draw.choice([0.0, 1.0])
+    logits = torch.tensor(rows, dtype=dtype)
+    expected = rung.risk_batch(logits, decision, reading=rung.reading(logits))
+    assert torch.equal(rung.risk_batch(logits, decision), expected)
+    for wrong in (math.nan, math.inf):
+        spoilt = logits.clone()
+        spoilt[-1, int(draw.integers(width))] = wrong
+        with pytest.raises(ValueError, match="finite log weights"):
+            rung.risk_batch(spoilt, decision)

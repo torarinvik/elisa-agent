@@ -32,10 +32,10 @@ error RetainingError:
     # A share outside nought to one, thresholds out of order, or a length that does not fit.
     Setting
 
-def open_pools(tolerance: f64, risk: f64, most: i64, shuffle: view[u32]) -> KeptPools error[PoolError] can[Memory.Allocate, Abort.Panic]:
-    raise PoolError.Shape if not PoolBooks::terms_fit(PoolTerms{tolerance: tolerance, risk: risk, most: most}, shuffle)
+def open_pools(tolerance: f64, risk: f64, most: i64, seed: u64) -> KeptPools error[PoolError] can[Memory.Allocate, Abort.Panic]:
+    raise PoolError.Shape if not PoolBooks::terms_fit(PoolTerms{tolerance: tolerance, risk: risk, most: most})
     region memory(4096)
-    KeptPools{memory: move memory, state: PoolBooks::empty(PoolTerms{tolerance: tolerance, risk: risk, most: most}, shuffle)}
+    KeptPools{memory: move memory, state: PoolBooks::empty(PoolTerms{tolerance: tolerance, risk: risk, most: most}, xoshiro256_new(seed))}
 
 def admit(kept: mutable KeptPools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8]) -> void error[PoolError] can[Memory.Allocate, Abort.Panic]:
     try PoolBooks::admitted(&kept.state, routes, ends, numbers, right)

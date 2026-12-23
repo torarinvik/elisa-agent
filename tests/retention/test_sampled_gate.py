@@ -8,11 +8,11 @@ from typing import cast
 
 import pytest
 
+import retaining_reference as reference
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryBackend, MemoryRecord, record_store
 from nca.objects import Attestation
-from nca.retention import reference
 from nca.retention.sampled import SampledGate, decision_level, required_cases
 
 Memory = tuple[MemoryBackend, tuple[str, ...]]
@@ -40,16 +40,11 @@ def gate(store: MemoryBackend, claims: tuple[Attestation, ...]) -> SampledGate:
                        max_cases=1000)
 
 
-@pytest.mark.parametrize("disable_native", [False, True])
-def test_seeded_admission_order_survives_withdrawal_and_replay(
-    monkeypatch: pytest.MonkeyPatch, disable_native: bool,
-) -> None:
-    if disable_native:
-        monkeypatch.setattr(reference, "kernel", lambda: reference)
+def test_seeded_admission_order_survives_withdrawal_and_replay() -> None:
     # Admission orders references without opening a store or reading records.
     store = cast(MemoryBackend, object())
     refs = tuple(MemoryRecord("case", str(i).encode(), "source@1", float(i)).ref for i in range(120))
-    stream = random.Random(7)
+    stream = reference.Xoshiro(7)
     sampled = gate(store, ())
     expected: list[tuple[str, str]] = []
     for keys in (refs[:40], refs[:40], refs[40:41], refs[41:], refs):
@@ -65,6 +60,12 @@ def test_seeded_admission_order_survives_withdrawal_and_replay(
     stream.shuffle(incoming)
     sampled.add((retained("route", refs, (True,) * len(refs)),))
     assert list(sampled.record_refs(drawn=False)) == [key for key, _ in expected + incoming]
+
+
+@pytest.mark.parametrize("seed", [-1, 2 ** 64, True, 1.0])
+def test_a_seed_is_one_of_the_generator(seed: int) -> None:
+    with pytest.raises(ValueError, match="a seed is a whole number"):
+        SampledGate(cast(MemoryBackend, object()), (), {"lab"}, tolerance=0.5, confidence=0.5, seed=seed, max_cases=1)
 
 
 def test_required_cases_preserves_minimal_sizes_on_ordinary_levels() -> None:
@@ -203,20 +204,11 @@ def test_added_cases_queue_behind_the_cursor_and_conflicts_fail(memory: Memory) 
     assert sampled.decide([], lambda identity, record, baseline: baseline).accepted
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_sample_size_covers_extreme_binary64_levels_and_exact_ceiling(
-        native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    import random
+def test_sample_size_covers_extreme_binary64_levels_and_exact_ceiling() -> None:
     import struct
     from decimal import Decimal, localcontext
     from fractions import Fraction
-    from nca.native import load
 
-    kernel = getattr(load("stats"), "negative_log_upper", None)
-    if native and (kernel is None or load("retaining") is None):
-        pytest.skip("native logarithm helper unavailable or disabled")
-    if not native:
-        monkeypatch.setattr(reference, "kernel", lambda: reference)
     levels = (math.nextafter(1.0, 0.0), 0.05, 1e-300, 1e-320, math.ulp(0.0))
     tolerances = (math.nextafter(1.0, 0.0), 0.05, 1e-320, math.ulp(0.0))
     pairs = [(tolerance, level) for tolerance in tolerances for level in levels]
@@ -225,11 +217,17 @@ def test_sample_size_covers_extreme_binary64_levels_and_exact_ceiling(
         values = [struct.unpack(">d", rng.randrange(1, 0x3ff0000000000000).to_bytes(8, "big"))[0]
                   for _ in range(2)]
         pairs.append((values[0], values[1]))
+        pairs.append((10 ** rng.uniform(-13, -0.01), 10 ** rng.uniform(-30, -0.01)))
     with localcontext() as context:
         context.prec = 160
         for tolerance, level in pairs:
-            cases = required_cases(tolerance, level)
-            upper = kernel(level) if native and kernel is not None else math.nextafter(-math.log(level), math.inf)
+            cases = reference.required_cases(tolerance, level)
+            if cases < 2 ** 53:
+                assert required_cases(tolerance, level) == cases
+            else:
+                with pytest.raises(ValueError, match="more cases than can be counted"):
+                    required_cases(tolerance, level)
+            upper = math.nextafter(-math.log(level), math.inf)
             exact = -Decimal.from_float(level).ln()
             assert Decimal.from_float(upper) >= exact
             # log_upper_ceil_size: exact binary ratios avoid rounded products.

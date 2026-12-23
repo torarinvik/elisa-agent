@@ -122,6 +122,7 @@ module RouteBatches:
                 PlannerError.Unknown: 4
                 PlannerError.Price: 5
                 PlannerError.Unsupported: 6
+                PlannerError.Stopped: 7
 
         # Answers a line of the text after the other. Null where there are not as many lines as numbers of inputs, rows
         # of required places or rules to call.

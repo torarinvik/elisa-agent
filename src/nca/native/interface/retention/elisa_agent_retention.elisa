@@ -67,11 +67,6 @@ module HostGates:
                 PoolError.Full: 171
                 PoolError.Limit: 172
 
-        def shuffle_from(seed: u64) -> darray[u32] can[Memory.Allocate, Abort.Panic]:
-            state: mutable darray[u32] = [0 for _ in 0..<(MT_N + 1)]
-            assert(Grouping::seed_shuffle(seed, state[:]))
-            state
-
         # No route may be named twice, nor may a case within one route.
         def repeated(numbers: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
             for number in numbers |seen: PageLedger = PageLedgers::empty()| -> false:
@@ -86,10 +81,9 @@ module HostGates:
 
     public:
         def opened(tolerance: f64, risk: f64, most: i64, seed: u64, gate: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            state: darray[u32] = shuffle_from(seed)
-            return Shape if gate.len != 1 or not PoolBooks::terms_fit(PoolTerms{tolerance: tolerance, risk: risk, most: most}, state[:])
+            return Shape if gate.len != 1 or not PoolBooks::terms_fit(PoolTerms{tolerance: tolerance, risk: risk, most: most})
             region memory(4096)
-            Handles::settled[HostPools](HostPools{memory: move memory, state: PoolBooks::empty(PoolTerms{tolerance: tolerance, risk: risk, most: most}, state[:])}, gate)
+            Handles::settled[HostPools](HostPools{memory: move memory, state: PoolBooks::empty(PoolTerms{tolerance: tolerance, risk: risk, most: most}, xoshiro256_new(seed))}, gate)
 
         def added(gate: mutable HostPools&, routes: view[i64], ends: view[i64], cases: view[i64], right: view[u8]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if not apart(routes, ends, cases)

@@ -7,10 +7,9 @@ import pytest
 
 from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
-from nca.index import ProducerIndex
-from nca.optimize import _reference_min, _reference_pareto
-from nca.planner import _shallow, plan_batch, RoutePlanner, RouteRequests
+from nca.planner import plan_batch, RoutePlanner, RouteRequests
 from nca.router import infer
+from reference import planning_reference, pricing_reference
 
 pytestmark = pytest.mark.skipif(native.load("planner") is None, reason="native planner disabled")
 
@@ -64,13 +63,13 @@ def test_prices_match_both_reference_recursions() -> None:
             fronts = planner.prices(requests, (0, 2), fuel, rates=[*errors.values()] * 2)
             for request, goal in enumerate(GOALS):
                 for query, length in enumerate((0, 2)):
-                    reference = _reference_min(modules, available, goal, length, fuel)
+                    reference = pricing_reference.plan_min(modules, available, goal, length, fuel)
                     options = [option[:2] for option in cheapest.options(request, query)]
                     assert options == ([] if reference is None else [reference])
                     assert all(infer(modules, available, route) == goal for route, _ in options)
                     assert fronts.options(request, query) == [
                         (option.plan, option.cost, option.error)
-                        for option in _reference_pareto(modules, available, goal, length, errors, fuel)]
+                        for option in pricing_reference.plan_pareto(modules, available, goal, length, errors, fuel)]
                     found += len(options)
     assert found > 100
 
@@ -82,4 +81,4 @@ def test_routes_match_the_reference_search() -> None:
         available = tuple(rng.sample(("a", "b", "seq[b]"), rng.randint(1, 2)))
         for fuel in (2, 3):
             assert list(plan_batch(modules, [(available, goal) for goal in GOALS], fuel=fuel)) == [
-                _shallow(ProducerIndex(modules), len(modules), available, goal, fuel, frozenset()) for goal in GOALS]
+                planning_reference.plan(modules, available, goal, fuel) for goal in GOALS]

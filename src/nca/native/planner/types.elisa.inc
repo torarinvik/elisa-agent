@@ -24,6 +24,8 @@ error PlannerError:
     Price
     # A plan has a map or an expert that what is to run it cannot call.
     Unsupported
+    # What the caller was asked got no answer.
+    Stopped
 
 struct TypeTable:
     # Names by their bytes, terms by their words, and roots by a constructor and its arity.

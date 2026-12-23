@@ -45,7 +45,8 @@ answer 21 and still tell its size.
 The `memory` calls keep an agent's working memory, in a store or without one, and are
 described in `memory.elisa.inc`. The `record` calls keep records with their sources in a store, and `store_check`
 and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says. The `history` calls write down in
-such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says.
+such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says,
+under keys that `history_key` makes, as `attempt_keys.elisa.inc` says.
 
 Learners, inquiries, relevance, scenes, sameness of structures and programs (`learner`, `inquiry`,
 `relevance`, `scene`, `structures` and `programs` calls) are described in `learner`, `inquiry`,
@@ -100,6 +101,7 @@ include "./store_statuses.elisa.inc"
 include "./storage/memory.elisa.inc"
 include "./storage/records.elisa.inc"
 include "./storage/histories.elisa.inc"
+include "./storage/attempt_keys.elisa.inc"
 include "./evidence/statistics.elisa.inc"
 include "./evidence/judgement.elisa.inc"
 include "./evidence/evaluations.elisa.inc"
@@ -315,6 +317,7 @@ module AgentInterface:
                 306: "a worth is no number, or there is not one for each contract"
                 307: "the expert has another contract than the one asked for"
                 308: "nothing was asked that this answers"
+                309: "what the planner asked its host got no answer"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

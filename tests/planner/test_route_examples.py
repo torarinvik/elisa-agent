@@ -10,9 +10,8 @@ import pytest
 
 from nca import native
 from nca.abi import Calls, Contract, Manifest, Module, TypeId
-from nca.index import ProducerIndex
-from nca.optimize import _reference_min
-from nca.planner import _plan, Apply, Given, Map, Plan, RoutePlanner
+from nca.planner import Apply, Given, Map, Plan, RoutePlanner
+from reference import planning_reference, pricing_reference
 
 pytestmark = pytest.mark.skipif(native.load("planner") is None, reason="native planner disabled")
 
@@ -32,11 +31,12 @@ def declared(rules: Sequence[tuple[tuple[TypeId, ...], TypeId]], cost: float = 1
 def stable(modules: list[Module], available: tuple[TypeId, ...], goal: TypeId, fuel: int,
            required: frozenset[int] = frozenset()) -> tuple[int, Plan | None]:
     """The planner's stable route, after its shallow and its stable one were compared with the reference."""
-    planner, index = RoutePlanner.available(modules), ProducerIndex(modules)
+    planner, index = RoutePlanner.available(modules), planning_reference.ProducerIndex(modules)
 
     def shallow(count: int) -> Plan | None:
         return next((route for depth in range(1, fuel + 1)
-                     if (route := _plan(index, count, available, goal, depth, required=required)) is not None), None)
+                     if (route := planning_reference._plan(index, count, available, goal, depth, required=required))
+                     is not None), None)
 
     assert planner.shallow(available, goal, fuel, required) == shallow(len(modules))
     first = next((count for count in range(len(modules) + 1) if shallow(count) is not None), len(modules))
@@ -81,7 +81,7 @@ def test_the_first_binding_alternates_with_the_depth_where_nothing_costs() -> No
     planner = RoutePlanner.available(modules)
     for fuel in range(2, 12):
         [(route, _, _)] = planner.priced((), "goal", fuel, set(), 1, False)
-        assert (route, 0.) == _reference_min(modules, (), "goal", 1, fuel)
+        assert (route, 0.) == pricing_reference.plan_min(modules, (), "goal", 1, fuel)
         assert isinstance(route, Apply) and route.binding[0][1] == ("x" if fuel % 2 == 0 else "y")
 
 

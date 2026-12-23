@@ -13,7 +13,7 @@ from nca.abi import Calls, Manifest, Module
 from nca.effects import invoke_scoped
 from nca.learning.discovery import (Corrected, Discovery, FeatureTree, JointFeature, Proposal, Trial, _Decision,
                                     _total_calls)
-from nca.router import sign_probability
+from signs_reference import sign_probability
 
 
 def joint_features(features: Sequence[Module], *, max_size: int, limit: int,

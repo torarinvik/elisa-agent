@@ -27,6 +27,14 @@ struct HistoryEvent:
 
 module HistoryEntries:
     public:
+        def digits(number: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            count: usize = f64_fmt_digit_count(number)
+            [(48 + number / (power * 10 for _ in (place + 1)..<count with power: u64 = 1) % 10).u8() for place in 0..<count]
+
+        # Whether a text has nothing but digits and strokes, as an exact fraction has.
+        def is_fraction(text: sview) -> bool can[Abort.Panic]:
+            all byte in text where (byte >= '0' and byte <= '9') or byte == '/'
+
         def attempt(key: view[u8], nonce: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             text: mutable darray[u8] = "{\"key\":\""[:].clone()
             text.extend(RecordCodec::hexadecimal(key)[:])
@@ -37,7 +45,7 @@ module HistoryEntries:
 
         # Whether there are pairs enough, each of two of the cases, and the level is written in digits.
         def refuses(finding: ScreenFinding) -> bool can[Abort.Panic]:
-            finding.pairs.len % 2 == 0 and finding.pairs.len / 2 >= finding.threshold and finding.level.len != 0 and (all place in finding.pairs where place < finding.cases.u64()) and (all byte in finding.level where (byte >= '0' and byte <= '9') or byte == '/')
+            finding.pairs.len % 2 == 0 and finding.pairs.len / 2 >= finding.threshold and finding.level.len != 0 and (all place in finding.pairs where place < finding.cases.u64()) and is_fraction(finding.level)
 
         def refusal(key: view[u8], finding: ScreenFinding) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             requires refuses(finding)
@@ -65,10 +73,6 @@ module HistoryEntries:
                 break if word is HistoryWord.Unreadable
 
     private:
-        def digits(number: u64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            count: usize = f64_fmt_digit_count(number)
-            [(48 + number / (power * 10 for _ in (place + 1)..<count with power: u64 = 1) % 10).u8() for place in 0..<count]
-
         # The last member of the name, which counts where a name is given twice.
         def last_member[@r](root: JsonValueHandle[r], name: sview) -> JsonValueHandle[r]:
             for offset in 0..<count |count = json_handle_object_len(root)|:

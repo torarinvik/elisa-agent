@@ -134,10 +134,10 @@ def consolidate_fitted(kept: mutable KeptStore&, route: i64, learner: i64, cases
     try StoreConsolidation::fitted(&kept.state, route, learner, cases, max_losses) can Global{Read,Write}
     kept.state.work.told[:].clone()
 
-def open_samples(tolerance: f64, risk: f64, words: view[u32], started: bool) -> KeptSamples error[StoreError] can[Memory.Allocate, Abort.Panic]:
+def open_samples(tolerance: f64, risk: f64, seed: u64) -> KeptSamples error[StoreError] can[Memory.Allocate, Abort.Panic]:
     raise StoreError.Shape if not SampledPools::terms_fit(SampleTerms{tolerance: tolerance, risk: risk})
     region memory(4096)
-    state: mutable SamplePools = try SampledPools::empty(SampleTerms{tolerance: tolerance, risk: risk}, words, started)
+    state: mutable SamplePools = SampledPools::empty(SampleTerms{tolerance: tolerance, risk: risk}, xoshiro256_new(seed))
     KeptSamples{memory: move memory, state: state}
 
 def add_samples(samples: mutable KeptSamples&, kept: KeptStore&, route: i64, cases: view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
@@ -190,9 +190,6 @@ def knows_route(samples: KeptSamples&, route: i64) -> bool can[Abort.Panic]:
 def decisions_made(samples: KeptSamples&) -> i64 can[Abort.Panic]:
     samples.state.positions[samples.state.positions.count - 1]
 
-def shuffle_state(samples: KeptSamples&) -> darray[u32] can[Memory.Allocate, Abort.Panic]:
-    samples.state.state[:].clone()
-
 def decide_encoded(samples: mutable KeptSamples&, kept: mutable KeptStore&, candidates: view[i64], losses: mutable view[i64], verdicts: mutable view[i64], trial: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try SampledPools::decided(&samples.state, &kept.state, candidates, losses, verdicts, trial) can Global{Read,Write}
 
@@ -238,5 +235,4 @@ export pymodule replaying:
     fn remaining_samples
     fn knows_route
     fn decisions_made
-    fn shuffle_state
     fn decide_encoded

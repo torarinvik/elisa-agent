@@ -10,8 +10,8 @@ import pytest
 
 from nca import native
 from nca.abi import Contract, Manifest, Module, TypeId, variables_of
-from nca.index import ProducerIndex
-from nca.planner import _shallow, Apply, Given, Map, MapPlanner, Plan, UnsupportedContract
+from nca.planner import Apply, Given, Map, MapPlanner, Plan, UnsupportedContract
+from reference import planning_reference
 
 pytestmark = pytest.mark.skipif(native.load("planner") is None, reason="native planner disabled")
 
@@ -86,7 +86,7 @@ def test_rows_are_the_plans_of_the_reference_search() -> None:
     rng, found = Random(61), 0
     for _ in range(400):
         modules = random_modules(rng)
-        planner, index = MapPlanner(modules, TYPES), ProducerIndex(modules)
+        planner, index = MapPlanner(modules, TYPES), planning_reference.ProducerIndex(modules)
         for _ in range(2):
             requests = [(rng.sample(TYPES, rng.randint(0, 2)), rng.choice(TYPES), rng.randint(1, 4))
                         for _ in range(rng.randint(1, 3))]
@@ -94,7 +94,7 @@ def test_rows_are_the_plans_of_the_reference_search() -> None:
             rows = [planner.witness(row) for row in range(len(requests))]
             assert [word for row in rows for word in row] == list(words)
             for row, (available, goal, depth) in enumerate(requests):
-                route = _shallow(index, len(modules), tuple(available), goal, depth)
+                route = planning_reference._shallow(index, len(modules), tuple(available), goal, depth)
                 assert planner.result(row) == route == decoded(planner, modules, rows[row])
                 found += route is not None
     assert found > 200
