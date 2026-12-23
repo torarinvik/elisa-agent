@@ -17,7 +17,7 @@ from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Ref
 from nca.planner.terms import Apply, Plan, output_type, plan_postorder
 from nca.retention import ReplayResult, _Baseline
-from nca.retention.native import PayloadSlices, _BASELINE_BYTES, _ordered_records
+from nca.retention.native import PayloadSlices, _ordered_records
 
 if TYPE_CHECKING:
     from nca.retention.routes import ProtectedRoute
@@ -52,12 +52,6 @@ class _IndexedEvidence:
     @cached_property
     def outcomes(self) -> tuple[bool, ...]:
         return tuple(map(bool, self.bits))
-
-    @classmethod
-    def from_baseline(cls, baseline: _Baseline) -> _IndexedEvidence:
-        references, bits = (tuple(baseline), "".join(baseline.values())) if isinstance(baseline, dict) else baseline
-        return cls(references, bits.encode("ascii").translate(_BASELINE_BYTES))
-
 
 def _program(graph: PreparedGraph) -> dict[str, object]:
     if graph._map_scratch is not None:
@@ -308,8 +302,7 @@ def _call_indexed_graph(memory: IndexedRecords, codec: ReplayPayload, references
 def _score_graph_pages(pages: Iterator[tuple[Packed, Packed]], bits: memoryview,
                        current: PreparedGraph, candidate: PreparedGraph, max_losses: int,
                        scratch_bytes: int) -> tuple[GraphReplayVerdict, bytearray]:
-    retained_losses = retained_wins = current_losses = current_wins = 0
-    outcomes = bytearray()
+    incumbent, outcomes = bytearray(), bytearray()
     replay: PreparedGraphReplay | None = None
     previous_count = 0
     for inputs, labels in pages:
@@ -318,12 +311,12 @@ def _score_graph_pages(pages: Iterator[tuple[Packed, Packed]], bits: memoryview,
             replay = PreparedGraphReplay(current, candidate, steps=count, scratch_bytes=scratch_bytes)
             previous_count = count
         start = len(outcomes)
-        verdict = replay.gate(inputs, labels, bits[start:start + count], max_losses=min(max_losses, count))
-        retained_losses += verdict.retained_losses
-        retained_wins += verdict.retained_wins
-        current_losses += verdict.current_losses
-        current_wins += verdict.current_wins
-        outcomes.extend(replay.outcomes()[1])
+        replay.gate(inputs, labels, bits[start:start + count], max_losses=min(max_losses, count))
+        for held, answered in zip((incumbent, outcomes), replay.outcomes(), strict=True):
+            held.extend(answered)
+    compare = native.required("gating").compare_outcomes
+    (retained_losses, retained_wins), (current_losses, current_wins) = (
+        compare(bits[:len(outcomes)], outcomes), compare(incumbent, outcomes))
     return GraphReplayVerdict(retained_losses <= max_losses and current_losses <= max_losses,
                               retained_losses, retained_wins, current_losses, current_wins), outcomes
 
@@ -332,8 +325,7 @@ def score_graph_route(memory: MemoryBackend, route: ProtectedRoute, baseline: _B
                       current: PreparedGraph, candidate: PreparedGraph,
                       max_losses: int, binding: GraphReplayBinding) -> tuple[ReplayResult, ReplayResult]:
     """Use one immutable attested ordering for both versions, and one limit across all pages."""
-    references, outcomes_text = (tuple(baseline), "".join(baseline.values())) if isinstance(baseline, dict) else baseline
-    bits = outcomes_text.encode("ascii").translate(_BASELINE_BYTES)
+    references, bits = baseline
     if references and type(route.decode) is ReplayPayload and isinstance(memory, IndexedRecords):
         result = _call_indexed_graph(memory, route.decode, references, bits, *_graph_programs(current, candidate),
                                      max_losses, binding)

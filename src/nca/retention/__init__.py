@@ -7,14 +7,23 @@ population non-regression after adaptive reuse of those cases.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from array import array
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple, cast
+from itertools import accumulate, chain
+from typing import NamedTuple
 
 from nca.evidence import EVALUATION, Issuers, trusted
 from nca.evidence.attestations import valid_record_evidence
 from nca.memory import MemoryBackend, MemoryRecord
+from nca.native import required
 from nca.objects import Attestation, Ref
+
+_FLAGS, _DIGITS = bytes.maketrans(b"01", b"\x00\x01"), bytes.maketrans(b"\x00\x01", b"01")
+_MOST = (1 << 63) - 1
+_UNKNOWN = array("q")
+_REFUSALS = {"Shape": "invalid retained evaluation", "Repeated": "invalid retained evaluation",
+             "Disagree": "trusted retained outcomes disagree", "Budget": "retained replay exceeds case budget"}
 
 
 @dataclass(frozen=True)
@@ -43,16 +52,15 @@ def baselines(retained: Sequence[Attestation], issuers: Issuers, *,
     Untrusted, malformed or conflicting assertions and more than ``max_cases``
     distinct route/record pairs are errors.
     """
-    rows = _validated_baselines(retained, issuers, max_cases=max_cases, columns=False)
-    # With columns disabled every row is indexed on insertion.
-    return cast(dict[str, dict[Ref, str]], rows)
+    return {identity: dict(zip(row.references, row.right.translate(_DIGITS).decode("ascii"), strict=True))
+            for identity, row in _validated_baselines(retained, issuers, max_cases=max_cases).items()}
 
 
-_Baseline = dict[Ref, str] | tuple[tuple[Ref, ...], str]
+class _Baseline(NamedTuple):
+    """A route's distinct records and a byte for each, one where its outcome was right."""
 
-
-def _indexed(row: _Baseline) -> dict[Ref, str]:
-    return row if isinstance(row, dict) else dict(zip(*row, strict=True))
+    references: tuple[Ref, ...]
+    right: bytes
 
 
 class _EvaluationRow(NamedTuple):
@@ -74,48 +82,49 @@ def _read_baseline(attestation: Attestation) -> _EvaluationRow:
         or identity.partition("#")[0] != attestation.subject
         or not isinstance(bits, str)
         or not valid_record_evidence(records, bits, claim.get("benchmark"))
-        or len(set(records)) != len(records)
     ):
         raise ValueError("invalid retained evaluation")
     return _EvaluationRow(identity, records, bits)
 
 
-def _validated_baselines(retained: Sequence[Attestation], issuers: Issuers, *,
-                         max_cases: int, columns: bool) -> dict[str, _Baseline]:
+def _validated_baselines(retained: Sequence[Attestation], issuers: Issuers, *, max_cases: int) -> dict[str, _Baseline]:
     """Verify trust and record evidence before making any replay calls."""
     assertions = tuple(retained)
-
-    def checked() -> Iterator[_EvaluationRow]:
-        for attestation in assertions:
-            if attestation.kind != EVALUATION or not trusted(attestation, issuers):
-                raise ValueError("replay requires trusted evaluation attestations")
-            yield _read_baseline(attestation)
-
-    return _merge_baselines(checked(), max_cases=max_cases, columns=columns)
+    if any(attestation.kind != EVALUATION or not trusted(attestation, issuers) for attestation in assertions):
+        raise ValueError("replay requires trusted evaluation attestations")
+    return _merge_baselines([_read_baseline(attestation) for attestation in assertions], max_cases=max_cases)
 
 
-def _merge_baselines(rows: Iterable[_EvaluationRow], *, max_cases: int, columns: bool) -> dict[str, _Baseline]:
-    """Keep a single attestation in column order until merging requires indexing."""
-    frozen: dict[str, _Baseline] = {}
-    cases = 0
-    for identity, records, bits in rows:
-        if identity not in frozen:
-            cases += len(records)
-            if cases > max_cases:
-                raise ValueError("retained replay exceeds case budget")
-            frozen[identity] = (records, bits) if columns and type(bits) is str else dict(zip(records, bits, strict=True))
-            continue
-        baseline = frozen[identity] = _indexed(frozen[identity])
-        for reference, bit in zip(records, bits, strict=True):
-            if reference in baseline:
-                if baseline[reference] != bit:
-                    raise ValueError("trusted retained outcomes disagree")
-                continue
-            baseline[reference] = bit
-            cases += 1
-            if cases > max_cases:
-                raise ValueError("retained replay exceeds case budget")
-    return frozen
+def _merge_baselines(rows: Sequence[_EvaluationRow], *, max_cases: int) -> dict[str, _Baseline]:
+    """Each route's distinct cases, in the order of their first appearance."""
+    numbers: dict[str, int] = {}
+    routes = array("q", (numbers.setdefault(row.identity, len(numbers)) for row in rows))
+    given = [_Baseline(row.references, row.bits.encode("ascii").translate(_FLAGS)) for row in rows]
+    return dict(zip(numbers, _merge_cases(routes, given, len(numbers), max_cases), strict=True))
+
+
+def _merge_cases(routes: array[int], rows: Sequence[_Baseline], count: int, max_cases: int,
+                 standing: array[int] = _UNKNOWN) -> list[_Baseline]:
+    """The cases of each route's rows, which Elisa merges; ``standing`` says of each case what is known already."""
+    kernel = required("gating")
+    references = rows[0].references if len(rows) == 1 else tuple(chain.from_iterable(row.references for row in rows))
+    right = rows[0].right if len(rows) == 1 else b"".join(row.right for row in rows)
+    try:
+        merged = kernel.merge_evaluations(
+            routes, array("q", accumulate(len(row.references) for row in rows)), kernel.number_names(references), right,
+            count, standing, min(max_cases, _MOST))
+    except kernel.GateError as error:
+        raise ValueError(_REFUSALS[error.variant]) from None
+    if len(rows) == count and len(merged["places"]) == len(references):
+        # Every route has one row, and all of it.
+        order = sorted(range(count), key=routes.__getitem__)
+        return [rows[place] for place in order]
+    first, found = 0, []
+    for stop in merged["ends"]:
+        places = merged["places"][first:stop]
+        found.append(_Baseline(tuple(map(references.__getitem__, places)), bytes(map(right.__getitem__, places))))
+        first = stop
+    return found
 
 
 def replay_gate(
@@ -138,7 +147,7 @@ def replay_gate(
     there is no partially accepted update. Empty families cover no old routes.
     """
     _replay_limits(max_cases, max_losses)
-    frozen = baselines(retained, issuers, max_cases=max_cases)
+    frozen = _validated_baselines(retained, issuers, max_cases=max_cases)
     return ReplayGate(tuple(_score_route(memory, identity, baseline, evaluate, max_losses)
                             for identity, baseline in frozen.items()))
 
@@ -151,13 +160,11 @@ def _replay_limits(max_cases: int, max_losses: int) -> None:
 
 def _score_route(memory: MemoryBackend, identity: str, baseline: _Baseline,
                  evaluate: Callable[[str, MemoryRecord], bool], max_losses: int) -> ReplayResult:
-    references, bits = (tuple(baseline), tuple(baseline.values())) if isinstance(baseline, dict) else baseline
     outcomes = []
-    for reference in references:
+    for reference in baseline.references:
         answer = evaluate(identity, memory.get(reference))
         if type(answer) is not bool:
             raise TypeError("replay evaluator must return a correctness boolean")
         outcomes.append(answer)
-    losses = sum(old == "1" and not new for old, new in zip(bits, outcomes, strict=True))
-    wins = sum(old == "0" and new for old, new in zip(bits, outcomes, strict=True))
-    return ReplayResult(identity, references, tuple(outcomes), losses, wins, losses <= max_losses)
+    losses, wins = required("gating").compare_outcomes(baseline.right, bytes(outcomes))
+    return ReplayResult(identity, baseline.references, tuple(outcomes), losses, wins, losses <= max_losses)

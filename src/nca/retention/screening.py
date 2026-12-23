@@ -11,11 +11,13 @@ past requests. This screen cannot establish learnability when it passes.
 from __future__ import annotations
 
 import math
+from array import array
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
+from nca.native import required
 from nca.retention.reference import kernel
 
 
@@ -40,20 +42,15 @@ def _disjoint_pairs(cases: Sequence[tuple[Any, Any]], keys: Sequence[Hashable],
     callback work; arbitrary semantic separation cannot be replaced by label
     equality or interpreted inside a numerical kernel.
     """
-    pending: dict[Hashable, list[int]] = {}
-    pairs: list[tuple[int, int]] = []
-    for i, (_, label) in enumerate(cases):
-        bucket = pending.setdefault(keys[i], [])
-        position = next((p for p, j in enumerate(bucket)
-                         if separates(cases[j][1], label)), None)
-        if position is None:
-            bucket.append(i)
-        else:
-            j = bucket.pop(position)
-            pairs.append((j, i))
-            if not bucket:
-                del pending[keys[i]]
-    return pairs
+    numbers: dict[Hashable, int] = {}
+    native = required("gating")
+    matching = native.open_pairing(array("q", (numbers.setdefault(key, len(numbers)) for key in keys)))
+    contradicts = False
+    while compared := native.next_pair(matching, contradicts):
+        earlier, later = compared
+        contradicts = bool(separates(cases[earlier][1], cases[later][1]))
+    found = iter(native.pairs_found(matching))
+    return list(zip(found, found, strict=True))
 
 
 def _binary64(value: Fraction, side: float) -> float:

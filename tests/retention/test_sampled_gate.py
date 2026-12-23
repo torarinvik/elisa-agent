@@ -12,6 +12,7 @@ from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
 from nca.memory import MemoryBackend, MemoryRecord, record_store
 from nca.objects import Attestation
+from nca.retention import reference
 from nca.retention.sampled import SampledGate, decision_level, required_cases
 
 Memory = tuple[MemoryBackend, tuple[str, ...]]
@@ -44,7 +45,7 @@ def test_seeded_admission_order_survives_withdrawal_and_replay(
     monkeypatch: pytest.MonkeyPatch, disable_native: bool,
 ) -> None:
     if disable_native:
-        monkeypatch.setenv("NCA_NATIVE", "0")
+        monkeypatch.setattr(reference, "kernel", lambda: reference)
     # Admission orders references without opening a store or reading records.
     store = cast(MemoryBackend, object())
     refs = tuple(MemoryRecord("case", str(i).encode(), "source@1", float(i)).ref for i in range(120))
@@ -215,7 +216,7 @@ def test_sample_size_covers_extreme_binary64_levels_and_exact_ceiling(
     if native and (kernel is None or load("retaining") is None):
         pytest.skip("native logarithm helper unavailable or disabled")
     if not native:
-        monkeypatch.setenv("NCA_NATIVE", "0")
+        monkeypatch.setattr(reference, "kernel", lambda: reference)
     levels = (math.nextafter(1.0, 0.0), 0.05, 1e-300, 1e-320, math.ulp(0.0))
     tolerances = (math.nextafter(1.0, 0.0), 0.05, 1e-320, math.ulp(0.0))
     pairs = [(tolerance, level) for tolerance in tolerances for level in levels]

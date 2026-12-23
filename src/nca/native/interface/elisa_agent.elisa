@@ -252,6 +252,9 @@ module AgentInterface:
                 240: "no invocation is left to the run"
                 241: "what is left to the run does not pay for the expert"
                 242: "the plan reads an input that is not there"
+                243: "an evaluation names a record twice"
+                244: "two evaluations differ about a record"
+                245: "there are more cases than allowed"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

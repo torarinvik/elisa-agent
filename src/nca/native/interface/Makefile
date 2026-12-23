@@ -9,7 +9,7 @@ TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
 SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../choosing/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc ../runner/*.elisa.inc ../searches/*.elisa.inc ../teaching/*.elisa.inc ../credit/*.elisa.inc ../gaze/*.elisa.inc ../decoders/*.elisa.inc ../runtime/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
-PARTS := planning decoding causes choosing retention batches blocks searches runs judging
+PARTS := planning decoding causes choosing retention batches blocks searches runs judging gating
 OBJECTS := $(BUILD)/elisa_agent.o $(PARTS:%=$(BUILD)/elisa_agent_%.o)
 HEADERS := $(OBJECTS:.o=.h)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
@@ -33,7 +33,7 @@ $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
 PROGRAMS := $(addprefix $(BUILD)/,consumer memory records packages learner inquiry programs agent plans follow goals planner decoding causes choosing retention batches blocks)
-PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders runs judging)
+PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders runs judging gating)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -86,6 +86,7 @@ test: library $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/decoders"
 	"$(BUILD)/runs"
 	"$(BUILD)/judging"
+	"$(BUILD)/gating"
 	"$(BUILD)/follow" "$(BUILD)/routes"
 	"$(BUILD)/planner" "$(BUILD)/routes"
 	for file in "$(LIBRARY)" $(PROGRAMS); do \

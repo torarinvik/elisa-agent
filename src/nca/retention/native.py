@@ -24,12 +24,11 @@ from nca import native
 from nca.evidence import Issuers
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref
-from nca.retention import _Baseline, _indexed, _validated_baselines
+from nca.retention import _Baseline, _merge_cases, _validated_baselines
 
 if TYPE_CHECKING:
     from nca.retention.native_sampled import NativeSampledGate, SampledVerdict
 
-_BASELINE_BYTES = bytes.maketrans(b"01", b"\x00\x01")
 _UNKNOWN, _RIGHT = 0, 2
 
 
@@ -111,13 +110,6 @@ def _ordered_records(memory: MemoryBackend, references: tuple[Ref, ...]) -> Iter
     return (memory.get(reference) for reference in references)
 
 
-def attested_records(memory: MemoryBackend, baseline: Mapping[Ref, str]) -> Iterator[tuple[Ref, str, MemoryRecord]]:
-    """Keep trusted baseline order when loading records from a snapshot page."""
-    records = _ordered_records(memory, tuple(baseline))
-    for (reference, bit), record in zip(baseline.items(), records, strict=True):
-        yield reference, bit, record
-
-
 class _Columns(NamedTuple):
     inputs: bytes
     input_ends: array[int]
@@ -128,7 +120,7 @@ class _Columns(NamedTuple):
 class _Prepared(NamedTuple):
     references: tuple[Ref, ...]
     pages: list[_Columns]
-    baseline: bytearray
+    baseline: bytes
 
 
 def _column(values: Sequence[int]) -> array[int]:
@@ -213,6 +205,13 @@ class NativeReplay:
             self._kernel.retain_columns(self._store, route, *page, memoryview(batch.baseline)[first:stop])
             first = stop
 
+    def _known(self, held: int | Mapping[int, int] | None, route: int) -> int:
+        """Whether the baseline of a record's case on a route was right, or -1 where the route has no such case."""
+        index = held if held is None or isinstance(held, int) else held.get(route)
+        if index is None or index is held and self.owner(index) != route:
+            return -1
+        return self._standing(index)[1]
+
     def _prepare_attested(
         self, memory: MemoryBackend, retained: Sequence[Attestation], issuers: Issuers,
         routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]],
@@ -220,43 +219,25 @@ class NativeReplay:
     ) -> dict[int, _Prepared]:
         """Resolve owners, conflicts, capacity and payloads before retaining any case."""
         start = self.cases
-        pending: dict[int, _Baseline] = {}
-        available = self.max_cases - self.cases
-        rows = _validated_baselines(retained, issuers, max_cases=self.max_cases, columns=not by_record)
+        rows = _validated_baselines(retained, issuers, max_cases=self.max_cases)
+        numbers: dict[int, int] = {}
+        owners, standing = array("q"), array("q")
         for identity, baseline in rows.items():
             route = routes[identity]
             if type(route) is not int or not 0 <= route < len(self):
                 raise IndexError("no route has this index")
-            # The first identity for a fresh route already has unique, validated keys.
-            if not by_record and route not in pending:
-                available -= len(baseline) if isinstance(baseline, dict) else len(baseline[0])
-                if available < 0:
-                    raise ValueError("retained replay exceeds case budget")
-                pending[route] = baseline
-                continue
-            unseen = pending[route] = _indexed(pending.get(route, {}))
-            for reference, bit in _indexed(baseline).items():
-                owners = by_record.get(reference)
-                if isinstance(owners, int):
-                    index = owners if self.owner(owners) == route else None
-                else:
-                    index = owners.get(route) if owners is not None else None
-                known = unseen.get(reference) if index is None else "01"[self._standing(index)[1]]
-                if known is None:
-                    available -= 1
-                    if available < 0:
-                        raise ValueError("retained replay exceeds case budget")
-                    unseen[reference] = bit
-                elif known != bit:
-                    raise ValueError("trusted retained outcomes disagree")
+            owners.append(numbers.setdefault(route, len(numbers)))
+            if by_record:
+                standing.extend(self._known(by_record.get(reference), route) for reference in baseline.references)
+        pending: dict[int, _Baseline] = dict(zip(numbers, _merge_cases(
+            owners, tuple(rows.values()), len(numbers), self.max_cases - start, standing), strict=True))
 
         # Finish all user conversions before publishing any replay index.
         prepared: dict[int, _Prepared] = {}
         for route, row in pending.items():
-            references, outcomes = (tuple(row), "".join(row.values())) if isinstance(row, dict) else row
+            references = row.references
             pages: list[_Columns] = []
             if references and type(case) is PayloadSlices and isinstance(memory, IndexedRecords):
-                baseline_bits = bytearray(outcomes, "ascii").translate(_BASELINE_BYTES)
                 for columns in memory._payload_columns(references, case.input, case.label, 0, 0):
                     if columns is None:
                         raise ValueError("a retained case has an input and a label")
@@ -266,12 +247,11 @@ class NativeReplay:
             else:
                 inputs: list[bytes] = []
                 labels = inputs
-                baseline_bits = bytearray()
                 if references and type(case) is PayloadCase and isinstance(memory, IndexedRecords):
                     converted: Iterator[tuple[bytes, bytes]] = map(case.convert, memory.get_payloads(references))
                 else:
                     converted = (case(record) for record in _ordered_records(memory, references))
-                for bit, (data, label) in zip(outcomes, converted, strict=True):
+                for data, label in converted:
                     if not data or not label:
                         raise ValueError("a retained case has an input and a label")
                     # Share the immutable prefix until a converter supplies a distinct label.
@@ -280,10 +260,11 @@ class NativeReplay:
                     inputs.append(data if type(data) is bytes else bytes(memoryview(data)))
                     if labels is not inputs:
                         labels.append(label if type(label) is bytes else bytes(memoryview(label)))
-                    baseline_bits.append(bit == "1")
+                if len(inputs) != len(references):
+                    raise ValueError("payload count does not match the retained references")
                 if references:
                     pages.append(self._pack_page(inputs, labels))
-            prepared[route] = _Prepared(references, pages, baseline_bits)
+            prepared[route] = _Prepared(references, pages, row.right)
         if self.cases != start:
             raise RuntimeError("replay changed during case conversion")
         return prepared
