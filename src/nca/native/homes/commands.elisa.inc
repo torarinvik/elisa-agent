@@ -3,9 +3,8 @@ What the commands of `elisa-agent` do. The packages installed are those of the p
 whose paths a colon separates.
 """
 include "./requests.elisa.inc"
-include "./hosts.elisa.inc"
+include "./programs.elisa.inc"
 include "./offers.elisa.inc"
-include "std:elisacore_program.elisa"
 
 extern write(descriptor: i32, bytes: void&, count: usize) -> isize can[Blocking.IO]
 
@@ -51,11 +50,6 @@ module AgentCommands:
         def known(text: view[u8]) -> sview:
             text.sview() if text.len > 0 else "None"
 
-        def decimal(number: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            text: mutable darray[u8] = decimal(number / 10) if number >= 10 else []
-            text <- text.push(48 + (number % 10).u8())
-            text
-
         def packages(place: AgentPlace&) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             listing: PackageListing = try AgentOffers::listed(place.folders[:]) can Global{Read,Write}
             for package in 0..<PackageListings::count(&listing):
@@ -72,7 +66,7 @@ module AgentCommands:
             names: darray[u8] = try AgentHomes::names(place.home[:])
             for name in HomeFiles::separated(names[:]):
                 lock: AgentLock = try AgentLocks::read((try lock_of(place, name))[:]) can Global{Read,Write}
-                said(1, [name, "  ", decimal(PackageListings::count(&lock.packages))[:].sview(), " packages\n"][:])
+                said(1, [name, "  ", HomePrograms::decimal(PackageListings::count(&lock.packages))[:].sview(), " packages\n"][:])
 
         def exported(place: AgentPlace&, name: sview) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             content: darray[u8] = try DigestFiles::contents((try lock_of(place, name))[:]) else raise HomeError.File
@@ -80,7 +74,7 @@ module AgentCommands:
 
         def created(place: AgentPlace&, name: sview) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             count: usize = try AgentOffers::created(place.home[:], place.folders[:], name[:]) can Global{Read,Write}
-            said(1, ["created agent ", name, " with ", decimal(count)[:].sview(), " packages\n"][:])
+            said(1, ["created agent ", name, " with ", HomePrograms::decimal(count)[:].sview(), " packages\n"][:])
 
         def unmatched(reasons: view[u8]) -> i32 can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             said(2, ["error: this environment does not match the lock:\n"][:])
@@ -97,7 +91,7 @@ module AgentCommands:
         def installed(place: AgentPlace&, lock: sview, name: sview) -> i32 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             taken: TakenLock = try AgentOffers::installed(place.home[:], place.folders[:], HomeFiles::ended(lock[:])[:], name[:]) can Global{Read,Write}
             return unmatched(taken.reasons[:]) if taken.reasons.count > 0
-            told(["installed agent ", name, " with ", decimal(taken.packages)[:].sview(), " packages\n"][:])
+            told(["installed agent ", name, " with ", HomePrograms::decimal(taken.packages)[:].sview(), " packages\n"][:])
 
         def hosted(place: AgentPlace&, asked: AgentRequest&) -> i32 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             taken: TakenLock = try AgentOffers::taken(place.home[:], place.folders[:], (try lock_of(place, asked.name))[:]) can Global{Read,Write}

@@ -2,6 +2,7 @@
 include "./homes/hosts.elisa.inc"
 include "./homes/blobs.elisa.inc"
 include "./homes/indexes.elisa.inc"
+include "./homes/downloads.elisa.inc"
 
 # The version of the core, and the texts of the packages with where each ends.
 struct LockedPackages:
@@ -48,6 +49,12 @@ def find_record(index: view[u8], name: view[u8], version: view[u8], local: bool)
 def refresh_index(home: view[u8], location: view[u8]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
     try PackageIndexes::refreshed(home, location)
 
+# Fetches a file into a home from one of the addresses, each with a nought, and answers why it could not.
+@python_release_gil
+def fetch_blob(home: view[u8], digits: view[u8], bytes: i64, addresses: view[u8], protocols: view[u8]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+    raise HomeError.File if bytes < 1
+    try HomeDownloads::admitted(home, PromisedFile{digits: digits.sview(), bytes: bytes}, HomeFiles::separated(addresses)[:], protocols.sview())
+
 def version_before(left: sview, right: sview) -> bool can[Abort.Panic]:
     RecordTexts::before(left, right)
 
@@ -66,4 +73,5 @@ export pymodule homes:
     fn source_address
     fn find_record
     fn refresh_index
+    fn fetch_blob
     fn version_before

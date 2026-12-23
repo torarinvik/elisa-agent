@@ -38,13 +38,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
-import urllib.error
-import urllib.request
 from collections.abc import Sequence
 from importlib import metadata
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from nca import agents, native
 from nca.packages import GROUP
@@ -110,24 +107,6 @@ def find(index: Path, name: str, version: str | None, *, local: bool) -> dict[st
     return json.loads(found["record"])
 
 
-def _open(url: str) -> BinaryIO:
-    """Open ``url``, following redirects and waiting out a busy server.
-
-    Archives answer a burst of requests with 429 or a 5xx status and say how
-    long to wait; three more attempts are made, each after at most a minute.
-    """
-    request = urllib.request.Request(url, headers={"User-Agent": "elisa-agent"})
-    for attempt in range(4):
-        try:
-            return urllib.request.urlopen(request, timeout=60)  # noqa: S310 - https only
-        except urllib.error.HTTPError as error:
-            if attempt == 3 or error.code not in (429, 500, 502, 503, 504):
-                raise
-            stated = error.headers.get("Retry-After", "")
-            time.sleep(min(int(stated), 60) if stated.isdecimal() else 2 ** (attempt + 1))
-    raise AssertionError("unreachable")
-
-
 def _editable(distribution: str) -> bool:
     """Whether ``distribution`` is installed from a working checkout."""
     try:
@@ -138,37 +117,16 @@ def _editable(distribution: str) -> bool:
 
 
 def fetch_blob(blob: dict[str, Any]) -> str:
-    """Admit the blob a record describes, downloading it when it is absent.
+    """Admit the blob a record describes, fetching it with ``curl`` when it is absent.
 
-    Each source is tried in turn. Bytes are hashed as they arrive and a file
-    of another length or digest is discarded, never admitted.
+    Each source is tried in turn. A file of another length or digest is discarded, never admitted.
     """
-    path = agents.home() / "blobs" / "sha256" / blob["sha256"]
-    if path.is_file():
-        return f"sha256:{blob['sha256']}"
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staged = path.with_name(f".{path.name}.{os.getpid()}")
-    problems = []
-    for source in blob["sources"]:
-        url = source_url(source)
-        try:
-            hashing, received = hashlib.sha256(), 0
-            with _open(url) as stream, staged.open("wb") as out:
-                while received <= blob["bytes"] and (chunk := stream.read(1 << 20)):
-                    hashing.update(chunk)
-                    received += len(chunk)
-                    out.write(chunk)
-            if received != blob["bytes"] or hashing.hexdigest() != blob["sha256"]:
-                raise ValueError(f"{received} bytes with sha256 {hashing.hexdigest()} "
-                                 "do not match the record")
-            staged.chmod(0o400)
-            staged.replace(path)
-            return f"sha256:{blob['sha256']}"
-        except (OSError, ValueError) as error:
-            problems.append(f"{url}: {error}")
-        finally:
-            staged.unlink(missing_ok=True)
-    raise RuntimeError(f"blob {blob['name']} could not be fetched:\n  " + "\n  ".join(problems))
+    addresses = b"".join(source_url(source).encode() + b"\0" for source in blob["sources"])
+    if problems := _asked("fetch_blob", os.fsencode(agents.home()), blob["sha256"].encode(), blob["bytes"], addresses,
+                          b"=https"):
+        raise RuntimeError(f"blob {blob['name']} could not be fetched:\n  "
+                           + "\n  ".join(problems.decode(errors="replace").splitlines()))
+    return f"sha256:{blob['sha256']}"
 
 
 def _installer() -> tuple[str, list[str]]:

@@ -1,8 +1,8 @@
 """Packages from an index: record choice, validation and verified blobs."""
 
 import hashlib
-import io
 import json
+import os
 import subprocess
 from importlib import metadata
 from pathlib import Path
@@ -39,6 +39,15 @@ def publish(index: Path, *records: dict[str, Any]) -> None:
         subprocess.run(["git", "-C", str(index), *command], check=True)
 
 
+def serve(programs: Path, content: bytes) -> None:
+    """A ``curl`` that gives this content for every address."""
+    programs.mkdir(exist_ok=True)
+    (programs / "content").write_bytes(content)
+    (programs / "curl").write_text('#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\n'
+                                   f'exec /bin/cat "{programs}/content" > "$2"\n')
+    (programs / "curl").chmod(0o700)
+
+
 @pytest.fixture
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     index = tmp_path / "index-origin"
@@ -47,7 +56,8 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("ELISA_AGENT_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("ELISA_AGENT_INDEX", str(index))
     monkeypatch.setattr(catalog, "_install_code", lambda git, commit: None)
-    monkeypatch.setattr(catalog, "_open", lambda url: io.BytesIO(WEIGHTS))
+    serve(tmp_path / "programs", WEIGHTS)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'programs'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(metadata, "entry_points",
                         lambda group: [metadata.EntryPoint("reader", "x:y", group)])
     return tmp_path / "home"
@@ -69,11 +79,12 @@ def test_add_takes_the_highest_version_and_only_required_blobs(
 
 
 def test_a_blob_that_does_not_match_its_record_is_never_admitted(
-        root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     for served in (WEIGHTS[:-1], WEIGHTS + b"x", WEIGHTS[:-1] + b"X"):
-        monkeypatch.setattr(catalog, "_open", lambda url, served=served: io.BytesIO(served))
+        serve(tmp_path / "programs", served)
         assert agents.main(["add", "reader"]) == 1
-        assert "do not match the record" in capsys.readouterr().err
+        said = capsys.readouterr().err
+        assert "do not match the record" in said or "larger than" in said
         assert not list((root / "blobs" / "sha256").iterdir())
     assert not (root / "added").exists()
 
