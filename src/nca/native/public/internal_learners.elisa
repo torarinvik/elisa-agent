@@ -6,3 +6,5 @@ Learners that public modules hand out, with the bytes that they are saved as.
 include "../signs/image.elisa.inc"
 include "../credit/image.elisa.inc"
 include "../credit/taking.elisa.inc"
+include "../parts/image.elisa.inc"
+include "../parts/exchange.elisa.inc"
