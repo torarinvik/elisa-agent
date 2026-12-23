@@ -861,8 +861,8 @@ promotions, audits and bounds, from
 [`evidence/decisions.elisa.inc`](src/nca/native/evidence/decisions.elisa.inc),
 which Python calls as well. The *loop* calls step an open set of experts over a
 store, turn after turn; the *route*, *plan*, *forecast*, *causal* and *goals*
-calls find routes, follow them and plan. Signatures are checked with the
-standard library's Ed25519.
+calls find routes, follow them and plan. Signatures are made and
+checked with the standard library's Ed25519, and the *signer* calls keep the key.
 
 ```sh
 make -C src/nca/native/interface library ELISAC=/path/to/elisac-stage1 \
@@ -3313,7 +3313,7 @@ result applies only to the named workload and its input preparation.
 
 ## Development and optional packages
 
-Install and test the independent core with `uv sync --extra trust`,
+Install and test the independent core with `uv sync`,
 `.venv/bin/python -m pytest -q`, and
 `NCA_NATIVE=0 .venv/bin/python -m pytest -q`. Build core kernels with
 `uv run python -m nca.native`. The import of stores of the

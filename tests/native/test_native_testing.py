@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from test_native_replay import KINDS, libraries, right
 
+from nca import native
 from nca.retention.certification import loss_test
 from nca.retention.testing import Examiner, LabelledCases
 
@@ -84,6 +85,18 @@ def test_windows_keep_their_judge_and_skip_abstentions(libraries: dict[str, Path
         assert list(outcomes) == [int(judged), 2, 1, 0]
         assert list(counters) == [1, 1, 0, 4 if judged else 2, int(judged), int(not judged), 1, 3 if judged else 2]
         assert examiner.test(cases, cases=4, max_errors=3)[-1] == (7 if judged else 4)
+
+
+def test_windows_keep_their_libraries_open_until_the_last(libraries: dict[str, Path]) -> None:
+    examiner = Examiner(libraries["hesitant"], capacity=2, judge=libraries["judge"])
+    cases = LabelledCases([(bytes([value, 255]), bytes([value ^ 255])) for value in range(4)])
+    native.keep_libraries(0)
+    try:
+        counters = examiner.score_windows(cases, array("q", [0, 1, 2]), cases=2, outcomes=bytearray(4))
+        assert native.keep_libraries(0) == 0
+    finally:
+        native.keep_libraries(native.RESIDENT_LIBRARIES)
+    assert [sum(counters[4 * window:4 * window + 3]) for window in range(3)] == [2, 2, 2]
 
 
 def test_scoring_counts_every_case_and_tests_refuse_broken_terms(libraries: dict[str, Path]) -> None:

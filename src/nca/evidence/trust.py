@@ -2,9 +2,8 @@
 
 An issuer is a public key written ``scheme:key`` (hexadecimal), and a
 signature signs the canonical encoding of an attestation's unsigned data.
-Schemes are registered by name. Ed25519 signatures are checked natively, or by
-the optional ``cryptography`` package (``pip install nca[trust]``) where the
-kernel is not built; making signatures always needs that package. A ``Trust``
+Schemes are registered by name. Ed25519 signatures are made and checked
+natively; where the kernel is not built, both say how to build it. A ``Trust``
 accepts an attestation only if its issuer is one of the trusted keys and its
 signature verifies under a registered scheme; anything else, including an
 unsigned attestation or an unknown scheme, is not accepted.
@@ -14,8 +13,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import replace
+from weakref import finalize
 
-from nca.native import load
+from nca.native import required
 from nca.objects import Attestation, canonical
 
 Verify = Callable[[bytes, bytes, bytes], bool]
@@ -52,40 +52,49 @@ class Trust:
         return attestation.issuer in self.issuers and verified(attestation)
 
 
-try:
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import (Ed25519PrivateKey,
-                                                                   Ed25519PublicKey)
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-except ImportError:  # No signing, and no reference to check signatures with.
-    Ed25519PrivateKey = None
-else:
-    def _verify_ed25519(key: bytes, message: bytes, signature: bytes) -> bool:
-        try:
-            Ed25519PublicKey.from_public_bytes(key).verify(signature, message)
-        except (InvalidSignature, ValueError):
-            return False
-        return True
+def _verify_ed25519(key: bytes, message: bytes, signature: bytes) -> bool:
+    return required("stats").trust_verifies(key, message, signature)
 
-    register("ed25519", _verify_ed25519)
 
-_STATS = load("stats")
-if _STATS is not None:
-    register("ed25519", _STATS.trust_verifies)
+register("ed25519", _verify_ed25519)
 
 
 class Ed25519Signer:
-    """An Ed25519 key pair that signs attestations as issuer ``ed25519:<key>``."""
+    """An Ed25519 key pair that signs attestations as issuer ``ed25519:<key>``.
+
+    The key lies in native memory, which ``close`` wipes, or the end of this object where nobody closed it. Python's own
+    copies, those of ``private`` and of what ``seed`` gives, cannot be wiped.
+    """
 
     def __init__(self, private: bytes | None = None) -> None:
-        if Ed25519PrivateKey is None:
-            raise RuntimeError("Ed25519 signing needs the cryptography package")
-        self._key = (Ed25519PrivateKey.generate() if private is None
-                     else Ed25519PrivateKey.from_private_bytes(private))
-        public = self._key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        self._native = required("stats")
+        if private is not None and len(private) != 32:
+            raise ValueError("an Ed25519 private key is 32 bytes long")
+        self._handle = self._native.signer_draw() if private is None else self._native.signer_open(private)
+        self._closing = finalize(self, self._native.signer_close, self._handle)
+        public = bytearray(32)
+        self._native.signer_key(self._handle, public)
         self.issuer = f"ed25519:{public.hex()}"
 
     def sign(self, attestation: Attestation) -> Attestation:
         """``attestation`` issued and signed by this key."""
         unsigned = replace(attestation, issuer=self.issuer, signature=None)
-        return replace(unsigned, signature=self._key.sign(canonical(unsigned.unsigned())).hex())
+        signature = bytearray(64)
+        self._native.signer_sign(self._opened(), canonical(unsigned.unsigned()), signature)
+        return replace(unsigned, signature=signature.hex())
+
+    def seed(self) -> bytes:
+        """The 32 secret bytes that make this signer again. Whoever reads them can sign."""
+        seed = bytearray(32)
+        self._native.signer_seed(self._opened(), seed)
+        return bytes(seed)
+
+    def close(self) -> None:
+        """Wipe the key. A closed signer refuses every call, this one too."""
+        self._opened()
+        self._closing()
+
+    def _opened(self) -> int:
+        if not self._closing.alive:
+            raise ValueError("the signer is closed")
+        return self._handle
