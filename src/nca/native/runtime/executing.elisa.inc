@@ -285,9 +285,9 @@ module PlanRuns:
 
         def spend(run: mutable PlanRun&, cost: f64) -> void error[RunError]:
             raise RunError.Cost if cost > run.spending.funds
+            raise RunError.Calls if run.spending.calls == 0
             run.spending.funds <- run.spending.funds - cost
             run.spending.paid <- run.spending.paid + cost
-            raise RunError.Calls if run.spending.calls == 0
             run.spending.calls <- run.spending.calls - 1
 
         def invoked(run: mutable PlanRun&, task: RunTask) -> bool error[RunError] can[Memory.Allocate, Abort.Panic]:

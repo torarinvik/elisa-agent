@@ -90,9 +90,34 @@ def mapped_right(kernel: mutable Kernel&, given: view[Kernels::Value]) -> bool c
         answer: answer.calls == 4 and answer.bytes.count == expected.len and (all place in 0..<expected.len where answer.bytes[place] == expected[place])
         error _: false
 
+# What a run of the library and the program's own expert has spent, answered or not: their costs are 2 and 3.
+def spends(kernel: Kernel&, plan: Kernels::PlanNumber, own: ExpertNumber, first: u8, allowed: Allowance) -> (calls: i64, cost: f64) can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [first]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.value", bytes: bytes[:]}]
+    attempt: Kernels::Attempt = attempted(kernel, plan, own, given[:], allowed) can Global{Read,Write}
+    match attempt:
+        Kernels::Attempt.Answered(answer): (calls: answer.calls, cost: answer.cost)
+        Kernels::Attempt.Stopped(_, calls, cost): (calls: calls, cost: cost)
+
+def attempted(kernel: Kernel&, plan: Kernels::PlanNumber, own: ExpertNumber, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can OwnExperts with Doubling(own):
+        return Kernels::attempt_with(kernel, plan, given, allowed) can Global{Read,Write}
+
+def spending_told(kernel: mutable Kernel&, own: ExpertNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    plan: Kernels::PlanNumber =
+        inputs: sview[1] = ["example.value"]
+        nothing: i64[1] = [0]
+        get (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: "example.twice", required: nothing[0:0]}) can Global{Read,Write})) else return false
+    # It answers, abstains, fails, may ask one, may pay one, may ask none, and has an allowance that is none.
+    tried: (first: u8, allowed: Allowance, calls: i64, cost: f64)[7] = [(7, Allowance{}, 2, 5.0), (26, Allowance{}, 2, 5.0), (101, Allowance{}, 2, 5.0), (7, Allowance{calls: 1}, 1, 2.0), (7, Allowance{funds: 4.0}, 1, 2.0), (7, Allowance{calls: 0}, 0, 0.0), (7, Allowance{calls: -1}, 0, 0.0)]
+    for row in tried |right: bool = true| -> right:
+        spent: (calls: i64, cost: f64) = spends(kernel, plan, own, row.first, row.allowed) can Global{Read,Write}
+        right <- right and spent.calls == row.calls and spent.cost == row.cost
+
 def own_expert_joins(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     own: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.doubled", version: "1.0", inputs: ["example.byte"], output: "example.twice", cost: 3.0, effects: []}) can Global{Read,Write})
     return 70 if not (mapped(kernel, own) can Global{Read,Write})
+    return 71 if not (try (spending_told(kernel, own) can Global{Read,Write}))
     tried: (first: u8, expected: i64)[4] = [(7, 14), (26, -100 - own.number), (101, -200 - own.number), (50, 100)]
     for row in tried |kernel, status: i32 = 0, place: i32 = 60| -> status:
         if (mixed(kernel, own, row.first) can Global{Read,Write}) != row.expected:
@@ -127,6 +152,42 @@ def scopes_hold() -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.
         _: 85
         error reason: 0 if reason is KernelError.Manifest(_) else 86
 
+# A value of a narrower type counts as one of the wider, whatever its variable stands for, also within a sequence.
+def refinement_holds() -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 90 if not costs_nothing(0.0) or costs_nothing(0.5)
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    _ = |kernel|
+        _ = try (Kernels::install_refinement(&kernel, Kernels::Refinement{identity: "example.wider", version: "1", input: "example.narrow[?a0]", output: "example.wide[?a0]"}) can Global{Read,Write})
+        _ = try (Kernels::install_own(&kernel, Kernels::OwnExpert{identity: "example.read", version: "1", inputs: ["example.wide[example.byte]"], output: "example.done", effects: []}) can Global{Read,Write})
+    return 91 if not (widened(&kernel, "example.narrow[example.word]", "example.wide[example.word]", 1, 0.0) can Global{Read,Write})
+    return 92 if not (widened(&kernel, "seq[example.narrow[example.word]]", "seq[example.wide[example.word]]", 1, 0.0) can Global{Read,Write})
+    return 93 if widened(&kernel, "example.wide[example.word]", "example.narrow[example.word]", 1, 0.0) can Global{Read,Write}
+    return 94 if widened(&kernel, "example.narrow[example.word]", "example.done", 2, 1.0) can Global{Read,Write}
+    0 if (widened(&kernel, "example.narrow[example.byte]", "example.done", 2, 1.0) can Global{Read,Write}) else 95
+
+# An expert of a library has a cost, for a plan of experts without one could go on for ever.
+def costs_nothing(cost: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+    contract: ManifestContract = ManifestContract{inputs: ["example.byte"], output: "example.byte", slots: []}
+    catch Manifests::checked(ExpertManifest{identity: "example.free", version: "1", contract: contract, costs: ManifestCosts{cost: cost, calls: [], expected: null}, effects: [], entries: ["nca_step_v1"]}):
+        _: false
+        error reason: reason == ManifestError.InvalidCost
+
+# Whether the bytes of one element come back unchanged under another type, after so many calls at this cost.
+def widened(kernel: mutable Kernel&, input: sview, output: sview, calls: i64, cost: f64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[17] = [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: input, bytes: bytes[:]}]
+    can OwnExperts with Same():
+        return came_back(kernel, given[:], output, calls, cost) can Global{Read,Write}
+
+def came_back(kernel: mutable Kernel&, given: view[Kernels::Value], output: sview, calls: i64, cost: f64) -> bool can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (Kernels::answer_with(kernel, given, output, Allowance{}) can Global{Read,Write}):
+        answer: answer.calls == calls and answer.cost == cost and answer.confidence == 1.0 and answer.bytes[:].sview() == given[0].bytes.sview()
+        error _: false
+
+handler static Same() for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        OwnAnswer.Value(inputs[0].clone(), 1.0)
+
 def refuses(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, expert: ExpertNumber) -> bool can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     catch (Kernels::enter(kernel, scope, expert) can Global{Read,Write}):
         _: false
@@ -141,10 +202,22 @@ def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory{Alloca
     _ = |kernel|
         known: ExpertNumber = get Kernels::expert(kernel, "example.first@1.0") else return 4
         return 5 if Kernels::manifest(kernel, known).contract.output != "example.byte" or Kernels::expert(kernel, "example.first@2.0") != null
-    joined: i32 = |kernel|
-        held: i32 = try (scopes_hold() can Global{Read,Write})
-        held if held != 0 else try (own_expert_joins(kernel) can Global{Read,Write})
-    joined if joined != 0 else (refusals(kernel) can Global{Read,Write})
+    for part in [Part.Scopes, Part.Refinements, Part.Own, Part.Refusals] |kernel, status: i32 = 0| -> status:
+        break if status != 0
+        status <- try (part_checked(kernel, part) can Global{Read,Write})
+
+const enum Part of u8:
+    Scopes
+    Refinements
+    Own
+    Refusals
+
+def part_checked(kernel: mutable Kernel&, part: Part) -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    match part:
+        Part.Scopes: try (scopes_hold() can Global{Read,Write})
+        Part.Refinements: try (refinement_holds() can Global{Read,Write})
+        Part.Own: try (own_expert_joins(kernel) can Global{Read,Write})
+        Part.Refusals: refusals(kernel) can Global{Read,Write}
 
 def main() -> i32 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})

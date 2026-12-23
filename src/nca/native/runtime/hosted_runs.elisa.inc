@@ -16,6 +16,15 @@ error HostedError:
     # A message that the plan maps over is no sequence.
     Sequence(message: ValueNumber)
 
+# Who answers for an expert of a plan.
+const enum Answers of u8:
+    # The host, through `MessageHost`.
+    Host
+    # Whoever follows the run, between two calls of `followed`.
+    Follower
+    # Nobody: it gives back the message that it is given, which then counts as one of its output's type.
+    Input
+
 # How far a run has come: what it wants next, and the host's number of each message that it has counted.
 struct Following:
     action: mutable i64
@@ -108,17 +117,19 @@ module HostedRuns:
         def answered(run: mutable PlanRun&, following: mutable Following&, message: ValueNumber) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
             try went_on(run, following, message)
 
-        # Follows a run to its end, or until it wants an expert asked that stands `outside`, by its place among the plan's.
-        def followed(run: mutable PlanRun&, experts: view[ExpertNumber], outside: view[bool], following: mutable Following&) -> void error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+        # Follows a run to its end, or until it wants an expert asked that the follower answers for. `by` has a row for each of
+        # the plan's experts.
+        def followed(run: mutable PlanRun&, experts: view[ExpertNumber], by: view[Answers], following: mutable Following&) -> void error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
             while not has_ended(following) |run, following|:
-                if wanted(run, following) is place:
-                    return if outside[place]
-                try went_on(run, following, try done(run, experts, following.numbers[:], following.action))
+                message: ValueNumber? =
+                    asked: Answers = by[place] if wanted(run, following) is place else Answers.Host
+                    return if asked == Answers.Follower
+                    messages(run, 6, following.numbers[:])[0] if asked == Answers.Input else try done(run, experts, following.numbers[:], following.action)
+                try went_on(run, following, message)
 
-        # The message that a run ends with, whose experts all answer to the host.
-        def message(run: mutable PlanRun&, experts: view[ExpertNumber], given: view[ValueNumber]) -> ValueNumber error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+        # The message that a run ends with, for which the follower has nothing to do.
+        def message(run: mutable PlanRun&, experts: view[ExpertNumber], by: view[Answers], given: view[ValueNumber]) -> ValueNumber error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
             following: mutable Following = try begun(run, given)
             _ = |run, following|
-                nobody: darray[bool] = [false for _ in experts]
-                try followed(run, experts, nobody[:], &following)
+                try followed(run, experts, by, &following)
             last(run, &following)

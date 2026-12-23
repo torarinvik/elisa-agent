@@ -118,11 +118,24 @@ def refused(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Alloc
         _: false
         error reason: reason is KernelError.Own(_)
 
+# Whether a run that stops says how many experts it had asked, each of which costs 2.
+def spent_right(kernel: Kernel&, plan: Kernels::PlanNumber, lengths: view[i64], allowed: Allowance) -> bool can[Memory.Allocate, Abort.Panic]:
+    items: mutable Items = begun(lengths)
+    given: Kernels::Message[1] = [Kernels::Message{type_name: "seq[example.text]", message: ValueNumber{number: 0}}]
+    attempt: Kernels::HostedAttempt = attempted(kernel, plan, given[:], &items, allowed)
+    match attempt:
+        Kernels::HostedAttempt.Answered(answer): answer.calls == items.asked
+        Kernels::HostedAttempt.Stopped(_, calls, cost): calls > 0 and calls == items.asked and cost == 2.0 * calls.f64()
+
+def attempted(kernel: Kernel&, plan: Kernels::PlanNumber, given: view[Kernels::Message], items: mutable Items&, allowed: Allowance) -> Kernels::HostedAttempt can[Memory.Allocate, Abort.Panic]:
+    can MessageHost with Hosting(items):
+        return HostedKernels::attempt(kernel, plan, given, allowed)
+
 def sums_right(kernel: Kernel&, plan: Kernels::PlanNumber) -> i32 can[Memory.Allocate, Abort.Panic]:
     tried: (count: usize, allowed: Allowance, expected: i64)[6] = [(3, Allowance{}, 24), (0, Allowance{}, 0), (3, Allowance{calls: 7, funds: 14.0}, 24), (3, Allowance{calls: 6}, -3), (3, Allowance{funds: 13.0}, -4), (4, Allowance{}, -2)]
     lengths: i64[4] = [4, 7, 1, 13]
     for row in tried |status: i32 = 0, place: i32 = 10| -> status:
-        if summed(kernel, plan, lengths[0:row.count], row.allowed) != row.expected:
+        if summed(kernel, plan, lengths[0:row.count], row.allowed) != row.expected or not spent_right(kernel, plan, lengths[0:row.count], row.allowed):
             status <- place
             break
         place <- place + 1

@@ -71,6 +71,12 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::own_installed(&kernel.held, scope.number, own) can Global{Read,Write})
 
+        # Adds an expert that gives back what it is given under a wider type. Its types may have variables, it costs nothing, and
+        # asking it is one of a run's calls.
+        def install_refinement(kernel: mutable Kernel&, refinement: Refinement, scope: ScopeNumber = shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try known(kernel, scope)
+            try (KernelLibrary::refinement_installed(&kernel.held, scope.number, refinement) can Global{Read,Write})
+
         # The expert that a reference `identity@version` names.
         def expert(kernel: Kernel&, reference: sview, scope: ScopeNumber = shared()) -> ExpertNumber? can[Abort.Panic]:
             KernelLibrary::of_reference(&kernel.held, scope.number, reference) if KernelLibrary::has_scope(&kernel.held, scope.number) else null
@@ -87,15 +93,22 @@ extend Kernels:
         # Runs a plan on values, the first of which is the plan's first input. Every expert's effects are checked before any
         # is asked.
         def run(kernel: Kernel&, plan: PlanNumber, given: view[Value], allowed: Allowance, granted: Granted = Granted.Everything) -> Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            try (KernelLibrary::ran(&kernel.held, plan, given, allowed, granted) can Global{Read,Write})
+            try answer_of(attempt(kernel, plan, given, allowed, granted) can Global{Read,Write})
+
+        # Runs a plan like `run` and says also what was spent where it stops.
+        def attempt(kernel: Kernel&, plan: PlanNumber, given: view[Value], allowed: Allowance, granted: Granted = Granted.Everything) -> Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            KernelLibrary::attempted_in_libraries(&kernel.held, plan, given, allowed, granted) can Global{Read,Write}
 
         # Plans and runs.
         def answer(kernel: mutable Kernel&, given: view[Value], output: sview, allowed: Allowance, granted: Granted = Granted.Everything, scope: ScopeNumber = shared()) -> Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             try (run(kernel, try (plan_for(kernel, given, output, scope) can Global{Read,Write}), given, allowed, granted) can Global{Read,Write})
 
-        # The same as `run` and `answer` where some experts are the program's own, which handles `OwnExperts`.
+        # The same as `run`, `attempt` and `answer` where some experts are the program's own, which handles `OwnExperts`.
         def run_with(kernel: Kernel&, plan: PlanNumber, given: view[Value], allowed: Allowance, granted: Granted = Granted.Everything) -> Answer error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            try (KernelLibrary::ran_with(&kernel.held, plan, given, allowed, granted) can Global{Read,Write})
+            try answer_of(attempt_with(kernel, plan, given, allowed, granted) can Global{Read,Write})
+
+        def attempt_with(kernel: Kernel&, plan: PlanNumber, given: view[Value], allowed: Allowance, granted: Granted = Granted.Everything) -> Attempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            KernelLibrary::attempted(&kernel.held, plan, given, allowed, granted) can Global{Read,Write}
 
         def answer_with(kernel: mutable Kernel&, given: view[Value], output: sview, allowed: Allowance, granted: Granted = Granted.Everything, scope: ScopeNumber = shared()) -> Answer error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             try (run_with(kernel, try (plan_for(kernel, given, output, scope) can Global{Read,Write}), given, allowed, granted) can Global{Read,Write})
@@ -103,6 +116,11 @@ extend Kernels:
     private:
         def known(kernel: Kernel&, scope: ScopeNumber) -> void error[KernelError]:
             raise KernelError.Unknown if not KernelLibrary::has_scope(&kernel.held, scope.number)
+
+        def answer_of(attempt: Attempt) -> Answer error[KernelError]:
+            match attempt:
+                Attempt.Answered(answer): answer
+                Attempt.Stopped(reason, _, _): raise reason
 
         def plan_for(kernel: mutable Kernel&, given: view[Value], output: sview, scope: ScopeNumber) -> PlanNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             inputs: darray[sview] = [value.type_name for value in given]
