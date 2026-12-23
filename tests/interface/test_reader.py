@@ -30,7 +30,7 @@ def library(agent_library: Path) -> ctypes.CDLL:
 
 def view(values: np.ndarray) -> tuple[ctypes.c_void_p, Handle]:
     assert values.flags.c_contiguous and values.dtype in (np.float64, np.int64)
-    return ctypes.c_void_p(values.ctypes.data), Handle(values.size)
+    return values.ctypes.data_as(ctypes.c_void_p), Handle(values.size)  # This pointer keeps the array alive.
 
 
 class Reading:
