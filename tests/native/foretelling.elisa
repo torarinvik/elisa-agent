@@ -20,11 +20,11 @@ def near(value: f64, wanted: f64) -> bool:
     value - wanted < 1e-12 and wanted - value < 1e-12
 
 def opened() -> Foretelling error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
-    try Foretellings::opened(2, 0.2, null, 2, ForecastTerms{least: 0.001, broad: log(0.5), share: 0.0})
+    try Foretellings::opened(2, 0.2, null, ForecastTerms{least: 0.001, broad: log(0.5), share: 0.0})
 
 def day(held: mutable Foretelling&, outcome: i64?) -> f64 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
     can Foreseeing with Weather():
-        try Foretellings::foretold(held, 7)
+        try Foretellings::foretold(held, 7, 2)
     try Foretellings::seen(held, outcome)
 
 def refuses_afterwards(held: mutable Foretelling&) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -36,7 +36,7 @@ def refuses_afterwards(held: mutable Foretelling&) -> bool can[Memory.Allocate, 
 def rules_hold(held: mutable Foretelling&) -> bool error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
     return false if not refuses_afterwards(held) or (try day(held, null)) != 0.0 or held.record.count != 0
     can Foreseeing with Weather():
-        catch Foretellings::foretold(held, 9):
+        catch Foretellings::foretold(held, 9, 2):
             _: false
             error _: not Foretellings::is_waiting(held)
 
@@ -53,7 +53,7 @@ def learned(held: mutable Foretelling&) -> i32 error[ForetellingError] can[Memor
 def continued(held: mutable Foretelling&) -> i32 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
     return 6 if not (try same_as_table(held))
     can Foreseeing with Weather():
-        try Foretellings::foretold(held, 1)
+        try Foretellings::foretold(held, 1, 2)
     image: mutable darray[u8] = ForetellingImages::saved(held)
     _ = try Foretellings::seen(held, Rain)
     return 7 if (try after_rain(image[:]))[:].sview() != ForetellingImages::saved(held)[:].sview()
@@ -69,7 +69,7 @@ def after_rain(image: view[u8]) -> darray[u8] error[ForetellingError] can[Memory
 
 def tabled(held: Foretelling&) -> SealedForecasts error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
     can Foreseeing with Weather():
-        return try Foretellings::sealed(held, 8)
+        return try Foretellings::sealed(held, 8, 2)
 
 # A table made now surprises by a day of rain as the models do.
 def same_as_table(held: mutable Foretelling&) -> bool error[ForetellingError] can[Memory.Allocate, Abort.Panic]:

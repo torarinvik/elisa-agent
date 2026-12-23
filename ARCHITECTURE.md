@@ -1712,9 +1712,10 @@ episode leaves the installed beliefs intact.
 `batch.score_encoded(rows)` takes action/outcome integer pairs in
 declared domain order, using `-1` for a missing outcome. The batch
 returns the sum of predictive surprises and retains only the current
-beliefs. Inspect them through `batch.weights()`. The original
-interactive API still supports callback-based forecasts and a detailed
-record of predictions and revisions. The [standalone test](tests/native/forecasting.elisa)
+beliefs. Inspect them through `batch.weights()`. `Foretelling` scores
+one action at a time: it asks the caller's models, and Elisa
+(`Foretellings`) seals what they said, scores it on the outcome, weighs
+the models and keeps the record until `take_record()`. The [standalone test](tests/native/forecasting.elisa)
 seals and scores a complete episode without CPython.
 `forecast_episode_surprise` proves the real-valued identity underlying
 the aggregate score. Numeric equivalence is tested separately.
@@ -4157,7 +4158,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
 | `digests.elisa` | `cache`: SHA-256 of a value by its content (§28.5) |
 | `foresight.elisa` | `planner.branching.Branching`: plans that branch on what is seen, over beliefs that the kernel holds |
-| `forecasting.elisa` | `planner.foretelling.ForecastBatch`, a handle of `SealedForecasts` in `public/beliefs/sealed_forecasts.elisa`: sealed fixed-share scoring for complete episodes |
+| `forecasting.elisa` | `planner.foretelling.Foretelling`, a handle of `Foretelling` in `public/beliefs/foretelling.elisa`: models scored on what they foretold of one action after another. `ForecastBatch`, a handle of `SealedForecasts` in `public/beliefs/sealed_forecasts.elisa`: sealed fixed-share scoring for complete episodes |
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
 | `planner.elisa` | `planner.route_planner.RoutePlanner`: shallow, stable, cheapest and undominated routes, one at a time or in batches, gaps, connectors, calls of a named module and requests that evidence allows, over a growing library; `planner.graph_witness.MapPlanner`: plans for `episodes.elisa` |
 | `planning.elisa` | `planner.inverse`: goals and preferences from observed moves; `planner.agency`: meaningful choice; `evidence.risk`: charges of routes |
