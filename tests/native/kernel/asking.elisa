@@ -1,6 +1,6 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../../src/nca/native/public/kernel.elisa"
+include "../../../src/nca/native/public/hosted_kernel.elisa"
 
 """
 A program whose libraries ask others in their course (`ASKING` in `test_native_kernel.py`). From a number, `total` asks for a
@@ -103,6 +103,9 @@ def exported_right(kernel: mutable Kernel&, numbers: Numbers) -> i32 error[Kerne
     inner: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared(), "example.n", "example.total") can Global{Read,Write})) else return 40
     outer: Kernels::ScopeNumber = Kernels::scope(kernel)
     whole: ExpertNumber = try (Kernels::install_plan(kernel, inner, Kernels::PlanExpert{identity: "example.whole", version: "1", inputs: ["example.n"], output: "example.total", allowed: Allowance{calls: 3}}, outer) can Global{Read,Write})
+    _ = |kernel|
+        single: Kernels::PlanNumber = get (try (planned(kernel, outer, "example.n", "example.total") can Global{Read,Write})) else return 46
+        return 47 if not hosted_refused(kernel, inner) or not hosted_refused(kernel, single)
     plan: Kernels::PlanNumber = get (try (planned(kernel, outer, "seq[example.n]", "seq[example.total]") can Global{Read,Write})) else return 41
     bytes: u8[26] = [2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 0, 6]
     given: Kernels::Value[1] = [Kernels::Value{type_name: "seq[example.n]", bytes: bytes[:]}]
@@ -113,6 +116,24 @@ def exported_right(kernel: mutable Kernel&, numbers: Numbers) -> i32 error[Kerne
         return 45 if outcome((attempted(kernel, numbers.half, inner, one[:], Allowance{}, Kernels::Granted.Only(effects[0:0])) can Global{Read,Write}), 0, 0.0, 0.0) != 4000 + numbers.half.number
     return 43 if outcome((attempted(kernel, numbers.half, plan, given[:], Allowance{}, Kernels::Granted.Only(effects[0:0])) can Global{Read,Write}), 0, 0.0, 0.0) != 4000 + whole.number
     0 if outcome((attempted(kernel, numbers.half, plan, given[:], Allowance{}, Kernels::Granted.Only(effects[:])) can Global{Read,Write}), 6, 12.0, 0.125) == 205 else 44
+
+# A run for a host of its own values cannot serve experts that ask, in the plan or in one that is an expert of it.
+handler static Nobody() for MessageHost:
+    def invoke(expert: ExpertNumber, inputs: view[ValueNumber]) -> Asked:
+        Asked.Failed
+
+    def element(sequence: ValueNumber, place: i64) -> Element:
+        Element.Malformed
+
+    def joined(elements: view[ValueNumber]) -> ValueNumber:
+        ValueNumber{number: 0}
+
+def hosted_refused(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic]:
+    given: Kernels::Message[1] = [Kernels::Message{type_name: "example.n", message: ValueNumber{number: 0}}]
+    can MessageHost with Nobody():
+        match HostedKernels::attempt(kernel, plan, given[:], Allowance{}):
+            Kernels::HostedAttempt.Stopped(reason, _, _): return reason is KernelError.Unsupported
+            _: return false
 
 # An expert that asks nobody may not be given questions.
 def questions_refused(kernel: mutable Kernel&) -> bool can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:

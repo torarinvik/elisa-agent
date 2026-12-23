@@ -315,7 +315,7 @@ module KernelLibrary:
 
         # The same for a host that has these messages.
         def hosted(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Message], allowed: Allowance) -> Kernels::HostedAttempt error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic]:
-            raise KernelError.Unsupported if any expert in plan.open where state.experts[expert.number].kind is ExpertKind.Asker(_, _)
+            raise KernelError.Unsupported if any expert in plan.table.experts where state.experts[expert.number].kind is ExpertKind.Asker(_, _)
             run: mutable PlanRun =
                 names: darray[sview] = [each.type_name for each in given]
                 try run_begun(state, plan, names[:], allowed)
