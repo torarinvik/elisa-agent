@@ -521,12 +521,12 @@ def test_group_replay_rejects_malformed_logs_before_output(
     assert output.tolist() == [42] * cells
 
 
-def test_group_replay_requires_native_execution(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_groups_require_native_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     from nca.memory import Groups
 
     monkeypatch.setenv("NCA_NATIVE", "0")
-    with pytest.raises(ImportError, match="native"):
-        Groups[int]().replay_into(array("q"), array("q"), array("q"))
+    with pytest.raises(RuntimeError, match="working_memory"):
+        Groups[int]()
 
 
 def test_prefetch_keeps_rank_and_filters_each_miss_independently(residency: ModuleType) -> None:

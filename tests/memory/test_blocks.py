@@ -8,7 +8,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from nca import native
 from nca.memory.blocks import BlockLibrary, KeyIndex, PartStore, admit, choose, join, shortlist
 
 
@@ -219,7 +218,6 @@ def _join(folder: str, name: str) -> None:
         held.register(f"{name} reads {at}", [f"{name} {at}"])
 
 
-@pytest.mark.skipif(native.load("shelves") is None, reason="the reference has one writer")
 def test_processes_take_turns_and_killed_ones_leave_whole_lines(tmp_path: Path) -> None:
     context = multiprocessing.get_context("spawn")
     writers = [context.Process(target=_join, args=(str(tmp_path), name)) for name in ("left", "right", "gone")]
@@ -237,7 +235,6 @@ def test_processes_take_turns_and_killed_ones_leave_whole_lines(tmp_path: Path) 
         assert held.read([name], 1) == [int(name.split()[1])]
 
 
-@pytest.mark.skipif(native.load("shelves") is None, reason="the reference does not take a line back")
 def test_a_full_disk_leaves_the_library_as_it_was(tmp_path: Path) -> None:
     held = library(tmp_path)
     for at in range(20):

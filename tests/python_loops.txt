@@ -100,10 +100,9 @@
 2 6 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
 6 57 src/nca/memory/replay.py
-15 79 src/nca/memory/shelf_reference.py
 13 92 src/nca/memory/store.py
 17 99 src/nca/memory/working.py
-37 241 src/nca/memory/working_reference.py
+31 220 src/nca/memory/working_reference.py
 13 97 src/nca/native/__init__.py
 5 36 src/nca/native/manifests.py
 20 91 src/nca/objects/__init__.py
