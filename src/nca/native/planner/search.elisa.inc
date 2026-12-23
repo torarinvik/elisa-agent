@@ -158,10 +158,6 @@ module Planner:
             for term in Rows::row(rows, row) |search, terms: darray[i64] = []| -> terms:
                 terms <- terms.push(TypeTerms::substituted(&search.tables.types, term, values))
 
-        # What a slot asks for: its output from its inputs alone.
-        def slot_goal(rules: RuleTable&, search: mutable RouteSearch&, slot: i64, values: view[i64], depth: i64) -> Goal can[Memory.Allocate, Abort.Panic]:
-            Goal{list: WordTables::intern(&search.tables.lists, substituted_row(search, &rules.slots.inputs, slot, values)[:]), term: TypeTerms::substituted(&search.tables.types, rules.slots.targets[slot], values), depth: depth, required: NoPositions}
-
         # A plan for each slot of a rule from the slot's own inputs, or null.
         def slot_plans(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, rule: i64, values: view[i64], depth: i64) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             first, stop = Rules::slots_of(rules, rule)
@@ -260,6 +256,27 @@ module Planner:
             tables: mutable SearchTables = Closures::empty()
             WordTables::append(&tables.lists, tables.closures.members[0:0])
             RouteSearch{tables: tables, elements: Elements::empty(), plans: PlanTable{nodes: WordTables::empty(), asked: WordTables::empty(), answers: []}, open: OpenSearches::empty(), cost: SearchCost{steps: 0, most_steps: most_steps, nested: 0, most_nested: most_nested}}
+
+        # What a slot asks for: its output from its inputs alone.
+        def slot_goal(rules: RuleTable&, search: mutable RouteSearch&, slot: i64, values: view[i64], depth: i64) -> Goal can[Memory.Allocate, Abort.Panic]:
+            Goal{list: WordTables::intern(&search.tables.lists, substituted_row(search, &rules.slots.inputs, slot, values)[:]), term: TypeTerms::substituted(&search.tables.types, rules.slots.targets[slot], values), depth: depth, required: NoPositions}
+
+        # The types a rule's variables stand for where it takes the given types and makes the one; or null if it does
+        # not, or a variable stays free.
+        def called_at(rules: RuleTable&, types: TypeTable&, rule: i64, given: view[i64], term: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
+            return null if given.len.i64() != Rows::size(&rules.inputs, rule)
+            values: mutable darray[i64] = [-1 for _ in 0..<Rows::size(&rules.variables, rule)]
+            for input, pattern in Rows::row(&rules.inputs, rule).enumerate() |values|:
+                return null if not TypeTerms::matches(types, pattern, given[input], values[:])
+            return null if not TypeTerms::matches(types, rules.outputs[rule], term, values[:]) or (any value in values where value < 0)
+            values
+
+        # The plan that calls a rule on every input of the list in its order.
+        def called(search: mutable RouteSearch&, rule: i64, list: i64, slots: view[i64], values: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            arguments: darray[i64] =
+                for place in 0..<WordTables::entry(&search.tables.lists, list).len |search, found: darray[i64] = []| -> found:
+                    found.push(taken(search, WordTables::entry(&search.tables.lists, list)[place], place.i64()))
+            applied(search, rule, arguments[:], slots, values)
 
         # The node of the first plan for the goal at its depth, or -1.
         def planned(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:

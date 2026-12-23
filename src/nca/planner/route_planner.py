@@ -83,6 +83,12 @@ class RoutePlanner:
         found = self._ask(self._kernel.stable, available, goal, fuel, required)
         return found["run"], self._decoded(found["nodes"]).get(found["plan"])
 
+    def bound(self, module: Module, inputs: Sequence[TypeId], output: TypeId, fuel: int) -> Plan | None:
+        """The plan that calls ``module``, an installed one, on ``inputs`` in their order."""
+        expert = [*map(id, self.modules)].index(id(module))
+        found = self._ask(self._kernel.bound, inputs, output, fuel, (), expert)
+        return self._decoded(found["nodes"]).get(found["plan"])
+
     def priced(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int], length: int,
                expected: bool, errors: Sequence[float] = ()) -> list[tuple[Plan, float, float]]:
         """The cheapest plan with its cost and 0. With each module's error rate, not a number where it is

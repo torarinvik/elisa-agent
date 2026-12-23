@@ -118,6 +118,28 @@ static void prices(void) {
     REQUIRE(sizes[0] == 2);
 }
 
+/* Calls of one expert that the request names. */
+static void calls(void) {
+    int64_t plan[2];
+#define CALL(expected, expert, request, excluded) \
+    ANSWERS(expected, elisa_agent_planner_call(planner, expert, TEXT(request), excluded, 8, ALL(nodes), ALL(plan))); \
+    found[1] = plan[0], found[2] = plan[1]
+    CALL(0, 2, "word -> number", NONE);
+    const int64_t *input = node(node(found[1])[1]);
+    REQUIRE(input[0] == GIVEN && names(input[1], "word") && input[2] == 0);
+    /* Its slot takes a route of the others, and there is none without the third. */
+    CALL(0, 3, "seq[word] -> list[number]", NONE);
+    REQUIRE(node(found[1])[0] == 3 && node(node(found[1])[2])[0] == 2);
+    const int64_t third[] = {2};
+    CALL(0, 3, "seq[word] -> list[number]", ALL(third));
+    REQUIRE(plan[0] == -1 && plan[1] == 0);
+    CALL(0, 2, "word -> number", ALL(third));
+    REQUIRE(plan[0] == -1);
+    CALL(0, 2, "image -> number", NONE);
+    REQUIRE(plan[0] == -1);
+    CALL(UNKNOWN, 5, "word -> number", NONE);
+}
+
 /* What is missing where a request has no plan. */
 static void missing(void) {
     int64_t words[WORDS], sizes[2], pairs[8], count;
@@ -205,6 +227,7 @@ int main(int count, char **arguments) {
     ANSWERS(0, elisa_agent_planner_open(1000000, 1000, &planner, 1));
     routes();
     prices();
+    calls();
     missing();
     refusals();
     libraries(arguments[0], arguments[1]);

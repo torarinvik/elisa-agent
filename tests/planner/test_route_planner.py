@@ -11,6 +11,7 @@ from nca.abi import Calls, Contract, Manifest, Module
 from nca.index import ProducerIndex
 from nca.optimize import _reference_min, _reference_pareto, plan_min, plan_pareto
 from nca.planner import Given, _shallow, plan, plan_stable_indexed, route_planner
+from nca.planner.requests import bound_route
 from nca.planner.route_planner import RoutePlanner, contract_text
 
 pytestmark = pytest.mark.skipif(native.load("planner") is None, reason="native planner disabled")
@@ -107,6 +108,27 @@ def test_prices_are_those_of_the_reference_recursions(polymorphic: float, slotte
                 modules, available, goal, length, lambda m: errors[m.manifest.ref], fuel, expected, required)
             options += len(frontier)
     assert options > 60
+
+
+def test_a_call_of_a_named_module_is_the_one_the_reference_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also with slots, whose routes are stable, and where the module does not fit the request."""
+    rng, routes, through_slots = Random(5), 0, 0
+    for _ in range(150):
+        modules = random_library(rng, 0.5, 0.6)
+        index = ProducerIndex(modules)
+        for module in modules:
+            contract = module.manifest.contract
+            kinds = {variable: rng.choice(("a", "b")) for variable in contract.variables}
+            instance = contract.instance(tuple(sorted(kinds.items())))
+            inputs = instance.inputs if rng.random() < 0.8 else ("a",) * len(instance.inputs)
+            fuel = rng.randint(1, 4)
+            found = bound_route(module, inputs, instance.output, index, fuel)
+            with monkeypatch.context() as reference:
+                reference.setenv("NCA_NATIVE", "0")
+                assert found == bound_route(module, inputs, instance.output, ProducerIndex(modules), fuel)
+            routes += found is not None
+            through_slots += found is not None and bool(contract.slots)
+    assert routes > 100 and through_slots > 10
 
 
 def test_a_prefix_keeps_its_closure_when_a_consumer_is_installed() -> None:

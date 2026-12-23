@@ -206,3 +206,16 @@ module RoutePlans:
                 NumberMaps::put(&state.kept.runs, number, found.run)
                 NumberMaps::put(&state.kept.plans, number, found.plan)
                 found
+
+        # The plan that calls one rule on all that is given, in this order, with a stable route for each slot; or -1. Its
+        # slots may use every rule that is not excluded, the rule itself too.
+        def bound(state: mutable PlannerState&, excluded: view[i64], rule: i64, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            return -1 if goal.depth < (2 if Rows::size(&state.rules.inputs, rule) > 0 else 1) or (any other in excluded where other == rule)
+            values: darray[i64] = get Planner::called_at(&state.rules, &state.search.tables.types, rule, WordTables::entry(&state.search.tables.lists, goal.list), goal.term) else return -1
+            slots: darray[i64] = |state|
+                first, stop = Rules::slots_of(&state.rules, rule)
+                for slot in first..<stop |state, found: darray[i64] = []| -> found:
+                    route: FoundRoute = try stable(state, excluded, Planner::slot_goal(&state.rules, &state.search, slot, values[:], goal.depth - 1))
+                    return -1 if route.plan < 0
+                    found.push(route.plan)
+            Planner::called(&state.search, rule, goal.list, slots[:], values[:])

@@ -43,6 +43,14 @@ def stable(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel:
     plans: i64[1] = [found.plan]
     Route{run: found.run, plan: found.plan, nodes: RoutePlans::described(&planner.state, plans[:])}
 
+# The plan that calls rule `expert` on the request's inputs in their order, or -1 where it does not fit or a slot of it
+# has no route.
+def bound(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], expert: i64) -> Route error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    raise PlannerError.Unknown if expert < 0 or expert >= Rules::count(&planner.state.rules)
+    plan: i64 = try RoutePlans::bound(&planner.state, required[0:0], expert, try asked(planner, request, inputs, fuel, required))
+    plans: i64[1] = [plan]
+    Route{run: Rules::count(&planner.state.rules), plan: plan, nodes: RoutePlans::described(&planner.state, plans[:])}
+
 # The cheapest plan, or with the rules' error rates every plan worth its cost.
 def priced(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], length: i64, expected: bool, compensated: bool, rates: view[f64]) -> Frontier error[PlannerError] can[Memory.Allocate, Abort.Panic]:
     kept: darray[PricedPlan] = try RoutePlans::priced(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required), Pricing{length: length, expected: expected, compensated: compensated, rates: rates})
@@ -87,6 +95,7 @@ export pymodule planner:
     fn install
     fn shallow
     fn stable
+    fn bound
     fn priced
     fn twin
     fn gaps
