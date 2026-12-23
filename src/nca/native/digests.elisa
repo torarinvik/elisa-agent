@@ -5,6 +5,8 @@ include "./acting/python_numbers.elisa.inc"
 
 extern PyObject_IsInstance(value: py::Object, kind: py::Object) -> i32
 extern PyObject_Str(value: py::Object) -> py::Object?
+extern PyObject_Type(value: py::Object) -> py::Object?
+extern PyObject_CallNoArgs(function: py::Object) -> py::Object?
 extern PyObject_GetItem(value: py::Object, key: py::Object) -> py::Object?
 extern PyObject_GetAttr(value: py::Object, name: py::Object) -> py::Object?
 extern PySequence_List(values: py::Object) -> py::Object?
@@ -18,7 +20,8 @@ extern Py_EnterRecursiveCall(where: cstr) -> i32
 extern Py_LeaveRecursiveCall() -> void
 
 # The caller's kinds of values: integers, numbers, texts, lists, records and alternatives, the names of an alternative's
-# index and value, and the function that reads an array as what it is and its bytes, or None for any other value.
+# index and value, the function that reads an array as what it is and its bytes, or None for any other value, and the name
+# of the method that gives a text's bytes.
 struct ValueKinds:
     integer: py::Object
     real: py::Object
@@ -29,6 +32,7 @@ struct ValueKinds:
     index: py::Object
     value: py::Object
     block: py::Object
+    encode: py::Object
 
 module ValueLabels:
     private:
@@ -52,6 +56,22 @@ module ValueLabels:
         def read_bytes(value: py::Object) -> view[u8] error[NumberingError] can[Unsafe.PointerCast]:
             try lent(PyBytes_AsString(value), PyBytes_Size(value))
 
+        # A text by its bytes. A kind of text of the caller's own may have an encoding of its own.
+        def spell_text(output: mutable darray[u8]&, value: py::Object, kinds: ValueKinds) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            kind: py::Object = get PyObject_Type(value) else raise NumberingError.Raised
+            defer block:
+                Py_DecRef(kind)
+            if kind == kinds.text:
+                ValueSpelling::text(output, try read_text(value))
+                return
+            method: py::Object = try attribute(value, kinds.encode)
+            defer block:
+                Py_DecRef(method)
+            encoded: py::Object = get PyObject_CallNoArgs(method) else raise NumberingError.Raised
+            defer block:
+                Py_DecRef(encoded)
+            ValueSpelling::text(output, try read_bytes(encoded))
+
         # The digits of an integer of any size.
         def spell_integer(output: mutable darray[u8]&, value: py::Object, index: bool) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             digits: py::Object = get PyObject_Str(value) else raise NumberingError.Raised
@@ -74,7 +94,7 @@ module ValueLabels:
             item: py::Object = get PyObject_GetItem(value, key) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(item)
-            ValueSpelling::text(output, try read_text(key))
+            try spell_text(output, key, kinds)
             try spell(output, item, kinds)
 
         # A mapping's keys in order, each with its value.
@@ -113,7 +133,7 @@ module ValueLabels:
                 return true
             return ValueSpelling::real(output, try PythonNumbers::real(value)) if try is_a(value, kinds.real)
             if try is_a(value, kinds.text):
-                ValueSpelling::text(output, try read_text(value))
+                try spell_text(output, value, kinds)
                 return true
             return try spell_items(output, value, kinds) if try is_a(value, kinds.list)
             return try spell_record(output, value, kinds) if try is_a(value, kinds.record)
@@ -135,7 +155,7 @@ module ValueLabels:
 
     public:
         def of(kinds: py::Object) -> ValueKinds error[NumberingError]:
-            ValueKinds{integer: try PythonValues::item(kinds, 0), real: try PythonValues::item(kinds, 1), text: try PythonValues::item(kinds, 2), list: try PythonValues::item(kinds, 3), record: try PythonValues::item(kinds, 4), alternative: try PythonValues::item(kinds, 5), index: try PythonValues::item(kinds, 6), value: try PythonValues::item(kinds, 7), block: try PythonValues::item(kinds, 8)}
+            ValueKinds{integer: try PythonValues::item(kinds, 0), real: try PythonValues::item(kinds, 1), text: try PythonValues::item(kinds, 2), list: try PythonValues::item(kinds, 3), record: try PythonValues::item(kinds, 4), alternative: try PythonValues::item(kinds, 5), index: try PythonValues::item(kinds, 6), value: try PythonValues::item(kinds, 7), block: try PythonValues::item(kinds, 8), encode: try PythonValues::item(kinds, 9)}
 
         # Adds the spelling of a value, or answers false where it has none.
         def spelled(output: mutable darray[u8]&, value: py::Object, kinds: ValueKinds) -> bool error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

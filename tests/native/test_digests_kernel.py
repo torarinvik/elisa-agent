@@ -20,6 +20,17 @@ class Level(enum.IntEnum):
     LOW = 1
 
 
+class Loud(str):
+    """A text with an encoding of its own."""
+
+    def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+        return self.upper().encode(encoding, errors)
+
+
+class Plain(str):
+    """A text that differs from ``str`` by its kind alone."""
+
+
 def drawn(random: Random, depth: int = 0) -> Any:
     kind = random.randrange(14 if depth < 4 else 9)
     size = random.randint(0, 4)
@@ -28,14 +39,14 @@ def drawn(random: Random, depth: int = 0) -> Any:
         case 1: return random.choice((0, -1, random.randint(-9, 9), random.getrandbits(200), -random.getrandbits(64)))
         case 2: return random.choice((0., -0., 1., -2.5, math.inf, -math.inf, 5e-324, 2.2250738585072014e-308, 1.7976931348623157e308))
         case 3: return random.uniform(-1, 1) * 2. ** random.randint(-1074, 1023)
-        case 4: return "".join(random.choice("ab\0é😀 ") for _ in range(size))
+        case 4: return random.choice((str, str, Loud, Plain))("".join(random.choice("ab\0é😀 ") for _ in range(size)))
         case 5: return np.float64(random.random())
         case 6: return np.arange(size * 3).astype(random.choice((np.int8, np.float32, bool))).reshape(size, 3)[:, ::random.choice((1, 2))]
         case 7: return random.choice((0, 1, "", 1.0, ()))
         case 8: return random.choice((0.1, math.nan, object(), b"bytes", np.int64(3), {1: 2}, np.array([None]))) if random.random() < .1 else 7
         case 9: return Choice(random.randint(0, 5), drawn(random, depth + 1))
         case 10 | 11: return random.choice((list, tuple))(drawn(random, depth + 1) for _ in range(size))
-        case _: return random.choice((dict, OrderedDict, UserDict))((random.choice("abcdeé") * random.randint(0, 2), drawn(random, depth + 1))
+        case _: return random.choice((dict, OrderedDict, UserDict))((random.choice((str, Loud))(random.choice("abcdeé") * random.randint(0, 2)), drawn(random, depth + 1))
                                                                     for _ in range(size))
 
 

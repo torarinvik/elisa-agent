@@ -54,7 +54,7 @@ def _block(value: Any) -> tuple[bytes, bytes] | None:
 
 
 # The kinds of values that the kernel tells apart, in its order.
-_KINDS = (int, float, str, (tuple, list), Mapping, Choice, "index", "value", _block)
+_KINDS = (int, float, str, (tuple, list), Mapping, Choice, "index", "value", _block, "encode")
 
 
 def value_digest(value: Any) -> str | None:
