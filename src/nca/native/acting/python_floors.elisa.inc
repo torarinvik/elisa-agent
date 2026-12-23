@@ -47,3 +47,25 @@ module LabelledLevels:
                     held.push(try level_of(levels, entity))
                     wanted.push(try level_of(floors, entity))
             Floors::shortfall(held[:], wanted[:], slack)
+
+def short_of(levels: py::Object, floors: py::Object, slack: f64) -> f64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    entities: py::Object = try LabelledLevels::entities(floors)
+    defer block:
+        Py_DecRef(entities)
+    try LabelledLevels::shortfall(levels, floors, entities, slack)
+
+# What each of a tuple of mappings leaves in all and below the floors.
+def read_actions(options: py::Object, floors: py::Object, slack: f64) -> FlooredActions error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    entities: py::Object = try LabelledLevels::entities(floors)
+    defer block:
+        Py_DecRef(entities)
+    for place in 0..<PyTuple_Size(options) |actions: FlooredActions = FlooredActions{totals: [], shortfalls: []}| -> actions:
+        levels: py::Object = try PythonValues::item(options, place)
+        actions.totals.push(try LabelledLevels::total(levels))
+        actions.shortfalls.push(try LabelledLevels::shortfall(levels, floors, entities, slack))
+
+def weighed(options: py::Object, floors: py::Object, slack: f64) -> FlooredActions error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    raise ActingError.Malformed if PyTuple_Size(options) < 1
+    catch read_actions(options, floors, slack):
+        found: found
+        error _: raise ActingError.Stopped

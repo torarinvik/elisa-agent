@@ -5,17 +5,6 @@ include "./acting/python.elisa.inc"
 include "./acting/python_floors.elisa.inc"
 include "./acting/looking.elisa.inc"
 
-# The number of a state of the caller's. What Python raised is left as it is.
-def numbered(asked: AskedObjects, state: py::Object) -> i64 error[ActingError]:
-    catch AskedLabels::state_number(asked, state):
-        number: number
-        error _: raise ActingError.Stopped
-
-def objects(asked: py::Object) -> AskedObjects error[ActingError]:
-    catch AskedLabels::of(asked):
-        found: found
-        error _: raise ActingError.Stopped
-
 # Weighs the goals by a move seen from a state with some steps to go.
 def seen(watched: mutable WatchedGoals&, asked: py::Object, state: py::Object, action: i64, left: i64) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
     caller: AskedObjects = try objects(asked)
@@ -67,28 +56,6 @@ def measure_choice(asked: py::Object, moves: i64, default_action: i64, start: py
 # How far the caller's levels fall below its floors in all, not counting falls within the slack.
 def shortfall(levels: py::Object, floors: py::Object, slack: f64) -> f64 error[ActingError] can[Memory.Allocate, Abort.Panic]:
     catch short_of(levels, floors, slack):
-        found: found
-        error _: raise ActingError.Stopped
-
-def short_of(levels: py::Object, floors: py::Object, slack: f64) -> f64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-    entities: py::Object = try LabelledLevels::entities(floors)
-    defer block:
-        Py_DecRef(entities)
-    try LabelledLevels::shortfall(levels, floors, entities, slack)
-
-# What each of a tuple of mappings leaves in all and below the floors.
-def read_actions(options: py::Object, floors: py::Object, slack: f64) -> FlooredActions error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-    entities: py::Object = try LabelledLevels::entities(floors)
-    defer block:
-        Py_DecRef(entities)
-    for place in 0..<PyTuple_Size(options) |actions: FlooredActions = FlooredActions{totals: [], shortfalls: []}| -> actions:
-        levels: py::Object = try PythonValues::item(options, place)
-        actions.totals.push(try LabelledLevels::total(levels))
-        actions.shortfalls.push(try LabelledLevels::shortfall(levels, floors, entities, slack))
-
-def weighed(options: py::Object, floors: py::Object, slack: f64) -> FlooredActions error[ActingError] can[Memory.Allocate, Abort.Panic]:
-    raise ActingError.Malformed if PyTuple_Size(options) < 1
-    catch read_actions(options, floors, slack):
         found: found
         error _: raise ActingError.Stopped
 
