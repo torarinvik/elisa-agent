@@ -101,6 +101,13 @@ def open_even_explanations(named: i64, open: f64, share: f64, room: i64) -> Kept
     region memory(4096)
     KeptExplanations{memory: move memory, state: try ExplanationBooks::even(named, open, share, null if room == 0 else room)}
 
+def explanations_saved(kept: KeptExplanations&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    ExplanationImages::saved(&kept.state)
+
+def explanations_opened(image: view[u8]) -> KeptExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptExplanations{memory: move memory, state: try ExplanationImages::opened(image)}
+
 def explanation_numbers(kept: KeptExplanations&) -> darray[i64] can[Memory.Allocate]:
     kept.state.numbers.clone()
 

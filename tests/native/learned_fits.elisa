@@ -2,8 +2,8 @@
 Learns from cases that a test describes in numbers and writes what was learned as numbers. Labels, and what features say, are keys;
 a code has the key that is a thousand higher.
 """
-include "../../src/nca/native/public/learned_vectors.elisa"
-include "../../src/nca/native/public/learned_fitting.elisa"
+include "learned/vectors.elisa"
+include "learned/fitting.elisa"
 
 const FirstCode: usize = 1000
 

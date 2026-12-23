@@ -14,8 +14,8 @@ is all that gives the numbers their meaning: the terms, the experts in their ord
 keys and the explorings.
 """
 include "./expert_steps.elisa"
-include "./internal_keeping.elisa"
-include "./internal_choosing.elisa"
+include "./internal/keeping.elisa"
+include "./internal/choosing.elisa"
 
 error ChooserError:
     # The width, the sharpness of keys, or how long a look lasts is not above nought.

@@ -15,6 +15,13 @@ module StructureLearners:
             region memory(4096)
             StructureLearner{memory: move memory, state: try StructureBooks::among(domains, graphs, logs, max_cells, sample_size)}
 
+        def saved(model: StructureLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            StructureImages::saved(&model.state)
+
+        def opened(image: view[u8]) -> StructureLearner error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            StructureLearner{memory: move memory, state: try StructureImages::opened(image)}
+
         def recalled(model: mutable StructureLearner&, child: i64, parents: view[i64], values: view[i64], value: i64, count: i64) -> void error[CausalError] can[Abort.Panic]:
             try StructureBooks::recalled(&model.state, child, parents, values, value, count)
 

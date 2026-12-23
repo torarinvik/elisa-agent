@@ -10,7 +10,7 @@ processes may use one history at once.
 the handler `HistoryLog`.
 """
 include "./channel_store.elisa"
-include "./internal_attempts.elisa"
+include "./internal/attempts.elisa"
 include "./certified_acquiring.elisa"
 
 struct AttemptHistory:

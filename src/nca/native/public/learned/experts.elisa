@@ -5,8 +5,8 @@ Experts that are made of others and of what was learned (THEORY §36), in a cata
 spend. The program handles `ExpertHost`: it runs its own experts, and hands `work` and `choose` on to `LearnedExperts`. Both ask
 the program for its values through `LearnedHost`.
 """
-include "./learned_values.elisa"
-include "./internal_learned.elisa"
+include "./values.elisa"
+include "../internal/learned.elisa"
 
 # The learned experts of one catalog.
 struct LearnedParts:
@@ -113,7 +113,9 @@ module LearnedExperts:
                 Learned.Decoded(feature, head): LearnedSteps::decoded(arity, feature, head)
                 Learned.Measured(measurement, work): LearnedSteps::measured(arity, measurement, operation(state, catalog, (try kept_work(state, work))))
                 Learned.Applied(work): LearnedSteps::applied(operation(state, catalog, (try kept_work(state, work))))
-                Learned.Combined(head, features): LearnedSteps::combined(arity, head, features[:])
+                Learned.Combined(head, features):
+                    raise LearnedError.Unfed if features.count == 0
+                    LearnedSteps::combined(arity, head, features[:])
                 Learned.Joint(left, right): LearnedSteps::joint(arity, left, right, operation(state, catalog, LearnedOperation.Pair))
                 Learned.Corrected(incumbent, feature, labels):
                     labelled: usize = try label_table(state, labels[:])

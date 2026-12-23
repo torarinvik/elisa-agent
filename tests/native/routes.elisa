@@ -1,6 +1,6 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../src/nca/native/runtime/routes.elisa.inc"
+include "../../src/nca/native/public/expert_routes.elisa"
 
 """
 Changes of routes over retained cases. Values are whole numbers themselves, and a case is the number that its route is asked.

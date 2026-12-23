@@ -3,4 +3,4 @@ Not an interface: programs neither include this file nor name anything it brings
 
 What the objects of learned experts say, for those that write and those that read them.
 """
-include "../learned/deriving.elisa.inc"
+include "../../learned/deriving.elisa.inc"

@@ -8,6 +8,13 @@ def seal(actions: i64, outcomes: i64, probabilities: view[f64], least: f64, broa
     region memory(4096)
     KeptForecasts{memory: move memory, state: try ForecastBooks::sealed(actions, outcomes, probabilities, weights, ForecastTerms{least: least, broad: broad, share: share})}
 
+def saved(kept: KeptForecasts&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    ForecastImages::saved(&kept.state)
+
+def opened(image: view[u8]) -> KeptForecasts error[ForecastError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptForecasts{memory: move memory, state: try ForecastImages::opened(image)}
+
 # How much an episode surprises. A refused one leaves the weights as they were.
 def score(kept: mutable KeptForecasts&, rows: view[i64]) -> f64 error[ForecastError] can[Abort.Panic]:
     try ForecastBooks::scored(&kept.state, rows)
@@ -19,7 +26,9 @@ include "./planning_parts/python_forecasts.elisa.inc"
 
 export pymodule forecasting:
     class Forecasts = KeptForecasts
+    fn opened
     fn pack_episode
+    fn saved
     fn score
     fn seal
     fn weights

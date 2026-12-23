@@ -9,7 +9,7 @@ test is made before any of its cases is drawn. Every rounding is taken on the si
 share: the terms of a test, the screen that may refuse a contract before, and the log of what was spent. Without a log use
 `Unlogged`, and `attempt_history.elisa` for one that outlasts the process.
 """
-include "./internal_certification.elisa"
+include "./internal/case_tests.elisa"
 
 error CertificationError:
     # A share outside nought to one, a size that is not positive, stages that do not rise, or an answer out of range.

@@ -9,7 +9,7 @@ number of its own too, by which the program is asked about it; those that exchan
 Learners, and the rules kept to be tried first, can be saved as bytes at any time. Those opened from them go on as they
 would have, where the program holds the same rules and cases under the same numbers.
 """
-include "./internal_learners.elisa"
+include "./internal/learners.elisa"
 
 # What answers a place: a rule of the learner's, by the number that it is kept under, or a case, whose value stands there.
 enum PlacedAnswer:

@@ -2,8 +2,8 @@
 Learns experts from what others say of cases whose labels are known (THEORY §36.4, §36.6, §36.14). A learner gives what was
 learned as values and adds nothing to a catalog. It learns from the cases that it is given and judges nothing.
 """
-include "./learned_values.elisa"
-include "./internal_fitting.elisa"
+include "./values.elisa"
+include "../internal/fitting.elisa"
 
 # How far a tree grows.
 struct TreeGrowth:

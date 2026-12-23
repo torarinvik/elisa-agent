@@ -1,46 +1,20 @@
 """
-Running a plan for a host that keeps the messages itself: values of its own types, bytes, or objects of another language. The
-kernel knows a message by its number, in the order in which the host got them, those that the plan is given first. The host
-keeps each new message under the next number.
+Running a plan for a host that keeps the messages (`message_host.elisa`).
 """
 include "./executing.elisa.inc"
-include "../public/dispatching.elisa"
+include "../public/message_host.elisa"
 
-# What came of asking an expert.
-enum Asked:
-    # The host kept its answer.
-    Answered
-    # The expert has no answer.
-    Abstained
-    Failed
-
-# What came of asking for an element of a sequence.
-enum Element:
-    Kept
-    # The sequence has no more.
-    End
-    # The message is no sequence.
-    Malformed
-
-effect MessageHost:
-    # Runs the expert at this place among the plan's experts on these messages, and keeps the answer.
-    def invoke(expert: i64, inputs: view[ValueNumber]) -> Asked
-    # Keeps an element of a sequence, counted from nought, as a message of its own.
-    def element(sequence: ValueNumber, place: i64) -> Element
-    # Keeps the sequence that these messages make.
-    def joined(elements: view[ValueNumber]) -> void
-
-# Why a plan gave no message. An expert is the place among the plan's.
+# Why a plan gave no message.
 error HostedError:
     # The numbers of the plan do not belong together.
     Shape
     Calls
     Funds
     Unbound
-    Abstained(expert: i64)
-    Failed(expert: i64)
+    Abstained(expert: ExpertNumber)
+    Failed(expert: ExpertNumber)
     # A message that the plan maps over is no sequence.
-    Sequence(message: i64)
+    Sequence(message: ValueNumber)
 
 module HostedRuns:
     private:
@@ -57,46 +31,55 @@ module HostedRuns:
                 _: run.told[0]
                 error reason: raise refused(reason)
 
-        def messages(run: PlanRun&, first: usize) -> darray[ValueNumber] can[Memory.Allocate, Abort.Panic]:
-            [ValueNumber{number: number} for number in run.told[first:]]
+        # The host's numbers of the messages that the run names from `first` on.
+        def messages(run: PlanRun&, first: usize, numbers: view[ValueNumber]) -> darray[ValueNumber] can[Memory.Allocate, Abort.Panic]:
+            [numbers[number] for number in run.told[first:]]
 
-        def invoked(run: PlanRun&) -> i64 error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
-            expert: i64 = run.told[1]
-            inputs: darray[ValueNumber] = messages(run, 6)
+        def invoked(run: PlanRun&, experts: view[ExpertNumber], numbers: view[ValueNumber]) -> ValueNumber error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+            expert: ExpertNumber = experts[run.told[1]]
+            inputs: darray[ValueNumber] = messages(run, 6, numbers)
             match MessageHost.invoke(expert, inputs[:]):
-                Asked.Answered: 0
+                Asked.Answered(message): message
                 Asked.Abstained: raise HostedError.Abstained(expert)
                 Asked.Failed: raise HostedError.Failed(expert)
 
-        # What is read of the next element, or below nought where there is none.
-        def next_element(run: PlanRun&) -> i64 error[HostedError] can[MessageHost, Abort.Panic]:
-            sequence: i64 = run.told[2]
-            match MessageHost.element(ValueNumber{number: sequence}, run.told[3]):
-                Element.Kept: run.told[4]
-                Element.End: -1
+        # The next element, or null where there is none.
+        def next_element(run: PlanRun&, numbers: view[ValueNumber]) -> ValueNumber? error[HostedError] can[MessageHost, Abort.Panic]:
+            sequence: ValueNumber = numbers[run.told[2]]
+            match MessageHost.element(sequence, run.told[3]):
+                Element.Found(message): message
+                Element.End: null
                 Element.Malformed: raise HostedError.Sequence(sequence)
 
-        def collected(run: PlanRun&) -> i64 can[MessageHost, Memory.Allocate, Abort.Panic]:
-            _ =
-                elements: darray[ValueNumber] = messages(run, 3)
-                MessageHost.joined(elements[:])
-            0
+        def collected(run: PlanRun&, numbers: view[ValueNumber]) -> ValueNumber can[MessageHost, Memory.Allocate, Abort.Panic]:
+            elements: darray[ValueNumber] = messages(run, 3, numbers)
+            MessageHost.joined(elements[:])
 
-        # Does what the run says, which is not that it is done, and gives what came of it.
-        def done(run: PlanRun&, action: i64) -> i64 error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+        # Does what the run says, which is not that it is done, and gives the message that came of it, if one did.
+        def done(run: PlanRun&, experts: view[ExpertNumber], numbers: view[ValueNumber], action: i64) -> ValueNumber? error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
             if action == PlanRuns::Invoke:
-                try invoked(run)
+                try invoked(run, experts, numbers)
             elif action == PlanRuns::Next:
-                try next_element(run)
+                try next_element(run, numbers)
             elif action == PlanRuns::Collect:
-                collected(run)
+                collected(run, numbers)
             else:
                 raise HostedError.Shape
 
+        # What the run is told of a step: what is read of an element, or below nought where there was none.
+        def outcome(run: PlanRun&, action: i64, message: ValueNumber?) -> i64 can[Abort.Panic]:
+            return -1 if message == null
+            run.told[4] if action == PlanRuns::Next else 0
+
     public:
-        # The message that a run opened with `PlanRuns` ends with.
-        def followed(run: mutable PlanRun&) -> ValueNumber error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
-            while action != PlanRuns::Done |run, action: i64 = try told(run, 0, 0)| -> ValueNumber{number: run.told[1]}:
-                action <- |run|
-                    answer: i64 = try done(run, action)
-                    try told(run, answer, 0)
+        # The message that a run opened with `PlanRuns` ends with. The experts are the plan's, by their places in it, and the
+        # host has these messages for its inputs. The run counts messages as they come; `numbers` has the host's of each.
+        def followed(run: mutable PlanRun&, experts: view[ExpertNumber], given: view[ValueNumber]) -> ValueNumber error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+            while action != PlanRuns::Done |run, action: i64 = try told(run, 0, 0), numbers: darray[ValueNumber] = given.clone()| -> numbers[run.told[1]]:
+                action <- |run, numbers|
+                    came: i64 = |numbers|
+                        message: ValueNumber? = try done(run, experts, numbers[:], action)
+                        if message is new:
+                            numbers.push(new)
+                        outcome(run, action, message)
+                    try told(run, came, 0)

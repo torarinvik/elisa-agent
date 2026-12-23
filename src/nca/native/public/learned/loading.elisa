@@ -9,9 +9,9 @@ that of its dearest way is refused.
 
 The program handles `LearnedLoader` to say which of its own experts an object stands for, and which key a value has.
 """
-include "./learned_experts.elisa"
-include "./learned_objects.elisa"
-include "./internal_learned_objects.elisa"
+include "./experts.elisa"
+include "./objects.elisa"
+include "../internal/learned_objects.elisa"
 
 struct LoadedExperts:
     # The expert of each object that was loaded, by its number in the store.

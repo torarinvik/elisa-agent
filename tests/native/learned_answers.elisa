@@ -2,8 +2,8 @@
 Learned experts that a test describes in numbers and texts, kept in a store and loaded from it, and run over cases. A value is
 its numbers and how it is spelled, and values that are spelled alike are equal.
 """
-include "../../src/nca/native/public/learned_keeping.elisa"
-include "../../src/nca/native/public/learned_loading.elisa"
+include "learned/keeping.elisa"
+include "learned/loading.elisa"
 
 # An expert of the host's. The number at each place is a start and how many of the given numbers are above a threshold.
 struct CountingExpert:

@@ -4,8 +4,8 @@ What a program says when learned experts are kept in a store and loaded from it,
 `tree`, `regions`, `partition`, `projection`, `polynomial` and `prototypes`, so whoever reads these entries reads what is kept
 here. An object names the experts that it is made of by their references, and they are kept before it.
 """
-include "./learned_values.elisa"
-include "./package_stores.elisa"
+include "./values.elisa"
+include "../package_stores.elisa"
 
 # What the store has to know of a learned expert and the expert itself does not say.
 struct LearnedDeclaration:

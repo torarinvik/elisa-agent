@@ -1,12 +1,12 @@
 """
 How experts are made of others, and what is learned beside them (THEORY §36), as values that a program makes, reads and hands
-on. `learned_fitting.elisa` learns them from cases, `learned_experts.elisa` adds them to a catalog and runs them, and
-`learned_keeping.elisa` and `learned_loading.elisa` keep them in a store of package objects and bring them back.
+on. `fitting.elisa` learns them from cases, `experts.elisa` adds them to a catalog and runs them, and
+`keeping.elisa` and `loading.elisa` keep them in a store of package objects and bring them back.
 
 The values that experts take and give stay with the program, which handles `LearnedHost` to say what is equal and to make labels,
 numbers, codes and pairs.
 """
-include "./dispatching.elisa"
+include "../dispatching.elisa"
 
 # What equal values share. The host gives the number, and gives it again for as long as it uses what was learned. Which values
 # are equal is the host's to say. Labels are values too, and have keys.
@@ -75,7 +75,10 @@ error LearnedError:
     Twice(key: ValueKey)
     # A node leads to itself, to one before it, to one that has a parent or to none, or asks a feature that there is not.
     Node(place: usize)
-    # Numbers are not finite, cuts do not rise, lengths do not fit the dimension or one another, or there are more products than there may be.
+    # A head has nothing whose answers it could take.
+    Unfed
+    # Numbers are not finite, cuts do not rise, lengths do not fit the dimension or one another, or there are more products
+    # than there may be.
     Numbers
 
 error LearningError:

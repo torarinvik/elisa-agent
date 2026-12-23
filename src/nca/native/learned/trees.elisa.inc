@@ -1,7 +1,7 @@
 """
 Trees of decisions: whether their nodes hang together, and what their dearest way costs.
 """
-include "../public/learned_values.elisa"
+include "../public/learned/values.elisa"
 
 module DecisionTrees:
     public:

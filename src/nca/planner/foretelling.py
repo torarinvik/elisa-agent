@@ -15,6 +15,7 @@ from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Any
 
 from nca import native
 from nca.evidence.explanations import OPEN, Explanations
@@ -138,6 +139,16 @@ class ForecastBatch:
                                      array("d", weights.values()))
         except kernel.ForecastError as error:
             raise ValueError("forecast probabilities must be in [0, 1] and the floor in (0, 1]") from error
+
+    def __getstate__(self) -> dict[str, Any]:
+        return vars(self) | {"_kernel": None, "_kept": bytes(self._kernel.saved(self._kept))}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state, _kernel=native.required("forecasting"))
+        try:
+            self._kept = self._kernel.opened(state["_kept"])
+        except self._kernel.ForecastError as error:
+            raise ValueError("the saved forecasts are damaged") from error
 
     def score(self, episode: Iterable[tuple[Hashable, Hashable | None]]) -> float:
         """Assimilate action/outcome pairs in order and return their total surprise."""
