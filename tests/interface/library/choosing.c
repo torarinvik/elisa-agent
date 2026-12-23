@@ -118,7 +118,41 @@ static void lasting(void) {
     elisa_agent_chooser_close(chooser);
 }
 
+/* The first signal doubts the second action, the other nothing. */
+static int64_t doubt(uintptr_t context, int64_t action, int64_t signal, double *told) {
+    int64_t *asked = (int64_t *)context;
+    if (++*asked > 100) return -1;
+    *told = signal == 0 && action == 1 ? 1 : 0;
+    return 0;
+}
+
+static void allowed(void) {
+    const double terms[6] = {0.25, 1, 0.05, 0.5, 0.25, 1}, offers[15] = {1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 9, 0, 0, 0.9, 0};
+    double worths[2], shares[2], left[2], trust[2];
+    uintptr_t allowance;
+    int64_t asked = 0, place;
+    ANSWERS(SHAPE, elisa_agent_allowance_open(terms, 5, 2, &allowance, 1));
+    ANSWERS(0, elisa_agent_allowance_open(ALL(terms), 2, &allowance, 1));
+#define PROPOSE(LIMIT) elisa_agent_allowance_propose(allowance, ALL(offers), 1, LIMIT, (uintptr_t)doubt, (uintptr_t)&asked, &place, 1, ALL(worths), ALL(shares))
+    ANSWERS(0, PROPOSE(0.5));
+    REQUIRE(asked == 4 && place == 1 && worths[0] == 0.5 && worths[1] == 0.5 && shares[0] == 1 && shares[1] == 0);
+    ANSWERS(0, elisa_agent_allowance_commit(allowance, worths[1]));
+    ANSWERS(200, elisa_agent_allowance_commit(allowance, worths[1]));
+    ANSWERS(0, elisa_agent_allowance_pay(allowance, worths[1], worths[0], ALL(shares), 1.5));
+    ANSWERS(0, elisa_agent_allowance_state(allowance, ALL(left), ALL(trust)));
+    REQUIRE(left[0] == 0 && left[1] == 0.5 && trust[0] == 1 && trust[1] == 1);
+    /* What is left does not cover the second any more. */
+    ANSWERS(0, PROPOSE(0.5));
+    REQUIRE(place == 0 && worths[1] == 0);
+    ANSWERS(0, PROPOSE(-1));
+    REQUIRE(place == -1);
+    asked = 100;
+    ANSWERS(202, PROPOSE(0.5));
+    elisa_agent_allowance_close(allowance);
+}
+
 int main(void) {
+    allowed();
     lasting();
     routed();
     explored();

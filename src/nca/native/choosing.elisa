@@ -3,9 +3,8 @@ Choosing for Python: keys and chances, the allowance for exploring, the experts 
 remembered of each. Experts, actions and things are numbers here, whose names Python keeps.
 """
 include "./choosing/keys.elisa.inc"
-include "./choosing/allowances.elisa.inc"
+include "./choosing/python_offers.elisa.inc"
 include "./choosing/waiting.elisa.inc"
-include "./choosing/tallies.elisa.inc"
 
 struct KeptKeys:
     memory: owned region
@@ -40,6 +39,8 @@ error ChoosingError:
     Shape
     # A proposal gives up more than the allowance covers.
     Allowance
+    # Python has the error to raise.
+    Raised
 
 module ChoosingRows:
     public:
@@ -84,10 +85,41 @@ def worthiest(rows: view[f64], opportunities: f64, risk_limit: f64) -> i64 error
     offers: darray[ActionOffer] = try ChoosingRows::offers(rows)
     Allowances::worthiest(offers[:], opportunities, risk_limit)
 
-def propose(kept: KeptAllowance&, rows: view[f64], signals: view[f64], opportunities: f64, risk_limit: f64) -> ActionChoice error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+def signals_of(kept: KeptAllowance&, signals: py::Object) -> i64 error[ChoosingError]:
+    raise ChoosingError.Shape if PyTuple_Size(signals).i64() != kept.state.trust.count.i64()
+    PyTuple_Size(signals).i64()
+
+# Of actions by their names and the rows of their terms.
+def propose(kept: KeptAllowance&, actions: py::Object, rows: view[f64], signals: py::Object, opportunities: f64, risk_limit: f64) -> ActionChoice error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
     offers: darray[ActionOffer] = try ChoosingRows::offers(rows)
-    raise ChoosingError.Shape if signals.len != offers.count * kept.state.trust.count
-    Allowances::proposed(&kept.state, offers[:], signals, opportunities, risk_limit)
+    raise ChoosingError.Shape if offers.count.i64() != PyList_Size(actions).i64()
+    count: i64 = try signals_of(kept, signals)
+    can SignalCaller with NamedSignals(signals, actions):
+        catch AskedChoices::signalled(offers[:], count, risk_limit):
+            said: return Allowances::proposed(&kept.state, offers[:], said[:], opportunities, risk_limit)
+            error _: raise ChoosingError.Raised
+
+def read_offers(offers: py::Object, names: py::Object) -> darray[ActionOffer] error[ChoosingError] can[Memory.Allocate]:
+    catch PythonOffers::read(offers, names):
+        read: read
+        error _: raise ChoosingError.Raised
+
+# Of a list of offers whose parts have these names.
+def propose_offers(kept: KeptAllowance&, offers: py::Object, names: py::Object, signals: py::Object, opportunities: f64, risk_limit: f64) -> ActionChoice error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    read: darray[ActionOffer] = try read_offers(offers, names)
+    count: i64 = try signals_of(kept, signals)
+    can SignalCaller with OfferSignals(signals, offers, names):
+        catch AskedChoices::signalled(read[:], count, risk_limit):
+            said: return Allowances::proposed(&kept.state, read[:], said[:], opportunities, risk_limit)
+            error _: raise ChoosingError.Raised
+
+def worthiest_offer(offers: py::Object, names: py::Object, opportunities: f64, risk_limit: f64) -> i64 error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    read: darray[ActionOffer] = try read_offers(offers, names)
+    Allowances::worthiest(read[:], opportunities, risk_limit)
+
+# The places of the offers within the limit on risk.
+def permitted_offers(offers: py::Object, names: py::Object, risk_limit: f64) -> darray[i64] error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    [place.i64() for place, offer in (try read_offers(offers, names)).enumerate() if offer.risk <= risk_limit]
 
 def covers(kept: KeptAllowance&, gap: f64) -> bool:
     Allowances::covers(&kept.state, gap)
@@ -183,20 +215,31 @@ def open_practice() -> KeptPractice can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
     KeptPractice{memory: move memory, state: PracticeBooks::empty()}
 
-def begin_turn(kept: mutable KeptPractice&, back: i64) -> bool:
-    PracticeBooks::begun(&kept.state, back)
-
 def practice_turn(kept: KeptPractice&) -> i64:
     kept.state.turn
 
-def neglected(kept: KeptPractice&, numbers: view[i64]) -> usize can[Abort.Panic]:
-    PracticeBooks::neglected(&kept.state, numbers)
+def item_numbers(caller: py::Object, back: i64) -> darray[i64] error[ChoosingError] can[Memory.Allocate]:
+    catch PythonOffers::numbers(caller):
+        numbers:
+            raise ChoosingError.Shape if numbers.count == 0 or back < 1
+            numbers
+        error _: raise ChoosingError.Raised
 
-def fastest(speeds: view[f64], costs: view[f64]) -> usize can[Abort.Panic]:
-    PracticeBooks::fastest(speeds, costs)
+# The place of the thing to practise next, whose speeds the caller says.
+def practise(kept: mutable KeptPractice&, back: i64, caller: py::Object) -> i64 error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    numbers: darray[i64] = try item_numbers(caller, back)
+    can PracticeCaller with AskedPractice(caller):
+        catch AskedChoices::practised(&kept.state, back, numbers[:]):
+            place: return place
+            error _: raise ChoosingError.Raised
 
-def practised(kept: mutable KeptPractice&, number: i64) -> void can[Memory.Allocate, Abort.Panic]:
-    PracticeBooks::practised(&kept.state, number)
+# The same where the speeds are those of scores, which a dictionary numbers.
+def practise_scored(kept: mutable KeptPractice&, back: i64, caller: py::Object, scores: KeptScores&, scored: py::Object) -> i64 error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    numbers: darray[i64] = try item_numbers(caller, back)
+    can PracticeCaller with ScoredPractice(caller, &scores.state, scored):
+        catch AskedChoices::practised(&kept.state, back, numbers[:]):
+            place: return place
+            error _: raise ChoosingError.Raised
 
 export pymodule choosing:
     class Keys = KeptKeys
@@ -215,6 +258,9 @@ export pymodule choosing:
     fn offer_worth
     fn worthiest
     fn propose
+    fn propose_offers
+    fn worthiest_offer
+    fn permitted_offers
     fn covers
     fn commit
     fn pay_signals
@@ -240,8 +286,6 @@ export pymodule choosing:
     fn note_score
     fn progress
     fn open_practice
-    fn begin_turn
     fn practice_turn
-    fn neglected
-    fn fastest
-    fn practised
+    fn practise
+    fn practise_scored

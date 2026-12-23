@@ -12,7 +12,7 @@ from collections.abc import Callable, Hashable, Iterable
 
 from nca.abi import Request
 from nca.exploring.hypotheses import Changed, Hypotheses, Maker
-from nca.exploring.worth import Offer, Weighing
+from nca.exploring.worth import Weighing
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion
 
@@ -63,29 +63,8 @@ class Wondering:
         foretold = self.hypotheses.foretold(wanted)
         if not foretold:
             return Opinion()
-        test = self._worth_making(memory, wanted, max(foretold.values()))
-        if test is None:
+        found = self.hypotheses.worth_making(wanted, self.tests(memory), max(foretold.values()), self.weighing, price=self.price, risk=self.risk)
+        if found is None:
             return Opinion(list(foretold.values()), list(foretold))
-        self._asked = (test, self.asking(test))
+        self._asked = found[0], self.asking(found[0])
         return Opinion([*foretold.values(), 1.0], [*foretold, self._asked[1]])
-
-    def _worth_making(self, memory: WorkingMemory, wanted: Hashable, now: float) -> Hashable | None:
-        """The test worth most where it is worth more than answering now."""
-        tests = list(self.tests(memory))
-        chosen = self.weighing.choose([Offer(_ANSWER, usefulness=now), *(
-            self._offer(test, now, gain) for test, gain in zip(tests, self.hypotheses.gains(wanted, tests), strict=True) if gain >= 0.0)])
-        return None if chosen is None or chosen.name is _ANSWER else chosen.name
-
-    def _offer(self, test: Hashable, now: float, gain: float) -> Offer:
-        """A test as an offer, with what the host says of its price and its risk."""
-        chance, harm = (0.0, 0.0) if self.risk is None else self.risk(test)
-        return Offer(test, usefulness=now, knowledge=gain, cost=self.price(test) if callable(self.price) else self.price,
-                     risk=chance, harm=harm)
-
-
-class _Answer:
-    def __repr__(self) -> str:
-        return "ANSWER"
-
-
-_ANSWER = _Answer()

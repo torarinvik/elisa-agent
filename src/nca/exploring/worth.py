@@ -7,8 +7,7 @@ it is expected to add to each later opportunity, its cost and its risk, in one u
 """
 from __future__ import annotations
 
-from array import array
-from collections.abc import Hashable, Iterable, Sequence
+from collections.abc import Hashable, Iterable
 from dataclasses import dataclass
 from functools import cache
 from math import isfinite
@@ -17,11 +16,17 @@ from types import ModuleType
 from nca import native
 
 
+PARTS = "usefulness", "knowledge", "cost", "risk", "harm", "name"
+"""The parts of an offer, in the order in which the kernel knows them."""
+UNSOUND = {"Infinite": "an offer is made in finite amounts",
+           "Unsound": "knowledge, cost and harm are not negative, and risk is a chance"}
+"""What is said of an offer that nobody can make, by the kernel's reasons."""
+
+
 @cache
 def kernel() -> ModuleType:
-    """The compiled functions of choosing and exploring, or the same ones in Python."""
-    from nca.exploring import reference
-    return native.load("choosing") or reference
+    """The compiled functions of choosing and exploring."""
+    return native.required("choosing")
 
 
 @dataclass(frozen=True)
@@ -38,9 +43,9 @@ class Offer:
 
     def __post_init__(self) -> None:
         if not all(isfinite(amount) for amount in (self.usefulness, self.knowledge, self.cost, self.harm)):
-            raise ValueError("an offer is made in finite amounts")
+            raise ValueError(UNSOUND["Infinite"])
         if self.knowledge < 0.0 or self.cost < 0.0 or self.harm < 0.0 or not 0.0 <= self.risk <= 1.0:
-            raise ValueError("knowledge, cost and harm are not negative, and risk is a chance")
+            raise ValueError(UNSOUND["Unsound"])
 
 
 @dataclass(frozen=True)
@@ -57,23 +62,15 @@ class Weighing:
 
     def worth(self, offer: Offer) -> float:
         """``u + N·g − c − ρ·h``."""
-        return kernel().offer_worth(*_terms(offer), self.opportunities)
+        return kernel().offer_worth(offer.usefulness, offer.knowledge, offer.cost, offer.risk, offer.harm, self.opportunities)
 
     def permitted(self, offers: Iterable[Offer]) -> list[Offer]:
         """The offers within the limit on risk, in the order given."""
-        return [offer for offer in offers if offer.risk <= self.risk_limit]
+        offers = list(offers)
+        return list(map(offers.__getitem__, kernel().permitted_offers(offers, PARTS, self.risk_limit)))
 
     def choose(self, offers: Iterable[Offer]) -> Offer | None:
         """The permitted offer of greatest worth, the first of those that tie; nothing where none is permitted."""
         offers = list(offers)
-        place = kernel().worthiest(rows(offers), self.opportunities, self.risk_limit)
+        place = kernel().worthiest_offer(offers, PARTS, self.opportunities, self.risk_limit)
         return None if place < 0 else offers[place]
-
-
-def _terms(offer: Offer) -> tuple[float, float, float, float, float]:
-    return offer.usefulness, offer.knowledge, offer.cost, offer.risk, offer.harm
-
-
-def rows(offers: Sequence[Offer]) -> array[float]:
-    """The five terms of each offer, one offer after another."""
-    return array("d", [term for offer in offers for term in _terms(offer)])

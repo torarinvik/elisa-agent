@@ -25,6 +25,8 @@ struct HypothesisBook:
     refuting: mutable darray[i64] @memory
     # Tests that are not to be asked for again.
     refused: mutable NumberMap @memory
+    # The address of the entry that is kept next.
+    following: mutable i64
 
 module Hypotheses:
     private:
@@ -102,7 +104,7 @@ module Hypotheses:
     public:
         def opened() -> HypothesisBook can[Memory.Allocate]:
             region memory(4096)
-            HypothesisBook{memory: move memory, tests: [], outcomes: [], places: NumberMaps::empty(), spoken: Rows::empty(), foretold: Rows::empty(), said: NumberMaps::empty(), refuting: [], refused: NumberMaps::empty()}
+            HypothesisBook{memory: move memory, tests: [], outcomes: [], places: NumberMaps::empty(), spoken: Rows::empty(), foretold: Rows::empty(), said: NumberMaps::empty(), refuting: [], refused: NumberMaps::empty(), following: 0}
 
         # What a test showed, or -1.
         def shown_outcome(book: HypothesisBook&, test: i64) -> i64 can[Abort.Panic]:

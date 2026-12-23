@@ -17,6 +17,7 @@ from nca import native
 from nca.evidence.experiments import expected_test_gain
 from nca.exploring import hypotheses, wondering
 from nca.exploring.hypotheses import Changed
+from nca.exploring.worth import Weighing
 
 pytestmark = pytest.mark.skipif(native.load("hypotheses") is None, reason="needs the native hypotheses kernel")
 HERE = Path(__file__).parent
@@ -97,7 +98,7 @@ def nested(depth: int) -> tuple[Hashable, ...]:
 @pytest.mark.parametrize("named", (False, True))
 @pytest.mark.parametrize("value", (
     "\"\\/\x00\x1f\x7f\b\t\n\f\r \u2028 \u00e9\u6f22\U0001f600", "", 0, -1, 2**63 - 1, -2**63, 2**63, -2**200, 0.0, -0.0, 1e16, 1e22, 1e-7,
-    5e-324, 1.7976931348623157e308, .1, True, False, None, (), ((1, (2.5, "x")), None), nested(200),
+    5e-324, 1.7976931348623157e308, .1, True, False, None, (), ((1, (2.5, "x")), None), nested(100),
     math.nan, (math.inf,), "\ud800", ("a", "\udfff"), b"bytes", frozenset(), 2j, HERE, (1, HERE)), ids=lambda value: ascii(value)[:30])
 def test_every_value_is_kept_or_refused_as_by_the_reference(value: Hashable, named: bool) -> None:
     assert entry(hypotheses, value, named) == entry(reference, value, named)
@@ -107,7 +108,62 @@ def test_tuples_deeper_than_a_reader_could_go_are_refused() -> None:
     deep: tuple[Hashable, ...] = ()
     for _ in range(5000):
         deep = (deep,)
-    assert entry(hypotheses, deep, named=False) is entry(hypotheses, deep, named=True) is RecursionError
+    # The reader of canonical JSON follows 256 levels, of which each tuple takes two.
+    for tuples in (deep, nested(200)):
+        assert entry(hypotheses, tuples, named=False) is entry(hypotheses, tuples, named=True) is RecursionError
+
+
+def drawn(source: random.Random, depth: int = 3) -> Hashable:
+    if depth and source.random() < .4:
+        return tuple(drawn(source, depth - 1) for _ in range(source.randrange(4)))
+    return source.choice(("", "a\u00e9\n\\\"", "\U0001f600", 0, 1, -1, 10**17, -10**18, 2**63, -2**70, 1.0, -0.0, 1e300, 5e-324, True, False, None))
+
+
+def test_every_kind_of_value_is_read_back_as_it_was() -> None:
+    for seed in range(3000):
+        source, store = random.Random(seed), Entries()
+        book: Any = hypotheses.Hypotheses(store)  # type: ignore[arg-type]
+        book.propose(str(drawn(source)), {drawn(source): drawn(source) for _ in range(source.randrange(5))})
+        book.show(drawn(source), drawn(source))
+        again, old = hypotheses.Hypotheses(store), reference.Hypotheses(store)  # type: ignore[arg-type]
+        assert repr(dict(again.shown)) == repr(dict(book.shown)) and repr(dict(again.proposed)) == repr(dict(book.proposed)), seed
+        # Of outcomes that are equal the book gives the first.
+        assert dict(book.shown) == old.shown and dict(book.proposed) == old.proposed, seed
+
+
+@pytest.mark.parametrize("encoded", (
+    b"", b"{}", b"[]", b'{"kind":"other"}', b'{"kind":"shown","test":1}', b'{"kind":"shown","outcome":[1],"test":1}', b'{"kind": "shown"}',
+    b'{"kind":"proposed","name":1,"rule":[]}', b'{"kind":"proposed","name":"one","rule":[[1]]}', b'{"kind":"proposed","name":"one","rule":{}}',
+    b'{"kind":"proposed","name":"one","rule":[[{"$tuple":1},2]]}', b'{"kind":"proposed","name":"one","rule":[[{"other":[]},2]]}',
+    b'{"kind":"proposed","name":"one","rule":[[{"$tuple":[],"more":1},2]]}'), ids=bytes.decode)
+def test_an_entry_of_no_hypothesis_is_refused(encoded: bytes) -> None:
+    store = Entries()
+    store.entries = [(0, encoded)]
+    with pytest.raises(ValueError, match="no hypothesis"):
+        hypotheses.Hypotheses(store)  # type: ignore[arg-type]
+
+
+def test_what_cannot_be_kept_changes_nothing() -> None:
+    class Full(Entries):
+        def write(self, entries: list[Any], clock: object) -> None:
+            if len(self.entries) == 2:
+                raise OSError("full")
+            super().write(entries, clock)
+    store = Full()
+    book: Any = hypotheses.Hypotheses(store)  # type: ignore[arg-type]
+    assert book.wonder(lambda shown: iter([("one", {1: 2}), ["two", {1: 3}], ("one", {1: 4})])) == ["one", "two"]
+    for keep in (lambda: book.show(5, 6), lambda: book.propose("three", {1: 5}), lambda: book.wonder(lambda shown: [("three", {1: 5})])):
+        with pytest.raises(OSError, match="full"):
+            keep()
+    assert dict(book.shown) == {} and dict(book.proposed) == {"one": {1: 2}, "two": {1: 3}} and [address for address, _ in store.entries] == [0, 1]
+    for made in ([("four",)], [("four", {}, 1)]):
+        with pytest.raises(ValueError, match="a name and a rule"):
+            book.wonder(lambda shown, made=made: made)
+    for wrong in ([4], [("four", 4)], 4):
+        with pytest.raises((TypeError, AttributeError)):
+            book.wonder(lambda shown, wrong=wrong: wrong)
+    with pytest.raises(TypeError):
+        book.show([], 1)
 
 
 def test_tests_are_worth_what_the_reference_says() -> None:
@@ -116,7 +172,10 @@ def test_tests_are_worth_what_the_reference_says() -> None:
         source = random.Random(seed)
         tests, answers = range(source.randint(1, 6)), "abc"[:source.randint(2, 3)]
         rules = [{test: source.choice(answers) for test in tests if source.random() < .95} for _ in range(source.randint(1, 9))]
-        price, shown = source.choice((0.0, .1, .013)), [(source.choice(tests), source.choice(answers))] if source.random() < .3 else []
+        limit, risks = source.random(), [(source.random(), source.choice((0.0, .1))) for _ in tests]
+        risk = (lambda test, risks=risks: risks[test]) if source.random() < .5 else None
+        prices = [source.choice((0.0, .1, .013)) for _ in tests]
+        price, shown = source.choice((.1, prices.__getitem__)), [(source.choice(tests), source.choice(answers))] if source.random() < .3 else []
         concepts: list[Any] = []
         for module, books in ((wondering, hypotheses), (reference, reference)):
             book = books.Hypotheses(Entries())
@@ -124,13 +183,16 @@ def test_tests_are_worth_what_the_reference_says() -> None:
                 book.propose(str(name), rule)
             for test, outcome in shown:
                 book.show(test, outcome)
-            concepts.append(module.Wondering(book, lambda _: 0, lambda _: tests, lambda test: SimpleNamespace(type_id=test), price=price))
+            concepts.append(module.Wondering(book, lambda _: 0, lambda _: tests, lambda test: SimpleNamespace(type_id=test), price=price,
+                                             risk=risk, weighing=Weighing(1.0, limit)))
         memory: Any = SimpleNamespace(scratch=())
         found, right = (concept.think(memory) for concept in concepts)
         assert found.chances == right.chances, seed
         if (asked := [getattr(one, "type_id", one) for one in found.hypotheses or ()]) != [getattr(one, "type_id", one) for one in right.hypotheses or ()]:
             # Equal gains, which rounding set apart in the reference.
-            assert abs(gain(rules, dict(shown), asked[-1]) - gain(rules, dict(shown), right.hypotheses[-1].type_id)) < 1e-12, seed
+            worths = [gain(rules, dict(shown), test) - (price if isinstance(price, float) else price(test)) - (0.0 if risk is None else math.prod(risk(test)))
+                      for test in (asked[-1], right.hypotheses[-1].type_id)]
+            assert abs(worths[0] - worths[1]) < 1e-12, seed
         chosen += concepts[0]._asked is not None
     assert chosen > 200
 
@@ -141,6 +203,25 @@ def gain(rules: list[dict[int, str]], shown: dict[int, str], test: int) -> float
     outcomes = sorted({rule[test] for rule in left})
     return expected_test_gain([1 / len(left)] * len(left), [[float(rule[test] == outcome) for outcome in outcomes] for rule in left],
                               lambda belief: max(sum(share for share, rule in zip(belief, left, strict=True) if rule[0] == answer) for answer in "abc"), 1, 0.0)
+
+
+def test_terms_that_no_test_can_have_are_refused() -> None:
+    book = hypotheses.Hypotheses(Entries())  # type: ignore[arg-type]
+    book.propose("one", {0: "a", 1: "a"})
+    book.propose("other", {0: "b", 1: "b"})
+    assert book.worth_making(0, iter([0, 1]), .5, Weighing()) == (0,)
+    assert book.worth_making(0, [0, 1], .5, Weighing(), price=.5) is None
+    assert book.worth_making(0, [0, 1], .5, Weighing(1.0, .1), risk=lambda test: (test == 0, 0.0)) == (1,)
+    for price, risk, said in ((math.nan, (0.0, 0.0), "finite"), (0.0, (0.0, math.inf), "finite"), (-1.0, (0.0, 0.0), "chance"),
+                              (0.0, (1.5, 0.0), "chance"), (0.0, (0.0,), "a chance and a harm")):
+        with pytest.raises(ValueError, match=said):
+            book.worth_making(0, [0], .5, Weighing(), price=price, risk=lambda _, risk=risk: risk)  # type: ignore[misc]
+    with pytest.raises(LookupError, match="dear"):
+        book.worth_making(0, [0], .5, Weighing(), price=_dear)
+
+
+def _dear(_: Hashable) -> float:
+    raise LookupError("dear")
 
 
 def test_a_test_refused_is_not_worth_making_again() -> None:

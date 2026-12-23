@@ -27,6 +27,7 @@ the score of a turn. Things are numbers from nought, and best near one another, 
 """
 include "../../choosing/chooser.elisa.inc"
 include "../handles.elisa.inc"
+include "./exploring.elisa.inc"
 
 struct HostChooser:
     memory: owned region
