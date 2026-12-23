@@ -252,7 +252,7 @@ approximates the benefit before other observations arrive.
 | [§36 Acquiring experts](theory/evidence/36-acquisition.md) | `Acquire` | `evidence.hotspots`, `evidence.acquire`, `evidence.Acquisition` |
 | [§37 Calibration by groups of inputs](theory/reliability/37-grouped-calibration.md) | `Grouped` | `evidence.grouped.Grouped`, `evidence.grouped.fit_groups` |
 | [§38 In-situ audits](theory/reliability/38-in-situ-audits.md) | `Sampling` | `runtime.Invocation`, `RiskLedger.invocations`, `evidence.sample_invocations`, `evidence.audit_invocations`, `Escalating.answering` |
-| [§39 Answering over alternatives](theory/reliability/39-alternatives.md) | `Alternatives` | `evidence.alternatives.answer_over_alternatives`, `evidence.alternatives.Choice`, `evidence.alternatives.Tabled`, `evidence.alternatives.fit_table` |
+| [§39 Answering over alternatives](theory/reliability/39-alternatives.md) | `Alternatives` | `RankedAlternatives`, `AlternativeAnswers` in `native/public/alternative_answers.elisa`; `evidence.alternatives.answer_over_alternatives`, `evidence.alternatives.Choice`, `evidence.alternatives.Tabled`, `evidence.alternatives.fit_table` |
 | [§40 Audits by agreement](theory/reliability/40-agreement-audits.md) | `Agreement` | `evidence.cross_audit` |
 | [§41 Verification](theory/reliability/41-verification.md) | `Verification` | `evidence.verification.answer_verified`, `evidence.verification.verified_bound`, `evidence.verification.verifier_rates` |
 
@@ -758,6 +758,7 @@ are internal: they move and change without notice, and no package includes them.
   `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back,
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
+  `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives support,
   `causal_structures.elisa`, causal structures weighed by the rows seen, which go to bytes,
   `competing_explanations.elisa`, explanations weighed by the evidence, whose weights and history go to bytes,
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came,

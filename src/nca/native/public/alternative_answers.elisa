@@ -1,0 +1,167 @@
+"""
+Answering over alternatives (THEORY §39). An expert that ranks several outputs for a case is right with its first one in some
+kinds of case and with its second in others. `RankedAlternatives` tells from labelled cases, for each kind or stratum and each
+rank, a lower bound on how often that alternative is right, all of them holding together but for a small chance.
+
+`AlternativeAnswers` then follows every alternative of a case to an answer. Alternatives that lead to the same answer support
+it together, and the best supported answer is given if its risk is small enough. The program says in a handler for
+`AlternativeWork` what its expert offers and what the rest of the work makes of it. `AlternativeImages` keeps the rates as bytes.
+"""
+include "./internal_keeping.elisa"
+include "./internal_certification.elisa"
+
+error AlternativeError:
+    # The tables do not belong together, or a stratum, a rank or an answer is out of range.
+    Shape
+    # A level or a rate is not a probability.
+    Setting
+    # The program could not follow the alternatives.
+    Unfollowed
+    # These are not the bytes of rates, or not all of them, or some have changed.
+    Damaged
+
+struct RankedRates:
+    ranks: i64
+    # For each stratum one rate for each rank, or -1 where an alternative is not to be followed.
+    rates: darray[f64]
+
+# What an expert offers for a case.
+struct OfferedAlternatives:
+    stratum: i64
+    alternatives: i64
+    # What the case was charged before it had alternatives, or null where nothing bounds the risk.
+    charge: f64?
+
+struct Alternative:
+    case: i64
+    rank: i64
+
+struct FollowedAlternative:
+    # The program's number of the answer, from nought on. Alike answers have one number.
+    answer: i64
+    # What the way to it was charged, or null where nothing bounds the risk.
+    charge: f64?
+
+struct SupportedAnswer:
+    # Null where the bound is above the limit.
+    answer: i64?
+    # A bound on the chance that the best supported answer is wrong.
+    bound: f64
+    # How many alternatives were followed.
+    alternatives: i64
+
+effect AlternativeWork:
+    def offered(case: i64) -> OfferedAlternatives
+    # Follow alternatives of many cases at once, and write what became of each. False where that fails.
+    def followed(alternatives: view[Alternative], found: mutable view[FollowedAlternative]) -> bool
+
+module RankedAlternatives:
+    public:
+        # The rates of the first `ranks` alternatives in each stratum. `strata` has a number from nought on for each labelled
+        # case, and `right` says for each case and then each rank whether that alternative was right. All bounds hold together
+        # with a chance of at least 1 - `level`.
+        def fitted(strata: view[i64], right: view[bool], ranks: i64, level: f64) -> RankedRates error[AlternativeError] can[Memory.Allocate, Abort.Panic]:
+            raise AlternativeError.Shape if ranks < 1 or strata.len == 0
+            flags: darray[u8] = [1.u8() if was_right else 0.u8() for was_right in right]
+            catch AnswerChoices::tabled(strata, flags[:], ranks.usize(), level):
+                rates: RankedRates{ranks: ranks, rates: rates}
+                error reason: raise reason_of(reason)
+
+        # Rates known from elsewhere, for each stratum and then each rank, or -1 for none.
+        def stated(rates: view[f64], ranks: i64) -> RankedRates error[AlternativeError] can[Memory.Allocate, Abort.Panic]:
+            raise AlternativeError.Shape if ranks < 1 or rates.len.i64() % ranks != 0
+            raise AlternativeError.Setting if any rate in rates where not (rate == -1.0 or (rate >= 0.0 and rate <= 1.0))
+            RankedRates{ranks: ranks, rates: rates.clone()}
+
+        # The rate of an alternative, or null where none is known.
+        def rate(table: RankedRates&, stratum: i64, rank: i64) -> f64? can[Abort.Panic]:
+            return null if stratum < 0 or stratum >= table.rates.count.i64() / table.ranks or rank < 0 or rank >= table.ranks
+            found: f64 = table.rates[stratum * table.ranks + rank]
+            return null if found < 0.0
+            found
+
+    private:
+        def reason_of(reason: EvidenceError) -> AlternativeError:
+            match reason:
+                EvidenceError.Shape: AlternativeError.Shape
+                EvidenceError.Setting: AlternativeError.Setting
+
+module AlternativeAnswers:
+    public:
+        # The best supported answer to each of the cases numbered from nought on, where its bound is at most `limit`.
+        def answered(table: RankedRates&, cases: i64, limit: f64) -> darray[SupportedAnswer] error[AlternativeError] can[AlternativeWork, Memory.Allocate, Abort.Panic]:
+            raise AlternativeError.Shape if cases < 0
+            raise AlternativeError.Setting if limit - limit != 0.0
+            offers: Offers = offers_of(table, cases)
+            answers, charges =
+                found: darray[FollowedAlternative] = try outcomes(offers.alternatives[:])
+                ([row.answer for row in found], [charge_of(row.charge) for row in found])
+            catch AnswerChoices::over_alternatives(offers.ends[:], answers[:], offers.rates[:], charges[:], offers.charges[:], limit):
+                chosen: [SupportedAnswer{answer: number_of(row.answer), bound: row.bound, alternatives: row.alternatives} for row in chosen]
+                error _: raise AlternativeError.Shape
+
+    private:
+        struct Offers:
+            alternatives: mutable darray[Alternative]
+            rates: mutable darray[f64]
+            # Where the alternatives of each case end, and what each was charged before.
+            ends: mutable darray[i64]
+            charges: mutable darray[f64]
+
+        # A negative charge is one that nothing bounds.
+        def charge_of(charge: f64?) -> f64:
+            get charge else -1.0
+
+        def number_of(answer: i64) -> i64?:
+            return null if answer < 0
+            answer
+
+        # The alternatives that have a rate, case after case.
+        def offers_of(table: RankedRates&, cases: i64) -> Offers can[AlternativeWork, Memory.Allocate, Abort.Panic]:
+            for case in 0..<cases |offers: Offers = Offers{alternatives: [], rates: [], ends: [], charges: []}| -> offers:
+                offered: OfferedAlternatives = AlternativeWork.offered(case)
+                for rank in 0..<(offered.alternatives if offered.alternatives < table.ranks else table.ranks) |offers|:
+                    known: f64? = RankedAlternatives::rate(table, offered.stratum, rank)
+                    if known is rate:
+                        offers.alternatives.push(Alternative{case: case, rank: rank})
+                        offers.rates.push(rate)
+                offers.ends.push(offers.alternatives.count.i64())
+                offers.charges.push(charge_of(offered.charge))
+
+        def outcomes(alternatives: view[Alternative]) -> darray[FollowedAlternative] error[AlternativeError] can[AlternativeWork, Memory.Allocate, Abort.Panic]:
+            found: mutable darray[FollowedAlternative] = [FollowedAlternative{answer: -1, charge: null} for _ in alternatives]
+            raise AlternativeError.Unfollowed if alternatives.len > 0 and not AlternativeWork.followed(alternatives, found[:])
+            raise AlternativeError.Shape if any row in found where row.answer < 0
+            found
+
+"""
+Rates as bytes.
+"""
+module AlternativeImages:
+    public:
+        def saved(table: RankedRates&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            head: i64[2] = [Format, table.ranks]
+            LearnerBytes::sealed(KeptNumbers::written(LearnerBytes::with_numbers([], head[:]), table.rates[:]))
+
+        def opened(image: view[u8]) -> RankedRates error[AlternativeError] can[Memory.Allocate, Abort.Panic]:
+            catch table_of(image):
+                table:
+                    catch RankedAlternatives::stated(table.rates[:], table.ranks):
+                        whole: whole
+                        error _: raise AlternativeError.Damaged
+                error _: raise AlternativeError.Damaged
+
+    private:
+        # "RANKING" with the format's number.
+        const Format: i64 = 0x01474E494B4E4152
+
+        def table_of(image: view[u8]) -> RankedRates error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            table, stop =
+                place: mutable usize = 0
+                head: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                raise SavedLearnerError.Damaged if head.count != 2 or head[0] != Format
+                rates: darray[f64] = try KeptNumbers::at(LearnerBytes::body(image), &place)
+                (RankedRates{ranks: head[1], rates: rates}, place)
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len
+            table
