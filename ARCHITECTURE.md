@@ -1306,7 +1306,15 @@ again and of other libraries. A kept `RoutePlanner` answers them with
   error rates every plan worth its cost, or the cheapest within an error
   bound;
 - `subset_prices`, the cheapest cost of one request for each row of a mask
-  that tells which of its inputs are there.
+  that tells which of its inputs are there;
+- `offers`, what the modules can be asked given each row of evidence, a list
+  of types: a module, the type it would give and the evidence it would take.
+
+With `called`, a request of `RouteRequests` names the module that its plan must
+call, as `bound_route` does for one. `RequestTemplates.candidates` reads the
+offers for its messages as they are found
+([`offers.elisa.inc`](src/nca/native/planner/offers.elisa.inc)), and
+`RequestTemplates.offers` gives them for many rows of evidence.
 
 ```python
 from nca.planner import RoutePlanner, RouteRequests
@@ -2622,6 +2630,7 @@ Of five samples each on 23 December 2026, on a busy machine:
 | changing inputs | `planning:shallow_routes` | 7.2–8.2% | 3.19 ms |
 | shortest prefixes | `planning:stable_routes` | 2.6–3.6% | 39.6 ms |
 | required inputs | `planning:required_arguments` | 1.2–1.9% | 24.3 ms |
+| requests that evidence allows | `planning:offers` | 2.7–3.5% | 11.4 ms |
 | generated types | `planning:generated_types` | 5.4–9.0% | 0.36 ms |
 | changing map sources | `planning:source_batch` | 6.8–7.8% | 2.03 ms |
 | words for native experts | `planning:indexed_source_batch` | 5.8–6.5% | 0.18 ms |
@@ -2631,7 +2640,9 @@ These meet 10% and not all of them 1%: writing the requests as text and
 installing a library are Python's part. A single request costs a crossing and a
 Python plan. `planning:single` spends 51% outside Elisa of 0.35 ms,
 `planning:changing_sources` 81–90% of 0.04 ms, and decoding every plan of a
-batch 51% (`planning:decoded_installation`).
+batch 51% (`planning:decoded_installation`). `bound_route` takes 2 to 5 µs with
+an index that is kept, as `Kernel` keeps one for providers without slots, and 12
+to 21 µs without.
 
 Run `python benchmarks/episode_cpu.py --workloads 'route risk' --cpu-budget 10`
 to check route charging. The charge control
@@ -4232,7 +4243,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
 | `forecasting.elisa` | `planner.foretelling.ForecastBatch`: sealed fixed-share scoring for complete episodes |
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
-| `planner.elisa` | `planner.route_planner.RoutePlanner`: shallow, stable, cheapest and undominated routes, one at a time or in batches, gaps, connectors and calls of a named module over a growing library; `planner.graph_witness.MapPlanner`: plans for `episodes.elisa` |
+| `planner.elisa` | `planner.route_planner.RoutePlanner`: shallow, stable, cheapest and undominated routes, one at a time or in batches, gaps, connectors, calls of a named module and requests that evidence allows, over a growing library; `planner.graph_witness.MapPlanner`: plans for `episodes.elisa` |
 | `planning.elisa` | `planner.inverse`: goals and preferences from observed moves; `planner.agency`: meaningful choice; `evidence.risk`: charges of routes |
 | `assignment.elisa` | `planner.terms`: stable position-assignment ordering for bounded cached tables |
 | `episodes.elisa` (`least_squares`) | `learning.numeric.least_squares`: least squares of least norm by Elisa Learn's Jacobi decomposition, with NumPy's `lstsq` cutoff; `tests/native/test_native_least_squares.py` checks ranks and solutions against `lstsq` |

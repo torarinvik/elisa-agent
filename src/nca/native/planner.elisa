@@ -1,6 +1,7 @@
 include "./planner/gaps.elisa.inc"
 include "./planner/programs.elisa.inc"
 include "./planner/witnesses.elisa.inc"
+include "./planner/offers.elisa.inc"
 
 def create(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
     RoutePlans::created(most_steps, most_nested)
@@ -93,9 +94,10 @@ struct ProgramBatch:
     statuses: view[i64] @memory
 
 # A route for each line of `requests`, the shallowest or the stable one. `inputs` has how many types each starts from,
-# and `required_ends` where each one's required places end, or nothing where none has any.
-def routes(planner: mutable RoutePlanner&, requests: view[u8], inputs: view[i64], fuel: i64, required: view[i64], required_ends: view[i64], stable: bool) -> RouteBatch error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
-    answers: RouteAnswers = get RouteBatches::answered(planner, RequestRows{text: requests, inputs: inputs, required: required, required_ends: required_ends, depth: fuel}, required[0:0], stable) else raise PlannerError.Malformed
+# and `required_ends` where each one's required places end, or nothing where none has any. `called` has the rule that each
+# must call on its inputs, or -1, or nothing where none must.
+def routes(planner: mutable RoutePlanner&, requests: view[u8], inputs: view[i64], fuel: i64, required: view[i64], required_ends: view[i64], called: view[i64], stable: bool) -> RouteBatch error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    answers: RouteAnswers = get RouteBatches::answered(planner, RequestRows{text: requests, inputs: inputs, required: required, required_ends: required_ends, called: called, depth: fuel}, required[0:0], stable) else raise PlannerError.Malformed
     kept_batch(&answers, RoutePlans::described(&planner.state, answers.plans[:])[:])
 
 def kept_batch(answers: RouteAnswers&, nodes: view[i64]) -> RouteBatch can[Memory.Allocate, Abort.Panic]:
@@ -136,7 +138,7 @@ struct PriceBatch:
 # The cheapest plan of each request for each length, or with a row of the rules' error rates for each length every plan
 # worth its cost, or the cheapest with at most `limit` for an error bound where that is not negative.
 def prices(planner: mutable RoutePlanner&, requests: view[u8], inputs: view[i64], fuel: i64, required: view[i64], required_ends: view[i64], lengths: view[i64], rates: view[f64], limit: f64, expected: bool, compensated: bool) -> PriceBatch error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
-    answers: PriceAnswers = get RouteBatches::priced(planner, RequestRows{text: requests, inputs: inputs, required: required, required_ends: required_ends, depth: fuel}, required[0:0], PriceQueries{lengths: lengths, rates: rates, limit: limit, expected: expected, compensated: compensated}) else raise PlannerError.Price
+    answers: PriceAnswers = get RouteBatches::priced(planner, RequestRows{text: requests, inputs: inputs, required: required, required_ends: required_ends, called: required[0:0], depth: fuel}, required[0:0], PriceQueries{lengths: lengths, rates: rates, limit: limit, expected: expected, compensated: compensated}) else raise PlannerError.Price
     plans: darray[i64] = [found.plan for found in answers.plans]
     kept_prices(&answers, plans[:], RoutePlans::described(&planner.state, plans[:])[:])
 
@@ -178,7 +180,7 @@ def price_nodes(batch: PriceBatch&) -> view[i64]:
 def subset_prices(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], optional: view[i64], masks: view[u8], lengths: view[i64], expected: bool, compensated: bool, costs: mutable view[f64]) -> void error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     counts: i64[1] = [inputs]
     ends: i64[1] = [required.len.i64()]
-    try RouteBatches::subsets(planner, RequestRows{text: request, inputs: counts[:], required: required, required_ends: ends[:], depth: fuel}, required[0:0], SubsetRows{optional: optional, masks: masks, lengths: lengths, expected: expected, compensated: compensated}, costs)
+    try RouteBatches::subsets(planner, RequestRows{text: request, inputs: counts[:], required: required, required_ends: ends[:], called: required[0:0], depth: fuel}, required[0:0], SubsetRows{optional: optional, masks: masks, lengths: lengths, expected: expected, compensated: compensated}, costs)
 
 # The plans of a batch as programs of the slotted runner. `calls` has the number of each rule's call, or -1.
 def programs(planner: mutable RoutePlanner&, batch: RouteBatch&, calls: view[i64]) -> ProgramBatch error[PlannerError] can[Memory.Allocate, Abort.Panic]:
@@ -270,6 +272,84 @@ def witness_plans(batch: WitnessBatch&) -> view[i64]:
 def witness_nodes(batch: WitnessBatch&) -> view[i64]:
     batch.nodes
 
+# The types of some evidence, `count` lines: one that is no type can make a text with others.
+def evidence_types(planner: mutable RoutePlanner&, evidence: view[u8], count: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    terms: darray[i64] = try Witnesses::numbers(&planner.state.search.tables.types, evidence)
+    raise PlannerError.Malformed if terms.count.i64() != count
+    terms
+
+# A search for the requests that evidence allows (`RequestOffers`), which goes on when asked for more.
+struct OfferSearcher:
+    memory: owned region
+    search: mutable OfferSearch @memory
+
+def offer_search(planner: mutable RoutePlanner&, evidence: view[u8], count: i64, allowance: i64) -> OfferSearcher error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    raise PlannerError.Unknown if allowance < -1
+    terms: darray[i64] = try evidence_types(planner, evidence, count)
+    region memory(1024)
+    OfferSearcher{memory: move memory, search: RequestOffers::begun(&planner.state, terms[:], allowance)}
+
+# Up to `most` further offers.
+def more_offers(planner: mutable RoutePlanner&, searcher: mutable OfferSearcher&, most: i64) -> Offers can[Memory.Allocate, Abort.Panic]:
+    found: mutable Offers = RequestOffers::nothing()
+    RequestOffers::more(&planner.state, &searcher.search, most, &found)
+    found
+
+# The first offers of each of many rows of evidence, those of row r up to `ends[r]` and their places up to `place_ends[r]`.
+struct OfferBatch:
+    memory: owned region
+    ends: view[i64] @memory
+    rules: view[i64] @memory
+    outputs: view[i64] @memory
+    place_ends: view[i64] @memory
+    places: view[i64] @memory
+
+# Row r has the types of `evidence` up to `rows[r]`. Each may try `allowance` rules and choices, or all with -1, and make
+# up to `most` offers, or all with -1.
+def offers(planner: mutable RoutePlanner&, evidence: view[u8], rows: view[i64], allowance: i64, most: i64) -> OfferBatch error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    raise PlannerError.Unknown if allowance < -1
+    terms: darray[i64] = try evidence_types(planner, evidence, rows[rows.len - 1] if rows.len > 0 else 0)
+    found, ends, place_ends =
+        for row, stop in rows.enumerate() |planner, found: Offers = RequestOffers::nothing(), ends: darray[i64] = [], place_ends: darray[i64] = []| -> (found, ends, place_ends):
+            _ = |planner, found|
+                search: mutable OfferSearch =
+                    start: i64 = rows[row - 1] if row > 0 else 0
+                    raise PlannerError.Unknown if start > stop
+                    RequestOffers::begun(&planner.state, terms[start:stop], allowance)
+                RequestOffers::more(&planner.state, &search, most, &found)
+            ends.push(found.rules.count.i64())
+            place_ends.push(found.places.count.i64())
+    kept_offers(&found, ends[:], place_ends[:])
+
+def kept_offers(found: Offers&, stops: view[i64], place_stops: view[i64]) -> OfferBatch can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    ends: darray[i64] @memory = stops.clone()
+    rules: darray[i64] @memory = found.rules[:].clone()
+    outputs: darray[i64] @memory = found.outputs[:].clone()
+    place_ends: darray[i64] @memory = place_stops.clone()
+    places: darray[i64] @memory = found.places[:].clone()
+    OfferBatch{memory: move memory, ends: ends[:], rules: rules[:], outputs: outputs[:], place_ends: place_ends[:], places: places[:]}
+
+@python_lend
+def offer_ends(batch: OfferBatch&) -> view[i64]:
+    batch.ends
+
+@python_lend
+def offer_rules(batch: OfferBatch&) -> view[i64]:
+    batch.rules
+
+@python_lend
+def offer_outputs(batch: OfferBatch&) -> view[i64]:
+    batch.outputs
+
+@python_lend
+def offer_place_ends(batch: OfferBatch&) -> view[i64]:
+    batch.place_ends
+
+@python_lend
+def offer_places(batch: OfferBatch&) -> view[i64]:
+    batch.places
+
 # The text of the types numbered from `first` on, each ended by a space.
 def type_names(planner: RoutePlanner&, first: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
     TypeTerms::names_from(&planner.state.search.tables.types, first)
@@ -316,3 +396,13 @@ export pymodule planner:
     fn witness_ends
     fn witness_plans
     fn witness_nodes
+    class OfferSearcher = OfferSearcher
+    fn offer_search
+    fn more_offers
+    class OfferBatch = OfferBatch
+    fn offers
+    fn offer_ends
+    fn offer_rules
+    fn offer_outputs
+    fn offer_place_ends
+    fn offer_places

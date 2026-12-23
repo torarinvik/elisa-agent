@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import sys
 from array import array
-from collections.abc import Callable, Iterable, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Sequence, Set
+from itertools import accumulate, chain, count, islice
 from types import ModuleType
 from typing import Any, overload
 
@@ -50,10 +51,12 @@ def _calls(module: Module) -> list[float]:
 class RouteRequests:
     """Requests ``(available, goal)`` as the native planner reads them, to be asked of any library and
     again without writing them again. ``required`` has for each the positions its plan must use, or is
-    empty where none must use any."""
+    empty where none must use any. ``called`` has for each the place in the library of the module that its
+    plan must call on the request's types in their order, or -1, or is empty where none must; only
+    ``RoutePlanner.routes`` answers such requests."""
 
     def __init__(self, requests: Iterable[tuple[Sequence[TypeId], TypeId]],
-                 required: Sequence[Set[int]] = ()) -> None:
+                 required: Sequence[Set[int]] = (), called: Sequence[int] = ()) -> None:
         rows = list(requests)
         lines = [" ".join((*available, "->", goal)) for available, goal in rows]
         self.text = "\n".join(lines).encode()
@@ -64,6 +67,9 @@ class RouteRequests:
         self.required, self.required_ends = array("q"), array("q")
         if required and len(required) != len(rows):
             raise ValueError("give the required positions of every request or of none")
+        if called and len(called) != len(rows):
+            raise ValueError("give the module to call of every request or of none")
+        self.called = array("q", called)
         for positions in required:
             self.required.extend(sorted(positions))
             self.required_ends.append(len(self.required))
@@ -148,6 +154,22 @@ class PlannedPrices:
                 for place in range(first, self.ends[cell])]
 
 
+class PlannedOffers:
+    """What each row of evidence allows to ask. Row ``r`` has the offers up to ``ends[r]``: ``modules`` has the
+    place of each one's module and ``outputs`` the number of the type it gives, which ``planner.type_name``
+    names. The places in its row of the evidence each takes follow in ``places``, those of row ``r`` up to
+    ``place_ends[r]``."""
+
+    def __init__(self, planner: RoutePlanner, batch: Any) -> None:
+        kernel = planner.kernel
+        self.planner = planner
+        self.ends: memoryview = kernel.offer_ends(batch)
+        self.modules: memoryview = kernel.offer_rules(batch)
+        self.outputs: memoryview = kernel.offer_outputs(batch)
+        self.place_ends: memoryview = kernel.offer_place_ends(batch)
+        self.places: memoryview = kernel.offer_places(batch)
+
+
 class RoutePlanner:
     """The native planner with ``modules`` installed in order."""
 
@@ -155,6 +177,8 @@ class RoutePlanner:
                  twin_of: RoutePlanner | None = None) -> None:
         """``twin_of`` is a planner to start from, which stays as it is."""
         self.modules: list[Module] = [] if twin_of is None else list(twin_of.modules)
+        self.places: dict[int, int] = {} if twin_of is None else dict(twin_of.places)
+        """Where each module, by its identity, is installed."""
         self.kernel = kernel
         self.native: Any = kernel.create(MOST_STEPS, MOST_NESTED) if twin_of is None else kernel.twin(twin_of.native)
         self._types: list[TypeId] = []
@@ -176,6 +200,7 @@ class RoutePlanner:
             self.kernel.install(
                 self.native, "\n".join([contract_text(m.manifest.contract) for m in modules]).encode(),
                 [float(m.manifest.cost) for m in modules], [calls for m in modules for calls in _calls(m)])
+            self.places.update(zip(map(id, modules), count(len(self.modules))))
             self.modules += modules
 
     def shallow(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int]) -> Plan | None:
@@ -194,13 +219,34 @@ class RoutePlanner:
         """The plan of every request in one call: the first at the least depth, or with ``stable`` the one
         of the shortest prefix of the modules that has any. Each request has its own steps."""
         return PlannedRoutes(self, self.kernel.routes(
-            self.native, requests.text, requests.inputs, fuel, requests.required, requests.required_ends, stable))
+            self.native, requests.text, requests.inputs, fuel, requests.required, requests.required_ends,
+            requests.called, stable))
 
     def bound(self, module: Module, inputs: Sequence[TypeId], output: TypeId, fuel: int) -> Plan | None:
         """The plan that calls ``module``, an installed one, on ``inputs`` in their order."""
-        expert = [*map(id, self.modules)].index(id(module))
-        found = self._ask(self.kernel.bound, inputs, output, fuel, (), expert)
+        found = self._ask(self.kernel.bound, inputs, output, fuel, (), self.places[id(module)])
         return self.decoded(found["nodes"]).get(found["plan"])
+
+    def offers(self, evidence: Sequence[Sequence[TypeId]], *, work: int = -1, most: int = -1) -> PlannedOffers:
+        """What the modules can be asked given each row of evidence, in one call. ``work`` bounds the modules
+        and choices tried for a row and ``most`` its offers."""
+        return PlannedOffers(self, self.asked(
+            self.kernel.offers, "\n".join(chain.from_iterable(evidence)).encode(),
+            [*accumulate(map(len, evidence))], work, most))
+
+    def offered(self, evidence: Sequence[TypeId], work: int = -1) -> Iterator[tuple[int, TypeId, tuple[int, ...]]]:
+        """The offers for one row of evidence as they are read: the place of the module, the type it would
+        give and the places of the evidence it would take."""
+        search = self.asked(self.kernel.offer_search, "\n".join(evidence).encode(), len(evidence), work)
+        most = 8
+        while True:
+            found = self.kernel.more_offers(self.native, search, most)
+            places = iter(found["places"])
+            for rule, output in zip(found["rules"], found["outputs"]):
+                yield rule, self.type_name(output), tuple(islice(places, len(self.modules[rule].manifest.contract.inputs)))
+            if len(found["rules"]) < most:
+                return
+            most = min(4 * most, 2048)
 
     def priced(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int], length: int,
                expected: bool, errors: Sequence[float] = ()) -> list[tuple[Plan, float, float]]:
@@ -221,6 +267,8 @@ class RoutePlanner:
         cheapest whose bound is at most that."""
         if max_error is not None and not max_error >= 0:
             raise ValueError("an error bound is not negative")
+        if requests.called:
+            raise ValueError("prices are not given for a module to call")
         return PlannedPrices(self, self.kernel.prices(
             self.native, requests.text, requests.inputs, fuel, requests.required, requests.required_ends, lengths,
             rates, -1.0 if max_error is None else max_error, expected, _COMPENSATED), len(lengths))
@@ -249,7 +297,7 @@ class RoutePlanner:
         twin = RoutePlanner(self.kernel, twin_of=self)
         found = twin._ask(self.kernel.gaps, available, goal, fuel, required, arity)
         starts = [0, *found["ends"]]
-        contracts = [Contract(tuple([twin._type(term) for term in found["inputs"][first:stop]]), twin._type(output))
+        contracts = [Contract(tuple([twin.type_name(term) for term in found["inputs"][first:stop]]), twin.type_name(output))
                      for first, stop, output in zip(starts, starts[1:], found["outputs"])]
         twin._stand_ins = dict(zip(found["experts"], map(stand_in, contracts)))
         plans = twin.decoded(found["nodes"])
@@ -262,7 +310,7 @@ class RoutePlanner:
         found = [int(term) for term in self._ask(self.kernel.connectors, available, goal, 1, (), most, pairs)]
         if found == [-1]:
             return None
-        return [(self._type(source), self._type(target)) for source, target in zip(found[::2], found[1::2])]
+        return [(self.type_name(source), self.type_name(target)) for source, target in zip(found[::2], found[1::2])]
 
     def refusal(self, index: int, status: int) -> Exception:
         """Why request ``index`` was refused, as an error to raise."""
@@ -301,18 +349,19 @@ class RoutePlanner:
     def _plan(self, kind: int, words: list[int]) -> Plan:
         plans = self._plans
         if kind == -1:
-            return Given(self._type(words[0]), None if words[1] < 0 else words[1])
+            return Given(self.type_name(words[0]), None if words[1] < 0 else words[1])
         if kind == -2:
-            return Map(self._type(words[0]), plans[words[1]], plans[words[2]])
+            return Map(self.type_name(words[0]), plans[words[1]], plans[words[2]])
         module = self.modules[kind] if kind < len(self.modules) else self._stand_ins[kind]
         contract = module.manifest.contract
         arguments = len(contract.inputs)
         slots = arguments + len(contract.slots)
         return Apply(module, tuple([plans[node] for node in words[:arguments]]),
                      tuple([plans[node] for node in words[arguments:slots]]),
-                     tuple(zip(sorted(contract.variables), map(self._type, words[slots:]))))
+                     tuple(zip(sorted(contract.variables), map(self.type_name, words[slots:]))))
 
-    def _type(self, number: int) -> TypeId:
+    def type_name(self, number: int) -> TypeId:
+        """The type with this number."""
         if number >= len(self._types):
             self._types += self.kernel.type_names(self.native, len(self._types)).decode().split()
         return self._types[number]

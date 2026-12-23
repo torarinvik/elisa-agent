@@ -109,8 +109,8 @@
 12 49 src/nca/planner/horizon.py
 4 79 src/nca/planner/inverse.py
 5 17 src/nca/planner/looking.py
-14 73 src/nca/planner/requests.py
-24 79 src/nca/planner/route_planner.py
+16 80 src/nca/planner/requests.py
+26 94 src/nca/planner/route_planner.py
 15 72 src/nca/planner/terms.py
 34 141 src/nca/planner/wanting.py
 7 57 src/nca/planner/waypoints.py

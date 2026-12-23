@@ -266,7 +266,7 @@ module PlannerInterface:
 
         def routes(handle: uintptr, requests: view[u8], required: view[i64], required_ends: view[i64], excluded: view[i64], depth: i64, stable: u32, runs: mutable view[i64], plans: mutable view[i64], statuses: mutable view[i32], nodes: mutable view[i64], words: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or words.len != 1 or runs.len != plans.len or statuses.len != plans.len
-            catch answered(at(handle), RequestRows{text: requests, inputs: required[0:0], required: required, required_ends: required_ends, depth: depth}, excluded, stable != 0):
+            catch answered(at(handle), RequestRows{text: requests, inputs: required[0:0], required: required, required_ends: required_ends, called: required[0:0], depth: depth}, excluded, stable != 0):
                 kept:
                     answers: RouteAnswers = get kept else return Shape
                     return Shape if answers.plans.count != plans.len
@@ -313,7 +313,7 @@ module PlannerInterface:
 
         def prices(handle: uintptr, requests: view[u8], required: view[i64], required_ends: view[i64], excluded: view[i64], depth: i64, lengths: view[i64], rates: view[f64], limit: f64, expected: u32, ends: mutable view[i64], plans: mutable view[i64], costs: mutable view[f64], risks: mutable view[f64], statuses: mutable view[i32], nodes: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or sizes.len != 2 or costs.len != plans.len or risks.len != plans.len
-            catch answered_prices(at(handle), RequestRows{text: requests, inputs: required[0:0], required: required, required_ends: required_ends, depth: depth}, excluded, PriceQueries{lengths: lengths, rates: rates, limit: limit, expected: expected != 0, compensated: true}):
+            catch answered_prices(at(handle), RequestRows{text: requests, inputs: required[0:0], required: required, required_ends: required_ends, called: required[0:0], depth: depth}, excluded, PriceQueries{lengths: lengths, rates: rates, limit: limit, expected: expected != 0, compensated: true}):
                 kept:
                     answers: PriceAnswers = get kept else return Shape
                     return Shape if answers.ends.count != ends.len or answers.statuses.count != statuses.len
@@ -339,7 +339,7 @@ module PlannerInterface:
             return Shape if handle == 0 or masks.len != optional.len * lengths.len or costs.len != lengths.len
             return refused(PlannerError.Unknown) if not installed(at(handle), excluded)
             ends: i64[1] = [required.len.i64()]
-            catch RouteBatches::subsets(at(handle), RequestRows{text: request, inputs: required[0:0], required: required, required_ends: ends[:], depth: depth}, excluded, SubsetRows{optional: optional, masks: masks, lengths: lengths, expected: expected != 0, compensated: true}, costs):
+            catch RouteBatches::subsets(at(handle), RequestRows{text: request, inputs: required[0:0], required: required, required_ends: ends[:], called: required[0:0], depth: depth}, excluded, SubsetRows{optional: optional, masks: masks, lengths: lengths, expected: expected != 0, compensated: true}, costs):
                 _: Success
                 error reason: refused(reason)
 

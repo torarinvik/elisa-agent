@@ -391,6 +391,35 @@ def source_batch() -> tuple[Callable[[], int], Callable[[], None]]:
     return _route_batch(modules, [(("seq[other]", f"box[seq[t{i}]]"), f"seq[pair[t{i},t{i}]]") for i in range(256)], 3)
 
 
+def offers() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Find what 256 rows of evidence allow to ask of 72 signatures."""
+    from nca.abi import Message
+    from nca.planner.requests import RequestTemplates
+    from nca.planner.route_planner import PlannedOffers
+
+    templates = RequestTemplates(
+        [Declaration(Manifest(f"r{i}", "1", Contract((f"box[s{i % 8}]", "?a"), f"pair[r{i},?a]"))) for i in range(64)]
+        + [Declaration(Manifest(f"t{i}", "1", Contract(("?a", f"s{i}"), "tag[?a]"))) for i in range(8)])
+    rows = [[f"box[s{(row + i) % 8}]" for i in range(3)] + [f"s{row % 8}"] for row in range(256)]
+    expected = [[(found.request.type_id, tuple(place for _, place in found.request.inputs))
+                 for found in templates._reference_candidates(
+                     [Message(kind, place, "observed") for place, kind in enumerate(row)], None)] for row in rows]
+    latest: list[PlannedOffers] = []
+
+    def run() -> int:
+        latest[:] = [templates.offers(rows)]
+        return len(rows)
+
+    def check() -> None:
+        found = latest[0]
+        taken = iter(found.places)
+        offered = iter([(found.planner.type_name(output), (next(taken), next(taken))) for output in found.outputs])
+        if [[next(offered) for _ in row] for row in expected] != expected or next(offered, None) is not None:
+            raise RuntimeError("the offers disagree with the reference")
+
+    return run, check
+
+
 def _scoped_source_workload() -> tuple[list[Module], list[tuple[tuple[str, ...], str, int]]]:
     modules: list[Module] = [
         Declaration(Manifest("wrap", "1", Contract(("?x",), "box[?x]"))),

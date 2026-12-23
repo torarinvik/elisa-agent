@@ -31,6 +31,12 @@ struct PriceTable:
     costs: mutable darray[f64]
     calls: mutable darray[SlotCharge]
 
+# The rules by the constructor of their first input, those whose first input is a variable, and those without inputs.
+struct FirstInputs:
+    heads: mutable ChainTable
+    open: mutable darray[i64]
+    none: mutable darray[i64]
+
 struct RuleIndex:
     # Rules without variables in their output, by it, and those of them that take each type
     # that is no sequence. `consumed` has each such type once, and `needs` a rule's.
@@ -46,6 +52,7 @@ struct RuleIndex:
     open: mutable darray[i64]
     sequences: mutable darray[i64]
     unconditional: mutable darray[i64]
+    first: mutable FirstInputs
 
 struct RuleTable:
     outputs: mutable darray[i64]
@@ -136,9 +143,17 @@ module Rules:
                 index.consumed.push(term) if Chains::start(&index.consumers, term) < 0
                 Chains::add(&index.consumers, term, rule)
 
+        def indexed_by_input(first: mutable FirstInputs&, types: TypeTable&, rule: i64, inputs: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            if inputs.len == 0:
+                first.none.push(rule)
+            elif TypeTerms::is_variable(types, inputs[0]):
+                first.open.push(rule)
+            else:
+                Chains::add(&first.heads, TypeTerms::constructor(types, inputs[0]), rule)
+
     public:
         def empty() -> RuleTable can[Memory.Allocate]:
-            RuleTable{outputs: [], inputs: Rows::empty(), slots: no_slots(), variables: Rows::empty(), free: [], prices: PriceTable{costs: [], calls: []}, index: RuleIndex{producers: Chains::empty(), consumers: Chains::empty(), consumed: [], needs: Rows::empty(), roots: Chains::empty(), generic: Chains::empty(), open: [], sequences: [], unconditional: []}}
+            RuleTable{outputs: [], inputs: Rows::empty(), slots: no_slots(), variables: Rows::empty(), free: [], prices: PriceTable{costs: [], calls: []}, index: RuleIndex{producers: Chains::empty(), consumers: Chains::empty(), consumed: [], needs: Rows::empty(), roots: Chains::empty(), generic: Chains::empty(), open: [], sequences: [], unconditional: [], first: FirstInputs{heads: Chains::empty(), open: [], none: []}}}
 
         def count(rules: RuleTable&) -> i64:
             rules.outputs.count.i64()
@@ -186,6 +201,7 @@ module Rules:
             rules.prices.calls.extend(calls)
             Rows::add(&rules.index.needs, needed(types, declared.inputs[:])[:])
             indexed(&rules.index, types, rule, declared.output)
+            indexed_by_input(&rules.index.first, types, rule, declared.inputs[:])
             rule
 
         # A described expert's contract as `read` takes it.

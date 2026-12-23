@@ -6,12 +6,14 @@ include "./routes.elisa.inc"
 
 # Requests as lines of text, each with the number of its inputs, or no numbers to take the text at its word. A request must
 # use those of its inputs whose places are in its row of `required`, whose rows end at `required_ends`, or none
-# where there are no rows.
+# where there are no rows. A request r with a rule in `called[r]`, not -1, asks for the plan that calls this rule on its
+# inputs in their order. Without `called` none does.
 struct RequestRows:
     text: view[u8]
     inputs: view[i64]
     required: view[i64]
     required_ends: view[i64]
+    called: view[i64]
     depth: i64
 
 # Request r started from the types of list `lists[r]`. Its plan is `plans[r]`, which `runs[r]` rules have, or -1. It was
@@ -57,8 +59,11 @@ module RouteBatches:
             raise PlannerError.Malformed if requests.inputs.len > 0 and WordTables::entry(&planner.state.search.tables.lists, goal.list).len.i64() != requests.inputs[request]
             goal
 
-        def found(planner: mutable RoutePlanner&, goal: Goal, excluded: view[i64], stable: bool) -> FoundRoute error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            if stable:
+        def found(planner: mutable RoutePlanner&, goal: Goal, excluded: view[i64], called: i64, stable: bool) -> FoundRoute error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            if called >= 0:
+                raise PlannerError.Unknown if called >= Rules::count(&planner.state.rules)
+                FoundRoute{run: Rules::count(&planner.state.rules), plan: try RoutePlans::bound(&planner.state, excluded, called, goal)}
+            elif stable:
                 try RoutePlans::stable(&planner.state, excluded, goal)
             else:
                 FoundRoute{run: Rules::count(&planner.state.rules), plan: try RoutePlans::direct(&planner.state, excluded, goal)}
@@ -67,7 +72,7 @@ module RouteBatches:
             best: FoundRoute = |planner, answers|
                 goal: Goal = try goal_of(planner, requests, request, line)
                 answers.lists[request] <- goal.list
-                try found(planner, goal, excluded, stable)
+                try found(planner, goal, excluded, requests.called[request] if requests.called.len > 0 else -1, stable)
             answers.runs[request] <- best.run
             answers.plans[request] <- best.plan
 
@@ -119,12 +124,13 @@ module RouteBatches:
                 PlannerError.Price: 5
                 PlannerError.Unsupported: 6
 
-        # Answers a line of the text after the other. Null where there are not as many lines as numbers of inputs or rows
-        # of required places.
+        # Answers a line of the text after the other. Null where there are not as many lines as numbers of inputs, rows
+        # of required places or rules to call.
         def answered(planner: mutable RoutePlanner&, requests: RequestRows, excluded: view[i64], stable: bool) -> RouteAnswers? can[Memory.Allocate, Memory.Release, Abort.Panic]:
             ends: darray[usize] = line_ends(requests.text)
             return null if requests.inputs.len > 0 and requests.inputs.len != ends.count
             return null if requests.required_ends.len > 0 and requests.required_ends.len != ends.count
+            return null if requests.called.len > 0 and requests.called.len != ends.count
             answers: mutable RouteAnswers = RouteAnswers{lists: [-1 for _ in ends], runs: [-1 for _ in ends], plans: [-1 for _ in ends], statuses: [0 for _ in ends]}
             for request, end in ends.enumerate() |planner, answers| -> answers:
                 start: usize = ends[request - 1] + 1 if request > 0 else 0
