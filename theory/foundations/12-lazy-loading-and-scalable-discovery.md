@@ -176,6 +176,7 @@ then no shorter prefix has a plan. One pass over the library finds `k₀`: the
 contracts join in order, and each arriving type is told once to those that
 need it. The bound need not be attained, so the search goes on from `k₀`.
 
+**Eviction.** The store holds a set `S` of experts
 within a byte budget; serving a route with working set `R` moves it to some
 `S' ⊇ R` at cost `bytes(S' \ S)`.
 
