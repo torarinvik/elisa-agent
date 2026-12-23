@@ -200,8 +200,7 @@ module ExplanationImages:
         def saved(held: WeighedExplanations&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             weighed: darray[u8] =
                 head: i64[8] = [Format, learner_number_bits(held.share).i64(), get held.room else 0, held.best, held.next, held.observed, learner_number_bits(held.surprise).i64(), held.revisions.count.i64()]
-                bits: darray[i64] = [learner_number_bits(value).i64() for value in held.logs]
-                LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers([], head[:]), held.numbers[:]), bits[:])
+                KeptNumbers::written(LearnerBytes::with_numbers(LearnerBytes::with_numbers([], head[:]), held.numbers[:]), held.logs[:])
             for revision in held.revisions |written: darray[u8] = weighed| -> LearnerBytes::sealed(written):
                 row: i64[3] = [revision.at, revision.before, revision.after]
                 written <- LearnerBytes::with_numbers(written, row[:])
@@ -222,14 +221,14 @@ module ExplanationImages:
                 head: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
                 raise SavedLearnerError.Damaged if head.count != 8 or head[0] != Format or head[2] < 0
                 numbers: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
-                bits: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                logs: darray[f64] = try KeptNumbers::at(LearnerBytes::body(image), &place)
                 revisions: darray[ExplanationRevision] =
                     for _ in 0..<head[7] |place, revisions: darray[ExplanationRevision] = []| -> revisions:
                         row: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
                         raise SavedLearnerError.Damaged if row.count != 3
                         revisions.push(ExplanationRevision{at: row[0], before: row[1], after: row[2]})
                 room: i64? = head[2] if head[2] > 0 else null
-                (WeighedExplanations{share: learner_number(head[1].u64()), room: room, logs: [learner_number(value.u64()) for value in bits], numbers: numbers, best: head[3], next: head[4], observed: head[5], surprise: learner_number(head[6].u64()), revisions: revisions}, place)
+                (WeighedExplanations{share: learner_number(head[1].u64()), room: room, logs: logs, numbers: numbers, best: head[3], next: head[4], observed: head[5], surprise: learner_number(head[6].u64()), revisions: revisions}, place)
             raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len or not is_whole(&held)
             held
 

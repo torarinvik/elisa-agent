@@ -9,7 +9,7 @@ import pytest
 
 
 @pytest.mark.parametrize("level", ["-O0", "-O2"])
-@pytest.mark.parametrize("name", ["competing_explanations"])
+@pytest.mark.parametrize("name", ["competing_explanations", "sealed_forecasts"])
 def test_a_program_goes_on_from_the_beliefs_it_kept(tmp_path: Path, name: str, level: str) -> None:
     compiler, learn = os.getenv("ELISA_STAGE1"), os.getenv("ELISA_LEARN_SOURCES")
     if not compiler or not learn:

@@ -177,17 +177,6 @@ struct RoutedChooser:
     # The digest of the configuration, or nothing until it is asked for.
     configuration: mutable darray[u8]
 
-# For the modules here: numbers with a fraction as the bits of whole ones.
-module RoutedNumbers:
-    public:
-        def written(output: darray[u8], values: view[f64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            bits: darray[i64] = [learner_number_bits(value).i64() for value in values]
-            LearnerBytes::with_numbers(output, bits[:])
-
-        def at(image: view[u8], place: mutable usize&) -> darray[f64] error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
-            bits: darray[i64] = try LearnerBytes::numbers_at(image, place)
-            [learner_number(number.u64()) for number in bits]
-
 module RoutedChoosers:
     public:
         def opened(describer: ChooserLibrary, setting: ChooserSetting, signals: view[DoubtSignal]) -> RoutedChooser error[ChooserError] can[Memory.Allocate, Abort.Panic]:
@@ -386,7 +375,7 @@ module RoutedChoosers:
                 setting: i64[3] = [chooser.setting.width, learner_number_bits(chooser.setting.sharpness).i64(), learner_number_bits(chooser.setting.lasting).i64()]
                 kinds: darray[i64] = [kind.i64() for kind in chooser.exploring.kinds]
                 LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers([], setting[:]), kinds[:]), chooser.experts.columns[:]), chooser.experts.owners[:]), chooser.exploring.groups[:])
-            RoutedNumbers::written(RoutedNumbers::written(RoutedNumbers::written(whole, chooser.experts.keys[:]), chooser.exploring.parameters[:]), chooser.exploring.given[:])
+            KeptNumbers::written(KeptNumbers::written(KeptNumbers::written(whole, chooser.experts.keys[:]), chooser.exploring.parameters[:]), chooser.exploring.given[:])
 
 """
 A state as bytes. Several may be kept, and any of them be taken up again.
@@ -415,8 +404,8 @@ module ChooserStates:
         def with_learned(output: darray[u8], learned: ChooserLearned&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             explored: darray[u8] =
                 counts: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, learned.confirmed[:]), learned.taken[:]), learned.last[:]), learned.tally[:])
-                RoutedNumbers::written(RoutedNumbers::written(RoutedNumbers::written(counts, learned.paid[:]), learned.allowances[:]), learned.given_up[:])
-            RoutedNumbers::written(RoutedNumbers::written(explored, learned.trust[:]), learned.usual[:])
+                KeptNumbers::written(KeptNumbers::written(KeptNumbers::written(counts, learned.paid[:]), learned.allowances[:]), learned.given_up[:])
+            KeptNumbers::written(KeptNumbers::written(explored, learned.trust[:]), learned.usual[:])
 
         def state_of(image: view[u8]) -> ChooserState error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
             raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
@@ -436,8 +425,8 @@ module ChooserStates:
             taken: darray[i64] = try LearnerBytes::numbers_at(body, place)
             last: darray[i64] = try LearnerBytes::numbers_at(body, place)
             tally: darray[i64] = try LearnerBytes::numbers_at(body, place)
-            paid: darray[f64] = try RoutedNumbers::at(body, place)
-            allowances: darray[f64] = try RoutedNumbers::at(body, place)
-            given_up: darray[f64] = try RoutedNumbers::at(body, place)
-            trust: darray[f64] = try RoutedNumbers::at(body, place)
-            ChooserLearned{confirmed: confirmed, paid: paid, taken: taken, last: last, allowances: allowances, given_up: given_up, trust: trust, tally: tally, usual: try RoutedNumbers::at(body, place)}
+            paid: darray[f64] = try KeptNumbers::at(body, place)
+            allowances: darray[f64] = try KeptNumbers::at(body, place)
+            given_up: darray[f64] = try KeptNumbers::at(body, place)
+            trust: darray[f64] = try KeptNumbers::at(body, place)
+            ChooserLearned{confirmed: confirmed, paid: paid, taken: taken, last: last, allowances: allowances, given_up: given_up, trust: trust, tally: tally, usual: try KeptNumbers::at(body, place)}
