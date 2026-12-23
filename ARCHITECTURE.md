@@ -712,7 +712,8 @@ are internal: they move and change without notice, and no package includes them.
   `request_turns.elisa` (experts that ask while they work), `numeric_wire.elisa` (numbers in bytes), and
   `working_channel.elisa` and `page_window.elisa` (the layout of route storage and of pages read from memory).
 - [`native/public`](src/nca/native/public) holds sources that a program compiles into itself and shares
-  with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later.
+  with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later, and
+  `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn, and nothing internal;
 `tests/test_layout.py` checks it.
@@ -3216,7 +3217,7 @@ It supplies bookkeeping only. The host determines the deadline, overload
 response and when feedback has become too late to use.
 
 For resident policy changes, the standalone Elisa interface in
-`native/learning/policy_versions.elisa.inc` selects a complete immutable
+`native/public/policy_versions.elisa` selects a complete immutable
 bundle between decisions. `PolicyVersions::initial` fixes the model lineage
 and number of manifest slots. Each slot carries its position, lineage and
 bundle identity. A single owner calls `publish` with the current selection
