@@ -3,6 +3,7 @@ The plans that a `Kernel` keeps (THEORY §20, §28.3, §31.6), ready to run. An 
 runs in the place of its application. A plan therefore stands together with every plan that a run of it may come to, each once.
 """
 include "./plan_programs.elisa.inc"
+include "../caching/named_places.elisa.inc"
 
 enum ExpertKind:
     Library
@@ -146,6 +147,19 @@ module KernelPlans:
             return false if plan.table.nodes[6 * plan.root + 1] != output
             read: darray[bool] = outside_maps(plan)
             all place in 0..<plan.own.nodes where not read[place] or plan.table.nodes[6 * place] != 0 or (any input in inputs where input == plan.table.nodes[6 * place + 1])
+
+        # The plan's own steps, whose inputs are its own links.
+        def steps[@storage](plan: KernelPlan& @storage, types: NamedPlaces& @storage) -> darray[Kernels::PlanStep] @storage can[Memory.Allocate, Abort.Panic]:
+            for place in 0..<plan.own.nodes |steps: darray[Kernels::PlanStep] = []| -> steps:
+                row: view[i64] = plan.table.nodes[6 * place:6 * place + 6]
+                kind: Kernels::StepKind =
+                    if row[0] == 0:
+                        Kernels::StepKind.Required(row[2]) if row[2] >= 0 else Kernels::StepKind.Input
+                    elif row[0] == 1:
+                        Kernels::StepKind.Map
+                    else:
+                        Kernels::StepKind.Expert(plan.table.experts[row[2]])
+                steps.push(Kernels::PlanStep{kind: kind, inputs: plan.table.links[row[3]:row[3] + row[4]], output: Places::name(types, row[1]).sview()})
 
         # What the plan costs where every sequence has so many elements.
         def price(plan: KernelPlan&, experts: view[KernelExpert], length: f64) -> f64 can[Memory.Allocate, Abort.Panic]:

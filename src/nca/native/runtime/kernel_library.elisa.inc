@@ -4,7 +4,7 @@ own and finds only the experts that were entered into it, in the order in which 
 """
 include "./kernel_plans.elisa.inc"
 include "./conversations.elisa.inc"
-include "../caching/named_places.elisa.inc"
+include "../planner/gaps.elisa.inc"
 
 struct KernelScope:
     planner: mutable PlannerState
@@ -428,6 +428,16 @@ module KernelLibrary:
                 for effect in get manifest(state, expert).effects else return null |united|:
                     united.push(effect) if not (any kept in united where kept == effect)
 
+        def steps[@storage](state: KernelState& @storage, plan: Kernels::PlanNumber) -> darray[Kernels::PlanStep] @storage can[Memory.Allocate, Abort.Panic]:
+            requires has_plan(state, plan)
+            KernelPlans::steps(&state.plans[plan.number], &state.types)
+
+        # The contracts of single experts that a scope lacks for a goal, found in a planner of their own.
+        def missing(state: mutable KernelState&, scope: i64, wanted: Kernels::Goal, inputs: i64) -> darray[Kernels::Contract] error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+            _ = |state|
+                _ = try (goal_of(state, scope, wanted) can Global{Read,Write})
+            try (missing_in(RoutePlans::twin(&state.scopes[scope].planner), wanted, state.terms.depth, inputs) can Global{Read,Write})
+
         # The plan for a goal, or null where the experts lead to none.
         def planned(state: mutable KernelState&, scope: i64, wanted: Kernels::Goal) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             nobody: i64[1] = [0]
@@ -465,6 +475,21 @@ module KernelLibrary:
                     error reason: raise refused(reason)
             return null if found < 0
             try (kept(state, scope, found, waiting) can Global{Read,Write})
+
+        def missing_in(twin: mutable RoutePlanner, wanted: Kernels::Goal, depth: i64, inputs: i64) -> darray[Kernels::Contract] error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+            nobody: i64[1] = [0]
+            gaps: mutable RouteGaps = Gaps::none()
+            catch (gaps_found(&twin.state, wanted, depth, inputs, &gaps) can Global{Read,Write}):
+                _: [contract(&twin.state.search.tables.types, Rows::row(&gaps.inputs, place.i64()), output, nobody[0:0]) for place, output in gaps.outputs.enumerate()]
+                error reason: raise refused(reason)
+
+        def gaps_found(state: mutable PlannerState&, wanted: Kernels::Goal, depth: i64, inputs: i64, gaps: mutable RouteGaps&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            nobody: i64[1] = [0]
+            goal: Goal = try (RoutePlans::spelled(state, wanted.inputs, wanted.output[:], depth, wanted.required) can Global{Read,Write})
+            try Gaps::single(state, nobody[0:0], goal, inputs, gaps)
+
+        def contract(types: TypeTable&, inputs: view[i64], output: i64, variables: view[i64]) -> Kernels::Contract can[Memory.Allocate, Abort.Panic]:
+            Kernels::Contract{inputs: [TypeTerms::spelling(types, input, variables) for input in inputs], output: TypeTerms::spelling(types, output, variables)}
 
         def terms_of(state: mutable KernelState&, scope: i64, names: view[sview]) -> darray[i64] error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             for place, name in names.enumerate() |state, terms: darray[i64] = []| -> terms:

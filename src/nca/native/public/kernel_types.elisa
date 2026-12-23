@@ -133,6 +133,27 @@ module Kernels:
             input: sview
             output: sview
 
+        enum StepKind:
+            # A given value of the step's type; in the part of a plan that a map runs, the element.
+            Input
+            # The value at this place, which the goal requires.
+            Required(place: i64)
+            Expert(expert: ExpertNumber)
+            # Runs its second input on every element of its first.
+            Map
+
+        # One step of a plan. Its inputs are places of earlier steps.
+        struct PlanStep:
+            kind: StepKind
+            inputs: view[i64]
+            # The type of what it gives.
+            output: sview
+
+        # What an expert would take and give that a kernel lacks.
+        struct Contract:
+            inputs: darray[darray[u8]]
+            output: darray[u8]
+
         # A library of a folder that was not installed, and why.
         struct RefusedLibrary:
             path: sview

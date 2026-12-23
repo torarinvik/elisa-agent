@@ -111,6 +111,18 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::planned(&kernel.held, scope.number, goal) can Global{Read,Write})
 
+        # The steps of a plan, the last of which gives its answer. An expert that is a plan itself is one step. What the steps
+        # show is the kernel's and lives as long as it does, until experts are added or goals planned.
+        def steps[@storage](kernel: Kernel& @storage, plan: PlanNumber) -> darray[PlanStep] @storage error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            raise KernelError.Unknown if not KernelLibrary::has_plan(&kernel.held, plan)
+            KernelLibrary::steps(&kernel.held, plan)
+
+        # The contracts with up to `inputs` inputs such that one more expert with any of them would lead to the goal, those with
+        # the fewest inputs first. There are none where the goal has a plan, or where a single expert is not enough.
+        def missing(kernel: mutable Kernel&, goal: Goal, scope: ScopeNumber = shared(), inputs: i64 = 1) -> darray[Contract] error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+            try known(kernel, scope)
+            try (KernelLibrary::missing(&kernel.held, scope.number, goal, inputs) can Global{Read,Write})
+
         # Runs a plan on values, the first of which is the plan's first input. Every expert's effects are checked before any
         # is asked.
         def run(kernel: Kernel&, plan: PlanNumber, given: view[Value], allowed: Allowance, granted: Granted = Granted.Everything) -> Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
