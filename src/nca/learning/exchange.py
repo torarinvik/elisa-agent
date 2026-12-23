@@ -107,7 +107,7 @@ class Kept(Generic[X]):
     def tried(self, place: Hashable, cases: Cases, right: Callable[[Hashable, Hashable], bool] = eq) -> Rule | None:
         """The first kept rule that, as the rule of this place, is right on every case; ``None`` if none is."""
         rules: list[Any] = [None]
-        held = (rules, list(cases), {}, [], {}, [place], {}, [], [], self._kept, None, self._asked, None, _same(right), self._bound)
+        held = (rules, list(cases), {}, {}, [place], {}, [], [], self._kept, None, self._asked, None, _same(right), self._bound)
         return rules[0][0] if self._native.tried(self._order, len(held[1]), (held,), None) else None
 
 
@@ -123,7 +123,7 @@ class ByParts(Generic[X, Y]):
     kept rule that is right on a place's cases is that place's rule, and none is fitted.
 
     Cases and rules are kept here and the learning is native. ``apart`` is asked once for each case, and what is met
-    must be hashable.
+    must be hashable to be compared with what a peer met.
     """
 
     def __init__(self, fit: Callable[[Hashable, Cases], Rule], asked: Callable[[Rule], int],
@@ -142,7 +142,7 @@ class ByParts(Generic[X, Y]):
         self._place_numbers: dict[Hashable, int] = {}
         self._peers: dict[Hashable, int] = {}
         # In the order that the kernel reads them in (`PartsHeld`).
-        self._held = (self._rules, self._cases, {}, [], {}, self._places, self._place_numbers, [], self.cases,
+        self._held = (self._rules, self._cases, {}, {}, self._places, self._place_numbers, [], self.cases,
                       [] if kept is None else kept._kept, fit, asked, apart, _same(right), None if kept is None else kept._bound)
         self.learn(cases)
 
@@ -235,7 +235,7 @@ class ByParts(Generic[X, Y]):
 
     def challenged(self, place: Hashable, cases: Cases) -> None:
         """Add cases a peer sent back for one place and fit again; a part taken at that place is amended."""
-        numbers = self._native.case_numbers(self._held, list(map(tuple, cases)))
+        numbers = self._native.case_numbers(self._learner, self._held, list(map(tuple, cases)))
         self._native.challenge(self._learner, self._kept, self._place(place), numbers, (self._held,), None)
 
 

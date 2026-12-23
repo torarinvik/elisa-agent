@@ -1,15 +1,5 @@
 # Choosing and weighing classes within the rows and groups a caller declares.
 module Decisions:
-    private:
-        # Whether positive lengths add up to SIZE, decided without adding beyond it.
-        def tiles(lengths: view[i64], size: i64) -> bool can[Abort.Panic]:
-            return false if size < 0
-            remaining: i64 =
-                for length in lengths |remaining: i64 = size| -> remaining:
-                    return false if length <= 0 or length > remaining
-                    remaining -= length
-            remaining == 0
-
     public:
         # Sum nonnegative finite row masses into caller-declared groups. Compensated
         # additions match Python's floating-point sum on the runtime's float tuples.
@@ -25,29 +15,12 @@ module Decisions:
                             (total, corrections[cell] + ((sums[cell] - total) + weight if sums[cell] >= weight else (weight - total) + sums[cell]))
             [sum + corrections[cell] for cell, sum in sums.enumerate()]
 
-        # Expand a validated partition's group sizes into per-class group IDs.
-        def partition_group_ids(lengths: view[i64], size: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            return [] if not tiles(lengths, size)
-            for group, length in lengths.enumerate() |groups: darray[i64] = [0 for _ in 0..<size], filled: i64 = 0| -> groups:
-                for place in filled..<(filled + length) |groups|:
-                    groups[place] <- group.i64()
-                filled += length
-
-        # First maximum among finite, nonnegative weights; -1 signals invalid input.
+        # First maximum among finite, nonnegative weights; -1 signals that there are none and -2 invalid ones.
         def ranked_argmax_checked(weights: view[f64]) -> i64 can[Abort.Panic]:
             return -1 if weights.len == 0
             for place, value in weights.enumerate() |top: i64 = 0| -> top:
-                return -1 if not (value >= 0.0) or value == -UNREACHABLE
-                top <- place.i64() if value > weights[top] else top
-
-        # Return the first maximum at caller-supplied indices; negative results report
-        # invalid indices (-1) or invalid selected weights (-2).
-        def ranked_argmax_indices_checked(weights: view[f64], indices: view[i64]) -> i64 can[Abort.Panic]:
-            return -1 if indices.len == 0 or any index in indices where index < 0 or index >= weights.len.i64()
-            for index in indices |best: f64 = -1.0, top: i64 = -1| -> top:
-                value: f64 = weights[index]
                 return -2 if not (value >= 0.0) or value == -UNREACHABLE
-                best, top <- (value, index) if value > best else (best, top)
+                top <- place.i64() if value > weights[top] else top
 
         # First maximum in each row, matching NumPy's first-NaN behavior as well.
         def row_argmax(scores: view[f64], width: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

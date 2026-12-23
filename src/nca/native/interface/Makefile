@@ -39,9 +39,9 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer memory records packages learner inquiry programs agent plans follow goals planner decoding causes choosing retention batches blocks)
+PROGRAMS := $(addprefix $(BUILD)/,consumer memory records histories packages learner inquiry programs agent plans follow goals planner decoding causes choosing retention batches blocks)
 PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders runs judging gating parts machines agreements discovery)
-PROGRAMS += $(addprefix $(BUILD)/,amending relations intervals regions features policies hypotheses prototypes acting branches ways thinking homes)
+PROGRAMS += $(addprefix $(BUILD)/,amending relations probes intervals regions features policies hypotheses prototypes acquiring acting branches ways thinking homes)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -71,6 +71,7 @@ test: library command $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/consumer" "$(BUILD)/store"
 	"$(BUILD)/memory" "$(BUILD)/store.memory"
 	"$(BUILD)/records" "$(BUILD)/store.records"
+	"$(BUILD)/histories" "$(BUILD)/store.histories"
 	sh $(TESTS)/package.sh "$(BUILD)/installed" "$(BUILD)/experts/described.so"
 	rm -rf "$(BUILD)/homes.kept"
 	"$(BUILD)/homes" "$(BUILD)/installed" "$(BUILD)/homes.kept"
@@ -104,12 +105,14 @@ test: library command $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/discovery"
 	"$(BUILD)/amending"
 	"$(BUILD)/relations"
+	"$(BUILD)/probes"
 	"$(BUILD)/intervals"
 	"$(BUILD)/regions"
 	"$(BUILD)/features"
 	"$(BUILD)/policies"
 	"$(BUILD)/hypotheses"
 	"$(BUILD)/prototypes"
+	"$(BUILD)/acquiring"
 	"$(BUILD)/acting"
 	"$(BUILD)/branches"
 	"$(BUILD)/ways"

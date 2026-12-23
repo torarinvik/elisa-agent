@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 from collections.abc import Hashable
 from pathlib import Path
@@ -71,6 +72,42 @@ def kept(module: Any, seed: int) -> tuple[list[object], list[tuple[int, bytes]]]
 def test_what_is_kept_is_what_the_reference_keeps() -> None:
     for seed in range(1500):
         assert kept(hypotheses, seed) == kept(reference, seed), seed
+
+
+def entry(module: Any, value: Hashable, named: bool) -> object:
+    """What is kept of a value, or the kind of error that refuses it."""
+    store = Entries()
+    book = module.Hypotheses(store)
+    try:
+        if named:
+            book.propose("escaped \\ \"\n", {value: value})
+        else:
+            book.show(value, value)
+    except (TypeError, ValueError, RecursionError) as error:
+        assert not store.entries
+        return type(error)
+    assert told(module.Hypotheses(store), [value]) == told(book, [value])
+    return store.entries
+
+
+def nested(depth: int) -> tuple[Hashable, ...]:
+    return () if not depth else (nested(depth - 1),)
+
+
+@pytest.mark.parametrize("named", (False, True))
+@pytest.mark.parametrize("value", (
+    "\"\\/\x00\x1f\x7f\b\t\n\f\r \u2028 \u00e9\u6f22\U0001f600", "", 0, -1, 2**63 - 1, -2**63, 2**63, -2**200, 0.0, -0.0, 1e16, 1e22, 1e-7,
+    5e-324, 1.7976931348623157e308, .1, True, False, None, (), ((1, (2.5, "x")), None), nested(200),
+    math.nan, (math.inf,), "\ud800", ("a", "\udfff"), b"bytes", frozenset(), 2j, HERE, (1, HERE)), ids=lambda value: ascii(value)[:30])
+def test_every_value_is_kept_or_refused_as_by_the_reference(value: Hashable, named: bool) -> None:
+    assert entry(hypotheses, value, named) == entry(reference, value, named)
+
+
+def test_tuples_deeper_than_a_reader_could_go_are_refused() -> None:
+    deep: tuple[Hashable, ...] = ()
+    for _ in range(5000):
+        deep = (deep,)
+    assert entry(hypotheses, deep, named=False) is entry(hypotheses, deep, named=True) is RecursionError
 
 
 def test_tests_are_worth_what_the_reference_says() -> None:

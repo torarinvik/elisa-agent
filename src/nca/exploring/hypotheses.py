@@ -18,8 +18,7 @@ from typing import cast
 
 from nca import native
 from nca.memory.channels import Store
-from nca.objects import canonical
-from nca.value_codec import decode_value, encode_value
+from nca.value_codec import KINDS, REFUSED, decode_value
 
 Rule = Mapping[Hashable, Hashable]
 Maker = Callable[[Mapping[Hashable, Hashable]], Iterable[tuple[str, Rule]]]
@@ -72,8 +71,13 @@ class Hypotheses:
                 self._propose(entry["name"], {decode_value(test): decode_value(outcome) for test, outcome in entry["rule"]})
             self._next = address + 1
 
-    def _keep(self, entry: dict[str, object]) -> None:
-        self._store.write([(self._channel, self._next, canonical(entry), None)], self._store.clock())
+    def _keep(self, write: Callable[..., bytes], *parts: object) -> None:
+        try:
+            entry = write(*parts, KINDS)
+        except self._kernel.ValueTextError as error:
+            kind, reason = REFUSED[error.variant]
+            raise kind(reason) from None
+        self._store.write([(self._channel, self._next, entry, None)], self._store.clock())
         self._next += 1
 
     def _show(self, test: Hashable, outcome: Hashable) -> None:
@@ -119,7 +123,7 @@ class Hypotheses:
             if before != outcome:
                 raise Changed(f"test {test!r} showed {before!r} before and {outcome!r} now")
             return
-        self._keep({"kind": "shown", "test": encode_value(test), "outcome": encode_value(outcome)})
+        self._keep(self._kernel.shown_entry, test, outcome)
         self._show(test, outcome)
 
     def propose(self, name: str, rule: Rule) -> bool:
@@ -130,8 +134,7 @@ class Hypotheses:
             if not self._kernel.same(self._book, known, self._tests.numbers(rule), self._outcomes.numbers(rule.values())):
                 raise ValueError(f"the name {name!r} is another hypothesis already")
             return False
-        self._keep({"kind": "proposed", "name": name,
-                    "rule": [[encode_value(test), encode_value(outcome)] for test, outcome in rule.items()]})
+        self._keep(self._kernel.proposed_entry, name, list(rule), list(rule.values()))
         self._propose(name, rule)
         return True
 

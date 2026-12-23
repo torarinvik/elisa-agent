@@ -1,113 +1,29 @@
-"""Relations between the slots of an observation (THEORY §59, §60, §62), for a Python caller with the values and names."""
-include "./relations/cutting.elisa.inc"
-include "./relations/continuing.elisa.inc"
-include "./credit/calls.elisa.inc"
-
-# What the tuple of a caller holds who has a line continued: a list of values, and one of ways, each a pair of functions.
-const enum LineHeld of i64:
-    Values = 0
-    Ways = 1
-
-module PythonLines:
-    private:
-        # Keeps a value, and gives its number.
-        def keep(values: py::Object, value: py::Object) -> i64 error[NumberingError]:
-            try PythonCalls::append_new(values, value)
-            PyList_Size(values).i64() - 1
-
-        # What one of the functions of a way gives for two values and a place.
-        def asked(caller: py::Object, way: i64, which: isize, first: i64, second: i64, place: i64) -> py::Object error[NumberingError]:
-            values: py::Object = try PythonValues::item(caller, LineHeld.Values.i64().isize())
-            pair: py::Object = try PythonCalls::listed((try PythonValues::item(caller, LineHeld.Ways.i64().isize())), way)
-            number: py::Object = get PyLong_FromLongLong(place) else raise NumberingError.Raised
-            defer block:
-                Py_DecRef(number)
-            one: py::Object = try PythonCalls::listed(values, first)
-            other: py::Object = try PythonCalls::listed(values, second)
-            arguments: py::Object[3] = [one, other, number]
-            get PyObject_Vectorcall((try PythonValues::item(pair, which)), &arguments[0], 3, 0) else raise NumberingError.Raised
-
-    public:
-        def step(caller: py::Object, way: i64, first: i64, second: i64, place: i64) -> i64 error[NumberingError]:
-            given: py::Object = try asked(caller, way, 0, first, second, place)
-            if Py_IsNone(given) != 0:
-                Py_DecRef(given)
-                return -1
-            try keep((try PythonValues::item(caller, LineHeld.Values.i64().isize())), given)
-
-        def lead(caller: py::Object, way: i64, last: i64, by: i64, place: i64) -> i64 error[NumberingError]:
-            given: py::Object = try asked(caller, way, 1, last, by, place)
-            try keep((try PythonValues::item(caller, LineHeld.Values.i64().isize())), given)
-
-        def alike(caller: py::Object, first: i64, second: i64) -> i64 error[NumberingError]:
-            values: py::Object = try PythonValues::item(caller, LineHeld.Values.i64().isize())
-            one: py::Object = try PythonCalls::listed(values, first)
-            told: py::Object = try PythonCalls::equality(one, (try PythonCalls::listed(values, second)))
-            defer block:
-                Py_DecRef(told)
-            1 if (try PythonCalls::truth(told)) else 0
-
-handler static AskedLines(caller: py::Object) for LineCaller:
-    def step(way: i64, first: i64, second: i64, place: i64) -> i64:
-        catch PythonLines::step(caller, way, first, second, place):
-            step: step
-            error _: -2
-
-    def lead(way: i64, last: i64, by: i64, place: i64) -> i64:
-        catch PythonLines::lead(caller, way, last, by, place):
-            value: value
-            error _: -1
-
-    def alike(first: i64, second: i64) -> i64:
-        catch PythonLines::alike(caller, first, second):
-            told: told
-            error _: -1
-
-# The number of what follows the values of the caller's list, or -1.
-def continue_line(count: i64, ways: i64, strides: i64, caller: py::Object) -> i64 error[RelationError] can[Memory.Allocate, Abort.Panic]:
-    can LineCaller with AskedLines(caller):
-        return try Continuing::continued(count, ways, strides)
-
-# The words that join two names, each as its length and its symbols.
-def join_names(ones: view[i64], twos: view[i64], first: i64, last: i64, most: i64, reach: i64) -> darray[i64] error[RelationError] can[Memory.Allocate, Abort.Panic]:
-    words: NumberRows = try Joining::words(ones, twos, first, last, most, reach)
-    for word in 0..<words.ends.count.i64() |numbers: darray[i64] = []| -> numbers:
-        numbers.push(Rows::size(&words, word))
-        numbers.extend(Rows::row(&words, word))
-
-module PythonCuts:
-    private:
-        # A tuple of the slots at `count` places of the cut in hand, by the caller's tuple of slots.
-        def line(cutting: Cutting&, slots: py::Object, start: i64, count: i64) -> py::Object error[NumberingError] can[Abort.Panic]:
-            made: py::Object = get PyTuple_New(count.isize()) else raise NumberingError.Raised
-            for at in 0..<count:
-                slot: py::Object = try PythonValues::item(slots, Cuts::slot(cutting, start + at).isize())
-                Py_IncRef(slot)
-                raise NumberingError.Raised if PyTuple_SetItem(made, at.isize(), slot) != 0
-            made
-
-        # The lines of the cut in hand and the slots before the last.
-        def in_hand(cutting: Cutting&, slots: py::Object) -> py::Object error[NumberingError] can[Abort.Panic]:
-            lines: py::Object = get PyTuple_New(cutting.lines.isize()) else raise NumberingError.Raised
-            for number in 0..<cutting.lines:
-                made: py::Object = try line(cutting, slots, number * cutting.long, cutting.long)
-                raise NumberingError.Raised if PyTuple_SetItem(lines, number.isize(), made) != 0
-            before: py::Object = try line(cutting, slots, cutting.lines * cutting.long, cutting.long - 1)
-            defer block:
-                Py_DecRef(lines)
-                Py_DecRef(before)
-            try PythonCalls::pair(lines, before)
-
-    public:
-        # Adds the next cuts to a list, no more than `most`, and says whether there were any.
-        def next(cutting: mutable Cutting&, slots: py::Object, most: i64, cuts: py::Object) -> bool error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            for given in 0..<most |cutting| -> most > 0:
-                return given > 0 if not Cuts::next(cutting)
-                try PythonCalls::append_new(cuts, (try in_hand(cutting, slots)))
+"""Relations between the slots of an observation (THEORY §55, §59, §60, §62), for a Python caller with the values and names."""
+include "./relations/python_lines.elisa.inc"
+include "./relations/python_joining.elisa.inc"
+include "./relations/python_cuts.elisa.inc"
+include "./relations/python_composing.elisa.inc"
 
 export pymodule relations:
     fn continue_line
-    fn join_names
+    fn join_names = PythonJoining::join
     class Cutting = Cutting
     fn cutting = Cuts::opened
+    fn line_count = PythonCuts::line_count
+    fn kept_lines = PythonCuts::kept_lines
     fn next_cuts = PythonCuts::next
+    fn take_cuts = PythonCuts::take
+    fn pool_probes = PythonComposing::pool
+    fn analogous_probes = PythonComposing::analogies
+    fn line_probes = PythonComposing::lines
+    fn agreeing_probes = PythonComposing::agreeing
+    fn told_probes = PythonComposing::told
+    fn lifted_probes = PythonComposing::lifted
+    fn moved_probes = PythonComposing::moved
+    fn found_probes = PythonComposing::found
+    fn kept_readings = PythonComposing::kept
+    class ProbeBook = ProbeBook
+    fn open_probes = Probes::empty
+    fn add_probes = PythonProbes::add
+    fn read_probes = PythonComposing::read
+    fn read_probe = PythonReading::answer

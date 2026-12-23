@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from standalone_runtime import embedded_runtime
+from standalone_runtime import STAGE0_PROGRAM, embedded_runtime
 from storage_format import checksum, descriptor
 
 
@@ -27,7 +27,7 @@ def stage0(tmp_path_factory: pytest.TempPathFactory, level: str) -> Path:
     runtime = embedded_runtime(program.parent, level)
     obj = program.with_suffix(".o")
     subprocess.run([compiler, level, "-emit", "obj", "-o", obj, source], check=True, timeout=25)
-    subprocess.run(["cc", obj, runtime, "-lm", "-o", program], check=True, timeout=15)
+    subprocess.run(["cc", *STAGE0_PROGRAM, obj, runtime, "-lm", "-o", program], check=True, timeout=15)
     subprocess.run([program], check=True, timeout=5)
     return program
 
@@ -60,7 +60,7 @@ def stage0_program(tmp_path: Path, name: str) -> Path:
     obj = tmp_path / (name + ".o")
     program = tmp_path / name
     subprocess.run([compiler, "-O2", "-emit", "obj", "-o", obj, source], check=True, timeout=25)
-    subprocess.run(["cc", obj, runtime, "-o", program], check=True, timeout=15)
+    subprocess.run(["cc", *STAGE0_PROGRAM, obj, runtime, "-o", program], check=True, timeout=15)
     return program
 
 

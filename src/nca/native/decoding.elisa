@@ -6,8 +6,10 @@ include "./decoding_parts/library.elisa.inc"
 include "./decoding_parts/calibration.elisa.inc"
 include "./decoding_parts/packed.elisa.inc"
 include "./decoding_parts/whole.elisa.inc"
+include "./ladder/reading.elisa.inc"
 
 export pymodule decoding:
+    class Rung = KeptRung
     class FormatCursor = KeptCursor
     class CertifiedBand = KeptBand
     class PriorEvidence = KeptSelection
@@ -45,31 +47,10 @@ export pymodule decoding:
     fn selection_finish = Whole::selection_finish
     fn posterior_rows_valid = NormalizedRows::posterior
     fn normalized_rows_fast = NormalizedRows::fast
-    fn calibrated_risk_rows_into = CalibratedRisk::rows_into
-    fn calibrated_integer_risk_rows_into = CalibratedRisk::integer_rows_into
-    fn calibrated_columns_into
-    fn calibrated_columns_f32_into
-    fn calibrated_probabilities_f32_into
-    fn calibrated_group_rows_into
-    fn scaled_logit_rows_into
-    fn shifted_integer_logits_into
-    fn shifted_integer_rows_into
-    fn calibration_subset = CalibrationSubset::matched
-    fn calibration_loss_grid
-    fn calibration_loss_grid_stable
-    fn weighted_decision_risk = WeightedRisk::of_selected
-    fn calibrated_groups
-    fn calibrated_log_groups
-    fn calibrated_risk = CalibratedRisk::of_largest
-    fn calibrated_risk_at = CalibratedRisk::of_class
-    fn calibrated_risk_for_reading = CalibratedRisk::of_reading
-    fn calibrated_risk_for_reading_checked = CalibratedRisk::of_reading
     fn changed_rows = FormatSymbols::changed_rows
     fn nonnegative_arities = FormatSymbols::nonnegative
     fn clamp_format_symbols = FormatSymbols::clamp
     fn clamp_unsigned_format_symbols = FormatSymbols::clamp_unsigned
-    fn observation_logs = Observations::logs
-    fn observation_logs_into = Observations::logs_into
     fn upper_sum = RoundedSums::upper_sum
     fn lower_sum = RoundedSums::lower_sum
     fn detection_floors = RoundedSums::detection_floors
@@ -96,9 +77,28 @@ export pymodule decoding:
     fn valid_prefix = PrefixTerms::valid
     fn row_argmax = Decisions::row_argmax
     fn ranked_argmax_checked = Decisions::ranked_argmax_checked
-    fn ranked_argmax_indices_checked = Decisions::ranked_argmax_indices_checked
-    fn partition_group_ids = Decisions::partition_group_ids
     fn grouped_argmax = Decisions::grouped_argmax
     fn grouped_masses = Decisions::grouped_masses
-    fn risk_shares = RiskShares::covering
     fn risk_shares_covering = RiskShares::covering
+    fn open_rung
+    fn fit_rung
+    fn observing_rung
+    fn forgetting_rung
+    fn rung_observations
+    fn known_temperature
+    fn state_temperature
+    fn rung_temperature
+    fn rung_temperatures
+    fn rung_read
+    fn observed_logs
+    fn rung_shares
+    fn rung_shares_f32
+    fn rung_log_shares_f32
+    fn rung_risks
+    fn rung_risk
+    fn shares_back
+    fn risks_back
+    fn whole_logs
+    fn whole_marks
+    fn weights_risk
+    fn mean_row

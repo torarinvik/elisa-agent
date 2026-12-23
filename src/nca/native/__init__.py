@@ -84,6 +84,12 @@ def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
     return ("-Wnever-leak=strict", "-fstrict-fp", "-I", str(ABI), *(("-I", str(Path(folder).resolve())) if folder else ()))
 
 
+def object_environment() -> dict[str, str]:
+    """The environment in which the compiler emits an object that every system's linker takes into a shared library
+    or a program. Linux loads both wherever there is room, so their code must not hold fixed addresses."""
+    return dict(os.environ, ELISA_STAGE1_PIC="1")
+
+
 def library_path(library: Path) -> bytes:
     """The absolute file-system path of a native library, ended by a NUL, as kernels that open libraries read it."""
     path = os.fsencode(os.path.abspath(library))
@@ -114,8 +120,9 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
     if mode == "required" and not isinstance(getattr(module.__spec__, "loader", None),
                                              importlib.machinery.ExtensionFileLoader):
         raise ImportError(f"{qualified} is not a compiled extension")
-    if module is not resident and hasattr(module, "keep_libraries"):
-        module.keep_libraries(RESIDENT_LIBRARIES)
+    if module is not resident:
+        if hasattr(module, "keep_libraries"):
+            module.keep_libraries(RESIDENT_LIBRARIES)
         _KEPT[qualified] = module
     return module
 
@@ -199,7 +206,7 @@ def _stage_expert(staging: ExitStack, compiler: Path, source: Path, runtime: Pat
     obj = Path(directory) / "expert.o"
     library = Path(directory) / output.name
     subprocess.run([str(compiler), *compile_flags(learn), "-O2", "-emit", "obj",
-                    "-o", str(obj), str(source)], check=True)
+                    "-o", str(obj), str(source)], check=True, env=object_environment())
     flags = (["-dynamiclib", "-install_name", f"@rpath/{output.name}"]
              if sys.platform == "darwin" else ["-shared", "-Wl,-z,defs"])
     subprocess.run(["cc", *flags, str(obj), str(runtime), "-ldl", "-lm", "-o", str(library)],

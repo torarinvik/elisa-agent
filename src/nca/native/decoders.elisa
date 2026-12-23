@@ -28,5 +28,14 @@ module LabelledData:
             try fill(table, keys, labels, numbers[:], PyDict_Size(known).i64())
             Decoders::fallback(numbers[:], PyDict_Size(known).i64())
 
+        # On how many places the label that each key has most often is the one there. The dictionaries are empty, for numbering.
+        def modal_score(keys: py::Object, labels: py::Object, known_keys: py::Object, known_labels: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            return 0 if PyTuple_Size(keys) == 0 and PyTuple_Size(labels) == 0
+            key_numbers: darray[i64] = try numbered(keys, known_keys)
+            label_numbers: darray[i64] = try numbered(labels, known_labels)
+            raise NumberingError.Malformed if not Decoders::fits(key_numbers[:], label_numbers[:], PyDict_Size(known_keys).i64(), PyDict_Size(known_labels).i64())
+            Decoders::right(key_numbers[:], label_numbers[:], PyDict_Size(known_keys).i64(), PyDict_Size(known_labels).i64())
+
 export pymodule decoders:
     fn fit_labels = LabelledData::fit
+    fn modal_score = LabelledData::modal_score

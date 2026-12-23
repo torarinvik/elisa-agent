@@ -30,6 +30,8 @@ struct PartLearner:
     # What the caller calls the learner, and how many whole answers it was given.
     name: mutable i64
     answers: mutable i64
+    # How many cases are numbered so that equal ones have the same number (`unify`).
+    compared: mutable i64
     given: mutable PlacedCases @memory
     sent: mutable PlacedCases @memory
     # The places in the order in which rules are fitted, and those to which cases were sent, in the order of the first.
@@ -188,7 +190,7 @@ module PartLearning:
     public:
         def opened(name: i64) -> PartLearner can[Memory.Allocate]:
             region memory(4096)
-            PartLearner{memory: move memory, name: name, answers: 0, given: PlacedCases{places: [], cases: []}, sent: PlacedCases{places: [], cases: []}, order: [], sent_order: [], held: Rows::empty(), own: PlacedRules{cases: [], asked: []}, taken: PlacedRules{cases: [], asked: []}, taken_order: [], amended: Amendments{rows: PlacedCases{places: [], cases: []}, met: [], entries: NumberMaps::empty()}, records: [], plainer: false, recalled: false, wrong: []}
+            PartLearner{memory: move memory, name: name, answers: 0, compared: 0, given: PlacedCases{places: [], cases: []}, sent: PlacedCases{places: [], cases: []}, order: [], sent_order: [], held: Rows::empty(), own: PlacedRules{cases: [], asked: []}, taken: PlacedRules{cases: [], asked: []}, taken_order: [], amended: Amendments{rows: PlacedCases{places: [], cases: []}, met: [], entries: NumberMaps::empty()}, records: [], plainer: false, recalled: false, wrong: []}
 
         # Names a place, which gets the next number, and puts it before the `at`-th in the order of fitting.
         def add_place(learner: mutable PartLearner&, at: usize) -> i64 error[PartsError] can[Memory.Allocate, Abort.Panic]:
@@ -222,6 +224,14 @@ module PartLearning:
             learner.given.places.extend(places)
             learner.given.cases.extend(cases)
             group(learner)
+
+        # Gives equal cases one number: `firsts` has for each case from `compared` on the first that is equal to it.
+        def unify(learner: mutable PartLearner&, firsts: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            if any place in 0..<firsts.len where firsts[place] != learner.compared + place.i64():
+                for at, case in learner.given.cases.enumerate() |learner|:
+                    learner.given.cases[at] <- firsts[case - learner.compared] if case >= learner.compared else case
+                group(learner)
+            learner.compared <- learner.compared + firsts.len.i64()
 
         # Fits a rule at each place and one of whole answers, and amends the parts taken that are wrong on what is held now.
         def fit(learner: mutable PartLearner&, kept: KeptRules&) -> void error[PartsError] can[PartsCaller, Memory.Allocate, Abort.Panic]:

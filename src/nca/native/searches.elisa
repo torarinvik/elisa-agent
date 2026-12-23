@@ -1,32 +1,7 @@
-include "./searches/proposals.elisa.inc"
-include "./searches/questions.elisa.inc"
-include "./searches/value_keys.elisa.inc"
+include "./searches/python_proposals.elisa.inc"
+include "./searches/python_walks.elisa.inc"
 include "./searches/attempts.elisa.inc"
 include "./searches/python_subjects.elisa.inc"
-
-# Asks a Python function, which gets the numbers for the length of the call, writes its reply into `reply` and may read
-# `counts`. What it raises ends the search.
-handler static AskedFunction(function: fn(i64, view[i64]) -> i64, names: fn(view[u8]) -> i64, reply: view[i64], counts: mutable view[i64]) for ProposalCaller:
-    def ask(question: i64, words: view[i64]) -> i64:
-        answer: i64 = function(question, words)
-        answer if PyErr_Occurred() == null else -1
-
-    def told(place: usize) -> i64:
-        reply[place] if place < reply.len else -2
-
-    def show(place: usize, count: i64) -> void:
-        counts[place] <- count if place < counts.len
-
-    def named(first: i64, text: view[u8]) -> void:
-        _ = names(text)
-
-# A route for a request like `a seq[b] -> c`, or an empty one.
-def propose(library: ProposalLibrary&, request: view[u8], required: view[i64], examples: i64, key: i64, fuel: i64, expansions: i64, nested: i64, hinted: bool, charged: bool, questions: bool, reply: view[i64], counts: mutable view[i64], names: fn(view[u8]) -> i64, function: fn(i64, view[i64]) -> i64) -> darray[i64] error[ProposalError] can[Memory.Allocate, Abort.Panic]:
-    can ProposalCaller with AskedFunction(function, names, reply, counts):
-        return try Proposals::proposed(&library.experts, &library.tables, request, required, examples, key, ProposalLimits{fuel: fuel, expansions: expansions, nested: nested, hinted: hinted, charged: charged, questions: questions})
-
-def reply_room(library: ProposalLibrary&, width: i64) -> i64 can[Abort.Panic]:
-    ProposalGoals::reply_room(&library.experts, width.usize()).i64()
 
 handler static AskedSubjects(function: fn(i64, i64) -> i64) for SubjectCaller:
     def ask(subject: i64, case: i64) -> i64:
@@ -41,7 +16,11 @@ def attempts_spent(shared: SharedBudget&) -> i64:
 
 # The hypothesis left or -1, how many labels were read and how many answers.
 def narrow_hypotheses(hypotheses: i64, cases: i64, caller: py::Object) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
-    can SubjectCaller with AskedNarrowing(caller):
+    goal: mutable PythonGoal =
+        catch PythonSubjects::goal(caller):
+            goal: goal
+            error _: raise SubjectError.Stopped
+    can SubjectCaller with AskedNarrowing(&goal):
         found: Narrowed = try Subjects::narrowed(hypotheses, cases)
         return [found.hypothesis, found.labels, found.evaluations]
 
@@ -83,8 +62,10 @@ export pymodule searches:
     fn rank_learners
     class ProposalLibrary = ProposalLibrary
     fn read_proposal_experts = ProposalGoals::library
-    fn propose
-    fn reply_room
+    fn propose = PythonProposals::propose
+    class WitnessPassage = WitnessPassage
+    fn walk_witness = PythonWalks::opened
+    fn next_suggestion = PythonWalks::next
     class ValueTable = ValueTable
     fn value_table = ValueKeys::table
     fn value_number = ValueKeys::number
@@ -95,7 +76,7 @@ export pymodule searches:
     fn questions_reserved = QuestionAccounts::reserved
     fn questions_fit = QuestionAccounts::fits
     fn begin_questions = QuestionAccounts::begun
-    fn next_question = QuestionAccounts::next
-    fn keep_answer = QuestionAccounts::answered
-    fn question_answers = QuestionAccounts::answers
+    fn question_numbers = PythonQuestions::numbers
+    fn ask_next_question = PythonQuestions::step
+    fn ask_questions = PythonQuestions::ask
     fn release_questions = QuestionAccounts::released

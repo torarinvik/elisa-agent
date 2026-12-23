@@ -21,6 +21,8 @@ error RootError:
     SupersessionType
     # A page was meant for a channel of records, or for an address that has one.
     Refused
+    # A record of a history is not written as its writers write.
+    Unreadable
 
 struct StoreRoot:
     store: u64
