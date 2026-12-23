@@ -2,7 +2,7 @@
 Searches for a vote over routes that a Python caller offers. Its routes, cases and judgements stay Python's and are asked for
 here. What a function raises ends the search and is raised by the call.
 """
-include "./votes.elisa.inc"
+include "../../public/certified_votes.elisa"
 include "./python_acquisition.elisa.inc"
 
 extern PyFloat_FromDouble(value: f64) -> py::Object?

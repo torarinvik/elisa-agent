@@ -5,7 +5,7 @@ IID from the joint operating distribution, conditional on past observations.
 Candidate plans and expert behavior must stay fixed during certification and
 subsequent use; sampling and evaluation semantics are host responsibilities.
 
-The search is ``EnsembleSearches::searched`` in ``native/retention/certifying/votes.elisa.inc``, which an Elisa
+The search is ``EnsembleSearches::searched`` in ``native/public/certified_votes.elisa``, which an Elisa
 program calls with routes and cases of its own. Here the functions of a Python caller are asked in its place.
 """
 

@@ -11,7 +11,7 @@ certified rate, for ``evidence.route_risk``. What generalizes is the fitter's
 concern; the test only measures it.
 
 The decision is ``CertifiedAcquirers::acquired`` in
-``native/retention/certifying/acquisition.elisa.inc``, which an Elisa program calls with a
+``native/public/certified_acquiring.elisa``, which an Elisa program calls with a
 learner of its own. Here the functions of a Python caller are asked in its place.
 """
 

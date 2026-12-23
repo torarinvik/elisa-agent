@@ -2,7 +2,7 @@
 Decisions about what a Python caller's learner makes: its cases, candidates and judgements stay Python's and are asked for
 here. What a function raises ends the decision and is raised by the call.
 """
-include "./acquisition.elisa.inc"
+include "../../public/certified_acquiring.elisa"
 include "../../credit/python_refusals.elisa.inc"
 
 extern PyUnicode_AsUTF8AndSize(value: py::Object, size: mutable isize&) -> uintptr

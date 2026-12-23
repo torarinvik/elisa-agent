@@ -1,5 +1,5 @@
 """Optional impossibility screen for deterministic acquisition (§20.16), decided in Elisa
-(``native/retention/certifying/screening.elisa.inc``).
+(``native/public/certification.elisa``).
 
 Equal keys must mean equal predictor inputs. ``separates(a, b)`` must imply
 that no prediction agrees with both labels under the acquirer's agreement

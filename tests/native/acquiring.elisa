@@ -3,11 +3,7 @@ An Elisa program that learns, tests what it learned and keeps the record of it, 
 It exits with the number of the first check that fails.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "../../src/nca/native/storage/directory.elisa.inc"
-include "../../src/nca/native/storage/channel_writes.elisa.inc"
-include "../../src/nca/native/storage/records.elisa.inc"
-include "../../src/nca/native/retention/certifying/attempt_logs.elisa.inc"
-include "../../src/nca/native/retention/certifying/acquirer_image.elisa.inc"
+include "../../src/nca/native/public/attempt_history.elisa"
 
 struct Example:
     input: i64
@@ -86,10 +82,10 @@ def decided(acquirer: mutable CertifiedAcquirer&, student: mutable LineLearner&)
             can AttemptLog with Unlogged():
                 return try CertifiedAcquirers::acquired(acquirer, &screen)
 
-def decided_in(history: mutable AcquisitionHistory&, logged: mutable LoggedAttempt&, acquirer: mutable CertifiedAcquirer&, screen: mutable FeasibilityScreen&, student: mutable LineLearner&) -> Acquired error[CertificationError] can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+def decided_in(history: mutable AttemptHistory&, logged: mutable LoggedAttempt&, acquirer: mutable CertifiedAcquirer&, screen: mutable FeasibilityScreen&, student: mutable LineLearner&) -> Acquired error[CertificationError] can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     can Acquiring with Learning(student):
         can Screening with Repeats(student):
-            return try AttemptLogs::acquired(history, logged, acquirer, screen) can Global{Read,Write}
+            return try AttemptHistories::acquired(history, logged, acquirer, screen) can Global{Read,Write}
 
 def admitted(outcome: Acquired, stage: i64, rank: i64) -> bool:
     match outcome:
@@ -134,10 +130,10 @@ def alike(opened: CertifiedAcquirer&, acquirer: CertifiedAcquirer&) -> bool can[
 # A contract that no line can serve is refused before anything is fitted, once. The history knows it afterwards.
 def refuses(path: cstr) -> i32 error[HistoryError] can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     _ =
-        catch IndexedPages::create_channels(path, 7, 1, 1048576, 1048576):
+        catch AttemptHistories::created(path, 7, 1048576):
             _: true
             error _: raise HistoryError.Unopened
-    history: mutable AcquisitionHistory = AcquisitionHistories::opened(path, "attempts", "record", "host", 8, 1048576, 1048576)
+    history: mutable AttemptHistory = AttemptHistories::opened(path, "attempts", "host", 8)
     for round in 0..<2 |history| -> 0:
         failed: i32 =
             catch (refused_in(&history, round) can Global{Read,Write}):
@@ -146,14 +142,14 @@ def refuses(path: cstr) -> i32 error[HistoryError] can[Global{Read,Write}, Atomi
         return failed if failed != 0
 
 # The first of two decisions screens the contract, and the second finds it refused.
-def refused_in(history: mutable AcquisitionHistory&, round: i64) -> i32 error[CertificationError] can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+def refused_in(history: mutable AttemptHistory&, round: i64) -> i32 error[CertificationError] can[Global{Read,Write}, Atomics{Exchange,Load,Store}, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     acquirer: mutable CertifiedAcquirer =
         stages: i64[1] = [64]
         try CertifiedAcquirers::opened(terms(), stages[:])
     outcome: Acquired = |history, acquirer|
         screen: mutable FeasibilityScreen = try FeasibilityScreens::opened(64, 0.05)
         student: mutable LineLearner = learner(1, true)
-        logged: mutable LoggedAttempt = AttemptLogs::begun("a line"[:])
+        logged: mutable LoggedAttempt = AttemptHistories::begun("a line"[:])
         try decided_in(history, &logged, &acquirer, &screen, &student) can Global{Read,Write}
     if round == 0:
         0 if refused(outcome, RefusalReason.Contradicted) and acquirer.labels == 64 else 10

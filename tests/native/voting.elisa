@@ -3,7 +3,7 @@ An Elisa program that asks for routes until a vote over them is certified, revis
 search, without Python. It exits with the number of the first check that fails.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "../../src/nca/native/retention/certifying/search_image.elisa.inc"
+include "../../src/nca/native/public/certified_votes.elisa"
 
 # Route r doubles a number, but errs where the number leaves a remainder of r by the period.
 struct Doubling:
