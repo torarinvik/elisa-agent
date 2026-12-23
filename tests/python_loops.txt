@@ -83,7 +83,7 @@
 47 272 src/nca/learning/witness.py
 13 82 src/nca/loader.py
 3 12 src/nca/memory/_record_codec.py
-19 115 src/nca/memory/blocks.py
+13 59 src/nca/memory/blocks.py
 7 37 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py
 29 200 src/nca/memory/indexed_records.py
@@ -92,6 +92,7 @@
 16 148 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
 6 57 src/nca/memory/replay.py
+15 79 src/nca/memory/shelf_reference.py
 13 92 src/nca/memory/store.py
 17 100 src/nca/memory/working.py
 37 241 src/nca/memory/working_reference.py

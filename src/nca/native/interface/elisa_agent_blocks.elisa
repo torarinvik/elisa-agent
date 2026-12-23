@@ -1,0 +1,299 @@
+"""
+The C interface of blocks that a folder keeps and of vectors to find them by (THEORY §66), from which the compiler also
+generates `elisa_agent_blocks.h`. The library is that of `elisa_agent.h`, which describes the statuses and the rules on
+ownership, errors and threads. What is opened here takes one call at a time, but processes may share a folder: writers
+take turns, and each first reads what others wrote. What a call wrote is on the disk when it answers 0. A killed writer
+leaves its last block added or not added, and after a refusal the folder is as before.
+
+Blocks. `blocks_open` opens a folder that exists, of which at most `room` blocks are held in memory at once. With
+`library` 1 its log keeps the names of all blocks, which are added and never changed, and which of them each expert
+reads. With 0 it holds parts that change, which their files alone make known. The caller reads and writes the files and
+holds what is in them, under the numbers given here. `blocks_path` gives a file's path, ended by nought, and with `fresh`
+1 that of the file to write it to first. `blocks_add` then puts that file in its place and its name in the log, and
+`blocks_place` does so for a part, which may replace an earlier one. `blocks_ask` gives in `asked` the number of a block,
+1 or 0 for whether it was held already, and how many blocks are to be let go for it. Their numbers follow in `gone`,
+which needs `room` places. The block then counts as held: if it cannot be loaded, call `blocks_release`. `blocks_keep`
+does the same for a part that the caller has in memory already.
+
+`blocks_register` records the blocks an expert reads, their names one after another and where each ends, and
+`blocks_forget` drops the record. `blocks_remove` takes a block away, unless an expert reads it. `blocks_reading` gives
+the numbers of what an expert reads, and `blocks_most_read` those of the blocks that the most experts read. `count`
+receives how many there are, and where `numbers` has not that many places the call answers 162. `blocks_name` gives the
+name of a number, with its length in `size`.
+
+Keys. `keys_open` opens a folder of vectors of `width` numbers. `keys_add` gives a name its vector, and `count` receives
+how many names there are. `keys_nearest` gives the places of the names whose vectors are nearest a query, counted from
+nought in the order they were added, the nearest first. `keys_name` gives the name at a place.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../memory/shelves.elisa.inc"
+include "../memory/key_columns.elisa.inc"
+include "./handles.elisa.inc"
+
+struct HostShelf:
+    memory: owned region
+    state: mutable Shelf @memory
+
+struct HostKeys:
+    memory: owned region
+    state: mutable KeyColumns @memory
+
+module HostShelves:
+    private:
+        const Shape: i32 = 20
+        const Small: i32 = 162
+
+        def status(reason: ShelfError) -> i32:
+            match reason:
+                ShelfError.Known: 164
+                ShelfError.Unknown: 165
+                ShelfError.Read: 166
+                ShelfError.Damaged: 167
+                ShelfError.File: 4
+                ShelfError.Name: 168
+
+        def told(asked: Asked, output: mutable view[i64], gone: mutable view[i64]) -> i32 can[Abort.Panic]:
+            requires output.len == 3 and gone.len >= asked.gone.count
+            output[0] <- asked.number
+            output[1] <- 1 if asked.held else 0
+            output[2] <- asked.gone.count.i64()
+            for place, number in asked.gone.enumerate() |gone| -> 0:
+                gone[place] <- number
+
+        def listed(found: darray[i64], numbers: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic]:
+            return Shape if count.len != 1
+            count[0] <- found.count.i64()
+            return Small if numbers.len < found.count
+            for place, number in found.enumerate() |numbers| -> 0:
+                numbers[place] <- number
+
+    public:
+        def copied(text: view[u8], output: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return Shape if size.len != 1
+            size[0] <- text.len.u64()
+            return Small if output.len < text.len
+            for place, byte in text.enumerate() |output| -> 0:
+                output[place] <- byte
+
+        def opened(folder: cstr, room: i64, library: u32, blocks: mutable view[uintptr]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            return Shape if room < 1 or blocks.len != 1 or library > 1
+            _ = |blocks|
+                region memory(4096)
+                Handles::settled[HostShelf](HostShelf{memory: move memory, state: Shelves::empty(folder[0:folder.len], ".block" if library == 1 else ".part", room, library == 1)}, blocks)
+            return 0 if library == 0
+            read: i32 = refreshed(Handles::at[HostShelf](blocks[0])) can Global{Read,Write}
+            if read != 0:
+                Handles::closed[HostShelf](blocks[0])
+                blocks[0] <- 0
+            read
+
+        def refreshed(shelf: mutable HostShelf&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            catch (Shelves::refreshed(&shelf.state) can Global{Read,Write}):
+                _: 0
+                error reason: status(reason)
+
+        def path(shelf: HostShelf&, name: view[u8], fresh: bool, output: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            file: darray[u8] = Shelves::path(&shelf.state, name, fresh)
+            copied(file[:], output, size)
+
+        def added(shelf: mutable HostShelf&, name: view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            return Shape if not shelf.state.logged
+            catch (Shelves::added(&shelf.state, name) can Global{Read,Write}):
+                _: 0
+                error reason: status(reason)
+
+        def placed(shelf: HostShelf&, name: view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if shelf.state.logged
+            catch Shelves::placed(&shelf.state, name):
+                _: 0
+                error reason: status(reason)
+
+        def removed(shelf: mutable HostShelf&, name: view[u8], number: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            return Shape if not shelf.state.logged or number.len != 1
+            catch (Shelves::removed(&shelf.state, name) can Global{Read,Write}):
+                block:
+                    number[0] <- block
+                    0
+                error reason:
+                    status(reason)
+
+        def registered(shelf: mutable HostShelf&, expert: view[u8], reads: view[u8], ends: view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            return Shape if not shelf.state.logged or not covers(ends, reads.len.i64())
+            catch (Shelves::registered(&shelf.state, expert, reads, ends) can Global{Read,Write}):
+                _: 0
+                error reason: status(reason)
+
+        def forgotten(shelf: mutable HostShelf&, expert: view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            return Shape if not shelf.state.logged
+            catch (Shelves::forgotten(&shelf.state, expert) can Global{Read,Write}):
+                _: 0
+                error reason: status(reason)
+
+        def asked(shelf: mutable HostShelf&, name: view[u8], output: mutable view[i64], gone: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            return Shape if output.len != 3 or gone.len.i64() < shelf.state.room
+            catch (Shelves::asked(&shelf.state, name) can Global{Read,Write}):
+                found: told(found, output, gone)
+                error reason: status(reason)
+
+        def kept(shelf: mutable HostShelf&, name: view[u8], output: mutable view[i64], gone: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if output.len != 3 or gone.len.i64() < shelf.state.room or shelf.state.logged
+            told(Shelves::kept(&shelf.state, name), output, gone)
+
+        def released(shelf: mutable HostShelf&, number: i64) -> i32 can[Abort.Panic, Memory.Allocate]:
+            Shelves::released(&shelf.state, number)
+            0
+
+        def reading(shelf: HostShelf&, expert: view[u8], numbers: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            catch Shelves::reads_of(&shelf.state, expert):
+                found: listed(found, numbers, count)
+                error reason: status(reason)
+
+        def most_read(shelf: HostShelf&, wanted: u64, numbers: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            listed(Shelves::most_read(&shelf.state, wanted.usize()), numbers, count)
+
+        def named(shelf: HostShelf&, number: i64, output: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return 165 if number < 0 or number >= shelf.state.names.rows.count.i64() or not shelf.state.names.rows[number].held
+            name: darray[u8] = darray[u8](KeyTables::key(&shelf.state.names, number))
+            copied(name[:], output, size)
+
+    private:
+        # Whether each end is none before the last and the final one is that of all names.
+        def covers(ends: view[i64], size: i64) -> bool:
+            for stop in ends |start: i64 = 0| -> start == size:
+                return false if stop < start or stop > size
+                start <- stop
+
+module HostKeyFiles:
+    private:
+        const Shape: i32 = 20
+
+        def status(reason: KeyFileError) -> i32:
+            match reason:
+                KeyFileError.Width: Shape
+                KeyFileError.File: 4
+                KeyFileError.Name: 167
+
+        def joined(folder: cstr, name: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            path: mutable darray[u8] = folder[0:folder.len].clone()
+            path <- path.push(47)
+            path.extend(name)
+            path <- path.push(0)
+            path
+
+    public:
+        def opened(folder: cstr, width: u64, keys: mutable view[uintptr]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            return Shape if width == 0 or keys.len != 1
+            _ = |keys|
+                vectors: darray[u8] = joined(folder, "keys.f32"[:])
+                names: darray[u8] = joined(folder, "keys.names"[:])
+                region memory(4096)
+                Handles::settled[HostKeys](HostKeys{memory: move memory, state: KeyFiles::empty(vectors[:], names[:], width.usize())}, keys)
+            read: i32 = refreshed(Handles::at[HostKeys](keys[0])) can Global{Read,Write}
+            if read != 0:
+                Handles::closed[HostKeys](keys[0])
+                keys[0] <- 0
+            read
+
+        def refreshed(keys: mutable HostKeys&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            catch (KeyFiles::refreshed(&keys.state) can Global{Read,Write}):
+                _: 0
+                error reason: status(reason)
+
+        def added(keys: mutable HostKeys&, name: view[u8], key: view[f32], count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            return Shape if count.len != 1
+            catch (KeyFiles::added(&keys.state, name, key) can Global{Read,Write}):
+                _:
+                    count[0] <- keys.state.ends.count.u64()
+                    0
+                error reason:
+                    status(reason)
+
+        def nearest(keys: HostKeys&, query: view[f32], places: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            return Shape if count.len != 1
+            catch KeyFiles::nearest(&keys.state, query, places.len):
+                found:
+                    count[0] <- found.count.i64()
+                    for index, place in found.enumerate() |places| -> 0:
+                        places[index] <- place.i64()
+                error reason:
+                    status(reason)
+
+        def named(keys: HostKeys&, place: u64, output: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic]:
+            return 165 if place >= keys.state.ends.count.u64()
+            HostShelves::copied(keys.state.texts[(0 if place == 0 else keys.state.ends[place.usize() - 1]).usize():keys.state.ends[place.usize()].usize()], output, size)
+
+module BlocksInterface:
+    private:
+        const Shape: i32 = 20
+
+    public:
+        def close(blocks: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            Handles::closed[HostShelf](blocks)
+
+        def path(blocks: uintptr, name: view[u8], fresh: u32, path: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            Shape if blocks == 0 else HostShelves::path(Handles::at[HostShelf](blocks), name, fresh != 0, path, size)
+
+        def add(blocks: uintptr, name: view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            Shape if blocks == 0 else (HostShelves::added(Handles::at[HostShelf](blocks), name) can Global{Read,Write})
+
+        def place(blocks: uintptr, name: view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            Shape if blocks == 0 else HostShelves::placed(Handles::at[HostShelf](blocks), name)
+
+        def remove(blocks: uintptr, name: view[u8], number: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            Shape if blocks == 0 else (HostShelves::removed(Handles::at[HostShelf](blocks), name, number) can Global{Read,Write})
+
+        def register(blocks: uintptr, expert: view[u8], reads: view[u8], ends: view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            Shape if blocks == 0 else (HostShelves::registered(Handles::at[HostShelf](blocks), expert, reads, ends) can Global{Read,Write})
+
+        def forget(blocks: uintptr, expert: view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            Shape if blocks == 0 else (HostShelves::forgotten(Handles::at[HostShelf](blocks), expert) can Global{Read,Write})
+
+        def ask(blocks: uintptr, name: view[u8], asked: mutable view[i64], gone: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            Shape if blocks == 0 else (HostShelves::asked(Handles::at[HostShelf](blocks), name, asked, gone) can Global{Read,Write})
+
+        def keep(blocks: uintptr, name: view[u8], asked: mutable view[i64], gone: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            Shape if blocks == 0 else HostShelves::kept(Handles::at[HostShelf](blocks), name, asked, gone)
+
+        def release(blocks: uintptr, number: i64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            Shape if blocks == 0 else HostShelves::released(Handles::at[HostShelf](blocks), number)
+
+        def reading(blocks: uintptr, expert: view[u8], numbers: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            Shape if blocks == 0 else HostShelves::reading(Handles::at[HostShelf](blocks), expert, numbers, count)
+
+        def most_read(blocks: uintptr, wanted: u64, numbers: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            Shape if blocks == 0 else HostShelves::most_read(Handles::at[HostShelf](blocks), wanted, numbers, count)
+
+        def name(blocks: uintptr, number: i64, name: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            Shape if blocks == 0 else HostShelves::named(Handles::at[HostShelf](blocks), number, name, size)
+
+        def close_keys(keys: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            Handles::closed[HostKeys](keys)
+
+        def add_key(keys: uintptr, name: view[u8], key: view[f32], count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            Shape if keys == 0 else (HostKeyFiles::added(Handles::at[HostKeys](keys), name, key, count) can Global{Read,Write})
+
+        def nearest(keys: uintptr, query: view[f32], places: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            Shape if keys == 0 else HostKeyFiles::nearest(Handles::at[HostKeys](keys), query, places, count)
+
+        def key_name(keys: uintptr, place: u64, name: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            Shape if keys == 0 else HostKeyFiles::named(Handles::at[HostKeys](keys), place, name, size)
+
+export fn elisa_agent_blocks_open(folder: cstr, room: i64, library: u32, blocks: mutable view[uintptr]) -> i32 = HostShelves::opened
+export fn elisa_agent_blocks_close(blocks: uintptr) -> void = BlocksInterface::close
+export fn elisa_agent_blocks_path(blocks: uintptr, name: view[u8], fresh: u32, path: mutable view[u8], size: mutable view[u64]) -> i32 = BlocksInterface::path
+export fn elisa_agent_blocks_add(blocks: uintptr, name: view[u8]) -> i32 = BlocksInterface::add
+export fn elisa_agent_blocks_place(blocks: uintptr, name: view[u8]) -> i32 = BlocksInterface::place
+export fn elisa_agent_blocks_remove(blocks: uintptr, name: view[u8], number: mutable view[i64]) -> i32 = BlocksInterface::remove
+export fn elisa_agent_blocks_register(blocks: uintptr, expert: view[u8], reads: view[u8], ends: view[i64]) -> i32 = BlocksInterface::register
+export fn elisa_agent_blocks_forget(blocks: uintptr, expert: view[u8]) -> i32 = BlocksInterface::forget
+export fn elisa_agent_blocks_ask(blocks: uintptr, name: view[u8], asked: mutable view[i64], gone: mutable view[i64]) -> i32 = BlocksInterface::ask
+export fn elisa_agent_blocks_keep(blocks: uintptr, name: view[u8], asked: mutable view[i64], gone: mutable view[i64]) -> i32 = BlocksInterface::keep
+export fn elisa_agent_blocks_release(blocks: uintptr, number: i64) -> i32 = BlocksInterface::release
+export fn elisa_agent_blocks_reading(blocks: uintptr, expert: view[u8], numbers: mutable view[i64], count: mutable view[i64]) -> i32 = BlocksInterface::reading
+export fn elisa_agent_blocks_most_read(blocks: uintptr, wanted: u64, numbers: mutable view[i64], count: mutable view[i64]) -> i32 = BlocksInterface::most_read
+export fn elisa_agent_blocks_name(blocks: uintptr, number: i64, name: mutable view[u8], size: mutable view[u64]) -> i32 = BlocksInterface::name
+export fn elisa_agent_keys_open(folder: cstr, width: u64, keys: mutable view[uintptr]) -> i32 = HostKeyFiles::opened
+export fn elisa_agent_keys_close(keys: uintptr) -> void = BlocksInterface::close_keys
+export fn elisa_agent_keys_add(keys: uintptr, name: view[u8], key: view[f32], count: mutable view[u64]) -> i32 = BlocksInterface::add_key
+export fn elisa_agent_keys_nearest(keys: uintptr, query: view[f32], places: mutable view[i64], count: mutable view[i64]) -> i32 = BlocksInterface::nearest
+export fn elisa_agent_keys_name(keys: uintptr, place: u64, name: mutable view[u8], size: mutable view[u64]) -> i32 = BlocksInterface::key_name

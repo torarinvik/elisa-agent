@@ -56,7 +56,7 @@ the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
 its decoding of sequences and priors over them, `elisa_agent_causes.h` its
 causal models, `elisa_agent_choosing.h` which experts to ask in what order, and
 `elisa_agent_retention.h` what governs whether something may change; `elisa_agent_batches.h` runs routed batches
-that a store keeps.
+that a store keeps, and `elisa_agent_blocks.h` keeps blocks and vectors in folders.
 
 Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
 learner, until it is closed, and for expert libraries it has loaded,
@@ -225,6 +225,11 @@ module AgentInterface:
                 161: "the memory holds nothing there"
                 162: "the memory lent is too small: the sizes say what is needed"
                 163: "the scratchpad holds as many notes as it may"
+                164: "the name is taken, and what is recorded under one is not changed"
+                165: "nothing has this name"
+                166: "an expert reads the block"
+                167: "the folder's log holds a line that no library wrote"
+                168: "a name is not UTF-8"
                 170: "a trusted case was given with another answer before"
                 171: "there is no room for so many cases"
                 172: "no number of cases is known to show so small a chance"

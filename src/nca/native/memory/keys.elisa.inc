@@ -32,6 +32,11 @@ module KeyTables:
                 break if table.rows[row].space == space and same(table, row, key)
                 row <- table.rows[row].next
 
+        # The string a number stands for.
+        def key(table: KeyTable&, row: i64) -> view[u8] can[Abort.Panic]:
+            requires row >= 0 and row < table.rows.count
+            table.pool.bytes[table.rows[row].first:table.rows[row].first + table.rows[row].count]
+
         # A number for a string that has none.
         def added(table: mutable KeyTable&, space: i64, key: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
             row: i64 = placed(table, KeyRow{space: space, first: BytePools::stored(&table.pool, key), count: key.len, held: false, next: -1})

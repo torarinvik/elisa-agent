@@ -9,7 +9,8 @@ TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
 SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../choosing/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../memory/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc ../decoding_parts/*.elisa.inc ../runner/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
-OBJECTS := $(BUILD)/elisa_agent.o $(BUILD)/elisa_agent_planning.o $(BUILD)/elisa_agent_decoding.o $(BUILD)/elisa_agent_causes.o $(BUILD)/elisa_agent_choosing.o $(BUILD)/elisa_agent_retention.o $(BUILD)/elisa_agent_batches.o
+PARTS := planning decoding causes choosing retention batches blocks
+OBJECTS := $(BUILD)/elisa_agent.o $(PARTS:%=$(BUILD)/elisa_agent_%.o)
 HEADERS := $(OBJECTS:.o=.h)
 LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)
@@ -31,7 +32,7 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer memory records packages learner inquiry programs agent plans follow goals planner decoding causes choosing retention batches)
+PROGRAMS := $(addprefix $(BUILD)/,consumer memory records packages learner inquiry programs agent plans follow goals planner decoding causes choosing retention batches blocks)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -73,6 +74,8 @@ test: library $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/causes"
 	"$(BUILD)/choosing"
 	"$(BUILD)/retention"
+	rm -rf "$(BUILD)/kept" && mkdir -p "$(BUILD)/kept/library" "$(BUILD)/kept/parts" "$(BUILD)/kept/keys"
+	"$(BUILD)/blocks" "$(BUILD)/kept/library" "$(BUILD)/kept/parts" "$(BUILD)/kept/keys"
 	"$(BUILD)/batches" "$(BUILD)/routes" "$(BUILD)/describers/describer.so" "$(BUILD)/store.batches"
 	"$(BUILD)/follow" "$(BUILD)/routes"
 	"$(BUILD)/planner" "$(BUILD)/routes"

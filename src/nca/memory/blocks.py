@@ -10,98 +10,134 @@ beside the best of the blocks offered. What the library records is appended to a
 to a small one does. ``KeyIndex`` holds a vector for each name in a file read in place and gives the names
 nearest a query; ``PartStore`` holds parts that do change, such as an expert with the state of its teaching,
 loaded when used and written back.
+
+The books are kept in Elisa, or by ``nca.memory.shelf_reference`` without it; Python holds the blocks. What is
+added is on the disk when the call returns, and what a killed writer left half done is not seen again.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-from collections import OrderedDict
+from array import array
 from collections.abc import Callable, Mapping, Sequence
+from itertools import accumulate, pairwise
 from pathlib import Path
+from types import ModuleType
+from typing import Any, NoReturn
 
 import numpy as np
 
+from nca import native
+from nca.memory import shelf_reference
 
-class BlockLibrary:
+
+def _functions() -> ModuleType:
+    return native.load("shelves") or shelf_reference
+
+
+def _texts(names: Mapping[str, Any]) -> tuple[str, ...]:
+    """Names that the kernel gives one after another, with where each ends."""
+    texts = bytes(names["texts"])
+    return tuple(texts[start:end].decode() for start, end in pairwise((0, *names["ends"])))
+
+
+class _Shelf:
+    """Files under names in a folder, written and read back by the host, of which a stated number are held."""
+
+    def __init__(self, folder: Path, save: Callable[[object, Path], None], load: Callable[[Path], object],
+                 resident: int, ending: str, logged: bool) -> None:
+        self.folder, self.resident = Path(folder), resident
+        self._save, self._load = save, load
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self._kernel = _functions()
+        self._shelf = self._kernel.open_shelf(os.fsencode(self.folder), ending, resident, logged)
+        self._objects: dict[int, object] = {}
+
+    def _path(self, name: str, fresh: bool = False) -> Path:
+        return Path(os.fsdecode(bytes(self._kernel.shelf_path(self._shelf, name.encode(), fresh))[:-1]))
+
+    def _written(self, name: str, held: object) -> None:
+        self._save(held, self._path(name, fresh=True))
+
+    def _hold(self, asked: Mapping[str, Any], held: object) -> None:
+        for number in asked["gone"]:
+            self._objects.pop(number, None)
+        self._objects[asked["number"]] = held
+
+    def _get(self, name: str) -> object:
+        try:
+            asked = self._kernel.shelf_ask(self._shelf, name.encode())
+        except self._kernel.ShelfError as error:
+            self._refuse(error, name)
+        number = asked["number"]
+        if not (asked["held"] and number in self._objects):
+            for gone in asked["gone"]:
+                self._objects.pop(gone, None)
+            try:
+                self._objects[number] = self._load(self._path(name))
+            except BaseException:
+                self._kernel.shelf_release(self._shelf, number)
+                raise
+        return self._objects[number]
+
+    def _refuse(self, error: Exception, name: str) -> NoReturn:
+        """Raise what a refusal means to the caller."""
+        match getattr(error, "variant", None):
+            case "Unknown":
+                raise KeyError(name) from None
+            case "Known":
+                raise ValueError("this name is taken, and what is recorded under one is not changed") from None
+            case "Read":
+                raise ValueError("an expert reads this block; taking it away would leave it without an output") from None
+            case "Damaged":
+                raise ValueError(f"{self.folder} holds a log that no library wrote") from None
+            case "Name":
+                raise ValueError("a name must be text that UTF-8 can hold") from None
+            case _:
+                raise OSError(f"the files in {self.folder} could not be read or written") from error
+
+    def held(self) -> tuple[str, ...]:
+        """The names of what is now in memory, the one used longest ago first."""
+        return _texts(self._kernel.shelf_held(self._shelf))
+
+
+class BlockLibrary(_Shelf):
     """Named blocks kept in a folder, loaded when read and let go when more than ``resident`` are held."""
 
     def __init__(self, folder: Path, save: Callable[[object, Path], None], load: Callable[[Path], object],
                  resident: int = 8) -> None:
         if resident < 1:
             raise ValueError("at least one block must be allowed in memory")
-        self.folder, self.resident = Path(folder), resident
-        self._save, self._load = save, load
-        self.folder.mkdir(parents=True, exist_ok=True)
-        self._log = self.folder / "index.log"
-        self._names: dict[str, None] = {}
-        self._readers: dict[str, list[str]] = {}
-        self._read: dict[str, int] = {}
-        if self._log.exists():
-            for line in self._log.read_text().splitlines():
-                self._apply(json.loads(line))
-        self._held: OrderedDict[str, object] = OrderedDict()
-        self.loads = 0
+        super().__init__(folder, save, load, resident, ".block", True)
+        self._do(self._kernel.shelf_refresh, "")
 
-    def _apply(self, entry: list[object]) -> None:
-        what, name = str(entry[0]), str(entry[1])
-        if what == "add":
-            self._names[name] = None
-            self._read.setdefault(name, 0)
-        elif what == "remove":
-            del self._names[name]
-            del self._read[name]
-        elif what == "register":
-            reads = entry[2]
-            if not isinstance(reads, list) or not all(isinstance(read, str) for read in reads):
-                raise ValueError("registration must contain a list of block names")
-            self._readers[name] = list(reads)
-            for read in self._readers[name]:
-                self._read[read] += 1
-        else:
-            for read in self._readers.pop(name):
-                self._read[read] -= 1
-
-    def _record(self, *entry: object) -> None:
-        with self._log.open("a") as log:
-            log.write(json.dumps(entry) + "\n")
-        self._apply(list(entry))
-
-    def _path(self, name: str) -> Path:
-        return self.folder / (hashlib.sha256(name.encode()).hexdigest()[:32] + ".block")
+    def _do(self, function: Callable[..., Any], name: str, *arguments: object) -> Any:
+        try:
+            return function(self._shelf, *arguments)
+        except self._kernel.ShelfError as error:
+            self._refuse(error, name)
 
     def __contains__(self, name: str) -> bool:
-        return name in self._names
+        return self._kernel.shelf_number(self._shelf, name.encode()) >= 0
+
+    @property
+    def loads(self) -> int:
+        """How often a block was asked for that was not held."""
+        return self._kernel.shelf_loads(self._shelf)
 
     def names(self) -> tuple[str, ...]:
         """The names that have a block, in the order they were added."""
-        return tuple(self._names)
+        return _texts(self._kernel.shelf_names(self._shelf))
 
     def add(self, name: str, block: object) -> None:
         """Add a block at a name that has none; a name that has a block keeps it (§66.1)."""
         if name in self:
             raise ValueError("this name already has a block, and a block is not changed once added")
-        fresh = self._path(name).with_suffix(".new")
-        self._save(block, fresh)
-        os.replace(fresh, self._path(name))
-        self._record("add", name)
+        self._written(name, block)
+        self._do(self._kernel.shelf_add, name, name.encode())
 
     def get(self, name: str) -> object:
         """The block at a name, loaded if it is not held; the block least lately read is let go for it."""
-        if name not in self:
-            raise KeyError(name)
-        if name in self._held:
-            self._held.move_to_end(name)
-            return self._held[name]
-        while len(self._held) >= self.resident:
-            self._held.popitem(last=False)
-        self._held[name] = self._load(self._path(name))
-        self.loads += 1
-        return self._held[name]
-
-    def held(self) -> tuple[str, ...]:
-        """The names of the blocks now in memory."""
-        return tuple(self._held)
+        return self._get(name)
 
     def read(self, reads: Sequence[str], given: object) -> list[object]:
         """What each block of a reading makes of an input, in the reading's order (§66.1)."""
@@ -111,41 +147,29 @@ class BlockLibrary:
 
     def register(self, expert: str, reads: Sequence[str]) -> None:
         """Record which blocks an expert reads; an expert's reading is set once."""
-        if expert in self._readers:
-            raise ValueError("this expert's reading is already recorded")
-        missing = [name for name in reads if name not in self]
-        if missing:
-            raise KeyError(missing[0])
-        self._record("register", expert, list(reads))
+        texts = [name.encode() for name in reads]
+        self._do(self._kernel.shelf_register, next((name for name in reads if name not in self), expert),
+                 expert.encode(), b"".join(texts), array("q", accumulate(map(len, texts))))
 
     def reading(self, expert: str) -> tuple[str, ...]:
         """The blocks an expert was registered as reading."""
-        return tuple(self._readers[expert])
+        return _texts(self._do(self._kernel.shelf_reading, expert, expert.encode()))
 
     def forget(self, expert: str) -> None:
         """Drop an expert's record, so that the blocks only it read may be taken away."""
-        if expert not in self._readers:
-            raise KeyError(expert)
-        self._record("forget", expert)
+        self._do(self._kernel.shelf_forget, expert, expert.encode())
 
     def readers(self, name: str) -> tuple[str, ...]:
         """The experts registered as reading a block."""
-        return tuple(expert for expert, reads in self._readers.items() if name in reads)
+        return _texts(self._kernel.shelf_readers(self._shelf, name.encode()))
 
     def most_read(self, count: int) -> tuple[str, ...]:
         """The blocks read by the most experts, most read first: a block many read may help one unlike it."""
-        ranked = sorted(self._read, key=lambda name: -self._read[name])
-        return tuple(name for name in ranked[:count] if self._read[name])
+        return _texts(self._kernel.shelf_most_read(self._shelf, count))
 
     def remove(self, name: str) -> None:
         """Take a block away, which is refused while any expert reads it (§66.3)."""
-        if name not in self:
-            raise KeyError(name)
-        if self._read[name]:
-            raise ValueError("an expert reads this block; taking it away would leave it without an output")
-        self._record("remove", name)
-        self._held.pop(name, None)
-        self._path(name).unlink()
+        self._objects.pop(self._do(self._kernel.shelf_remove, name, name.encode()), None)
 
 
 def choose(losses: Mapping[str, float], own: str) -> str:
@@ -208,73 +232,59 @@ class KeyIndex:
     def __init__(self, folder: Path, width: int) -> None:
         self.folder, self.width = Path(folder), width
         self.folder.mkdir(parents=True, exist_ok=True)
-        self._keys, self._list = self.folder / "keys.f32", self.folder / "keys.names"
-        self._names = [json.loads(line) for line in self._list.read_text().splitlines()] if self._list.exists() else []
+        self._kernel = _functions()
+        paths = (os.fsencode(self.folder / name) + b"\0" for name in ("keys.f32", "keys.names"))
+        self._keys = self._kernel.open_keys(*paths, width)
+        self._count = self._do(self._kernel.keys_refresh)
+
+    def _do(self, function: Callable[..., Any], *arguments: object) -> Any:
+        try:
+            return function(self._keys, *arguments)
+        except self._kernel.KeyFileError as error:
+            if getattr(error, "variant", None) == "File":
+                raise OSError(f"the files in {self.folder} could not be read or written") from error
+            raise ValueError(f"{self.folder} holds a name that is not text") from None
 
     def __len__(self) -> int:
-        return len(self._names)
+        return self._count
+
+    def _vector(self, values: np.ndarray) -> np.ndarray:
+        vector = np.ascontiguousarray(values, np.float32)
+        if vector.shape != (self.width,):
+            raise ValueError("a key must be a vector of the index's width")
+        return vector
 
     def add(self, name: str, key: np.ndarray) -> None:
         """Give a name its key, which it keeps."""
-        if key.shape != (self.width,):
-            raise ValueError("a key must be a vector of the index's width")
-        with self._keys.open("ab") as keys:
-            keys.write(np.asarray(key, np.float32).tobytes())
-        with self._list.open("a") as names:
-            names.write(json.dumps(name) + "\n")
-        self._names.append(name)
+        self._count = self._do(self._kernel.keys_add, name.encode(), self._vector(key))
 
     def nearest(self, query: np.ndarray, count: int) -> tuple[str, ...]:
         """The names whose keys are nearest a query, nearest first."""
-        if not self._names:
-            return ()
-        keys = np.memmap(self._keys, np.float32, "r", shape=(len(self._names), self.width))
-        apart = ((keys - np.asarray(query, np.float32)) ** 2).sum(1)
-        count = min(count, len(self._names))
-        near = np.argpartition(apart, count - 1)[:count]
-        return tuple(self._names[at] for at in near[np.argsort(apart[near], kind="stable")])
+        return _texts(self._do(self._kernel.keys_nearest, self._vector(query), count))
 
 
-class PartStore:
+class PartStore(_Shelf):
     """Named parts that change, kept in a folder: loaded when used, written back, a stated number held."""
 
     def __init__(self, folder: Path, save: Callable[[object, Path], None], load: Callable[[Path], object],
                  resident: int = 8) -> None:
         if resident < 1:
             raise ValueError("at least one part must be allowed in memory")
-        self.folder, self.resident = Path(folder), resident
-        self._save, self._load = save, load
-        self.folder.mkdir(parents=True, exist_ok=True)
-        self._held: OrderedDict[str, object] = OrderedDict()
-
-    def _path(self, name: str) -> Path:
-        return self.folder / (hashlib.sha256(name.encode()).hexdigest()[:32] + ".part")
+        super().__init__(folder, save, load, resident, ".part", False)
 
     def __contains__(self, name: str) -> bool:
-        return name in self._held or self._path(name).exists()
+        return (self._kernel.shelf_number(self._shelf, name.encode()) >= 0
+                or self._kernel.shelf_stands(self._shelf, name.encode()))
 
     def put(self, name: str, part: object) -> None:
         """Write a part to its file, whole or not at all, and hold it."""
-        fresh = self._path(name).with_suffix(".new")
-        self._save(part, fresh)
-        os.replace(fresh, self._path(name))
-        self._held[name] = part
-        self._held.move_to_end(name)
-        while len(self._held) > self.resident:
-            self._held.popitem(last=False)
+        self._written(name, part)
+        try:
+            self._kernel.shelf_place(self._shelf, name.encode())
+        except self._kernel.ShelfError as error:
+            self._refuse(error, name)
+        self._hold(self._kernel.shelf_keep(self._shelf, name.encode()), part)
 
     def get(self, name: str) -> object:
         """The part at a name, loaded if it is not held; the part least lately used is let go for it."""
-        if name in self._held:
-            self._held.move_to_end(name)
-            return self._held[name]
-        if not self._path(name).exists():
-            raise KeyError(name)
-        while len(self._held) >= self.resident:
-            self._held.popitem(last=False)
-        self._held[name] = self._load(self._path(name))
-        return self._held[name]
-
-    def held(self) -> tuple[str, ...]:
-        """The names of the parts now in memory."""
-        return tuple(self._held)
+        return self._get(name)
