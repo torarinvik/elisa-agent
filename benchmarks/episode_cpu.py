@@ -426,7 +426,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("indexed pages, bound writes", "page_journal:indexed_bound", "indexed_pages", ("--entry", "update_encoded"), ()),
     ("indexed pages, writes", "page_journal:indexed_encoded", "indexed_pages", ("--entry", "update_encoded"), ()),
     ("indexed record fixed forced eviction", "page_journal:fixed_forced_eviction", "indexed_pages",
-     ("--entry", "evict_text_summary", "--entry", "append_bound_records", "--with", "gating:merge_evaluations:1", "--with", "retaining:admit:1", "--with", "retaining:withdraw:1"), ()),
+     ("--entry", "evict_text_summary", "--entry", "append_bound_records", "--with", "retaining:admit:1", "--with", "retaining:withdraw:1"), ()),
     ("indexed record fixed eviction", "page_journal:fixed_eviction", "indexed_pages",
      ("--entry", "evict_text_summary", "--entry", "append_bound_records"), ()),
     ("indexed record native forced eviction", "page_journal:native_forced_eviction", "indexed_pages",

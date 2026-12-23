@@ -19,8 +19,8 @@ from array import array
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import combinations, product
-from math import exp, fsum, isclose, isfinite, log, log1p, prod
+from itertools import accumulate, combinations, product
+from math import exp, fsum, isclose, isfinite, log, prod
 from types import MappingProxyType
 
 from nca import native
@@ -29,6 +29,9 @@ from nca.evidence.experiments import expected_test_gain
 Variable = Hashable
 Value = Hashable
 Row = Mapping[Variable, Value]
+
+# How many cases of a model's noises are made at once.
+_CASES = 4096
 
 
 @dataclass(frozen=True)
@@ -86,17 +89,18 @@ class Causal:
 
     def cases(self) -> Iterator[tuple[float, dict[Variable, Hashable]]]:
         """Every choice of noises, with its chance."""
-        for log_mass, noises in self._log_cases():
-            yield exp(log_mass), noises
+        return ((exp(log_mass), noises) for log_mass, noises in self._log_cases())
 
     def _log_cases(self) -> Iterator[tuple[float, dict[Variable, Hashable]]]:
         names = list(self.mechanisms)
-        choices = [[(noise, log(p)) for noise, p in self.mechanisms[name].noise.items() if p > 0]
-                   for name in names]
-        for choice in product(*choices):
-            yield fsum(weight for _, weight in choice), {
-                name: noise for name, (noise, _) in zip(names, choice, strict=True)
-            }
+        noises = [[noise for noise, chance in self.mechanisms[name].noise.items() if chance > 0] for name in names]
+        chances = array("d", (chance for name in names for chance in self.mechanisms[name].noise.values() if chance > 0))
+        ends, kernel, first = array("q", accumulate(map(len, noises))), native.required("judging"), 0
+        while (rows := kernel.weighed_cases(ends, chances, first, _CASES))["masses"]:
+            chosen = iter(rows["choices"])
+            for mass in rows["masses"]:
+                yield mass, {name: options[next(chosen)] for name, options in zip(names, noises, strict=True)}
+            first += len(rows["masses"])
 
     def chances(self, variable: Variable, *, given: Row | None = None, settings: Row | None = None
                 ) -> dict[Value, float]:
@@ -111,22 +115,18 @@ class Causal:
 
     def _conditional(self, variable: Variable, evidence: Row, observed: Row | None,
                      hypothetical: Row | None) -> dict[Value, float]:
-        totals: dict[Value, float] = {}
+        numbers: dict[Value, int] = {}
+        found, masses = array("q"), array("d")
         for log_mass, noises in self._log_cases():
             values = self.made(noises, observed)
             if not all(values[name] == value for name, value in evidence.items()):
                 continue
-            if hypothetical is not observed:
-                values = self.made(noises, hypothetical)
-            value = values[variable]
-            previous = totals.get(value, float("-inf"))
-            totals[value] = max(previous, log_mass) + log1p(exp(-abs(previous - log_mass)))
-        if not totals:
+            asked = values if hypothetical is observed else self.made(noises, hypothetical)
+            found.append(numbers.setdefault(asked[variable], len(numbers)))
+            masses.append(log_mass)
+        if not numbers:
             raise ValueError("evidence has no chance")
-        peak = max(totals.values())
-        scaled = {value: exp(weight - peak) for value, weight in totals.items()}
-        total = fsum(scaled.values())
-        return {value: weight / total for value, weight in scaled.items()}
+        return dict(zip(numbers, native.required("judging").value_shares(found, masses, len(numbers)), strict=True))
 
 
 class CausalBatch:

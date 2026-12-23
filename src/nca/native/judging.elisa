@@ -3,6 +3,7 @@ The choices that evidence makes, for Python: among experts, answers and tests, a
 """
 include "std:elisacore_runtime_prelude.elisa"
 include "./evidence/choices.elisa.inc"
+include "./evidence/enumeration.elisa.inc"
 
 # The experts exchanged, four numbers for each: the incumbent, the challenger, the cases only it got right and only the
 # other. In `chances` two for each: how likely that is by luck, and the level it was held to. Then the new order.
@@ -66,10 +67,19 @@ def test_posteriors(prior: view[f64], likelihoods: view[f64], outcomes: usize) -
 def test_gain(chances: view[f64], after: view[f64], before: f64, opportunities: f64, price: f64) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     try TestChoices::gain(chances, after, before, opportunities, price)
 
+# Some of the cases of a model's noises, from the case FIRST on.
+def weighed_cases(ends: view[i64], chances: view[f64], first: i64, most: i64) -> WeighedCases error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try CaseEnumeration::weighed(ends, chances, first, most)
+
+def value_shares(values: view[i64], masses: view[f64], count: usize) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try CaseEnumeration::shares(values, masses, count)
+
 export pymodule judging:
     fn exchange_experts
     fn charged_most
     fn greatest_first
+    fn weighed_cases
+    fn value_shares
     fn sampled_places
     fn supported_answers
     fn verified_answers
