@@ -5,7 +5,7 @@ expert takes, gives and costs besides its parts, and to spell the values that ke
 """
 include "./learned_experts.elisa"
 include "./learned_objects.elisa"
-include "./internal_learned_objects.elisa"
+include "./internal/learned_objects.elisa"
 
 # An object that others name.
 struct NamedObject:

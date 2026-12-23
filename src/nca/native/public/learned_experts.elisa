@@ -6,7 +6,7 @@ spend. The program handles `ExpertHost`: it runs its own experts, and hands `wor
 the program for its values through `LearnedHost`.
 """
 include "./learned_values.elisa"
-include "./internal_learned.elisa"
+include "./internal/learned.elisa"
 
 # The learned experts of one catalog.
 struct LearnedParts:

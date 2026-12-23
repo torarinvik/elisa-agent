@@ -11,7 +11,7 @@ The program handles `LearnedLoader` to say which of its own experts an object st
 """
 include "./learned_experts.elisa"
 include "./learned_objects.elisa"
-include "./internal_learned_objects.elisa"
+include "./internal/learned_objects.elisa"
 
 struct LoadedExperts:
     # The expert of each object that was loaded, by its number in the store.

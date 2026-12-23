@@ -4,7 +4,7 @@ Learns from cases that are measured as vectors (THEORY §36.19 to §36.54): dire
 measures, and judges nothing.
 """
 include "./learned_values.elisa"
-include "./internal_fitting.elisa"
+include "./internal/fitting.elisa"
 
 # The vectors of cases end to end, each of `width` numbers.
 struct VectorCases:
