@@ -1,7 +1,7 @@
 """Keeping hypotheses and weighing tests of them (THEORY §87.4 to §87.6), for a Python caller."""
 include "./hypotheses/keeping.elisa.inc"
 include "./credit/calls.elisa.inc"
-include "./packages/value_texts.elisa.inc"
+include "./packages/python_values.elisa.inc"
 
 def number_value(value: py::Object, numbers: py::Object, held_values: py::Object, adding: bool) -> i64 error[NumberingError]:
     return try PythonCalls::numbered(value, numbers, held_values) if adding
