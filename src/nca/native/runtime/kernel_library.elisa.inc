@@ -8,7 +8,7 @@ include "./byte_messages.elisa.inc"
 struct KernelExpert:
     cost: f64
     inputs: i64
-    # Where its description begins and ends among all, and the version of its step.
+    # Where its description begins and ends among all, and the version of its step: 0 where it is the program's own.
     first: i64
     stop: i64
     version: i32
@@ -46,6 +46,7 @@ module KernelLibrary:
         const At: u8 = 64
 
         def version_of(manifest: ExpertManifest&) -> i32 error[KernelError] can[Abort.Panic]:
+            return 0 if manifest.entries.count == 0
             raise KernelError.Unsupported if manifest.contract.slots.count > 0 or (any entry in manifest.entries where entry == "nca_request_begin_v1")
             1 if (any entry in manifest.entries where entry == "nca_step_v1") else 2
 
@@ -78,6 +79,19 @@ module KernelLibrary:
                 goal: goal
                 error _: raise KernelError.Input
 
+        # Refuses a plan with an expert that no library runs.
+        def in_libraries(state: KernelState&, experts: view[ExpertNumber]) -> void error[KernelError] can[Abort.Panic]:
+            for expert in experts:
+                raise KernelError.Own(expert) if state.experts[expert.number].version == 0
+
+        # A description that holds together, as bytes.
+        def encoded(manifest: ExpertManifest) -> darray[u8] error[ManifestError] can[Memory.Allocate, Abort.Panic]:
+            try Manifests::checked_terms(manifest)
+            nothing: mutable u8[1] = [0]
+            bytes: mutable darray[u8] = [0 for _ in 0..<Manifests::written(manifest, nothing[0:0])]
+            _ = Manifests::written(manifest, bytes[:])
+            bytes
+
         # Refuses a plan with an expert that may do what is not granted.
         def permitted(state: KernelState&, experts: view[ExpertNumber], granted: Kernels::Granted) -> void error[KernelError] can[Memory.Allocate, Abort.Panic]:
             if granted is Kernels::Granted.Only(effects):
@@ -85,14 +99,14 @@ module KernelLibrary:
                     needed: darray[sview] = get manifest(state, expert).effects else raise KernelError.Undescribed(expert)
                     raise KernelError.Denied(expert) if any effect in needed where not (any allowed in effects where allowed == effect)
 
-        def failed_at(experts: view[ExpertNumber], reason: HostedError) -> KernelError can[Abort.Panic]:
+        def failed_at(reason: HostedError) -> KernelError:
             match reason:
                 HostedError.Shape: KernelError.Unknown
                 HostedError.Calls: KernelError.Calls
                 HostedError.Funds: KernelError.Funds
                 HostedError.Unbound: KernelError.Input
-                HostedError.Abstained(expert): KernelError.Abstained(experts[expert])
-                HostedError.Failed(expert): KernelError.Failed(experts[expert])
+                HostedError.Abstained(expert): KernelError.Abstained(expert)
+                HostedError.Failed(expert): KernelError.Failed(expert)
                 HostedError.Sequence(_): KernelError.Sequence
 
         def store_refused(reason: PortError) -> KernelError:
@@ -122,6 +136,11 @@ module KernelLibrary:
             catch PlanRuns::opened(&run, PlanColumns{nodes: plan.program.nodes[:], links: plan.program.links[:], experts: columns[:], costs: costs[:]}, plan.program.root, types, false):
                 _: run
                 error _: raise KernelError.Unknown
+
+        # The run of a plan on what has these types.
+        def run_begun(state: KernelState&, plan: KernelPlan&, names: view[sview], allowed: Allowance) -> PlanRun error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            types: darray[i64] = [try given_type(state, name) for name in names]
+            try run_of(state, plan, types[:], allowed)
 
         def reference_of(manifest: ExpertManifest&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for text in [manifest.identity, manifest.version] |reference: darray[u8] = []| -> reference:
@@ -154,14 +173,14 @@ module KernelLibrary:
         # Runs a program, whose libraries stay open until `ran` has them let go.
         def answered(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             run: mutable PlanRun =
-                types: darray[i64] = [try given_type(state, value.type_name) for value in given]
-                try run_of(state, plan, types[:], allowed)
+                names: darray[sview] = [value.type_name for value in given]
+                try run_begun(state, plan, names[:], allowed)
             store: mutable ByteMessages = try (store_of(state, plan.experts[:], given) can Global{Read,Write})
             most: i64 = run.spending.calls
             bytes: darray[u8] = |run, store|
-                catch Native::ended_with(&run, &store):
+                catch Native::ended_with(&run, plan.experts[:], &store):
                     bytes: bytes
-                    error reason: raise failed_at(plan.experts[:], reason)
+                    error reason: raise failed_at(reason)
             Kernels::Answer{bytes: bytes, confidence: store.confidence, calls: most - run.spending.calls, cost: run.spending.paid}
 
     public:
@@ -189,6 +208,17 @@ module KernelLibrary:
             Native::library_added(&state.ports, path[:][:], state.experts[expert.number].version, state.terms.answer_bytes)
             expert
 
+        # Adds an expert that no library runs, under the next number, and enters it into the first scope.
+        def own_installed(state: mutable KernelState&, own: Kernels::OwnExpert) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            expert: ExpertNumber = |state|
+                bytes: darray[u8] =
+                    catch encoded(ExpertManifest{identity: own.identity, version: own.version, contract: ManifestContract{inputs: own.inputs, output: own.output, slots: []}, costs: ManifestCosts{cost: own.cost, calls: [], expected: null}, effects: own.effects, entries: []}):
+                        bytes: bytes
+                        error reason: raise KernelError.Manifest(reason)
+                try (described_installed(state, bytes[:]) can Global{Read,Write})
+            Native::unlibraried(&state.ports, 0)
+            expert
+
         # The plan for a goal, or null where the experts lead to none.
         def planned(state: mutable KernelState&, wanted: Kernels::Goal) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             goal: Goal = try (goal_of(state, wanted) can Global{Read,Write})
@@ -197,9 +227,25 @@ module KernelLibrary:
                 found: kept(state, found.plan) if found.plan >= 0 else null
                 error reason: raise refused(reason)
 
+        # Runs a plan for a host that has these messages.
+        def hosted(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Message], allowed: Allowance, granted: Kernels::Granted) -> Kernels::HostedAnswer error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+            raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
+            try permitted(state, state.plans[plan.number].experts[:], granted)
+            run: mutable PlanRun =
+                names: darray[sview] = [each.type_name for each in given]
+                try run_begun(state, &state.plans[plan.number], names[:], allowed)
+            most: i64 = run.spending.calls
+            message: ValueNumber = |run|
+                messages: darray[ValueNumber] = [each.message for each in given]
+                catch HostedRuns::followed(&run, state.plans[plan.number].experts[:], messages[:]):
+                    message: message
+                    error reason: raise failed_at(reason)
+            Kernels::HostedAnswer{message: message, calls: most - run.spending.calls, cost: run.spending.paid}
+
         # Runs a plan on values, and has every library let go afterwards.
         def ran(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
+            try in_libraries(state, state.plans[plan.number].experts[:])
             try permitted(state, state.plans[plan.number].experts[:], granted)
             catch (answered(state, &state.plans[plan.number], given, allowed) can Global{Read,Write}):
                 answer:

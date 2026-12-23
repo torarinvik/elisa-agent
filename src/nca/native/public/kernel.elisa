@@ -47,6 +47,11 @@ extend Kernels:
                             error reason: refused.push(RefusedLibrary{path: path[:], reason: reason})
                     end
 
+        # Adds an expert that is part of the program, under the next number. Plans use it like any other, and a run asks the
+        # program for it (`hosted_kernel.elisa`).
+        def install_own(kernel: mutable Kernel&, own: OwnExpert) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try (KernelLibrary::own_installed(&kernel.held, own) can Global{Read,Write})
+
         # The expert that a reference `identity@version` names.
         def expert(kernel: Kernel&, reference: sview) -> ExpertNumber? can[Abort.Panic]:
             KernelLibrary::of_reference(&kernel.held, reference)

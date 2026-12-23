@@ -3,7 +3,7 @@ What a program gives a `Kernel` of `kernel.elisa`, and what it hears back.
 """
 include "../abi/manifest.elisa"
 include "./allowance.elisa"
-include "./expert_number.elisa"
+include "./expert_host.elisa"
 
 error KernelError:
     # A library or its description was refused.
@@ -26,6 +26,8 @@ error KernelError:
     # An expert had no answer, or failed.
     Abstained(expert: ExpertNumber)
     Failed(expert: ExpertNumber)
+    # The plan has an expert that is the program's own, and the run asks libraries alone.
+    Own(expert: ExpertNumber)
     # A value that is to be mapped over is no sequence.
     Sequence
     # An expert may have an effect that is not granted, or does not say what it does.
@@ -70,6 +72,26 @@ module Kernels:
             confidence: f64
             calls: i64
             cost: f64
+
+        # A message that the program keeps, under the name of its type.
+        struct Message:
+            type_name: sview
+            message: ValueNumber
+
+        # The message that a run ended with.
+        struct HostedAnswer:
+            message: ValueNumber
+            calls: i64
+            cost: f64
+
+        # An expert that is part of the program. Its effects are null where it does not say what it does.
+        struct OwnExpert:
+            identity: sview
+            version: sview
+            inputs: darray[sview]
+            output: sview
+            cost: f64 = 1.0
+            effects: darray[sview]?
 
         # A library of a folder that was not installed, and why.
         struct RefusedLibrary:
