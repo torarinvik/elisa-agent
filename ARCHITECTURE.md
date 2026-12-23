@@ -535,7 +535,7 @@ that handles `MessageHost` ([`public/message_host.elisa`](src/nca/native/public/
 `Kernels::install_own` adds are part of the program and get its values as they are; the host numbers its messages as it
 likes. `tests/native/kernel/hosted.elisa` is such a program.
 
-**Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
+**Routes that change without harm.** `Routes` in [`public/expert_routes.elisa`](src/nca/native/public/expert_routes.elisa)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
 proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
 `Catalogs::changed` installs the composites around it anew. The present and the proposed experts run through `Dispatch`
@@ -774,6 +774,7 @@ are internal: they move and change without notice, and no package includes them.
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
   `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
   many cases,
+  `expert_routes.elisa`, which expert answers for a signature, changed only where that does no harm to retained cases,
   `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
   `own_experts.elisa`, what it asks of experts that are part of the program,
   `hosted_kernel.elisa` and `message_host.elisa`, the same for a program that keeps the values itself,
@@ -781,6 +782,7 @@ are internal: they move and change without notice, and no package includes them.
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives support,
   `causal_structures.elisa`, causal structures weighed by the rows seen, which go to bytes,
   `competing_explanations.elisa`, explanations weighed by the evidence, whose weights and history go to bytes,
+  `foretelling.elisa`, models that foretell outcomes before acting and are believed by how well they did,
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came,
   `routed_choosing.elisa`, which experts to ask about an observation, learned from what their answers were paid,
   `certified_votes.elisa`, the same for a vote over routes, `certification.elisa`, which both include, and
@@ -793,11 +795,15 @@ are internal: they move and change without notice, and no package includes them.
   signs, `credit_learners.elisa` how much each way is believed at each place, and `part_learners.elisa` answers by
   their parts, which learners pass to each other. `gazes.elisa` follows blocks through a scene with few looks. Each
   saves what it holds as bytes that another process goes on from.
+  Public modules that belong together stand in a folder: [`public/learned`](src/nca/native/public/learned) has
+  learned experts as values (`values.elisa`), the learners that make them (`fitting.elisa`, `vectors.elisa`),
+  adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
+  `keeping.elisa`, `loading.elisa`). A program includes one as `learned/experts.elisa`.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
-one. What several public modules need stands in files of the folder `public/internal`, which
-are no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
+one. What several public modules need stands in files of the folder `public/internal`, the only
+one in `public` that is no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
 does not yet hide what a module includes in its private part, so a program's own names can still collide with
 internal ones.
 
@@ -1851,8 +1857,9 @@ priors. `LogMixture::add_information` accumulates joint probability
 times log likelihood ratio against the predictive mixture in nats. Pass `max_outcomes` to bound the
 enumeration for each setting. `information_cell` proves the equivalence
 between this likelihood-ratio contribution and the change in log
-belief for a positive joint cell. The original single-row reference
-methods still run in Python.
+belief for a positive joint cell. `Structures` asks and teaches the same value
+one labeled row at a time; the earlier Python version is a reference of the
+tests.
 
 `structures(variables, most_parents)` uses native candidate search when
 the causal extension is available. It preserves the cardinality-then-
@@ -1864,7 +1871,9 @@ most_parents)` generates the same candidates with uniform prior weights
 and installs their shared numeric family tables directly. An Elisa
 `CausalStructures` holds the tables, domain sizes, counts and log weights,
 whether its graphs were generated or given, and `StructureImages` keeps it
-as bytes. Python keeps the label mapping and a handle to it. Observations borrow it for the duration of an update.
+as bytes. Up to `StructureLimits.whole` counts are held for all combinations of
+parents' values; where there would be more, only those of combinations that
+occurred are held, up to `cells` counts. Python keeps the label mapping and a handle to it. Observations borrow it for the duration of an update.
 The public `structures` function projects labeled graphs for inspection. Both
 paths accept a graph count budget, and learner generation also accepts
 a count cell budget. The standalone causal test feeds the generated
@@ -3970,7 +3979,7 @@ correctness of interactions between mechanisms.
 | [86.1–86.4](theory/adapting/86-when-to-change-and-when-to-add.md) | `permission_le_need`, `need_after`, `need_passes`, `permission_stays_below` (86.1) in `Reliability/Need.lean` | `retention/plasticity.py`: `PlasticityField.need`, `asked`; `retention/reasons.py`: `reason`, `Cases`, `Due`; `choosing.Chooser.install` | 86.1 proved. 86.3's bound on noise is Hoeffding's, cited and checked by trial; the table of reasons and 86.4 are definitions |
 | [87.1–87.7](theory/exploring/87-what-to-explore-and-practise.md) | `shown_never_lowers` (87.1), `given_up_bounded` (87.2), `allowance_recovers` (87.3), `returns_few` (87.4), `refuted_stays` (87.5), `out_of_turn_costs` (87.6), `seldom_doubt_bounded`, `seldom_doubt_falls`, `stale_doubt_bounded`, `stale_doubt_grows` (87.7) in `Reliability/Exploring.lean` | `exploring/worth.py`: `Offer`, `Weighing`; `exploring/allowance.py`: `Exploring`, `Counts`; `exploring/practice.py`: `Practice`, `Windows`; `exploring/hypotheses.py`: `Hypotheses`; `exploring/wondering.py`: `Wondering`; `choosing.Chooser(exploring=)`; `native/choosing/exploring.elisa.inc`: `doubt`, `stale_doubt` | 87.1–87.3 and 87.5–87.7 proved; 87.7 over the reals, while `doubt` computes in binary64 and clamps to `[0, 1]`, and its agreement with `Chooser` is checked by test. Of 87.4 the count of returns is proved; that each thing is practised within `K·m` turns is argued and checked by test |
 | [88.1–88.6](theory/believing/88-competing-explanations.md) | `mixture_step`, `mixture_ge_member` (88.1), `share_sums`, `share_floor` (88.2), `odds_grow` (88.3) in `Reliability/Explanations.lean` | `native/public/competing_explanations.elisa`: `ExplanationBooks`, `ExplanationImages`; its handle `evidence/explanations.py`: `Explanations`, `Explanation`, `Revision`, `OPEN` | 88.1–88.3 proved. 88.6 is the Bayes step of 88.1 applied to the explanations "all work" and "one is broken"; it is used by the external package `nca-beliefs` and checked by its tests |
-| [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8), `forecast_episode_surprise`, `linear_branch_mass`, `branch_choice_normalized`, `stochastic_branch_mass`, `horizon_loss_bounds`, `depth_audit_regret`, `observation_posterior_mass` in `Planning/Acting.lean` | `native/acting/`: `Looking`, `BranchPlans`, `ShownBeliefs`, `Ways`, `FollowedWays`, `Waypoints`; `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `ContingentModel`, `rollout`, `narrowed`; `native/branching.elisa.inc`: `BranchSearch::decide`, `BranchSearch::plan`, `BranchSearch::stochastic_plan`; `planner/foretelling.py`: `Foretelling`, `Forecast`, `ForecastBatch`; `native/public/sealed_forecasts.elisa`: `Forecasting::score`, `ForecastBooks`, `ForecastImages`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `HorizonBatch`, `AdaptivePlanner`, `hindsight`; `native/horizon.elisa.inc`: `AdaptiveHorizon::run`; `native/adaptive.elisa.inc`: `AdaptivePlanning::run`, `AdaptivePlanning::simulate` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
+| [89.1–89.8](theory/acting/89-acting-on-what-is-believed.md) | `look_never_lowers` (89.1), `look_worthless` (89.2), `branch_never_worse` (89.3), `log_score_proper` (89.4), `forecast_after_scores_most` (89.5), `legs_cost_less` (89.6), `estimates_lose_little` (89.7), `rollout_improves` (89.8), `forecast_episode_surprise`, `linear_branch_mass`, `branch_choice_normalized`, `stochastic_branch_mass`, `horizon_loss_bounds`, `depth_audit_regret`, `observation_posterior_mass` in `Planning/Acting.lean` | `native/acting/`: `Looking`, `BranchPlans`, `ShownBeliefs`, `Ways`, `FollowedWays`, `Waypoints`; `planner/looking.py`: `Look`, `where_to_look`, `look_worth`; `planner/branching.py`: `Branching`, `Branch`, `ContingentModel`, `rollout`, `narrowed`; `native/branching.elisa.inc`: `BranchSearch::decide`, `BranchSearch::plan`, `BranchSearch::stochastic_plan`; `planner/foretelling.py`: `Foretelling`, `Forecast`, `ForecastBatch`; `native/public/foretelling.elisa`: `Foretellings`, `ForetellingImages`; `native/public/sealed_forecasts.elisa`: `Forecasting::score`, `ForecastBooks`, `ForecastImages`; `planner/waypoints.py`: `Waypoints`, `plan_through`; `planner/horizon.py`: `Horizon`, `HorizonBatch`, `AdaptivePlanner`, `hindsight`; `native/horizon.elisa.inc`: `AdaptiveHorizon::run`; `native/adaptive.elisa.inc`: `AdaptivePlanning::run`, `AdaptivePlanning::simulate` | All proved. That a plan of legs finds a way where one exists through the waypoints is checked by test, not proved |
 | [90.1–90.5](theory/agency/90-meaningful-choice.md) | `average_at_most_best`, `parts_ordered` (90.1), `no_choice_no_worth` (90.2), `more_choices_add_nothing` (90.3), `floored_unbeaten` (90.4), `price_chooses_same` (90.5), `choice_bellman_step` in `Agency/Choice.lean` | `native/choice.elisa.inc`: `AgencyChoice::evaluate`; `native/acting/`: `Choices`, `Floors`, `Prospecting`; `planner/agency.py`: `ChoiceModel`, `meaningful_choice`, `Choice`, `Plans`, `reachable`, `floored`, `priced`, `least_price`, `shortfall`; exploring for choices (90.3) is `planner/looking.py` with `priced` values | All proved |
 | [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/public/causal_structures.elisa`: `StructureBooks`, `StructureImages`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `native/acting/watching.elisa.inc`: `Watchers`; `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
