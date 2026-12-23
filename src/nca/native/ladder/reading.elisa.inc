@@ -87,7 +87,25 @@ def rung_shares_f32(kept: mutable KeptRung&, logs: view[f32], width: usize, clas
 
 def rung_risks(kept: mutable KeptRung&, logs: view[f64], weights: view[f64], width: usize, classes: view[i64], sizes: view[i64], output: mutable view[f64]) -> void error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     decision: AskedDecision = AskedDecision{classes: classes, sizes: sizes}
-    try DecidedRows::risks[f64](LogRows[f64]{values: logs, width: width}, weights, decision, try Rungs::temperature(&kept.state, decision), output)
+    try DecidedRows::risks[f64](LogRows[f64]{values: logs, width: width}, RowChoice.Weights(weights), decision, try Rungs::temperature(&kept.state, decision), output)
+
+# Each row's risk where the rung's own reading of the row decides, without the reading being written down.
+def own_risks[T](kept: mutable KeptRung&, rows: LogRows[T], narrow: bool, decision: AskedDecision, output: mutable view[f64]) -> void error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    whole: f64 = try Rungs::temperature(&kept.state, AskedDecision{classes: decision.classes[:0], sizes: decision.sizes[:0]})
+    try DecidedRows::risks[T](rows, RowChoice.Reading(RowReading{temperature: whole, narrow: narrow}), decision, try Rungs::temperature(&kept.state, decision), output)
+
+# Each row's risk where WEIGHTS decide or, without any, the rung's reading of the row.
+def decided_risks(kept: mutable KeptRung&, rows: LogRows[f64], weights: view[f64], decision: AskedDecision, output: mutable view[f64]) -> void error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    if weights.len == 0:
+        try own_risks[f64](kept, rows, false, decision, output)
+    else:
+        try rung_risks(kept, rows.values, weights, rows.width, decision.classes, decision.sizes, output)
+
+def rung_own_risks(kept: mutable KeptRung&, logs: view[f64], width: usize, classes: view[i64], sizes: view[i64], output: mutable view[f64]) -> void error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    try own_risks[f64](kept, LogRows[f64]{values: logs, width: width}, false, AskedDecision{classes: classes, sizes: sizes}, output)
+
+def rung_own_risks_f32(kept: mutable KeptRung&, logs: view[f32], width: usize, classes: view[i64], sizes: view[i64], output: mutable view[f64]) -> void error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    try own_risks[f32](kept, LogRows[f32]{values: logs, width: width}, true, AskedDecision{classes: classes, sizes: sizes}, output)
 
 # One row's risk.
 def rung_risk(kept: mutable KeptRung&, logs: view[f64], weights: view[f64], classes: view[i64], sizes: view[i64]) -> f64 error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:

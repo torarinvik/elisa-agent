@@ -13,8 +13,9 @@ sets it. 247 says that the decision ranges over the right class of no observatio
 `rung_read` reads an expert's weights: their logarithms, the chances of all classes, and in `risk` the chance that the
 decision is wrong, or -1 where 247 would be. With RANKED the weights themselves decide, and otherwise the chances.
 `rung_shares` gives the chances of a decision's entries for each row of log weights, or their logarithms, and `rung_risks`
-the chance that each row's decision is wrong where `weights` decide. `rung_shares_back` and `rung_risks_back` carry
-`wanted`, how a result depends on what those two gave, back to the log weights. A rung takes one call at a time.
+the chance that each row's decision is wrong where `weights` decide; without any, the chances of all classes decide, which
+need not be asked for first. `rung_shares_back` and `rung_risks_back` carry `wanted`, how a result depends on what those
+two gave, back to the log weights. A rung takes one call at a time.
 """
 include "../../decoding_parts/calibration.elisa.inc"
 include "../../ladder/reading.elisa.inc"
@@ -87,7 +88,7 @@ module RungInterface:
 
         def risks(rung: uintptr, logs: view[f64], weights: view[f64], width: u64, classes: view[i64], sizes: view[i64], output: mutable view[f64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if rung == 0 or not asked(classes, sizes)
-            catch rung_risks(Handles::at[KeptRung](rung), logs, weights, width.usize(), classes, sizes, output):
+            catch decided_risks(Handles::at[KeptRung](rung), LogRows[f64]{values: logs, width: width.usize()}, weights, AskedDecision{classes: classes, sizes: sizes}, output):
                 _: Success
                 error reason: refused(reason)
 

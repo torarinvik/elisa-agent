@@ -2117,13 +2117,8 @@ def test_reused_risk_rejects_quantized_reading() -> None:
         reading = torch.quantize_per_tensor(torch.tensor([1.0, 0.0]), 0.1, 0, torch.quint8)
     with pytest.raises(ValueError, match="finite.*nonnegative"):
         Rung(None).risk(torch.tensor([0.0, -1000.0]), reading=reading)
-
-    class InvalidReadingRung(Rung):
-        def reading(self, log: Any) -> Any:
-            return torch.tensor([1 + 2j, 0j])
-
     with pytest.raises(ValueError, match="finite.*nonnegative"):
-        InvalidReadingRung(None).risk(torch.tensor([0.0, -1000.0]))
+        Rung(None).risk(torch.tensor([0.0, -1000.0]), reading=torch.tensor([1 + 2j, 0j]))
 
 
 @pytest.mark.parametrize("scale", [1e-320, 1.0, 1e308])
@@ -2737,3 +2732,31 @@ def test_log_groups_match_the_reference_across_extreme_rows() -> None:
         np.testing.assert_allclose(Rung(None).log_distribution(row, decision).numpy(),
                                    ladder_reference.Rung(None).log_distribution(row, decision).numpy(),
                                    rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("seed", range(40))
+def test_batched_risks_decide_by_the_reading_that_is_not_written_down(seed: int, dtype: torch.dtype) -> None:
+    """Also where rounding makes shares of close weights the same, or leaves nothing of a decision's shares."""
+    draw = np.random.default_rng(seed)
+    width = int(draw.integers(1, 9))
+    rung = Rung(None)
+    rung.temperatures[None] = float(draw.choice([1e-3, 0.5, 1.0, 7.0, 1e9]))
+    classes = draw.permutation(width)[:int(draw.integers(1, width + 1))].tolist()
+    cuts = sorted(draw.choice(len(classes) + 1, 2).tolist())
+    parts = [tuple(part) for part in (classes[:cuts[0]], classes[cuts[0]:cuts[1]], classes[cuts[1]:]) if part]
+    decision = None if draw.random() < 0.3 else tuple(parts)
+    if decision is not None:
+        rung.temperatures[decision] = float(draw.choice([0.5, 1.0, 3.0]))
+    rows = draw.normal(size=(64, width)) * float(draw.choice([1e-16, 1e-7, 1.0, 300.0, 1e5]))
+    rows += draw.choice([0.0, 1.0, 40.0])
+    rows[draw.random(rows.shape) < 0.1] = -math.inf
+    rows[:, int(draw.integers(width)) if decision is None else classes[0]] = draw.choice([0.0, 1.0])
+    logits = torch.tensor(rows, dtype=dtype)
+    expected = rung.risk_batch(logits, decision, reading=rung.reading(logits))
+    assert torch.equal(rung.risk_batch(logits, decision), expected)
+    for wrong in (math.nan, math.inf):
+        spoilt = logits.clone()
+        spoilt[-1, int(draw.integers(width))] = wrong
+        with pytest.raises(ValueError, match="finite log weights"):
+            rung.risk_batch(spoilt, decision)
