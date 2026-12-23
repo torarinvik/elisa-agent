@@ -38,7 +38,7 @@ def compile_object(source: str, directory: Path) -> Path:
 
 PLANNERS = ("branching", "horizon", "adaptive", "rolling_prefix", "goal_model")
 # Stage0 cannot parse the sources that these include, or prove the invariants they state.
-STAGE1_PLANNERS = ("causal", "delayed_feedback", "dispatching", "planning", "policy_versions", "repairs", "routes",
+STAGE1_PLANNERS = ("causal", "delayed_feedback", "dispatching", "learned_experts", "planning", "policy_versions", "repairs", "routes",
                    "selective")
 
 
