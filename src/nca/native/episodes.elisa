@@ -24,7 +24,8 @@ include "./learning/slot_witness.elisa.inc"
 include "./learning/queried_witness.elisa.inc"
 include "./learning/witness_rounds.elisa.inc"
 include "./learning/enumeration.elisa.inc"
-include "./searches/compositions_binding.elisa.inc"
+include "./searches/python_compositions.elisa.inc"
+include "./searches/python_targets.elisa.inc"
 include "./learning/probe_costs.elisa.inc"
 include "./learning/relevance_state.elisa.inc"
 include "./learning/turn_alignment.elisa.inc"
@@ -712,6 +713,9 @@ export pymodule episodes:
     fn plan
     class CompositionSpace = CompositionSpace
     fn composition_space = Compositions::opened
+    fn alike_targets = PythonTargets::alike
+    fn search_targets = PythonTargets::search
+    fn composed_plan = PythonTargets::plan
     fn search_witnesses
     fn fit_witnesses
     fn enumerate_routes

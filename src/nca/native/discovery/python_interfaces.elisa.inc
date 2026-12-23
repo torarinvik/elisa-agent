@@ -12,7 +12,6 @@ include "../packages/python_values.elisa.inc"
 include "std:sha256.elisa"
 
 extern log2(value: f64) -> f64
-extern PyObject_GetAttrString(value: py::Object, name: cstr) -> py::Object?
 extern PyObject_RichCompareBool(first: py::Object, second: py::Object, operation: i32) -> i32
 extern PyObject_Size(value: py::Object) -> isize
 extern PySequence_List(value: py::Object) -> py::Object?
@@ -82,10 +81,10 @@ module PythonProposals:
         const Equal: i32 = 2
 
         def alike(first: py::Object, second: py::Object, name: cstr) -> bool error[NumberingError]:
-            one: py::Object = try part(first, name)
+            one: py::Object = try PythonCalls::part(first, name)
             defer block:
                 Py_DecRef(one)
-            other: py::Object = try part(second, name)
+            other: py::Object = try PythonCalls::part(second, name)
             defer block:
                 Py_DecRef(other)
             try equal(one, other)
@@ -96,20 +95,16 @@ module PythonProposals:
             answer != 0
 
     public:
-        # An attribute, which is the caller's to let go.
-        def part(value: py::Object, name: cstr) -> py::Object error[NumberingError]:
-            get PyObject_GetAttrString(value, name) else raise NumberingError.Raised
-
         # The contract of an expert.
         def contract(expert: py::Object) -> py::Object error[NumberingError]:
-            manifest: py::Object = try part(expert, "manifest")
+            manifest: py::Object = try PythonCalls::part(expert, "manifest")
             defer block:
                 Py_DecRef(manifest)
-            try part(manifest, "contract")
+            try PythonCalls::part(manifest, "contract")
 
         # The expert of a proposal.
         def expert(proposal: py::Object) -> py::Object error[NumberingError]:
-            try part(proposal, "expert")
+            try PythonCalls::part(proposal, "expert")
 
         # Whether two contracts are the same but for what they give.
         def same_inputs(contract: py::Object, other: py::Object) -> bool error[NumberingError]:
@@ -133,7 +128,7 @@ module PythonProposals:
             own: py::Object = try contract(held)
             defer block:
                 Py_DecRef(own)
-            output: py::Object = try part(own, "output")
+            output: py::Object = try PythonCalls::part(own, "output")
             defer block:
                 Py_DecRef(output)
             try PythonValues::value_number(output, types, PyDict_Size(types).i64())
@@ -145,7 +140,7 @@ module PythonProposals:
             defer block:
                 Py_DecRef(own)
             return -1 if not (try alike(own, contract_wanted, "output")) or (try size_of_part(own, "slots")) != 0 or (try size_of_part(own, "relevant")) != 0
-            inputs: py::Object = try part(own, "inputs")
+            inputs: py::Object = try PythonCalls::part(own, "inputs")
             defer block:
                 Py_DecRef(inputs)
             return -1 if PyTuple_Size(inputs) != 1
@@ -153,7 +148,7 @@ module PythonProposals:
             number if number >= 0 else -1
 
         def size_of_part(value: py::Object, name: cstr) -> i64 error[NumberingError]:
-            held: py::Object = try part(value, name)
+            held: py::Object = try PythonCalls::part(value, name)
             defer block:
                 Py_DecRef(held)
             PyObject_Size(held).i64()
@@ -192,15 +187,12 @@ module PythonInterfaces:
         def new_numbers() -> py::Object error[NumberingError]:
             get PyDict_New() else raise NumberingError.Raised
 
-        def integer(number: i64) -> py::Object error[NumberingError]:
-            get PyLong_FromLongLong(number) else raise NumberingError.Raised
-
         def called_with_three(function: py::Object, first: py::Object, second: py::Object, number: i64) -> py::Object error[NumberingError]:
-            third: py::Object = try integer(number)
+            third: py::Object = try PythonCalls::integer(number)
             defer block:
                 Py_DecRef(third)
             arguments: py::Object[3] = [first, second, third]
-            get PyObject_Vectorcall(function, &arguments[0], 3, 0) else raise NumberingError.Raised
+            try PythonCalls::applied(function, arguments[:])
 
         def in_hand(caller: py::Object, place: i64) -> py::Object error[NumberingError]:
             try PythonCalls::listed((try PythonExperts::held(caller, HeadsHeld.InHand.i64())), place)
@@ -256,7 +248,7 @@ module PythonInterfaces:
             route: py::Object =
                 fitted: py::Object = try PythonCalls::listed((try PythonExperts::held(caller, BridgesHeld.Bridges.i64())), bridge)
                 arguments: py::Object[4] = [(try PythonValues::item(fitted, 0)), (try PythonValues::item(fitted, 1)), (try PythonValues::item(fitted, 2)), (try PythonValues::item((try PythonExperts::held(caller, BridgesHeld.Consumers.i64())), consumer.isize()))]
-                get PyObject_Vectorcall((try PythonExperts::held(caller, BridgesHeld.Complete.i64())), &arguments[0], 4, 0) else raise NumberingError.Raised
+                try PythonCalls::applied((try PythonExperts::held(caller, BridgesHeld.Complete.i64())), arguments[:])
             try keep((try PythonExperts::held(caller, BridgesHeld.Routes.i64())), route)
 
         # Fits heads on a feature and takes up the route of each.
@@ -284,10 +276,10 @@ module PythonInterfaces:
             expert: py::Object = try PythonProposals::expert(try PythonValues::item((try in_hand(caller, 1)), head.isize()))
             defer block:
                 Py_DecRef(expert)
-            manifest: py::Object = try PythonProposals::part(expert, "manifest")
+            manifest: py::Object = try PythonCalls::part(expert, "manifest")
             defer block:
                 Py_DecRef(manifest)
-            held: py::Object = try PythonProposals::part(manifest, "cost")
+            held: py::Object = try PythonCalls::part(manifest, "cost")
             defer block:
                 Py_DecRef(held)
             cost: f64 = PyFloat_AsDouble(held)
@@ -364,7 +356,7 @@ module PythonInterfaces:
         # Gives the caller the code of each key.
         def give_codes(caller: py::Object, keys: py::Object, order: view[i64], quotient: Quotient&) -> void error[NumberingError] can[Abort.Panic]:
             for key in order:
-                code: py::Object = try integer(quotient.codes[key])
+                code: py::Object = try PythonCalls::integer(quotient.codes[key])
                 defer block:
                     Py_DecRef(code)
                 raise NumberingError.Raised if PyDict_SetItem((try PythonExperts::held(caller, QuotientHeld.Codes.i64())), (try PythonCalls::listed(keys, key)), code) != 0
@@ -389,7 +381,7 @@ module PythonInterfaces:
             catch Quotients::fitted(key_numbers_held, labels, order[:], labels.len.i64()):
                 fitted:
                     try give_codes(caller, keys, order[:], &fitted)
-                    try PythonCalls::append_new((try PythonExperts::held(caller, QuotientHeld.Fallback.i64())), (try integer(fitted.fallback)))
+                    try PythonCalls::append_new((try PythonExperts::held(caller, QuotientHeld.Fallback.i64())), (try PythonCalls::integer(fitted.fallback)))
                     digest: u8[32] = Sha256::digest(Quotients::written(&written, order[:], &fitted)[:])
                     [byte for byte in digest]
                 error _: raise NumberingError.Malformed

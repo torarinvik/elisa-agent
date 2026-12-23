@@ -1,12 +1,11 @@
 """The native search by suggestions against its Python reference, with everything it asks its caller compared."""
 
 import random
-from array import array
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
-from without_kernel import without_kernel
+from reference import suggesting
 
 from nca import native
 from nca.abi import Contract, Manifest
@@ -130,7 +129,7 @@ class Case:
             return units >= 0
         return allowed
 
-    def run(self, monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    def run(self, monkeypatch: pytest.MonkeyPatch, natively: bool) -> list[object]:
         source = self.random
         monkeypatch.setattr(witness.loaders, "resolve", self.providers.__getitem__)
         options: dict[str, Any] = {"depth": source.randint(1, 5), "expansions": source.choice((1, 3, 20, 200)),
@@ -141,9 +140,13 @@ class Case:
             options["charge"] = self.charge(source.choice((5, 40, 400)), source.random() < .2)
         if source.random() < .3:
             options["agree"] = lambda found, wanted: found % 2 == wanted % 2
-        queries = QuerySession(self.oracle, source.choice((0, 1, 3, 30))) if source.random() < .6 else None
+        session: Any = QuerySession if natively else suggesting.QuerySession
+        queries = session(self.oracle, source.choice((0, 1, 3, 30))) if source.random() < .6 else None
+        if queries is not None:
+            queries.bind(self.target)
         try:
-            found: object = propose(self.modules, self.target, types=self.universe, stats=self.stats, queries=queries, **options)
+            found: object = (propose if natively else _referred)(self.modules, self.target, types=self.universe, stats=self.stats,
+                                                                 queries=queries, **options)
         except ValueError as error:
             found = str(error)
         return [_shape(found), repr(self.stats), queries and (queries.labels, queries.reserved, queries.answered), self.log]
@@ -155,16 +158,18 @@ def _shape(plan: object) -> object:
     return plan
 
 
-def _both(run: Callable[[], Any]) -> tuple[Any, Any]:
-    natively = run()
-    with without_kernel("searches"):
-        return natively, run()
+def _referred(modules: Any, target: Specification, *, types: tuple[str, ...], stats: SearchStats, **options: Any) -> Plan | None:
+    """The search as it was in Python, with everything that it stands on in Python too."""
+    given = {"hints": None, "charge": None, "agree": lambda left, right: bool(left == right), **options}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(reference, "decompositions", suggesting.decompositions)
+        return reference.propose(modules, target, universe=types, stats=stats, **given)
 
 
 def test_a_search_asks_and_finds_what_the_reference_does(monkeypatch: pytest.MonkeyPatch) -> None:
     found = 0
     for seed in range(800):
-        natively, referred = _both(lambda seed=seed: Case(seed).run(monkeypatch))
+        natively, referred = (Case(seed).run(monkeypatch, kind) for kind in (True, False))
         assert repr(natively) == repr(referred), seed
         found += isinstance(natively[0], (tuple, Given))
     assert found > 100
@@ -245,31 +250,6 @@ def test_equal_values_and_no_others_get_one_number() -> None:
     assert kernel.value_number(table, deep, VALUE_KINDS) == -1
     while deep:
         deep = deep[0]
-
-
-def test_an_account_charges_and_refuses_as_the_reference_does() -> None:
-    kernel, source = native.load("searches"), random.Random(6)
-    for _ in range(500):
-        limit = source.randint(0, 8)
-        accounts = (kernel.question_account(limit), question_reference.question_account(limit))
-        for _ in range(5):
-            questions = array("q", [source.randint(-1, 6) for _ in range(source.randint(1, 5))])
-            stop, seen = source.randint(0, 6), []
-            for engine, account in zip((kernel, question_reference), accounts, strict=True):
-                seen.append([bool(engine.questions_fit(account, questions))])
-                if not seen[-1][0]:
-                    continue
-                batch = engine.begin_questions(account, questions)
-                for answer in range(stop):
-                    place = engine.next_question(account, batch)
-                    seen[-1] += [place, engine.question_labels(account), engine.questions_reserved(account)]
-                    if place < 0:
-                        break
-                    engine.keep_answer(account, batch, answer)
-                seen[-1].append(list(engine.question_answers(batch)))
-                engine.release_questions(account, batch)
-                seen[-1] += [engine.question_labels(account), engine.questions_reserved(account)]
-            assert seen[0] == seen[1]
 
 
 def test_a_route_uses_what_it_must() -> None:
