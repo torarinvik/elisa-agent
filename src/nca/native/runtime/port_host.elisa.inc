@@ -36,12 +36,10 @@ error PortError:
     Values
     ReleaseFailed
 
-# Value v is `bytes[starts[v]:stops[v]]`, and `bytes` is filled up to `used`.
+# Value v is `bytes[bounds[v]:bounds[v + 1]]`, and `bytes` is filled up to the last bound.
 struct ByteValues:
     bytes: mutable darray[u8]
-    used: mutable i64
-    starts: mutable darray[i64]
-    stops: mutable darray[i64]
+    bounds: mutable darray[i64]
 
 # What a run works with: the values, the open library of each expert that it may ask, and which value answers each case.
 struct PortRun:
@@ -55,34 +53,39 @@ extend Native:
             starts: mutable darray[i64]
             stops: mutable darray[i64]
 
-        def kept_value(values: mutable ByteValues&, length: i64) -> ValueNumber can[Memory.Allocate]:
-            values.starts.push(values.used)
-            values.used <- values.used + length
-            values.stops.push(values.used)
-            ValueNumber{number: values.starts.count.i64() - 1}
+        def used(values: ByteValues&) -> i64 can[Abort.Panic]:
+            values.bounds[values.bounds.count - 1]
 
-        def make_room(values: mutable ByteValues&, length: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            needed: usize = (values.used + length).usize()
-            if needed > values.bytes.count:
-                values.bytes.resize(max(needed, 2 * values.bytes.count))
+        def value_count(values: ByteValues&) -> i64:
+            values.bounds.count.i64() - 1
 
-        # What a library answers to one case, or null where it stopped.
-        def port_answer(step: BoundStep, capacity: i64, given: view[ValueNumber], values: mutable ByteValues&, room: mutable PortRoom&) -> ValueNumber? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            make_room(values, capacity)
+        # Where bytes of this length may be written behind the values.
+        def room_for(values: mutable ByteValues&, length: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            first: i64 = used(values)
+            if (first + length).usize() > values.bytes.count:
+                values.bytes.resize(max((first + length).usize(), 2 * values.bytes.count))
+            first
+
+        # Lets a library write its answer to one case behind the values.
+        def port_reply(step: BoundStep, capacity: i64, given: view[ValueNumber], values: mutable ByteValues&, room: mutable PortRoom&) -> Reply can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            first: i64 = room_for(values, capacity)
             for port, value in given.enumerate() |values, room|:
-                room.starts[port] <- values.starts[value.number]
-                room.stops[port] <- values.stops[value.number]
-            reply: Reply = |values|
-                nothing: u8[1] = [0]
-                invoke_ports(step, true, nothing[0:0], room.starts[0:given.len], room.stops[0:given.len], nothing[0:0], values.bytes[:], values.used, capacity)
+                room.starts[port] <- values.bounds[value.number]
+                room.stops[port] <- values.bounds[value.number + 1]
+            nothing: u8[1] = [0]
+            invoke_ports(step, true, nothing[0:0], room.starts[0:given.len], room.stops[0:given.len], nothing[0:0], values.bytes[:], first, capacity)
+
+        # Keeps the answer, or gives null where the library stopped.
+        def port_answer(reply: Reply, values: mutable ByteValues&) -> ValueNumber? can[Memory.Allocate, Abort.Panic]:
             return null if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
-            kept_value(values, reply.length)
+            values.bounds.push(used(values) + reply.length)
+            ValueNumber{number: value_count(values) - 1}
 
         handler static PortHost(ports: PortTable&, steps: view[BoundStep?], values: mutable ByteValues&, room: mutable PortRoom&) for ExpertHost:
             def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
                 if steps[expert.number] is step:
                     for case in 0..<cases.count:
-                        answer: ValueNumber = get port_answer(step, ports.capacities[expert.number], cases.values[case * cases.arity:(case + 1) * cases.arity], values, room) else return case
+                        answer: ValueNumber = get port_answer(port_reply(step, ports.capacities[expert.number], cases.values[case * cases.arity:(case + 1) * cases.arity], values, room), values) else return case
                         answers[case] <- answer
                     return cases.count
                 0
@@ -114,18 +117,18 @@ extend Native:
 
         # The bytes of all values that cases are given, one value after another.
         def byte_values(payload: view[u8], ends: view[i64]) -> ByteValues error[PortError] can[Memory.Allocate, Abort.Panic]:
-            starts: darray[i64] =
-                for stop in ends |starts: darray[i64] = [], start: i64 = 0| -> starts:
+            bounds: darray[i64] =
+                for stop in ends |bounds: darray[i64] = [0], start: i64 = 0| -> bounds:
                     raise PortError.Values if stop < start or stop > payload.len.i64()
-                    starts.push(start)
+                    bounds.push(stop)
                     start <- stop
-            ByteValues{bytes: payload.clone(), used: payload.len.i64(), starts: starts, stops: ends.clone()}
+            ByteValues{bytes: payload.clone(), bounds: bounds}
 
         # Refuses a run whose answers could be longer than `output.len / count` bytes, before anything is asked. A composite may
         # answer with what it was given.
         def room_checked(dispatcher: ExpertDispatcher&, experts: view[ExpertNumber], values: ByteValues&, count: usize, output: usize) -> void error[PortError] can[Abort.Panic]:
             return if count == 0
-            longest: i64 = (max(most, stop - values.starts[value]) for value, stop in values.stops.enumerate() with most: i64 = 0)
+            longest: i64 = (max(most, values.bounds[value + 1] - values.bounds[value]) for value in 0..<value_count(values) with most: i64 = 0)
             for expert in experts:
                 needed: i64 = max(dispatcher.ports.capacities[expert.number], longest if dispatcher.catalog.experts[expert.number].steps > 0 else 0)
                 raise PortError.Room(needed) if needed > (output / count).i64()
@@ -137,8 +140,8 @@ extend Native:
                 if answer.number < 0:
                     lengths[case] <- 0
                 else:
-                    first: i64 = values.starts[answer.number]
-                    lengths[case] <- values.stops[answer.number] - first
+                    first: i64 = values.bounds[answer.number]
+                    lengths[case] <- values.bounds[answer.number + 1] - first
                     for place in 0..<lengths[case]:
                         output[case.i64() * capacity + place] <- values.bytes[first + place]
 
@@ -182,7 +185,7 @@ extend Native:
         # Runs an expert of its own on each case, or the only one on all of them.
         def dispatched(dispatcher: ExpertDispatcher&, revision: i64, experts: view[ExpertNumber], granted: DeclaredEffects, allowed: Allowance, run: mutable PortRun&, value_ends: view[i64], ends: mutable view[CaseEnd]) -> DispatchReport error[DispatchError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise DispatchError.Shape if run.answers.count != ends.len
-            numbers: darray[ValueNumber] = [ValueNumber{number: number} for number in 0..<run.values.starts.count.i64()]
+            numbers: darray[ValueNumber] = [ValueNumber{number: number} for number in 0..<value_count(&run.values)]
             room: mutable PortRoom = PortRoom{starts: [0 for _ in 0..<most_ports(&dispatcher.catalog)], stops: [0 for _ in 0..<most_ports(&dispatcher.catalog)]}
             can ExpertHost with PortHost(&dispatcher.ports, run.steps[:], &run.values, &room):
                 return try Dispatch::run_cases(&dispatcher.catalog, revision, experts, granted, allowed, numbers[:], value_ends, run.answers[:], ends)

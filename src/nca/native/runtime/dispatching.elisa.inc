@@ -101,6 +101,10 @@ module Dispatch:
         def ended(outcome: CaseOutcome, end: CaseEnd, answer: ValueNumber, expert: ExpertNumber, step: i64) -> CaseOutcome:
             CaseOutcome{ended: end, answer: answer, spent: outcome.spent, expert: expert, step: step}
 
+        # What has come of a case after an expert that it called.
+        def after_call(outcome: CaseOutcome, inner: CaseOutcome) -> CaseOutcome:
+            CaseOutcome{ended: CaseEnd.Waiting if inner.ended == CaseEnd.Answered else inner.ended, answer: inner.answer, spent: together(outcome.spent, inner.spent), expert: inner.expert, step: inner.step}
+
         # One case of an expert that the host runs.
         def asked(expert: ExpertNumber, values: view[ValueNumber], spent: Spent) -> CaseOutcome can[ExpertHost, Abort.Panic]:
             answers: mutable ValueNumber[1] = [Nothing]
@@ -148,100 +152,158 @@ module Dispatch:
                         row[placed.place] <- inner.answer
                         step <- step + 1
 
-        # Cases on their way through a composite: a row of values for each, and those that have come to a step in chains, the
-        # first of each step and the next after each case; -1 for none.
+        # Cases on their way through a composite. `made` holds a column for each value that a step makes, `spent` what each case
+        # has cost. Cases that a branch sent ahead wait at their step in chains: the first at each, and the next after each case;
+        # -1 for none.
         struct Sweep:
             entry: InstalledExpert
-            rows: mutable darray[ValueNumber]
+            cases: CaseTable
+            made: mutable darray[ValueNumber]
+            spent: mutable darray[Spent]
             heads: mutable darray[i64]
             next: mutable darray[i64]
 
-        def begun(entry: InstalledExpert, cases: CaseTable) -> Sweep can[Memory.Allocate, Abort.Panic]:
+        # The cases that run on together. Where `whole`, these are all in their order.
+        struct Running:
+            whole: bool
+            cases: darray[i64]
+
+        # What a step made of the cases that came to it.
+        enum StepResult:
+            # Somebody stopped.
+            Stopped
+            Made(price: Spent, answers: darray[ValueNumber], asks: darray[bool])
+            # What came of each case in a composite.
+            Nested(outcomes: darray[CaseOutcome])
+            Chose(choices: darray[i64])
+            Gave(answers: darray[ValueNumber])
+
+        def begun(entry: InstalledExpert, cases: CaseTable, price: Spent, branches: bool) -> Sweep can[Memory.Allocate, Abort.Panic]:
             Sweep{
                 entry: entry,
-                rows: [cases.values[case * entry.arity + place] if place < entry.arity else Nothing for case in 0..<cases.count for place in 0..<entry.width],
-                heads: [0 if step == 0 and cases.count > 0 else -1 for step in 0..<entry.steps],
-                next: [case + 1 if case + 1 < cases.count else -1 for case in 0..<cases.count]}
+                cases: cases,
+                made: [Nothing for _ in 0..<cases.count * (entry.width - entry.arity)],
+                spent: [price for _ in 0..<cases.count],
+                heads: [-1 for _ in 0..<(entry.steps if branches else 0)],
+                next: [-1 for _ in 0..<(cases.count if branches else 0)]}
 
-        # The cases that have come to a step.
-        def arrived(sweep: Sweep&, step: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            while case >= 0 |cases: darray[i64] = [], case: i64 = sweep.heads[step]| -> cases:
-                cases.push(case)
-                case <- sweep.next[case]
-
-        def gathered(sweep: Sweep&, cases: view[i64], places: view[i64]) -> darray[ValueNumber] can[Memory.Allocate, Abort.Panic]:
-            [sweep.rows[case * sweep.entry.width + place] for case in cases for place in places]
-
-        # Sends a case on to a step, before those that wait there. Whoever sends several begins with the last.
-        def sent(sweep: mutable Sweep&, step: i64, case: i64) -> void can[Abort.Panic]:
-            sweep.next[case] <- sweep.heads[step]
-            sweep.heads[step] <- case
-
-        # Keeps what a step made of a case and sends the case on.
-        def moved(sweep: mutable Sweep&, placed: PlacedStep, step: i64, case: i64, made: ValueNumber) -> void can[Abort.Panic]:
-            sweep.rows[case * sweep.entry.width + placed.place] <- made
-            sent(sweep, step + 1, case)
-
-        def branched(sweep: mutable Sweep&, state: CatalogState&, placed: PlacedStep, chosen: view[i64], table: CaseTable) -> bool can[ExpertHost, Memory.Allocate, Abort.Panic]:
-            choices: mutable darray[i64] = [-1 for _ in chosen]
-            return false if ExpertHost.choose(OperationNumber{number: placed.number}, table, choices[:]) != table.count
-            return false if (any choice in choices where choice < 0 or choice >= placed.many)
-            for back in 0..<chosen.len |sweep| -> true:
-                sent(sweep, state.targets[placed.ways + choices[chosen.len - 1 - back]], chosen[chosen.len - 1 - back])
-
-        def worked(sweep: mutable Sweep&, placed: PlacedStep, step: i64, chosen: view[i64], table: CaseTable) -> bool can[ExpertHost, Memory.Allocate, Abort.Panic]:
-            answers: mutable darray[ValueNumber] = [Nothing for _ in chosen]
-            return false if ExpertHost.work(OperationNumber{number: placed.number}, table, answers[:]) != table.count
-            for back in 0..<chosen.len |sweep| -> true:
-                moved(sweep, placed, step, chosen[chosen.len - 1 - back], answers[chosen.len - 1 - back])
-
-        # What has come of a case after an expert that it called.
-        def after_call(outcome: CaseOutcome, inner: CaseOutcome) -> CaseOutcome:
-            CaseOutcome{ended: CaseEnd.Waiting if inner.ended == CaseEnd.Answered else inner.ended, answer: inner.answer, spent: together(outcome.spent, inner.spent), expert: inner.expert, step: inner.step}
-
-        def returned(sweep: mutable Sweep&, placed: PlacedStep, step: i64, chosen: view[i64], inner: view[CaseOutcome], outcomes: mutable view[CaseOutcome]) -> bool can[Abort.Panic]:
-            for back in 0..<chosen.len |sweep|:
-                at: usize = chosen.len - 1 - back
-                outcomes[chosen[at]] <- after_call(outcomes[chosen[at]], inner[at])
-                if inner[at].ended == CaseEnd.Answered:
-                    moved(sweep, placed, step, chosen[at], inner[at].answer)
-            true
-
-        def called(sweep: mutable Sweep&, state: CatalogState&, placed: PlacedStep, step: i64, chosen: view[i64], table: CaseTable, charging: bool, outcomes: mutable view[CaseOutcome]) -> bool can[ExpertHost, Memory.Allocate, Abort.Panic]:
-            inner: mutable darray[CaseOutcome] = [waiting() for _ in chosen]
-            return false if not swept(state, ExpertNumber{number: placed.number}, table, charging, inner[:])
-            returned(sweep, placed, step, chosen, inner[:], outcomes)
-
-        def finished(chosen: view[i64], answers: view[ValueNumber], outcomes: mutable view[CaseOutcome]) -> bool can[Abort.Panic]:
-            for at, case in chosen.enumerate():
-                outcomes[case] <- ended(outcomes[case], CaseEnd.Answered, answers[at], Nobody, -1)
-            true
-
-        # Runs one step for all cases that have come to it, and says whether nobody stopped.
-        def stepped(sweep: mutable Sweep&, state: CatalogState&, step: i64, charging: bool, outcomes: mutable view[CaseOutcome]) -> bool can[ExpertHost, Memory.Allocate, Abort.Panic]:
-            chosen: darray[i64] = arrived(sweep, step)
-            return true if chosen.count == 0
-            placed: PlacedStep = state.steps[sweep.entry.first_step + step]
-            given: darray[ValueNumber] = gathered(sweep, chosen[:], state.operands[placed.first:placed.first + placed.count])
-            table: CaseTable = CaseTable{values: given[:], arity: placed.count, count: chosen.count.i64()}
-            if placed.kind == StepKind.Call:
-                called(sweep, state, placed, step, chosen[:], table, charging and not sweep.entry.whole, outcomes)
-            elif placed.kind == StepKind.Own:
-                worked(sweep, placed, step, chosen[:], table)
-            elif placed.kind == StepKind.Branch:
-                branched(sweep, state, placed, chosen[:], table)
+        def value_at(sweep: Sweep&, case: i64, place: i64) -> ValueNumber can[Abort.Panic]:
+            if place < sweep.entry.arity:
+                sweep.cases.values[case * sweep.entry.arity + place]
             else:
-                finished(chosen[:], given[:], outcomes)
+                sweep.made[(place - sweep.entry.arity) * sweep.cases.count + case]
+
+        # Those that run on, and those that wait at the step.
+        def joined(sweep: Sweep&, step: i64, running: Running) -> Running can[Memory.Allocate, Abort.Panic]:
+            return running if sweep.heads.count == 0 or sweep.heads[step] < 0
+            cases: darray[i64] =
+                while case >= 0 |cases: darray[i64] = running.cases.clone(), case: i64 = sweep.heads[step]| -> cases:
+                    cases.push(case)
+                    case <- sweep.next[case]
+            Running{whole: false, cases: cases}
+
+        # Runs a step on what the cases bring to it, and changes nothing. A column that all cases share is lent as it is.
+        def asked_step(sweep: Sweep&, state: CatalogState&, placed: PlacedStep, running: Running, charging: bool) -> StepResult can[ExpertHost, Memory.Allocate, Abort.Panic]:
+            places: view[i64] = state.operands[placed.first:placed.first + placed.count]
+            count: i64 = running.cases.count.i64()
+            if running.whole and places.len == 1 and places[0] >= sweep.entry.arity:
+                first: i64 = (places[0] - sweep.entry.arity) * count
+                asked_table(state, placed, CaseTable{values: sweep.made[first:first + count], arity: 1, count: count}, charging)
+            elif running.whole and places.len == 1 and sweep.entry.arity == 1:
+                asked_table(state, placed, sweep.cases, charging)
+            else:
+                given: darray[ValueNumber] = [value_at(sweep, case, place) for case in running.cases for place in places]
+                asked_table(state, placed, CaseTable{values: given[:], arity: placed.count, count: count}, charging)
+
+        def asked_table(state: CatalogState&, placed: PlacedStep, table: CaseTable, charging: bool) -> StepResult can[ExpertHost, Memory.Allocate, Abort.Panic]:
+            if placed.kind == StepKind.Call:
+                asked_expert(state, ExpertNumber{number: placed.number}, table, charging)
+            elif placed.kind == StepKind.Own:
+                answers: mutable darray[ValueNumber] = [Nothing for _ in 0..<table.count]
+                asks: darray[bool] = []
+                done: i64 = ExpertHost.work(OperationNumber{number: placed.number}, table, answers[:])
+                StepResult.Made(Free, answers, asks) if done == table.count else StepResult.Stopped
+            elif placed.kind == StepKind.Branch:
+                choices: mutable darray[i64] = [-1 for _ in 0..<table.count]
+                done: i64 = ExpertHost.choose(OperationNumber{number: placed.number}, table, choices[:])
+                stray: bool = any choice in choices where choice < 0 or choice >= placed.many
+                StepResult.Chose(choices) if done == table.count and not stray else StepResult.Stopped
+            else:
+                StepResult.Gave(table.values.clone())
+
+        def asked_expert(state: CatalogState&, expert: ExpertNumber, table: CaseTable, charging: bool) -> StepResult can[ExpertHost, Memory.Allocate, Abort.Panic]:
+            if state.experts[expert.number].steps > 0:
+                outcomes: mutable darray[CaseOutcome] = [waiting() for _ in 0..<table.count]
+                well: bool = swept(state, expert, table, charging, outcomes[:])
+                StepResult.Nested(outcomes) if well else StepResult.Stopped
+            else:
+                answers: mutable darray[ValueNumber] = [Nothing for _ in 0..<table.count]
+                asks: mutable darray[bool] = [false for _ in 0..<table.count]
+                done: i64 = ExpertHost.run(expert, table, answers[:], asks[:])
+                StepResult.Made(price_of(state.experts[expert.number], charging), answers, asks) if done == table.count else StepResult.Stopped
+
+        # Keeps in `column` what a step made of the cases, and says which run on: those that nobody asks for something in.
+        def kept(column: mutable view[ValueNumber], spent: mutable view[Spent], running: Running, price: Spent, answers: view[ValueNumber], asks: view[bool], outcomes: mutable view[CaseOutcome]) -> Running can[Memory.Allocate, Abort.Panic]:
+            for at, case in running.cases.enumerate():
+                column[case] <- answers[at]
+            if price.calls > 0:
+                for case in running.cases:
+                    spent[case] <- together(spent[case], price)
+            return running if not (any ask in asks where ask)
+            for at, case in running.cases.enumerate():
+                if asks[at]:
+                    outcomes[case] <- CaseOutcome{ended: CaseEnd.Asks, answer: answers[at], spent: spent[case], expert: Nobody, step: -1}
+            Running{whole: false, cases: [case for at, case in running.cases.enumerate() if not asks[at]]}
+
+        # The same after a composite, whose cases each cost something else.
+        def returned(column: mutable view[ValueNumber], spent: mutable view[Spent], running: Running, inner: view[CaseOutcome], outcomes: mutable view[CaseOutcome]) -> Running can[Memory.Allocate, Abort.Panic]:
+            for at, case in running.cases.enumerate():
+                spent[case] <- together(spent[case], inner[at].spent)
+            answers: darray[ValueNumber] = [outcome.answer for outcome in inner]
+            asks: darray[bool] = [outcome.ended == CaseEnd.Asks for outcome in inner]
+            kept(column, spent, running, Free, answers[:], asks[:], outcomes)
+
+        # The column that a step writes; none for one that makes no value.
+        def column(sweep: mutable Sweep&, placed: PlacedStep) -> mutable view[ValueNumber] can[Abort.Panic]:
+            first: i64 = (placed.place - sweep.entry.arity) * sweep.cases.count
+            sweep.made[first:first + sweep.cases.count]
+
+        # Sends each case to the step that was chosen for it.
+        def sent(sweep: mutable Sweep&, targets: view[i64], running: Running, choices: view[i64]) -> Running can[Memory.Allocate, Abort.Panic]:
+            for back in 0..<choices.len |sweep|:
+                at: usize = choices.len - 1 - back
+                step: i64 = targets[choices[at]]
+                sweep.next[running.cases[at]] <- sweep.heads[step]
+                sweep.heads[step] <- running.cases[at]
+            Running{whole: false, cases: []}
+
+        def given_out(sweep: Sweep&, running: Running, answers: view[ValueNumber], outcomes: mutable view[CaseOutcome]) -> Running can[Memory.Allocate, Abort.Panic]:
+            for at, case in running.cases.enumerate():
+                outcomes[case] <- CaseOutcome{ended: CaseEnd.Answered, answer: answers[at], spent: sweep.spent[case], expert: Nobody, step: -1}
+            Running{whole: false, cases: []}
 
         # Runs an expert on all cases together, step by step, each expert at once on the cases that need it. Says whether nobody
-        # stopped. Every call is known to be covered.
+        # stopped; where somebody did, the outcomes of cases that had not ended are as they were. Every call is known to be
+        # covered.
         def swept(state: CatalogState&, expert: ExpertNumber, cases: CaseTable, charging: bool, outcomes: mutable view[CaseOutcome]) -> bool can[ExpertHost, Memory.Allocate, Abort.Panic]:
             entry: InstalledExpert = state.experts[expert.number]
             return swept_expert(expert, cases, price_of(entry, charging), outcomes) if entry.steps == 0
-            for place in 0..<cases.count:
-                outcomes[place] <- CaseOutcome{ended: CaseEnd.Waiting, answer: Nothing, spent: price_of(entry, charging), expert: Nobody, step: -1}
-            for step in 0..<entry.steps |sweep: Sweep = begun(entry, cases)| -> true:
-                return false if not stepped(&sweep, state, step, charging, outcomes)
+            steps: view[PlacedStep] = state.steps[entry.first_step:entry.first_step + entry.steps]
+            sweep: mutable Sweep = begun(entry, cases, price_of(entry, charging), any step in steps where step.kind == StepKind.Branch)
+            for step, placed in steps.enumerate() |sweep, before: Running = Running{whole: true, cases: [case for case in 0..<cases.count]}| -> true:
+                running: Running = joined(&sweep, step.i64(), before)
+                before <- running
+                continue if running.cases.count == 0
+                match asked_step(&sweep, state, placed, running, charging and not entry.whole):
+                    StepResult.Stopped: return false
+                    StepResult.Made(price, answers, asks):
+                        before <- kept(column(&sweep, placed), sweep.spent[:], running, price, answers[:], asks[:], outcomes)
+                    StepResult.Nested(inner):
+                        before <- returned(column(&sweep, placed), sweep.spent[:], running, inner[:], outcomes)
+                    StepResult.Chose(choices):
+                        before <- sent(&sweep, state.targets[placed.ways:placed.ways + placed.many], running, choices[:])
+                    StepResult.Gave(answers):
+                        before <- given_out(&sweep, running, answers[:], outcomes)
 
         # Keeps the answers of the first `done` cases, and says how many these are.
         def answered(done: i64, price: Spent, answers: view[ValueNumber], asks: view[bool], outcomes: mutable view[CaseOutcome]) -> i64 can[Abort.Panic]:
