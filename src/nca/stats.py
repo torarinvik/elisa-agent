@@ -99,6 +99,10 @@ def wilson(successes: int, n: int, z: float = Z95) -> tuple[float, float]:
     successes, n = int(successes), int(n)
     if n == 0:
         return 0.0, 1.0
+    native = getattr(_NATIVE, "rate_interval", None)
+    if native is not None and n <= 1 << 26:  # Its squares are exact.
+        interval = native(successes, n, float(z))
+        return interval["low"], interval["high"]
     p = successes / n
     denominator = 1 + z * z / n
     center = (p + z * z / (2 * n)) / denominator
@@ -118,6 +122,11 @@ def paired_difference(first: Sequence[bool], second: Sequence[bool],
         raise ValueError("paired inputs must have equal lengths of at least two")
     if not math.isfinite(z) or z < 0:
         raise ValueError("z must be finite and nonnegative")
+    native = getattr(_NATIVE, "rate_difference", None)
+    if native is not None and {*map(type, first), *map(type, second)} == {bool}:
+        numbers = array("d", bytes(24))
+        native(bytes(first), bytes(second), float(z), numbers)
+        return numbers[0], numbers[1], numbers[2]
     diffs = [int(b) - int(a) for a, b in zip(first, second)]
     mean = sum(diffs) / n
     variance = sum((d - mean) ** 2 for d in diffs) / (n - 1)

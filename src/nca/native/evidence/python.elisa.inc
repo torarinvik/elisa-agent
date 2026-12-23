@@ -21,6 +21,18 @@ struct AuditedRisk:
     reported: f64
     chance: f64
 
+def rate_interval(successes: i64, cases: i64, deviations: f64) -> Interval:
+    requires successes >= 0 and successes <= cases and deviations >= 0.0
+    Statistics::wilson(successes.u64(), cases.u64(), deviations)
+
+# The mean gain of the second outcomes over the first, and the ends of its interval.
+def rate_difference(first: view[u8], second: view[u8], deviations: f64, numbers: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
+    requires numbers.len == 3 and first.len == second.len and first.len >= 2 and deviations >= 0.0
+    found: PairedDifference = Statistics::paired(first, second, deviations)
+    numbers[0] <- found.mean
+    numbers[1] <- found.interval.low
+    numbers[2] <- found.interval.high
+
 def evidence_sign_test(current: view[u8], candidate: view[u8], level: f64) -> TestedPair error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     tested = try EvidenceDecisions::sign_test(current, candidate, level)
     TestedPair{accepted: tested.test.accepted, wins: tested.counts.wins.i64(), losses: tested.counts.losses.i64(), chance: tested.test.chance}

@@ -110,9 +110,38 @@ static void climbed(void) {
     REQUIRE(step[0] == 2 && measures[1] == 18);
 }
 
+/* What a report says of rates and counts. */
+static void reported(void) {
+    uint8_t first[100], second[100];
+    double interval[2], numbers[3], tails[3], rate;
+    int64_t failures;
+    for (int k = 0; k < 100; k++) first[k] = k < 90, second[k] = k < 95;
+    ANSWERS(0, elisa_agent_rates_interval(50, 100, 1.959963984540054, interval, 2));
+    REQUIRE(fabs(interval[0] - 0.4038) < 1e-4 && fabs(interval[1] - 0.5962) < 1e-4);
+    ANSWERS(0, elisa_agent_rates_interval(0, 0, 2, interval, 2));
+    REQUIRE(interval[0] == 0 && interval[1] == 1);
+    ANSWERS(23, elisa_agent_rates_interval(2, 1, 2, interval, 2));
+    ANSWERS(0, elisa_agent_rates_difference(first, 100, second, 100, 2, numbers, 3));
+    REQUIRE(fabs(numbers[0] - 0.05) < 1e-12 && numbers[1] > 0 && fabs(numbers[1] + numbers[2] - 0.1) < 1e-12);
+    ANSWERS(SHAPE, elisa_agent_rates_difference(first, 100, second, 99, 2, numbers, 3));
+    ANSWERS(0, elisa_agent_rates_upper(0, 6, 0.05, &rate, 1));
+    REQUIRE(fabs(rate - (1 - pow(0.05, 1.0 / 6))) < 1e-9);
+    ANSWERS(0, elisa_agent_rates_cutoff(100, 0.05, 0.1, &failures, 1));
+    ANSWERS(0, elisa_agent_rates_upper((uint64_t)failures, 100, 0.05, &rate, 1));
+    REQUIRE(rate <= 0.1);
+    ANSWERS(0, elisa_agent_rates_upper((uint64_t)failures + 1, 100, 0.05, &rate, 1));
+    REQUIRE(rate > 0.1);
+    const double chances[3] = {0.5, 0.5, 1};
+    ANSWERS(0, elisa_agent_counts_tails(2, chances, 3, tails, 3));
+    REQUIRE(tails[0] == 0.75 && tails[1] == 0.75 && tails[2] >= 0.75 && tails[2] < 0.75 + 1e-12);
+    ANSWERS(0, elisa_agent_counts_tails(4, chances, 3, tails, 3));
+    REQUIRE(tails[0] == 0 && tails[1] == 1 && tails[2] == 0);
+}
+
 void judged(void) {
     trusted();
     calibrated();
     charged();
     climbed();
+    reported();
 }

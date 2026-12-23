@@ -16,6 +16,8 @@ export pymodule stats:
     fn clopper_upper
     fn binomial_cdf_upper
     fn certified_cutoff
+    fn rate_interval
+    fn rate_difference
     fn evidence_sign_test
     fn evidence_promotion
     fn evidence_audit

@@ -43,7 +43,8 @@ scheme only if you have verified its signature yourself. Where a text is too sma
 answer 21 and still tell its size.
 
 Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
-described in the files of those names beside this one.
+described in the files of those names beside this one, and statistics for
+reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
 
 The `loop` calls run an agent and the `route` calls find and follow routes, as
 `loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
@@ -82,6 +83,7 @@ include "../storage/channel_writes.elisa.inc"
 include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
+include "./statistics.elisa.inc"
 include "./judgement.elisa.inc"
 include "./ladder.elisa.inc"
 include "./asking.elisa.inc"
