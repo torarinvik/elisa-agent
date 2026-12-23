@@ -33,7 +33,7 @@ $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
 PROGRAMS := $(addprefix $(BUILD)/,consumer memory records packages learner inquiry programs agent plans follow goals planner decoding causes choosing retention batches blocks)
-PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders acting)
+PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders acting branches)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -85,6 +85,7 @@ test: library $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/gaze"
 	"$(BUILD)/decoders"
 	"$(BUILD)/acting"
+	"$(BUILD)/branches"
 	"$(BUILD)/follow" "$(BUILD)/routes"
 	"$(BUILD)/planner" "$(BUILD)/routes"
 	for file in "$(LIBRARY)" $(PROGRAMS); do \

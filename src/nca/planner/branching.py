@@ -13,7 +13,6 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from math import fsum
 from typing import Any, ClassVar, Generic, Literal, TypeVar, overload
 
 from nca import native
@@ -21,6 +20,7 @@ from nca.runtime import BudgetExceeded
 
 A = TypeVar("A", bound=Hashable)
 O = TypeVar("O", bound=Hashable)
+T = TypeVar("T")
 Belief = Mapping[tuple[Hashable, Hashable], float]
 Step = Callable[[Hashable, Hashable, A], tuple[Hashable, O, float]]
 
@@ -212,32 +212,39 @@ class ContingentModel(Generic[A, O]):
         raise RuntimeError("native contingent search returned no root")
 
 
+class _Shown:
+    """What the ``foresight`` kernel asks of the caller, the numbers it gives the caller's pairs, outcomes and actions,
+    and what its refusals mean. A step is asked once for each pair and action."""
+
+    def __init__(self, step: Step[A, O], belief: Callable[[Belief], object] | None, actions: Sequence[A] = ()) -> None:
+        self.kernel = native.required("foresight")
+        self.asked = (step, belief, {}, [], {}, [], {}, list(actions), None)
+
+    def __call__(self, function: Callable[..., T], *arguments: object) -> T:
+        try:
+            return function(*arguments)
+        except self.kernel.ShowingError as error:
+            if error.variant == "Exhausted":
+                raise BudgetExceeded("step-call budget exhausted") from error
+            raise ValueError("a belief weighs pairs of a world and a state, and a step gives a state, an outcome and a "
+                             "reward") from error
+
+
 def outcomes(belief: Belief, action: A, step: Step[A, O]
              ) -> tuple[float, dict[O, tuple[float, dict[tuple[Hashable, Hashable], float]]]]:
     """The reward to expect of an action, and for each outcome its chance and the belief once it is seen."""
-    reward, parts = 0.0, dict[O, tuple[float, dict[tuple[Hashable, Hashable], float]]]()
-    for (world, state), weight in belief.items():
-        if weight <= 0.0:
-            continue
-        after, seen, paid = step(world, state, action)
-        reward += weight * paid
-        chance, held = parts.setdefault(seen, (0.0, {}))
-        held[(world, after)] = held.get((world, after), 0.0) + weight
-        parts[seen] = (chance + weight, held)
-    return reward, {seen: (chance, {pair: weight / chance for pair, weight in held.items()})
-                    for seen, (chance, held) in parts.items()}
+    shown = _Shown(step, None)
+    parts: dict[O, tuple[float, dict[tuple[Hashable, Hashable], float]]] = {}
+    return shown(shown.kernel.outcomes, shown.asked, belief, action, parts), parts
 
 
 def narrowed(belief: Belief, action: A, seen: O, step: Step[A, O]) -> dict[tuple[Hashable, Hashable], float]:
     """The belief once ``action`` was taken and showed ``seen``: each pair moved on, those that would not have
     shown it dropped; empty where none would."""
-    held: dict[tuple[Hashable, Hashable], float] = {}
-    for (world, state), weight in belief.items():
-        after, shown, _ = step(world, state, action)
-        if weight > 0.0 and shown == seen:
-            held[(world, after)] = held.get((world, after), 0.0) + weight
-    total = fsum(held.values())
-    return {pair: weight / total for pair, weight in held.items()} if total > 0.0 else {}
+    shown = _Shown(step, None)
+    left: dict[tuple[Hashable, Hashable], float] = {}
+    shown(shown.kernel.narrowed, shown.asked, belief, action, seen, left)
+    return left
 
 
 def rollout(belief: Belief, policy: Callable[[Belief], A], step: Step[A, O], steps: int,
@@ -245,26 +252,14 @@ def rollout(belief: Belief, policy: Callable[[Belief], A], step: Step[A, O], ste
     """What following ``policy`` from a belief is worth over ``steps`` steps (§89.2, 89.8): in each world weighed,
     the policy acts on the belief it would then hold, narrowed by what it sees, so that what it learns on the
     way counts. As the value at a planner's horizon it makes the planner never worse than the policy."""
-    total = 0.0
-    for (world, state), weight in belief.items():
-        if weight <= 0.0:
-            continue
-        held, here, worth, factor = dict(belief), state, 0.0, 1.0
-        for _ in range(steps):
-            if not held:
-                break
-            action = policy(held)
-            here, seen, paid = step(world, here, action)
-            worth += factor * paid
-            factor *= discount
-            held = narrowed(held, action, seen, step)
-        total += weight * worth
-    return total
+    shown = _Shown(step, policy)
+    return shown(shown.kernel.followed, shown.asked, belief, steps, discount)
 
 
 class Branching(Generic[A, O]):
-    """Plans over a belief, each branching on what its actions show. ``budget`` bounds the calls of ``step``;
-    ``discount`` weighs what each later step brings, so that of two plans bringing the same the sooner wins."""
+    """Plans over a belief, each branching on what its actions show. ``budget`` bounds the pairs that the actions tried
+    weigh, for each of which ``step`` is asked unless it was before; ``discount`` weighs what each later step brings, so
+    that of two plans bringing the same the sooner wins."""
 
     def __init__(self, actions: Sequence[A], step: Step[A, O], leaf: Callable[[Belief], float], *,
                  budget: int = 100_000, discount: float = 1.0) -> None:
@@ -272,28 +267,18 @@ class Branching(Generic[A, O]):
             raise ValueError("planning needs actions, a positive budget and a discount in (0, 1]")
         self.actions, self.step, self.leaf, self.budget = tuple(actions), step, leaf, budget
         self.discount = discount
-        self.calls = 0
-        self._known: dict[tuple[frozenset, int], Branch[A, O]] = {}
+        self._shown = _Shown(step, leaf, self.actions)
+        self._branches = self._shown(self._shown.kernel.branches, len(self.actions), budget, discount)
+
+    @property
+    def calls(self) -> int:
+        """The pairs that the actions tried have weighed so far."""
+        return self._shown.kernel.calls(self._branches)
 
     def plan(self, belief: Belief, depth: int) -> Branch[A, O]:
         """The best plan looking ``depth`` steps ahead."""
         if depth < 0:
             raise ValueError("a plan looks ahead by a number of steps")
-        key = (frozenset(belief.items()), depth)
-        if key in self._known:
-            return self._known[key]
-        if depth == 0:
-            chosen: Branch[A, O] = Branch(None, self.leaf(belief))
-        else:
-            chosen = Branch(None, float("-inf"))
-            for action in self.actions:
-                self.calls += sum(1 for weight in belief.values() if weight > 0.0)
-                if self.calls > self.budget:
-                    raise BudgetExceeded("step-call budget exhausted")
-                reward, parts = outcomes(belief, action, self.step)
-                then = {seen: self.plan(after, depth - 1) for seen, (_, after) in parts.items()}
-                worth = reward + self.discount * fsum(chance * then[seen].worth for seen, (chance, _) in parts.items())
-                if worth > chosen.worth:
-                    chosen = Branch(action, worth, then)
-        self._known[key] = chosen
-        return chosen
+        plans: list[Branch[A, O]] = []
+        self._shown(self._shown.kernel.planned, self._branches, self._shown.asked, Branch, belief, depth, plans)
+        return plans[-1]

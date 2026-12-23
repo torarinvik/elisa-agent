@@ -199,3 +199,5 @@ export fn elisa_agent_watching_weights(watching: uintptr, weights: mutable view[
 export fn elisa_agent_acting_reached(caller: ElisaAgentActingCaller&, moves: i64, start: i64, steps: i64, states: mutable view[i64], count: mutable view[usize]) -> i32 = ActingInterface::reached
 export fn elisa_agent_choice_parts(caller: ElisaAgentActingCaller&, weights: view[f64], moves: i64, start: i64, steps: i64, parts: mutable view[f64]) -> i32 = ActingInterface::choice_parts
 export fn elisa_agent_floors_weigh(levels: view[f64], floors: view[f64], slack: f64, totals: mutable view[f64], shortfalls: mutable view[f64], best: mutable view[usize], price: mutable view[f64]) -> i32 = ActingInterface::weigh_floors
+
+include "./branches.elisa.inc"

@@ -1,9 +1,6 @@
 """A Python caller's worlds: a dictionary holds the number of each state met and a list the states by number."""
-include "../credit/values.elisa.inc"
-
-extern PyObject_Vectorcall(callable: py::Object, args: py::Object&, count: usize, names: py::Object?) -> py::Object?
-extern PyMapping_Items(mapping: py::Object) -> py::Object?
-extern PyFloat_AsDouble(value: py::Object) -> f64
+include "./asked.elisa.inc"
+include "./python_numbers.elisa.inc"
 
 # The function and the action of each move, the value function, the goals, and the numbers and labels of the states.
 struct AskedObjects:
@@ -43,11 +40,6 @@ module AskedLabels:
             get PyMapping_Items(outcomes) else raise NumberingError.Raised
 
     public:
-        def real(value: py::Object) -> f64 error[NumberingError]:
-            number: f64 = PyFloat_AsDouble(value)
-            raise NumberingError.Raised if number == -1.0 and PyErr_Occurred() != null
-            number
-
         def of(asked: py::Object) -> AskedObjects error[NumberingError]:
             AskedObjects{models: try PythonValues::item(asked, 0), actions: try PythonValues::item(asked, 1), value: try PythonValues::item(asked, 2), goals: try PythonValues::item(asked, 3), numbers: try PythonValues::item(asked, 4), states: try PythonValues::item(asked, 5)}
 
@@ -68,14 +60,14 @@ module AskedLabels:
                     Py_DecRef(pair)
                 raise NumberingError.Malformed if PyTuple_Size(pair) != 2
                 targets[place] <- try known_state(asked, (try PythonValues::item(pair, 0)))
-                chances[place] <- try real(try PythonValues::item(pair, 1))
+                chances[place] <- try PythonNumbers::real(try PythonValues::item(pair, 1))
 
         def worth(asked: AskedObjects, goal: i64, state: i64, worth: mutable view[f64]) -> void error[NumberingError] can[Abort.Panic]:
             label: py::Object = get PyList_GetItem(asked.states, state.isize()) else raise NumberingError.Raised
             said: py::Object = try valued(asked, goal, label)
             defer block:
                 Py_DecRef(said)
-            worth[0] <- try real(said)
+            worth[0] <- try PythonNumbers::real(said)
 
 handler static AskedPython(asked: AskedObjects) for ActingCaller:
     def outcomes(state: i64, action: i64, targets: mutable view[i64], chances: mutable view[f64]) -> i64:

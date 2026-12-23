@@ -1,6 +1,6 @@
 """A Python caller's levels: a mapping from entities to numbers for each action, and one with the floors."""
 include "./floors.elisa.inc"
-include "./python.elisa.inc"
+include "./python_numbers.elisa.inc"
 
 extern PyObject_GetItem(mapping: py::Object, key: py::Object) -> py::Object?
 extern PyMapping_Keys(mapping: py::Object) -> py::Object?
@@ -16,14 +16,14 @@ module LabelledLevels:
         def numbers(values: py::Object) -> darray[f64] error[NumberingError] can[Memory.Allocate]:
             for place in 0..<PyList_Size(values) |read: darray[f64] = []| -> read:
                 value: py::Object = get PyList_GetItem(values, place) else raise NumberingError.Raised
-                read.push(try AskedLabels::real(value))
+                read.push(try PythonNumbers::real(value))
 
         # The level of the entity that has a floor.
         def level_of(levels: py::Object, entity: py::Object) -> f64 error[NumberingError]:
             value: py::Object = get PyObject_GetItem(levels, entity) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(value)
-            try AskedLabels::real(value)
+            try PythonNumbers::real(value)
 
     public:
         # The entities that have a floor, and their floors.
