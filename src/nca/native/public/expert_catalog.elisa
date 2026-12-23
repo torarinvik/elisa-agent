@@ -6,6 +6,7 @@ way to it has made: these are its dominators, which is checked once, when the co
 experts that were installed before it and that do no more than it declares, so whoever may run it may run all of it.
 """
 
+include "std:ordering.elisa"
 include "./expert_number.elisa"
 
 # Numbers that the host gives a meaning, each of a type of its own so that they are not mixed up.

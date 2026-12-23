@@ -529,6 +529,11 @@ that keeps the messages, which handles the effect `MessageHost`, and
 Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
 they are installed. `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
+`HostedKernels` in [`public/hosted_kernel.elisa`](src/nca/native/public/hosted_kernel.elisa) runs the same plans for a program
+that handles `MessageHost` ([`public/message_host.elisa`](src/nca/native/public/message_host.elisa)) itself. Experts that
+`Kernels::install_own` adds are part of the program and get its values as they are; the host numbers its messages as it
+likes. `tests/native/kernel/hosted.elisa` is such a program.
+
 **Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
 proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
@@ -769,6 +774,7 @@ are internal: they move and change without notice, and no package includes them.
   `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
   many cases,
   `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
+  `hosted_kernel.elisa` and `message_host.elisa`, the same for a program that keeps the values itself,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives support,
   `causal_structures.elisa`, causal structures weighed by the rows seen, which go to bytes,
