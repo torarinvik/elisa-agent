@@ -12,6 +12,10 @@ export pymodule decoding:
     class CertifiedBand = KeptBand
     class PriorEvidence = KeptSelection
     fn decode_terms = Whole::terms
+    fn read_terms = Whole::read_terms
+    fn read_weighed = Whole::read_weighed
+    fn account_terms = Whole::account_terms
+    fn account_weighed = Whole::account_weighed
     fn decode_terms_banded = Whole::banded
     fn terms_risk = Whole::risk
     fn decode_prior = Whole::weighed

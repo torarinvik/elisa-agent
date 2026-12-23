@@ -269,11 +269,82 @@ static void chosen_by_evidence(void) {
     elisa_agent_automaton_close(automata[1]);
 }
 
+/* Classes of arities 1, 0, 2, 0 and 1, read as a term from scores that change a position at a time. */
+enum { CLASSES = 5, SCORES = LENGTH * CLASSES };
+static const int64_t class_arities[CLASSES] = {1, 0, 2, 0, 1};
+
+/* The log weight of each arity at each position. */
+static void gathered(const double *scores, double *rows) {
+    for (int cell = 0; cell < CELLS; cell++) rows[cell] = 0;
+    for (int place = 0; place < SCORES; place++) rows[place / CLASSES * WIDTH + class_arities[place % CLASSES]] += scores[place];
+    for (int cell = 0; cell < CELLS; cell++) rows[cell] = log(rows[cell]);
+}
+
+/* The best class of the wanted arity at each position. */
+static void best_classes(const double *scores, const int64_t *arities, int64_t *classes) {
+    for (int k = 0; k < LENGTH; k++) {
+        classes[k] = -1;
+        for (int c = 0; c < CLASSES; c++)
+            if (class_arities[c] == arities[k] && (classes[k] < 0 || scores[k * CLASSES + c] > scores[k * CLASSES + classes[k]])) classes[k] = c;
+    }
+}
+
+static void read_as_terms(void) {
+    double scores[SCORES], rows[CELLS], shares[LENGTH], risk;
+    int64_t classes[LENGTH], wanted[LENGTH];
+    uintptr_t low, readers[3], corrections[3];
+    ANSWERS(0, elisa_agent_automaton_shape(2, 2, &low, 1));
+    ANSWERS(0, elisa_agent_reader_open(ALL(class_arities), 0, 0, &readers[0], 1));
+    ANSWERS(0, elisa_agent_reader_open(ALL(class_arities), 0, low, &readers[1], 1));
+    ANSWERS(0, elisa_agent_reader_open(ALL(class_arities), 1e-6, 0, &readers[2], 1));
+    ANSWERS(0, elisa_agent_correction_open(ALL(alphabet), 0, 0, &corrections[0], 1));
+    ANSWERS(0, elisa_agent_correction_open(ALL(alphabet), 0, low, &corrections[1], 1));
+    ANSWERS(0, elisa_agent_correction_open(ALL(alphabet), 1e-6, 0, &corrections[2], 1));
+    /* Readers and corrections keep an automaton of their own. */
+    elisa_agent_automaton_close(low);
+    for (int place = 0; place < SCORES; place++) scores[place] = uniform();
+    for (int step = 0; step < 200; step++) {
+        const int k = (int)(uniform() * LENGTH);
+        for (int c = 0; c < CLASSES; c++) scores[k * CLASSES + c] = uniform() * uniform();
+        gathered(scores, rows);
+        for (int which = 0; which < 3; which++) {
+            const struct truth truth = counted(rows, which == 1 ? is_low : is_term);
+            best_classes(scores, truth.arities, wanted);
+            ANSWERS(0, elisa_agent_reader_read(readers[which], ALL(scores), ALL(classes)));
+            REQUIRE(memcmp(classes, wanted, sizeof wanted) == 0);
+            ANSWERS(0, elisa_agent_correction_account(corrections[which], ALL(rows), truth.arities, LENGTH, ALL(shares), &risk, 1));
+            const double chance = 1 - truth.best / truth.total;
+            REQUIRE(risk >= chance - 1e-12 && risk <= chance + (which == 2 ? 1e-5 : 1e-12));
+            double total = 0;
+            for (int place = 0; place < LENGTH; place++) total += shares[place];
+            REQUIRE(NEAR(total, risk));
+        }
+    }
+    /* Where only ones can be read there is no term, and each position reads its best class alone. */
+    for (int place = 0; place < SCORES; place++) scores[place] = class_arities[place % CLASSES] == 1;
+    gathered(scores, rows);
+    for (int which = 0; which < 3; which++) {
+        ANSWERS(EMPTY, elisa_agent_reader_read(readers[which], ALL(scores), ALL(classes)));
+        for (int k = 0; k < LENGTH; k++) REQUIRE(classes[k] == 0);
+        ANSWERS(EMPTY, elisa_agent_correction_account(corrections[which], ALL(rows), ALL(classes), ALL(shares), &risk, 1));
+        ANSWERS(SHAPE, elisa_agent_reader_read(readers[which], scores, SCORES - 1, ALL(classes)));
+        elisa_agent_reader_close(readers[which]);
+        elisa_agent_correction_close(corrections[which]);
+    }
+    const double left[2] = {1, 0}, right[2] = {1e-17, 0.25};
+    double sums[2];
+    ANSWERS(0, elisa_agent_risks_add(ALL(left), ALL(right), ALL(sums)));
+    REQUIRE(sums[0] > 1 && sums[1] == 0.25);
+    ANSWERS(MALFORMED, elisa_agent_reader_open(ALL(class_arities), 1, 0, &readers[0], 1));
+    ANSWERS(SHAPE, elisa_agent_correction_account(0, ALL(rows), ALL(classes), ALL(shares), &risk, 1));
+}
+
 int main(void) {
     in_one_call();
     parsed();
     step_by_step();
     under_automata();
     chosen_by_evidence();
+    read_as_terms();
     return 0;
 }

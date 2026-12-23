@@ -7,9 +7,12 @@ import pytest
 
 pytest.importorskip("torch")
 
-from nca import prefix
+import torch
+
+from nca import decoding, prefix, priors
 from nca.abi import Contract, Manifest
-from nca.prefix import PrefixEvaluator, RankedVocabulary
+from nca.ladder import Distribution
+from nca.prefix import CorrectionState, PrefixEvaluator, RankedVocabulary
 
 # Arities 0, 2 and 3: not the consecutive 0, 1, 2 of any existing domain.
 TERMS = RankedVocabulary(("one", "two", "add", "sum3"), (0, 0, 2, 3))
@@ -80,3 +83,30 @@ def test_without_a_certificate_rule_every_symbol_is_evaluated() -> None:
     assert evaluator().floor(readings(term), risk, frozenset({0, 1})) == pytest.approx(0.6)
     with pytest.raises(ValueError):
         evaluator(detection="unknown")
+
+
+@pytest.mark.parametrize("arities", [(0, 0, 2, 3), (0, 1, 2, 0)])
+@pytest.mark.parametrize("band_slack", [None, 1e-9])
+@pytest.mark.parametrize("native", [True, False])
+def test_a_correction_session_follows_changed_readings(native: bool, band_slack: float | None, arities: tuple[int, ...],
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    if not native:
+        for module in (prefix, decoding, priors):
+            monkeypatch.setattr(module, "_NATIVE", None)
+    vocabulary = RankedVocabulary(TERMS.symbols, arities)
+    manifest = Manifest("test.terms", "1.0.0", Contract(("seq[test.symbol.v1]",), "test.int.v1"))
+    terms = PrefixEvaluator(vocabulary, value, manifest, decode=True, band_slack=band_slack)
+    generator, state = np.random.default_rng(5), CorrectionState()
+    rows = generator.dirichlet(np.full(4, 0.5), size=9)
+    masses, versions = generator.dirichlet(np.ones(3), size=9), [0] * 9
+    distribution = Distribution(lambda k, _: torch.tensor(masses[k]), versions.__getitem__)
+    for _ in range(12):
+        kept = terms.certificate(rows, lambda k, _: 0.0, distribution, state)
+        fresh = terms.certificate(rows, lambda k, _: 0.0, distribution)
+        assert terms.symbols(rows, state) == terms.symbols(rows)
+        # Which position carries how much may be some steps old, but not the risk they share.
+        assert kept is not None and fresh is not None
+        assert sum(kept.values()) == pytest.approx(sum(fresh.values()), abs=1e-8)
+        k = int(generator.integers(9))
+        rows[k], masses[k] = generator.dirichlet(np.full(4, 0.5)), generator.dirichlet(np.ones(3))
+        versions[k] += 1

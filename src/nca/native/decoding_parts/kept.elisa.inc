@@ -16,6 +16,37 @@ struct KeptSelection:
     memory: owned region
     state: mutable EvidenceSelection @memory
 
+struct KeptReader:
+    memory: owned region
+    state: mutable TermReader @memory
+
+struct KeptCorrection:
+    memory: owned region
+    state: mutable TermCorrection @memory
+
+module KeptReaders:
+    private:
+        # The automaton as a list of one, or an empty list for none.
+        def listed(automaton: Automaton?) -> darray[OwnedAutomaton] error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            given: Automaton = get automaton else return []
+            try AutomatonDecoder::check(ReadRows{weights: given.weights[:0], alphabet: given.alphabet}, given)
+            [PriorShapes::owned(given)]
+
+    public:
+        def opened(class_arities: view[i64], slack: f64, automaton: Automaton?) -> KeptReader error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            KeptReader{memory: move memory, state: try Readings::opened(try Readings::rule(class_arities, slack), try listed(automaton))}
+
+        def read(kept: mutable KeptReader&, scores: view[f64], classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try Readings::read(&kept.state, scores, classes)
+
+        def correction(order: view[i64], slack: f64, automaton: Automaton?) -> KeptCorrection error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            KeptCorrection{memory: move memory, state: try Corrections::opened(order, slack, try listed(automaton))}
+
+        def account(kept: mutable KeptCorrection&, log_rows: view[f64], arities: view[i64], shares: mutable view[f64]) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try Corrections::account(&kept.state, log_rows, arities, shares)
+
 module KeptCursors:
     private:
         # The largest arity. One longer than the sequence can take part in no term, and is cut to the first such.
@@ -37,6 +68,11 @@ module KeptCursors:
             raise DecodingError.Malformed if not LogWeights::valid(rows.weights)
 
     public:
+        # A cursor over every state, whose owner keeps it.
+        def whole(rows: ReadRows) -> CursorState error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            try checked(rows)
+            try FormatCursors::opened(rows, try limits_of(rows, rows.alphabet[:0], 0))
+
         # A cursor in the band within HALF of CENTRE, one value before each position and after the last, or without
         # a centre in no band at all.
         def opened(rows: ReadRows, centre: view[i64], half: i64) -> KeptCursor error[DecodingError] can[Memory.Allocate, Abort.Panic]:

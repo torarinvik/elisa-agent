@@ -23,12 +23,13 @@ from typing import Any
 import numpy as np
 import torch
 
+from nca import decoding as _decoding, priors as _priors
 from nca.abi import Manifest
 from nca.decoding import Banded, CertifiedSplit, Split, decode, parse
 from nca.ladder import Decision, RankedReading, _lower_sum, allocate_risk
 from nca.native import load
 from nca.partition import PartitionCursor
-from nca.priors import ArityPrior, format_prior, risk_from_partition
+from nca.priors import ArityPrior, format_prior, format_sequence_risk, risk_from_partition
 from nca.shares import _combine_shares, _detection_floors, _markov_shares, _pair_shares
 
 _NATIVE = load("decoding")
@@ -54,6 +55,49 @@ def _changed_rows(current: np.ndarray, previous: np.ndarray) -> tuple[int, ...]:
         if count >= 0:
             return tuple(int(index) for index in out[:count])
     return tuple(int(index) for index in np.flatnonzero(np.any(current != previous, axis=1)))
+
+
+def _kernel(prior: ArityPrior | None) -> Any:
+    """The native module that decodes under ``prior``, or under the format alone."""
+    return _decoding._NATIVE if prior is None else _priors._NATIVE
+
+
+def _read_at_once(readings: Sequence[Sequence[float]], vocabulary: RankedVocabulary,
+                  prior: ArityPrior | None) -> list[int] | None:
+    """Each position's class as one native call decodes it. ``None`` without the kernel, where the
+    readings have another form, and where it finds no sequence or refuses them."""
+    kernel = _kernel(prior)
+    native = getattr(kernel, "read_terms" if prior is None else "read_weighed", None)
+    if native is None or not len(readings):
+        return None
+    scores = np.asarray([row.weights if isinstance(row, RankedReading) else row for row in readings],
+                        dtype=np.float64)
+    if scores.shape != (len(readings), len(vocabulary.symbols)):
+        return None
+    classes = np.empty(len(scores), dtype=np.int64)
+    try:
+        found = native(scores.reshape(-1), vocabulary.class_arities, *(() if prior is None else prior._tables()), classes)
+    except kernel.DecodingError:
+        return None
+    return classes.tolist() if found else None
+
+
+def _account_at_once(log_probs: np.ndarray, order: tuple[int, ...], prior: ArityPrior | None,
+                     arities: Sequence[int]) -> list[float] | None:
+    """Each position's share of the chance that ``arities`` are wrong, from one native call. ``None``
+    without the kernel, and where it finds no sequence or refuses the rows."""
+    kernel = _kernel(prior)
+    native = getattr(kernel, "account_terms" if prior is None else "account_weighed", None)
+    if native is None:
+        return None
+    shares = np.empty(len(arities))
+    automaton = (np.asarray(order, dtype=np.int64),) if prior is None else prior._tables()
+    try:
+        risk = native(np.ascontiguousarray(log_probs, dtype=np.float64).reshape(-1), *automaton,
+                      np.asarray(arities, dtype=np.int64), shares)
+    except kernel.DecodingError:
+        return None
+    return None if risk is None else shares.tolist()
 
 
 DETECTION = ("none", "markov", "pairs")
@@ -132,6 +176,12 @@ class CorrectionState:
             self.partition_cursor = PartitionCursor(prior)
         chosen, other = self.partition_cursor.partition(rows, tuple(arities))
         return None if chosen == -math.inf and other == -math.inf else risk_from_partition(chosen, other)
+
+    def format_risk(self, order: tuple[int, ...], rows: np.ndarray, arities: Sequence[int]) -> float | None:
+        """The chance that ``arities`` are wrong among all terms, kept between steps for arities 0, 1 and 2."""
+        if order == (0, 1, 2):
+            return self.partition_risk(format_prior(len(rows)), rows, arities)
+        return format_sequence_risk(rows, order, arities)
 
 
 class PrefixEvaluator:
@@ -229,10 +279,14 @@ class PrefixEvaluator:
         if not self.decode:
             return most_likely(readings, vocabulary)
         if state is None or self.prior is not None:
+            prior = (None if self.prior is None else
+                     _prior if _prior is not None else self._arity_prior(len(readings)))
+            if self.prior is None or prior is not None:
+                classes = _read_at_once(readings, vocabulary, prior)
+                if classes is not None:
+                    return [vocabulary.symbols[c] for c in classes]
             masses = arity_masses(readings, vocabulary)
             with np.errstate(divide="ignore"):
-                prior = (None if self.prior is None else
-                         _prior if _prior is not None else self._arity_prior(len(readings)))
                 if self.prior is None:
                     decoded = decode(np.log(masses), vocabulary.order)
                     arities = None if decoded is None else decoded.arities
@@ -402,13 +456,16 @@ class PrefixEvaluator:
         if state is None:
             prior = (None if self.prior is None else
                      _prior if _prior is not None else self._arity_prior(n))
-            posterior = (decode(log_probs, order) if self.prior is None else
-                         None if prior is None else prior.decode(log_probs))
-            if posterior is None:
+            if self.prior is not None and prior is None:
                 return None
-            sequence_risk = posterior.risk(log_probs, order, arities)
-            priorities = [max(0.0, 1.0 - posterior.marginals[k, order.index(a)])
-                          for k, a in enumerate(arities)]
+            shares = _account_at_once(log_probs, order, prior, arities)
+            if shares is None:
+                posterior = decode(log_probs, order) if prior is None else prior.decode(log_probs)
+                if posterior is None:
+                    return None
+                shares = allocate_risk(posterior.risk(log_probs, order, arities),
+                                       [max(0.0, 1.0 - posterior.marginals[k, order.index(a)])
+                                        for k, a in enumerate(arities)])
         elif self.prior is not None:
             prior = _prior if _prior is not None else self._arity_prior(n)
             if prior is None:
@@ -445,7 +502,7 @@ class PrefixEvaluator:
                     return None
                 sequence_risk = state.risk_band.sequence_risk(arities)
                 if sequence_risk == 0.0:
-                    recovered = state.partition_risk(format_prior(n), log_probs, arities)
+                    recovered = state.format_risk(order, log_probs, arities)
                     if recovered is None:
                         return None
                     sequence_risk = recovered
@@ -466,7 +523,7 @@ class PrefixEvaluator:
                                               _prior=_prior)
                     state.normalizer_valid = True
                 sequence_risk = state.cached_risk(
-                    None, arities, lambda: state.partition_risk(format_prior(n), log_probs, arities))
+                    None, arities, lambda: state.format_risk(order, log_probs, arities))
                 if sequence_risk is None:
                     return None
             if state.priorities is None or state.steps >= math.isqrt(n):
@@ -478,7 +535,8 @@ class PrefixEvaluator:
                 state.steps = 0
             priorities = state.priorities
             state.steps += len(state.changed)
-        shares = allocate_risk(sequence_risk, priorities)
+        if state is not None:
+            shares = allocate_risk(sequence_risk, priorities)
         if state is None:
             within = [risk(k, vocabulary.group(a)) for k, a in enumerate(arities)]
         else:

@@ -385,6 +385,11 @@ class ArityPrior:
                 raise _native_refusal(error, "prior maximum",
                                       Overflow="prior normalizer arithmetic is not finite") from None
             return _native_decoded_symbols(self.alphabet, selected.tolist()) if found else None
+        try:
+            decoded = self.decode(rows)
+            return None if decoded is None else decoded.arities
+        except ValueError:
+            pass  # Decoding also refuses where only a share or the total loses precision.
         best = reference.best(self, rows)
         if best is None and (failure := reference.lost(self, rows, "prior maximum")) is not None:
             shifted = _center_prior(rows, self)

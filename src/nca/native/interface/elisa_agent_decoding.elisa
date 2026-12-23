@@ -2,7 +2,7 @@
 The C interface of the agent core's decoding, from which the compiler also generates `elisa_agent_decoding.h`.
 It is part of the same library as `elisa_agent.elisa`, whose rules on ownership, errors, threads and compatibility
 hold here too, and whose `elisa_agent_status_text` describes these calls' statuses. It is compiled on its own
-to keep builds short. A cursor, an automaton, a partition and a selection take one call at a time each; an automaton
+to keep builds short. A cursor, an automaton, a partition, a selection, a reader and a correction take one call at a time each; an automaton
 may be read by several at once.
 
 Weights. A sequence is read from rows of log weights, one row for each position and in it one for each entry of the
@@ -17,3 +17,4 @@ include "./terms.elisa.inc"
 include "./term_cursors.elisa.inc"
 include "./automata.elisa.inc"
 include "./selections.elisa.inc"
+include "./readings.elisa.inc"
