@@ -6,7 +6,7 @@ followed by as many subterms as its arity and nothing is left over.
 term's arities, the log of all terms' weight, and where `shares` has room for as many numbers as `log_weights` holds,
 what share of that weight each class has at each position. `terms_decode_many` decodes many sequences in one call.
 Their rows follow one another, each sequence's ending at its `row_ends`. Each leaves in `statuses` 0, 1 where no
-term has weight, or 2 where it must be decoded by `terms_decode`, which can say why or try again.
+term has weight, or 2 where it was refused, for which `terms_decode` gives the reason.
 
 `terms_decode_banded` wants rows of log probabilities and decodes only near the likeliest class at each position. The
 band widens until all weight outside is at most `slack` times that inside. `numbers` receives a bound on the risk that

@@ -9,9 +9,8 @@ module FormatBatch:
             Decoded
             # No term has positive weight.
             Unparseable
-            # The caller must decode it alone, because its rows are no log weights or its marginals lost precision; a
-            # single sequence can be decoded once more with centred rows.
-            Alone
+            # Its rows are no log weights or its marginals lost precision. Decoded alone, it says which.
+            Refused
 
         def tiles(row_ends: view[i64], rows: usize) -> bool can[Abort.Panic]:
             return rows == 0 if row_ends.len == 0
@@ -27,10 +26,10 @@ module FormatBatch:
 
         def decoded_into(weights: view[f64], alphabet: view[i64], log_z: mutable view[f64], arities: mutable view[i64], marginals: mutable view[f64]) -> BatchStatus can[Memory.Allocate, Abort.Panic]:
             return BatchStatus.Unparseable if arities.len == 0
-            return BatchStatus.Alone if not LogWeights::valid(weights)
-            catch (FormatDecoder::attempted(weights, alphabet, arities.len.i64())):
+            return BatchStatus.Refused if not LogWeights::valid(weights)
+            catch (FormatDecoder::decoded(weights, alphabet, arities.len.i64())):
                 found: kept(found, log_z, arities, marginals)
-                error _: BatchStatus.Alone
+                error _: BatchStatus.Refused
 
     public:
         # How many sequences were decoded, or -1 where the arrays do not belong together.

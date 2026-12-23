@@ -48,19 +48,5 @@ module Packed:
         def prior_normalizer(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], prior: view[f64], final: view[f64], start: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
             Automata::normalizer(ReadRows{weights: log_probs, alphabet: alphabet}, Automaton{alphabet: alphabet, transitions: transitions, weights: prior, final: final, start: start})
 
-        def prior_partition(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], prior: view[f64], final: view[f64], start: i64, selected: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-            weights: PartitionWeights = get PriorPartition::summed(ReadRows{weights: log_probs, alphabet: alphabet}, Automaton{alphabet: alphabet, transitions: transitions, weights: prior, final: final, start: start}, selected) else return []
-            [weights.chosen, weights.others]
-
         def prior_log_weight(alphabet: view[i64], transitions: view[i64], weights: view[f64], final: view[f64], start: i64, selected: view[i64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             Automata::log_weight(Automaton{alphabet: alphabet, transitions: transitions, weights: weights, final: final, start: start}, selected)
-
-        # 0 for success, 1 for overflow, 2 for lost precision, 3 for arrays that do not belong together.
-        def tilted(weights: view[f64], factors: view[f64], output: mutable view[f64]) -> i64 can[Abort.Panic]:
-            catch (Automata::tilted_into(weights, factors, output)):
-                _: 0
-                error reason:
-                    match reason:
-                        DecodingError.Overflow: 1
-                        DecodingError.Partition: 2
-                        _: 3

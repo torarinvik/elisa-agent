@@ -252,12 +252,12 @@ module Automata:
         # Write to OUTPUT every edge's weight times the factor of its class, in log space.
         def tilted_into(weights: view[f64], factors: view[f64], output: mutable view[f64]) -> void error[DecodingError] can[Abort.Panic]:
             raise DecodingError.Shape if factors.len == 0 or weights.len != output.len or weights.len % factors.len != 0
+            raise DecodingError.Overflow if any edge in 0..<weights.len where weights[edge] != UNREACHABLE and not finite(weights[edge] + factors[edge % factors.len])
             for edge, weight in weights.enumerate() |output|:
                 output[edge] <-
                     if weight == UNREACHABLE:
                         weight
                     else:
                         factor: f64 = factors[edge % factors.len]
-                        raise DecodingError.Overflow if not finite(weight + factor)
                         raise DecodingError.Partition if not LogWeights::product_accurate(weight, factor, PARTITION_TOLERANCE)
                         weight + factor

@@ -67,6 +67,11 @@ module BandShapes:
                     total += exp(value)
             total <= 1.0 + 1.0e-12
 
+# How many changes from a reference a band excludes at least, and a bound on the weight of what has as many.
+struct ExcludedChanges:
+    changes: i64
+    weight: f64
+
 module BandDecoder:
     private:
         # The answer that the band of fewer than CHANGES changes gives, or null where the weight inside it is not
@@ -101,6 +106,18 @@ module BandDecoder:
             risk: f64 = try SequenceRisk::from_log_weight(log_weight, log_upper)
             return try SequenceRisk::of_counted(rows, selected) if risk == 0.0
             risk
+
+        # The fewest changes from REFERENCE that carry at most SLACK of the weight, or one more than there are rows, where
+        # nothing is left. A bound too small for a number above zero is the least such number. This is no bound on rounding.
+        def excluded(rows: ReadRows, reference: view[i64], slack: f64) -> ExcludedChanges error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Malformed if not (slack > 0.0 and slack < 1.0) or not BandShapes::probable(rows)
+            return ExcludedChanges{changes: 1, weight: 0.0} if reference.len == 0
+            changes, log_tail =
+                mass: TailMass = get FormatTail::of_sequence(rows, reference) else raise DecodingError.Shape
+                changes: i64 = try initial(mass, slack, reference.len.i64())
+                (changes, FormatTail::log_bound(mass, changes) if changes <= reference.len.i64() else UNREACHABLE)
+            raise DecodingError.Overflow if log_tail != log_tail
+            ExcludedChanges{changes: changes, weight: exp(log_tail) if log_tail == UNREACHABLE or exp(log_tail) > 0.0 else nextafter(0.0, 1.0)}
 
         # Decode within a band that widens until what lies outside is at most SLACK times the weight inside. Null where
         # no prefix term has any weight. Rows must hold log probabilities over distinct arities.

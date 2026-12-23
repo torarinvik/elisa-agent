@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from functools import lru_cache, partial
 from typing import TypeVar
 
 import numpy as np
 
 from nca import decoding as _api
-from nca.native import required
+from nca.priors import _kernel
 
 Answer = TypeVar("Answer")
-_kernel = lru_cache(maxsize=None)(partial(required, "decoding"))
 
 
 class Split:

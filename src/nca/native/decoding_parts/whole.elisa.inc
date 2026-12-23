@@ -98,6 +98,15 @@ module Whole:
             raise DecodingError.Shape if log_weights.len != selected.len * alphabet.len
             try SequenceRisk::of_automaton(log_weights, automaton_of(alphabet, transitions, edges, final, start), selected)
 
+        # The log weight of SELECTED and that of all other sequences.
+        def partition(log_weights: view[f64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, selected: view[i64]) -> PartitionWeights error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if log_weights.len != selected.len * alphabet.len
+            try SequenceRisk::partition(rows_of(log_weights, alphabet), automaton_of(alphabet, transitions, edges, final, start), selected)
+
+        def excluded(log_weights: view[f64], alphabet: view[i64], reference: view[i64], slack: f64) -> ExcludedChanges error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if alphabet.len == 0 or log_weights.len != reference.len * alphabet.len
+            try BandDecoder::excluded(rows_of(log_weights, alphabet), reference, slack)
+
         # Both rows must hold log probabilities that sum to one, none positive where the base has none.
         def evidence(readings: view[f64], base: view[f64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Malformed if alphabet.len == 0 or not LogEvidence::matched(readings, base, alphabet.len)
