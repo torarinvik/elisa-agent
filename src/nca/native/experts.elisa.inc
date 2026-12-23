@@ -1,20 +1,10 @@
 # Version 1 borrows the three byte spans for a single synchronous call.
 # Handles stay in the resident table between calls and never cross the host boundary.
+include "./public/experts.elisa"
 include "./libraries/descriptions.elisa.inc"
 include "./libraries/resident.elisa.inc"
 include "./libraries/manifests.elisa.inc"
 include "./libraries/registry.elisa.inc"
-
-error EpisodeError:
-    InvalidContract
-    InvalidObservation
-    Unavailable
-    InvalidResponse
-    ReleaseFailed
-    UnsupportedWitness
-    ResourceLimit
-    InvocationLimit
-    PriceLimit
 
 # Keep at most `limit` expert libraries open between calls and report how many remain.
 def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memory.Allocate]:
@@ -22,25 +12,9 @@ def keep_libraries(limit: i64) -> i64 error[EpisodeError] can[Abort.Panic, Memor
     raise EpisodeError.ReleaseFailed if not (ResidentLibraries::kept(limit) can Global{Read,Write})
     ResidentLibraries::resident() can Global.Read
 
-# Types are handles the caller gives: equal handles name the same type, and a handle is
-# never negative.
-struct Expert:
-    library: cstr
-    input_type: i64
-    output_type: i64
-    cost: i64
-
-struct Episode:
-    input_type: i64
-    output_type: i64
-    budget: i64
-    confidence: f64
-    capacity: i64
-
-struct Outcome:
-    spent: i64
-    attempts: i64
-    accepted: i64
+type Expert = Experts::Expert
+type Episode = Experts::Episode
+type Outcome = Experts::Outcome
 
 module Outcomes:
     public:

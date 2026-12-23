@@ -1,14 +1,15 @@
 """
 The live loop against a folder of expert libraries and a store of channels:
 
-    loop FOLDER STORE
+    loop FOLDER STORE FITTED SAVED
 
 FOLDER holds `summing.elisa` built as a library, and may hold others that join no channel
-here. The program makes STORE, takes five steps and exits with nought, or with the number
+here. The program makes STORE and takes five steps. FITTED holds an expert that takes parameters, and SAVED is a loop
+that the first format of saved loops kept. It exits with nought, or with the number
 of the first check that did not hold.
 """
 
-include "../../../src/nca/native/live/loop.elisa.inc"
+include "../../../src/nca/native/public/live_loop.elisa"
 
 include "../../../src/nca/native/abi/working_channel.elisa"
 
@@ -97,20 +98,27 @@ def channel_check() -> i32 error[ChannelError] can[Abort.Panic]:
         error failure:
             0 if failure == ChannelError.Expired else 36
 
-def inputs() -> darray[LiveInput] can[Abort.Panic, Memory.Allocate]:
-    [LiveInput{name: "shown", type_name: "example.value", retention: 2}, LiveInput{name: "unread", type_name: "example.unread", retention: 0}]
+def inputs() -> darray[LoopInput] can[Abort.Panic, Memory.Allocate]:
+    [LoopInput{name: "shown", type_name: "example.value", retention: 2}, LoopInput{name: "unread", type_name: "example.unread", retention: null}]
 
-def outputs() -> darray[LiveOutput] can[Abort.Panic, Memory.Allocate]:
-    [LiveOutput{name: "sums", type_name: "example.sum", capacity: 4}, LiveOutput{name: "unused", type_name: "example.nothing", capacity: 4}]
+def outputs() -> darray[LoopOutput] can[Abort.Panic, Memory.Allocate]:
+    [LoopOutput{name: "sums", type_name: "example.sum", capacity: 4}, LoopOutput{name: "unused", type_name: "example.nothing", capacity: 4}]
 
-def terms() -> LiveTerms:
-    LiveTerms{budget: 4, confidence: 0.5}
+def terms() -> LoopTerms:
+    LoopTerms{budget: 4, confidence: 0.5}
+
+# The same, with an expert's stream keeping one byte.
+def streamed(budget: i64) -> LoopTerms:
+    LoopTerms{budget: budget, confidence: 0.5, stream_bytes: 1}
 
 # The loop under test, over the experts in `folder` and the channels in `store`.
-def opened(folder: cstr, store: cstr) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    given: darray[LiveInput] = inputs()
-    taken: darray[LiveOutput] = outputs()
-    try Live::opened(folder, &given, &taken, terms(), store) can Global{Read,Write}
+def opened(folder: cstr, store: cstr) -> AgentLoops::AgentLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try reopened(folder, terms(), store) can Global{Read,Write}
+
+def reopened(folder: cstr, terms: LoopTerms, store: cstr?) -> AgentLoops::AgentLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    given: darray[LoopInput] = inputs()
+    taken: darray[LoopOutput] = outputs()
+    try AgentLoops::opened(folder, given[:], taken[:], terms, store) can Global{Read,Write}
 
 # How many bytes an entry of this size takes; a channel without one has the size -1.
 def taken(size: i64) -> usize:
@@ -118,119 +126,217 @@ def taken(size: i64) -> usize:
 
 # A loop being walked through its checks.
 struct Walk:
-    loop: mutable LiveLoop
+    loop: mutable AgentLoops::AgentLoop
     # The number of the first check that did not hold, or nought.
     failed: mutable i32
+
+# An answer as one number: its length, or -1 where the expert failed.
+def told(answer: RouteAnswer) -> i64:
+    match answer:
+        RouteAnswer.Nothing: 0
+        RouteAnswer.Failed: Failed
+        RouteAnswer.Written(length): length.i64()
+
+const Failed: i64 = -1
+
+# What a review or an installation came to: the new revision, 0 for waiting or -1 for a refusal.
+def came(answer: Reviewed) -> i64:
+    match answer:
+        Reviewed.Refused: -1
+        Reviewed.Waiting: 0
+        Reviewed.Installed(revision): revision.i64()
 
 # One step in which the two channels' entries have the sizes `first` and `second` and lie
 # at the start of `entries`. Check `check` holds if the only route then has `length` and,
 # where that is one, the answer `answer`.
-def step(walk: mutable Walk, check: i32, first: i64, second: i64, entries: u8[5], length: i64, answer: u8) -> Walk error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def step(walk: mutable Walk, check: i32, first: i64, second: i64, entries: u8[5], length: i64, answer: u8) -> Walk error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     sizes: i64[2] = [first, second]
-    lengths: mutable i64[1] = []
+    answers: mutable RouteAnswer[1] = [RouteAnswer.Nothing for _ in 0..<1]
     answered: mutable u8[4] = []
-    walk.loop <- try Live::stepped(walk.loop, sizes[0:2], entries[0:taken(first) + taken(second)], lengths[0:1], answered[0:4]) can Global{Read,Write}
-    walk.failed <- check if walk.failed == 0 and not (lengths[0] == length and (length != 1 or answered[0] == answer)) else walk.failed
+    walk.loop <- |answers, answered|
+        try AgentLoops::stepped(walk.loop, sizes[0:2], entries[0:taken(first) + taken(second)], answers[:], answered[0:4]) can Global{Read,Write}
+    walk.failed <- check if walk.failed == 0 and not (told(answers[0]) == length and (length != 1 or answered[0] == answer)) else walk.failed
     walk
 
 # The addresses `channel` holds in the store, as one number: a bit for each address.
-def held(store: cstr, channel: sview) -> u64 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def held(store: cstr, channel: sview) -> u64 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch IndexedPages::read_channel(store, ChannelQuery{name: channel[:], first: 0, last: 63, keyed: false, key: channel[0:0], payload: true}, 1048576, 1048576):
         read:
             (bits | (1 << row.address) for row in read.rows with bits: u64 = 0)
         error failure:
-            raise LiveError.Memory
+            raise LoopError.Memory
 
-def stepping(folder: cstr, store: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def stepping(folder: cstr, store: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     walk: mutable Walk =
-        loop: LiveLoop = try opened(folder, store) can Global{Read,Write}
-        Walk{failed: 0 if Live::answer_bytes(&loop) == 4 and loop.table.routes.count == 1 and loop.steps == 0 else 2, loop: loop}
+        loop: AgentLoops::AgentLoop = try opened(folder, store) can Global{Read,Write}
+        Walk{failed: 0 if AgentLoops::answer_bytes(&loop) == 4 and AgentLoops::routes(&loop).count == 1 and AgentLoops::steps(&loop) == 0 else 2, loop: loop}
     walk <- try step(walk, 3, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
     # The answer before is added, and the second channel's entry is asked of no one.
     walk <- try step(walk, 4, 2, 3, [7, 9, 1, 2, 3], 1, 12) can Global{Read,Write}
     walk <- try step(walk, 5, -1, -1, [0, 0, 0, 0, 0], 0, 0) can Global{Read,Write}
-    walk <- try step(walk, 6, 1, -1, [200, 0, 0, 0, 0], Live::Failed, 0) can Global{Read,Write}
+    walk <- try step(walk, 6, 1, -1, [200, 0, 0, 0, 0], Failed, 0) can Global{Read,Write}
     # Neither a step without an entry nor a failed asking loses the answer before.
     walk <- try step(walk, 7, 1, -1, [1, 0, 0, 0, 0], 1, 13) can Global{Read,Write}
-    8 if walk.failed == 0 and walk.loop.steps != 5 else walk.failed
+    8 if walk.failed == 0 and AgentLoops::steps(&walk.loop) != 5 else walk.failed
 
-def fitting(folder: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def fitting(folder: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     walk: mutable Walk =
-        loop: LiveLoop =
-            given = inputs()
-            taken = outputs()
-            try Live::opened(folder, &given, &taken, terms(), null, 1) can Global{Read,Write}
+        loop: AgentLoops::AgentLoop = try reopened(folder, streamed(4), null) can Global{Read,Write}
         Walk{failed: 0, loop: loop}
     values: mutable f64[1] = [7.0]
-    return 50 if (Live::install(&walk.loop, 0, 1, true, false, values[:]) can Global{Read,Write}) != -1
-    return 51 if (Live::install(&walk.loop, 0, 1, true, true, values[:]) can Global{Read,Write}) != 2
+    return 50 if came(AgentLoops::install(&walk.loop, 0, 1, true, false, values[:]) can Global{Read,Write}) != -1
+    return 51 if came(AgentLoops::install(&walk.loop, 0, 1, true, true, values[:]) can Global{Read,Write}) != 2
     values[0] <- -1.0
-    return 52 if (Live::install(&walk.loop, 0, 2, true, true, values[:]) can Global{Read,Write}) != -1
+    return 52 if came(AgentLoops::install(&walk.loop, 0, 2, true, true, values[:]) can Global{Read,Write}) != -1
     walk <- try step(walk, 53, 1, -1, [], 1, 7) can Global{Read,Write}
     values[0] <- 9.0
-    return 54 if (Live::install(&walk.loop, 0, 1, true, true, values[:]) can Global{Read,Write}) != -1
-    return 55 if (Live::install(&walk.loop, 0, 2, true, true, values[:]) can Global{Read,Write}) != 3
+    return 54 if came(AgentLoops::install(&walk.loop, 0, 1, true, true, values[:]) can Global{Read,Write}) != -1
+    return 55 if came(AgentLoops::install(&walk.loop, 0, 2, true, true, values[:]) can Global{Read,Write}) != 3
     walk <- try step(walk, 56, 1, -1, [], 1, 9) can Global{Read,Write}
-    return 57 if (Live::install(&walk.loop, 0, 3, true, true, values[0:0]) can Global{Read,Write}) != 4
-    return 58 if (Live::install(&walk.loop, 0, 4, true, true, values[0:0]) can Global{Read,Write}) != -1
+    return 57 if came(AgentLoops::install(&walk.loop, 0, 3, true, true, null) can Global{Read,Write}) != 4
+    return 58 if came(AgentLoops::install(&walk.loop, 0, 4, true, true, null) can Global{Read,Write}) != -1
     walk <- try step(walk, 59, 1, -1, [], 1, 7) can Global{Read,Write}
-    walk.loop <- Live::reset(walk.loop)
+    walk.loop <- AgentLoops::reset(walk.loop)
     walk <- try step(walk, 60, 1, -1, [], 1, 1) can Global{Read,Write}
     walk.failed
 
-def streaming(folder: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def streaming(folder: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     _ =
         limited: mutable Walk =
-            loop: LiveLoop =
-                given = inputs()
-                taken = outputs()
-                try Live::opened(folder, &given, &taken, LiveTerms{budget: 1, confidence: 0.5}, null, 1) can Global{Read,Write}
+            loop: AgentLoops::AgentLoop = try reopened(folder, streamed(1), null) can Global{Read,Write}
             Walk{failed: 0, loop: loop}
         limited <- try step(limited, 22, 1, -1, [5, 0, 0, 0, 0], 0, 0) can Global{Read,Write}
-        return 22 if limited.failed != 0 or limited.loop.streams[0].pending or limited.loop.streams[0].state[0] != 0
+        return 22 if limited.failed != 0 or limited.loop.held.streams[0].pending or limited.loop.held.streams[0].state[0] != 0
     walk: mutable Walk =
-        loop: LiveLoop =
-            given = inputs()
-            taken = outputs()
-            try Live::opened(folder, &given, &taken, terms(), null, 1) can Global{Read,Write}
+        loop: AgentLoops::AgentLoop = try reopened(folder, streamed(4), null) can Global{Read,Write}
         Walk{failed: 0, loop: loop}
     walk <- try step(walk, 11, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
-    return 40 if (Live::review(&walk.loop, 0, 1, true, true) can Global{Read,Write}) != 0
+    return 40 if came(AgentLoops::review(&walk.loop, 0, 1, true, true) can Global{Read,Write}) != 0
     walk <- try step(walk, 12, -1, 1, [9, 0, 0, 0, 0], 1, 4) can Global{Read,Write}
     walk <- try step(walk, 13, 1, -1, [2, 0, 0, 0, 0], 1, 2) can Global{Read,Write}
     walk <- try step(walk, 14, 0, -1, [], 1, 1) can Global{Read,Write}
     walk <- try step(walk, 15, -1, -1, [], 0, 0) can Global{Read,Write}
-    return 40 if (Live::review(&walk.loop, 0, 1, true, false) can Global{Read,Write}) != -1
-    return 41 if walk.loop.streams[0].state[0] != 0
-    return 40 if (Live::review(&walk.loop, 0, 2, true, true) can Global{Read,Write}) != -1
-    return 41 if walk.loop.streams[0].state[0] != 0
-    return 40 if (Live::review(&walk.loop, 0, 1, true, true) can Global{Read,Write}) != 2
-    return 41 if walk.loop.streams[0].state[0] != 9
+    return 40 if came(AgentLoops::review(&walk.loop, 0, 1, true, false) can Global{Read,Write}) != -1
+    return 41 if walk.loop.held.streams[0].state[0] != 0
+    return 40 if came(AgentLoops::review(&walk.loop, 0, 2, true, true) can Global{Read,Write}) != -1
+    return 41 if walk.loop.held.streams[0].state[0] != 0
+    return 40 if came(AgentLoops::review(&walk.loop, 0, 1, true, true) can Global{Read,Write}) != 2
+    return 41 if walk.loop.held.streams[0].state[0] != 9
     walk <- try step(walk, 16, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
-    walk.loop <- Live::reset(walk.loop)
+    walk.loop <- AgentLoops::reset(walk.loop)
     walk <- try step(walk, 17, -1, -1, [], 0, 0) can Global{Read,Write}
-    return 18 if walk.loop.streams[0].state[0] != 0 or walk.loop.steps != 7
+    return 18 if walk.loop.held.streams[0].state[0] != 0 or AgentLoops::steps(&walk.loop) != 7
     for code in 200..<204 |walk| -> walk.failed:
-        expected = 0.i64() if code == 202 else Live::Failed
+        expected = 0.i64() if code == 202 else Failed
         walk <- try step(walk, 19, 1, -1, [code.u8(), 0, 0, 0, 0], expected, 0) can Global{Read,Write}
         walk <- try step(walk, 20, -1, -1, [], 0, 0) can Global{Read,Write}
-        return 21 if walk.loop.streams[0].state[0] != 0
+        return 21 if walk.loop.held.streams[0].state[0] != 0
 
-def remembering(folder: cstr, store: cstr) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+# Whether what is saved of a loop is refused as `expected` says.
+def refused(saved: SavedLoop&, version: bool) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    catch AgentLoops::resumed(saved):
+        _: false
+        error reason:
+            match reason:
+                LoopError.Version: version
+                LoopError.Damaged: not version
+                _: false
+
+# A loop saved after an installation goes on with the installed parameters and can still go back.
+def resuming(folder: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    loop: mutable AgentLoops::AgentLoop = try reopened(folder, streamed(4), null) can Global{Read,Write}
+    return 61 if (get AgentLoops::fitted_revision(&loop, 0) else 0) != 1 or AgentLoops::fitted_revision(&loop, 1) != null
+    values: f64[1] = [7.0]
+    return 62 if came(AgentLoops::install(&loop, 0, 1, true, true, values[:]) can Global{Read,Write}) != 2
+    saved: mutable SavedLoop = try AgentLoops::saved(&loop)
+    walk: mutable Walk = Walk{failed: 0, loop: try AgentLoops::resumed(&saved)}
+    walk <- try step(walk, 63, 1, -1, [], 1, 7) can Global{Read,Write}
+    return 64 if came(AgentLoops::install(&walk.loop, 0, 2, true, true, null) can Global{Read,Write}) != 3
+    walk <- try step(walk, 65, 1, -1, [], 1, 1) can Global{Read,Write}
+    return walk.failed if walk.failed != 0
+    for count in 0..<saved.numbers.count:
+        cut: SavedLoop = SavedLoop{numbers: darray[u64](saved.numbers[:count]), bytes: saved.bytes.clone()}
+        return 66 if not refused(&cut, false)
+    for count in 0..<saved.bytes.count:
+        cut: SavedLoop = SavedLoop{numbers: saved.numbers.clone(), bytes: darray[u8](saved.bytes[:count])}
+        return 67 if not refused(&cut, false)
+    saved.numbers[0] <- 3
+    0 if refused(&saved, true) else 68
+
+# The numbers and bytes of a saved loop in a file: how many of each, and then they.
+def kept_in(path: cstr) -> SavedLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise LoopError.Folder
+    defer block:
+        _ = fclose(stream)
+    sizes: mutable u64[2] = []
+    raise LoopError.Damaged if fread((&sizes[0]).cast[mutable void&], 8, 2, stream) != 2 or sizes[0] > 1000 or sizes[1] > 1000
+    numbers: mutable darray[u64] = [0 for _ in 0..<sizes[0].usize()]
+    bytes: mutable darray[u8] = [0 for _ in 0..<sizes[1].usize()]
+    raise LoopError.Damaged if fread((&numbers[0]).cast[mutable void&], 8, numbers.count, stream) != numbers.count or fread((&bytes[0]).cast[mutable void&], 1, bytes.count, stream) != bytes.count
+    SavedLoop{numbers: numbers, bytes: bytes}
+
+# A loop that the first format kept after it had answered 5 and 12 goes on from there, and is written in the present one.
+# It names its library as `experts/summing.so`, so the program runs in the folder above.
+def older(path: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    saved: SavedLoop = try kept_in(path)
+    walk: mutable Walk = Walk{failed: 0 if saved.numbers[0] == 1 else 70, loop: try AgentLoops::resumed(&saved)}
+    return 71 if AgentLoops::steps(&walk.loop) != 2
+    walk <- try step(walk, 72, 1, -1, [1, 0, 0, 0, 0], 1, 13) can Global{Read,Write}
+    again: SavedLoop = try AgentLoops::saved(&walk.loop)
+    return 73 if again.numbers[0] != 2
+    walk.loop <- try AgentLoops::resumed(&again)
+    walk <- try step(walk, 74, 1, -1, [1, 0, 0, 0, 0], 1, 14) can Global{Read,Write}
+    walk.failed
+
+# A host that shows the count of steps and stops before the fourth.
+handler static Counting() for LoopTurns:
+    def turn(steps: u64, answers: view[RouteAnswer], bytes: view[u8], sizes: mutable view[i64], entries: mutable view[u8]) -> LoopTurn:
+        return LoopTurn.Stop if steps == 3
+        sizes[0] <- 1
+        sizes[1] <- -1
+        entries[0] <- steps.u8() + 1
+        LoopTurn.GoOn
+
+def running(folder: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    loop: mutable AgentLoops::AgentLoop = try reopened(folder, terms(), null) can Global{Read,Write}
+    sizes: mutable i64[2] = []
+    entries: mutable u8[1] = []
+    answers: mutable RouteAnswer[1] = [RouteAnswer.Nothing for _ in 0..<1]
+    bytes: mutable u8[4] = []
+    can LoopTurns with Counting():
+        loop <- try AgentLoops::run(loop, 9, sizes[:], entries[:], answers[:], bytes[:]) can Global{Read,Write}
+    # 1, 2 and 3 were added up.
+    return 80 if AgentLoops::steps(&loop) != 3 or told(answers[0]) != 1 or bytes[0] != 6
+    # What a host sets up wrongly is named.
+    catch (reopened(folder, LoopTerms{budget: 0, confidence: 0.5}, null) can Global{Read,Write}):
+        _: return 81
+        error reason:
+            return 82 if reason != LoopError.Budget
+            pass
+    given: darray[LoopInput] = [inputs()[0], inputs()[0]]
+    taken: darray[LoopOutput] = outputs()
+    catch (AgentLoops::opened(folder, given[:], taken[:], terms(), null) can Global{Read,Write}):
+        _: 83
+        error reason:
+            match reason:
+                LoopError.SameName(place): 0 if place == 1 else 84
+                _: 85
+
+def remembering(folder: cstr, store: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     # A channel kept for two steps holds, at step five, what the fifth step wrote; one kept
     # for ever holds its only entry, the second step's.
     return 9 if (try held(store, "shown")) != 16 or (try held(store, "unread")) != 2
-    again: LiveLoop = try opened(folder, store) can Global{Read,Write}
-    10 if again.steps != 5 else 0
+    again: AgentLoops::AgentLoop = try opened(folder, store) can Global{Read,Write}
+    10 if AgentLoops::steps(&again) != 5 else 0
 
-def made(store: cstr) -> u64 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def made(store: cstr) -> u64 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch IndexedPages::create_channels(store, 7, 1, 1048576, 1048576):
         receipt:
             receipt.clock
         error failure:
-            raise LiveError.Memory
+            raise LoopError.Memory
 
-def started(argc: i64, argv: mutable void&) -> i32 error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def started(argc: i64, argv: mutable void&) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     window =
         catch window_check():
             status:
@@ -245,12 +351,18 @@ def started(argc: i64, argv: mutable void&) -> i32 error[LiveError] can[Abort.Pa
             error failure:
                 37
     return result if result != 0
-    return 1 if argc != 4
+    return 1 if argc != 5
     arguments: mutable cstr&& = argv.cast[mutable cstr&&]
     return 1 if (try made(arguments[2].cast[cstr])) != 0
     _ =
         fitted_status = try fitting(arguments[3].cast[cstr]) can Global{Read,Write}
         return fitted_status if fitted_status != 0
+        resumed_status = try resuming(arguments[3].cast[cstr]) can Global{Read,Write}
+        return resumed_status if resumed_status != 0
+        older_status = try older(arguments[4].cast[cstr]) can Global{Read,Write}
+        return older_status if older_status != 0
+        run_status = try running(arguments[1].cast[cstr]) can Global{Read,Write}
+        return run_status if run_status != 0
     stream_status = try streaming(arguments[1].cast[cstr]) can Global{Read,Write}
     return stream_status if stream_status != 0
     status: i32 = try stepping(arguments[1].cast[cstr], arguments[2].cast[cstr]) can Global{Read,Write}
@@ -264,4 +376,9 @@ def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate
         status:
             status
         error failure:
-            20 + failure.i64().i32()
+            match failure:
+                LoopError.Folder: 90
+                LoopError.Memory: 91
+                LoopError.Step: 92
+                LoopError.Damaged: 93
+                _: 94

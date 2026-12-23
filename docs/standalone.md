@@ -108,7 +108,7 @@ calls:
 | `nca.planner.agency`, `wanting`, `looking`, `branching` and `waypoints`, `nca.thinking` | `elisa_agent_prospects_*`, `_watching_*`, `_choice_parts`, `_floors_weigh`, `_look_*`, `_branches_*`, `_way_*`, `_waypoints_*`, `_think` | `elisa_agent_acting.h` |
 | `nca.agents` | `elisa_agent_homes_create`, `_install`, `_lock`, `_run`, `_admit`, or the program `elisa-agent` | `elisa_agent_homes.h` |
 | `nca.decoding` | `elisa_agent_reader_open`, `_read`, `elisa_agent_automaton_decode` and others | `elisa_agent_decoding.h` |
-| Experts stepped in a loop of your own | `elisa_agent_loop_open`, `_step`, `_run`, `_reset` | `elisa_agent.h` |
+| Experts stepped in a loop of your own | `elisa_agent_loop_open`, `_step`, `_run`, `_reset`, `_install`, `_review`, `_fitted_revision`, `_measure` | `elisa_agent.h` |
 | `elisa_learn.estimation.RidgeLearner` | `elisa_learn_ridge_begin`, `_observe`, `_solve`, `_predict` | `elisa_learn.h` |
 | `elisa_learn.networks.DenseNetwork` | `elisa_learn_network_begin`, `_fit`, `_predict`, `_save` | `elisa_learn_networks.h` |
 | `elisa_learn.networks.BlockLearner` | `elisa_learn_blocks_begin`, `_train`, `_save` | `elisa_learn_networks.h` |

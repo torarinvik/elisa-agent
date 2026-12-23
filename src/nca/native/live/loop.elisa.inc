@@ -15,40 +15,10 @@ host's. It grants no effects, so an expert that declares any is left out.
 """
 
 include "std:collections.elisa"
+include "../public/loop_types.elisa"
 include "./catalogue.elisa.inc"
 include "../storage/directory.elisa.inc"
 include "../storage/channel_writes.elisa.inc"
-
-error LiveError:
-    # A channel lacks a name or a type, two inputs share a name, or a term is out of range.
-    Configuration
-    # The folder of expert libraries could not be read.
-    Folder
-    # The working memory could not be opened, or refused a step.
-    Memory
-    # A step's entries do not fit its channels, or its buffers the answers.
-    Step
-
-# A channel the host writes an entry to in a step, or leaves without one.
-struct LiveInput:
-    name: sview
-    type_name: sview
-    # How many steps working memory keeps an entry, or nought to keep every one.
-    retention: i64
-
-# A channel the host takes answers from.
-struct LiveOutput:
-    name: sview
-    type_name: sview
-    # The most bytes of one answer.
-    capacity: i64
-
-# What every route is asked with.
-struct LiveTerms:
-    # What one route may spend in one step.
-    budget: i64
-    # How sure an answer must be to be handed back.
-    confidence: f64
 
 # An input and an output channel that an expert joins.
 struct LiveRoute:
@@ -79,14 +49,16 @@ struct LiveTable:
     paths: darray[u8]
     columns: darray[i64]
     routes: darray[LiveRoute]
-    terms: LiveTerms
+    terms: LoopTerms
     inputs: usize
 
 # The working memory a loop writes its inputs to.
 struct LiveMemory:
-    path: cstr
+    # With its zero byte.
+    path: darray[u8]
     receipt: PageReceipt
-    names: darray[sview]
+    names: darray[darray[u8]]
+    # How many steps the store keeps each input's entries, or 0 for ever.
     limits: darray[i64]
 
 struct LiveLoop:
@@ -110,7 +82,7 @@ module Live:
         # A loop over the experts in `folder`. With `memory`, the path of a store of named
         # channels a host has made, every input is written there and the count of steps goes
         # on from the store's clock.
-        def opened(folder: cstr, inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&, terms: LiveTerms, memory: cstr?, stream_bytes: usize = 0) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def opened(folder: cstr, inputs: darray[LoopInput]&, outputs: darray[LoopOutput]&, terms: LoopTerms, memory: cstr?) -> LiveLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             try checked(inputs, outputs, terms)
             paths, columns, streaming = try experts_of(folder, inputs, outputs) can Global{Read,Write}
             routes: darray[LiveRoute] = routes_of(columns[0:columns.count], inputs, outputs)
@@ -121,16 +93,16 @@ module Live:
                             found:
                                 found
                             error failure:
-                                raise LiveError.Memory
-                    LiveMemory{path: path, receipt: receipt, names: [input.name for input in inputs], limits: [input.retention for input in inputs]}
+                                raise LoopError.Memory
+                    LiveMemory{path: owned(path), receipt: receipt, names: [darray[u8](input.name[:]) for input in inputs], limits: [(get input.retention else 0).i64() for input in inputs]}
                 else:
                     null
             steps: u64 = held.receipt.clock if kept is held else 0
             experts: usize = columns.count / PackedExperts::Columns
             answers: usize = (total + route.capacity for route in routes with total: usize = 0)
             streams: darray[LiveStream] =
-                for route in routes |result: mutable darray[LiveStream] = []| -> result:
-                    result.push(try stream_for(route, columns[:], streaming[:], stream_bytes))
+                for place, route in routes.enumerate() |result: mutable darray[LiveStream] = []| -> result:
+                    result.push(try stream_for(route, columns[:], streaming[:], terms.stream_bytes, place))
             LiveLoop{streams: streams, table: LiveTable{paths: paths, columns: columns, routes: routes, terms: terms, inputs: inputs.count}, confirmed: [0 for _ in 0..<experts], paid: [0.0 for _ in 0..<experts], states: [0 for _ in 0..<(2 * routes.count)], carries: [0 for _ in 0..<answers], memory: kept, steps: steps}
 
         # How many bytes a step's answers take: every route's capacity, one after another.
@@ -142,7 +114,7 @@ module Live:
         # answer is written to `answers` at the route's offset and its length to `lengths`:
         # nought where no chunk was accepted, `Failed`
         # where the expert asked failed.
-        def stepped(loop: mutable LiveLoop, sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> LiveLoop error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def stepped(loop: mutable LiveLoop, sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> LiveLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             starts: darray[usize] = try starts_of(&loop, sizes, entries, lengths, answers)
             loop.memory <- try remembered(loop.memory, sizes, entries)
             loop.steps <- loop.steps + 1
@@ -151,7 +123,7 @@ module Live:
                     unpacked:
                         unpacked
                     error failure:
-                        raise LiveError.Configuration
+                        raise LoopError.Damaged
             for place in 0..<loop.table.routes.count |loop, lengths, answers| -> loop:
                 route: LiveRoute = loop.table.routes[place]
                 size: i64 = sizes[route.input]
@@ -193,17 +165,26 @@ module Live:
         const DirectoryBudget: usize = 67108864
         const StagingBudget: usize = 67108864
 
-        def checked(inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&, terms: LiveTerms) -> void error[LiveError] can[Abort.Panic]:
-            raise LiveError.Configuration if terms.budget < 1 or not (terms.confidence >= 0.0 and terms.confidence <= 1.0)
+        def checked(inputs: darray[LoopInput]&, outputs: darray[LoopOutput]&, terms: LoopTerms) -> void error[LoopError] can[Abort.Panic]:
+            raise LoopError.Budget if terms.budget < 1
+            raise LoopError.Confidence if not (terms.confidence >= 0.0 and terms.confidence <= 1.0)
             for place, input in inputs.enumerate():
-                raise LiveError.Configuration if input.name.len == 0 or input.type_name.len == 0 or input.retention < 0
-                raise LiveError.Configuration if any earlier in inputs[0:place] where earlier.name == input.name
-            for output in outputs:
-                raise LiveError.Configuration if output.name.len == 0 or output.type_name.len == 0 or output.capacity < 1
+                raise LoopError.Input(place) if input.name.len == 0 or input.type_name.len == 0 or (get input.retention else 0) > Longest
+                raise LoopError.SameName(place) if any earlier in inputs[0:place] where earlier.name == input.name
+            for place, output in outputs.enumerate():
+                raise LoopError.Output(place) if output.name.len == 0 or output.type_name.len == 0 or output.capacity < 1 or output.capacity.u64() > Longest
+
+        def owned(path: cstr) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            spelling: mutable darray[u8] = darray[u8](path[:])
+            spelling <- spelling.push(0)
+            spelling
+
+        # The most steps an entry is kept, and the most bytes of an answer.
+        const Longest: u64 = 0x7fffffffffffffff
 
         # The handle of the type `name`: the place of the first channel that carries it, the
         # inputs before the outputs, or -1 where no channel does.
-        def type_handle(inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&, name: sview) -> i64 can[Abort.Panic]:
+        def type_handle(inputs: darray[LoopInput]&, outputs: darray[LoopOutput]&, name: sview) -> i64 can[Abort.Panic]:
             among_inputs: i64 = (place.i64() if found < 0 and input.type_name == name else found for place, input in inputs.enumerate() with found: i64 = -1)
             if among_inputs >= 0:
                 among_inputs
@@ -213,13 +194,13 @@ module Live:
         # The libraries in `folder` that can join an input channel to an output channel, as
         # `PackedExperts` reads them: one input, no slots, a step of version one, no effects
         # and a whole cost of at least one.
-        def experts_of(folder: cstr, inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&) -> (paths: darray[u8], columns: darray[i64], streaming: darray[StreamSupport]) error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def experts_of(folder: cstr, inputs: darray[LoopInput]&, outputs: darray[LoopOutput]&) -> (paths: darray[u8], columns: darray[i64], streaming: darray[StreamSupport]) error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             discovery: Discovery =
                 catch (ExpertRegistry::discovered(folder) can Global{Read,Write}):
                     found:
                         found
                     error failure:
-                        raise LiveError.Folder
+                        raise LoopError.Folder
             for library, refusal in discovery.refusals.enumerate() |paths: mutable darray[u8] = [], columns: mutable darray[i64] = [], streaming: mutable darray[StreamSupport] = []| -> (paths, columns, streaming):
                 continue if refusal != 0
                 found: LiveExpert? = try joining(discovery.manifests[Catalogues::start_of(discovery.manifest_ends[:], library):discovery.manifest_ends[library].usize()], inputs, outputs)
@@ -230,52 +211,53 @@ module Live:
 
         # What the manifest in `bytes` says of an expert that a loop can ask, or nothing where
         # it is not one or its types are no channel's.
-        def joining(bytes: view[u8], inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&) -> LiveExpert? error[LiveError] can[Abort.Panic, Memory.Allocate]:
+        def joining(bytes: view[u8], inputs: darray[LoopInput]&, outputs: darray[LoopOutput]&) -> LiveExpert? error[LoopError] can[Abort.Panic, Memory.Allocate]:
             expert: LiveExpert =
                 manifest: ExpertManifest =
                     catch Manifests::read(bytes):
                         decoded:
                             decoded
                         error failure:
-                            raise LiveError.Folder
+                            raise LoopError.Folder
                 return null if not Catalogues::askable(&manifest)
                 LiveExpert{streaming: StreamSupport{fitted: (any entry in manifest.entries where entry == "nca_accept_f64_v1") and (any entry in manifest.entries where entry == "nca_stream_f64_v1"), enabled: (any entry in manifest.entries where entry == "nca_stream_v1"), reviewed: (any entry in manifest.entries where entry == "nca_review_v1")}, input_type: type_handle(inputs, outputs, manifest.contract.inputs[0]), output_type: type_handle(inputs, outputs, manifest.contract.output), cost: manifest.costs.cost.i64()}
             expert if expert.input_type >= 0 and expert.output_type >= 0 else null
 
         # A route for every input and output that an expert joins, inputs first.
-        def routes_of(columns: view[i64], inputs: darray[LiveInput]&, outputs: darray[LiveOutput]&) -> darray[LiveRoute] can[Abort.Panic, Memory.Allocate]:
+        def routes_of(columns: view[i64], inputs: darray[LoopInput]&, outputs: darray[LoopOutput]&) -> darray[LiveRoute] can[Abort.Panic, Memory.Allocate]:
             for place, input in inputs.enumerate() |routes: mutable darray[LiveRoute] = [], offset: mutable usize = 0| -> routes:
                 input_type: i64 = type_handle(inputs, outputs, input.type_name)
                 for target, output in outputs.enumerate() |routes, offset|:
                     output_type: i64 = type_handle(inputs, outputs, output.type_name)
                     joined: bool = (found or (columns[PackedExperts::Columns * row + 1] == input_type and columns[PackedExperts::Columns * row + 2] == output_type) for row in 0..<(columns.len / PackedExperts::Columns) with found: bool = false)
                     if joined:
-                        routes.push(LiveRoute{input: place, output: target, input_type: input_type, output_type: output_type, offset: offset, capacity: output.capacity.usize()})
-                        offset += output.capacity.usize()
+                        routes.push(LiveRoute{input: place, output: target, input_type: input_type, output_type: output_type, offset: offset, capacity: output.capacity})
+                        offset += output.capacity
 
         # Where each input's entry starts in a step's entries, once the step is known to fit.
-        def starts_of(loop: LiveLoop&, sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> darray[usize] error[LiveError] can[Abort.Panic, Memory.Allocate]:
-            raise LiveError.Step if sizes.len != loop.table.inputs or lengths.len != loop.table.routes.count or answers.len < loop.carries.count
+        def starts_of(loop: LiveLoop&, sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> darray[usize] error[LoopError] can[Abort.Panic, Memory.Allocate]:
+            raise LoopError.Step if sizes.len != loop.table.inputs or lengths.len != loop.table.routes.count or answers.len < loop.carries.count
             for size in sizes |starts: mutable darray[usize] = [], used: mutable usize = 0| -> starts:
-                raise LiveError.Step if size < -1 or (size > 0 and size.usize() > entries.len - used)
+                raise LoopError.Step if size < -1 or (size > 0 and size.usize() > entries.len - used)
                 starts.push(used)
                 used += size.usize() if size > 0 else 0
 
         # Write a step's entries to working memory, each under the step's number.
-        def remembered(memory: LiveMemory?, sizes: view[i64], entries: view[u8]) -> LiveMemory? error[LiveError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def remembered(memory: LiveMemory?, sizes: view[i64], entries: view[u8]) -> LiveMemory? error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             held: LiveMemory = get memory else return null
-            # A value's length and its key's for each channel; no entry is written under a key.
-            pairs: darray[i64] =
-                for size in sizes |pairs: mutable darray[i64] = []| -> pairs:
-                    pairs.extend([size, -1])
             receipt: PageReceipt =
+                # A value's length and its key's for each channel; no entry is written under a key.
+                pairs: darray[i64] =
+                    for size in sizes |pairs: mutable darray[i64] = []| -> pairs:
+                        pairs.extend([size, -1])
                 used: usize = (total + (size.usize() if size > 0 else 0) for size in sizes with total: usize = 0)
+                names: darray[sview] = [name[:].sview() for name in held.names]
                 transaction: u64 = 1 if held.receipt.transaction == 0xffffffffffffffff else held.receipt.transaction + 1
-                catch IndexedPages::advance_channels_encoded(held.path, held.receipt, transaction, &held.names, held.limits[0:held.limits.count], pairs[0:pairs.count], entries[0:used], DirectoryBudget, StagingBudget, false):
+                catch IndexedPages::advance_channels_encoded((&held.path[0]).cast[cstr], held.receipt, transaction, &names, held.limits[0:held.limits.count], pairs[0:pairs.count], entries[0:used], DirectoryBudget, StagingBudget, false):
                     written:
                         written
                     error failure:
-                        raise LiveError.Memory
+                        raise LoopError.Memory
             LiveMemory{path: held.path, receipt: receipt, names: held.names, limits: held.limits}
 
 include "./stream.elisa.inc"

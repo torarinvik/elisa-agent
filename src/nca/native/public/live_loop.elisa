@@ -1,0 +1,145 @@
+"""
+An agent that a host steps while it runs (THEORY §94), for hosts written in Elisa.
+
+The host names the channels it writes in each step and those it takes answers from, and gives each the type of what it
+carries. The loop finds the expert libraries in a folder and keeps a route for every input and output that one of them
+joins. In each step the host hands over the entries its inputs have, and hears route by route what was answered. A
+route keeps its last answer and gives it to the expert it asks next. An expert that declares effects is left out.
+
+A loop names no channel and no type of its own, reads no entry, and owns copies of all names and paths it was given.
+It asks experts on the calling thread. Different loops may live on different threads, but the libraries that stay open
+belong to the process: only one thread may be inside `opened`, `stepped`, `run`, `review`, `install` or
+`limit_kept_libraries` at a time.
+"""
+include "./loop_types.elisa"
+include "./internal_experts.elisa"
+include "./internal_storage.elisa"
+
+# An input and an output that an expert joins, and where its answer lies among a step's answers.
+struct LoopRoute:
+    input: usize
+    output: usize
+    offset: usize
+    # The most bytes of an answer.
+    capacity: usize
+
+# What came of one route in one step.
+enum RouteAnswer:
+    # Nothing was asked, or nothing answered with enough confidence.
+    Nothing
+    # The expert asked failed.
+    Failed
+    # So many bytes stand at the route's offset.
+    Written(length: usize)
+
+enum LoopTurn:
+    GoOn
+    Stop
+
+# The host of `run`, called before each step with what the last one answered, to fill in what the next one is given.
+# Before the first step `answers` and `bytes` hold what the caller of `run` put there.
+effect LoopTurns:
+    def turn(steps: u64, answers: view[RouteAnswer], bytes: view[u8], sizes: mutable view[i64], entries: mutable view[u8]) -> LoopTurn
+
+# A loop at rest, for a file or another process.
+struct SavedLoop:
+    numbers: mutable darray[u64]
+    bytes: mutable darray[u8]
+
+module AgentLoops:
+    public:
+        struct AgentLoop:
+            # Not for the host: ask the functions below.
+            held: mutable LiveLoop
+
+        # A loop over the experts in `folder`. With `memory`, the path of a store of named channels, every entry is written
+        # there, and the count of steps goes on from the store's clock.
+        def opened(folder: cstr, inputs: view[LoopInput], outputs: view[LoopOutput], terms: LoopTerms, memory: cstr?) -> AgentLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            given: darray[LoopInput] = darray[LoopInput](inputs)
+            taken: darray[LoopOutput] = darray[LoopOutput](outputs)
+            AgentLoop{held: try Live::opened(folder, &given, &taken, terms, memory) can Global{Read,Write}}
+
+        # The routes in the order in which every step answers them. Their answers do not overlap and end at `answer_bytes`.
+        def routes(loop: AgentLoop&) -> darray[LoopRoute] can[Abort.Panic, Memory.Allocate]:
+            [LoopRoute{input: route.input, output: route.output, offset: route.offset, capacity: route.capacity} for route in loop.held.table.routes]
+
+        # How many bytes a step's answers take.
+        def answer_bytes(loop: AgentLoop&) -> usize can[Abort.Panic]:
+            Live::answer_bytes(&loop.held)
+
+        # How many steps the loop has taken.
+        def steps(loop: AgentLoop&) -> u64:
+            loop.held.steps
+
+        # Take one step. `sizes` has the length of each input's entry, or -1 where it has none, and `entries` the entries one
+        # after another. `answers` receives what came of each route, and `bytes` the answers at the routes' offsets.
+        # `Step` refuses what does not fit and changes nothing; after `Memory` the step may have been written to the
+        # store, so open the loop again. An expert that fails is an answer and no error.
+        def stepped(loop: mutable AgentLoop, sizes: view[i64], entries: view[u8], answers: mutable view[RouteAnswer], bytes: mutable view[u8]) -> AgentLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            lengths: mutable darray[i64] = [0 for _ in answers]
+            loop.held <- |lengths, bytes|
+                try Live::stepped(loop.held, sizes, entries, lengths[:], bytes) can Global{Read,Write}
+            for place, length in lengths.enumerate() |answers| -> loop:
+                answers[place] <- answer_of(length)
+
+        # Take steps until `turns` are taken or the host stops.
+        def run(loop: mutable AgentLoop, turns: u64, sizes: mutable view[i64], entries: mutable view[u8], answers: mutable view[RouteAnswer], bytes: mutable view[u8]) -> AgentLoop error[LoopError] can[LoopTurns, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            for _ in 0..<turns |loop, sizes, entries, answers, bytes| -> loop:
+                break if LoopTurns.turn(loop.held.steps, answers, bytes, sizes, entries) == LoopTurn.Stop
+                loop <- try stepped(loop, sizes, entries, answers, bytes) can Global{Read,Write}
+
+        # Forget the answers before, the suspended streams and what was installed. The store and its clock stay.
+        def reset(loop: mutable AgentLoop) -> AgentLoop can[Abort.Panic]:
+            loop.held <- Live::reset(loop.held)
+            loop
+
+        # The revision of the parameters of a route's stream, 1 before any were installed, or null where they are not the
+        # host's to install.
+        def fitted_revision(loop: AgentLoop&, route: usize) -> u64? can[Abort.Panic]:
+            return null if route >= loop.held.streams.count or not loop.held.streams[route].fitted
+            loop.held.streams[route].parameters.revision
+
+        # Ask the expert of a route for its own next revision, which has to follow `expected`. `fresh` and `retained` are the
+        # host's verdicts on new and on old cases; without both the answer is `Refused`.
+        def review(loop: mutable AgentLoop&, route: usize, expected: u64, fresh: bool, retained: bool) -> Reviewed can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            Live::review(&loop.held, route, expected, fresh, retained) can Global{Read,Write}
+
+        # Give the stream of a route new parameters in place of revision `expected`, or with null, once after each such
+        # change, those it had before. The expert may refuse them.
+        def install(loop: mutable AgentLoop&, route: usize, expected: u64, fresh: bool, retained: bool, proposal: view[f64]?) -> Reviewed can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            if proposal is parameters:
+                return Reviewed.Refused if parameters.len == 0
+                Live::install(&loop.held, route, expected, fresh, retained, parameters) can Global{Read,Write}
+            else:
+                nothing: darray[f64] = []
+                Live::install(&loop.held, route, expected, fresh, retained, nothing[:]) can Global{Read,Write}
+
+        # The loop at rest. `resumed` gives a loop that answers the same turns with the same bytes, as long as the libraries
+        # and the store it names are as they were. The C functions `elisa_agent_loop_*` keep a loop as the same numbers
+        # and bytes.
+        def saved(loop: AgentLoop&) -> SavedLoop error[LoopError] can[Abort.Panic, Memory.Allocate]:
+            saved: mutable SavedLoop =
+                size: LoopSize = LoopCells::measured(&loop.held)
+                SavedLoop{numbers: [0 for _ in 0..<size.numbers], bytes: [0 for _ in 0..<size.bytes]}
+            _ = |saved|
+                try LoopCells::kept(&loop.held, saved.numbers[:], saved.bytes[:])
+            saved
+
+        # `Version` refuses a format newer than this one or unknown, and `Damaged` what is cut short or says what no loop
+        # says. An older format is read.
+        def resumed(saved: SavedLoop&) -> AgentLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            AgentLoop{held: try LoopCells::woken(saved.numbers[:], saved.bytes[:])}
+
+        # Keep at most `limit` expert libraries open between calls, 0 at first, and answer how many are open now. Those used
+        # least recently are closed first. All are open while a step needs them.
+        def limit_kept_libraries(limit: usize) -> usize error[EpisodeError] can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
+            raise EpisodeError.InvalidContract if limit > 0x7fffffffffffffff
+            (try keep_libraries(limit.i64()) can Global{Read,Write}).usize()
+
+    private:
+        def answer_of(length: i64) -> RouteAnswer:
+            return RouteAnswer.Failed if length == Live::Failed
+            RouteAnswer.Written(length.usize()) if length > 0 else RouteAnswer.Nothing
+
+        # Last, since the compiler takes what follows an include out of the module.
+        include "../live/cells.elisa.inc"

@@ -1,0 +1,59 @@
+"""
+What a host tells the live loop of `live_loop.elisa`, and what it hears back (THEORY §94).
+"""
+
+# Why a loop was not opened, stepped or read back. A place counts from nought.
+error LoopError:
+    # An input or an output has no name or no type, or an output has no room for an answer.
+    Input(place: usize)
+    Output(place: usize)
+    # The input has the name of an earlier one.
+    SameName(place: usize)
+    # A route may spend nothing.
+    Budget
+    # The confidence asked for is not from 0 to 1.
+    Confidence
+    # Several experts join the two channels of this route, and one of them keeps a stream of its own.
+    Competing(route: usize)
+    # The folder of expert libraries could not be read, or a manifest in it is damaged.
+    Folder
+    # The working memory could not be opened, or refused a step.
+    Memory
+    # A step's entries do not fit its channels, or its buffers the answers.
+    Step
+    # A saved loop was written in another version of the format.
+    Version
+    # A saved loop is cut short or damaged.
+    Damaged
+
+# A channel the host writes an entry to in a step, or leaves without one.
+struct LoopInput:
+    name: sview
+    type_name: sview
+    # For how many steps working memory keeps an entry, the step to come included, or null to keep every one.
+    retention: u64?
+
+# A channel the host takes answers from.
+struct LoopOutput:
+    name: sview
+    type_name: sview
+    # The most bytes of one answer.
+    capacity: usize
+
+# What every route is asked with.
+struct LoopTerms:
+    # What one route may spend in one step.
+    budget: i64
+    # How sure an answer must be to be handed back, from 0 to 1.
+    confidence: f64
+    # What an expert that streams its answers may keep between steps, or 0 to ask every expert once a step.
+    stream_bytes: usize = 0
+
+# What came of asking for new parameters or a review.
+enum Reviewed:
+    # They hold from the next step on, under this revision.
+    Installed(revision: u64)
+    # The stream has more to answer first. Ask again after the next step.
+    Waiting
+    # Nothing changed.
+    Refused
