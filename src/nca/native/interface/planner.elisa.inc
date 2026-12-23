@@ -11,7 +11,7 @@ input that is itself a way from some types to another, a slot, comes first and i
 seq[?a] -> seq[?b]`. `costs` has what a call of each costs, and `calls` four numbers for each slot: how often a call
 of the expert calls it at worst, a fixed count and one for each element of a sequence, and the two expected.
 `count` receives how many experts there are. Either all are installed or none. `planner_add_folder` installs the
-described expert libraries of a folder in the byte order of their paths, and `sizes` receives the
+described expert libraries of a folder in the byte order of their paths, all or none, and `sizes` receives the
 experts installed and the bytes of their paths, each ended by a zero. With too little room for these it answers 7
 and installs nothing. An expert's number is its place among all installed, from 0.
 
@@ -102,10 +102,10 @@ module PlannerInterface:
             sizes[0] <- accepted.count.i64()
             sizes[1] <- (total + found.path_ends[library] - start_of(found.path_ends[:], library).i64() for library in accepted with total: i64 = 0)
             return Small if sizes[1].usize() > paths.len
-            for library in accepted |planner, paths, written: usize = 0| -> Success:
-                _ = |planner|
-                    status: i32 = added(planner, found.manifests[start_of(found.manifest_ends[:], library):found.manifest_ends[library].usize()])
-                    return status if status != Success
+            _ = |planner|
+                status: i32 = added(planner, found, accepted[:])
+                return status if status != Success
+            for library in accepted |paths, written: usize = 0| -> Success:
                 for byte in found.paths[start_of(found.path_ends[:], library):found.path_ends[library].usize()] |paths, written|:
                     paths[written] <- byte
                     written <- written + 1
@@ -113,12 +113,17 @@ module PlannerInterface:
         def added_contracts(planner: mutable RoutePlanner&, contracts: view[u8], costs: view[f64], calls: view[f64]) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             try RoutePlans::installed(&planner.state, contracts, costs, calls)
 
-        def added(planner: mutable RoutePlanner&, manifest: view[u8]) -> i32 can[Memory.Allocate, Abort.Panic]:
-            described: ExpertManifest =
-                catch Manifests::read(manifest):
+        # What the libraries say about themselves.
+        def descriptions(found: Discovery&, libraries: view[usize]) -> darray[ExpertManifest] error[ManifestError] can[Memory.Allocate, Abort.Panic]:
+            for library in libraries |described: darray[ExpertManifest] = []| -> described:
+                described.push(try Manifests::read(found.manifests[start_of(found.manifest_ends[:], library):found.manifest_ends[library].usize()]))
+
+        def added(planner: mutable RoutePlanner&, found: Discovery&, libraries: view[usize]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            described: darray[ExpertManifest] =
+                catch descriptions(found, libraries):
                     read: read
                     error _: return refused(PlannerError.Malformed)
-            catch RoutePlans::described_expert(&planner.state, &described):
+            catch RoutePlans::installed_as_described(&planner.state, described[:]):
                 _: Success
                 error reason: refused(reason)
 

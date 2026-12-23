@@ -545,7 +545,11 @@ def plan_stable(
 
 
 def _witness_prefix(index: ProducerIndex, witness: Plan) -> int:
-    """An upper bound on the first prefix that admits this witness."""
+    """The shortest prefix with every module of the witness.
+
+    It mostly admits a route as well, but need not. Which elements a map may
+    run over, and what a free variable may stand for, can come from the
+    contract of a later module that the witness does not use."""
     positions = {id(index.modules[i]): i + 1 for i in range(index.size - 1, -1, -1)}
     limit = 0
     pending = [witness]
@@ -555,10 +559,6 @@ def _witness_prefix(index: ProducerIndex, witness: Plan) -> int:
             limit = max(limit, positions[id(node.module)])
             pending.extend((*node.args, *node.slots))
         elif isinstance(node, Map):
-            # A map can produce an intermediate sequence whose type only
-            # enters the source catalog through a later, unused declaration.
-            if isinstance(node.source, Map):
-                return index.size
             pending.extend((node.source, node.body))
     return limit
 
@@ -602,6 +602,8 @@ def plan_stable_indexed(
     witness = _shallow(index, index.size, available, goal, fuel, required)
     if witness is not None:
         low, high = 0, _witness_prefix(index, witness)
+        if _plan(index, high, available, goal, fuel, required=required) is None:
+            low, high = high + 1, index.size
         while low < high:
             middle = (low + high) // 2
             if _plan(index, middle, available, goal, fuel, required=required) is None:

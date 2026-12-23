@@ -5,6 +5,7 @@ more never changes it (Theorem 3.3), and it is kept. That a goal has no route is
 rules are installed.
 """
 include "./prices.elisa.inc"
+include "./arrivals.elisa.inc"
 
 # The rules left out, the types, the goal, its greatest depth and the inputs it must use, asked for a stable route.
 # Beside each, the length of the shortest run of rules that has one, and its plan; or how many rules there were, and -1.
@@ -38,14 +39,13 @@ module RoutePlans:
                 Closures::level(tables, closure, goal.term)
             1 if level >= 0 and Closures::has_open(rules, chosen) else (level + 1 if level >= 0 else -1)
 
-        # A bound on the shortest run of rules that has this plan. A map over a map may need a sequence that only a
-        # later rule makes, which the plan does not show.
-        def longest_run(rules: RuleTable&, plans: PlanTable&, plan: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+        # The shortest run of rules with all that the plan uses. It mostly has a route as well, but need not: which
+        # elements a map may run over, and what a free variable may stand for, can come from a later rule's contract.
+        def rules_used(rules: RuleTable&, plans: PlanTable&, plan: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             wanted: i64[1] = [plan]
             for node in RoutePlans::parts(rules, plans, wanted[:]) |longest: i64 = 0| -> longest:
-                words: view[i64] = WordTables::entry(&plans.nodes, node)
-                return Rules::count(rules) if words[0] == Planner::Mapped and WordTables::entry(&plans.nodes, words[3])[0] == Planner::Mapped
-                longest <- words[0] + 1 if words[0] >= longest else longest
+                rule: i64 = WordTables::entry(&plans.nodes, node)[0]
+                longest <- rule + 1 if rule >= longest else longest
 
         def nothing_kept() -> KeptRoutes can[Memory.Allocate]:
             KeptRoutes{asked: WordTables::empty(), runs: NumberMaps::empty(), plans: NumberMaps::empty()}
@@ -68,19 +68,43 @@ module RoutePlans:
         def excluded_run(state: mutable PlannerState&, excluded: view[i64], run: i64) -> Selection can[Memory.Allocate, Abort.Panic]:
             Closures::selected(&state.search.tables, run, run, excluded)
 
-        # The shortest run of rules that has a route, up to `longest`, which does.
-        def shortest_run(state: mutable PlannerState&, excluded: view[i64], goal: Goal, longest: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            while low < high |state, low: i64 = 0, high: i64 = longest| -> low:
-                middle: i64 = low + (high - low) / 2
-                found: i64 = try shallow(state, excluded_run(state, excluded, middle), goal)
-                low, high <- (low, middle) if found >= 0 else (middle + 1, high)
+        # The rules a route of the first `run` rules uses, as the shortest run that has them; or -1 where there is none.
+        def used_within(state: mutable PlannerState&, excluded: view[i64], goal: Goal, run: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            plan: i64 = try shallow(state, excluded_run(state, excluded, run), goal)
+            rules_used(&state.rules, &state.search.plans, plan) if plan >= 0 else -1
+
+        # The shortest run of rules that has a route, where all have one that uses the first `used`. Tried first are the
+        # least that may have one, and then what the last route found uses. Where that is the whole run tried, the next is
+        # one shorter, then two, then four. A run tried in vain leaves the rest to be halved.
+        def shortest_run(state: mutable PlannerState&, excluded: view[i64], goal: Goal, used: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            least: i64 = |state|
+                chosen: Selection = excluded_run(state, excluded, Rules::count(&state.rules))
+                Arrivals::least_run(&state.rules, &state.search.tables.types, chosen, WordTables::entry(&state.search.tables.lists, goal.list), goal.term)
+            return least if least >= Rules::count(&state.rules) or (try used_within(state, excluded, goal, least)) >= 0
+            while low < high |state, low: i64 = least + 1, high: i64 = Rules::count(&state.rules), next: i64 = used, stride: i64 = 1| -> high:
+                run: i64 = low if next < low else (high - 1 if next >= high else next)
+                found: i64 = try used_within(state, excluded, goal, run)
+                if found < 0:
+                    low, next <- (run + 1, run + 1 + (high - run - 1) / 2)
+                elif found < run:
+                    high, next <- (run, found)
+                else:
+                    high, next, stride <- (run, run - stride, 2 * stride)
 
         def searched(state: mutable PlannerState&, excluded: view[i64], goal: Goal) -> FoundRoute error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             run: i64 = |state|
-                witness: i64 = try shallow(state, excluded_run(state, excluded, Rules::count(&state.rules)), goal)
-                return FoundRoute{run: Rules::count(&state.rules), plan: -1} if witness < 0
-                try shortest_run(state, excluded, goal, longest_run(&state.rules, &state.search.plans, witness))
+                used: i64 = try used_within(state, excluded, goal, Rules::count(&state.rules))
+                return FoundRoute{run: Rules::count(&state.rules), plan: -1} if used < 0
+                try shortest_run(state, excluded, goal, used)
             FoundRoute{run: run, plan: try shallow(state, excluded_run(state, excluded, run), goal)}
+
+        # Four numbers for each slot as `installed` takes them. Calls a manifest does not declare are not charged.
+        def described_calls(expert: ExpertManifest&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            expected: darray[ManifestCalls] = declared if expert.costs.expected is declared else expert.costs.calls
+            for slot in 0..<expert.contract.slots.count |numbers: darray[f64] = []| -> numbers:
+                for charged in [expert.costs.calls, expected] |numbers|:
+                    numbers.push(charged[slot].fixed if slot < charged.count else 0.0)
+                    numbers.push(charged[slot].per_element if slot < charged.count else 0.0)
 
         # The contracts a text has, one a line.
         def declarations(types: mutable TypeTable&, text: view[u8]) -> darray[Declaration] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
@@ -129,17 +153,17 @@ module RoutePlans:
                 found.push(entry.inputs[0])
                 found.push(entry.output)
 
-        # Installs an expert as its library describes it (§93.4).
-        def described_expert(state: mutable PlannerState&, manifest: ExpertManifest&) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            text: darray[u8] = Rules::written(&manifest.contract)
+        # Installs experts as their libraries describe them (§93.4), all or none.
+        def installed_as_described(state: mutable PlannerState&, experts: view[ExpertManifest]) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            text: darray[u8] =
+                for expert in experts |text: darray[u8] = []| -> text:
+                    text <- text.push(Newline) if text.count > 0 else text
+                    text <- text.extend(Rules::written(&expert.contract)[:])
             calls: darray[f64] =
-                expected: darray[ManifestCalls] = declared if manifest.costs.expected is declared else manifest.costs.calls
-                for slot in 0..<manifest.contract.slots.count |numbers: darray[f64] = []| -> numbers:
-                    for charged in [manifest.costs.calls, expected] |numbers|:
-                        numbers.push(charged[slot].fixed if slot < charged.count else 0.0)
-                        numbers.push(charged[slot].per_element if slot < charged.count else 0.0)
-            cost: f64[1] = [manifest.costs.cost]
-            try installed(state, text[:], cost[:], calls[:])
+                for expert in experts |numbers: darray[f64] = []| -> numbers:
+                    numbers <- numbers.extend(described_calls(&expert)[:])
+            costs: darray[f64] = [expert.costs.cost for expert in experts]
+            try installed(state, text[:], costs[:], calls[:])
 
         # For each node of the plans, one after those it is made of, its number, how many words it has and these.
         def described(state: PlannerState&, plans: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

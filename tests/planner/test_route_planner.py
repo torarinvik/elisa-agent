@@ -64,6 +64,33 @@ def random_request(rng: Random, modules: list[Module]) -> tuple[tuple[str, ...],
     return available, goal, frozenset(k for k in range(len(available)) if rng.random() < 0.3)
 
 
+@pytest.mark.parametrize("general", [False, True])
+def test_the_shortest_prefix_with_a_route_is_found_in_a_longer_library(
+        general: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where the least prefix that may have a route has one, where only the first route's has, and in between."""
+    rng, between = Random(7), 0
+    names = [f"t{k}" for k in range(12)]
+    for _ in range(12):
+        steps = [(rng.randrange(9), rng.randint(1, 3)) for _ in range(36)]
+        contracts = [Contract((names[k],), f"seq[{names[k + far]}]" if rng.random() < 0.2 else names[k + far])
+                     for k, far in steps]
+        if general:
+            contracts[rng.randrange(36)] = Contract(("seq[?x]",), "?x")
+            contracts[rng.randrange(36)] = Contract(("?x",), "box[?x]")
+        modules = [declared(contract, f"m{k}") for k, contract in enumerate(contracts)]
+        found, reference = ProducerIndex(modules), ProducerIndex(modules)
+        for _ in range(10):
+            request = ((rng.choice(names[:4]),), rng.choice([*names[4:], "seq[t9]", "box[t6]"]), rng.randint(3, 7))
+            route = plan_stable_indexed(found, *request)
+            with monkeypatch.context() as patch:
+                patch.setenv("NCA_NATIVE", "0")
+                assert route == plan_stable_indexed(reference, *request)
+                first = plan(modules, *request)
+            between += route is not None and route != first
+        assert found.routes == reference.routes
+    assert between > 5
+
+
 @pytest.mark.parametrize(("polymorphic", "slotted", "seed"), [(0.0, 0.0, 1), (0.0, 0.3, 2), (0.4, 0.3, 3), (0.8, 0.2, 4)])
 def test_routes_are_those_of_the_reference_search_as_modules_are_installed(
         polymorphic: float, slotted: float, seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,6 +135,20 @@ def test_prices_are_those_of_the_reference_recursions(polymorphic: float, slotte
                 modules, available, goal, length, lambda m: errors[m.manifest.ref], fuel, expected, required)
             options += len(frontier)
     assert options > 60
+
+
+@pytest.mark.parametrize("native_search", ["1", "0"])
+def test_a_route_may_need_a_later_module_that_it_does_not_use(
+        native_search: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route uses the first and third module. That a map may run over ``a`` is known from the fourth."""
+    monkeypatch.setenv("NCA_NATIVE", native_search)
+    contracts = [Contract((), "seq[?y]"), Contract(("e", "?y"), "seq[?z]"), Contract(("seq[a]", "?z", "?z"), "?y"),
+                 Contract(("c", "seq[a]"), "seq[a]")]
+    modules = [declared(contract, f"m{k}") for k, contract in enumerate(contracts)]
+    index = ProducerIndex(modules)
+    assert plan(modules[:3], (), "b", 3) is None
+    assert plan_stable_indexed(index, (), "b", 3) == plan(modules, (), "b", 3) is not None
+    assert index.routes[(), "b", 3, frozenset()][0] == 4
 
 
 def test_a_call_of_a_named_module_is_the_one_the_reference_plans(monkeypatch: pytest.MonkeyPatch) -> None:
