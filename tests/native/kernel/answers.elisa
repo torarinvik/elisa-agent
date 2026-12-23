@@ -1,0 +1,52 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/kernel.elisa"
+
+"""
+What a `Kernel` with the libraries of a folder answers, for tests that compare it. Not an interface.
+"""
+
+const Unreachable: i64 = -1
+const Calls: i64 = -2
+const Funds: i64 = -3
+const Abstained: i64 = -4
+const Sequence: i64 = -5
+const Other: i64 = -6
+
+def code(reason: KernelError) -> i64:
+    match reason:
+        KernelError.Unreachable(_): Unreachable
+        KernelError.Calls: Calls
+        KernelError.Funds: Funds
+        KernelError.Abstained(expert): Abstained - 100 * (expert.number + 1)
+        KernelError.Sequence: Sequence
+        _: Other
+
+# The types stand one a line, the wanted one last.
+def lines(text: view[u8]) -> darray[sview] can[Memory.Allocate, Abort.Panic]:
+    for place, byte in text.enumerate() |found: darray[sview] = [], start: usize = 0| -> found:
+        if byte == 10:
+            found.push(text[start:place].sview())
+            start <- place + 1
+
+def goal_answered(folder: cstr, types: view[sview], payload: view[u8], ends: view[i64], allowed: Allowance, output: mutable view[u8], spent: mutable view[f64]) -> i64 error[KernelError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    answer: Kernels::Answer =
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        _ = |kernel|
+            _ = try (Kernels::install_folder(&kernel, folder) can Global{Read,Write})
+        given: darray[Kernels::Value] = [Kernels::Value{type_name: types[place], bytes: payload[(ends[place - 1] if place > 0 else 0):end]} for place, end in ends.enumerate()]
+        try (Kernels::answer(&kernel, given[:], types[ends.len], allowed) can Global{Read,Write})
+    spent[0] <- answer.calls.f64()
+    spent[1] <- answer.cost
+    for place, byte in answer.bytes.enumerate() |output, spent| -> answer.bytes.count.i64():
+        output[place] <- byte
+
+# The length of the answer, or below nought why there is none. `spent` receives the calls and their cost.
+def answers(folder: cstr, types: view[u8], payload: view[u8], ends: view[i64], calls: i64, funds: f64, output: mutable view[u8], spent: mutable view[f64]) -> i64 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+    names: darray[sview] = lines(types)
+    allowed: Allowance = Allowance{calls: calls if calls >= 0 else null, funds: funds if funds >= 0.0 else null}
+    catch (goal_answered(folder, names[:], payload, ends, allowed, output, spent) can Global{Read,Write}):
+        length: length
+        error reason: code(reason)
+
+export fn kernel_answers(folder: cstr, types: view[u8], payload: view[u8], ends: view[i64], calls: i64, funds: f64, output: mutable view[u8], spent: mutable view[f64]) -> i64 = answers

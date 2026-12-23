@@ -24,6 +24,11 @@ module Spellings:
         def none() -> SpelledTypes can[Memory.Allocate]:
             SpelledTypes{texts: Places::none(), terms: []}
 
+        # The type of a text that was read before, or null.
+        def known(spelled: SpelledTypes&, text: view[u8]) -> i64? can[Abort.Panic]:
+            place: i64 = Places::of(&spelled.texts, text)
+            spelled.terms[place] if place >= 0 else null
+
         # The type that a text spells, which may have no variable.
         def of(spelled: mutable SpelledTypes&, types: mutable TypeTable&, text: view[u8]) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             known: i64 = Places::of(&spelled.texts, text)

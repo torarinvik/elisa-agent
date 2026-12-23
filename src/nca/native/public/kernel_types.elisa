@@ -1,0 +1,81 @@
+"""
+What a program gives a `Kernel` of `kernel.elisa`, and what it hears back.
+"""
+include "../abi/manifest.elisa"
+include "./allowance.elisa"
+include "./expert_number.elisa"
+
+error KernelError:
+    # A library or its description was refused.
+    Manifest(reason: ManifestError)
+    # The expert calls slots or asks questions, which the kernel cannot serve yet.
+    Unsupported
+    # A type is not in canonical form, or has a variable: its place among the inputs, or their count for the output.
+    Type(place: usize)
+    # No installed experts lead from what is given to the type that is wanted.
+    Unreachable(wanted: sview)
+    # The search for a plan took more steps than it may.
+    Search
+    # An allowance that is negative or no number.
+    Allowance
+    # The allowance ran out, of invocations or of funds.
+    Calls
+    Funds
+    # The plan reads an input that was not given, or the goal requires one that it does not have.
+    Input
+    # An expert had no answer, or failed.
+    Abstained(expert: ExpertNumber)
+    Failed(expert: ExpertNumber)
+    # A value that is to be mapped over is no sequence.
+    Sequence
+    # An expert may have an effect that is not granted, or does not say what it does.
+    Denied(expert: ExpertNumber)
+    Undescribed(expert: ExpertNumber)
+    # The kernel has no such plan.
+    Unknown
+    # A library did not let go.
+    Release
+
+module Kernels:
+    public:
+        # The bytes of a value under the name of its type.
+        struct Value:
+            type_name: sview
+            bytes: view[u8]
+
+        # What is wanted, from what. A plan has to use the inputs at the places `required`.
+        struct Goal:
+            inputs: view[sview]
+            output: sview
+            required: view[i64]
+
+        struct KernelTerms:
+            # How deep a plan may be.
+            depth: i64 = 8
+            # The most bytes of one answer.
+            answer_bytes: i64 = 65536
+
+        # Which effects experts may have that a run asks.
+        enum Granted:
+            Everything
+            Only(effects: view[sview])
+
+        # A plan that a kernel keeps. It stays as it is while experts are added.
+        struct PlanNumber:
+            number: i64
+
+        struct Answer:
+            bytes: darray[u8]
+            # The least that an expert on the way held its answer right with.
+            confidence: f64
+            calls: i64
+            cost: f64
+
+        # A library of a folder that was not installed, and why.
+        struct RefusedLibrary:
+            path: sview
+            reason: KernelError
+
+        struct Installed:
+            experts: darray[ExpertNumber]
+            refused: darray[RefusedLibrary]

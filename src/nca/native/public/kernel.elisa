@@ -1,0 +1,72 @@
+"""
+A library of experts that answers goals, for programs written in Elisa (THEORY §20, §31.6).
+
+What is given has types, and what is wanted has a type. The kernel finds the experts that lead from one to the other and runs
+them within an allowance. A value is bytes under a type: the kernel names no type of its own and reads no value, except that it
+takes the elements of a sequence `seq[...]` apart to map over them.
+
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    _ = try Kernels::install_folder(&kernel, "./experts")
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.question", bytes: question}]
+    answer: Kernels::Answer = try Kernels::answer(&kernel, given[:], "example.answer", Allowance{calls: 100})
+
+Experts are only added, so a plan found before stays the first choice (Theorem 3.3). Different kernels may live on different
+threads, but the libraries that stay open belong to the process: only one thread may be inside `install_folder`,
+`install_library`, `run` or `answer` at a time.
+"""
+include "./kernel_types.elisa"
+include "./internal_dispatching.elisa"
+
+# Owns its experts, their descriptions and the plans found with them. Not for the program: ask the functions below.
+struct Kernel:
+    memory: owned region
+    held: mutable KernelState @memory
+
+extend Kernels:
+    public:
+        def opened(terms: KernelTerms) -> Kernel can[Memory.Allocate, Abort.Panic]:
+            region memory(65536)
+            Kernel{memory: move memory, held: KernelLibrary::nothing(terms)}
+
+        # Adds the expert of a library that describes itself.
+        def install_library(kernel: mutable Kernel&, path: cstr) -> ExpertNumber error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            try (KernelLibrary::library_installed(&kernel.held, path) can Global{Read,Write})
+
+        # Adds the expert of every library in a folder, in the order of the libraries' names, and says which were refused.
+        def install_folder(kernel: mutable Kernel&, folder: cstr) -> Installed error[KernelError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            paths, ends =
+                catch ExpertRegistry::libraries(folder):
+                    found: found
+                    error reason: raise KernelError.Manifest(reason)
+            for end in ends |kernel, start: i64 = 0, experts: mutable darray[ExpertNumber] = [], refused: mutable darray[RefusedLibrary] = []| -> Installed{experts: experts, refused: refused}:
+                start <- |kernel, experts, refused|
+                    _ = |kernel, experts, refused|
+                        path: cstr = (&paths[start]).cast[cstr] can Unsafe.PointerCast
+                        catch (install_library(kernel, path) can Global{Read,Write}):
+                            expert: experts.push(expert)
+                            error reason: refused.push(RefusedLibrary{path: path[:], reason: reason})
+                    end
+
+        # The expert that a reference `identity@version` names.
+        def expert(kernel: Kernel&, reference: sview) -> ExpertNumber? can[Abort.Panic]:
+            KernelLibrary::of_reference(&kernel.held, reference)
+
+        # How an expert describes itself. The texts are the kernel's and live as long as it does, until experts are added.
+        def manifest[@storage](kernel: Kernel& @storage, expert: ExpertNumber) -> ExpertManifest @storage can[Memory.Allocate, Abort.Panic]:
+            KernelLibrary::manifest(&kernel.held, expert)
+
+        # The plan for a goal, or null where the experts lead to none. No expert is asked.
+        def plan(kernel: mutable Kernel&, goal: Goal) -> PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try (KernelLibrary::planned(&kernel.held, goal) can Global{Read,Write})
+
+        # Runs a plan on values, the first of which is the plan's first input. Every expert's effects are checked before any
+        # is asked.
+        def run(kernel: Kernel&, plan: PlanNumber, given: view[Value], allowed: Allowance, granted: Granted = Granted.Everything) -> Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            try (KernelLibrary::ran(&kernel.held, plan, given, allowed, granted) can Global{Read,Write})
+
+        # Plans and runs.
+        def answer(kernel: mutable Kernel&, given: view[Value], output: sview, allowed: Allowance, granted: Granted = Granted.Everything) -> Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            inputs: darray[sview] = [value.type_name for value in given]
+            nothing: i64[1] = [0]
+            found: PlanNumber = get (try (plan(kernel, Goal{inputs: inputs[:], output: output, required: nothing[0:0]}) can Global{Read,Write})) else raise KernelError.Unreachable(output)
+            try (run(kernel, found, given, allowed, granted) can Global{Read,Write})

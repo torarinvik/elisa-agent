@@ -6,19 +6,16 @@ Scope, revision and allowance are checked before anything runs. Where every effe
 the dearest way of each case, an expert is asked once for all cases that need it; otherwise one case ends before the next
 begins. Nobody can tell the two apart by the answers, by what was spent or by where a run stopped: should an expert stop
 in the first, the cases from the first unanswered one on run again one after another.
+
+The caller runs the experts, in a handler of `ExpertHost`:
+
+    can ExpertHost with MyExperts(&values):
+        report: DispatchReport = try Dispatch::run(&catalog, catalog.revision, expert, granted, Allowance{calls: 100}, cases, answers[:], ends[:])
+
+A run changes no catalog, and holds nothing of its host's when it ends.
 """
-include "./expert_catalog.elisa.inc"
-include "../planner/rows.elisa.inc"
-include "../public/allowance.elisa"
-
-struct ValueNumber:
-    number: i64
-
-# Cases of the same arity end to end.
-struct CaseTable:
-    values: view[ValueNumber]
-    arity: i64
-    count: i64
+include "./expert_host.elisa"
+include "./allowance.elisa"
 
 const enum CaseEnd of i64:
     # Nothing has come of it: the run stopped earlier.
@@ -58,41 +55,32 @@ error DispatchError:
     # A negative allowance, or one that is no number.
     Allowed
 
-effect ExpertHost:
-    # Runs an expert on cases in their order, and says how many it has done; fewer than all where it stopped. It writes the
-    # answer to each and leaves `asks` as it is unless the answer asks for something.
-    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64
-    # The same for a composite's own work.
-    def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64
-    # The same for what decides where to go on: a number from nought for each case.
-    def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64
-
-# What was spent, or what is left to spend, which is infinite where nothing limits it.
-struct Spent:
-    calls: i64
-    funds: f64
-
-# What came of one case, and who stopped where in it.
-struct CaseOutcome:
-    ended: CaseEnd
-    answer: ValueNumber
-    spent: Spent
-    expert: ExpertNumber
-    step: i64
-
-# What came of many cases. Those that have not ended wait, and their other values mean nothing.
-struct CaseColumns:
-    answers: mutable view[ValueNumber]
-    ends: mutable view[CaseEnd]
-    spent: mutable view[Spent]
-
-# Who stopped a run where, or below nought.
-struct StopPlace:
-    expert: ExpertNumber
-    step: i64
-
 module Dispatch:
     private:
+        # What was spent, or what is left to spend, which is infinite where nothing limits it.
+        struct Spent:
+            calls: i64
+            funds: f64
+
+        # What came of one case, and who stopped where in it.
+        struct CaseOutcome:
+            ended: CaseEnd
+            answer: ValueNumber
+            spent: Spent
+            expert: ExpertNumber
+            step: i64
+
+        # What came of many cases. Those that have not ended wait, and their other values mean nothing.
+        struct CaseColumns:
+            answers: mutable view[ValueNumber]
+            ends: mutable view[CaseEnd]
+            spent: mutable view[Spent]
+
+        # Who stopped a run where, or below nought.
+        struct StopPlace:
+            expert: ExpertNumber
+            step: i64
+
         const Nobody: ExpertNumber = ExpertNumber{number: -1}
         const Nothing: ValueNumber = ValueNumber{number: -1}
         const Free: Spent = Spent{calls: 0, funds: 0.0}
@@ -427,6 +415,11 @@ module Dispatch:
         def has_answer(end: CaseEnd) -> bool:
             end == CaseEnd.Answered or end == CaseEnd.Asks
 
+        # The first case of each expert, and the next of each case with the same expert, or -1.
+        struct CaseGroups:
+            first: darray[i64]
+            next: darray[i64]
+
         # The experts of cases and what each case is given: one expert and one arity for all, or an expert for each case and
         # where its values end.
         struct CaseList:
@@ -477,29 +470,32 @@ module Dispatch:
                     break
 
         # The cases of each expert, once every expert is known to be granted what it does and every case to fit.
-        def grouped(state: CatalogState&, cases: CaseList, granted: DeclaredEffects) -> ChainTable error[DispatchError] can[Memory.Allocate, Abort.Panic]:
-            for case in 0..<cases.count |groups: ChainTable = Chains::empty(), start: i64 = 0| -> groups:
-                _ = |groups|
+        def grouped(state: CatalogState&, cases: CaseList, granted: DeclaredEffects) -> CaseGroups error[DispatchError] can[Memory.Allocate, Abort.Panic]:
+            for case in 0..<cases.count |first: darray[i64] = [-1 for _ in state.experts], last: darray[i64] = [-1 for _ in state.experts], next: darray[i64] = [-1 for _ in 0..<cases.count], start: i64 = 0| -> CaseGroups{first: first, next: next}:
+                _ = |first, last, next|
                     expert: ExpertNumber = cases.experts[case]
                     raise DispatchError.Unknown(expert) if not Catalogs::has(state, expert)
-                    if Chains::start(&groups, expert.number) < 0:
-                        try admitted(state, expert, granted)
                     raise DispatchError.Shape if cases.ends[case] - start != state.experts[expert.number].arity or cases.ends[case] > cases.values.len.i64()
-                    Chains::add(&groups, expert.number, case)
+                    if first[expert.number] < 0:
+                        try admitted(state, expert, granted)
+                        first[expert.number] <- case
+                    else:
+                        next[last[expert.number]] <- case
+                    last[expert.number] <- case
                 start <- cases.ends[case]
 
         # Whether no expert has an effect, and the allowance covers every case even if each took the dearest way of all.
-        def all_pure_and_covered(state: CatalogState&, cases: CaseList, groups: ChainTable&, allowed: Spent) -> bool can[Abort.Panic]:
+        def all_pure_and_covered(state: CatalogState&, cases: CaseList, groups: CaseGroups&, allowed: Spent) -> bool can[Abort.Panic]:
             (all case in 0..<cases.count where not begins(cases, groups, case) or (Catalogs::is_pure(state, cases.experts[case]) and covers_all(allowed, state.experts[cases.experts[case].number], cases.count)))
 
         # Whether a case is the first with its expert.
-        def begins(cases: CaseList, groups: ChainTable&, case: i64) -> bool can[Abort.Panic]:
-            groups.items[Chains::start(groups, cases.experts[case].number)] == case
+        def begins(cases: CaseList, groups: CaseGroups&, case: i64) -> bool can[Abort.Panic]:
+            groups.first[cases.experts[case].number] == case
 
-        def members(groups: ChainTable&, expert: ExpertNumber) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            while cell >= 0 |members: darray[i64] = [], cell: i64 = Chains::start(groups, expert.number)| -> members:
-                members.push(groups.items[cell])
-                cell <- groups.next[cell]
+        def members(groups: CaseGroups&, expert: ExpertNumber) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            while case >= 0 |members: darray[i64] = [], case: i64 = groups.first[expert.number]| -> members:
+                members.push(case)
+                case <- groups.next[case]
 
         # The cases of one expert, together. Where it stops, those that had not ended wait.
         def swept_group(state: CatalogState&, cases: CaseList, expert: ExpertNumber, group: view[i64], outcomes: CaseColumns) -> bool can[ExpertHost, Memory.Allocate, Abort.Panic]:
@@ -520,7 +516,7 @@ module Dispatch:
             well
 
         # Each expert at once on its cases, in the order in which the experts come first.
-        def swept_groups(state: CatalogState&, cases: CaseList, groups: ChainTable&, outcomes: CaseColumns) -> bool can[ExpertHost, Memory.Allocate, Abort.Panic]:
+        def swept_groups(state: CatalogState&, cases: CaseList, groups: CaseGroups&, outcomes: CaseColumns) -> bool can[ExpertHost, Memory.Allocate, Abort.Panic]:
             for case in 0..<cases.count:
                 if begins(cases, groups, case):
                     group: darray[i64] = members(groups, cases.experts[case])
@@ -544,7 +540,7 @@ module Dispatch:
 
         # The same for an expert of its own on each case.
         def stop_of_each(state: CatalogState&, granted: DeclaredEffects, allowed: Spent, cases: CaseList, outcomes: CaseColumns) -> StopPlace error[DispatchError] can[ExpertHost, Memory.Allocate, Abort.Panic]:
-            groups: ChainTable = try grouped(state, cases, granted)
+            groups: CaseGroups = try grouped(state, cases, granted)
             all_wait(outcomes.ends)
             if all_pure_and_covered(state, cases, &groups, allowed) and swept_groups(state, cases, &groups, outcomes):
                 StopPlace{expert: Nobody, step: -1}
