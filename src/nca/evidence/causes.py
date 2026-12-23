@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from itertools import accumulate, product
 from math import exp, fsum, isclose, isfinite, log
 from types import MappingProxyType
+from typing import Any
 
 from nca import native
 from nca.evidence.experiments import expected_test_gain
@@ -429,6 +430,16 @@ class StructureBatch:
             codes = array("q", [self._codes[parent][value] for parent, value in zip(parents, values, strict=True)])
             for value, count in counts.items():
                 self._kernel.recall_learner(self._learner, self._columns[child], columns, codes, self._codes[child][value], count)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return vars(self) | {"_kernel": None, "_learner": bytes(self._kernel.save_learner(self._learner))}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state, _kernel=native.required("causal"))
+        try:
+            self._learner = self._kernel.open_learner(state["_learner"])
+        except self._kernel.CausalError as error:
+            raise ValueError("the saved structures are damaged") from error
 
     def encode(self, observations: Iterable[tuple[Row, Iterable[Variable]]]) -> array[int]:
         """Snapshot labeled rows for repeated learning without updating any counts.
