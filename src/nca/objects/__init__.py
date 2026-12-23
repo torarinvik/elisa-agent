@@ -26,15 +26,13 @@ references, as branch names point at commits.
 
 from __future__ import annotations
 
-import hashlib
-import json
-import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Union
 
-from nca.abi import App, Calls, Contract, Manifest, Module, Slot, Term, Var, format_type, parse_type
+from nca.abi import App, Calls, Contract, Manifest, Module, Slot, format_type, parse_type
+from nca.native import library_path, required
 from nca.objects import loaders
 
 Ref = str
@@ -42,55 +40,48 @@ Ref = str
 
 Json = Union[None, bool, int, float, str, list["Json"], dict[str, "Json"]]
 
-_CANONICAL_ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"),
-                                     ensure_ascii=False, allow_nan=False)
+_KINDS = str, int, float, bool, type(None), tuple, dict, list
+"""The types that a canonical value is made of, in the order in which the kernel knows them."""
+_REFUSED: Mapping[str, tuple[type[Exception], str]] = {
+    "Unsupported": (TypeError, "canonical encoding needs JSON values"),
+    "Infinite": (ValueError, "canonical encoding needs finite numbers"),
+    "Name": (ValueError, "canonical encoding needs string keys")}
 
 
 def canonical(value: Any) -> bytes:
     """The canonical encoding: JSON with sorted keys and no insignificant
     whitespace. Tuples encode as lists; non-finite floats are rejected."""
-    _check_canonical(value)
-    return _CANONICAL_ENCODER.encode(value).encode()
+    kernel = required("artifacts")
+    try:
+        return kernel.canonical(value, _KINDS)
+    except kernel.CanonicalObjectError as error:
+        kind, reason = _REFUSED[error.variant]
+        raise kind(reason) from None
 
 
-def _check_canonical(item: Any) -> None:
-    kind = type(item)
-    if kind is str or kind is int or kind is bool or item is None:
-        return
-    if isinstance(item, float):
-        if not math.isfinite(item):
-            raise ValueError("canonical encoding needs finite numbers")
-        if kind is float:
-            return
-    if kind is list or kind is tuple:
-        for child in item:
-            _check_canonical(child)
-        return
-    if kind is dict or isinstance(item, Mapping):
-        for key in item:
-            if not isinstance(key, str):
-                raise ValueError("canonical encoding needs string keys")
-        for child in item.values():
-            _check_canonical(child)
-    elif isinstance(item, (list, tuple)):
-        for child in item:
-            _check_canonical(child)
-    elif not isinstance(item, (str, int, float, bool)):
-        raise TypeError(f"cannot encode {kind.__name__}")
+def references(joined: bytes) -> list[Ref]:
+    """References of 71 characters each, one after another."""
+    text = joined.decode("ascii")
+    return [text[start:start + 71] for start in range(0, len(text), 71)]
+
+
+def reference_of(encoded: bytes) -> Ref:
+    """The reference of an object by its canonical encoding."""
+    return required("artifacts").reference_of(encoded).decode("ascii")
 
 
 def digest(value: Any) -> Ref:
     """The reference of ``value``'s canonical encoding."""
-    return "sha256:" + hashlib.sha256(canonical(value)).hexdigest()
+    return reference_of(canonical(value))
 
 
 def file_digest(path: Path) -> Ref:
     """The reference of a file's bytes, for weights."""
-    sha = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            sha.update(block)
-    return "sha256:" + sha.hexdigest()
+    kernel = required("artifacts")
+    try:
+        return "sha256:" + kernel.file_digest(library_path(path)).decode("ascii")
+    except kernel.PackageError as error:
+        raise OSError(f"{path}: cannot be read") from error
 
 
 def _slots_data(slots: Sequence[Slot]) -> list[Json]:
@@ -317,25 +308,17 @@ def object_from(data: Mapping[str, Any]) -> Object:
     raise ValueError(f"unknown object kind {kind!r}")
 
 
-def _constructors(term: Term, found: dict[Ref, int]) -> None:
-    if isinstance(term, Var):
-        return
-    if term.name.startswith("sha256:"):
-        if found.setdefault(term.name, len(term.args)) != len(term.args):
-            raise ValueError(f"constructor {term.name} is applied to different numbers of arguments")
-    for argument in term.args:
-        _constructors(argument, found)
-
-
 def constructors(contracts: Sequence[Contract]) -> dict[Ref, int]:
     """The constructor references ``contracts`` mention, with the number of
     arguments each is applied to."""
-    found: dict[Ref, int] = {}
-    for contract in contracts:
-        for type_id in (*contract.inputs, contract.output,
-                        *(t for inputs, output in contract.slots for t in (*inputs, output))):
-            _constructors(parse_type(type_id), found)
-    return found
+    types = [type_id for contract in contracts for type_id in (
+        *contract.inputs, contract.output, *(t for inputs, output in contract.slots for t in (*inputs, output)))]
+    kernel = required("artifacts")
+    try:
+        found = kernel.constructors(",".join(types).encode())
+    except kernel.PackageError as error:
+        raise ValueError("a constructor is applied to different numbers of arguments") from error
+    return dict(zip(references(found["references"]), found["arguments"], strict=True))
 
 
 def primitive(module: Any, entry: str, arguments: Mapping[str, Json] | None = None,
@@ -345,11 +328,4 @@ def primitive(module: Any, entry: str, arguments: Mapping[str, Json] | None = No
     return Primitive(module.manifest, entry, dict(arguments or {}), weights, size, dependencies,
                      getattr(module, "accounts_inside", False))
 
-from nca.objects.store import (
-    Store as Store,
-    Names as Names,
-    _ready as _ready,
-    _contracts as _contracts,
-    _requires as _requires,
-    _effects_cover as _effects_cover,
-)
+from nca.objects.store import Names as Names, Store as Store

@@ -122,20 +122,28 @@ module PackageStores:
                     error _: raise PackageStoreError.File
                 raise PackageStoreError.Conflict if not same
 
-        # The objects of a folder, in the order in which they can join: round by round those whose needs are met, by digest.
+        # The objects of a folder.
         def opened(folder: view[u8]) -> PackageStore error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
-            catch admitted(folder):
-                store: store
+            store: mutable PackageStore = empty()
+            _ = |store|
+                try add_folder(&store, folder)
+            store
+
+        # Adds the objects of a folder, in the order in which they can join: round by round those whose needs are met, by
+        # digest. They have to be complete without the store, which stays as it was where the folder is refused.
+        def add_folder(store: mutable PackageStore&, folder: view[u8]) -> void error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            catch add_admitted(store, folder):
+                _: pass
                 error reason: raise refusal(reason)
 
     private:
-        def admitted(folder: view[u8]) -> PackageStore error[PackageError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+        def add_admitted(store: mutable PackageStore&, folder: view[u8]) -> void error[PackageError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
             stored: StoredObjects = try ArtifactStore::read(HomeFiles::ended(folder)[:])
             order: darray[usize] =
                 objects: darray[ArtifactObject] = try ArtifactStore::objects(&stored)
                 try ArtifactStore::admitted(&stored, &objects)
-            for index in order |store: mutable PackageStore = empty()| -> store:
-                _ = try put_encoding(&store, ArtifactStore::encoding(&stored, index)) else raise PackageError.Refused
+            for index in order |store|:
+                _ = try put_encoding(store, ArtifactStore::encoding(&stored, index)) else raise PackageError.Refused
 
         def numbered(store: PackageStore&, digest: i64[4]) -> usize? can[Abort.Panic]:
             found: i64 = WordTables::find(&store.digests, digest[:])
