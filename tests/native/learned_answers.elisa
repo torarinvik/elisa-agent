@@ -175,6 +175,10 @@ module Descriptions:
                     state.numbers.extend(starts[:])
                 thresholds: darray[f64] = vector(numbers, reals, at)
                 state.numbers.extend(thresholds[:])
+            installed(catalog, arity)
+
+        # Installs an expert of the host's.
+        def installed(catalog: mutable CatalogState&, arity: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             nothing: EffectNumber[1] = [EffectNumber{number: 0}]
             catch Catalogs::add(catalog, arity, DeclaredEffects{known: true, effects: nothing[0:0]}, 1.0):
                 expert: true
@@ -220,6 +224,19 @@ module Answers:
                 return -2 if not learned(described, Descriptions::learned(numbers, reals, at, &described.state))
             0
 
+        # Adds the experts again, the learned ones as they are read back, so that this is tested too.
+        def read_back(described: DescribedExperts&, again: mutable LearnedParts&, catalog: mutable CatalogState&, hosted: i64, learned: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+            for number in 0..<hosted |catalog|:
+                return false if not Descriptions::installed(catalog, described.catalog.experts[number].arity)
+            for number in hosted..<hosted + learned |again, catalog|:
+                made: Learned = get LearnedExperts::made(&described.learned, ExpertNumber{number: number}) else return false
+                catch LearnedExperts::add(again, catalog, made, Price.Parts):
+                    expert:
+                        return false if expert.number != number
+                        continue
+                    error _: return false
+            true
+
         def learned(described: mutable DescribedExperts&, made: Learned) -> bool can[Memory.Allocate, Abort.Panic]:
             catch LearnedExperts::add(&described.learned, &described.catalog, made, Price.Parts):
                 expert: true
@@ -257,9 +274,12 @@ module Answers:
                     Reading{numbers: 4, reals: values}
                 added(&described, numbers, reals, &at)
             return refused if refused < 0
+            again: mutable LearnedParts = LearnedExperts::none()
+            catalog: mutable CatalogState = Catalogs::no_experts()
+            return -5 if not read_back(&described, &again, &catalog, numbers[0], numbers[1])
             made: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in lengths]
             ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in lengths]
-            calls[0] <- ran(&described.learned, &described.catalog, &described.state, described.given[:], ExpertNumber{number: numbers[0] + numbers[1] - 1}, numbers[3], made[:], ends[:])
+            calls[0] <- ran(&again, &catalog, &described.state, described.given[:], ExpertNumber{number: numbers[0] + numbers[1] - 1}, numbers[3], made[:], ends[:])
             return -4 if calls[0] != described.state.calls
             written(&described.state, made[:], ends[:], answers, lengths)
 

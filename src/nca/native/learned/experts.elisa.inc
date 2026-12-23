@@ -177,17 +177,26 @@ module LearnedExperts:
     public:
         def none() -> LearnedParts can[Memory.Allocate]:
             region memory(4096)
-            LearnedParts{memory: move memory, state: LearnedState{operations: [], tables: [], numbers: [], bases: []}}
+            LearnedParts{memory: move memory, state: LearnedState{made: [], places: NumberMaps::empty(), operations: [], tables: [], numbers: [], bases: []}}
 
         # Adds an expert made of others that the catalog has, or changes nothing where it is refused. It takes what its parts
         # take and may do what any of them may; where one does not say what it does, neither does it.
         def add(learned: mutable LearnedParts&, catalog: mutable CatalogState&, made: Learned, price: Price) -> ExpertNumber error[LearnedError] can[Memory.Allocate, Abort.Panic]:
             before: Extent = extent(&learned.state)
             catch composed(&learned.state, catalog, made, price):
-                number: number
+                number:
+                    NumberMaps::put(&learned.state.places, number.number, learned.state.made.count.i64())
+                    learned.state.made.push(made)
+                    number
                 error reason:
                     forget(&learned.state, before)
                     raise reason
+
+        # How an expert is made, or null for one that was not added here.
+        def made(learned: LearnedParts&, expert: ExpertNumber) -> Learned? can[Memory.Allocate, Abort.Panic]:
+            requires expert.number >= 0
+            place: i64 = NumberMaps::found(&learned.state.places, expert.number, -1)
+            learned.state.made[place] if place >= 0 else null
 
         # What the dearest way through an expert made of others would cost, and `overhead`: a price for `add`.
         def dearest(catalog: CatalogState&, made: Learned, overhead: f64) -> f64 error[LearnedError] can[Memory.Allocate, Abort.Panic]:

@@ -22,6 +22,9 @@ enum LearnedOperation:
     Products(dimension: usize, basis: usize)
 
 struct LearnedState:
+    # How each expert is made that was added, and its place here by its number.
+    made: mutable darray[Learned]
+    places: mutable NumberMap
     operations: mutable darray[LearnedOperation]
     tables: mutable darray[NumberMap]
     numbers: mutable darray[f64]
