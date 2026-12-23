@@ -181,8 +181,9 @@ module DispatchInterface:
             Allowance{calls: calls, funds: null if funds < 0.0 else funds}
 
         def reported(report: DispatchReport, numbers: mutable view[i64], cost: mutable view[f64]) -> i32 can[Abort.Panic]:
-            stop: DispatchStop = get report.stop else DispatchStop{end: CaseEnd.Answered, case: -1, expert: ExpertNumber{number: -1}, step: null}
-            told: i64[5] = [report.answered, report.calls, stop.case if stop.end == CaseEnd.Stopped else -1, stop.expert.number, get stop.step else -1]
+            told: i64[5] =
+                stop: DispatchStop = get report.stop else DispatchStop{end: CaseEnd.Answered, case: -1, expert: ExpertNumber{number: -1}, step: null}
+                [report.answered, report.calls, stop.case if stop.end == CaseEnd.Stopped else -1, stop.expert.number, get stop.step else -1]
             for place, number in told.enumerate() |numbers|:
                 numbers[place] <- number
             cost[0] <- report.cost

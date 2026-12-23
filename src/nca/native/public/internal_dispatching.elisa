@@ -1,8 +1,8 @@
 """
 Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
 
-Catalogs of experts and composites, running them over many cases, and the host for experts in libraries, as more than one
-public module needs them.
+The host for experts in libraries, as more than one public module needs it. Catalogs of composites and running them over many
+cases are public: `dispatching.elisa`.
 """
 include "./internal_experts.elisa"
 include "../runtime/port_host.elisa.inc"
