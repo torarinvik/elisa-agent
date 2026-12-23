@@ -9,7 +9,7 @@ The program has the concepts and what a hypothesis means, and handles `Concepts`
 """
 
 error ThinkingError:
-    # A count is out of range, or the budget is not a number from 0 on.
+    # A count or a number of the program's is out of range, or the budget is not a number from 0 on.
     Rule
     # The program can't go on.
     Stopped
@@ -19,7 +19,7 @@ error ThinkingError:
     Risk
     # An opinion has no chance, or not one for each hypothesis.
     Chances
-    # What an asking cost is not a finite number from 0 on.
+    # What an asking costs or may harm is not a finite number from 0 on.
     AskingCost
 
 # Something that could be done now, by a number of the program's: to put out an answer, or to ask for something first.

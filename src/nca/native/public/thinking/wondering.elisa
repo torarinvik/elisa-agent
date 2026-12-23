@@ -1,0 +1,235 @@
+"""
+Wondering: a concept (`steps.elisa`) that answers what a test would show, or asks to have another made first (THEORY §87.6).
+
+It holds hypotheses, which are rules that foretell the outcomes of tests, and what tests showed. A rule is refuted by the first
+test whose outcome it denies, and stays so. Asked about a test, the concept gives each outcome the share of the open rules
+that foretell it. Every other test that could be made is weighed against answering now, and where one is worth more, asking for
+it is one more hypothesis, with the chance one. Tests and outcomes are numbers of the program's from 0 on; what they mean, and
+which test is in question, are its own affair, asked through the effects `Wonders` and `TestPricing`.
+"""
+include "./steps.elisa"
+include "./pricing.elisa"
+include "../internal/wondering.elisa"
+
+# What came of a test that was asked for.
+enum TestAnswer:
+    # It was not made.
+    Unmade
+    # It was made and showed nothing. It is not asked for again.
+    Nothing
+    Showed(outcome: i64)
+
+# A rule, with the outcome that it foretells for each of its tests.
+struct ProposedRule:
+    tests: darray[i64]
+    outcomes: darray[i64]
+
+# What a step brings, before the concept takes it in.
+enum WonderEntry:
+    Shown(test: i64, outcome: i64)
+    # The rule at this place among those proposed.
+    Proposed(place: usize)
+
+effect Wonders:
+    # What came of the test that was asked for last.
+    def answer(test: i64) -> TestAnswer error[ThinkingError]
+    # The test whose outcome is wanted, or null where there is none.
+    def wanted() -> i64? error[ThinkingError]
+    # The tests that could be made now.
+    def tests() -> darray[i64] error[ThinkingError]
+    # Rules to go by from now on. Asked for where none is open. Those that a test shown denies are left out.
+    def proposals() -> darray[ProposedRule] error[ThinkingError]
+    # A program that keeps what is learned as it comes does it here. One that saves the concept does nothing.
+    def keep(entry: WonderEntry) -> void error[ThinkingError]
+
+struct WonderingRule:
+    # What it costs to ask the concept.
+    cost: f64 = 0.0
+    # How many opportunities to come knowledge is counted over, and the chance of harm above which no test is made.
+    opportunities: f64 = 1.0
+    risk_limit: f64 = 1.0
+
+struct Wondering:
+    rule: WonderingRule
+    hypotheses: mutable HypothesisBook
+    # The test asked for at the last step.
+    asked: mutable i64?
+    # The tests that showed another outcome than was kept for them, and those that are not asked for again.
+    changed: mutable darray[i64]
+    refused: mutable darray[i64]
+
+module Wonderings:
+    public:
+        def opened(rule: WonderingRule) -> Wondering error[ThinkingError] can[Memory.Allocate]:
+            raise ThinkingError.Rule if not (rule.opportunities >= 0.0) or not Thinking::between(rule.risk_limit)
+            raise ThinkingError.Cost if not (rule.cost >= 0.0)
+            Wondering{rule: rule, hypotheses: Hypotheses::opened(), asked: null, changed: [], refused: []}
+
+        # Takes in what a test showed. False where it showed another outcome before, which stays.
+        def show(wondering: mutable Wondering&, test: i64, outcome: i64) -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            catch Hypotheses::show(&wondering.hypotheses, test, outcome):
+                kept: kept == outcome
+                error _: raise ThinkingError.Rule
+
+        # Takes in a rule and gives its number, also where a test shown denies it.
+        def propose(wondering: mutable Wondering&, rule: ProposedRule) -> i64 error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            catch Hypotheses::propose(&wondering.hypotheses, rule.tests[:], rule.outcomes[:]):
+                number: number
+                error _: raise ThinkingError.Rule
+
+        # The outcome that a test showed, or null.
+        def shown(wondering: Wondering&, test: i64) -> i64? can[Abort.Panic]:
+            outcome: i64 = Hypotheses::shown_outcome(&wondering.hypotheses, test)
+            outcome if outcome >= 0 else null
+
+        # The rules that no test shown denies.
+        def open_rules(wondering: Wondering&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            Hypotheses::open_rules(&wondering.hypotheses)
+
+        # What the concept holds at a step, for `Concepts.opinion`. An answer is an outcome and an asking a test.
+        def think(wondering: mutable Wondering&) -> Opinion error[ThinkingError] can[Wonders, TestPricing, Memory.Allocate, Abort.Panic]:
+            try take_answer(wondering)
+            wanted: i64 = get (try Wonders.wanted()) else return Thinking::silent()
+            if shown(wondering, wanted) is outcome:
+                return Opinion{supposed: [Supposed{hypothesis: Hypothesis.Answer(outcome), chance: 1.0}]}
+            try take_proposals(wondering)
+            supposed: darray[Supposed] = foretold(wondering, wanted)
+            return Thinking::silent() if supposed.count == 0
+            try with_asking(wondering, wanted, supposed)
+
+    private:
+        def refuse(wondering: mutable Wondering&, test: i64) -> void error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            catch Hypotheses::refuse(&wondering.hypotheses, test):
+                _: wondering.refused.push(test)
+                error _: raise ThinkingError.Rule
+
+        # Takes in what came of the test that was asked for last, if one was.
+        def take_answer(wondering: mutable Wondering&) -> void error[ThinkingError] can[Wonders, Memory.Allocate, Abort.Panic]:
+            test: i64 = get wondering.asked else return
+            wondering.asked <- null
+            answer: TestAnswer = try Wonders.answer(test)
+            match answer:
+                TestAnswer.Unmade: return
+                TestAnswer.Nothing: try refuse(wondering, test)
+                TestAnswer.Showed(outcome): try take_outcome(wondering, test, outcome)
+
+        # A thing that shows another outcome than before is not what it was, and asking it again tells nothing.
+        def take_outcome(wondering: mutable Wondering&, test: i64, outcome: i64) -> void error[ThinkingError] can[Wonders, Memory.Allocate, Abort.Panic]:
+            if shown(wondering, test) == null:
+                try Wonders.keep(WonderEntry.Shown(test, outcome))
+            if not (try show(wondering, test, outcome)):
+                wondering.changed.push(test)
+                try refuse(wondering, test)
+
+        def denied(wondering: Wondering&, rule: ProposedRule&) -> bool error[ThinkingError] can[Abort.Panic]:
+            catch Hypotheses::denied(&wondering.hypotheses, rule.tests[:], rule.outcomes[:]):
+                denied: denied
+                error _: raise ThinkingError.Rule
+
+        # Has rules proposed where none is open.
+        def take_proposals(wondering: mutable Wondering&) -> void error[ThinkingError] can[Wonders, Memory.Allocate, Abort.Panic]:
+            return if open_rules(wondering).count > 0
+            for place, rule in (try Wonders.proposals()).enumerate() |wondering|:
+                continue if try denied(wondering, &rule)
+                try Wonders.keep(WonderEntry.Proposed(place))
+                _ = try propose(wondering, rule)
+
+        # The outcomes that the open rules foretell for a test, each with the share of them that do.
+        def foretold(wondering: Wondering&, test: i64) -> darray[Supposed] can[Memory.Allocate, Abort.Panic]:
+            told: darray[i64] = Hypotheses::foretell(&wondering.hypotheses, test)
+            [Supposed{hypothesis: Hypothesis.Answer(told[2 * place]), chance: share} for place, share in Hypotheses::shares(told[:]).enumerate()]
+
+        def refusal(reason: TestingError) -> ThinkingError:
+            match reason:
+                TestingError.Stopped: ThinkingError.Stopped
+                TestingError.Infinite: ThinkingError.AskingCost
+                TestingError.Unsound: ThinkingError.AskingCost
+
+        # The test worth more than an answer now, or null.
+        def worth_making(wondering: Wondering&, wanted: i64, now: f64) -> i64? error[ThinkingError] can[Wonders, TestPricing, Memory.Allocate, Abort.Panic]:
+            tests: darray[i64] = try Wonders.tests()
+            catch Testing::chosen(&wondering.hypotheses, wanted, tests[:], now, wondering.rule.opportunities, wondering.rule.risk_limit):
+                place: tests[place] if place >= 0 else null
+                error reason: raise refusal(reason)
+
+        # The answers, and beside them the asking for a test where one is worth more than the likeliest.
+        def with_asking(wondering: mutable Wondering&, wanted: i64, answers: mutable darray[Supposed]) -> Opinion error[ThinkingError] can[Wonders, TestPricing, Memory.Allocate, Abort.Panic]:
+            wondering.asked <-
+                now: f64 = (max(most, answer.chance) for answer in answers with most: f64 = 0.0)
+                try worth_making(wondering, wanted, now)
+            if wondering.asked is test:
+                answers <- answers.push(Supposed{hypothesis: Hypothesis.Asking(test), chance: 1.0})
+            Opinion{supposed: answers}
+
+"""
+A concept that wonders as bytes, to be kept and opened again: its rule, what tests showed, the rules proposed and the tests not
+to be asked for. A test that was asked for and not answered yet is not among them.
+"""
+module WonderingImages:
+    private:
+        # "WONDERS" with the format's number.
+        const Format: i64 = 0x01535245444E4F57
+
+        def rule_at(head: view[i64]) -> WonderingRule can[Abort.Panic]:
+            WonderingRule{cost: learner_number(head[1].u64()), opportunities: learner_number(head[2].u64()), risk_limit: learner_number(head[3].u64())}
+
+        # Shows the tests of an image again, and gives where its rules begin.
+        def with_tests(wondering: mutable Wondering&, body: view[u8], start: usize) -> usize error[ThinkingError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            place: mutable usize = start
+            _ = |wondering, place|
+                tests: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                outcomes: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                raise SavedLearnerError.Damaged if tests.count != outcomes.count
+                for at, test in tests.enumerate() |wondering|:
+                    raise SavedLearnerError.Damaged if not (try Wonderings::show(wondering, test, outcomes[at]))
+            place
+
+        def with_refusals(wondering: mutable Wondering&, body: view[u8], start: usize) -> usize error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            place: mutable usize = start
+            wondering.changed <- try LearnerBytes::numbers_at(body, &place)
+            wondering.refused <- try LearnerBytes::numbers_at(body, &place)
+            for test in wondering.refused.clone() |wondering|:
+                catch Hypotheses::refuse(&wondering.hypotheses, test):
+                    _: continue
+                    error _: raise SavedLearnerError.Damaged
+            place
+
+        def with_rules(wondering: mutable Wondering&, body: view[u8], start: usize, count: i64) -> usize error[ThinkingError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            for _ in 0..<count |wondering, place: usize = start| -> place:
+                tests: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                outcomes: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                _ = try Wonderings::propose(wondering, ProposedRule{tests: tests, outcomes: outcomes})
+
+        def read(image: view[u8]) -> Wondering error[ThinkingError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            body: view[u8] = LearnerBytes::body(image)
+            head, start =
+                place: mutable usize = 0
+                head: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                raise SavedLearnerError.Damaged if head.count != 5 or head[0] != Format or head[4] < 0
+                (head, place)
+            wondering: mutable Wondering = try Wonderings::opened(rule_at(head[:]))
+            _ = |wondering|
+                rules: usize =
+                    refusals: usize = try with_tests(&wondering, body, start)
+                    try with_refusals(&wondering, body, refusals)
+                raise SavedLearnerError.Damaged if (try with_rules(&wondering, body, rules, head[4])) != body.len
+            move wondering
+
+    public:
+        def saved(wondering: Wondering&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            book: HypothesisBook& = &wondering.hypotheses
+            rules: i64 = book.refuting.count.i64()
+            known: darray[u8] =
+                shown: darray[u8] =
+                    head: i64[5] = [Format, learner_number_bits(wondering.rule.cost).i64(), learner_number_bits(wondering.rule.opportunities).i64(), learner_number_bits(wondering.rule.risk_limit).i64(), rules]
+                    LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers([], head[:]), book.tests[:]), book.outcomes[:])
+                LearnerBytes::with_numbers(LearnerBytes::with_numbers(shown, wondering.changed[:]), wondering.refused[:])
+            for rule in 0..<rules |written: darray[u8] = known| -> LearnerBytes::sealed(written):
+                written <- LearnerBytes::with_numbers(LearnerBytes::with_numbers(written, Rows::row(&book.spoken, rule)), Rows::row(&book.foretold, rule))
+
+        # A concept from its bytes, or null where these are none or have changed.
+        def opened(image: view[u8]) -> Wondering? can[Memory.Allocate, Abort.Panic]:
+            catch read(image):
+                wondering: wondering
+                error _: null
