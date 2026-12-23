@@ -1273,7 +1273,7 @@ under later installations (Theorem 3.3), so it is found once.
 The search tries only what may lead to the goal. The closure of the inputs
 bounds what can be derived, also with polymorphic producers (Theorems 12.17
 to 12.20). For stable routes one pass over the modules gives the least
-prefix that may reach the goal, and the prefix returned has itself been
+prefix that may reach the goal (Theorem 12.23), and the prefix returned has itself been
 searched. A route may need a module that it does not use: the element types
 a map may run over and what a free variable may stand for can come from the
 contract of a later one.
@@ -1371,7 +1371,8 @@ little room, 20 a buffer of the wrong shape and 31 a folder that cannot be
 read.
 
 The proofs concern the search as a mathematical model: Theorems 2.4 to 2.10
-(instances and unification), 3.3 (stability), 12.17 to 12.20 (closures),
+(instances and unification), 3.3 (stability), 12.17 to 12.20 and 12.23 (closures and the
+shortest prefix),
 13.4 to 13.12 (cheapest and undominated plans, positions and error bounds),
 20.11 and 20.12 (gaps and repairs). That the Elisa code agrees with the model rests on tests: on random
 libraries [`test_route_planner.py`](tests/planner/test_route_planner.py),
@@ -1382,10 +1383,10 @@ frontiers, gaps and refusals with the reference, ties included.
 with a decoder of its own,
 [`planning.elisa`](tests/native/planning.elisa) plans in Elisa alone, and
 [`planner.c`](tests/interface/library/planner.c) runs the C functions without
-Python. The least prefix that may reach a goal follows from Theorems 12.17
-to 12.19 by an argument that has no Lean proof. Theorems 2.14 to 2.19, 13.13
-and those of §3.1 and §3.2 describe searches over a grounded library, which the
-code no longer has.
+Python. Theorem 12.23 bounds the shortest prefix from below; that the pass over
+the modules computes its set `Arrives` rests on the same tests. Theorems 2.14 to
+2.19, 13.13 and those of §3.1 and §3.2 describe searches over a grounded library,
+which the code no longer has.
 
 ### Composing evidence for search
 
@@ -3764,6 +3765,7 @@ correctness of interactions between mechanisms.
 | [12.20](theory/foundations/12-lazy-loading-and-scalable-discovery.md) | `HTyped.seq_source` | `Eliminators` |
 | [12.21](theory/foundations/12-lazy-loading-and-scalable-discovery.md) | `planDepth_eq` | `DepthPruning` |
 | [12.22](theory/foundations/12-lazy-loading-and-scalable-discovery.md) | `derivable_within` | `DepthPruning` |
+| [12.23](theory/foundations/12-lazy-loading-and-scalable-discovery.md) | `HTyped.arrives`, `HTypedArgs.arrives`, `goal_arrives`, `Arrives.mono`, `goal_arrives_later` | `Arrivals` |
 | [13.1](theory/foundations/13-efficiency.md) | `Plan.cost_le_pow` | `Cost` |
 | [13.2](theory/foundations/13-efficiency.md) | `Plan.cost_linear` | `Cost` |
 | [13.3](theory/foundations/13-efficiency.md) | `route_cost_append` | `Cost` |

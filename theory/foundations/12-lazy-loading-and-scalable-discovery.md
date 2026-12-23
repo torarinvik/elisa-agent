@@ -147,6 +147,35 @@ can produce enter at the first depth, which is never too deep; contracts
 whose output is a bare variable contribute types the rounds do not bound,
 and their presence disables depth pruning.
 
+**A lower bound on the shortest prefix.** The search for the smallest `k` with
+which a goal `g` has a plan can start at a bound found without planning. Call
+`g` and the variable-free, non-sequence inputs of the contracts with
+variable-free outputs the types *of interest*. Let `Arrives k` be the least
+set that contains `avail` and, for each of the first `k` contracts `c`,
+
+- `c.output`, if it has no variable and all variable-free, non-sequence inputs
+  of `c` are in the set;
+- every type of interest with the outermost constructor and arity of
+  `c.output`, if that has variables and is a constructor application;
+- every type of interest, if `c.output` is a bare variable.
+
+| Theorem | Statement |
+|---|---|
+| 12.23 | if `g` is no sequence type and has a plan with the first `k` contracts, then `g ∈ Arrives k` |
+
+By induction on the plan, every type of interest it derives that is no
+sequence type is in `Arrives k`. A given type is available. An instance of a
+contract with variables in its output gives a type of the same outermost
+constructor, or any type, and that suffices without its inputs. An instance
+of another contract gives its output unchanged and takes its variable-free
+inputs unchanged. These are of interest, so they are in the set by induction.
+Slots and inputs with variables are ignored, which only enlarges the set.
+
+`Arrives k` grows with `k`. If `k₀` is the least `k` with `g ∈ Arrives k`,
+then no shorter prefix has a plan. One pass over the library finds `k₀`: the
+contracts join in order, and each arriving type is told once to those that
+need it. The bound need not be attained, so the search goes on from `k₀`.
+
 within a byte budget; serving a route with working set `R` moves it to some
 `S' ⊇ R` at cost `bytes(S' \ S)`.
 
