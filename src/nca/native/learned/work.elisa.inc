@@ -98,16 +98,23 @@ module LearnedWorks:
                 _: null
 
     public:
-        # For `ExpertHost.work`: writes what the operation makes of each case, and says how many cases it has done.
-        def work(learned: LearnedParts&, operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[LearnedHost, Memory.Allocate, Abort.Panic]:
+        # What `work` does, for a handler that holds what was learned.
+        def done(state: LearnedState&, operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[LearnedHost, Memory.Allocate, Abort.Panic]:
             requires answers.len.i64() == cases.count
             for case in 0..<cases.count |numbers: darray[f64] = []|:
-                answers[case] <- get made(&learned.state, learned.state.operations[operation.number], cases.values[case * cases.arity:(case + 1) * cases.arity], &numbers) else return case
+                answers[case] <- get made(state, state.operations[operation.number], cases.values[case * cases.arity:(case + 1) * cases.arity], &numbers) else return case
             cases.count
+
+        def chosen(state: LearnedState&, operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64 can[LearnedHost, Abort.Panic]:
+            requires choices.len.i64() == cases.count and cases.arity == 1
+            for case in 0..<cases.count:
+                choices[case] <- get way(state, state.operations[operation.number], cases.values[case]) else return case
+            cases.count
+
+        # For `ExpertHost.work`: writes what the operation makes of each case, and says how many cases it has done.
+        def work(learned: LearnedParts&, operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            done(&learned.state, operation, cases, answers)
 
         # The same for `ExpertHost.choose`.
         def choose(learned: LearnedParts&, operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64 can[LearnedHost, Abort.Panic]:
-            requires choices.len.i64() == cases.count and cases.arity == 1
-            for case in 0..<cases.count:
-                choices[case] <- get way(&learned.state, learned.state.operations[operation.number], cases.values[case]) else return case
-            cases.count
+            chosen(&learned.state, operation, cases, choices)

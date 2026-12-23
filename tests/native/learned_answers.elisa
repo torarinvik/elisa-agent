@@ -1,0 +1,266 @@
+"""
+Learned experts that a test describes in numbers, run over cases. Values are vectors, and equal vectors are equal values.
+"""
+include "../../src/nca/native/learned/experts.elisa.inc"
+
+# An expert of the host's. The number at each place is a start and how many of the given numbers are above a threshold.
+struct CountingExpert:
+    # Where its starts stand in `HostState.numbers`, with as many thresholds after them.
+    first: usize
+    width: usize
+
+struct HostState:
+    values: mutable darray[darray[f64]]
+    keys: mutable darray[darray[f64]]
+    experts: mutable darray[CountingExpert]
+    numbers: mutable darray[f64]
+    calls: mutable i64
+
+# What is not read yet of a description.
+struct Reading:
+    numbers: mutable usize
+    reals: mutable usize
+
+module Hosts:
+    public:
+        def kept(state: mutable HostState&, numbers: view[f64]) -> ValueNumber can[Memory.Allocate]:
+            state.values.push(numbers.clone())
+            ValueNumber{number: state.values.count.i64() - 1}
+
+        def equal(left: view[f64], right: view[f64]) -> bool can[Abort.Panic]:
+            left.len == right.len and (all place in 0..<left.len where left[place] == right[place])
+
+        def key_of(state: HostState&, numbers: view[f64]) -> ValueKey? can[Abort.Panic]:
+            for place, key in state.keys.enumerate() |found: ValueKey? = null| -> found:
+                if equal(key[:], numbers):
+                    found <- ValueKey{number: place}
+                    break
+
+        def entered(state: mutable HostState&, numbers: view[f64]) -> ValueKey can[Memory.Allocate, Abort.Panic]:
+            if key_of(state, numbers) is key:
+                key
+            else:
+                state.keys.push(numbers.clone())
+                ValueKey{number: state.keys.count - 1}
+
+        def answer(state: mutable HostState&, expert: ExpertNumber, given: view[ValueNumber]) -> ValueNumber can[Memory.Allocate, Abort.Panic]:
+            state.calls <- state.calls + 1
+            made: darray[f64] =
+                counting: CountingExpert = state.experts[expert.number]
+                seen: darray[f64] = [number for value in given for number in state.values[value.number]]
+                [state.numbers[counting.first + place] + above(seen[:], state.numbers[counting.first + counting.width + place]) for place in 0..<counting.width]
+            kept(state, made[:])
+
+        def above(numbers: view[f64], threshold: f64) -> f64:
+            (count + (1.0 if number > threshold else 0.0) for number in numbers with count: f64 = 0.0)
+
+handler static VectorHost(state: mutable HostState&) for LearnedHost:
+    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
+        for case in 0..<cases.count:
+            answers[case] <- Hosts::answer(state, expert, cases.values[case * cases.arity:(case + 1) * cases.arity])
+        cases.count
+
+    def key(value: ValueNumber) -> ValueKey?:
+        Hosts::key_of(state, state.values[value.number][:])
+
+    def labelled(key: ValueKey) -> ValueNumber?:
+        Hosts::kept(state, state.keys[key.number].clone()[:])
+
+    def read(value: ValueNumber, numbers: mutable darray[f64]&) -> usize?:
+        numbers.extend(state.values[value.number][:])
+        state.values[value.number].count
+
+    def number(made: f64) -> ValueNumber?:
+        single: f64[1] = [made]
+        Hosts::kept(state, single[:])
+
+    def vector(made: view[f64]) -> ValueNumber?:
+        Hosts::kept(state, made)
+
+    def code(made: usize) -> ValueNumber?:
+        single: f64[1] = [made.f64()]
+        Hosts::kept(state, single[:])
+
+    def pair(left: ValueNumber, right: ValueNumber) -> ValueNumber?:
+        both: mutable darray[f64] = state.values[left.number].clone()
+        both.extend(state.values[right.number].clone()[:])
+        Hosts::kept(state, both[:])
+
+handler static PartsAndWork(learned: LearnedState&, state: mutable HostState&) for ExpertHost:
+    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
+        can LearnedHost with VectorHost(state):
+            return LearnedHost.run(expert, cases, answers, asks)
+
+    def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64:
+        can LearnedHost with VectorHost(state):
+            return LearnedWorks::done(learned, operation, cases, answers)
+
+    def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64:
+        can LearnedHost with VectorHost(state):
+            return LearnedWorks::chosen(learned, operation, cases, choices)
+
+module Descriptions:
+    private:
+        def number(numbers: view[i64], at: mutable Reading&) -> i64 can[Abort.Panic]:
+            at.numbers <- at.numbers + 1
+            numbers[at.numbers - 1]
+
+        def count(numbers: view[i64], at: mutable Reading&) -> usize can[Abort.Panic]:
+            number(numbers, at).usize()
+
+        def expert(numbers: view[i64], at: mutable Reading&) -> ExpertNumber can[Abort.Panic]:
+            ExpertNumber{number: number(numbers, at)}
+
+        # As many reals as the next number says.
+        def vector(numbers: view[i64], reals: view[f64], at: mutable Reading&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            length: usize = count(numbers, at)
+            at.reals <- at.reals + length
+            reals[at.reals - length:at.reals].clone()
+
+        def key(numbers: view[i64], reals: view[f64], at: mutable Reading&, state: mutable HostState&) -> ValueKey can[Memory.Allocate, Abort.Panic]:
+            read: darray[f64] = vector(numbers, reals, at)
+            Hosts::entered(state, read[:])
+
+        def labels(numbers: view[i64], reals: view[f64], at: mutable Reading&, state: mutable HostState&) -> darray[Keyed[ValueKey]] can[Memory.Allocate, Abort.Panic]:
+            for _ in 0..<count(numbers, at) |labels: darray[Keyed[ValueKey]] = [], at, state| -> labels:
+                read: ValueKey = key(numbers, reals, at, state)
+                labels.push(Keyed[ValueKey]{key: read, target: key(numbers, reals, at, state)})
+
+        def work(numbers: view[i64], reals: view[f64], at: mutable Reading&, state: mutable HostState&) -> LearnedWork can[Memory.Allocate, Abort.Panic]:
+            kind: i64 = number(numbers, at)
+            if kind == 0:
+                read: darray[Keyed[ValueKey]] = labels(numbers, reals, at, state)
+                LearnedWork.Table(read, key(numbers, reals, at, state))
+            elif kind == 1:
+                dimension: usize = count(numbers, at)
+                degree: usize = count(numbers, at)
+                LearnedWork.Products(dimension, degree, count(numbers, at))
+            elif kind == 2:
+                LearnedWork.Projection(vector(numbers, reals, at))
+            elif kind == 3:
+                LearnedWork.Cuts(vector(numbers, reals, at))
+            else:
+                dimension: usize = count(numbers, at)
+                LearnedWork.Nearest(dimension, vector(numbers, reals, at))
+
+        def answer(numbers: view[i64], reals: view[f64], at: mutable Reading&, state: mutable HostState&) -> NodeAnswer can[Memory.Allocate, Abort.Panic]:
+            if number(numbers, at) == 0:
+                NodeAnswer.Label(key(numbers, reals, at, state))
+            else:
+                NodeAnswer.Code(count(numbers, at))
+
+        def node(numbers: view[i64], reals: view[f64], at: mutable Reading&, state: mutable HostState&) -> DecisionNode can[Memory.Allocate, Abort.Panic]:
+            feature: i64 = number(numbers, at)
+            said: NodeAnswer = answer(numbers, reals, at, state)
+            if feature < 0:
+                DecisionNode.Gives(said)
+            else:
+                children: darray[Keyed[usize]] =
+                    for _ in 0..<count(numbers, at) |children: darray[Keyed[usize]] = [], at, state| -> children:
+                        read: ValueKey = key(numbers, reals, at, state)
+                        children.push(Keyed[usize]{key: read, target: count(numbers, at)})
+                DecisionNode.Asks(feature.usize(), said, children)
+
+        def experts(numbers: view[i64], at: mutable Reading&) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            for _ in 0..<count(numbers, at) |experts: darray[ExpertNumber] = [], at| -> experts:
+                experts.push(expert(numbers, at))
+
+    public:
+        def hosted(numbers: view[i64], reals: view[f64], at: mutable Reading&, state: mutable HostState&, catalog: mutable CatalogState&) -> bool can[Memory.Allocate, Abort.Panic]:
+            arity: i64 = number(numbers, at)
+            _ = |at, state|
+                _ = |at, state|
+                    starts: darray[f64] = vector(numbers, reals, at)
+                    state.experts.push(CountingExpert{first: state.numbers.count, width: starts.count})
+                    state.numbers.extend(starts[:])
+                thresholds: darray[f64] = vector(numbers, reals, at)
+                state.numbers.extend(thresholds[:])
+            nothing: EffectNumber[1] = [EffectNumber{number: 0}]
+            catch Catalogs::add(catalog, arity, DeclaredEffects{known: true, effects: nothing[0:0]}, 1.0):
+                expert: true
+                error _: false
+
+        def learned(numbers: view[i64], reals: view[f64], at: mutable Reading&, state: mutable HostState&) -> Learned can[Memory.Allocate, Abort.Panic]:
+            kind: i64 = number(numbers, at)
+            if kind == 5:
+                features: darray[ExpertNumber] = experts(numbers, at)
+                nodes: darray[DecisionNode] =
+                    for _ in 0..<count(numbers, at) |nodes: darray[DecisionNode] = [], at, state| -> nodes:
+                        nodes.push(node(numbers, reals, at, state))
+                return Learned.Tree(features, nodes)
+            first: ExpertNumber = expert(numbers, at)
+            return Learned.Measured(first, work(numbers, reals, at, state)) if kind == 1
+            second: ExpertNumber = expert(numbers, at)
+            if kind == 0:
+                Learned.Decoded(first, second)
+            elif kind == 2:
+                Learned.Joint(first, second)
+            elif kind == 3:
+                Learned.Corrected(first, second, labels(numbers, reals, at, state))
+            else:
+                regions: darray[Keyed[ExpertNumber]] =
+                    for _ in 0..<count(numbers, at) |regions: darray[Keyed[ExpertNumber]] = [], at, state| -> regions:
+                        read: ValueKey = key(numbers, reals, at, state)
+                        regions.push(Keyed[ExpertNumber]{key: read, target: expert(numbers, at)})
+                Learned.Regional(first, second, regions)
+
+struct DescribedExperts:
+    state: mutable HostState
+    catalog: mutable CatalogState
+    learned: mutable LearnedParts
+    given: mutable darray[ValueNumber]
+
+module Answers:
+    private:
+        # Adds the experts of a description, or says what was refused.
+        def added(described: mutable DescribedExperts&, numbers: view[i64], reals: view[f64], at: mutable Reading&) -> i64 can[Memory.Allocate, Abort.Panic]:
+            for _ in 0..<numbers[0] |described, at|:
+                return -1 if not Descriptions::hosted(numbers, reals, at, &described.state, &described.catalog)
+            for _ in 0..<numbers[1] |described, at|:
+                return -2 if not learned(described, Descriptions::learned(numbers, reals, at, &described.state))
+            0
+
+        def learned(described: mutable DescribedExperts&, made: Learned) -> bool can[Memory.Allocate, Abort.Panic]:
+            catch LearnedExperts::add(&described.learned, &described.catalog, made, Price.Parts):
+                expert: true
+                error _: false
+
+        # Runs an expert, and says how often it asked for one of the host's, or less than nought where it was refused.
+        def ran(learned: LearnedParts&, catalog: CatalogState&, state: mutable HostState&, given: view[ValueNumber], expert: ExpertNumber, arity: i64, made: mutable view[ValueNumber], ends: mutable view[CaseEnd]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            nothing: EffectNumber[1] = [EffectNumber{number: 0}]
+            can ExpertHost with PartsAndWork(&learned.state, state):
+                catch Dispatch::run(catalog, catalog.revision, expert, DeclaredEffects{known: true, effects: nothing[0:0]}, Allowance{calls: 1000000000, funds: 0.0, limited: false}, CaseTable{values: given, arity: arity, count: made.len.i64()}, made, ends):
+                    report: return report.calls
+                    error _: return -3
+
+        # Writes the numbers of the answers one after another, and how many each has.
+        def written(state: HostState&, made: view[ValueNumber], ends: view[CaseEnd], answers: mutable view[f64], lengths: mutable view[i64]) -> i64 can[Abort.Panic]:
+            for case, answer in made.enumerate() |answers, lengths, first: usize = 0, answered: i64 = 0| -> answered:
+                continue if ends[case] != CaseEnd.Answered
+                lengths[case] <- state.values[answer.number].count.i64()
+                for place, said in state.values[answer.number].enumerate() |answers|:
+                    answers[first + place] <- said
+                first <- first + state.values[answer.number].count
+                answered <- answered + 1
+
+    public:
+        # Runs the last expert that `numbers` and `reals` describe on every case: how many experts the host has and how many are
+        # learned, how many cases there are and how many values each has, these values, then the experts. Gives how many cases
+        # were answered, or less than nought where something was refused.
+        def told(numbers: view[i64], reals: view[f64], answers: mutable view[f64], lengths: mutable view[i64], calls: mutable i64&) -> i64 can[Memory.Allocate, Abort.Panic]:
+            described: mutable DescribedExperts = DescribedExperts{state: HostState{values: [], keys: [], experts: [], numbers: [], calls: 0}, catalog: Catalogs::no_experts(), learned: LearnedExperts::none(), given: []}
+            refused: i64 = |described|
+                at: mutable Reading = |described|
+                    values: usize = (numbers[2] * numbers[3]).usize()
+                    for place in 0..<values |described|:
+                        described.given.push(Hosts::kept(&described.state, reals[place:place + 1]))
+                    Reading{numbers: 4, reals: values}
+                added(&described, numbers, reals, &at)
+            return refused if refused < 0
+            made: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in lengths]
+            ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in lengths]
+            calls[0] <- ran(&described.learned, &described.catalog, &described.state, described.given[:], ExpertNumber{number: numbers[0] + numbers[1] - 1}, numbers[3], made[:], ends[:])
+            return -4 if calls[0] != described.state.calls
+            written(&described.state, made[:], ends[:], answers, lengths)
+
+export fn learned_answers(numbers: view[i64], reals: view[f64], answers: mutable view[f64], lengths: mutable view[i64], calls: mutable i64&) -> i64 = Answers::told
