@@ -14,12 +14,12 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from groups_reference import GroupsReference
+from working_reference import WorkingMemoryReference
 import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
 from nca.memory import Codec, Groups, Guarded, IndexedStore, MemoryFull, MemoryRecord, Recent, Store, StoreConflict, Use, WorkingMemory
-from nca.memory.working_reference import WorkingMemoryReference
 
 pytestmark = pytest.mark.skipif(native.load("working_memory") is None, reason="needs the working memory's kernel")
 JSON = Codec(lambda item: json.dumps(item).encode(), json.loads)

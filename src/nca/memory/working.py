@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from operator import index
 from threading import RLock
-from typing import TYPE_CHECKING, TypeVar, cast, overload
+from typing import TypeVar, cast, overload
 
 from nca import native
 from nca.memory.backend import MemoryBackend
@@ -34,9 +34,6 @@ from nca.memory.keeping import Access, Ahead, Guarded, Keeping, Recent, Use
 from nca.memory.records import MemoryRecord
 from nca.memory.replay import ResidencyReport, _Policy
 from nca.objects import Ref
-
-if TYPE_CHECKING:
-    from nca.memory.store import Store as SQLiteStore
 
 Result = TypeVar("Result")
 _NATIVE = native.load("working_memory")
@@ -186,17 +183,14 @@ class WorkingMemory:
     is read. Each time entries are moved out, the share ``spare`` of the budget is freed beyond it, so that a
     rule that is dear to ask is asked less often. A kernel holds the memory's state and
     decides what stays, and calls back the rules and codecs of the host; what is written to a channel without a
-    codec stays Python's object. On an SQLite store this makes a ``WorkingMemoryReference``.
+    codec stays Python's object.
     """
 
     def __new__(cls, *_: object, store: object = None, **__: object) -> WorkingMemory:
-        if cls is WorkingMemory and not (store is None or isinstance(store, Store | IndexedStore)):
-            from nca.memory.working_reference import WorkingMemoryReference
-            return super().__new__(WorkingMemoryReference)
         native.required("working_memory")
         return super().__new__(cls)
 
-    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | SQLiteStore | IndexedStore | None = None,
+    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | IndexedStore | None = None,
                  codecs: Mapping[str, Codec] | None = None, resident_bytes: int | None = None,
                  resident_entries: int | None = None, log: int = 0, keeping: Keeping | None = None, ahead: Ahead | None = None,
                  spare: float = 0.0) -> None:

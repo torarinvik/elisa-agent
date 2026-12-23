@@ -23,6 +23,10 @@ error RootError:
     Refused
     # A record of a history is not written as its writers write.
     Unreadable
+    # The file is a store of the earlier format, an SQLite database, which is to be imported.
+    EarlierFormat
+    # A store of the earlier format does not say how far its positions had come, or what was said of that is too low.
+    NeedsCursor
 
 struct StoreRoot:
     store: u64

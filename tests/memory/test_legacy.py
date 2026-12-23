@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from sqlite_store import SqliteStore
+
 from nca import native
 from nca.effects import effect_scope, expert_scope
 from nca.memory import ChannelBatch, ChannelWrite, IndexedStore, MemoryRecord, StoreConflict
-from nca.memory.store import Store
 from nca.memory.indexed import PageChange, PageReceipt
 from nca.memory.legacy import import_sqlite, import_sqlite_runner
 
@@ -21,7 +22,7 @@ def source(tmp_path: Path) -> Path:
     if native.load("indexed_pages") is None:
         pytest.skip("requires native indexed pages")
     path = tmp_path / "source?#"
-    original = Store(path, capacity_bytes=10000)
+    original = SqliteStore(path, capacity_bytes=10000)
     original.write([("a", 2, b"", b""), ("a", 4, b"value", None)], 6)
     original.pin("a", 2, True)
     records = original.records(channel="b", read_effect="read", write_effect="write")
@@ -36,10 +37,9 @@ def source(tmp_path: Path) -> Path:
 def test_import_v4(source: Path, tmp_path: Path) -> None:
     before = source.read_bytes()
     output = tmp_path / "native"
-    workspace = tmp_path / "private"
-    result = import_sqlite(source, output, workspace=workspace, batch_pages=3)
+    result = import_sqlite(source, output, batch_pages=3)
     assert result["entries"] == 11 and result["clock"] == 6
-    assert result == import_sqlite(source, output, workspace=workspace, batch_pages=1)
+    assert result == import_sqlite(source, output, batch_pages=1)
     assert source.read_bytes() == before
     store = IndexedStore(output)
 
@@ -62,10 +62,9 @@ def test_import_v4(source: Path, tmp_path: Path) -> None:
 
 
 def test_resume_after_commit(source: Path, tmp_path: Path) -> None:
-    workspace = tmp_path / "private"
     target = tmp_path / "output"
     whole = IndexedStore(tmp_path / "whole")
-    done = import_sqlite(source, tmp_path / "whole", workspace=tmp_path / "first")
+    done = import_sqlite(source, tmp_path / "whole")
 
     def copied(channel: int, address: int) -> PageChange:
         ends, data = array("q", [0]), bytearray(200)
@@ -73,8 +72,7 @@ def test_resume_after_commit(source: Path, tmp_path: Path) -> None:
         return dict(channel=channel, address=address, bytes=bytes(data[:ends[0]]))
 
     # An attempt that ended after its first four pages.
-    workspace.mkdir(mode=0o700)
-    stage = IndexedStore(workspace / "snapshot")
+    stage = IndexedStore(tmp_path / "output.importing")
     started = stage.create(done["store"], 1, [copied(0, 0)], clock=done["clock"])
     stage.update(started, 2, [copied(0, 1), copied(1, 2), copied(1, 4), copied(2, 2)])
     partial = stage.inspect()
@@ -82,14 +80,15 @@ def test_resume_after_commit(source: Path, tmp_path: Path) -> None:
     with sqlite3.connect(source) as db:
         db.execute("UPDATE entries SET pinned=0 WHERE channel='a'")
     with pytest.raises(StoreConflict):
-        import_sqlite(source, target, workspace=workspace)
+        import_sqlite(source, target)
     assert not target.exists() and stage.inspect() == partial
     with db:
         db.execute("UPDATE entries SET pinned=1 WHERE channel='a' AND address=2")
     db.close()
-    result = import_sqlite(source, target, workspace=workspace, batch_pages=2)
-    assert result["store"] == partial["store"]
+    result = import_sqlite(source, target, batch_pages=2)
+    assert result["store"] == partial["store"] and result["entries"] == done["entries"]
     assert result["generation"] == partial["generation"] + 3
+    assert not (tmp_path / "output.importing").exists()
 
 
 @pytest.mark.parametrize("damage", [
@@ -104,48 +103,52 @@ def test_reject_damaged_source(source: Path, tmp_path: Path, damage: str) -> Non
         db.execute(damage)
     db.close()
     target = tmp_path / "native"
+    before = source.read_bytes()
     with pytest.raises(ValueError):
-        import_sqlite(source, target, workspace=tmp_path / "private")
-    assert not target.exists()
+        import_sqlite(source, target)
+    assert source.read_bytes() == before
+    assert not target.exists() and not (tmp_path / "native.importing").exists()
 
 
 def test_existing_destination_and_budget(source: Path, tmp_path: Path) -> None:
-    workspace = tmp_path / "private"
     target = tmp_path / "native"
     with pytest.raises(BufferError):
-        import_sqlite(source, target, workspace=workspace, directory_bytes=455)
-    assert not workspace.exists() and not target.exists()
+        import_sqlite(source, target, directory_bytes=455)
+    assert not (tmp_path / "native.importing").exists() and not target.exists()
     IndexedStore(target).create(1, 1, [], clock=6)
     before = target.read_bytes()
     with pytest.raises(StoreConflict):
-        import_sqlite(source, target, workspace=workspace)
+        import_sqlite(source, target)
     assert target.read_bytes() == before
 
 
 def test_reserved_paths(source: Path, tmp_path: Path) -> None:
-    workspace = tmp_path / "private"
-    for target in (source, Path(str(source) + "-wal"), workspace / "snapshot"):
-        with pytest.raises(ValueError, match="separate"):
-            import_sqlite(source, target, workspace=workspace)
-    assert not workspace.exists()
+    before = source.read_bytes()
+    link = tmp_path / "link"
+    link.symlink_to(source)
+    for origin in (source, link):
+        for ending in ("", "-wal", "-shm", "-journal"):
+            with pytest.raises(StoreConflict):
+                import_sqlite(origin, Path(str(source) + ending))
+    assert source.read_bytes() == before and sorted(tmp_path.iterdir()) == sorted((source, link))
 
 
 def test_empty_snapshot(tmp_path: Path) -> None:
     empty = tmp_path / "empty"
-    Store(empty, capacity_bytes=0).close()
-    receipt = import_sqlite(empty, tmp_path / "target", workspace=tmp_path / "private")
+    SqliteStore(empty, capacity_bytes=0).close()
+    receipt = import_sqlite(empty, tmp_path / "target")
     assert receipt["entries"] == 1 and receipt["clock"] == 0
 
 
 def test_native_channel_queries(source: Path, tmp_path: Path) -> None:
     name = "μ\x00"
-    original = Store(source, capacity_bytes=10000)
+    original = SqliteStore(source, capacity_bytes=10000)
     try:
         original.write([(name, i, bytes([i]) * i, b"k" if i % 2 else None)
                         for i in range(70)], 70)
         original.pin(name, 5, True)
         target = tmp_path / "native"
-        receipt = import_sqlite(source, target, workspace=tmp_path / "private")
+        receipt = import_sqlite(source, target)
         store = IndexedStore(target)
         for channel in (name, "a", "b", "unknown"):
             for first, last in ((0, 90), (4, 7), (7, 7), (5, 1), (90, 100)):
@@ -173,7 +176,7 @@ def test_native_channel_queries(source: Path, tmp_path: Path) -> None:
 
 def test_native_channel_rejects_missing_metadata(source: Path, tmp_path: Path) -> None:
     output = tmp_path / "native"
-    receipt = import_sqlite(source, output, workspace=tmp_path / "private")
+    receipt = import_sqlite(source, output)
     store = IndexedStore(output)
     store.update(receipt, 900, [dict(channel=2, address=4, expire_before=True, bytes=b"\0")])
     with pytest.raises(ValueError, match="damaged"):
@@ -182,7 +185,7 @@ def test_native_channel_rejects_missing_metadata(source: Path, tmp_path: Path) -
 
 def test_channel_payload_integrity_boundary(source: Path, tmp_path: Path) -> None:
     output = tmp_path / "native"
-    import_sqlite(source, output, workspace=tmp_path / "private")
+    import_sqlite(source, output)
     data = output.read_bytes()
     assert data.count(b"value") == 1
     output.write_bytes(data.replace(b"value", b"fault"))
@@ -196,11 +199,11 @@ def test_channel_payload_integrity_boundary(source: Path, tmp_path: Path) -> Non
 
 def test_extend_imported_channels(source: Path, tmp_path: Path) -> None:
     output = tmp_path / "native"
-    receipt = import_sqlite(source, output, workspace=tmp_path / "private")
+    receipt = import_sqlite(source, output)
     store = IndexedStore(output)
     with pytest.raises(StoreConflict):
         store.write_channel(receipt, 91, 7, "b", [dict(address=9, bytes=b"x", key=b"")])
-    original = Store(source, capacity_bytes=10000)
+    original = SqliteStore(source, capacity_bytes=10000)
     try:
         for step, name in enumerate(("a", "μ", "a", "μ"), 7):
             rows: list[ChannelWrite] = [
@@ -223,8 +226,8 @@ def test_extend_imported_channels(source: Path, tmp_path: Path) -> None:
 
 def test_native_retention_matches_sqlite(source: Path, tmp_path: Path) -> None:
     target = tmp_path / "native"
-    receipt = import_sqlite(source, target, workspace=tmp_path / "private")
-    original = Store(source, capacity_bytes=10000)
+    receipt = import_sqlite(source, target)
+    original = SqliteStore(source, capacity_bytes=10000)
     try:
         store = IndexedStore(target)
         changes: list[ChannelWrite] = [
@@ -266,10 +269,10 @@ def page_cursor(store: IndexedStore, channel: int) -> int:
 
 def test_multi_channel_frames_match_reopened_sqlite(source: Path, tmp_path: Path) -> None:
     path = tmp_path / "frames"
-    receipt = import_sqlite(source, path, workspace=tmp_path / "private")
+    receipt = import_sqlite(source, path)
     names = ("a", "μ", "z", "late")
     for clock in range(7, 33):
-        original = Store(source, capacity_bytes=10000)
+        original = SqliteStore(source, capacity_bytes=10000)
         try:
             batches: list[ChannelBatch] = []
             rows: list[tuple[str, int, bytes, bytes | None]] = []
@@ -303,7 +306,7 @@ def test_multi_channel_frames_match_reopened_sqlite(source: Path, tmp_path: Path
 
 def test_imported_records_keep_high_water_mark(source: Path, tmp_path: Path) -> None:
     target = tmp_path / "records"
-    receipt = import_sqlite(source, target, workspace=tmp_path / "private")
+    receipt = import_sqlite(source, target)
     store = IndexedStore(target)
     records = store.records(channel="b", read_effect="read", write_effect="write")
     assert store.inspect() == receipt
@@ -318,9 +321,9 @@ def test_imported_records_keep_high_water_mark(source: Path, tmp_path: Path) -> 
 
 def test_supersession_matches_sqlite_across_reopen(source: Path, tmp_path: Path) -> None:
     target = tmp_path / "records"
-    import_sqlite(source, target, workspace=tmp_path / "private")
+    import_sqlite(source, target)
     for step in range(6):
-        legacy = Store(source, capacity_bytes=10000)
+        legacy = SqliteStore(source, capacity_bytes=10000)
         try:
             indexed = IndexedStore(target)
             with expert_scope(frozenset({"read", "write"})):
@@ -348,7 +351,7 @@ def test_supersession_matches_sqlite_across_reopen(source: Path, tmp_path: Path)
 @pytest.mark.parametrize("invalid", ["key", "pin", "unexpected", "missing-checkpoint"])
 def test_runner_rejects_lossy_layout_before_staging(tmp_path: Path, invalid: str) -> None:
     source = tmp_path / "runner.db"
-    store = Store(source, capacity_bytes=10000)
+    store = SqliteStore(source, capacity_bytes=10000)
     try:
         store.write([("configuration", 0, b"config", b"" if invalid == "key" else None)],
                     int(invalid == "missing-checkpoint"))
@@ -376,7 +379,7 @@ def test_runner_channels_keep_their_numbers(tmp_path: Path, live: bool) -> None:
     assert tool is not None
     source, target = tmp_path / "runner.db", tmp_path / "output"
     checkpoint = b"NCAS\x02\0\0\0" + bytes(20)
-    store = Store(source, capacity_bytes=10000)
+    store = SqliteStore(source, capacity_bytes=10000)
     store.write([("configuration", 0, b"config", None), ("batches", 3, b"batch", None), ("results", 1, b"", None)], 0)
     store.write([("learned", 2, checkpoint, None)], 2)
     if not live:
