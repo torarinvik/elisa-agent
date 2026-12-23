@@ -239,7 +239,7 @@ def test_failed_process_cannot_pass_with_compliant_samples(monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize("extra", [
-    ["--with", "episodes:solve:1"],
+    ["--with", "episodes:infer_goals_into:1"],
     ["--with", "episodes:sample:1", "--with", "adaptive:sample:1"],
 ])
 def test_entry_names_must_be_unique_across_kernels(extra: list[str]) -> None:
@@ -307,7 +307,8 @@ def test_every_other_form_names_a_native_control() -> None:
         "learning.acquisition:polynomial_graph_rows", "learning.acquisition:polynomial_graph_callbacks",
         "learning.acquisition:polynomial_snapshots", "learning.acquisition:centered_projection",
         "residency:fresh", "residency:labeled", "page_journal:mixed_records",
-        "planning:fresh_watching", "planning:changing_watching", "planning:all_subsets",
+        "planning:fresh_watching", "planning:changing_watching",
+        "planning:decoded_installation", "grounding.scopes:batched",
         "adaptive:visits", "causal:queries", "causal:learning",
         "horizon:decisions", "branching:stochastic_policies",
     }
@@ -326,7 +327,7 @@ def test_every_other_form_names_a_native_control() -> None:
     ("causal:graph_search", "causal:graph_search", "causal:graph_installation", "causal", "generate_learner"),
     ("causal:learning", "causal:learning", "causal:encoded_posterior", "causal", "learn_structures"),
     ("planning:fresh_watching", "planning:fresh_watching", "planning:reachable_watching", "goal_model", "reachable"),
-    ("competing producers, one request", "planning:competing", "planning:competing_batch", "planning", "ordered_solve"),
+    ("planning, one request", "planning:single", "planning:batched", "planner", "prices"),
 ])
 def test_comparison_requires_matching_native_operation(
         selector: str, single: str, batch: str, kernel: str, entry: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -486,7 +487,6 @@ def test_milestone_fails_closed_on_incomplete_or_failed_child(
 
 
 @pytest.mark.parametrize(("provider", "expected"), [
-    ("planning:mapped_risk", ("pack_risk_rates",)),
     ("planning:changing_forecasts", ("encode_queries",)),
     ("planning:changing_watching", ("encode_observations",)),
     ("planning:fresh_watching", ("discover_observations", "goal_values", "encode_observations")),

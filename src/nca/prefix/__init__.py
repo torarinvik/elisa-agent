@@ -25,10 +25,10 @@ import torch
 
 from nca.abi import Manifest
 from nca.decoding import Banded, CertifiedSplit, Split, decode, parse
-from nca.ladder import Decision, RankedReading, _lower_sum, allocate_risk
+from nca.ladder import Decision, _lower_sum, allocate_risk
 from nca.native import load
 from nca.partition import PartitionCursor
-from nca.priors import ArityPrior, format_prior, risk_from_partition
+from nca.priors import ArityPrior, format_prior, format_sequence_risk, risk_from_partition
 from nca.shares import _combine_shares, _detection_floors, _markov_shares, _pair_shares
 
 _NATIVE = load("decoding")
@@ -71,7 +71,7 @@ class CorrectionState:
     answer_cursor: Split | None = None
     answer_readings: np.ndarray | None = None
     answer_arities: tuple[int, ...] | None = None
-    cursor: Split | None = None
+    cursor: Split | CertifiedSplit | None = None
     normalizer_valid: bool = False
     risk_band: CertifiedSplit | None = None
     prior_log_probs: np.ndarray | None = None
@@ -132,6 +132,12 @@ class CorrectionState:
             self.partition_cursor = PartitionCursor(prior)
         chosen, other = self.partition_cursor.partition(rows, tuple(arities))
         return None if chosen == -math.inf and other == -math.inf else risk_from_partition(chosen, other)
+
+    def format_risk(self, order: tuple[int, ...], rows: np.ndarray, arities: Sequence[int]) -> float | None:
+        """The chance that ``arities`` are wrong among all terms, kept between steps for arities 0, 1 and 2."""
+        if order == (0, 1, 2):
+            return self.partition_risk(format_prior(len(rows)), rows, arities)
+        return format_sequence_risk(rows, order, arities)
 
 
 class PrefixEvaluator:
@@ -229,10 +235,14 @@ class PrefixEvaluator:
         if not self.decode:
             return most_likely(readings, vocabulary)
         if state is None or self.prior is not None:
+            prior = (None if self.prior is None else
+                     _prior if _prior is not None else self._arity_prior(len(readings)))
+            if self.prior is None or prior is not None:
+                classes = _read_at_once(readings, vocabulary, prior)
+                if classes is not None:
+                    return [vocabulary.symbols[c] for c in classes] or most_likely(readings, vocabulary)
             masses = arity_masses(readings, vocabulary)
             with np.errstate(divide="ignore"):
-                prior = (None if self.prior is None else
-                         _prior if _prior is not None else self._arity_prior(len(readings)))
                 if self.prior is None:
                     decoded = decode(np.log(masses), vocabulary.order)
                     arities = None if decoded is None else decoded.arities
@@ -273,21 +283,15 @@ class PrefixEvaluator:
             arities = state.answer_arities
         symbols = vocabulary.symbols
         native = getattr(_NATIVE, "grouped_argmax", None)
-        if len(readings) and all(isinstance(row, RankedReading) for row in readings):
-            if native is not None:
-                scores = np.asarray([row.weights for row in readings], dtype=np.float64)
-                chosen = native(scores.reshape(-1), vocabulary.class_arities,
-                                np.asarray(arities, dtype=np.int64))
-                return [symbols[c] for c in chosen]
-            return [symbols[row.top(vocabulary.group(a))] for row, a in zip(readings, arities)]
+        ranks = _ranks(readings)
         if native is not None:
-            scores = (state.answer_readings if state is not None else
+            scores = (ranks if ranks is not None else state.answer_readings if state is not None else
                       np.asarray(readings, dtype=np.float64))
             assert scores is not None
             chosen = native(scores.reshape(-1), vocabulary.class_arities,
                             np.asarray(arities, dtype=np.int64))
             return [symbols[c] for c in chosen]
-        return [symbols[max(vocabulary.group(a), key=r.__getitem__)]
+        return [symbols[max(vocabulary.group(a), key=(r if ranks is None else r.weights).__getitem__)]
                 for r, a in zip(readings, arities)]
 
     def _banded_arities(self, readings: Sequence[Sequence[float]],
@@ -402,13 +406,18 @@ class PrefixEvaluator:
         if state is None:
             prior = (None if self.prior is None else
                      _prior if _prior is not None else self._arity_prior(n))
-            posterior = (decode(log_probs, order) if self.prior is None else
-                         None if prior is None else prior.decode(log_probs))
-            if posterior is None:
+            if self.prior is not None and prior is None:
                 return None
-            sequence_risk = posterior.risk(log_probs, order, arities)
-            priorities = [max(0.0, 1.0 - posterior.marginals[k, order.index(a)])
-                          for k, a in enumerate(arities)]
+            shares = _account_at_once(log_probs, order, prior, arities)
+            if shares is None:
+                posterior = decode(log_probs, order) if prior is None else prior.decode(log_probs)
+                if posterior is None:
+                    return None
+                shares = allocate_risk(posterior.risk(log_probs, order, arities),
+                                       [max(0.0, 1.0 - posterior.marginals[k, order.index(a)])
+                                        for k, a in enumerate(arities)])
+            if not shares:
+                return None
         elif self.prior is not None:
             prior = _prior if _prior is not None else self._arity_prior(n)
             if prior is None:
@@ -434,8 +443,7 @@ class PrefixEvaluator:
                 if self.band_slack is None:
                     state.cursor = Split(log_probs, order)
                 else:
-                    state.risk_band = CertifiedSplit(log_probs, order, self.band_slack)
-                    state.cursor = state.risk_band.split
+                    state.cursor = state.risk_band = CertifiedSplit(log_probs, order, self.band_slack)
             state.changed = _changed_rows(state.cursor.log_probs, log_probs)
             if state.risk_band is not None:
                 for k in state.changed:
@@ -444,15 +452,15 @@ class PrefixEvaluator:
                 if (not state.changed and state.risk_band.log_upper is None
                         and state.risk_band.normalizer() is None):
                     return None
-                state.cursor = state.risk_band.split
                 sequence_risk = state.risk_band.sequence_risk(arities)
                 if sequence_risk == 0.0:
-                    recovered = state.partition_risk(format_prior(n), log_probs, arities)
+                    recovered = state.format_risk(order, log_probs, arities)
                     if recovered is None:
                         return None
                     sequence_risk = recovered
             else:
                 scored = None
+                assert isinstance(state.cursor, Split)
                 if state.changed:
                     state.normalizer_valid = False
                 for k in state.changed:
@@ -467,7 +475,7 @@ class PrefixEvaluator:
                                               _prior=_prior)
                     state.normalizer_valid = True
                 sequence_risk = state.cached_risk(
-                    None, arities, lambda: state.partition_risk(format_prior(n), log_probs, arities))
+                    None, arities, lambda: state.format_risk(order, log_probs, arities))
                 if sequence_risk is None:
                     return None
             if state.priorities is None or state.steps >= math.isqrt(n):
@@ -479,7 +487,8 @@ class PrefixEvaluator:
                 state.steps = 0
             priorities = state.priorities
             state.steps += len(state.changed)
-        shares = allocate_risk(sequence_risk, priorities)
+        if state is not None:
+            shares = allocate_risk(sequence_risk, priorities)
         if state is None:
             within = [risk(k, vocabulary.group(a)) for k, a in enumerate(arities)]
         else:
@@ -553,6 +562,12 @@ class PrefixEvaluator:
 
 from nca.prefix.vocabulary import (
     RankedVocabulary as RankedVocabulary,
+    _ranks as _ranks,
     most_likely as most_likely,
     arity_masses as arity_masses,
+)
+
+from nca.prefix.whole import (
+    _account_at_once as _account_at_once,
+    _read_at_once as _read_at_once,
 )

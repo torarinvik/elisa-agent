@@ -16,21 +16,19 @@ decision ever admits an update whose loss rate on an affected route exceeds
 
 from __future__ import annotations
 
-import math
 import random
 from array import array
 from copy import deepcopy
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import count
 
 from nca.evidence import Issuers, trusted
 from nca.memory import MemoryBackend, MemoryRecord
-from nca.native import load
 from nca.objects import Attestation, Ref
-from nca.retention import baselines
+from nca.retention import _Baseline, _validated_baselines, reference
 from nca.stats import family_audit_alpha
 
-_LOG_UPPER = getattr(load("stats"), "negative_log_upper", None)
 
 
 def decision_level(confidence: float, index: int) -> float:
@@ -49,14 +47,9 @@ def required_cases(tolerance: float, level: float) -> int:
     """
     if not 0 < tolerance < 1 or not 0 < level < 1:
         raise ValueError("tolerance and level must lie in (0, 1)")
-    need = (_LOG_UPPER(level) if _LOG_UPPER is not None
-            else math.nextafter(-math.log(level), math.inf))
-    numerator, denominator = need.as_integer_ratio()
-    # Zero losses in m cases miss at most (1 - ε) ^ m, so the rate is -log(1 - ε), rounded down.
-    rate = max(tolerance, math.nextafter(-math.log1p(-tolerance), 0.0))
-    epsilon, scale = rate.as_integer_ratio()
-    top, bottom = numerator * scale, denominator * epsilon
-    return max(1, (top + bottom - 1) // bottom)
+    cases = reference.kernel().required_cases(tolerance, level)
+    # A count that binary64 does not hold is still a count.
+    return cases if cases > 0 else reference.required_cases(tolerance, level)
 
 
 @dataclass(frozen=True)
@@ -104,23 +97,18 @@ class SampledGate:
         self._memory, self._issuers, self._max_cases = memory, issuers, max_cases
         if type(max_cases) is not int or max_cases < 0:
             raise ValueError("case budget must be a nonnegative integer")
-        self._live_cases = 0
-        episodes = load("episodes")
-        self._sample_order = episodes.sample_order if episodes is not None else None
-        stream = random.Random(seed)
-        self._random = stream if episodes is None else None
-        self._state = array("I", stream.getstate()[1]) if episodes is not None else array("I")
-        self._pools: dict[str, list[tuple[Ref, str]]] = {}
-        self._cursors: dict[str, int] = {}
-        # A withdrawn draw is no longer in the pool, but it cannot be
-        # made fresh again by re-admitting the same retained evaluation.
-        self._retired: dict[str, set[Ref]] = {}
-        self._decisions = 0
+        # Pools hold numbers for routes and records, whose names are kept here.
+        self._routes: dict[str, int] = {}
+        self._numbers: dict[Ref, int] = {}
+        self._references: dict[int, Ref] = {}
+        self._next, self._room = count(), 1024
+        self._kernel = reference.kernel()
+        self._kept = self._kernel.open_pools(tolerance, confidence, max_cases, array("I", random.Random(seed).getstate()[1]))
         self.add(retained)
 
     def add(self, retained: Sequence[Attestation]) -> None:
         """Append unseen trusted cases, shuffled, behind each route's cursor."""
-        self._admit(baselines(retained, self._issuers, max_cases=self._max_cases))
+        self._admit(_validated_baselines(retained, self._issuers, max_cases=self._max_cases))
 
     def bind_add(self, retained: Sequence[Attestation]) -> Callable[[], None]:
         """Bind a fixed evidence snapshot for repeated admission after withdrawal.
@@ -129,7 +117,7 @@ class SampledGate:
         call. Changes to the source claims require a new binding.
         """
         snapshot = tuple(deepcopy(item) for item in retained)
-        validated = baselines(snapshot, self._issuers, max_cases=self._max_cases)
+        validated = _validated_baselines(snapshot, self._issuers, max_cases=self._max_cases)
 
         def admit() -> None:
             if not all(trusted(item, self._issuers) for item in snapshot):
@@ -138,60 +126,55 @@ class SampledGate:
 
         return admit
 
-    def _admit(self, validated: dict[str, dict[Ref, str]]) -> None:
-        # Reject the whole batch before advancing the seeded shuffle.
-        pending = {}
-        total = self._live_cases
+    def _admit(self, validated: dict[str, _Baseline]) -> None:
+        named = dict(self._routes)
+        routes, ends, numbers, right = array("q"), array("q"), array("q"), bytearray()
         for identity, baseline in validated.items():
-            known = dict(self._pools.get(identity, ()))
-            retired = self._retired.get(identity)
-            fresh = []
-            for reference, bit in baseline.items():
-                if reference in known:
-                    if known[reference] != bit:
-                        raise ValueError("trusted retained outcomes disagree")
-                elif not retired or reference not in retired:
-                    fresh.append((reference, bit))
-            total += len(fresh)
-            if total > self._max_cases:
-                raise ValueError("retained replay exceeds case budget")
-            pending[identity] = fresh
-        for identity, fresh in pending.items():
-            pool = self._pools.setdefault(identity, [])
-            if len(fresh) < 2:
-                pool.extend(fresh)
-            elif self._sample_order is not None:
-                order = array("q", [0]) * len(fresh)
-                if not self._sample_order(self._state, order):
-                    raise RuntimeError("invalid native sample stream")
-                pool.extend(map(fresh.__getitem__, order))
-            else:
-                assert self._random is not None
-                self._random.shuffle(fresh)
-                pool.extend(fresh)
-            self._cursors.setdefault(identity, 0)
-        self._live_cases = total
+            routes.append(named.setdefault(identity, len(named)))
+            numbers.extend(map(self._number, baseline.references))
+            right += baseline.right
+            ends.append(len(numbers))
+        try:
+            self._kernel.admit(self._kept, routes, ends, numbers, right)
+        except self._kernel.PoolError as error:
+            raise ValueError("trusted retained outcomes disagree" if error.variant == "Disagree"
+                             else "retained replay exceeds case budget") from None
+        self._routes = named
+
+    def _number(self, reference: Ref) -> int:
+        number = self._numbers.get(reference)
+        if number is None:
+            number = self._numbers[reference] = next(self._next)
+            self._references[number] = reference
+        return number
+
+    def _cases(self, identity: str, first: int, many: int) -> tuple[Ref, ...]:
+        """Some of a route's records, in pool order."""
+        numbers = self._kernel.pool_cases(self._kept, self._routes.get(identity, -1), first, many)
+        return tuple(map(self._references.__getitem__, numbers))
+
+    def _sizes(self, identity: str) -> tuple[int, int]:
+        """How many cases of a route were drawn, and how many not."""
+        drawn, unused = self._kernel.pool_sizes(self._kept, self._routes.get(identity, -1))
+        return max(drawn, 0), max(unused, 0)
 
     def knows(self, identity: str) -> bool:
         """Whether trusted retained cases were ever added for ``identity``."""
-        return identity in self._pools
+        return identity in self._routes
 
     @property
     def identities(self) -> tuple[str, ...]:
-        return tuple(self._pools)
+        return tuple(self._routes)
 
     def drawn(self, identity: str) -> tuple[Ref, ...]:
         """Cases of ``identity`` already drawn, in draw order: no decision will
         use them again, so they are the first candidates for eviction."""
-        return tuple(reference for reference, _ in
-                     self._pools.get(identity, ())[:self._cursors.get(identity, 0)])
+        return self._cases(identity, 0, self._sizes(identity)[0])
 
     def record_refs(self, *, drawn: bool) -> Iterator[Ref]:
         """Yield record references in route and pool order for eviction."""
-        for identity, pool in self._pools.items():
-            cursor = self._cursors[identity]
-            for reference, _ in (pool[:cursor] if drawn else pool[cursor:]):
-                yield reference
+        for identity in self._routes:
+            yield from self.drawn(identity) if drawn else self._cases(identity, *self._sizes(identity))
 
     def withdraw_records(self, references: frozenset[Ref]) -> dict[str, int]:
         return self.withdraw(references)
@@ -201,33 +184,23 @@ class SampledGate:
         the unused cases each route lost. Later draws come only from what
         remains unused (``NCA.withdraw_fresh``), so fewer cases can mean
         refusals for insufficient evidence, never acceptance without it."""
-        gone = frozenset(references)
-        lost: dict[str, int] = {}
-        for identity, pool in self._pools.items():
-            cursor = self._cursors[identity]
-            drawn = []
-            for case in pool[:cursor]:
-                if case[0] in gone:
-                    self._retired.setdefault(identity, set()).add(case[0])
-                else:
-                    drawn.append(case)
-            unused = [case for case in pool[cursor:] if case[0] not in gone]
-            if len(drawn) + len(unused) != len(pool):
-                if len(unused) != len(pool) - cursor:
-                    lost[identity] = len(pool) - cursor - len(unused)
-                self._live_cases -= len(pool) - len(drawn) - len(unused)
-                self._pools[identity] = drawn + unused
-                self._cursors[identity] = len(drawn)
-        return lost
+        lost = array("q", bytes(8 * len(self._routes)))
+        gone = array("q", [self._numbers[reference] for reference in references if reference in self._numbers])
+        self._kernel.withdraw(self._kept, gone, lost)
+        if len(self._references) > self._room:
+            # Forget the names that no pool mentions, each time as many again have come.
+            self._references = {number: self._references[number] for number in self._kernel.pool_numbers(self._kept)}
+            self._numbers = {reference: number for number, reference in self._references.items()}
+            self._room = 2 * len(self._references) + 1024
+        return {identity: many for identity, many in zip(self._routes, lost, strict=True) if many}
 
     def unused(self, identity: str) -> frozenset[Ref]:
         """Cases of ``identity`` no decision has drawn yet; proposals must not
         be trained on them (``NCA.allocate_skips_drawn``)."""
-        pool = self._pools.get(identity, ())
-        return frozenset(reference for reference, _ in pool[self._cursors.get(identity, 0):])
+        return frozenset(self._cases(identity, *self._sizes(identity)))
 
     def remaining(self, identity: str) -> int:
-        return len(self._pools.get(identity, ())) - self._cursors.get(identity, 0)
+        return self._sizes(identity)[1]
 
     def decide(self, identities: Sequence[str],
                loss: Callable[[str, MemoryRecord, bool], bool]) -> SampledDecision:
@@ -243,27 +216,26 @@ class SampledGate:
         affected = tuple(dict.fromkeys(identities))
         if not affected:
             return SampledDecision(None, 0, ())
-        index = self._decisions
-        cases = required_cases(self.tolerance,
-                               family_audit_alpha(decision_level(self.confidence, index),
-                                                  len(affected)))
-        short = tuple(identity for identity in affected if self.remaining(identity) < cases)
-        if short:
-            return SampledDecision(None, cases, (), short)
-        self._decisions += 1
+        try:
+            found = self._kernel.draw(self._kept, array("q", [self._routes.get(identity, -1) for identity in affected]))
+        except self._kernel.PoolError:
+            raise ValueError("no number of cases is known to show so small a loss rate") from None
+        cases = found["cases"]
+        if found["decision"] < 0:
+            return SampledDecision(None, cases, (),
+                                   tuple(identity for identity in affected if self.remaining(identity) < cases))
         drawn = {}
-        for identity in affected:
-            start = self._cursors[identity]
-            drawn[identity] = self._pools[identity][start:start + cases]
-            self._cursors[identity] = start + cases
+        for identity, route in ((identity, self._routes[identity]) for identity in affected):
+            start = self._sizes(identity)[0] - cases
+            drawn[identity] = (self._cases(identity, start, cases),
+                               self._kernel.pool_marks(self._kept, route, start, cases))
         routes = []
-        for identity in affected:
+        for identity, (records, right) in drawn.items():
             losses = 0
-            for reference, bit in drawn[identity]:
-                lost = loss(identity, self._memory.get(reference), bit == "1")
+            for record, bit in zip(records, right, strict=True):
+                lost = loss(identity, self._memory.get(record), bool(bit))
                 if type(lost) is not bool:
                     raise TypeError("sampled loss must be a boolean")
                 losses += lost
-            routes.append(SampledRoute(identity, tuple(ref for ref, _ in drawn[identity]),
-                                       losses))
-        return SampledDecision(index, cases, tuple(routes))
+            routes.append(SampledRoute(identity, records, losses))
+        return SampledDecision(found["decision"], cases, tuple(routes))

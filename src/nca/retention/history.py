@@ -11,16 +11,44 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict
 from fractions import Fraction
 
 from nca.abi import Contract, TypeId
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.memory.indexed_records import _HistoryEvent
+from nca.native import required
 from nca.objects import Ref, canonical
 from nca.retention.screening import ScreenResult
+
+
+class _Refusals(Mapping[bytes, Ref]):
+    """The records of the refusals used last, at most a stated number, the one used longest ago first."""
+
+    def __init__(self, most: int) -> None:
+        self._kernel = required("indexed_pages")
+        self.kept = self._kernel.open_refusals(most)
+
+    def note(self, key: bytes, reference: Ref) -> None:
+        self._kernel.note_refusal(self.kept, key, reference.encode("ascii"))
+
+    def use(self, key: bytes, present: bool) -> bool:
+        """Count a known refusal as used, or forget one whose record is gone, and say whether it stands."""
+        (self._kernel.use_refusal if present else self._kernel.drop_refusal)(self.kept, key)
+        return present
+
+    def __getitem__(self, key: bytes) -> Ref:
+        found = bytes(self._kernel.refusal_record(self.kept, key))
+        if not found:
+            raise KeyError(key)
+        return found.decode("ascii")
+
+    def __iter__(self) -> Iterator[bytes]:
+        return map(bytes, self._kernel.refusal_keys(self.kept))
+
+    def __len__(self) -> int:
+        return len(self._kernel.refusal_keys(self.kept))
 
 
 class AcquisitionHistory:
@@ -46,7 +74,7 @@ class AcquisitionHistory:
         self.type_id, self.producer, self.entries = type_id, producer, entries
         self._cursor = 0
         self._compatibility_reads = 0
-        self._index: OrderedDict[bytes, Ref] = OrderedDict()
+        self._index = _Refusals(entries)
 
     def key(self, contract: Contract, tolerance: float, confidence: float,
             screening: Fraction | None) -> bytes:
@@ -54,16 +82,10 @@ class AcquisitionHistory:
                           "tolerance": float(tolerance).hex(),
                           "confidence": float(confidence).hex(), "screening": str(screening)})
 
-    def _index_refusal(self, key: bytes, reference: Ref) -> None:
-        self._index[key] = reference
-        self._index.move_to_end(key)
-        while len(self._index) > self.entries:
-            self._index.popitem(last=False)
-
     def _read_payload(self, reference: Ref, payload: bytes) -> None:
         data = json.loads(payload)
         if data.get("kind") == "refusal":
-            self._index_refusal(bytes.fromhex(data["key"]), reference)
+            self._index.note(bytes.fromhex(data["key"]), reference)
 
     def _consume_history_events(self, events: Sequence[_HistoryEvent]) -> None:
         for event in events:
@@ -74,25 +96,10 @@ class AcquisitionHistory:
                     self._compatibility_reads += 1
                     self._read_payload(reference, event["value"])
                 else:
-                    self._index_refusal(event["value"], reference)
+                    self._index.note(event["value"], reference)
 
-    def _refresh_index(self, key: bytes) -> bool | None:
-        """Return a verified answer for an unchanged index, or None to check the updated index."""
-        if isinstance(self.memory, IndexedRecords):
-            cached = self._index.get(key)
-            if cached is None:
-                events = self.memory._history_events(self.type_id, self.producer, after=self._cursor, limit=self.entries)
-            else:
-                events, retained = self.memory._refresh_history(
-                    self.type_id, self.producer, cached, after=self._cursor, limit=self.entries)
-                if not events:
-                    if retained:
-                        self._index.move_to_end(key)
-                    else:
-                        del self._index[key]
-                    return retained
-            self._consume_history_events(events)
-            return None
+    def _scan(self) -> None:
+        """Read the next page of a memory that has no index of its own."""
         for position, reference in self.memory.scan(after=self._cursor, limit=self.entries):
             self._cursor = position
             try:
@@ -101,12 +108,11 @@ class AcquisitionHistory:
                 continue
             if record.type_id == self.type_id and record.producer == self.producer:
                 self._read_payload(reference, record.payload)
-        return None
 
     def refused(self, key: bytes) -> bool:
-        retained = self._refresh_index(key)
-        if retained is not None:
-            return retained
+        if isinstance(self.memory, IndexedRecords):
+            return self.refused_many((key,))[0]
+        self._scan()
         return self._cached_refusal(key)
 
     def _cached_refusal(self, key: bytes) -> bool:
@@ -116,34 +122,25 @@ class AcquisitionHistory:
         try:
             self.memory.get(cached)
         except KeyError:
-            del self._index[key]
-            return False
-        self._index.move_to_end(key)
-        return True
+            return self._index.use(key, False)
+        return self._index.use(key, True)
 
     def refused_many(self, keys: Sequence[bytes]) -> tuple[bool, ...]:
         """Refresh one history page, then verify the requested keys together when current."""
-        requested = tuple(keys)
-        if requested and isinstance(self.memory, IndexedRecords):
-            events, retained = self.memory._refresh_history_batch(
-                self.type_id, self.producer, tuple(self._index.get(key, "") for key in requested),
-                after=self._cursor, limit=self.entries)
-            if events:
-                self._consume_history_events(events)
-                checked = self.memory._retained_at_cursor(
-                    tuple(self._index.get(key, "") for key in requested), after=self._cursor)
-                if checked is None:
-                    # The first key has already consumed its page. Later keys
-                    # each advance at their own position in the request.
-                    return (self._cached_refusal(requested[0]), *(self.refused(key) for key in requested[1:]))
-                retained = checked
-            for key, present in zip(requested, retained, strict=True):
-                if present:
-                    self._index.move_to_end(key)
-                else:
-                    self._index.pop(key, None)
-            return tuple(map(bool, retained))
-        return tuple(self.refused(key) for key in requested)
+        requested, memory, kept = tuple(keys), self.memory, self._index.kept
+        if not requested or not isinstance(memory, IndexedRecords):
+            return tuple(map(self.refused, requested))
+        step, answers = memory._refresh_refusals(kept, self.type_id, self.producer, requested,
+                                                 after=self._cursor, limit=self.entries)
+        self._cursor, current = step["position"], answers if step["answered"] else None
+        if step["foreign"]:
+            self._consume_history_events(memory._history_events(self.type_id, self.producer, after=self._cursor,
+                                                                limit=self.entries))
+            current = memory._standing_refusals(kept, requested, after=self._cursor)
+        if current is None:
+            # The first key has already consumed its page. Later keys each advance at their own position in the request.
+            return (self._cached_refusal(requested[0]), *map(self.refused, requested[1:]))
+        return tuple(map(bool, current))
 
     def reserve(self, key: bytes) -> tuple[int, Ref]:
         """Commit before sampling: a crash consumes, rather than reuses, a level."""
@@ -160,5 +157,5 @@ class AcquisitionHistory:
                              "level": str(result.level)})
         reference = self.memory.append(MemoryRecord(
             self.type_id, payload, self.producer, 0.0, parents=(ticket,)))
-        self._index_refusal(key, reference)
+        self._index.note(key, reference)
         return reference

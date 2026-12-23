@@ -1840,19 +1840,20 @@ problems with the same trained controller and verified use of the extra state.
 ### 24.1 Runtime responsibilities
 
 The target runtime must work directly from Elisa without CPython. Elisa owns
-persistent state, recurring control flow, expert dispatch, planning, replay
-and learning. Shared learning algorithms use public native Elisa Learn
-interfaces. Lean specifies semantics and proves invariants under explicit
-assumptions. Differential tests connect reference behavior to the executable
-implementation.
+persistent state, all control flow, expert dispatch, planning, replay and
+learning, and also what runs once or seldom: configuration, package discovery
+and installation, command line tools, inspection and visualization. Shared
+learning algorithms use public native Elisa Learn interfaces. Lean specifies
+semantics and proves invariants under explicit assumptions. Differential tests
+connect reference behavior to the executable implementation.
 
-Python provides public APIs, configuration, package discovery, experiments,
-visualization, debugging and lightweight orchestration. For each sustained
-workload the project requires at most 1% of agent CPU time in Python,
-including recurring preparation, conversion and callbacks. Check the actual
-backend, time across threads, allocations and language crossings. A missing
-native path or Python fallback must be visible. The CPU target and action
-deadlines are independent requirements.
+Python calls the public API through bindings, which hold no algorithm, no loop
+over the work and no state of their own. For each sustained workload the
+project requires at most 1% of agent CPU time in Python, including recurring
+preparation, conversion and callbacks. Check the actual backend, time across
+threads, allocations and language crossings. A missing native path must be
+visible, and Python is no fallback. The CPU target and action deadlines are
+independent requirements.
 
 See the [architecture map](../ARCHITECTURE.md) for implemented interfaces
 and their limits. The examples below illustrate contracts that an external

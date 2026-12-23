@@ -129,3 +129,22 @@ def test_a_prior_weighs_each_named_explanation_and_leaves_the_rest_open() -> Non
     assert beliefs.weights() == pytest.approx({"a": 0.6, "b": 0.3, OPEN: 0.1})
     with pytest.raises(ValueError):
         Explanations({"a": Chances(1.0, 0.0, 0.0)}, open=BROAD, prior={"a": 1.0})
+
+
+def test_log_weights_tell_apart_what_a_float_rounds_to_nought() -> None:
+    class Fixed:
+        def __init__(self, likely: float) -> None:
+            self.likely = likely
+
+        def predict(self, action: object = None, dt: float = 1.0) -> None: ...
+
+        def correct(self, observation: object) -> float:
+            return self.likely
+
+    beliefs = Explanations({"good": Fixed(0.0), "bad": Fixed(-1000.0), "worse": Fixed(-2000.0)}, open=-1.0)
+    beliefs.observe("anything")
+    logs = beliefs.log_weights()
+    assert list(logs) == [OPEN, "good", "bad", "worse"]
+    assert beliefs.weight("bad") == beliefs.weight("worse") == 0.0
+    assert logs["good"] - logs["bad"] == pytest.approx(1000.0) and logs["bad"] - logs["worse"] == pytest.approx(1000.0)
+    assert {name: math.exp(value) for name, value in logs.items()} == beliefs.weights()

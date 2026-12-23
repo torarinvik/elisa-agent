@@ -6,17 +6,25 @@ refinement state and declared costs, independently of numerical reader backends.
 from __future__ import annotations
 
 import math
-import sys
+from array import array
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from functools import cache, partial
+from itertools import chain
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from nca import native
 
 if TYPE_CHECKING:
     from nca.ladder import Rung
 
 
-@dataclass(frozen=True)
-class State:
+@cache
+def _kernel() -> Any:
+    """The compiled functions, looked up once."""
+    return native.required("policies")
+
+
+class State(NamedTuple):
     """Refinement after a step: the bound, the summed charges of items that
     can still climb, and the cost spent so far."""
 
@@ -47,36 +55,15 @@ def charge_per_cost(index: int, charge: float, cost: float) -> float:
 
 def _ratio_greater(a: float, b: float, c: float, d: float) -> bool:
     """Compare a/b > c/d exactly for finite nonnegative a,c and positive b,d."""
-    if b == d:
-        return a > c
-    an, ad = a.as_integer_ratio()
-    bn, bd = b.as_integer_ratio()
-    cn, cd = c.as_integer_ratio()
-    dn, dd = d.as_integer_ratio()
-    return an * bd * cd * dn > cn * dd * ad * bn
+    return bool(_kernel().ratio_above(a, b, c, d))
 
 
 def _cost_aware_choice(open_: Sequence[int], charges: dict[int, float],
                        ladders: Sequence[Sequence[Rung]], levels: Sequence[int]) -> int:
     """First maximum ratio; only rounded ties need exact integer arithmetic."""
-    chosen = open_[0]
-    best_charge = best_cost = best_score = 0.0
-    have_best = False
-    for i in open_:
-        charge = float(charges[i])
-        cost = float(ladders[i][levels[i] + 1].cost)
-        score = charge_per_cost(i, charge, cost)
-        better = not have_best
-        if have_best:
-            if cost == 0:
-                better = best_cost != 0
-            elif best_cost != 0:
-                better = (score > best_score or
-                          (score == best_score and
-                           _ratio_greater(charge, cost, best_charge, best_cost)))
-        if better:
-            chosen, best_charge, best_cost, best_score = i, charge, cost, score
-            have_best = True
+    chosen: int = _kernel().next_item(open_, charges, ladders, levels, "cost")
+    if chosen < 0:
+        raise ValueError("charges must not be negative, and next invocation costs finite and nonnegative")
     return chosen
 
 
@@ -102,46 +89,10 @@ def stopping_rule(runs: Sequence[tuple[Sequence[State], bool, float]], delta: fl
     if not math.isfinite(lam) or lam < 0:
         raise ValueError("cost weight must be nonnegative and finite")
 
-    def bound_bin(value: float) -> float:
-        if not math.isfinite(value):
-            return math.inf
-        if delta == 0:
-            return math.inf
-        if value <= 0:
-            return -math.inf
-        ratio = value / delta
-        if ratio < sys.float_info.min or math.isinf(ratio):
-            # Avoid overflow and loss of subnormal precision in the quotient.
-            scaled = (math.log10(value) - math.log10(delta)) / width
-        else:
-            scaled = math.log10(ratio) / width
-        return round(scaled) if math.isfinite(scaled) else scaled
-
-    def key(state: State) -> tuple[float, ...]:
-        bound = bound_bin(state.bound)
-        if not open_charge:
-            return (bound,)
-        if not math.isfinite(state.bound):
-            return (bound, bound_bin(state.open_charge))
-        if state.bound <= 0:
-            return (bound, -math.inf)
-        share = min(1.0, max(0.0, state.open_charge / state.bound))
-        scaled = share / width
-        return (bound, round(scaled) if math.isfinite(scaled) else scaled)
-
-    stats: dict[tuple[float, ...], list[float]] = {}
-    for trace, answered, cost in runs:
-        for state in trace:
-            entry = stats.setdefault(key(state), [0.0, 0.0, 0.0])
-            entry[0] += answered
-            entry[1] += 1
-            entry[2] += cost - state.cost
-
-    def stop(state: State) -> bool:
-        entry = stats.get(key(state))
-        return entry is not None and entry[0] < lam * entry[2]
-
-    return stop
+    kernel = _kernel()
+    rule = kernel.open_stopping(delta, lam, width, open_charge)
+    kernel.learn_runs(rule, tuple(runs))
+    return partial(kernel.stops, rule)
 
 
 def certification_possible(budget: int, delta: float, alpha: float) -> bool:
@@ -173,23 +124,27 @@ def certify(candidates: Sequence[tuple[int, int]], delta: float, alpha: float,
     rate among answered inputs is at most ``delta``, so any of them may be
     deployed, such as the one answering most.
     """
-    from nca.stats import clopper_pearson_within
-
-    accepted = []
-    for index in order if order is not None else range(len(candidates)):
-        answered, wrong = candidates[index]
-        if not clopper_pearson_within(wrong, answered, alpha, delta):
-            break
-        accepted.append(index)
-    return accepted
+    tested = array("q", range(len(candidates)) if order is None else order)
+    return list(tested[:_audited("declare_safe", candidates, tested, _below(alpha), _below(delta))])
 
 
 def certification_order(candidates: Sequence[tuple[int, int]], alpha: float) -> list[int]:
     """Policies ordered from most to least likely to be certified, judged on a
     separate audit part: by Clopper–Pearson upper bound, then by inputs
     answered."""
-    from nca.stats import clopper_pearson_upper
+    return list(_audited("order_audits", candidates, _below(alpha)))
 
-    return sorted(range(len(candidates)),
-                  key=lambda i: (clopper_pearson_upper(candidates[i][1], candidates[i][0], alpha),
-                                 -candidates[i][0]))
+
+def _below(level: float) -> float:
+    """The number of the kernels at or next below a level."""
+    number = float(level)
+    return math.nextafter(number, -math.inf) if number > level else number
+
+
+def _audited(function: str, candidates: Sequence[tuple[int, int]], *arguments: Any) -> Any:
+    """What a kernel's function says of audits."""
+    kernel = _kernel()
+    try:
+        return getattr(kernel, function)(array("q", chain.from_iterable(candidates)), *arguments)
+    except kernel.PolicyError:
+        raise ValueError("requires integer counts 0 <= wrong <= answered, and alpha strictly between zero and one") from None

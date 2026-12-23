@@ -1,0 +1,74 @@
+"""Experts held in memory within a budget, for `nca.loader`."""
+include "std:elisacore_runtime_prelude.elisa"
+include "./caching/held_experts.elisa.inc"
+
+struct KeptExperts:
+    memory: owned region
+    state: mutable HeldExperts @memory
+
+struct HoldingReport:
+    names: darray[u8]
+    ends: darray[i64]
+
+# Without a limit if the budget is below nought.
+def open_experts(budget: i64) -> KeptExperts can[Memory.Allocate]:
+    region memory(4096)
+    KeptExperts{memory: move memory, state: Holding::empty(budget)}
+
+def limit(kept: mutable KeptExperts&, budget: i64) -> void error[HoldingError] can[Abort.Panic]:
+    try Holding::limited(&kept.state, budget)
+
+def acquire_expert(kept: mutable KeptExperts&, name: sview, owner: i64, size: i64) -> i64 error[HoldingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try Holding::acquired(&kept.state, name[:], owner, size) can Global{Read,Write}
+
+def loaded(kept: mutable KeptExperts&, name: sview, owner: i64, size: i64) -> i64 error[HoldingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try Holding::loaded(&kept.state, name[:], owner, size) can Global{Read,Write}
+
+def failed(kept: mutable KeptExperts&) -> void:
+    Holding::failed(&kept.state)
+
+def prepare(kept: mutable KeptExperts&, names: view[u8], ends: view[i64], owners: view[i64], sizes: view[i64], now: bool) -> darray[i64] error[HoldingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try Holding::prepared(&kept.state, names, ends, owners, sizes, now) can Global{Read,Write}
+
+def settle(kept: mutable KeptExperts&) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    Holding::settled(&kept.state) can Global{Read,Write}
+
+def restore(kept: mutable KeptExperts&) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    Holding::restored(&kept.state) can Global{Read,Write}
+
+def given_up(kept: mutable KeptExperts&) -> darray[i64] can[Memory.Allocate]:
+    Holding::given_up(&kept.state)
+
+def held(kept: KeptExperts&, name: sview) -> i64 can[Abort.Panic]:
+    Holding::held(&kept.state, name[:])
+
+def names(kept: KeptExperts&, pinned: bool) -> HoldingReport can[Memory.Allocate, Abort.Panic]:
+    names, ends = Holding::names(&kept.state, pinned)
+    HoldingReport{names: names, ends: ends}
+
+def size(kept: KeptExperts&, place: i64) -> i64 can[Abort.Panic]:
+    requires place >= 0 and place < kept.state.experts.count.i64()
+    kept.state.experts[place].size
+
+def held_bytes(kept: KeptExperts&) -> i64:
+    kept.state.bytes
+
+def counts(kept: KeptExperts&) -> HoldingCounts:
+    kept.state.counts
+
+export pymodule residents:
+    class KeptExperts = KeptExperts
+    fn open_experts
+    fn limit
+    fn acquire = acquire_expert
+    fn loaded
+    fn failed
+    fn prepare
+    fn settle
+    fn restore
+    fn given_up
+    fn held
+    fn names
+    fn size
+    fn held_bytes
+    fn counts

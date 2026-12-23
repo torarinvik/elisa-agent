@@ -9,9 +9,9 @@ accesses into what a ``Keeping`` should have foretold, with no judgement or paym
 from __future__ import annotations
 
 from array import array
-from collections import Counter, OrderedDict
-from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
+from collections.abc import Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, fields
+from itertools import count
 from typing import Generic, Protocol, TypeVar
 
 from nca import native
@@ -85,54 +85,14 @@ class Recent:
         return None
 
 
-def _victims(step: int, rule: Keeping | None, held: Iterable[Key], uses: dict[Key, Use],
-             size: int, count: int, budget: int | None, entries: int | None, spare: float,
-             page_size: Callable[[Key], int]) -> Iterator[Key]:
-    """Score once on overflow, then remove in stable order until both limits fit."""
-    if (budget is None or size <= budget) and (entries is None or count <= entries):
-        return
-    keys = list(held)
-    if rule is not None:
-        scores = rule.foretell(step, keys, [uses[key] for key in keys])
-        keys = [keys[index] for index in sorted(range(len(keys)), key=lambda i: -scores[i])]
-    if spare:
-        budget = int(budget * (1 - spare)) if budget is not None else None
-        entries = int(entries * (1 - spare)) if entries is not None else None
-    for key in keys:
-        if (budget is None or size <= budget) and (entries is None or count <= entries):
-            break
-        size -= page_size(key)
-        count -= 1
-        yield key
-
-
-class _Shadow:
-    """An interactive cache of sizes and histories, with no payloads."""
-
-    def __init__(self) -> None:
-        self.held: OrderedDict[Key, int] = OrderedDict()
-        self.uses: dict[Key, Use] = {}
-        self.gone: OrderedDict[Key, Use] = OrderedDict()
-        self.size = self.missed = 0
-
-    def leave(self, key: Key, history: int) -> None:
-        if key in self.held:
-            self.size -= self.held.pop(key)
-            use = self.uses.pop(key)
-            if history:
-                self.gone[key] = use
-                if len(self.gone) > history:
-                    self.gone.popitem(last=False)
-
-
 class Guarded:
     """Follow the candidate while its discounted miss count beats the fixed rule (§85.5).
 
-    WorkingMemory supplies ordered admissions and reads for two independent
-    shadows. Each follows its own eviction order, with the same limits and
-    history capacity as the live cache. With prefetch, both observe the
-    extra pages fetched by the live policy. Use one guard per memory and
-    rules whose predictions do not mutate their state.
+    The memory that follows a guard keeps what each rule would have held, by
+    ordered admissions and reads, with the same limits and history capacity as
+    the live cache, and counts what each would have missed in ``misses``. With
+    prefetch, both observe the extra pages fetched by the live policy. Use one
+    guard per memory and rules whose predictions do not mutate their state.
     """
 
     def __init__(self, rule: Keeping, fixed: Keeping | None = None, *, window: int = 500) -> None:
@@ -140,7 +100,6 @@ class Guarded:
             raise ValueError("window must be a positive number of steps")
         self.rules, self.window = (rule, Recent() if fixed is None else fixed), window
         self.misses = [0.0, 0.0]
-        self._shadows = (_Shadow(), _Shadow())
 
     @property
     def trusted(self) -> bool:
@@ -150,42 +109,9 @@ class Guarded:
     def foretell(self, step: int, keys: Sequence[Key], uses: Sequence[Use]) -> Sequence[float]:
         return self.rules[0 if self.trusted else 1].foretell(step, keys, uses)
 
-    def _touch(self, key: Key, size: int, *, read: int | None = None, pending: bool = False) -> None:
-        for shadow in self._shadows:
-            if key not in shadow.held:
-                if read is not None and not pending:
-                    shadow.missed += 1
-                shadow.held[key] = size
-                shadow.size += size
-                shadow.uses[key] = shadow.gone.pop(key, Use(key[1]))
-            if read is not None:
-                shadow.held.move_to_end(key)
-                shadow.uses[key] = shadow.uses[key].read(read)
-
-    def _trim(self, step: int, budget: int | None, entries: int | None, spare: float, history: int) -> None:
-        for shadow, rule in zip(self._shadows, self.rules, strict=True):
-            for key in _victims(step, rule, shadow.held, shadow.uses, shadow.size, len(shadow.held),
-                                budget, entries, spare, shadow.held.__getitem__):
-                shadow.leave(key, history)
-
-    def _resident_keys(self) -> Iterator[Key]:
-        for shadow in self._shadows:
-            yield from shadow.held
-
-    def _expire(self, key: Key, history: int) -> None:
-        for shadow in self._shadows:
-            shadow.leave(key, history)
-
     def seen(self, step: int, reads: Sequence[Key]) -> None:
-        self._advance(step, reads, 1)
-
-    def _advance(self, step: int, reads: Sequence[Key], elapsed: int) -> None:
-        fade = 1.0 - 1.0 / self.window
-        for index, (rule, shadow) in enumerate(zip(self.rules, self._shadows, strict=True)):
-            if reads:
-                rule.seen(step, reads)
-            self.misses[index] = (fade * self.misses[index] + shadow.missed) * fade ** (elapsed - 1)
-            shadow.missed = 0
+        for rule in self.rules if reads else ():
+            rule.seen(step, reads)
 
 
 class Ahead(Protocol):
@@ -201,14 +127,27 @@ class Groups(Generic[Item]):
 
     ``of`` gives the partners an item was used with in at least ``share`` of its uses and ``least`` times, the
     most frequent first and ``partners`` at most. An item may be a partner of many. Counts are kept for the
-    ``items`` used most lately.
+    ``items`` used most lately. A kernel counts, by numbers given to the items here; without one this makes a
+    ``GroupsReference``.
     """
+
+    def __new__(cls, *_: object, **__: object) -> Groups[Item]:
+        if cls is Groups and native.load("working_memory") is None:
+            from nca.memory.working_reference import GroupsReference
+            return super().__new__(GroupsReference)
+        return super().__new__(cls)
 
     def __init__(self, *, partners: int = 8, share: float = 0.5, least: int = 2, items: int = 65536,
                  together: int = 16) -> None:
         self.partners, self.share, self.least, self.items, self.most = partners, share, least, items, together
-        self._uses: OrderedDict[Item, int] = OrderedDict()
-        self._with: dict[Item, Counter[Item]] = {}
+        self._open()
+
+    def _open(self) -> None:
+        self._kernel = native.load("working_memory")
+        self._counts = self._kernel.open_groups()
+        self._numbers: dict[Item, int] = {}
+        self._labels: dict[int, Item] = {}
+        self._next, self._room = count(), 1024
 
     def replay_into(self, steps: array[int] | memoryview, trace: array[int] | memoryview,
                     output: array[int] | memoryview) -> int:
@@ -227,26 +166,29 @@ class Groups(Generic[Item]):
                                        self.least, self.items, self.most)
         return count
 
+    def _number(self, item: Item) -> int:
+        number = self._numbers.get(item)
+        if number is None:
+            number = self._numbers[item] = next(self._next)
+            self._labels[number] = item
+        return number
+
     def together(self, items: Sequence[Item]) -> None:
         """Count items used together. Only the first few of a long run are counted with each other."""
-        items = tuple(dict.fromkeys(items))[:self.most]
-        for item in items:
-            self._uses[item] = self._uses.pop(item, 0) + 1
-            if len(items) > 1:
-                counts = self._with.setdefault(item, Counter())
-                counts.update(other for other in items if other != item)
-                if len(counts) > 4 * self.partners:
-                    self._with[item] = Counter(dict(counts.most_common(2 * self.partners)))
-        while len(self._uses) > self.items:
-            self._with.pop(self._uses.popitem(last=False)[0], None)
+        self._kernel.count_together(self._counts, array("q", map(self._number, items)), self.partners, self.items, self.most)
+        if len(self._labels) > self._room:
+            # Forget the items that no count mentions, each time as many again have come.
+            self._labels = {number: self._labels[number] for number in self._kernel.grouped_items(self._counts)}
+            self._numbers = dict(zip(self._labels.values(), self._labels))
+            self._room = 2 * len(self._labels) + 1024
 
     def of(self, item: Item) -> tuple[Item, ...]:
         """The partners of an item."""
-        uses, counts = self._uses.get(item, 0), self._with.get(item)
-        if counts is None:
+        number = self._numbers.get(item)
+        if number is None:
             return ()
-        floor = max(self.least, self.share * uses)
-        return tuple(other for other, count in counts.most_common(self.partners) if count >= floor)
+        return tuple(map(self._labels.__getitem__, self._kernel.partners_of(
+            self._counts, number, self.partners, self.share, self.least)))
 
 
 class ReadTogether:

@@ -377,6 +377,17 @@ extend IndexedPages:
             def keep(protected: bool) -> bool:
                 false
 
+        # What removing a record frees, nought where it has to stay, and nothing where there is no such record. A removal
+        # keeps none of the memory it needs.
+        def removed_bytes(path: cstr, name: view[u8], reference: view[u8], transaction: u64, budget: usize, payload_bytes: usize) -> u64? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            region scratch(4096)
+            catch remove_record(path, name, reference, transaction, budget, payload_bytes):
+                released: null if released == 0 else released
+                error failure:
+                    # Match the backend's recoverable invalid-record outcomes.
+                    raise failure if not (failure == RootError.RetainedParent or failure == RootError.Corrupt or failure == RootError.Unsupported or failure == RootError.MissingParent or failure == RootError.DigestMismatch or failure == RootError.SupersessionType)
+                    0.u64()
+
         # A zero charge is a kept record. End before a missing reference so
         # the caller can identify it from the length of the processed prefix.
         def evict_prefix(path: cstr, name: view[u8], transaction: u64, count: usize, needed: u64, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> EvictionSummary error[RootError] can[EvictionSource, RecordProtection, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -388,14 +399,7 @@ extend IndexedPages:
                         if RecordProtection.keep(request.protected):
                             0
                         else:
-                            catch remove_record(path, name, request.reference, transaction + index.u64(), budget, payload_bytes):
-                                released:
-                                    return EvictionSummary{processed: index, removed: removed, released: total} if released == 0
-                                    released
-                                error failure:
-                                    # Match the backend's recoverable invalid-record outcomes.
-                                    raise failure if not (failure == RootError.RetainedParent or failure == RootError.Corrupt or failure == RootError.Unsupported or failure == RootError.MissingParent or failure == RootError.DigestMismatch or failure == RootError.SupersessionType)
-                                    0.u64()
+                            get (try removed_bytes(path, name, request.reference, transaction + index.u64(), budget, payload_bytes)) else return EvictionSummary{processed: index, removed: removed, released: total}
                     # A last removal can exceed the target. Saturate only the
                     # summary, leaving every individual charge exact.
                     total <- total + charge if charge <= 0xffffffffffffffff - total else 0xffffffffffffffff

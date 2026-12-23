@@ -18,7 +18,63 @@ extend IndexedPages:
                 _ = try StorePublication::create_exclusive(destination)
                 return expected
 
+        # Write what the newest whole snapshot of a damaged store holds to a new file, under that snapshot's receipt. A
+        # snapshot is whole where its root, its directory and all its pages have their checksums. The file keeps the one
+        # before the newest, whose bytes no later write touched. The damaged file stays as it is.
+        def recovered_to(path: cstr, destination: cstr, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            source: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+            defer block:
+                _ = fclose(source)
+            raise RootError.Storage if not PosixFile::lock_shared(source)
+            for base in (try StoreRecovery::kept_roots(source)) |source|:
+                if (try salvaged(source, base, destination, budget)) is receipt:
+                    return receipt
+            raise RootError.Corrupt
+
+        # Read every page of the newest snapshot, and give how many there are and what they take.
+        def checked(path: cstr, budget: usize) -> (receipt: PageReceipt, bytes: u64) error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            stream: mutable heap void& = get fopen(path.cast[u8&], "rb") else raise RootError.Storage
+            defer block:
+                _ = fclose(stream)
+            directory: PageDirectory = |stream|
+                empty: LookupIndex = LookupIndex{heads: {}, links: []}
+                scan: DirectoryScan = try read_directory(stream, budget, DirectoryMode.Full, &empty)
+                scan.directory
+            bytes: u64 = |stream|
+                buffer: mutable darray[u8] = [0 for _ in 0..<65536]
+                for item in directory.entries |stream, buffer, bytes: u64 = 0| -> bytes:
+                    try checked_page(stream, item, buffer[:])
+                    bytes += item.length
+            (receipt: PageReceipts::of(&directory), bytes: bytes)
+
     private:
+        # Nothing where the snapshot is damaged.
+        def salvaged(source: mutable void&, base: CheckpointBase, destination: cstr, budget: usize) -> PageReceipt? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            catch snapshot_copied(source, base, destination, budget):
+                receipt: receipt
+                error failure:
+                    raise failure if failure != RootError.Corrupt
+                    null
+
+        def snapshot_copied(source: mutable void&, base: CheckpointBase, destination: cstr, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            raise RootError.Corrupt if (try StoreRecovery::manifest_checksum(source, base.root)) != base.root.checksum
+            header: DirectoryHeader = try directory_header(source, base, budget)
+            layout: CompactLayout = try measured(source, header, budget.u64())
+            can WriteGeneration with CompactGeneration(source, header, layout):
+                _ = try StorePublication::create_exclusive(destination)
+                return PageReceipt{store: header.root.store, generation: header.root.generation, transaction: header.root.transaction, clock: header.clock, entries: layout.entries}
+
+        def checked_page(stream: mutable void&, item: PageExtent, buffer: mutable view[u8]) -> void error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            requires buffer.len > 0
+            raise RootError.Storage if item.length > 0 and fseek(stream, item.offset.isize(), FILEIO_SEEK_SET) != 0
+            checksum: u64 =
+                while remaining > 0 |remaining: u64 = item.length, digest: u64 = 0, stream, buffer| -> digest:
+                    size: usize = remaining.usize() if remaining < buffer.len.u64() else buffer.len
+                    raise RootError.Storage if fread((&buffer[0]).cast[mutable void&], 1, size, stream) != size
+                    digest <- StoreRoots::checksum(buffer[0:size], digest)
+                    remaining <- remaining - size.u64()
+            raise RootError.Corrupt if checksum != item.checksum
+
         handler static CompactGeneration(source: mutable void&, header: DirectoryHeader, layout: CompactLayout) for WriteGeneration:
             def write_generation(target: mutable void&) -> StoreRoot error[RootError]:
                 return relocated(source, target, header, layout) can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]

@@ -1,14 +1,13 @@
-/* Infers goals and plans over typed contracts through elisa_agent_planning.h. */
+/* Infers goals through elisa_agent_planning.h. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "elisa_agent.h"
 #include "elisa_agent_planning.h"
 
-enum { SMALL = 7, SHAPE = 20, MALFORMED = 90, EXCEEDED = 91 };
+enum { SHAPE = 20, MALFORMED = 90 };
 
 #define REQUIRE(condition)                                          \
     do {                                                            \
@@ -50,30 +49,7 @@ static void watched(void) {
     REQUIRE(fitted[1] > 0.1 && fitted[0] < 0);
 }
 
-/* The types a, b, c and seq[?], numbered from 0. Contract 0 makes a c of two of a kind of a, contract 1 a b of an a. */
-static void typed(void) {
-    const int64_t arities[4] = {0, 0, 0, 1}, contracts[5] = {2, 0, 0, 1, 0}, contract_ends[2] = {3, 5}, contract_slots[2] = {0, 0};
-    /* Two a give a c, a sequence of a gives a sequence of b, and a b gives nothing asked for. */
-    const int64_t givens[5] = {0, 0, 3, 0, 1}, given_ends[3] = {2, 4, 5}, goals[4] = {2, 3, 1, 2}, goal_ends[3] = {1, 3, 4};
-    const int64_t limits[4] = {1 << 16, 1 << 16, 1 << 16, 1 << 16};
-    /* The second a, the first one, contract 0 of the first and the second, and that node as the root. */
-    const int64_t wanted[] = {-1, 1, 1, 0, -1, -1, 1, 0, 0, 0, 2, 1, 0, 0, 2};
-    int64_t plans[64], plan_ends[3], statuses[3], answered;
-    ANSWERS(SMALL, elisa_agent_plan_types(ALL(arities), ALL(contracts), ALL(contract_ends), NULL, 0, NULL, 0, NULL, 0, NULL, 0, ALL(contract_slots), 3,
-                                          ALL(givens), ALL(given_ends), ALL(goals), ALL(goal_ends), 4, ALL(limits), 0, plans, 4, ALL(plan_ends),
-                                          ALL(statuses), &answered, 1));
-    REQUIRE(answered == 0);
-    ANSWERS(0, elisa_agent_plan_types(ALL(arities), ALL(contracts), ALL(contract_ends), NULL, 0, NULL, 0, NULL, 0, NULL, 0, ALL(contract_slots), 3,
-                                      ALL(givens), ALL(given_ends), ALL(goals), ALL(goal_ends), 4, ALL(limits), 0, ALL(plans), ALL(plan_ends),
-                                      ALL(statuses), &answered, 1));
-    REQUIRE(answered == 3 && statuses[0] == 0 && statuses[1] == 0 && statuses[2] == 0);
-    REQUIRE(plan_ends[0] == sizeof wanted / sizeof *wanted && memcmp(plans, wanted, sizeof wanted) == 0);
-    /* The second maps contract 1, and the third request has no plan. */
-    REQUIRE(plan_ends[1] == 35 && plans[plan_ends[1] - 1] == 3 && plans[29] == -2 && plan_ends[2] == plan_ends[1]);
-}
-
 int main(void) {
     watched();
-    typed();
     return 0;
 }

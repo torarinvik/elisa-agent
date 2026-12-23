@@ -1,19 +1,18 @@
 """Bounded construction of feature trees from public typed experts (§36.59–60)."""
 
-from collections import deque
-from collections.abc import Callable, Iterator, Sequence
 from array import array
+from collections.abc import Callable, Sequence
 from dataclasses import replace
-from itertools import product
-import math
+from itertools import islice
 from typing import Any
 
+from nca import native
 from nca.abi import Contract, Module, TypeId
 from nca.effects import invoke_scoped
 from nca.learning.discovery import Decoded, _total_calls
-from nca.native import load
 
-_NATIVE = load("records")
+_MOST = 1 << 62
+"""More than any count, for limits beyond the kernel's numbers."""
 
 
 class AppliedFeature:
@@ -48,28 +47,6 @@ class AppliedFeature:
         return invoke_scoped(self.transform, *(invoke_scoped(feature, *inputs) for feature in self.features))
 
 
-def _target_library(seeds: tuple[Module, ...], transforms: tuple[Module, ...],
-                    targets: frozenset[TypeId]) -> tuple[tuple[Module, ...], tuple[Module, ...]]:
-    """Backward dependency cone; all alternatives and ordered inputs remain."""
-    by_output: dict[TypeId, list[Contract]] = {}
-    eligible = []
-    for transform in transforms:
-        head = transform.manifest.contract
-        if not head.polymorphic and not head.slots and head.inputs:
-            by_output.setdefault(head.output, []).append(head)
-            eligible.append((transform, head))
-    allowed = set(targets)
-    pending = deque(targets)
-    while pending:
-        for head in by_output.get(pending.popleft(), ()):
-            for type_id in head.inputs:
-                if type_id not in allowed:
-                    allowed.add(type_id)
-                    pending.append(type_id)
-    return (tuple(seed for seed in seeds if seed.manifest.contract.output in allowed),
-            tuple(transform for transform, head in eligible if head.output in allowed))
-
-
 def compose_features(seeds: Sequence[Module], transforms: Sequence[Module], *,
                      max_depth: int, limit: int, index_entries: int | None = None,
                      priority: Callable[[Module], float] | None = None,
@@ -87,15 +64,13 @@ def compose_features(seeds: Sequence[Module], transforms: Sequence[Module], *,
     Branches are not shared at execution. Freeze models before evaluation.
     Repeated library entries remain distinct choices; semantic deduplication
     is not inferred from matching type identifiers or implementations.
-    Demand-built type indices preserve supplied order and bounded prefixes
+    Type indices built on demand preserve supplied order and bounded prefixes
     (§36.62–63), reading a rule only when its library position is reached.
-    ``index_entries`` bounds prefetched rule-position entries for unqueried
-    types. None retains the previous unbounded prefetch policy; zero builds
-    only queried buckets. New types scan headers beyond the prefetched prefix.
-    This trades repeated comparisons for fewer unused entries, not a byte cap
-    on headers, queried buckets, native buffers or returned models.
-    Available Elisa record scanning accelerates repeated unprefetched lookup;
-    full identifier equality always verifies coarse hash matches (§36.64).
+    ``index_entries`` bounds the inputs of rules that are kept by types not
+    asked for yet, all of them without it; zero keeps only those of types asked
+    for. New types scan the rules read beyond those kept. This trades repeated
+    comparisons for fewer unused entries, not a byte cap on what was read, on
+    types asked for or on returned models.
     Optional priority scores eligible transformations once, highest first,
     stably within ties (§36.65). Scoring inspects the eligible library before
     construction; its compute and training evidence belong to the caller.
@@ -114,116 +89,40 @@ def compose_features(seeds: Sequence[Module], transforms: Sequence[Module], *,
     if index_entries is not None and (type(index_entries) is not int or index_entries < 0):
         raise ValueError("index entry budget must be a nonnegative integer or None")
     seeds, transforms = tuple(seeds), tuple(transforms)
-    if seeds and any(replace(s.manifest.contract, output=seeds[0].manifest.contract.output)
-                     != seeds[0].manifest.contract for s in seeds):
+    if seeds and not all(_same_inputs(seed, seeds[0]) for seed in seeds):
         raise ValueError("feature seeds must share external inputs, slots and relevance")
-    requested = None if targets is None else frozenset(targets)
-    if requested is not None:
-        if not requested:
-            return []
-        seeds, transforms = _target_library(seeds, transforms, requested)
-    frontier = list(seeds[:limit])
-    result = frontier.copy()
+    if targets is not None and not (requested := frozenset(targets)):
+        return []
+    kernel = native.required("features")
+    types: dict[TypeId, int] = {}
+    contracts: dict[int, Contract] = {}
+    outputs = array("q", kernel.number_types([seed.manifest.contract.output for seed in seeds], types))
+    wanted = array("q", kernel.number_types([] if targets is None else list(requested), types))
+    # In the order in which the kernel reads it (`ComposingHeld`).
+    caller = (transforms, contracts, types, priority, ("manifest", "contract", "polymorphic", "slots", "inputs", "output"))
+    try:
+        told = iter(kernel.compose_features(outputs, len(transforms), wanted, min(max_depth, _MOST), min(limit, _MOST),
+                                            _MOST if index_entries is None else min(index_entries, _MOST),
+                                            priority is not None, caller))
+    except kernel.ComposingError as error:
+        raise ValueError("feature priorities must be finite" if error.variant == "Unscored" else str(error)) from None
+    made: list[Module] = []
+    asked: list[Module] = []
+    for rule in told:
+        output, parts = next(told), list(map(made.__getitem__, islice(told, next(told))))
+        made.append(_applied(transforms[rule], contracts[rule], parts) if rule >= 0 else seeds[-1 - rule])
+        if targets is None or output in wanted:
+            asked.append(made[-1])
+    return asked
 
-    def selected() -> list[Module]:
-        return result if requested is None else [
-            feature for feature in result if feature.manifest.contract.output in requested]
 
-    if not max_depth or not frontier or len(result) == limit:
-        return selected()
-    if priority is not None:
-        scored = []
-        for transform in transforms:
-            head = transform.manifest.contract
-            if head.polymorphic or head.slots or not head.inputs:
-                continue
-            score = float(priority(transform))
-            if not math.isfinite(score):
-                raise ValueError("feature priorities must be finite")
-            scored.append((score, transform))
-        transforms = tuple(transform for _, transform in sorted(
-            scored, key=lambda item: item[0], reverse=True))
-    rules: dict[TypeId, list[tuple[Module, Contract, int]]] = {}
-    prefetched: dict[TypeId, list[tuple[Module, Contract, int]]] = {}
-    prefix = entries = 0
-    prefetching = True
-    headers: list[Contract | None] = []
-    packed: array | None = None
+def _same_inputs(one: Module, other: Module) -> bool:
+    """Whether two experts take the same."""
+    contract = other.manifest.contract
+    return replace(one.manifest.contract, output=contract.output) == contract
 
-    def indexed_rules(type_id: TypeId) -> Iterator[tuple[Module, Contract, int]]:
-        nonlocal prefix, entries, prefetching, packed
-        cached = rules.get(type_id)
-        if cached is not None:
-            yield from cached
-            return
-        matches = list(prefetched.get(type_id, ()))
-        yield from matches
-        start = prefix
-        if _NATIVE is not None and len(headers) == len(transforms) and start < len(headers):
-            if packed is None:
-                packed = array("q")
-                for index in range(start, len(headers)):
-                    head = headers[index]
-                    if head is not None:
-                        for position, required in enumerate(head.inputs):
-                            packed.extend((hash(required), index, position))
-            for row in _NATIVE.select_equal(packed, 3, 0, hash(type_id)):
-                index, position = packed[3 * row + 1], packed[3 * row + 2]
-                head = headers[index]
-                assert head is not None
-                if head.inputs[position] == type_id:  # Hashes never define type equality.
-                    entry = transforms[index], head, position
-                    matches.append(entry)
-                    yield entry
-            rules[type_id] = matches
-            return
-        for index in range(start, len(transforms)):
-            transform = transforms[index]
-            if index == len(headers):
-                head = transform.manifest.contract
-                headers.append(head if not head.polymorphic and not head.slots and head.inputs else None)
-                width = len(head.inputs) if headers[-1] is not None else 0
-                if prefetching and (index_entries is None or entries + width <= index_entries):
-                    if headers[-1] is not None:
-                        for position, required in enumerate(head.inputs):
-                            prefetched.setdefault(required, []).append((transform, head, position))
-                    entries += width
-                    prefix = index + 1
-                else:
-                    prefetching = False
-            head = headers[index]
-            if head is not None:
-                for position, required in enumerate(head.inputs):
-                    if required == type_id:
-                        entry = transform, head, position
-                        matches.append(entry)
-                        yield entry
-        rules[type_id] = matches  # Only a completed bucket may be reused.
-    levels = [0] * len(result)
-    for depth in range(1, max_depth + 1):
-        if len(result) == limit or not frontier:
-            break
-        known: dict[TypeId, list[Module]] = {}
-        older: dict[TypeId, list[Module]] = {}
-        for feature, level in zip(result, levels, strict=True):
-            type_id = feature.manifest.contract.output
-            known.setdefault(type_id, []).append(feature)
-            if level < depth - 1:
-                older.setdefault(type_id, []).append(feature)
-        following = []
-        for pivot in frontier:
-            for transform, head, position in indexed_rules(pivot.manifest.contract.output):
-                choices = [([pivot] if i == position else
-                            (older if i < position else known).get(type_id, ()))
-                           for i, type_id in enumerate(head.inputs)]
-                for args in product(*choices):
-                    candidate = (Decoded(args[0], transform, replace(
-                        args[0].manifest.contract, output=head.output)) if len(args) == 1
-                        else AppliedFeature(transform, args))
-                    result.append(candidate)
-                    levels.append(depth)
-                    following.append(candidate)
-                    if len(result) == limit:
-                        return selected()
-        frontier = following
-    return selected()
+
+def _applied(transform: Module, contract: Contract, parts: Sequence[Module]) -> Module:
+    """A transformation of one or several features."""
+    return AppliedFeature(transform, parts) if len(parts) > 1 else Decoded(
+        parts[0], transform, replace(parts[0].manifest.contract, output=contract.output))

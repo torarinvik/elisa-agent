@@ -157,12 +157,13 @@ extend Native:
                     if fits(experts[owner], group, situation_type, output_type):
                         score = key_similarity(keyring, row, description, length) can Abort.Panic
                         chances[owner] += Softmax::weight(score, shift, keyring.sharpness)
-            total: f64 =
-                for chance in chances |total: mutable f64 = 0.0| -> total:
-                    total += chance
-            if total > 0.0:
-                for index in 0..<chances.len |chances|:
-                    chances[index] <- chances[index] / total
+            _ = |chances|
+                total =
+                    for chance in chances |total: f64 = 0.0| -> total:
+                        total += chance
+                if total > 0.0:
+                    for index in 0..<chances.len |chances|:
+                        chances[index] <- chances[index] / total
             true
 
         # What a router led to, or the observation itself: the chance of getting there, the type and
@@ -221,10 +222,11 @@ extend Native:
 
         # Let a branch wait for its next offer at its own chance times the offer's, for the offer's cost.
         def enqueue(search: lmut Search, experts: darray[RoutedExpert]&, branch: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            entry: Urgent =
-                head: Branch = search.branches[branch]
-                Urgent{urgency: head.chance * search.chances[head.next] / experts[search.offers[head.next]].cost.f64(), index: search.turns.count.i64()}
-            search.queue <- search.queue.push(entry)
+            search.queue <- |search|
+                entry: Urgent =
+                    head: Branch = search.branches[branch]
+                    Urgent{urgency: head.chance * search.chances[head.next] / experts[search.offers[head.next]].cost.f64(), index: search.turns.count.i64()}
+                search.queue.push(entry)
             search.turns <- search.turns.push(branch)
             waiting: mutable view[Urgent] = search.queue[0:search.queue.count]
             if waiting.len > 0:
@@ -315,8 +317,9 @@ extend Native:
             waiting: usize = heaped(search.ranking[0:search.ranking.count], experts, search.weights[0:search.weights.count], routing, branch)
             exploring: i64 = exploring_of(exploration, branch.group)
             # Exploring weighs the whole order, so all of it is ranked.
-            taken: usize = waiting if exploring >= 0 and waiting >= 2 else capped(routing, waiting)
-            search.order <- drained(search.order, search.ranking[0:search.ranking.count], waiting, taken)
+            search.order <- |search|
+                taken: usize = waiting if exploring >= 0 and waiting >= 2 else capped(routing, waiting)
+                drained(search.order, search.ranking[0:search.ranking.count], waiting, taken)
             if exploring >= 0 and waiting >= 2:
                 search <- propose(search, experts, exploration, exploring, waiting)
                 search.order <- search.order.resize(capped(routing, waiting))

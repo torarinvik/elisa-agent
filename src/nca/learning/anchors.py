@@ -25,15 +25,12 @@ Probe = tuple[Hashable, ...]
 
 def _blocks(cells: Mapping[Position, Hashable]) -> dict[Hashable, Position | None]:
     """The least corner of the solid block each value of a scene forms, or ``None`` where it forms none."""
-    kernel = native.load("anchors")
-    if kernel is None:
-        raise RuntimeError("finding anchors requires the compiled anchors extension")
     kinds: dict[Hashable, int] = {}
     values = [kinds.setdefault(value, len(kinds)) for value in cells.values()]
     axes, *others = set(map(len, cells)) or {0}
     if others:
         raise ValueError("the positions of a scene have the same number of axes")
-    found = kernel.anchors(axes, list(chain.from_iterable(cells)), values, len(kinds))
+    found = native.required("anchors").anchors(axes, list(chain.from_iterable(cells)), values, len(kinds))
     marks, corners = found["marks"], found["corners"]
     return {value: tuple(corners[kind * axes:(kind + 1) * axes]) if marks[kind] else None for value, kind in kinds.items()}
 

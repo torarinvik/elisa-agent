@@ -47,6 +47,28 @@ class _MarginalPrecisionError(ValueError):
     """A decoder produced visibly invalid marginal probabilities."""
 
 
+_REFUSALS: dict[str, tuple[type[ValueError], str]] = {
+    "Overflow": (ValueError, "{} arithmetic is not finite"),
+    "Marginals": (_MarginalPrecisionError, "decoder marginals are not normalized; numerical precision was lost"),
+    "Unavailable": (_MarginalPrecisionError, "{} unavailable despite nonzero mass"),
+    "Partition": (_PartitionArithmeticError, "{} partition arithmetic is not finite or loses precision"),
+    "Weight": (_WeightArithmeticError, "sequence log weight arithmetic is not finite or loses precision"),
+    "Excess": (ValueError, "sequence risk selected weight exceeds the normalizer"),
+    "NoMass": (ValueError, "{} requires positive total mass"),
+    "Rejected": (ValueError, "sequence must be accepted by the arity alphabet"),
+    "Incomparable": (ValueError, "prior evidence normalizers are too large for reliable subtraction"),
+    "Uncentred": (ValueError, "prior normalizer rescaling is not finite or loses precision"),
+    "Uncertified": (ValueError, "requires a successful result for the current rows"),
+}
+
+
+def _native_refusal(error: RuntimeError, context: str, **messages: str) -> ValueError:
+    """The exception for a kernel's ``DecodingError`` while CONTEXT was computed, which MESSAGES may word by variant."""
+    variant = getattr(error, "variant", None) or ""
+    kind, message = _REFUSALS.get(variant, (ValueError, "{} inputs are malformed"))
+    return kind(messages.get(variant, message.format(context)))
+
+
 def _partition_log_add(left: float, right: float, context: str) -> float:
     with np.errstate(over="ignore"):
         result = float(np.logaddexp(left, right))
@@ -83,22 +105,6 @@ def _add_evidence(total: float, correction: float, value: float) -> tuple[float,
     except _PartitionArithmeticError as exc:
         raise ValueError("summed evidence overflow or loses precision") from exc
     return result, correction
-
-
-def _decoder_log_product(left: float, right: float, context: str = "prior normalizer") -> float:
-    if not math.isfinite(left + right):
-        raise ValueError(f"{context} arithmetic is not finite")
-    try:
-        return _partition_log_product(left, right, "prior decoder")
-    except _PartitionArithmeticError as exc:
-        raise _MarginalPrecisionError(f"{context} arithmetic is not finite or loses precision") from exc
-
-
-def _decoder_log_add(left: float, right: float, context: str = "prior normalizer") -> float:
-    try:
-        return _partition_log_add(left, right, "prior decoder")
-    except _PartitionArithmeticError as exc:
-        raise _MarginalPrecisionError(f"{context} arithmetic is not finite or loses precision") from exc
 
 
 def _center_log_rows(rows: np.ndarray) -> np.ndarray | None:

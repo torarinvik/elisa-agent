@@ -1,0 +1,22 @@
+"""Thinking (THEORY §76) for a Python caller."""
+include "./acting/python_thinking.elisa.inc"
+
+# Thinks a step through and appends the thought to the list of what is held.
+def think(asked: py::Object, seen: py::Object, held: py::Object, wait: f64, budget: f64, rounds: i64, passes: i64) -> void error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+    caller: ThinkingObjects =
+        catch ThinkingLabels::of(asked, seen, held):
+            found: found
+            error _: raise ThinkingError.Stopped
+    can ThinkingCaller with ThinkingPython(caller):
+        state: ThinkingState = try Deciding::think(ThinkingRule{wait: wait, budget: budget, rounds: rounds, passes: passes})
+        catch ThinkingLabels::finish(caller, &state):
+            _: return
+            error _: raise ThinkingError.Stopped
+
+def meets(chance: f64, wait: f64, act: f64, least: f64, ratio: f64, greatest: bool) -> bool error[ThinkingError]:
+    raise ThinkingError.Risk if not Deciding::between(chance) or not Deciding::between(wait) or not Deciding::between(act)
+    Deciding::meets(chance, wait, act, ThinkingBounds{chance: least, ratio: ratio, greatest: greatest})
+
+export pymodule thinking:
+    fn think
+    fn meets

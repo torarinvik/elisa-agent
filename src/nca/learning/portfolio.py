@@ -7,12 +7,15 @@ with training support, best first. Selection reads no fresh case, so it spends n
 gate confidence, and its score is not evidence of correctness.
 """
 
+from array import array
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from nca import native
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
+from nca.learning.references import subjects as reference
 from nca.retention.acquisition import Ranked
 from nca.runtime import UnresolvedRequest
 
@@ -21,16 +24,8 @@ FAILURES = (UnresolvedRequest, ValueError, TypeError, ArithmeticError, IndexErro
             AttributeError, RecursionError)
 
 
-def _scored(module: Module, contract: Contract, keys: Sequence[Any], labels: Sequence[Any],
-            agree: Callable[[Any, Any], bool]) -> int:
-    correct = 0
-    for key, label in zip(keys, labels, strict=True):
-        try:
-            value = invoke_scoped(module, key) if len(contract.inputs) == 1 else invoke_scoped(module, *key)
-            correct += bool(agree(value, label))
-        except FAILURES:
-            continue
-    return correct
+_EVERY = 5
+"""One example in this many is kept from the learners, to score them on."""
 
 
 @dataclass
@@ -62,17 +57,28 @@ class Portfolio:
         if len(keys) != len(labels):
             raise ValueError("keys and labels must correspond")
         self.last, self.chosen, self.tried = {}, None, []
-        fit_keys = [key for index, key in enumerate(keys) if index % 5]
-        fit_labels = [label for index, label in enumerate(labels) if index % 5]
-        for name, learner in self.learners:
+        fit_keys, fit_labels = list(keys), list(labels)
+        del fit_keys[::_EVERY], fit_labels[::_EVERY]
+        modules: list[Module | None] = [None] * len(self.learners)
+
+        def answer(learner: int, case: int) -> int:
+            """Whether a learner made a module, or with a case whether that module is right on it."""
             try:
-                module = learner(contract, fit_keys, fit_labels)
+                if case < 0:
+                    modules[learner] = self.learners[learner][1](contract, fit_keys, fit_labels)
+                    return modules[learner] is not None
+                module, key = modules[learner], keys[case]
+                assert module is not None
+                value = invoke_scoped(module, key) if len(contract.inputs) == 1 else invoke_scoped(module, *key)
+                return bool(self.agree(value, labels[case]))
             except FAILURES:
-                continue
-            if module is not None:
-                self.last[name] = _scored(module, contract, keys[::5], labels[::5], self.agree)
-        supported = [name for name, _ in self.learners if self.last.get(name, 0) > 0]
-        supported.sort(key=lambda name: -self.last[name])
+                return 0
+        scores = array("q", [-1] * len(self.learners))
+        kernel: Any = native.load("searches") or reference
+        try:
+            order = kernel.rank_learners(len(self.learners), len(keys), _EVERY, scores, answer)
+        finally:
+            self.last = {name: score for (name, _), score in zip(self.learners, scores, strict=True) if score >= 0}
 
         def builder(name: str) -> Callable[[], Module | None]:
             def build() -> Module | None:
@@ -83,4 +89,4 @@ class Portfolio:
                 except FAILURES:
                     return None
             return build
-        return Ranked(tuple(builder(name) for name in supported))
+        return Ranked(tuple(builder(self.learners[learner][0]) for learner in order))

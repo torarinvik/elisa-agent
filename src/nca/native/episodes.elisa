@@ -24,37 +24,10 @@ include "./learning/slot_witness.elisa.inc"
 include "./learning/queried_witness.elisa.inc"
 include "./learning/witness_rounds.elisa.inc"
 include "./learning/enumeration.elisa.inc"
+include "./searches/compositions_binding.elisa.inc"
 include "./learning/sameness.elisa.inc"
 include "./learning/relevance/state.elisa.inc"
 include "./learning/relevance/replay.elisa.inc"
-
-# Many witness searches over ground rules, with hints for experts with slots, each goal
-# without a rule's route falling back on a bottom-up enumeration (Native::search_witnesses).
-def search_witnesses(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], fallback_size: i64, fallback_work: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, oracle_path: view[u8], query_limit: i64, routes: mutable view[i64], route_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    tables: Native::EnumerationTables = Native::EnumerationTables{columns: pattern_columns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}
-    try Native::search_witnesses(paths, path_ends, shapes, rule_columns, rule_ends, tables, fallback_size, fallback_work, value_room, hinted, scope, goal, values, value_ends, target_ends, depth, expansions, oracle_path, query_limit, routes, route_ends) can Global{Read,Write}
-
-def search_witnesses_packed(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], fallback_size: i64, fallback_work: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], depth: i64, expansions: i64, oracle_path: view[u8], query_limit: i64, room: usize, route_ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    tables: Native::EnumerationTables = Native::EnumerationTables{columns: pattern_columns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}
-    try Native::search_witnesses_packed(paths, path_ends, shapes, rule_columns, rule_ends, tables, fallback_size, fallback_work, value_room, hinted, scope, goal, values, value_ends, target_ends, depth, expansions, oracle_path, query_limit, room, route_ends) can Global{Read,Write}
-
-# Many witness searches by deepening rounds under one work limit each (Native::fit_witnesses).
-def fit_witnesses(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], fallback_size: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, expansions: i64, work: i64, first_fallback: i64, oracle_path: view[u8], query_limit: i64, routes: mutable view[i64], route_ends: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    tables: Native::EnumerationTables = Native::EnumerationTables{columns: pattern_columns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}
-    try Native::fit_witnesses(paths, path_ends, shapes, rule_columns, rule_ends, tables, fallback_size, value_room, hinted, scope, goal, values, value_ends, target_ends, largest, expansions, work, first_fallback, oracle_path, query_limit, routes, route_ends, counters) can Global{Read,Write}
-
-def fit_witnesses_packed(paths: view[u8], path_ends: view[i64], shapes: view[i64], rule_columns: view[i64], rule_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], fallback_size: i64, value_room: i64, hinted: bool, scope: view[i64], goal: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, expansions: i64, work: i64, first_fallback: i64, oracle_path: view[u8], query_limit: i64, room: usize, route_ends: mutable view[i64], counters: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    tables: Native::EnumerationTables = Native::EnumerationTables{columns: pattern_columns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}
-    try Native::fit_witnesses_packed(paths, path_ends, shapes, rule_columns, rule_ends, tables, fallback_size, value_room, hinted, scope, goal, values, value_ends, target_ends, largest, expansions, work, first_fallback, oracle_path, query_limit, room, route_ends, counters) can Global{Read,Write}
-
-# Many bottom-up enumerations of routes over experts without slots (Native::enumerate_routes).
-def enumerate_routes(paths: view[u8], path_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, routes: mutable view[i64], route_ends: mutable view[i64], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    tables: Native::EnumerationTables = Native::EnumerationTables{columns: pattern_columns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}
-    try Native::enumerate_routes(paths, path_ends, tables, scope, target, values, value_ends, target_ends, largest, work, value_room, routes, route_ends, counters) can Global{Read,Write}
-
-def enumerate_routes_packed(paths: view[u8], path_ends: view[i64], pattern_columns: view[i64], pattern_ends: view[i64], arities: view[i64], universe: view[i64], universe_ends: view[i64], scope: view[i64], target: i64, values: view[u8], value_ends: view[i64], target_ends: view[i64], largest: i64, work: i64, value_room: i64, room: usize, route_ends: mutable view[i64], counters: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    tables: Native::EnumerationTables = Native::EnumerationTables{columns: pattern_columns, ends: pattern_ends, arities: arities, universe: universe, universe_ends: universe_ends}
-    try Native::enumerate_routes_packed(paths, path_ends, tables, scope, target, values, value_ends, target_ends, largest, work, value_room, room, route_ends, counters) can Global{Read,Write}
 
 # The experts of `run`, `run_witness` and `plan` come packed as PackedExperts::unpacked reads them,
 # and `run` and `run_witness` leave a batch's counters as Outcomes::written does.
@@ -176,21 +149,6 @@ def prepare_graph_maps(contracts: GraphContracts, givens: darray[PortType], sequ
 def run_graph_maps(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::run_graph_maps(program, paths, columns, confidence, payload, ends, arena, map_scratch, output, lengths, choices, counters) can Global{Read,Write}
 
-def replay(versions: Versions, routes: mutable view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdicts: mutable view[i64]) -> ReplayBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::replay(versions, routes, candidates, owners, retained, replaying, known, outcomes, tallies, verdicts) can Global{Read,Write}
-
-def record_answers(versions: Versions, routes: view[i64], owners: view[i64], retained: RetainedCases, cases: view[i64], route: i64, capacity: i64, confidence: f64, answers: mutable view[u8], answer_ends: mutable view[i64]) -> Recording error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::record_answers(versions, routes, owners, retained, cases, route, capacity, confidence, answers, answer_ends) can Global{Read,Write}
-
-def consolidate_selected(versions: Versions, routes: mutable view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdict: mutable view[i64], route: i64, options: view[i64], cases: view[i64], answers: mutable view[u8], answer_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::consolidate_selected(versions, routes, owners, retained, replaying, known, outcomes, tallies, verdict, route, options, cases, answers, answer_ends) can Global{Read,Write}
-
-def consolidate_fitted(paths: view[u8], ends: view[i64], spans: mutable view[i64], arena: mutable view[u8], routes: mutable view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdict: mutable view[i64], route: i64, fitting: Fitting, cases: view[i64], answers: mutable view[u8], answer_ends: mutable view[i64]) -> Fitted error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::consolidate_fitted(paths, ends, spans, arena, routes, owners, retained, replaying, known, outcomes, tallies, verdict, route, fitting, cases, answers, answer_ends) can Global{Read,Write}
-
-def compact_parameters(spans: mutable view[i64], arena: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    Native::compact_parameters(spans, arena)
-
 def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::admit_cases(route, owners, membership, cases)
 
@@ -215,9 +173,6 @@ def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], case
 
 def pool_suffix(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::pool_suffix(route, owners, membership, cases, state)
-
-def sample(versions: Versions, routes: view[i64], candidates: view[i64], retained: RetainedCases, pools: Pools, sampling: Sampling, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8], verdicts: mutable view[i64]) -> SampledBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::sample(versions, routes, candidates, retained, pools, sampling, positions, losses, outcomes, verdicts) can Global{Read,Write}
 
 # A fresh loss test of one frozen expert and its score on labelled cases (§20.22); see Native::loss_test.
 def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -382,18 +337,6 @@ def behaviour_classes(hypotheses: Hypotheses, kept: view[u8], inputs: view[u8], 
 def version_narrow(hypotheses: Hypotheses, cases: LabelledCases, kept: mutable view[u8], counters: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::version_narrow(hypotheses, cases, kept, counters) can Global{Read,Write}
 
-# The best cut of ordered, labelled measurements (Partitions): writes its position, the commonest
-# label below and above it and the observations those account for; position nought where none cuts.
-def fit_split(values: view[f64], labels: view[i64], classes: i64, purity: bool, split: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if classes <= 0 or split.len != 4
-    raise EpisodeError.ResourceLimit if values.len > Partitions::MaxObservations
-    raise EpisodeError.InvalidObservation if not Partitions::well_formed(values, labels, classes.usize())
-    row: i64[4] =
-        best: Partitions::Split = Partitions::best_split(values, labels, classes.usize(), purity)
-        [best.position, best.lower, best.upper, best.score]
-    for column in 0..<split.len |split|:
-        split[column] <- row[column]
-
 # Refines ordered, labelled measurements into at most `starts.len` intervals and returns how many.
 def fit_regions(values: view[f64], labels: view[i64], classes: i64, purity: bool, starts: mutable view[i64], commonest: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     raise EpisodeError.InvalidContract if classes <= 0 or starts.len == 0 or commonest.len != starts.len or values.len == 0
@@ -441,29 +384,20 @@ export pymodule episodes:
     fn version_question
     fn behaviour_classes
     fn version_narrow
-    fn fit_split
     fn fit_regions
     fn fit_affine
     fn pack_affine_examples = FloatRows::pack_affine
     fn apply_affine
     fn run_routed
     fn run_routed_hosted
-    fn replay
     fn replay_graphs = Native::replay_graphs
-    fn record_answers
-    fn consolidate_selected
-    fn consolidate_fitted
-    fn compact_parameters
     fn admit_cases
-    fn seed_shuffle = Grouping::seed_shuffle
-    fn seed_shuffle_words = Grouping::seed_shuffle_words
     fn sample_order
     fn pack_retained
     fn pack_retained_slice
     fn withdraw_cases
     fn pool_cases
     fn pool_suffix
-    fn sample
     fn loss_test
     fn loss_tests
     fn acquire_fitted
@@ -501,9 +435,8 @@ export pymodule episodes:
     fn prepare_inner_computed_map
     fn run_inner_computed_map
     fn plan
+    class CompositionSpace = CompositionSpace
+    fn composition_space = Compositions::opened
     fn search_witnesses
-    fn search_witnesses_packed
     fn fit_witnesses
-    fn fit_witnesses_packed
     fn enumerate_routes
-    fn enumerate_routes_packed

@@ -34,23 +34,23 @@ module LookupKeys:
                 PageLookup{channel: pairs[2 * index], address: pairs[2 * index + 1]}
 
         # Links retain request order even when keys collide or repeat.
-        def indexed(count: usize) -> LookupIndex can[Requests, Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+        def indexed(count: usize) -> LookupIndex can[Requests, Memory.Allocate, Abort.Panic]:
             for index in 0..<count |heads: mutable dict[u64, usize] = {}, links: mutable darray[LookupChain] = []| -> LookupIndex{heads: heads, links: links}:
                 request: (point: PageLookup, key: u64) =
                     point = Requests.point(index)
                     (point, hash(point.channel, point.address))
                 links.push(LookupChain{point: request.point, earlier: get heads[request.key] else 0})
-                heads <- heads.put(request.key, links.count) can Global{Read,Write}
+                heads.put(request.key, links.count)
 
     public:
-        def structured(points: darray[PageLookup]&) -> LookupIndex can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+        def structured(points: darray[PageLookup]&) -> LookupIndex can[Memory.Allocate, Abort.Panic]:
             can Requests with Structured(points):
-                return indexed(points.count) can[Global.Read, Global.Write, Memory.Allocate, Abort.Panic]
+                return indexed(points.count) can[Memory.Allocate, Abort.Panic]
 
-        def encoded(pairs: view[u64]) -> LookupIndex can[Memory.Allocate, Abort.Panic, Global.Read, Global.Write]:
+        def encoded(pairs: view[u64]) -> LookupIndex can[Memory.Allocate, Abort.Panic]:
             requires pairs.len % 2 == 0
             can Requests with Packed(pairs):
-                return indexed(pairs.len / 2) can[Global.Read, Global.Write, Memory.Allocate, Abort.Panic]
+                return indexed(pairs.len / 2) can[Memory.Allocate, Abort.Panic]
 
         def contains(requested: LookupIndex&, item: PageExtent) -> bool can[Abort.Panic]:
             return false if requested.links.count == 0

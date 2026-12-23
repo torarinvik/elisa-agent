@@ -38,6 +38,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 from weakref import WeakValueDictionary
 
 # Expert libraries a kernel keeps open between calls: past it, the least recently used close when a call ends.
@@ -49,6 +50,7 @@ LEARN_INTERFACES = (
     "estimation/confidence/binomial.elisa",
     "estimation/confidence/poisson_binomial.elisa",
     "estimation/confidence/probability.elisa",
+    "estimation/exact_sum.elisa",
     "estimation/least_squares.elisa",
     "estimation/linear.elisa",
     "estimation/log_mixture.elisa",
@@ -61,7 +63,7 @@ LEARN_INTERFACES = (
     "estimation/temperature.elisa",
     "objectives/grouping.elisa",
 )
-_SQLITE_JOURNAL = Path(__file__).with_name("page_journal.elisa").resolve()
+_SQLITE_KERNELS = frozenset(Path(__file__).with_name(name).resolve() for name in ("page_journal.elisa", "old_stores.elisa"))
 
 
 ABI = Path(__file__).with_name("abi")
@@ -104,7 +106,7 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
         module = resident
     else:
         try:
-            module = importlib.import_module(qualified)
+            module = sys.modules.get(qualified) or importlib.import_module(qualified)
         except ModuleNotFoundError as error:
             if mode == "required" or error.name != qualified:
                 raise
@@ -112,9 +114,19 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
     if mode == "required" and not isinstance(getattr(module.__spec__, "loader", None),
                                              importlib.machinery.ExtensionFileLoader):
         raise ImportError(f"{qualified} is not a compiled extension")
-    if module is not resident and hasattr(module, "keep_libraries"):
-        module.keep_libraries(RESIDENT_LIBRARIES)
+    if module is not resident:
+        if hasattr(module, "keep_libraries"):
+            module.keep_libraries(RESIDENT_LIBRARIES)
         _KEPT[qualified] = module
+    return module
+
+
+def required(name: str, package: str = __name__) -> Any:
+    """A kernel that its caller cannot do without: where it is not compiled, the error says how to build it."""
+    module = load(name, package)
+    if module is None:
+        raise RuntimeError(f"this needs the native kernel {package}.{name}: build it with "
+                           f"`python -m nca.native {package}.{name}`, and do not set NCA_NATIVE=0")
     return module
 
 
@@ -162,7 +174,7 @@ def build(compiler: Path, sources: list[Path], learn: Path | None = None) -> Non
 
 def link_flags(source: Path) -> tuple[str, ...]:
     """Platform library dependencies of core kernels."""
-    if source.resolve() == _SQLITE_JOURNAL:
+    if source.resolve() in _SQLITE_KERNELS:
         return ("-l", "sqlite3")
     return ()
 
@@ -265,7 +277,7 @@ def main() -> None:
         if missing:
             parser.error(f"unknown kernels: {', '.join(sorted(missing))}")
     else:
-        selected = [source for source in sources if source.resolve() != _SQLITE_JOURNAL]
+        selected = [source for source in sources if source.resolve() not in _SQLITE_KERNELS]
     experts = sorted(source for source in selected if role(source) == "expert")
     if experts and args.runtime is None:
         parser.error("building standalone experts needs --runtime or ELISA_RUNTIME_OBJ")

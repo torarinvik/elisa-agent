@@ -18,6 +18,8 @@ struct PlannerState:
     rules: mutable RuleTable
     search: mutable RouteSearch
     kept: mutable KeptRoutes
+    graph: mutable WayGraph
+    room: mutable PriceRoom
 
 # Owns the contracts of installed experts and all that was found with them. A type, a plan's node and a rule keep
 # their numbers as long as it lives.
@@ -50,9 +52,12 @@ module RoutePlans:
         def nothing_kept() -> KeptRoutes can[Memory.Allocate]:
             KeptRoutes{asked: WordTables::empty(), runs: NumberMaps::empty(), plans: NumberMaps::empty()}
 
-        def distinct(nodes: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for node in nodes |found: darray[i64] = []| -> found:
-                found.push(node) if node >= 0 and not (any known in found where known == node)
+        # `found` with those of the nodes that are new to it. -1 is none.
+        def joined(found: mutable darray[i64], met: mutable NumberMap&, nodes: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for node in nodes |found, met| -> found:
+                continue if node < 0 or NumberMaps::holds(met, node)
+                NumberMaps::put(met, node, 0)
+                found.push(node)
 
         # The nodes a plan's node is made of.
         def inner[@plans](rules: RuleTable&, plans: PlanTable& @plans, node: i64) -> view[i64] @plans can[Abort.Panic]:
@@ -110,8 +115,8 @@ module RoutePlans:
         # up to 560 MB, as the memory also has the lists that these have outgrown.
         const MostWorkedOut: usize = 4194304
 
-        def worked_out(search: RouteSearch&) -> usize:
-            search.tables.closures.levels.keys.count + search.tables.closures.members.count + search.tables.closures.fired.count + search.elements.listed.values.count + search.plans.asked.words.count + search.tables.selections.keys.words.count
+        def worked_out(state: PlannerState&) -> usize:
+            state.search.tables.closures.levels.keys.count + state.search.tables.closures.members.count + state.search.tables.closures.fired.count + state.search.elements.listed.values.count + state.search.plans.asked.words.count + state.search.tables.selections.keys.words.count + WayGraphs::held(&state.graph)
 
         def renewed(state: PlannerState&) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
             region memory(65536)
@@ -119,7 +124,7 @@ module RoutePlans:
             search.tables.types <- state.search.tables.types.clone()
             search.tables.lists <- state.search.tables.lists.clone()
             search.plans.nodes <- state.search.plans.nodes.clone()
-            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: state.kept.clone()}}
+            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: state.kept.clone(), graph: WayGraphs::empty(), room: NodePricing::no_room()}}
 
         def dropped(planner: RoutePlanner) -> void can[Memory.Release]:
             destroy planner
@@ -136,12 +141,12 @@ module RoutePlans:
 
         def created(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
             region memory(65536)
-            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept()}}
+            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room()}}
 
         # Before a request: lets go of what was worked out on the way to earlier answers, once that has grown large. The
         # rules, the types, the plans and the stable routes stay as they are, with their numbers.
         def rested(planner: mutable RoutePlanner&) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
-            return if worked_out(&planner.state.search) <= MostWorkedOut
+            return if worked_out(&planner.state) <= MostWorkedOut
             region fresh_scope:
                 fresh: RoutePlanner = renewed(&planner.state)
                 dropped(move planner[0])
@@ -152,15 +157,13 @@ module RoutePlans:
             region memory(65536)
             search: mutable RouteSearch = Planner::empty(state.search.cost.most_steps, state.search.cost.most_nested)
             search.tables.types <- state.search.tables.types.clone()
-            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: nothing_kept()}}
+            RoutePlanner{memory: move memory, state: PlannerState{rules: state.rules.clone(), search: search, kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room()}}
 
         # The nodes of the plans, each once, so that a node comes after those it is made of.
         def parts(rules: RuleTable&, plans: PlanTable&, wanted: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            while next < found.count |found: darray[i64] = distinct(wanted), next: usize = 0, met: NumberMap = NumberMaps::empty()| -> Closures::ascending(found[:]):
-                for node in inner(rules, plans, found[next]) |found, met|:
-                    continue if NumberMaps::holds(&met, node) or (any known in wanted where known == node)
-                    NumberMaps::put(&met, node, 0)
-                    found.push(node)
+            met: mutable NumberMap = NumberMaps::empty()
+            while next < found.count |met, found: darray[i64] = joined([], &met, wanted), next: usize = 0| -> Closures::ascending(found[:]):
+                found <- joined(found, &met, inner(rules, plans, found[next]))
                 next <- next + 1
 
         # Installs the experts whose contracts are the lines of `contracts`, all or none, and gives how many rules
@@ -232,17 +235,59 @@ module RoutePlans:
             begun(state)
             try shallow(state, excluded_run(state, excluded, Rules::count(&state.rules)), goal)
 
+        # Whether every price, call and rate is a number to add, and there is a rate for every rule or none.
+        def priceable(rules: RuleTable&, pricing: Pricing) -> bool can[Abort.Panic]:
+            return false if pricing.length < 0 or (pricing.rates.len > 0 and pricing.rates.len.i64() != Rules::count(rules))
+            (all cost in rules.prices.costs where cost == cost) and (all count in rules.prices.calls where Prices::calls(count, pricing) == Prices::calls(count, pricing))
+
+        # The row of the graph's orders that ends in the goal, or -1 where nothing meets it. The inputs at the places of
+        # list `optional` may be missing.
+        def ways(state: mutable PlannerState&, excluded: view[i64], goal: Goal, optional: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            begun(state)
+            root: i64 = try Planner::node_of(&state.rules, &state.search, &state.graph, excluded_run(state, excluded, Rules::count(&state.rules)), goal, optional)
+            WayGraphs::order(&state.graph, root) if WayGraphs::has_way(&state.graph, root) else -1
+
         # The plans no other beats, the cheapest first, or the cheapest alone where the pricing has no error rates.
         def priced(state: mutable PlannerState&, excluded: view[i64], goal: Goal, pricing: Pricing) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            raise PlannerError.Price if:
-                pricing.length < 0
-                pricing.rates.len > 0 and pricing.rates.len.i64() != Rules::count(&state.rules)
-                any cost in state.rules.prices.costs where cost != cost
-                any count in state.rules.prices.calls where Prices::calls(count, pricing) != Prices::calls(count, pricing)
-            begun(state)
-            prices: mutable PricedPlans = Prices::empty()
-            entry: i64 = try Planner::priced(&state.rules, &state.search, &prices, excluded_run(state, excluded, Rules::count(&state.rules)), pricing, goal)
-            Prices::row(&prices, entry).clone()
+            raise PlannerError.Price if not priceable(&state.rules, pricing)
+            try priced_ways(state, try ways(state, excluded, goal, Planner::NoPositions), pricing)
+
+        # The same for a row of the graph's orders, or none for -1.
+        def priced_ways(state: mutable PlannerState&, order: i64, pricing: Pricing) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            return [] if order < 0
+            NodePricing::fit(&state.room, &state.graph)
+            nodes: darray[i64] = Rows::row(&state.graph.orders, order).clone()
+            root: i64 = nodes[nodes.count - 1]
+            charges: darray[f64] = Prices::charges(&state.rules, pricing)
+            if pricing.rates.len > 0:
+                state.search.cost.steps <- 0
+                try NodePricing::weigh(&state.rules, &state.search, &state.graph, nodes[:], pricing, charges[:], &state.room.frontiers)
+                NodePricing::row(&state.room.frontiers, root).clone()
+            else:
+                _ = |state|
+                    all_there: u8[1] = [1]
+                    NodePricing::settle(&state.rules, &state.graph, nodes[:], pricing, charges[:], all_there[0:0], &state.room.prices)
+                plan: i64 = |state|
+                    known: mutable NumberMap = NumberMaps::empty()
+                    Planner::cheapest_plan(&state.rules, &state.search, &state.graph, &state.room.prices, &known, root)
+                [PricedPlan{plan: plan, cost: state.room.prices.costs[root], risk: 0.0}]
+
+        # Prices the row of the graph's orders for each subset of the optional inputs into `costs`, and leaves those without
+        # a plan as they are.
+        def priced_subsets(state: mutable PlannerState&, order: i64, rows: SubsetRows, costs: mutable view[f64]) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            NodePricing::fit(&state.room, &state.graph)
+            fixed, varying, root =
+                nodes: view[i64] = Rows::row(&state.graph.orders, order)
+                ([number for number in nodes if not state.graph.varies[number]], [number for number in nodes if state.graph.varies[number]], nodes[nodes.len - 1])
+            for row, length in rows.lengths.enumerate() |state, costs, charges: darray[f64] = []|:
+                _ = |state, charges|
+                    pricing: Pricing = Pricing{length: length, expected: rows.expected, rates: costs[0:0]}
+                    if row == 0 or length != rows.lengths[row - 1]:
+                        raise PlannerError.Price if not priceable(&state.rules, pricing)
+                        charges <- Prices::charges(&state.rules, pricing)
+                        NodePricing::settle(&state.rules, &state.graph, fixed[:], pricing, charges[:], rows.masks[0:0], &state.room.prices)
+                    NodePricing::settle(&state.rules, &state.graph, varying[:], pricing, charges[:], rows.masks[row * rows.optional.len:(row + 1) * rows.optional.len], &state.room.prices)
+                costs[row] <- state.room.prices.costs[root] if state.room.prices.ways[root] >= 0 else costs[row]
 
         def stable(state: mutable PlannerState&, excluded: view[i64], goal: Goal) -> FoundRoute error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             number: i64 = |state|

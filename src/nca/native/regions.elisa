@@ -1,0 +1,101 @@
+"""Proposing experts for the regions of an expert's errors (THEORY §36.26 to §36.39), for a Python caller that has the experts."""
+include "./regions/python_routing.elisa.inc"
+
+# What the tuple of a policy holds that leaves some regions to others.
+const enum PolicyHeld of i64:
+    Invoke = 0
+    Incumbent = 1
+    Feature = 2
+    Specialists = 3
+
+# The experts of offers with the one in use: how many there are, and which one each goes on from.
+def experts_listed(made: RegionOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for expert in made.experts |numbers: darray[i64] = [made.experts.count.i64()]| -> numbers:
+        numbers.push(expert.seed)
+
+# Adds how many offers there are from one to another, and each as its length and its pairs of a region and an expert.
+def add_offers(numbers: mutable darray[i64]&, made: RegionOffers&, first: i64, last: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    numbers.push(last - first)
+    for offer in first..<last |numbers|:
+        numbers.push(Rows::size(&made.offers, offer))
+        numbers.extend(Rows::row(&made.offers, offer))
+
+def listed(made: RegionOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    numbers: mutable darray[i64] = experts_listed(made)
+    _ = |numbers|
+        add_offers(&numbers, made, 0, made.offers.ends.count.i64())
+    numbers
+
+# The experts and the offers.
+def propose_experts(cases: i64, regions: i64, combinations: i64, refinements: i64, caller: py::Object) -> darray[i64] error[RegionError] can[Memory.Allocate, Abort.Panic]:
+    limits: RegionLimits = RegionLimits{regions: regions, combinations: combinations, refinements: refinements}
+    can RegionCaller with AskedRegions(caller):
+        made: RegionOffers = try RegionProposals::proposed(cases, &limits)
+        return listed(&made)
+
+# The offers of routers: the experts, and for each router its measurement, how many boundaries it has and its offers.
+def routes_listed(made: RoutedOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for place in 0..<made.ends.count |numbers: darray[i64] = experts_listed(&made.offered)| -> numbers:
+        numbers.push(made.routers[place].measurement)
+        numbers.push(made.routers[place].last - made.routers[place].first)
+        add_offers(&numbers, &made.offered, (made.ends[place - 1] if place > 0 else 0), made.ends[place])
+
+# Adds the boundaries of the routers used to a list.
+def add_boundaries(made: RoutedOffers&, boundaries: py::Object) -> void error[NumberingError] can[Abort.Panic]:
+    for place in 0..<made.ends.count:
+        for at in made.routers[place].first..<made.routers[place].last:
+            boundary: py::Object = get PyFloat_FromDouble(made.boundaries[at]) else raise NumberingError.Raised
+            try PythonCalls::append_new(boundaries, boundary)
+
+# The limits of learning routers, in the order of `RoutingLimits` and `RegionLimits`.
+def routing_limits(limits: view[i64]) -> RoutingLimits error[RoutingError] can[Abort.Panic]:
+    raise RoutingError.Malformed if limits.len != 9
+    way: FittingWay = catch Intervals::way(limits[4], limits[5]):
+        way: way
+        error _: raise RoutingError.Malformed
+    RoutingLimits{
+        measurements: limits[0], routers: limits[1], screening: limits[2] != 0, intervals: limits[3], way: way,
+        regions: RegionLimits{regions: limits[6], combinations: limits[7], refinements: limits[8]}
+    }
+
+def route_experts(cases: i64, given: i64, limits: view[i64], routing: py::Object, fitting: py::Object, proposing: py::Object, boundaries: py::Object) -> darray[i64] error[RoutingError] can[Memory.Allocate, Abort.Panic]:
+    wanted: RoutingLimits = try routing_limits(limits)
+    can RoutingCaller with AskedRouting(routing):
+        can IntervalCaller with AskedIntervals(fitting):
+            can RegionCaller with AskedRegions(proposing):
+                made: RoutedOffers = try Routing::offered(cases, given, &wanted)
+                catch add_boundaries(&made, boundaries):
+                    _: return routes_listed(&made)
+                    error _: raise RoutingError.Stopped
+
+# The best choices of one entry of each family, each as its places, no more than `most`.
+def rank_choices(served: view[i64], costs: view[f64], ends: view[i64], most: i64) -> darray[i64] error[RegionError] can[Memory.Allocate, Abort.Panic]:
+    raise RegionError.Malformed if served.len != costs.len or most < 0 or (any place in 0..<ends.len where ends[place] < (ends[place - 1] if place > 0 else 0) or ends[place] > served.len.i64())
+    families: Families = Families{entries: [FamilyEntry{served: served[place], cost: costs[place]} for place in 0..<served.len], ends: [end for end in ends]}
+    search: mutable ChoiceSearch = Choices::begun(&families)
+    for _ in 0..<most |search, numbers: darray[i64] = []| -> numbers:
+        places: darray[i64] = Choices::next(&search, &families)
+        break if places.count == 0
+        numbers.extend(places[:])
+
+# Adds to a list what the expert of a case's region says, or the one in use where the region has none.
+def answer_by_region(policy: py::Object, inputs: py::Object, answers: py::Object) -> void error[NumberingError]:
+    invoke: py::Object = try PythonValues::item(policy, PolicyHeld.Invoke.i64().isize())
+    feature: py::Object = try PythonValues::item(policy, PolicyHeld.Feature.i64().isize())
+    region: py::Object = try PythonCalls::said(invoke, feature, inputs)
+    defer block:
+        Py_DecRef(region)
+    expert: py::Object =
+        found: py::Object? =
+            specialists: py::Object = try PythonValues::item(policy, PolicyHeld.Specialists.i64().isize())
+            PyDict_GetItemWithError(specialists, region)
+        raise NumberingError.Raised if found == null and PyErr_Occurred() != null
+        incumbent: py::Object = try PythonValues::item(policy, PolicyHeld.Incumbent.i64().isize())
+        get found else incumbent
+    try PythonCalls::append_new(answers, (try PythonCalls::said(invoke, expert, inputs)))
+
+export pymodule regions:
+    fn propose_experts
+    fn route_experts
+    fn rank_choices
+    fn answer_by_region

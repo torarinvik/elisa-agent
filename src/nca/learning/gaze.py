@@ -38,56 +38,54 @@ beyond the budget, and its anchors are then those of the whole scene: what is
 learned from the frame does not depend on what the looks had found in it.
 """
 
-from collections.abc import Callable, Hashable, Sequence
-from itertools import permutations, product
-from math import gcd
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from array import array
+from collections.abc import Callable, Hashable, Iterable, Sequence
+from functools import cached_property
+from itertools import product
+from math import prod
 from random import Random
+from typing import Any
+
+from nca import native
 
 from .anchors import Scene
 
 Position = tuple[int, ...]
 Look = Callable[[Position], Hashable]
-Grid = tuple[tuple[int, int], ...]
-"""For each axis a step and the coordinate, below the step, that the marked positions share."""
+_NOTHING, _UNSEEN = -1, -2
 
 
-class _Spent(Exception):
-    """The frame's looks for finding things are used up."""
+def _rows(numbers: Sequence[int], values: Sequence[Hashable], width: int) -> dict[Hashable, Position]:
+    """What a native gaze remembers of its values: each has a row of numbers, which its own number begins."""
+    rows = tuple(numbers)
+    return {values[rows[at]]: rows[at + 1:at + 1 + width] for at in range(0, len(rows), 1 + width)}
 
 
-class Glimpse:
+class Glimpse(ABC):
     """What one frame has shown so far, and the places of the anchors found in it."""
 
-    def __init__(self, look: Look, budget: int, positions: Sequence[Position] = ()) -> None:
-        self._look, self.budget, self._positions = look, budget, positions
-        self._whole: Scene | None = None
-        self.seen: dict[Position, Hashable] = {}
-        self.places: dict[Hashable, Position] = {}
-        self.looks = self.studied = 0
-        self.studying = False
+    budget: int
+    looks: int
+    """The looks taken so far, but for those of a study, which ``studied`` counts."""
+    studied: int
+    seen: dict[Position, Hashable]
+    places: dict[Hashable, Position]
+    _whole: Scene | None = None
 
+    @abstractmethod
     def study(self) -> None:
         """Read the whole frame, beyond the budget; its anchors are from then on the whole scene's."""
-        self.studying = True
-        self._whole = Scene({position: self.get(position) for position in self._positions})
-        self.studying = False
 
-    @property
-    def cells(self) -> "Glimpse":
-        return self
-
+    @abstractmethod
     def get(self, position: Position, default: Hashable = None) -> Hashable:
         """The value at ``position``, looking if it was not looked at and a look is left."""
-        if position in self.seen:
-            return self.seen[position]
-        if self.studying or self._whole is not None:
-            self.studied += 1
-        elif self.looks >= self.budget:
-            return default
-        else:
-            self.looks += 1
-        value = self.seen[position] = self._look(position)
-        return value
+
+    @property
+    def cells(self) -> Glimpse:
+        return self
 
     def where(self, value: Hashable) -> Position | None:
         """The least corner of the block ``value`` was found to form, or ``None``."""
@@ -95,174 +93,151 @@ class Glimpse:
 
 
 class Gaze:
-    """Where to look in each frame of a scene of the given shape, and what is remembered between frames."""
+    """Where to look in each frame of a scene of the given shape, and what is remembered between frames.
+
+    The native library looks and remembers; values that are equal are one to it.
+    A look that raises an exception ends its frame, and the gaze is then as it
+    was before the frame.
+    """
+
+    def __new__(cls, *arguments: Any, **options: Any) -> Any:
+        if native.load("gaze") is None:
+            from nca.learning.references.gaze import Gaze as Reference
+            return Reference(*arguments, **options)
+        return super().__new__(cls)
 
     def __init__(self, shape: Sequence[int], budget: int, *, reach: int, idle: float = 0.1,
                  seed: int | str = 0) -> None:
-        if budget < 0 or reach < 1 or any(side < 1 for side in shape) or not 0 <= idle <= 1:
+        if budget < 0 or reach < 1 or not shape or any(side < 1 for side in shape) or not 0 <= idle <= 1:
             raise ValueError("a budget is non-negative, a reach and the sides of a scene positive, a share within one")
         self.shape, self.budget, self.reach, self.idle = tuple(shape), budget, reach, idle
-        self._order = list(product(*(range(side) for side in shape)))
-        Random(f"gaze:{seed}").shuffle(self._order)
-        self._rings: dict[Grid, list[Position]] = {}
-        self._lattices: dict[Grid, list[Position]] = {}
-        self._cursor = self._scattered = self._swept = 0
-        self._passed: dict[Hashable, int] = {}
-        self.sides: dict[Hashable, int] = {}
-        self.strides: dict[Hashable, tuple[Position, Position]] = {}
-        self._doubted: set[Hashable] = set()
-        self.anchored: set[Hashable] = set()
-        self.known: dict[Hashable, Position] = {}
-        self.moved: dict[Hashable, Position] = {}
-        self.ignored: set[Hashable] = set()
-        self.frames = self.looks = 0
+        self._native = native.load("gaze")
+        order = list(range(prod(shape)))
+        Random(f"gaze:{seed}").shuffle(order)
+        positions = list(product(*map(range, shape)))
+        self._order = [positions[number] for number in order]
+        try:
+            self._scene = self._native.gaze_scene(array("q", shape), array("q", order), reach)
+        except self._native.GazeError:
+            raise ValueError("a reach is at most 65536") from None
+        self._last = self._native.new_gaze(len(self.shape))
+        self._names: dict[Hashable, int] = {}
+        self._values: list[Hashable] = []
 
     def frame(self, look: Look, reserve: int = 0) -> Glimpse:
         """Look at a new frame, keeping ``reserve`` looks back for the caller's own readings."""
-        glimpse = Glimpse(look, self.budget, self._order)
-        spare = self.budget - reserve
-
-        def see(position: Position) -> Hashable:
-            if position not in glimpse.seen and glimpse.looks >= spare:
-                raise _Spent
-            return glimpse.get(position)
-
-        remembered, self.known = self.known, {}
+        self._native.prepare_gaze(self._scene, self._last)
         try:
-            for value, corner in remembered.items():
-                found = self._again(see, value, corner)
-                if found is not None:
-                    self._measure(see, value, found)
-                    self.moved[value] = tuple(new - old for new, old in zip(found, corner, strict=True))
-                    self.known[value] = glimpse.places[value] = found
-                else:
-                    self.moved.pop(value, None)
-            self._sweep(see, glimpse)
-            settled = self._scattered >= len(self._order) and not self._missing()
-            for _ in range(int(self.idle * self.budget) if settled else len(self._order)):
-                position = self._order[self._cursor]
-                self._cursor = (self._cursor + 1) % len(self._order)
-                self._scattered += 1
-                self._meet(see, glimpse, position)
-        except _Spent:
-            for value in remembered.keys() - self.known.keys():
-                self.moved.pop(value, None)
-        self.frames += 1
-        return glimpse
+            self._last = self._native.look_at_frame(self._scene, self._last, self.budget, self.budget - reserve, self.idle,
+                                                    look, self._names)
+        except BaseException:
+            while len(self._names) > len(self._values):
+                self._names.popitem()
+            raise
+        if len(self._names) > len(self._values):
+            self._values += list(self._names)[len(self._values):]
+        return _Frame(self, look)
+
+    def close(self, glimpse: Glimpse) -> None:
+        """Count a frame's looks once its readings are done."""
+        self._native.close_frame(self._last, glimpse.looks)
 
     def spent(self) -> float:
         """Looks a frame so far, counting the caller's readings of frames already handed over."""
         return self.looks / self.frames if self.frames else 0.0
 
-    def close(self, glimpse: Glimpse) -> None:
-        """Count a frame's looks once its readings are done."""
-        self.looks += glimpse.looks
+    @property
+    def frames(self) -> int:
+        return self._native.gaze_frames(self._last)
 
-    def _missing(self) -> set[Hashable]:
-        """The anchors found before that this frame has not shown."""
-        return self.anchored - self.ignored - self.known.keys()
+    @property
+    def looks(self) -> int:
+        return self._native.gaze_looks(self._last)
 
-    def _grid(self, value: Hashable) -> Grid:
-        """Along each axis, the stride of a block from its first corner if no smaller than its side, else the side."""
-        side = self.sides.get(value, 1)
-        none = ((0,) * len(self.shape),) * 2
-        origin, strides = none if value in self._doubted else self.strides.get(value, none)
-        return tuple((stride, start % stride) if stride >= side else (side, 0)
-                     for stride, start in zip(strides, origin, strict=True))
+    def _rows(self, kind: int, width: int) -> dict[Hashable, Position]:
+        return _rows(self._native.gaze_rows(self._last, kind), self._values, width)
 
-    def _sweep(self, see: Callable[[Position], Hashable], glimpse: Glimpse) -> None:
-        """Look for each missing block of known side at the positions it must hold one of."""
-        missing = self._missing()
-        self._passed = {value: count for value, count in self._passed.items() if value in missing}
-        for value in [value for value in self.sides if value in missing]:
-            while value in self.sides and self._pass(see, glimpse, value):
-                self._passed.pop(value)
-                if self._grid(value) == ((self.sides[value], 0),) * len(self.shape):
-                    self.sides.pop(value)
-                self._doubted.add(value)
+    @property
+    def known(self) -> dict[Hashable, Position]:
+        """The least corner of each block found in the last frame."""
+        return self._rows(0, len(self.shape))
 
-    def _pass(self, see: Callable[[Position], Hashable], glimpse: Glimpse, value: Hashable) -> bool:
-        """Look on at the positions marked for ``value``; whether all of them have now been read without finding it."""
-        grid = self._grid(value)
-        if grid not in self._lattices:
-            self._lattices[grid] = [position for position in self._order
-                                    if not any((part - start) % step
-                                               for part, (step, start) in zip(position, grid, strict=True))]
-        lattice = self._lattices[grid]
-        for _ in lattice:
-            if value in self.known or value in self.ignored:
-                return False
-            self._meet(see, glimpse, lattice[self._swept % len(lattice)])
-            self._swept += 1
-            self._passed[value] = self._passed.get(value, 0) + 1
-        return value not in self.known and value not in self.ignored and self._passed.get(value, 0) >= len(lattice)
+    @property
+    def moved(self) -> dict[Hashable, Position]:
+        """How each block remembered was last displaced."""
+        return self._rows(1, len(self.shape))
 
-    def _meet(self, see: Callable[[Position], Hashable], glimpse: Glimpse, position: Position) -> None:
-        """Look at a position and follow a value found there to its block."""
-        value = see(position)
-        if value is None or value in self.ignored:
+    @property
+    def strides(self) -> dict[Hashable, tuple[Position, Position]]:
+        """The first corner of each block found, and what divides its displacements since along each axis."""
+        axes = len(self.shape)
+        return {value: (row[:axes], row[axes:]) for value, row in self._rows(2, 2 * axes).items()}
+
+    @property
+    def sides(self) -> dict[Hashable, int]:
+        """The side of each block that was measured."""
+        return {value: side for value, (side,) in self._rows(3, 1).items()}
+
+    @property
+    def anchored(self) -> set[Hashable]:
+        """The values found as one block at some time."""
+        return set(self._rows(4, 0))
+
+    @property
+    def ignored(self) -> set[Hashable]:
+        """The values not looked for again: they form no single block or run further than the reach."""
+        return set(self._rows(5, 0))
+
+
+class _Frame(Glimpse):
+    """A frame that the native library looked at, with the caller's look for further readings."""
+
+    def __init__(self, gaze: Gaze, look: Look) -> None:
+        self._native, self._frame, self._scene, self._order = gaze._native, gaze._last, gaze._scene, gaze._order
+        self._look, self.budget, self._values, self._named = look, gaze.budget, gaze._values, len(gaze._values)
+        # Values seen once the gaze was done with the frame, which it need not know, by how many were seen before.
+        self._late: dict[Hashable, int] = {}
+
+    @cached_property
+    def places(self) -> dict[Hashable, Position]:
+        return _rows(self._native.gaze_rows(self._frame, 0), self._values, len(self._order[0]))
+
+    def _read(self, numbers: Iterable[int]) -> list[Hashable]:
+        """The values of these numbers."""
+        late = list(self._late)
+        return [None if number < 0 else self._values[number] if number < self._named else late[number - self._named]
+                for number in numbers]
+
+    def get(self, position: Position, default: Hashable = None) -> Hashable:
+        place = array("q", position)
+        number = self._native.seen_at(self._frame, place)
+        if number != _UNSEEN:
+            return self._read((number,))[0]
+        if self._whole is None and self.looks >= self.budget:
+            return default
+        value = self._look(position)
+        number = _NOTHING if value is None else self._named + self._late.setdefault(value, len(self._late))
+        self._native.note_look(self._frame, place, number, self._whole is not None)
+        return value
+
+    def study(self) -> None:
+        if self._whole is not None:
             return
-        corner = self._corner(see, position, value)
-        if corner is None or self.known.get(value, corner) != corner:
-            self.ignored.add(value)
-            self.known.pop(value, None)
-            glimpse.places.pop(value, None)
-        else:
-            self.known[value] = glimpse.places[value] = corner
-            self.anchored.add(value)
-            self._measure(see, value, corner)
+        rest = self._native.look_at_rest(self._frame, self._scene, self._look, self._late, self._named)
+        numbers = self._native.study_frame(self._frame, self._scene, array("q", rest))
+        self._whole = Scene(dict(zip(self._order, self._read(numbers), strict=True)))
 
-    def _measure(self, see: Callable[[Position], Hashable], value: Hashable, corner: Position) -> None:
-        """Note what divides a block's displacements so far and, once, its least run from its corner along an axis."""
-        origin, strides = self.strides.get(value, (corner, (0,) * len(corner)))
-        self._doubted.discard(value)
-        self.strides[value] = origin, tuple(gcd(stride, place - start)
-                                            for stride, place, start in zip(strides, corner, origin, strict=True))
-        if value in self.sides:
-            return
-        runs = []
-        for axis in range(len(corner)):
-            place = list(corner)
-            while place[axis] - corner[axis] <= self.reach and see(tuple(place)) == value:
-                place[axis] += 1
-            runs.append(place[axis] - corner[axis])
-        self.sides[value] = min(runs)
+    @property
+    def looks(self) -> int:
+        return self._native.frame_looks(self._frame)
 
-    def _near(self, grid: Grid) -> list[Position]:
-        """The offsets, nearest first, at which a block on ``grid`` that moved no further than the reach is met."""
-        if grid not in self._rings:
-            steps = [range(-(self.reach // step) * step, self.reach + step, step) for step, _ in grid]
-            self._rings[grid] = sorted((offset for offset in product(*steps) if any(offset)),
-                                       key=lambda offset: (max(map(abs, offset)), sum(map(abs, offset)), offset))
-        return self._rings[grid]
+    @property
+    def studied(self) -> int:
+        return self._native.frame_studied(self._frame)
 
-    def _again(self, see: Callable[[Position], Hashable], value: Hashable, corner: Position) -> Position | None:
-        """Where a remembered block is now, or ``None`` if it is not near where it was."""
-        if value in self.ignored:
-            return None
-        moved = self.moved.get(value, ())
-        turned = dict.fromkeys(tuple(sign * step for step in turn) for turn in (moved, *permutations(moved))
-                               for sign in (1, -1))
-        guesses = [tuple(place + step for place, step in zip(corner, offset, strict=True))
-                   for offset in (*(turned if any(moved) else ()), (0,) * len(corner),
-                                  *self._near(self._grid(value)))]
-        for position in guesses:
-            if see(position) == value:
-                found = self._corner(see, position, value)
-                if found is None:
-                    self.ignored.add(value)
-                return found
-        return None
-
-    def _corner(self, see: Callable[[Position], Hashable], position: Position, value: Hashable) -> Position | None:
-        """The least corner of the run of ``value`` through ``position``, or ``None`` if it runs past the reach."""
-        corner = list(position)
-        for axis in range(len(corner)):
-            for _ in range(self.reach + 1):
-                corner[axis] -= 1
-                if see(tuple(corner)) != value:
-                    corner[axis] += 1
-                    break
-            else:
-                return None
-        return tuple(corner)
+    @property
+    def seen(self) -> dict[Position, Hashable]:
+        """The value at each position looked at, in the order of the looks."""
+        axes, words = len(self._order[0]), self._native.frame_positions(self._frame)
+        values = self._read(self._native.frame_values(self._frame))
+        return {tuple(words[at * axes:(at + 1) * axes]): value for at, value in enumerate(values)}

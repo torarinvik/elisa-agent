@@ -6,10 +6,11 @@ from array import array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypedDict
 
 from nca import native
+from nca.memory.indexed import CachedPageReadResult as CachedPageReadResult
 from nca.memory.indexed import ChannelState
+from nca.memory.indexed import PageReadResult as PageReadResult
 from nca.memory.records import MemoryFull
 from nca.memory.store import Store as SQLiteStore
 
@@ -21,21 +22,6 @@ class PageFrame:
     clock: int
     rows: Sequence[tuple[str, int, bytes, bytes | None]] = ()
     expire: Mapping[str, int] = field(default_factory=dict)
-
-
-class PageReadResult(TypedDict):
-    """Clock of the read snapshot and the written row and byte counts."""
-
-    clock: int
-    rows: int
-    bytes: int
-
-
-class CachedPageReadResult(PageReadResult):
-    """Snapshot receipt with resident hits and backing store lookups."""
-
-    hits: int
-    fetches: int
 
 
 class PageJournal:

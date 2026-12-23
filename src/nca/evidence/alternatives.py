@@ -12,17 +12,19 @@ from a table that ``fit_table`` estimates on labeled in-situ inputs.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterator, Sequence
+from array import array
+from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from itertools import accumulate
 from typing import Any
 
+from nca import native
 from nca.abi import Module, TypeId
 from nca.effects import invoke_scoped
 from nca.cache import ResultCache, value_digest
 from nca.compile import compile_route
 from nca.planner import Apply, Given, Map, Plan
 from nca.runtime import RiskLedger
-from nca.stats import clopper_pearson_upper
 
 
 @dataclass(frozen=True)
@@ -55,7 +57,31 @@ def _substitute(node: Plan, fork: Apply, replacement: Plan) -> Plan:
 
 
 def _charge(ledger: RiskLedger) -> float:
-    return min(1.0, ledger.charge) if ledger.certified else 1.0
+    """A ledger's charge as Elisa takes it, negative where nothing bounds the risk."""
+    return ledger.charge if ledger.certified else -1.0
+
+
+def numbered(values: Iterable[Any]) -> tuple[list[Any], array[int]]:
+    """The distinct values, and for each value the place of its like among them. Values are alike by their digests, or
+    where one of them has no digest by equality."""
+    distinct: list[Any] = []
+    digests: dict[str, int] = {}
+    unlike: list[int] = []
+    numbers = array("q")
+    for value in values:
+        digest = value_digest(value)
+        among = unlike if digest is not None else range(len(distinct))
+        place = digests.get(digest) if digest is not None else None
+        if place is None:
+            place = next((other for other in among if distinct[other] == value), len(distinct))
+        if place == len(distinct):
+            distinct.append(value)
+            if digest is None:
+                unlike.append(place)
+            else:
+                digests[digest] = place
+        numbers.append(place)
+    return distinct, numbers
 
 
 def answer_over_alternatives(plan: Plan, available: Sequence[TypeId],
@@ -85,19 +111,16 @@ def answer_over_alternatives(plan: Plan, available: Sequence[TypeId],
     rest = _substitute(plan, fork, Given(fork.contract.output, len(available)))
     answers = (compile_route(rest, (*available, fork.contract.output))(
         expanded, cache=cache, ledgers=after) if expanded else [])
-    support: list[dict[Any, tuple[float, Any]]] = [{} for _ in rows]
-    for (j, q), answer, ledger in zip(weights, answers, after, strict=True):
-        key = value_digest(answer)
-        total, _ = support[j].get(key, (0.0, answer))
-        support[j][key] = (total + q * (1.0 - _charge(ledger)), answer)
-    choices = []
-    for j, ledger in enumerate(before):
-        best, answer = max(support[j].values(), key=lambda entry: entry[0],
-                           default=(0.0, None))
-        bound = min(1.0, _charge(ledger) + 1.0 - best)
-        count = sum(1 for k, _ in weights if k == j)
-        choices.append(Choice(answer if bound <= delta else None, bound, count))
-    return choices
+    kernel = native.required("judging")
+    distinct, numbers = numbered(answers)
+    ends = array("q", [0]) * len(rows)
+    for j, _ in weights:
+        ends[j] += 1
+    chosen = kernel.supported_answers(
+        array("q", accumulate(ends)), numbers, array("d", (q for _, q in weights)),
+        array("d", map(_charge, after)), array("d", map(_charge, before)), delta)
+    return [Choice(None if number < 0 else distinct[number], bound, count) for number, bound, count in
+            zip(chosen["answers"], chosen["bounds"], chosen["alternatives"], strict=True)]
 
 
 class Tabled:
@@ -131,18 +154,15 @@ def fit_table(module: Module, values: Sequence[Any], labels: Sequence[Any],
     all holding together with probability at least ``1 − beta`` (§39.2).
     ``correct(candidate, label)`` scores a candidate, and ``stratum(value)``
     groups the inputs by an observable property."""
-    counts: dict[tuple[Hashable, int], list[int]] = {}
-    strata: dict[Hashable, int] = {}
+    numbers: dict[Hashable, int] = {}
+    strata, right = array("q"), bytearray()
     for value, label in zip(values, labels, strict=True):
         outputs = list(module.alternatives(value))
-        key = stratum(value)
-        strata[key] = strata.get(key, 0) + 1
-        for k in range(ranks):
-            cell = counts.setdefault((key, k), [0, 0])
-            if k < len(outputs) and correct(outputs[k], label):
-                cell[0] += 1
-    for (key, _), cell in counts.items():
-        cell[1] = strata[key]
-    level = beta / max(len(counts), 1)
-    return {cell: 1.0 - clopper_pearson_upper(n - s, n, level)
-            for cell, (s, n) in counts.items()}
+        strata.append(numbers.setdefault(stratum(value), len(numbers)))
+        right += bytes(k < len(outputs) and bool(correct(outputs[k], label)) for k in range(ranks))
+    kernel = native.required("judging")
+    try:
+        bounds = kernel.tabled_rates(strata, right, ranks, beta)
+    except kernel.EvidenceError as error:
+        raise ValueError("beta must be a probability between zero and one") from error
+    return {(key, k): bounds[ranks * place + k] for key, place in numbers.items() for k in range(ranks)}

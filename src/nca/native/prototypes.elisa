@@ -1,9 +1,29 @@
-include "estimation/prototypes.elisa"
+"""Prototypes of vectors: the nearest one, those of a group and sets that grow until they tell categories apart."""
+include "./prototypes/growing.elisa.inc"
 
 include "std:python_rows.elisa"
 
+def grow_prototypes(values: view[f64], width: usize, labels: view[i64], categories: i64, of_category: i64, of_all: i64, wrong: i64, steps: i64, by_wrong: bool, trials: i64) -> PrototypeGrowth error[GrowthError] can[Memory.Allocate, Abort.Panic]:
+    limits: GrowthLimits = GrowthLimits{of_category: of_category, of_all: of_all, wrong: wrong, steps: steps, by_wrong: by_wrong, trials: trials}
+    try PrototypeGrowing::grown(values, width, labels, categories, &limits)
+
+def grown_prototypes(growth: PrototypeGrowth&) -> darray[f64] can[Memory.Allocate]:
+    growth.prototypes.clone()
+
+def grown_ends(growth: PrototypeGrowth&) -> darray[i64] can[Memory.Allocate]:
+    growth.ends.clone()
+
+# The allowances of each candidate, one after another.
+def grown_allowances(growth: PrototypeGrowth&) -> darray[i64] can[Memory.Allocate]:
+    growth.allowances.values.clone()
+
 export pymodule prototypes:
+    class PrototypeGrowth = PrototypeGrowth
     fn pack_matrix = PythonRows::copy
     fn nearest = Prototypes::certified
     fn closest = Prototypes::closest
     fn fit_centers = Prototypes::fit
+    fn grow_prototypes
+    fn grown_prototypes
+    fn grown_ends
+    fn grown_allowances

@@ -53,13 +53,6 @@ Observation = Sequence[Hashable]
 Judgement = tuple[tuple[Hashable, ...], Hashable, bool]
 
 
-def _relevance_kernel() -> ModuleType:
-    kernel = native.load("relevance")
-    if kernel is None:
-        raise RuntimeError("a learner of relevance requires the compiled relevance extension")
-    return kernel
-
-
 def _nothing(_: Observation) -> Hashable:
     """Named by learners saved before their state was native, and not used otherwise."""
     return ()
@@ -104,7 +97,7 @@ class Relevance:
         self.components, self.largest, self.always, self.ordered = components, largest, tuple(always), tuple(ordered)
         self.keep, self.negligible, self.apart, self.odds = keep, negligible, apart, odds
         self._names, self._numbers = _ActionCodes(), _ActionCodes()
-        kernel = _relevance_kernel()
+        kernel = native.required("relevance")
         self._take(kernel, kernel.create(components, largest, float(keep), float(negligible), bool(odds), bool(apart),
                                          self.always, self.ordered, 0))
 
@@ -125,7 +118,7 @@ class Relevance:
         image = state.pop("learner")
         self.__dict__.update(state)
         self._names, self._numbers = _ActionCodes(state["_names"]), _ActionCodes(state["_numbers"])
-        kernel = _relevance_kernel()
+        kernel = native.required("relevance")
         try:
             self._take(kernel, kernel.resumed(image))
         except kernel.SavedLearnerError as error:

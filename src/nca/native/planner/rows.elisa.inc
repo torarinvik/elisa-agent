@@ -48,6 +48,29 @@ module Rows:
             rows.values.extend(values)
             rows.ends.push(rows.values.count.i64())
 
+        # Takes every row away, and keeps the room.
+        def clear(rows: mutable NumberRows&) -> void can[Memory.Allocate, Abort.Panic]:
+            rows.values.resize(0)
+            rows.ends.resize(0)
+
+        # Makes room for the rows from `first` on, the last there are, of which `ends` holds the lengths until now. `put`
+        # then fills each in turn.
+        def open(rows: mutable NumberRows&, first: i64) -> void can[Memory.Allocate, Abort.Panic]:
+            requires first >= 0
+            every: i64 =
+                for row in first..<rows.ends.count.i64() |rows, every: i64 = rows.values.count.i64()| -> every:
+                    length: i64 = rows.ends[row]
+                    rows.ends[row] <- every
+                    every <- every + length
+            while rows.values.count.i64() < every |rows|:
+                rows.values.push(0)
+
+        # Puts a number into the next free place of a row that was opened.
+        def put(rows: mutable NumberRows&, row: i64, value: i64) -> void can[Abort.Panic]:
+            requires row >= 0
+            rows.values[rows.ends[row]] <- value
+            rows.ends[row] <- rows.ends[row] + 1
+
 module NumberMaps:
     private:
         const InitialSlots: usize = 16
@@ -84,6 +107,12 @@ module NumberMaps:
         def holds(map: NumberMap&, key: i64) -> bool can[Abort.Panic]:
             requires key >= 0
             map.keys[slot_of(map.keys[:], key)] == key
+
+        # Forgets every key, and keeps the room.
+        def clear(map: mutable NumberMap&) -> void can[Abort.Panic]:
+            for place in 0..<map.keys.count |map|:
+                map.keys[place] <- -1
+            map.used <- 0
 
         def put(map: mutable NumberMap&, key: i64, value: i64) -> void can[Memory.Allocate, Abort.Panic]:
             requires key >= 0

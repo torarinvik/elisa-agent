@@ -1,0 +1,85 @@
+"""
+The experts of a search by the contracts they declare, and the choices of types that a search makes for an expert.
+
+Contracts and the types that free variables may stand for are read from text, one on each line, as the planner reads
+them (`planner/rules.elisa.inc`): `(?a -> ?b) seq[?a] -> seq[?b]`.
+"""
+include "../planner/rules.elisa.inc"
+
+struct ContractTable:
+    types: mutable TypeTable
+    contracts: darray[Declaration]
+    # The universe: the types that a free variable may stand for, each once.
+    universe: darray[i64]
+
+module SearchContracts:
+    public:
+        def read(contracts: view[u8], universe: view[u8]) -> ContractTable error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            types: mutable TypeTable = TypeTerms::empty()
+            declared: darray[Declaration] =
+                for line in lines(contracts) |types, declared: darray[Declaration] = []| -> declared:
+                    declared.push(try Rules::read(&types, contracts[line.start:line.stop]))
+            known: darray[i64] =
+                for line in lines(universe) |types, known: darray[i64] = []| -> known:
+                    term: i64 = try ground_type(&types, universe[line.start:line.stop])
+                    known.push(term) if not listed(known[:], term)
+            ContractTable{types: types, contracts: declared, universe: known}
+
+        # A contract without variables or slots.
+        def request(types: mutable TypeTable&, text: view[u8]) -> Declaration error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            wanted: Declaration = try Rules::read(types, text)
+            raise PlannerError.Open if wanted.names.count > 0 or wanted.slots.targets.count > 0
+            wanted
+
+        def listed(terms: view[i64], term: i64) -> bool:
+            any known in terms where known == term
+
+        # What the expert's variables stand for where it makes the type, -1 for one that the type leaves free, or nothing
+        # where it cannot make it.
+        def making(contract: Declaration&, types: TypeTable&, output: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
+            values: mutable darray[i64] = [-1 for _ in contract.names]
+            return null if not TypeTerms::matches(types, contract.output, output, values[:])
+            values
+
+        # The same where no variable stands for a type outside the universe.
+        def making_within(universe: view[i64], contract: Declaration&, types: TypeTable&, output: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
+            values: darray[i64] = get making(contract, types, output) else return null
+            return null if any value in values where value >= 0 and not listed(universe, value)
+            values
+
+        # Writes `values` into `chosen` with the free ones chosen from the universe.
+        def fill(universe: view[i64], values: view[i64], digits: view[i64], chosen: mutable view[i64]) -> void can[Abort.Panic]:
+            for place, value in values.enumerate() |chosen, free: usize = 0|:
+                chosen[place] <- value if value >= 0 else universe[digits[free]]
+                free <- free if value >= 0 else free + 1
+
+        # The choice after `digits`, of which the last changes fastest, or false after the last choice.
+        def advanced(digits: mutable view[i64], limits: view[i64]) -> bool can[Abort.Panic]:
+            for back in 0..<digits.len |digits| -> false:
+                place: usize = digits.len - 1 - back
+                digits[place] <- digits[place] + 1
+                return true if digits[place] < limits[place]
+                digits[place] <- 0
+
+    private:
+        const Newline: u8 = 10
+
+        # The bytes from `start` up to `stop`.
+        struct Line:
+            start: usize
+            stop: usize
+
+        def lines(text: view[u8]) -> darray[Line] can[Memory.Allocate, Abort.Panic]:
+            return [] if text.len == 0
+            found: mutable darray[Line] =
+                for place, byte in text.enumerate() |found: darray[Line] = [], start: usize = 0| -> found:
+                    continue if byte != Newline
+                    found.push(Line{start: start, stop: place})
+                    start <- place + 1
+            found <- found.push(Line{start: found[found.count - 1].stop + 1 if found.count > 0 else 0, stop: text.len})
+            found
+
+        def ground_type(types: mutable TypeTable&, text: view[u8]) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            read: TypeTerms::ReadTerm = try TypeTerms::read(types, text, 0, types.spans[0:0])
+            raise PlannerError.Malformed if read.next != text.len
+            read.term

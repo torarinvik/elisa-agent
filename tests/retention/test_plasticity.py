@@ -1,11 +1,9 @@
 """Self-regulating plasticity over (piece, region) keys (§43.8)."""
 
-import json
 import random
-import shutil
-import subprocess
+from collections.abc import Callable
 from fractions import Fraction
-from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -80,10 +78,8 @@ def test_allocation_follows_plasticity_over_open_keys() -> None:
     assert PlasticityField().allocate(5) == {}
 
 
-def test_field_matches_the_lean_model_exactly_over_rationals() -> None:
-    lake = shutil.which("lake")
-    if lake is None:
-        pytest.skip("Lean differential checks require the development toolchain")
+def test_field_matches_the_lean_model_exactly_over_rationals(
+        lean_replay: Callable[[str, str, Any], Any]) -> None:
     rng = random.Random(29)
     fixtures, expected = [], []
 
@@ -104,15 +100,8 @@ def test_field_matches_the_lean_model_exactly_over_rationals() -> None:
         fixtures.append({"rate": text(rate), "lo": text(lo), "hi": text(hi),
                          "steps": [[text(s), text(w)] for s, w in steps]})
         expected.append(rows)
-    lean = Path(__file__).resolve().parents[2] / "lean"
-    subprocess.run([lake, "build", "NCA.Reliability.Plasticity"], cwd=lean,
-                   capture_output=True, text=True, check=True, timeout=300)
-    result = subprocess.run(
-        [lake, "env", "lean", "--run", "NCA/Reliability/PlasticityReplay.lean"],
-        cwd=lean, input=json.dumps(fixtures), capture_output=True, text=True,
-        check=True, timeout=300,
-    )
-    assert json.loads(result.stdout) == expected
+    actual = lean_replay("NCA.Reliability.Plasticity", "NCA/Reliability/PlasticityReplay.lean", fixtures)
+    assert actual == expected
 
 
 def test_settling_closes_a_key_until_fresh_surprise_reopens_it() -> None:

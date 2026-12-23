@@ -1,11 +1,16 @@
 """Requests are proposed from typed evidence independently of a fixed output vocabulary."""
+import random
 from types import SimpleNamespace
 
 import pytest
 
+from nca import native
 from nca.abi import Contract, Manifest, Message, Request
+from nca.index import ProducerIndex
 from nca.kernel import Kernel
 from nca.memory import WorkingMemory
+from nca.planner import RoutePlanner, RouteRequests
+from nca.planner.requests import RequestTemplates, _reference_bound_route, bound_route
 from nca.thinking import Opinion, Thought, think, through
 from nca.workspace import Workspace
 
@@ -138,3 +143,93 @@ def test_bound_request_with_a_slot_still_uses_the_chain_filtered_index() -> None
     request = Request("result", (), provider=owner.manifest.ref)
     assert kernel.plan(request).slots[0].module is member
     assert kernel.plan(request, ("member",)) is None
+
+
+def _type(rng: random.Random, depth: int, variables: str) -> str:
+    if variables and rng.random() < .35:
+        return "?" + rng.choice(variables)
+    if depth == 0 or rng.random() < .5:
+        return rng.choice("abc")
+    name = rng.choice(["seq", "box", "pair", "a"])
+    return f"{name}[{','.join(_type(rng, depth - 1, variables) for _ in range(1 + (name == 'pair')))}]"
+
+
+def _library(rng: random.Random) -> list[SimpleNamespace]:
+    modules = []
+    for number in range(rng.randint(1, 7)):
+        variables = rng.choice(["", "x", "xy"])
+        slots = ((("a",), _type(rng, 1, variables)),) * (rng.random() < .2)
+        contract = Contract(tuple(_type(rng, 2, variables) for _ in range(rng.randint(0, 3))),
+                            _type(rng, 2, variables), slots)
+        modules.append(SimpleNamespace(manifest=Manifest(f"m{number}", "1", contract)))
+    return modules + modules[:1]
+
+
+@pytest.mark.skipif(native.load("planner") is None, reason="needs the planner extension")
+def test_native_discovery_finds_what_the_reference_finds() -> None:
+    rng, offered = random.Random(7), 0
+    for _ in range(400):
+        modules = _library(rng)
+        templates = RequestTemplates(modules[:2])
+        rows = [[Message(_type(rng, 2, ""), place, "observed") for place in range(rng.randint(0, 4))] for _ in range(3)]
+        for work in (None, 0, rng.randint(1, 30)):
+            for evidence in rows:
+                expected = list(templates._reference_candidates(evidence, work))
+                assert list(templates.candidates(evidence, work=work)) == expected
+                offered += len(expected)
+        for module in modules[2:]:
+            templates.add(module)
+        work, most = rng.choice([None, 20]), rng.choice([None, 0, 2])
+        found = templates.offers([[message.type_id for message in row] for row in rows], work=work, most=most)
+        first = place = 0
+        for row, stop in enumerate(found.ends):
+            answers = []
+            for offer in range(first, stop):
+                inputs = len(found.planner.modules[found.modules[offer]].manifest.contract.inputs)
+                answers.append((found.planner.type_name(found.outputs[offer]), tuple(found.places[place:place + inputs]),
+                                templates.providers(found.modules[offer])))
+                place += inputs
+            assert place == found.place_ends[row]
+            assert answers == [
+                (candidate.request.type_id, tuple(payload for _, payload in candidate.request.inputs), candidate.providers)
+                for candidate in templates._reference_candidates(rows[row], work)][:most]
+            first = stop
+    assert offered > 1000
+
+
+@pytest.mark.skipif(native.load("planner") is None, reason="needs the planner extension")
+@pytest.mark.parametrize("kind", ["?a", "box[?a]", "box[", "a\nb"])
+def test_evidence_that_is_no_ground_type_is_left_to_the_reference(kind: str) -> None:
+    templates = RequestTemplates(_library(random.Random(9)))
+    with pytest.warns(RuntimeWarning, match="Python search"), pytest.raises(ValueError):
+        next(templates.candidates([Message(kind, 0, "observed")]))
+    with pytest.raises(ValueError):
+        templates.offers([[kind]])
+
+
+@pytest.mark.skipif(native.load("planner") is None, reason="needs the planner extension")
+def test_a_batch_of_calls_gives_what_each_call_gives_alone() -> None:
+    rng, answered = random.Random(8), 0
+    for _ in range(300):
+        modules = _library(rng)[:-1]
+        index, fuel = ProducerIndex(modules), rng.randint(0, 4)
+        called = [rng.randrange(len(modules)) for _ in range(6)]
+        requests, expected = [], []
+        for place in called:
+            contract = modules[place].manifest.contract
+            instance = contract.instance(tuple((name, rng.choice(["a", "b", "seq[a]"]))
+                                               for name in sorted(contract.variables)))
+            requests.append((instance.inputs if rng.random() < .8 else ("a",), instance.output))
+            expected.append(_reference_bound_route(modules[place], *requests[-1], index, fuel))
+            if not contract.slots:
+                assert bound_route(modules[place], *requests[-1], None, fuel) == expected[-1]
+        routes = RoutePlanner.available(modules).routes(RouteRequests(requests, called=called), fuel)
+        assert list(routes) == expected
+        answered += sum(plan is not None for plan in expected)
+    assert answered > 300
+
+
+def test_a_provider_with_a_slot_needs_the_modules_its_slot_may_use() -> None:
+    owner = SimpleNamespace(manifest=Manifest("owner", "1", Contract((), "result", ((("a",), "b"),))))
+    with pytest.raises(ValueError, match="requires a producer index"):
+        bound_route(owner, (), "result", None, 8)

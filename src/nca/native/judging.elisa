@@ -1,0 +1,91 @@
+"""
+The choices that evidence makes, for Python: among experts, answers and tests, all of them numbers here.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "./evidence/choices.elisa.inc"
+include "./evidence/enumeration.elisa.inc"
+
+# The experts exchanged, four numbers for each: the incumbent, the challenger, the cases only it got right and only the
+# other. In `chances` two for each: how likely that is by luck, and the level it was held to. Then the new order.
+struct ExchangedExperts:
+    made: darray[i64]
+    chances: darray[f64]
+    order: darray[i64]
+
+struct ChargedExperts:
+    experts: darray[i64]
+    totals: darray[f64]
+
+# For each case the answer or -1, its bound, and how many alternatives it had.
+struct ChosenAnswers:
+    answers: darray[i64]
+    bounds: darray[f64]
+    alternatives: darray[i64]
+
+def exchange_experts(contracts: view[i64], starts: view[i64], lengths: view[i64], outcomes: view[u8], level: f64) -> ExchangedExperts error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    found: Exchanges = try ExpertChoices::exchanged(contracts, starts, lengths, outcomes, level)
+    for exchange in found.made |made: darray[i64] = [], chances: darray[f64] = []| -> ExchangedExperts{made: made, chances: chances, order: found.order}:
+        made.extend([exchange.incumbent, exchange.challenger, exchange.wins, exchange.losses][:])
+        chances.extend([exchange.chance, exchange.level][:])
+
+def charged_most(experts: view[i64], reports: view[f64]) -> ChargedExperts error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    found: darray[Charged] = try ExpertChoices::hotspots(experts, reports)
+    ChargedExperts{experts: [row.expert for row in found], totals: [row.total for row in found]}
+
+def greatest_first(numbers: view[f64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    [place.i64() for place in ExpertChoices::greatest_first(numbers)]
+
+def sampled_places(state: view[u32], rate: f64, count: usize) -> darray[u8] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try ExpertChoices::sampled(state, rate, count)
+
+def supported_answers(ends: view[i64], answers: view[i64], weights: view[f64], charges: view[f64], before: view[f64], limit: f64) -> ChosenAnswers error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    listed((try AnswerChoices::over_alternatives(ends, answers, weights, charges, before, limit))[:])
+
+def verified_answers(accepted: view[u8], charges: view[f64], miss: f64, false_reject: f64, limit: f64) -> ChosenAnswers error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    listed((try AnswerChoices::verified(accepted, charges, VerifierRates{miss: miss, false_reject: false_reject}, limit))[:])
+
+def listed(chosen: view[Chosen]) -> ChosenAnswers can[Memory.Allocate, Abort.Panic]:
+    ChosenAnswers{answers: [row.answer for row in chosen], bounds: [row.bound for row in chosen], alternatives: [row.alternatives for row in chosen]}
+
+# The answer that more than half of the routes gave, or -1, and how many gave it.
+def majority_answer(answers: view[i64], routes: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    best = AnswerChoices::majority(answers, routes)
+    [best.answer, best.agreeing]
+
+def tabled_rates(strata: view[i64], right: view[u8], ranks: usize, level: f64) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try AnswerChoices::tabled(strata, right, ranks, level)
+
+def fitting_rules(outcomes: view[i64], shown: view[i64]) -> darray[u8] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try TestChoices::fitting(outcomes, shown)
+
+def splitting_test(outcomes: view[i64], tests: usize) -> i64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try TestChoices::splitting(outcomes, tests)
+
+def test_posteriors(prior: view[f64], likelihoods: view[f64], outcomes: usize) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try TestChoices::posteriors(prior, likelihoods, outcomes)
+
+def test_gain(chances: view[f64], after: view[f64], before: f64, opportunities: f64, price: f64) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try TestChoices::gain(chances, after, before, opportunities, price)
+
+# Some of the cases of a model's noises, from the case FIRST on.
+def weighed_cases(ends: view[i64], chances: view[f64], first: i64, most: i64) -> WeighedCases error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try CaseEnumeration::weighed(ends, chances, first, most)
+
+def value_shares(values: view[i64], masses: view[f64], count: usize) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    try CaseEnumeration::shares(values, masses, count)
+
+export pymodule judging:
+    fn exchange_experts
+    fn charged_most
+    fn greatest_first
+    fn weighed_cases
+    fn value_shares
+    fn sampled_places
+    fn supported_answers
+    fn verified_answers
+    fn majority_answer
+    fn tabled_rates
+    fn fitting_rules
+    fn splitting_test
+    fn test_posteriors
+    fn test_gain

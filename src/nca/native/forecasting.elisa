@@ -1,36 +1,34 @@
 include "./forecasting.elisa.inc"
 
-def score(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
-    Forecasting::score(actions, outcomes, scores, rows, broad, share, weights)
+# What models foretell of each action, sealed as the logs of their chances, and the logs of what the open explanation and
+# each model weigh so far.
+struct SealedForecasts:
+    memory: owned region
+    actions: i64
+    outcomes: i64
+    broad: f64
+    share: f64
+    scores: darray[f64] @memory
+    weights: mutable darray[f64] @memory
+    work: mutable darray[f64] @memory
 
-def seal(probabilities: view[f64], least: f64) -> darray[f64] error[ForecastError] can[Abort.Panic, Memory.Allocate]:
-    Forecasting::seal(probabilities, least)
+def seal(actions: i64, outcomes: i64, probabilities: view[f64], least: f64, broad: f64, share: f64, weights: view[f64]) -> SealedForecasts error[ForecastError] can[Abort.Panic, Memory.Allocate]:
+    region memory(4096)
+    scores: darray[f64] = try Forecasting::seal(probabilities, least)
+    SealedForecasts{memory: move memory, actions: actions, outcomes: outcomes, broad: broad, share: share, scores: scores.clone(), weights: weights.clone(), work: weights.clone()}
 
-include "./planning_parts/labeled_pairs.elisa.inc"
+# How much an episode surprises. A refused one leaves the weights as they were.
+def score(kept: mutable SealedForecasts&, rows: view[i64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
+    try Forecasting::score_with_workspace(kept.actions, kept.outcomes, kept.scores[:], rows, kept.broad, kept.share, kept.weights[:], kept.work[:])
 
-def pack_episode(episode: py::Object, tuple_type: py::Object, unpack: py::Object, actions: py::Object, outcomes: py::Object, missing: py::Object, rows: mutable view[i64]) -> i64 can[Abort.Panic]:
-    return -1 if rows.len % 2 != 0 or PyIter_Check(episode) == 0
-    for index in 0..<(rows.len / 2) |rows|:
-        pair: py::Object =
-            item: py::Object = get PyIter_Next(episode) else return index.i64()
-            get take_pair(item, tuple_type, unpack) else return -1
-        defer block:
-            Py_DecRef(pair)
-        return -1 if PyTuple_Size(pair) != 2
-        action: py::Object = get PyTuple_GetItem(pair, 0) else return -1
-        outcome: py::Object = get PyTuple_GetItem(pair, 1) else return -1
-        rows[2 * index] <- label_code(actions, action)
-        return -1 if rows[2 * index] < 0
-        rows[2 * index + 1] <-
-            if outcome == missing:
-                -1
-            else:
-                code = label_code(outcomes, outcome)
-                return -1 if code < 0
-                code
-    (rows.len / 2).i64()
+def weights(kept: SealedForecasts&) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+    [exp(weight) for weight in kept.weights]
+
+include "./planning_parts/python_forecasts.elisa.inc"
 
 export pymodule forecasting:
+    class SealedForecasts = SealedForecasts
     fn pack_episode
     fn score
     fn seal
+    fn weights

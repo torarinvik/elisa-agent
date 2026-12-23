@@ -12,8 +12,9 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import chain
 from math import inf
-from typing import Generic, NoReturn, TypeVar
+from typing import Any, Generic, NoReturn, TypeVar
 
 from nca import native
 from nca.planner.branching import Belief, ContingentModel
@@ -47,9 +48,8 @@ class Horizon:
                  settle: int = 5, check: int = 10) -> None:
         if not depths or not 0.0 < rate <= 1.0 or settle < 1 or check < 1:
             raise ValueError("depths, a rate in (0, 1], and positive settling and checking counts are needed")
-        self.depths, self.cost, self.rate, self.settle, self.check = sorted(depths), cost, rate, settle, check
-        self.loss: dict[tuple[Hashable, int], float] = {}
-        self.made: dict[Hashable, int] = {}
+        self.depths, self.cost, self.rate, self.settle, self.check = tuple(sorted(depths)), cost, rate, settle, check
+        self._learned = _Learned(self)
 
     def prepare(self, contexts: Sequence[Hashable]) -> HorizonBatch:
         """Snapshot the chosen contexts and depth costs for native batch updates."""
@@ -59,19 +59,74 @@ class Horizon:
     def deepest(self) -> int:
         return self.depths[-1]
 
+    def resume(self, context: Hashable, made: int, losses: Mapping[int, float] | None = None) -> None:
+        """Take over how many choices were made in a context and what each depth lost there."""
+        self._learned.resume(context, made, losses or {})
+
+    def state(self, context: Hashable) -> tuple[int, dict[int, float]]:
+        """How many choices were made in a context, and the loss learned for each depth that has one."""
+        return self._learned.state(context) if context in self._learned.contexts else (0, {})
+
     def depth(self, context: Hashable) -> int:
         """The depth to look to now in this context."""
-        made = self.made.get(context, 0)
-        self.made[context] = made + 1
-        if made < self.settle or made % self.check == 0:
-            return self.deepest
-        return min(self.depths, key=lambda depth: self.loss.get((context, depth), inf) + self.cost(depth))
+        return self._learned.told("choose", context)
 
     def judged(self, context: Hashable, losses: Mapping[int, float]) -> None:
         """Take in what each depth would have lost, from a deepest look in this context."""
-        for depth, lost in losses.items():
-            held = self.loss.get((context, depth))
-            self.loss[(context, depth)] = lost if held is None else held + self.rate * (lost - held)
+        # A choice that lost so much is worth so much less than one worth nought.
+        self._learned.judge(context, DepthAudit(0., {depth: -lost for depth, lost in losses.items()}))
+
+
+class _Learned:
+    """The kernel's losses by context and depth, with the number of each of the host's contexts."""
+
+    def __init__(self, source: Horizon) -> None:
+        self.kernel = native.required("horizon")
+        self.contexts: dict[Hashable, int] = {}
+        self.depths = array("q", dict.fromkeys(source.depths))
+        self.columns = {depth: index for index, depth in enumerate(self.depths)}
+        self.handle = self.asked("learned_depths", self.depths, array("d", map(source.cost, self.depths)), source.rate,
+                                 source.settle, source.check, handle=False)
+
+    def asked(self, function: str, *arguments: object, handle: bool = True) -> Any:
+        try:
+            return getattr(self.kernel, function)(*(self.handle, *arguments) if handle else arguments)
+        except self.kernel.HorizonError as error:
+            if error.code == 3:
+                raise OverflowError("context visit counter exhausted") from error
+            raise ValueError(f"invalid depth configuration, audit or episode: {error}") from error
+
+    def told(self, function: str, context: Hashable, *arguments: object) -> Any:
+        """Ask about a context, which gets a number once the kernel has taken it in."""
+        number = self.contexts.get(context, len(self.contexts))
+        answer = self.asked(function, number, *arguments)
+        self.contexts[context] = number
+        return answer
+
+    def resume(self, context: Hashable, made: int, losses: Mapping[int, float]) -> None:
+        self.told("resume", context, made, _depth_row(losses, self.columns, -1.))
+
+    def judge(self, context: Hashable, audit: DepthAudit) -> None:
+        self.told("judged", context, audit.best, _audit_row(audit.choices, self.columns))
+
+    def state(self, context: Hashable) -> tuple[int, dict[int, float]]:
+        losses = array("d", bytes(8 * len(self.depths)))
+        made = self.asked("state", self.contexts[context], losses)
+        return made, {depth: loss for depth, loss in zip(self.depths, losses, strict=True) if loss != -1.}
+
+
+def _depth_row(numbers: Mapping[int, float], columns: Mapping[int, int], missing: float) -> array[float]:
+    """One number for each depth in order."""
+    if not numbers.keys() <= columns.keys():
+        raise ValueError("audit names a depth outside the installed model")
+    return array("d", (numbers.get(depth, missing) for depth in columns))
+
+
+def _audit_row(choices: Mapping[int, float], columns: Mapping[int, int]) -> array[float]:
+    """The values of an audit by depth, negative infinity for a depth that has none."""
+    if -inf in choices.values():
+        raise ValueError("an audited choice needs a finite value")
+    return _depth_row(choices, columns, -inf)
 
 
 def _audit_pair(row: tuple[Hashable, DepthAudit | None]) -> tuple[Hashable, DepthAudit | None]:
@@ -83,30 +138,17 @@ class HorizonBatch:
     """An installed set of contexts with persistent native depth selection state."""
 
     def __init__(self, source: Horizon, contexts: Sequence[Hashable]) -> None:
-        kernel = native.load("horizon")
-        if kernel is None:
-            raise RuntimeError("batch depth selection requires the native horizon extension")
         if not contexts or len(set(contexts)) != len(contexts):
             raise ValueError("require nonempty distinct planning contexts")
-        self._kernel = kernel
+        self._kernel = native.required("horizon")
         self._contexts = {context: index for index, context in enumerate(contexts)}
         self._depths = array("q", dict.fromkeys(source.depths))
         self._columns = {depth: index for index, depth in enumerate(self._depths)}
         self._costs = array("d", (source.cost(depth) for depth in self._depths))
         self._rate, self._settle, self._check = source.rate, source.settle, source.check
-        self._visits = array("q", (source.made.get(context, 0) for context in contexts))
-        self._losses = array("d", (source.loss.get((context, depth), -1.)
-                                  for context in contexts for depth in self._depths))
-
-    def _audit_values(self, audit: DepthAudit) -> list[float]:
-        row = [-inf] * len(self._depths)
-        for depth, value in audit.choices.items():
-            if depth not in self._columns:
-                raise ValueError("audit names a depth outside the installed model")
-            if value == -inf:
-                raise ValueError("an audited choice needs a finite value")
-            row[self._columns[depth]] = value
-        return row
+        learned = [source.state(context) for context in contexts]
+        self._visits = array("q", (made for made, _ in learned))
+        self._losses = array("d", chain.from_iterable(_depth_row(losses, self._columns, -1.) for _, losses in learned))
 
     def run(self, episode: Iterable[tuple[Hashable, DepthAudit | None]]) -> array[int]:
         """Select each depth and assimilate its optional audit before selecting the next."""
@@ -167,7 +209,7 @@ class HorizonBatch:
         if context not in self._contexts:
             raise ValueError("unknown planning context")
         try:
-            self._kernel.judge(self._contexts[context], audit.best, self._audit_values(audit),
+            self._kernel.judge(self._contexts[context], audit.best, _audit_row(audit.choices, self._columns),
                                self._rate, self._losses)
         except self._kernel.HorizonError as error:
             raise ValueError(f"invalid depth audit: {error}") from error
@@ -219,9 +261,7 @@ class AdaptivePlanner(Generic[Action, Observation]):
 
     def __init__(self, horizons: HorizonBatch, model: ContingentModel[Action, Observation], *,
                  reflex: Action) -> None:
-        kernel = native.load("adaptive")
-        if kernel is None:
-            raise RuntimeError("adaptive contingent planning requires the native adaptive extension")
+        kernel = native.required("adaptive")
         self._kernel = kernel
         self._horizons, self._model = horizons, model
         self._reflex = model._actions.index(reflex)

@@ -422,7 +422,8 @@ def test_prior_selection_caches_fixed_base_normalizers_per_length(
     monkeypatch.setattr(priors.ArityPrior, "log_normalizer", counted)
     selected = priors.select_prior(providers, observations, base)
     assert selected.scores == expected
-    assert calls == {"base": 6, "observed": 12}
+    # The kernel sums within one call; Python's reference shows how often each normalizer is needed.
+    assert calls == ({"base": 6, "observed": 12} if priors._NATIVE is None else {"base": 0, "observed": 0})
     # Cache inputs are owned by the selection even if a producer reuses caller buffers.
     def stream() -> Any:
         yield observations[0]

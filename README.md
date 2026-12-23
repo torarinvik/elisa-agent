@@ -127,7 +127,9 @@ Measurements, including negative results, are in the dated research diary.
     uv run pytest
 
 `tests/python_loops.txt` lists the Python that still loops, and a test fails
-when it grows: recurring work belongs in Elisa. The C library is built and
+when it grows: recurring work belongs in Elisa. `tests/published_interface.txt`
+lists the C functions that were published, and a test fails when one is lost or
+changed. The C library is built and
 tested where Python can neither start nor load by
 
     make -C src/nca/native/interface test-without-python \
@@ -149,6 +151,13 @@ Named agents are kept under `~/.elisapkg/agent` and managed with `elisa-agent`:
     uv run elisa-agent install a.lock --name copy
     uv run elisa-agent spawn demo -- python host.py
     uv run elisa-agent resume demo 1 -- python host.py
+
+The same command without Python is built by
+`make -C src/nca/native/interface command` with the variables above. It finds
+packages in the package folders that `ELISA_AGENT_PACKAGES` names, separated by
+colons, and shares its home with the Python command. Its `add` installs for
+`python3` or for the interpreter that `--python` names. `add` needs `git`, and
+`curl` for weights and data.
 
 `add` installs a package's code at the commit its index record names and
 downloads its required weights and data, refusing bytes whose size or SHA-256

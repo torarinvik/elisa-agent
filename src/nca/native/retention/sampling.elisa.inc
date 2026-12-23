@@ -1,5 +1,5 @@
 include "objectives/grouping.elisa"
-include "std:elisacore_math.elisa"
+include "./sample_sizes.elisa.inc"
 
 # Sampled admission on fresh retained cases (§43.7, Theorem 43.1).
 #
@@ -59,12 +59,6 @@ handler static RecentCases(start: usize) for CaseSource:
 
 extend Native:
     private:
-        # The largest finite binary64, the direction of upward steps from finite values.
-        const LargestFinite: f64 = 1.7976931348623157e308
-
-        # The largest decision index whose budget share has a divisor below 2^63.
-        const LastDecision: i64 = 3037000497
-
         # A decision's index, cases, acceptance and calls.
         const VerdictColumns: usize = 4
 
@@ -80,35 +74,14 @@ extend Native:
             verdict: Sampled
             failure: Failure
 
-        # The largest positive binary64 no greater than total / parts (`family_audit_alpha`).
-        def share(total: f64, parts: i64) -> f64 error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.ResourceLimit if parts < 1 or parts > LargestExactCount
-            level: f64 =
-                divisor: f64 = parts.f64()
-                rounded: f64 = total / divisor
-                nextafter(rounded, 0.0) if fma(rounded, divisor, -total) > 0.0 else rounded
-            raise EpisodeError.ResourceLimit if not (level > 0.0)
-            level
-
-        # Decision `index`'s budget: δ / ((index + 1)(index + 2)), rounded down (`decision_level`).
-        def decision_level(risk: f64, index: i64) -> f64 error[EpisodeError] can[Abort.Panic]:
-            raise EpisodeError.ResourceLimit if index < 0 or index > LastDecision
-            try share(risk, (index + 1) * (index + 2))
-
-        # The fewest cases, at least one, whose zero losses leave at most `level` chance of missing a
-        # loss rate above `tolerance` (`required_cases`): the least m with m · rate ≥ need, exactly.
-        def required_cases(tolerance: f64, level: f64) -> i64 error[EpisodeError] can[Abort.Panic]:
-            need: f64 = nextafter(-log(level), LargestFinite)
-            rate: f64 = fmax(tolerance, nextafter(-log1p(-tolerance), 0.0))
-            lowered: f64 =
-                estimate: f64 = ceil(need / rate)
-                raise EpisodeError.ResourceLimit if not (estimate < LargestExactCount.f64())
-                estimate - 1.0 if estimate > 1.0 and fma(estimate - 1.0, rate, -need) >= 0.0 else estimate
-            fmax(lowered + 1.0 if fma(lowered, rate, -need) < 0.0 else lowered, 1.0).i64()
-
         # The cases decision `index` draws from each of `affected` routes.
         def case_count(sampling: Sampling, index: i64, affected: i64) -> i64 error[EpisodeError] can[Abort.Panic]:
-            try required_cases(sampling.tolerance, try share(try decision_level(sampling.risk, index), affected))
+            cases: i64 =
+                level: f64 = SampleSizes::share(SampleSizes::decision_level(sampling.risk, index), affected)
+                raise EpisodeError.ResourceLimit if level <= 0.0
+                SampleSizes::required_cases(sampling.tolerance, level)
+            raise EpisodeError.ResourceLimit if cases < 0
+            cases
 
         # The cases decision `index` draws from each of `affected` routes, or -1 past the resource limits.
         def drawn_count(sampling: Sampling, index: i64, affected: i64) -> i64 can[Abort.Panic]:

@@ -8,16 +8,17 @@ mean in a domain.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import accumulate
+from typing import Any
 
 import numpy as np
 
 from nca.native import load
 from nca.priors import (Decoded, _center_log_rows,
                         _generic_format_sequence_risk as _format_sequence_risk,
-                        _MarginalPrecisionError, _native_format_symbols,
+                        _MarginalPrecisionError, _native_format_symbols, _native_refusal,
                         _restore_centered_decoded, risk_from_log_weight,
                         sequence_log_weight as sequence_log_weight)
 
@@ -34,13 +35,23 @@ def _valid_arities(arities: Sequence[int]) -> bool:
     return all(isinstance(a, (int, np.integer)) and a >= 0 for a in arities)
 
 
-def _format_inputs(log_probs: np.ndarray, alphabet: Sequence[int]) -> np.ndarray:
+def _format_rows(log_probs: np.ndarray, alphabet: Sequence[int]) -> np.ndarray:
+    """The rows as numbers, of the shape their alphabet asks for."""
     if not len(alphabet) or not _valid_arities(alphabet) or len(set(alphabet)) != len(alphabet):
         raise ValueError("alphabet must contain distinct nonnegative arities")
     rows = np.asarray(log_probs, dtype=np.float64)
-    if (rows.ndim != 2 or rows.shape[1] != len(alphabet)
-            or np.any(np.isnan(rows)) or np.any(np.isposinf(rows))):
-        raise ValueError("rows must contain log probabilities or finite log weights for each arity")
+    if rows.ndim != 2 or rows.shape[1] != len(alphabet):
+        raise ValueError(_NOT_LOG_WEIGHTS)
+    return rows
+
+
+_NOT_LOG_WEIGHTS = "rows must contain log probabilities or finite log weights for each arity"
+
+
+def _format_inputs(log_probs: np.ndarray, alphabet: Sequence[int]) -> np.ndarray:
+    rows = _format_rows(log_probs, alphabet)
+    if np.any(np.isnan(rows)) or np.any(np.isposinf(rows)):
+        raise ValueError(_NOT_LOG_WEIGHTS)
     return rows
 
 
@@ -106,8 +117,18 @@ def decode(log_probs: np.ndarray, alphabet: Sequence[int] = (0, 1, 2)) -> Decode
 
     Uses the native kernel ``nca.native.decoding`` when it is built, and
     ``decode_reference`` otherwise; the two agree to rounding."""
-    log_probs = _format_inputs(log_probs, alphabet)
-    return _format_decode_with_retry(log_probs, alphabet, _decode_native_once)
+    native = getattr(_NATIVE, "decode_terms", None)
+    if native is None:
+        return decode_reference(log_probs, alphabet)
+    rows = _format_rows(log_probs, alphabet)
+    arities, marginals = np.empty(len(rows), dtype=np.int64), np.empty(rows.shape)
+    try:
+        log_z = native(np.ascontiguousarray(rows).reshape(-1), _native_format_symbols(alphabet, len(rows)),
+                       arities, marginals.reshape(-1))
+    except _NATIVE.DecodingError as error:
+        _format_inputs(rows, alphabet)
+        raise _native_refusal(error, "format decoding") from None
+    return None if log_z is None else Decoded(tuple(arities.tolist()), log_z, marginals)
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +183,8 @@ def decode_many(log_probs: np.ndarray, row_ends: Sequence[int],
         arities, marginals = np.zeros(len(rows), dtype=np.int64), np.zeros((len(rows), width))
     native = getattr(_NATIVE, "decode_many", None)
     if native is None:
+        if np.any(np.diff(ends, prepend=0) < 0) or (int(ends[-1]) if count else 0) != len(rows):
+            raise ValueError("row ends must rise to the number of rows")
         statuses[:] = _ALONE
     elif native(rows.ravel(), ends, np.asarray(alphabet, dtype=np.int64), statuses, log_normalizers, arities,
                 marginals.ravel()) < 0:
@@ -180,40 +203,19 @@ def decode_many(log_probs: np.ndarray, row_ends: Sequence[int],
     return DecodedBatch(ends, statuses == _DECODED, log_normalizers, arities, marginals, statuses)
 
 
-def _format_decode_with_retry(
-        log_probs: np.ndarray, alphabet: Sequence[int],
-        decoder: Callable[[np.ndarray, Sequence[int]], Decoded | None]) -> Decoded | None:
+def _format_decode_with_retry(log_probs: np.ndarray, alphabet: Sequence[int]) -> Decoded | None:
     try:
-        return decoder(log_probs, alphabet)
+        with np.errstate(over="ignore"):
+            return _decode_reference_once(log_probs, alphabet)
     except _MarginalPrecisionError as failure:
         centered = _center_log_rows(log_probs)
         if centered is None or np.array_equal(centered, log_probs):
             raise
         try:
-            return _restore_centered_decoded(log_probs, decoder(centered, alphabet))
+            return _restore_centered_decoded(log_probs, _decode_reference_once(centered, alphabet))
         except ValueError:
             raise failure from None
 
-
-def _decode_native_once(log_probs: np.ndarray, alphabet: Sequence[int]) -> Decoded | None:
-    if _NATIVE is None or len(log_probs) == 0:
-        return _decode_reference_once(log_probs, alphabet)
-    m = len(log_probs)
-    flat = np.ascontiguousarray(log_probs, dtype=np.float64).ravel()
-    native_alphabet = _native_format_symbols(alphabet, m)
-    out = np.asarray(_NATIVE.decode(flat, native_alphabet))
-    if out[0] <= -1e300:
-        # The linear-space kernel requests log space when it loses precision.
-        native_log = getattr(_NATIVE, "decode_log", None)
-        if native_log is None:
-            return _decode_reference_once(log_probs, alphabet)
-        out = np.asarray(native_log(flat, native_alphabet))
-        if not len(out):
-            return None
-        if np.isnan(out[0]):
-            raise ValueError("format decoding arithmetic is not finite")
-    return Decoded(tuple(int(a) for a in out[1:m + 1]), float(out[0]),
-                   out[m + 1:].reshape(m, len(alphabet)))
 
 def _checked_log_sum(left: np.ndarray | float, right: np.ndarray | float) -> np.ndarray:
     with np.errstate(over="ignore", invalid="ignore"):
@@ -227,7 +229,7 @@ def decode_reference(log_probs: np.ndarray, alphabet: Sequence[int] = (0, 1, 2))
     """``decode`` in NumPy: the dynamic programs in log space, with all states
     ``n ≤ m − k`` that can still be completed at position ``k``."""
     log_probs = _format_inputs(log_probs, alphabet)
-    return _format_decode_with_retry(log_probs, alphabet, _decode_reference_once)
+    return _format_decode_with_retry(log_probs, alphabet)
 
 
 def _decode_reference_once(log_probs: np.ndarray, alphabet: Sequence[int]) -> Decoded | None:
@@ -414,13 +416,45 @@ def decode_banded(log_probs: np.ndarray, alphabet: Sequence[int] = (0, 1, 2),
     ``band_changes`` and widens until the tail bound is at most ``slack``
     times the band's weight, so the risk is within ``slack`` of the exact one
     (THEORY §23.3). ``None`` if no parseable sequence has positive weight."""
-    log_probs = _format_inputs(log_probs, alphabet)
+    native = getattr(_NATIVE, "decode_terms_banded", None)
+    if native is None or not _within_native_arities(alphabet):
+        return decode_banded_reference(log_probs, alphabet, slack)
+    rows = _format_rows(log_probs, alphabet)
+    if not 0 < slack < 1:
+        _banded_inputs(rows, alphabet, slack)
+    try:
+        found = native(np.ascontiguousarray(rows).reshape(-1), np.array(alphabet, dtype=np.int64), slack)
+    except _NATIVE.DecodingError as error:
+        _banded_inputs(rows, alphabet, slack)
+        raise _native_refusal(error, "format decoding") from None
+    return None if found is None else _banded(found)
+
+
+def _within_native_arities(alphabet: Sequence[int]) -> bool:
+    """Whether the kernel can count a band of these arities' multiples."""
+    return all(not isinstance(a, (int, np.integer)) or a <= _LARGEST_NATIVE_ARITY for a in alphabet)
+
+
+_LARGEST_NATIVE_ARITY = 2 ** 31 - 1
+
+
+def _banded(found: Mapping[str, Any]) -> Banded:
+    return Banded(tuple(found["arities"]), found["risk"], found["exact"], found["changes"], 2 * found["half"] + 1)
+
+
+def _banded_inputs(log_probs: np.ndarray, alphabet: Sequence[int], slack: float) -> np.ndarray:
+    rows = _format_inputs(log_probs, alphabet)
     if not 0 < slack < 1:
         raise ValueError("slack must be strictly between zero and one")
-    if (log_probs.ndim != 2 or log_probs.shape[1] != len(alphabet)
-            or np.any(np.isnan(log_probs)) or np.any(log_probs > 0)
-            or np.any(np.exp(log_probs).sum(axis=1) > 1 + 1e-12)):
+    if np.any(rows > 0) or np.any(np.exp(rows).sum(axis=1) > 1 + 1e-12):
         raise ValueError("rows must contain log probabilities with mass at most one")
+    return rows
+
+
+def decode_banded_reference(log_probs: np.ndarray, alphabet: Sequence[int] = (0, 1, 2),
+                            slack: float = 1e-4) -> Banded | None:
+    """``decode_banded`` in NumPy, for arities of any size."""
+    log_probs = _banded_inputs(log_probs, alphabet, slack)
     m = len(log_probs)
     if m == 0:
         return None
@@ -456,20 +490,6 @@ def _banded_passes(log_probs: np.ndarray, alphabet: Sequence[int], centre: Seque
     if (not max(0, first - half) <= 1 <= min(m, first + half)
             or not last - half <= 0 <= last + half):
         return None
-    native = getattr(_NATIVE, "banded_format", None)
-    if native is not None:
-        growth = max(0, int(max(alphabet)) - 1)
-        low = np.array([max(0, min(m - k + 1, int(c) - half))
-                        for k, c in enumerate(centre)], dtype=np.int64)
-        high = np.array([max(-1, min(m - k, int(c) + half, 1 + k * growth))
-                         for k, c in enumerate(centre)], dtype=np.int64)
-        result = native(np.ascontiguousarray(log_probs, dtype=np.float64).reshape(-1),
-                        _native_format_symbols(alphabet, m), low, high)
-        if not result:
-            return None
-        if math.isnan(result[0]):
-            raise ValueError("format decoding arithmetic is not finite")
-        return float(result[0]), float(result[1]), tuple(int(a) for a in result[2:])
     width = m + 2
     # Bound every m-step path well inside the finite range, leaving room for
     # the logarithm of the finite number of paths accumulated by logaddexp.
@@ -513,4 +533,6 @@ def _banded_passes(log_probs: np.ndarray, alphabet: Sequence[int], centre: Seque
 from nca.decoding.cursors import (
     Split as Split,
     CertifiedSplit as CertifiedSplit,
+    CertifiedSplitReference as CertifiedSplitReference,
+    SplitReference as SplitReference,
 )

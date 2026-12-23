@@ -6,10 +6,12 @@ remaining class lies outside the table. Narrowing only proposes a hypothesis, wh
 must still pass independent fresh cases before admission.
 """
 
+from array import array
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
-from math import sqrt
 from typing import Any, Generic, TypeVar
+
+from nca import native
 
 Hypothesis = TypeVar("Hypothesis")
 
@@ -18,8 +20,7 @@ def budget_shares(goals: Sequence[int], budget: int) -> tuple[int, ...]:
     """Divide work among contracts in proportion to the root of their goal counts (§50.10)."""
     if budget < 1 or not goals or any(count < 1 for count in goals):
         raise ValueError("a positive budget and positive goal counts are required")
-    total = sum(sqrt(count) for count in goals)
-    return tuple(max(1, int(budget * sqrt(count) / total)) for count in goals)
+    return tuple(native.required("searches").budget_shares(array("q", goals), budget))
 
 
 @dataclass(frozen=True)
@@ -39,33 +40,32 @@ class BehaviourTable(Generic[Hypothesis]):
             raise ValueError("a behaviour table needs a nonempty pool")
         self.pool, self.key = tuple(pool), key
         self.hypotheses: list[Hypothesis] = []
-        self.vectors: list[tuple[Hashable, ...]] = []
-        self._seen: set[tuple[Hashable, ...]] = set()
+        self._native: Any = native.required("searches")
+        self._classes = self._native.behaviour_classes(len(self.pool))
+        self._numbers: dict[Hashable, int] = {}
 
     def add(self, hypothesis: Hypothesis, outputs: Sequence[Any]) -> bool:
         """Keep a hypothesis if its behaviour is new; the earliest of a class is kept."""
         if len(outputs) != len(self.pool):
             raise ValueError("outputs must cover the pool")
-        vector = tuple(self.key(output) for output in outputs)
-        if vector in self._seen:
-            return False
-        self._seen.add(vector)
-        self.hypotheses.append(hypothesis)
-        self.vectors.append(vector)
-        return True
+        new = self._native.add_behaviour(self._classes, self._native.key_numbers(self.key, list(outputs), self._numbers))
+        if new:
+            self.hypotheses.append(hypothesis)
+        return new
+
+    @property
+    def vectors(self) -> list[tuple[Hashable, ...]]:
+        """The keys of each kept hypothesis's outputs on the pool."""
+        keys = list(self._numbers)
+        return [tuple([keys[number] for number in self._native.behaviour_of(self._classes, place)])
+                for place in range(len(self.hypotheses))]
 
     def narrow(self, cases: Sequence[tuple[Any, Any]], run: Callable[[Hypothesis, Any], Any]) -> Narrowing[Hypothesis]:
         """Read a goal's labelled cases in turn until at most one class agrees.
 
         This needs no chosen inputs. A failing ``run`` should return a value no label equals.
         """
-        remaining = list(self.hypotheses)
-        labels = evaluations = 0
-        for item, label in cases:
-            if len(remaining) <= 1 and labels:
-                break
-            answer = self.key(label)
-            labels += 1
-            evaluations += len(remaining)
-            remaining = [hypothesis for hypothesis in remaining if self.key(run(hypothesis, item)) == answer]
-        return Narrowing(remaining[0] if remaining else None, labels, evaluations)
+        # In the order in which the kernel reads it (`NarrowingHeld`).
+        caller = (self.hypotheses, tuple(map(tuple, cases)), run, self.key, [None])
+        found, labels, evaluations = self._native.narrow_hypotheses(len(self.hypotheses), len(cases), caller)
+        return Narrowing(self.hypotheses[found] if found >= 0 else None, labels, evaluations)

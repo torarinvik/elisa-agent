@@ -24,16 +24,14 @@ cached again; ``checks`` records each expert's checks and mismatches.
 
 from __future__ import annotations
 
-import hashlib
-import math
-import random
-from collections import OrderedDict
-from collections.abc import Collection, Hashable, Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from itertools import compress
 from typing import Any
 
 import numpy as np
 
+from nca import native
 from nca.abi import Choice
 
 try:
@@ -42,43 +40,23 @@ except ImportError:  # The cache works without torch; tensors are then unknown v
     torch = None
 
 
-def _feed(sha: Any, value: Any) -> bool:
-    """Feed ``value``'s canonical encoding to ``sha``; ``False`` if it has none."""
-    if value is None or isinstance(value, bool):
-        sha.update(b"n" if value is None else b"T" if value else b"F")
-    elif isinstance(value, int):
-        sha.update(b"i" + str(value).encode() + b";")
-    elif isinstance(value, float):
-        if math.isnan(value):
-            return False
-        sha.update(b"f" + value.hex().encode() + b";")
-    elif isinstance(value, str):
-        data = value.encode()
-        sha.update(b"s" + str(len(data)).encode() + b":" + data)
-    elif isinstance(value, (tuple, list)):
-        sha.update(b"l" + str(len(value)).encode() + b":")
-        return all(_feed(sha, item) for item in value)
-    elif isinstance(value, Mapping):
-        if any(not isinstance(key, str) for key in value):
-            return False
-        sha.update(b"d" + str(len(value)).encode() + b":")
-        return all(_feed(sha, key) and _feed(sha, value[key]) for key in sorted(value))
-    elif isinstance(value, Choice):
-        sha.update(b"c" + str(value.index).encode() + b":")
-        return _feed(sha, value.value)
-    elif isinstance(value, np.ndarray):
-        if value.dtype.hasobject:
-            return False
-        array = np.ascontiguousarray(value)
-        sha.update(b"a" + array.dtype.str.encode() + str(array.shape).encode() + b":")
-        sha.update(array.tobytes())
-    elif torch is not None and isinstance(value, torch.Tensor):
+def _block(value: Any) -> tuple[bytes, bytes] | None:
+    """What an array or a tensor is and its bytes, or ``None`` for any other value."""
+    if torch is not None and isinstance(value, torch.Tensor):
         if value.is_complex() or value.layout != torch.strided:
-            return False
-        return _feed(sha, value.detach().cpu().numpy())
-    else:
-        return False
-    return True
+            return None
+        value = value.detach().cpu().numpy()
+    if not isinstance(value, np.ndarray) or value.dtype.hasobject:
+        return None
+    array = np.ascontiguousarray(value)
+    return array.dtype.str.encode() + str(array.shape).encode(), array.tobytes()
+
+
+ResultKey = tuple[str, tuple[str, ...]]
+"""An expert's identity and the digests of its inputs."""
+
+# The kinds of values that the kernel tells apart, in its order.
+_KINDS = (int, float, str, (tuple, list), Mapping, Choice, "index", "value", _block, "encode")
 
 
 def value_digest(value: Any) -> str | None:
@@ -87,8 +65,8 @@ def value_digest(value: Any) -> str | None:
     booleans, integers, floats (by their exact bits; NaN is unsupported),
     strings, sequences, string-keyed mappings, choices, NumPy arrays and
     tensors (by dtype, shape and bytes; tuples and lists encode alike)."""
-    sha = hashlib.sha256()
-    return "sha256:" + sha.hexdigest() if _feed(sha, value) else None
+    digest = bytearray(32)
+    return "sha256:" + digest.hex() if native.required("digests").digest(value, _KINDS, digest) else None
 
 
 @dataclass
@@ -107,62 +85,74 @@ class Checks:
 
 
 class ResultCache:
-    """Outputs of pure experts by keys whose first element is the expert's
-    identity (the runtime uses (identity, input digests)), keeping at most
+    """Outputs of pure experts by keys of the expert's identity and the
+    digests of its inputs (``value_digest``), keeping at most
     ``limit`` entries, least recently used first out, and checking a
     ``check_rate`` fraction of hits. ``refuted`` names experts never to
-    cache, such as those a purity attestation refutes."""
+    cache, such as those a purity attestation refutes.
+
+    The kernel decides what is kept and by what number; this side has the
+    outputs by those numbers."""
 
     def __init__(self, limit: int | None = None, check_rate: float = 0.0, seed: int = 0,
                  refuted: Collection[str] = ()) -> None:
         if not 0.0 <= check_rate <= 1.0:
             raise ValueError("check_rate must be in [0, 1]")
-        self.limit = limit
-        self.check_rate = check_rate
-        self.stats = CacheStats()
-        self.checks: dict[str, Checks] = {}
-        self.refuted = set(refuted)
-        self._random = random.Random(seed)
-        self._entries: OrderedDict[Hashable, Any] = OrderedDict()
+        self.limit, self.check_rate = limit, check_rate
+        self._kernel = native.required("results")
+        self._kept = self._kernel.open_results(-1 if limit is None else max(limit, 0), check_rate, seed % 2**64)
+        self._outputs: dict[int, Any] = {}
+        for identity in refuted:
+            self._kernel.refute(self._kept, identity.encode())
 
     def __len__(self) -> int:
-        return len(self._entries)
+        return len(self._outputs)
 
-    def lookup(self, key: Hashable) -> tuple[bool, Any]:
-        if key in self._entries and key[0] not in self.refuted:
-            self._entries.move_to_end(key)
-            self.stats.hits += 1
-            return True, self._entries[key]
-        self.stats.misses += 1
-        return False, None
+    @property
+    def stats(self) -> CacheStats:
+        return CacheStats(**self._kernel.counts(self._kept))
+
+    @property
+    def checks(self) -> dict[str, Checks]:
+        """The checks of every expert that was checked, by its identity."""
+        known = self._kernel.checks(self._kept)
+        return {name.decode(): Checks(checked, mismatches) for name, checked, mismatches
+                in zip(known["names"], known["checked"], known["mismatches"]) if checked}
+
+    @property
+    def refuted(self) -> frozenset[str]:
+        known = self._kernel.checks(self._kept)
+        return frozenset(map(bytes.decode, compress(known["names"], known["refuted"])))
+
+    def refutes(self, identity: str) -> bool:
+        """Whether no output of this expert is to be used."""
+        return self._kernel.is_refuted(self._kept, identity.encode())
+
+    def lookup(self, key: ResultKey) -> tuple[bool, Any]:
+        place = self._kernel.look_up(self._kept, key[0].encode(), "".join(key[1]).encode())
+        return (True, self._outputs[place]) if place >= 0 else (False, None)
 
     def sample(self) -> bool:
         """Whether to check the current hit."""
-        return self.check_rate > 0.0 and self._random.random() < self.check_rate
+        return self._kernel.sample(self._kept)
 
-    def check(self, key: Hashable, stored: Any, fresh: Any) -> bool:
+    def check(self, key: ResultKey, stored: Any, fresh: Any) -> bool:
         """Record a check of the entry ``key``; ``False`` if ``fresh``, the
         recomputed output, refutes the stored one. Outputs without a
         canonical encoding cannot be compared and are not counted."""
         stored_digest, fresh_digest = value_digest(stored), value_digest(fresh)
         if stored_digest is None or fresh_digest is None:
             return True
-        identity = key[0]
-        record = self.checks.setdefault(identity, Checks())
-        record.checked += 1
-        if stored_digest == fresh_digest:
-            return True
-        record.mismatches += 1
-        self.refuted.add(identity)
-        for other in [k for k in self._entries if k[0] == identity]:
-            del self._entries[other]
-        return False
+        self._kernel.check(self._kept, key[0].encode(), stored_digest == fresh_digest)
+        self._let_go()
+        return stored_digest == fresh_digest
 
-    def store(self, key: Hashable, value: Any) -> None:
-        if key[0] in self.refuted:
-            return
-        self._entries[key] = value
-        self._entries.move_to_end(key)
-        self.stats.stored += 1
-        while self.limit is not None and len(self._entries) > self.limit:
-            self._entries.popitem(last=False)
+    def store(self, key: ResultKey, value: Any) -> None:
+        place = self._kernel.keep(self._kept, key[0].encode(), "".join(key[1]).encode())
+        if place >= 0:
+            self._outputs[place] = value
+            self._let_go()
+
+    def _let_go(self) -> None:
+        for place in self._kernel.let_go(self._kept):
+            del self._outputs[place]

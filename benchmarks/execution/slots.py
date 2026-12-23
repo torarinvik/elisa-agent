@@ -8,8 +8,7 @@ run_slotted_graph``, ``NCA_BENCH_PORT_EXPERT`` naming the built ports expert and
 ``NCA_BENCH_SLOT_EXPERT`` the built slots expert.
 
 ``planned`` plans 64 requests over a library with a generic slotted chooser, has Elisa compile
-their plans into programs and runs every program on its 256 observations in one call, every
-batch anew. Run it with ``--kernel planning --entry scoped_shallow --entry scoped_slotted
+their plans into programs and runs every program on its 256 observations in one call. Run it with ``--kernel planner --entry routes --entry programs
 --with episodes:run_slotted_programs:1`` and the same two experts.
 """
 
@@ -20,11 +19,10 @@ from array import array
 from collections.abc import Callable
 from pathlib import Path
 
-from nca import native
 from nca.abi import Calls, Contract, Manifest
 from nca.episodes import Packed, PortExpert, Result, Workspace
-from nca.planner import Apply, Given
-from nca.planner.scoped_batch import ScopedRequests, scoped_shallow
+from nca.planner import Apply, Given, RouteRequests
+from nca.planner.route_planner import RoutePlanner
 from nca.runtime.slots import SlotBatch, SlotCalls, SlotObservations, SlotPrograms, SlotRoute, SlotWorkspace
 
 STEPS = 4096
@@ -68,9 +66,6 @@ def choosing() -> tuple[Callable[[], int], Callable[[], None]]:
 
 
 def planned() -> tuple[Callable[[], int], Callable[[], None]]:
-    kernel = native.load("planning")
-    if kernel is None:
-        raise RuntimeError("the native planning kernel is not available")
     steps = (_Declaration("ab", Contract(("a",), "b")), _Declaration("bc", Contract(("b",), "c")))
     chooser = _Declaration("pick", Contract(("?x",), "box[?x]", ((("?x",), "c"), (("?x",), "c"))))
     flip = PortExpert(Path(os.environ["NCA_BENCH_PORT_EXPERT"]))
@@ -83,20 +78,20 @@ def planned() -> tuple[Callable[[], int], Callable[[], None]]:
                            array("q", range(1, PLANNED_STEPS * count + 1)))
              for count in {len(available) for available, _ in PLANNED_REQUESTS}}
     # The requests, calls and observations are prepared once; each batch plans, compiles and runs.
-    packed_requests = ScopedRequests(modules, requests)
+    planner, written = RoutePlanner.available(modules), RouteRequests(requests)
     calls = SlotCalls(modules, implementations)
     observations = SlotObservations([packs[len(available)] for available, _ in requests])
     workspace = SlotWorkspace(PLANNED_BATCH, PLANNED_STEPS, 4)
     latest: list[SlotBatch] = []
 
     def run() -> int:
-        plans = scoped_shallow(kernel, modules, packed_requests, fuel=4, specialization_fuel=4)
+        plans = planner.routes(written, 4)
         latest[:] = [SlotPrograms(plans, calls).run_all(observations, steps=PLANNED_STEPS, capacity=4,
                                                         budget=1 << 40, confidence=0., workspace=workspace)]
         return PLANNED_BATCH * PLANNED_STEPS
 
     def check() -> None:
-        plans = scoped_shallow(kernel, modules, requests, fuel=4, specialization_fuel=4)
+        plans = planner.routes(written, 4)
         for index, (available, _) in enumerate(requests):
             plan = plans[index]
             if plan is None:

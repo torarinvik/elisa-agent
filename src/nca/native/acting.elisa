@@ -1,0 +1,116 @@
+"""Watching what others want and measuring choices (THEORY §90, §92), for a Python caller with the models and values."""
+include "./acting/watching.elisa.inc"
+include "./acting/choices.elisa.inc"
+include "./acting/python.elisa.inc"
+include "./acting/python_floors.elisa.inc"
+include "./acting/looking.elisa.inc"
+
+# Weighs the goals by a move seen from a state with some steps to go.
+def seen(watched: mutable WatchedGoals&, asked: py::Object, state: py::Object, action: i64, left: i64) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    caller: AskedObjects = try objects(asked)
+    can ActingCaller with AskedPython(caller):
+        try Watchers::seen(watched, (try numbered(caller, state)), action, left)
+
+def chances(watched: mutable WatchedGoals&, asked: py::Object, goal: i64, state: py::Object, left: i64, output: mutable view[f64]) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    caller: AskedObjects = try objects(asked)
+    can ActingCaller with AskedPython(caller):
+        try Watchers::chances(watched, goal, (try numbered(caller, state)), left, output)
+
+def expected(watched: mutable WatchedGoals&, asked: py::Object, state: py::Object, left: i64, output: mutable view[f64]) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    caller: AskedObjects = try objects(asked)
+    can ActingCaller with AskedPython(caller):
+        try Watchers::expected(watched, (try numbered(caller, state)), left, output)
+
+# What acting best is worth, and the best move, for one goal and a value of the last state or of every state.
+def value_plans(moves: i64, along: bool) -> KeptProspects error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    try Prospecting::kept(1, moves, along)
+
+def best_worth(plans: mutable KeptProspects&, asked: py::Object, state: py::Object, left: i64) -> f64 error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    caller: AskedObjects = try objects(asked)
+    can ActingCaller with AskedPython(caller):
+        return try Prospecting::worth(&plans.ahead, 0, (try numbered(caller, state)), left)
+
+def best_move(plans: mutable KeptProspects&, asked: py::Object, state: py::Object, left: i64) -> i64 error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    caller: AskedObjects = try objects(asked)
+    can ActingCaller with AskedPython(caller):
+        return try Prospecting::chosen(&plans.ahead, 0, (try numbered(caller, state)), left)
+
+def move_worths(plans: mutable KeptProspects&, asked: py::Object, state: py::Object, left: i64, output: mutable view[f64]) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    caller: AskedObjects = try objects(asked)
+    can ActingCaller with AskedPython(caller):
+        try Prospecting::moves(&plans.ahead, 0, (try numbered(caller, state)), left, output)
+
+# The numbers of the states that so many steps can reach.
+def reached(asked: py::Object, moves: i64, start: py::Object, steps: i64) -> darray[i64] error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    caller: AskedObjects = try objects(asked)
+    rows: mutable AskedRows = try AskedWorlds::empty(0, moves)
+    can ActingCaller with AskedPython(caller):
+        return try AskedWorlds::reached(&rows, (try numbered(caller, start)), steps)
+
+# Writes the six parts of a choice. The caller's moves are those of the three worlds, one after the other.
+def measure_choice(asked: py::Object, moves: i64, default_action: i64, start: py::Object, steps: i64, weights: view[f64], parts: mutable view[f64]) -> void error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    caller: AskedObjects = try objects(asked)
+    can ActingCaller with AskedPython(caller):
+        try Choices::measure(ChoiceQuestion{start: try numbered(caller, start), steps: steps, moves: moves, default_action: default_action}, weights, parts)
+
+# How far the caller's levels fall below its floors in all, not counting falls within the slack.
+def shortfall(levels: py::Object, floors: py::Object, slack: f64) -> f64 error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    catch short_of(levels, floors, slack):
+        found: found
+        error _: raise ActingError.Stopped
+
+# The place of the action that the floors choose.
+def floored(options: py::Object, floors: py::Object, slack: f64) -> i64 error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    actions: FlooredActions = try weighed(options, floors, slack)
+    Floors::chosen(&actions).i64()
+
+# What levels come to if each unit of shortfall costs a price.
+def priced(levels: py::Object, floors: py::Object, price: f64, slack: f64) -> f64 error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    total: f64 =
+        catch LabelledLevels::total(levels):
+            found: found
+            error _: raise ActingError.Stopped
+    total - price * (try shortfall(levels, floors, slack))
+
+def least_price(options: py::Object, floors: py::Object, slack: f64) -> f64 error[ActingError] can[Memory.Allocate, Abort.Panic]:
+    return 0.0 if PyTuple_Size(options) == 0
+    actions: FlooredActions = try weighed(options, floors, slack)
+    Floors::least_price(&actions)
+
+# The worths of all actions are rows over the worlds, and a look's chances rows over its outcomes, a row for each world.
+def acting_worth(belief: view[f64], worths: view[f64]) -> f64 error[LookingError] can[Memory.Allocate, Abort.Panic]:
+    found = try Looking::best(belief, worths)
+    found.worth
+
+def best_action(belief: view[f64], worths: view[f64]) -> i64 error[LookingError] can[Memory.Allocate, Abort.Panic]:
+    found = try Looking::best(belief, worths)
+    found.act
+
+def look_gain(belief: view[f64], worths: view[f64], chances: view[f64], outcomes: i64, price: f64, opportunities: i64) -> f64 error[LookingError] can[Memory.Allocate, Abort.Panic]:
+    raise LookingError.Shape if outcomes < 0
+    try Looking::gain(belief, worths, WorldLook{chances: chances, outcomes: outcomes.usize(), price: price}, opportunities)
+
+export pymodule acting:
+    class WatchedGoals = WatchedGoals
+    fn watched_goals = Watchers::opened
+    fn afresh = Watchers::afresh
+    fn seen
+    fn chances
+    fn expected
+    fn weights = Watchers::weights
+    class ValuePlans = KeptProspects
+    fn value_plans
+    fn best_worth
+    fn best_move
+    fn move_worths
+    fn reached
+    fn measure_choice
+    fn shortfall
+    fn floored
+    fn priced
+    fn least_price
+    fn acting_worth
+    fn best_action
+    fn look_gain
+    fn best_look = Looking::chosen
+    fn after_look = Looking::after

@@ -36,6 +36,14 @@ module SignedClaims:
             return null if signed.scheme[:].sview() == "ed25519" and not Ed25519::verified(signed.key[:], signed.message[:], signed.signature[:])
             signed
 
+        # Whether `issuer` is one of the texts in `issuers`, each ended by nought.
+        def listed(issuers: view[u8], issuer: view[u8]) -> bool can[Abort.Panic]:
+            for index, byte in issuers.enumerate() |start: mutable usize = 0|:
+                if byte == 0:
+                    return true if issuers[start:index].sview() == issuer.sview()
+                    start <- index + 1
+            false
+
     private:
         # The encoding without the member whose value is at `place`. A claim's `signature` stands between two others.
         def without_signature(document: JsonDocument&, place: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
@@ -50,14 +58,6 @@ module SignedClaims:
         def after_scheme(issuer: view[u8]) -> sview can[Abort.Panic]:
             colon: usize = scheme_length(issuer)
             issuer[(colon + 1 if colon < issuer.len else colon):].sview()
-
-        # Whether `issuer` is one of the texts in `issuers`, each ended by nought.
-        def listed(issuers: view[u8], issuer: view[u8]) -> bool can[Abort.Panic]:
-            for index, byte in issuers.enumerate() |start: mutable usize = 0|:
-                if byte == 0:
-                    return true if issuers[start:index].sview() == issuer.sview()
-                    start <- index + 1
-            false
 
         # The bytes a text spells in hexadecimal digits of either case, or null.
         def unhexed(text: sview) -> darray[u8]? can[Abort.Panic, Memory.Allocate]:

@@ -514,7 +514,9 @@ def test_validation_only_rejects_bad_hex_before_publication(store: IndexedStore,
         with pytest.raises(ValueError, match="damaged"):
             list(channel._replay_payloads("other", "other", after=0, limit=2))
         with pytest.raises(ValueError, match="damaged"):
-            channel._refresh_history("item", "source", reference.decode(), after=2, limit=2)
+            known = kernel.open_refusals(1)
+            kernel.note_refusal(known, b"key", reference)
+            channel._refresh_refusals(known, "item", "source", (b"key",), after=2, limit=2)
         with pytest.raises(ValueError, match="damaged"):
             channel.replay(limit=2)
         before = store.inspect()

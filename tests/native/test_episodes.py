@@ -1419,19 +1419,15 @@ def test_native_search_retains_routes_across_growth() -> None:
 
     kernel = enumeration.experts.kernel
     settings = dict(max_size=1, max_work=128, value_room=1)
-    with patch.object(kernel, "enumerate_routes_packed", wraps=kernel.enumerate_routes_packed) as enumerate_routes:
+    with patch.object(kernel, "enumerate_routes", wraps=kernel.enumerate_routes) as enumerate_routes:
         routes, offsets, counts = enumeration.search(values, ends, targets, room=0, **settings)
         enumerate_routes.assert_called_once()
-    with patch.object(kernel, "enumerate_routes_packed", None):
-        assert enumeration.search(values, ends, targets, room=0, **settings) == (routes, offsets, counts)
-    with patch.object(kernel, "enumerate_routes", wraps=kernel.enumerate_routes) as bounded:
-        assert enumeration.search(values, ends, targets, room=len(targets), **settings) == (routes, offsets, counts)
-        bounded.assert_called_once()
+    assert enumeration.search(values, ends, targets, room=len(targets), **settings) == (routes, offsets, counts)
     assert list(routes) == [-64, -1]
     assert list(offsets) == [1, 2, 2]
     assert list(counts) == [128, 64, 64, 64, 0, 2, 1, 1, 1, 0, 128, 64, 64, 64, 0]
     kernel = witnesses.experts.kernel
-    with patch.object(kernel, "search_witnesses_packed", wraps=kernel.search_witnesses_packed) as search:
+    with patch.object(kernel, "search_witnesses", wraps=kernel.search_witnesses) as search:
         assert witnesses.search(values, ends, targets, depth=2, expansions=100, room=0) == (routes, offsets)
         search.assert_called_once()
 
@@ -1439,12 +1435,11 @@ def test_native_search_retains_routes_across_growth() -> None:
         witnesses.search(values, ends, array("q", [1 << 62]), depth=2, expansions=100, room=0)
 
     settings = dict(max_depth=2, max_expansions=100, max_work=512)
-    with patch.object(kernel, "fit_witnesses_packed", wraps=kernel.fit_witnesses_packed) as fit:
+    with patch.object(kernel, "fit_witnesses", wraps=kernel.fit_witnesses) as fit:
         fitted, fitted_ends, spent = witnesses.fit(values, ends, targets, room=0, **settings)
         fit.assert_called_once()
     assert (fitted, fitted_ends) == (routes, offsets)
-    with patch.object(kernel, "fit_witnesses_packed", None):
-        assert witnesses.fit(values, ends, targets, **settings) == (fitted, fitted_ends, spent)
+    assert witnesses.fit(values, ends, targets, **settings) == (fitted, fitted_ends, spent)
 
     routes, offsets, counts = enumeration.search(
         values, ends, targets, max_size=1, max_work=4, value_room=1, room=0)
@@ -1485,23 +1480,6 @@ def test_native_search_rejects_slot_only_library_without_a_slot_contract(tmp_pat
     assert getattr(unavailable.value, "code") == 3
 
 
-def test_native_witness_search_refuses_a_rule_phase_no_phase_has(library: Path) -> None:
-    declaration = Declaration("sample.unary", "source", "result")
-    declaration.manifest = replace(declaration.manifest, effects=frozenset())
-    witnesses = NativeWitnessLibrary([declaration], [library], declaration.manifest.contract,
-                                     types=("source", "result"))
-    arguments = dict(depth=2, expansions=200, room=2)
-    route, _ = witnesses.search(b"aba", array("q", [2, 3]), array("q", [1]), **arguments)
-    assert list(route) == [0, -1]
-    # The first rule record names its phase third; 3 is no phase.
-    columns = witnesses._fixed[len(witnesses.experts.paths) + 1]
-    assert len(columns) > 2 and columns[2] in (0, 1, 2)
-    columns[2] = 3
-    with pytest.raises(RuntimeError) as refused:
-        witnesses.search(b"aba", array("q", [2, 3]), array("q", [1]), **arguments)
-    assert getattr(refused.value, "code") == 1
-
-
 @pytest.mark.parametrize("room", [1, 2])
 def test_native_search_unary_response_bounds(library: Path, room: int) -> None:
     declaration = Declaration("sample.unary", "source", "result")
@@ -1539,22 +1517,14 @@ def test_native_search_port_boundaries(port_library: Path, inputs: tuple[bytes, 
     assert counts[-1] == 0
 
 
-def test_enumeration_buffer_bound_includes_type_bindings(port_library: Path) -> None:
+@pytest.mark.parametrize("room", [0, 3, 4])
+def test_enumerated_routes_name_their_type_bindings(port_library: Path, room: int) -> None:
     declaration = Declaration("sample.polymorphic", "?value", "box[?value]")
     declaration.manifest = replace(declaration.manifest, effects=frozenset())
     search = NativeEnumeration([declaration], [port_library], Contract(("item",), "box[item]"),
                                types=("item", "box[item]"))
-    kernel = search.experts.kernel
-    args = b"\x02\x03", array("q", [1, 2]), array("q", [1])
-    settings = dict(max_size=2, max_work=200, value_room=1)
-    with patch.object(kernel, "enumerate_routes_packed", wraps=kernel.enumerate_routes_packed) as packed:
-        reference = search.search(*args, room=3, **settings)
-        packed.assert_called_once()
-    with patch.object(kernel, "enumerate_routes", wraps=kernel.enumerate_routes) as bounded:
-        assert search.search(*args, room=4, **settings) == reference
-        assert len(bounded.call_args.args[-3]) == 4
-        bounded.assert_called_once()
-    assert list(reference[0]) == [0, 0, -1]
+    found = search.search(b"\x02\x03", array("q", [1, 2]), array("q", [1]), max_size=2, max_work=200, value_room=1, room=room)
+    assert list(found[0]) == [0, 0, -1]
 
 
 @pytest.fixture(scope="module")

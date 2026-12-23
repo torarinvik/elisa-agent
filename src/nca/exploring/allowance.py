@@ -8,11 +8,13 @@ and their meaning are the host's; ``Counts`` gives two that need only a record o
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from array import array
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from math import isfinite, sqrt
+from math import isfinite
+from typing import Final
 
-from nca.exploring.worth import Offer, Weighing
+from nca.exploring.worth import Offer, Weighing, kernel, rows
 
 Signal = Callable[[Hashable], float]
 """How strongly an action's estimate is in doubt, between nought and one, given the action's name."""
@@ -34,26 +36,37 @@ class Counts:
     def __init__(self, lasting: float = 50.0) -> None:
         if not lasting > 0.0:
             raise ValueError("how long a look lasts is positive")
-        self.lasting, self.step = lasting, 0
-        self.times: dict[Hashable, int] = {}
-        self.last: dict[Hashable, int] = {}
+        self.lasting = lasting
+        self._numbers: dict[Hashable, int] = {}
+        self._kernel = kernel()
+        self._looks = self._kernel.open_looks()
+
+    @property
+    def step(self) -> int:
+        """How many takings were counted."""
+        return self._kernel.look_step(self._looks)
+
+    @property
+    def times(self) -> dict[Hashable, int]:
+        """How often each action was taken."""
+        return dict(zip(self._numbers, self._kernel.look_rows(self._looks)[::2]))
+
+    @property
+    def last(self) -> dict[Hashable, int]:
+        """The taking at which each action was last the one."""
+        return dict(zip(self._numbers, self._kernel.look_rows(self._looks)[1::2]))
 
     def note(self, name: Hashable) -> None:
         """Count one taking of an action."""
-        self.step += 1
-        self.times[name] = self.times.get(name, 0) + 1
-        self.last[name] = self.step
+        self._kernel.note_look(self._looks, self._numbers.setdefault(name, len(self._numbers)))
 
     def seldom(self, name: Hashable) -> float:
         """One for an action never taken, falling with the root of how often it was."""
-        return 1.0 / sqrt(1.0 + self.times.get(name, 0))
+        return self._kernel.seldom(self._looks, self._numbers.get(name, -1))
 
     def stale(self, name: Hashable) -> float:
         """One for an action never taken, else rising toward one with the takings since it last was."""
-        if name not in self.last:
-            return 1.0
-        age = self.step - self.last[name]
-        return age / (age + self.lasting)
+        return self._kernel.stale(self._looks, self._numbers.get(name, -1), self.lasting)
 
 
 class Exploring:
@@ -72,10 +85,27 @@ class Exploring:
         if not 0.0 < pace <= 1.0:
             raise ValueError("the pace is a share above nought")
         self.weighing, self.signals = weighing, dict(signals)
-        self.rate, self.cap, self.floor, self.pace = rate, cap, floor, pace
-        self.allowance = min(start, cap)
-        self.given_up = 0.0
-        self.trust = dict.fromkeys(self.signals, max(trust, floor))
+        self.rate: Final = rate
+        self.cap: Final = cap
+        self.floor: Final = floor
+        self.pace: Final = pace
+        self._kernel = kernel()
+        self._kept = self._kernel.open_allowance(rate, cap, floor, pace, start, trust, len(self.signals))
+
+    @property
+    def allowance(self) -> float:
+        """What may be given up now, before the next choice adds to it."""
+        return self._kernel.allowance_state(self._kept)[0]
+
+    @property
+    def given_up(self) -> float:
+        """What was given up in all."""
+        return self._kernel.allowance_state(self._kept)[1]
+
+    @property
+    def trust(self) -> dict[str, float]:
+        """How far each signal is trusted."""
+        return dict(zip(self.signals, self._kernel.allowance_state(self._kept)[2:], strict=True))
 
     def choose(self, offers: Iterable[Offer]) -> Taken | None:
         """The permitted offer of greatest worth and bonus, the one of greater worth of those that tie, where the
@@ -88,45 +118,30 @@ class Exploring:
 
     def covers(self, taken: Taken) -> bool:
         """Whether a pending proposal still fits at the next execution."""
-        return 0.0 <= taken.gap <= min(self.allowance + self.rate, self.cap)
+        return self._kernel.covers(self._kept, taken.gap)
 
     def commit(self, taken: Taken) -> None:
         """Accrue once and charge once when the proposed choice actually starts."""
         if not self.covers(taken):
             raise ValueError("the proposed choice exceeds the current allowance")
-        self.allowance = min(self.allowance + self.rate, self.cap) - taken.gap
-        self.given_up += taken.gap
+        self._kernel.commit(self._kept, taken.gap)
 
     def propose(self, offers: Iterable[Offer]) -> Taken | None:
         """Rank a prospective choice without changing the allowance or trust."""
         permitted = self.weighing.permitted(offers)
-        if not permitted:
-            return None
-        worths = [self.weighing.worth(offer) for offer in permitted]
-        top = max(worths)
-        best: tuple[float, float, int, dict[str, float]] | None = None
-        for place, (offer, worth) in enumerate(zip(permitted, worths, strict=True)):
-            parts = {name: self.trust[name] * min(max(signal(offer.name), 0.0), 1.0)
-                     for name, signal in self.signals.items()}
-            ranked = (worth + sum(parts.values()), worth, -place, parts)
-            if best is None or ranked[:3] > best[:3]:
-                best = ranked
-        assert best is not None
-        _, worth, place, parts = best
-        if top - worth > min(self.allowance + self.rate, self.cap):
-            worth, place = top, -worths.index(top)
-        gap = top - worth
+        return self.weigh([offer.name for offer in permitted], rows(permitted), permitted.__getitem__)
 
-        bonus = sum(parts.values())
-        shares = {name: part / bonus for name, part in parts.items()} if bonus > 0.0 else dict.fromkeys(parts, 0.0)
-        return Taken(permitted[-place], worth, gap, shares)
+    def weigh(self, names: Sequence[Hashable], terms: array[float], offer: Callable[[int], Offer]) -> Taken | None:
+        """Rank permitted offers that are given by their names and terms. ``offer`` makes the one at a place."""
+        signals = array("d", [signal(name) for name in names for signal in self.signals.values()])
+        found = self._kernel.propose(self._kept, terms, signals, self.weighing.opportunities, self.weighing.risk_limit)
+        if found["place"] < 0:
+            return None
+        return Taken(offer(found["place"]), found["worth"], found["gap"],
+                     dict(zip(self.signals, found["shares"], strict=True)))
 
     def paid(self, taken: Taken, payment: float) -> None:
         """Say what an action taken turned out to be worth. Where a gap was paid for it, each signal's trust
         moves toward the surplus over its estimate, by its share of the bonus."""
-        if taken.gap <= 0.0:
-            return
-        surplus = max(payment - taken.worth, 0.0)
-        for name, share in taken.shares.items():
-            moved = self.trust[name] + self.pace * share * (surplus - self.trust[name])
-            self.trust[name] = max(moved, self.floor)
+        shares = array("d", [taken.shares.get(name, 0.0) for name in self.signals])
+        self._kernel.pay_signals(self._kept, taken.gap, taken.worth, shares, payment)

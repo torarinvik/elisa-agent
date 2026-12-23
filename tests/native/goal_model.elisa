@@ -11,7 +11,7 @@ handler static Alternatives(destination: i64, probability: f64, cancel: bool) fo
         (destination if action == 8 else -4, probability)
 
     def value(state: i64, goal: usize) -> f64 error[PlanningError]:
-        raise PlanningError.DecisionLimit if cancel
+        raise PlanningError.ResourceLimit if cancel
         1.0 if (state == -4) == (goal == 0) else 0.0
 
 def check(destination: i64, probability: f64, cancel: bool, depth: i64) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -27,7 +27,7 @@ def check(destination: i64, probability: f64, cancel: bool, depth: i64) -> bool 
             error failure:
                 return false if weights[0] != 7.0 or weights[1] != 8.0
                 if cancel:
-                    failure == PlanningError.DecisionLimit
+                    failure == PlanningError.ResourceLimit
                 else:
                     (destination != 7 or probability != 1.0 or depth != 1) and failure == PlanningError.InvalidGraph
 
@@ -70,7 +70,7 @@ def discovery_cancelled() -> bool can[Memory.Allocate, Abort.Panic]:
     can Inverse::GoalModel with Alternatives(7, 1.0, true):
         return catch Inverse::infer_model_into(Inverse::GoalStates.Reachable, moves[:], events[:], priors[:], 1.0, false, weights[:]):
             _: false
-            error failure: failure == PlanningError.DecisionLimit and weights[0] == 7.0 and weights[1] == 8.0
+            error failure: failure == PlanningError.ResourceLimit and weights[0] == 7.0 and weights[1] == 8.0
 
 # Invalid priors must be rejected before the model can consume any work.
 def rejects_prior(prior: f64) -> bool can[Memory.Allocate, Abort.Panic]:

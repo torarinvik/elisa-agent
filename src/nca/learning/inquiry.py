@@ -81,7 +81,6 @@ from .indexed_inquiry import (
     IndexedInquirySession,
     InquiryActionCatalog,
     PreparedInquiryActions,
-    _kernel,
     replay_indexed_inquiry,
 )
 from .relevance import _ActionCodes, _check_readings
@@ -174,7 +173,7 @@ class Inquiry:
 
     def _begin(self) -> None:
         """A learner without judgements."""
-        kernel = _kernel()
+        kernel = native.required("inquiry")
         largest, keep, price, limit, shortlist, *ways = self._rule
         try:
             learner = kernel.create(len(self.probes), -1, largest, float(keep), float(price),
@@ -208,7 +207,7 @@ class Inquiry:
         self.probes, self.read, self.turns = state["probes"], state["read"], state["turns"]
         self._rule, self.looked = _Rule(*state["rule"]), state["looked"]
         self._names, self._numbers = state["names"], _ActionCodes(state["numbers"])
-        kernel = _kernel()
+        kernel = native.required("inquiry")
         try:
             self._take(kernel, kernel.resumed(state["learner"]))
         except kernel.SavedLearnerError as error:
@@ -500,7 +499,7 @@ class World:
                 or (limit is not None and limit < 0) or (shortlist is not None and shortlist < 1)):
             raise ValueError("an inquiry runs a non-negative number of steps over probes with a valid view")
         placed = _turns(probes, turns)
-        kernel = _kernel()
+        kernel = native.required("inquiry")
         actions, verdicts = np.zeros(steps, dtype=np.int64), np.zeros(steps, dtype=np.uint8)
         learner = kernel.create(probes, -1, largest, float(keep), float(price), -1 if limit is None else limit,
                                 -1 if shortlist is None else shortlist, bool(odds), bool(pairs), bool(coarsest), bool(sheds),

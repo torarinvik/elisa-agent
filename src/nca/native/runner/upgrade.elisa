@@ -43,12 +43,13 @@ extend BatchStorage:
             state, learned =
                 identity: u8[32] = Sha256::digest(configuration.bytes[0:configuration.bytes.count])
                 state: darray[u8] =
-                    page: Found = get (try latest(store, BatchChannel.LearnedState, 0, Saving::LastAddress)) else raise RunnerError.State
-                    raise RunnerError.State if page.bytes.count > Saving::PageBudget - 36
-                    done: Unpacking::Read[i64] = try Unpacking::integer_from(page.bytes[0:page.bytes.count], try Unpacking::header_from(page.bytes[0:page.bytes.count], Saving::StateMagic))
-                    raise RunnerError.State if done.value != page.address
-                    bound: mutable darray[u8] = Packing::header(Saving::StateMagic, Saving::StateVersion).integer(done.value).text(identity[0:32])
-                    bound.extend(page.bytes[done.next:page.bytes.count])
+                    bound: mutable darray[u8] = Packing::header(Saving::StateMagic, Saving::StateVersion)
+                    bound <- |bound|
+                        page: Found = get (try latest(store, BatchChannel.LearnedState, 0, Saving::LastAddress)) else raise RunnerError.State
+                        raise RunnerError.State if page.bytes.count > Saving::PageBudget - 36
+                        done: Unpacking::Read[i64] = try Unpacking::integer_from(page.bytes[0:page.bytes.count], try Unpacking::header_from(page.bytes[0:page.bytes.count], Saving::StateMagic))
+                        raise RunnerError.State if done.value != page.address
+                        bound.integer(done.value).text(identity[0:32]).extend(page.bytes[done.next:page.bytes.count])
                     bound
                 (state, try Saving::resumed(state[0:state.count], identity[0:32]))
             settings: RunnerConfiguration = try Configurations::read(configuration.bytes[0:configuration.bytes.count])

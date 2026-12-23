@@ -1,170 +1,140 @@
-# Compare flat matrix dimensions without multiplying signed lengths.
-def matrix_shape(size: i64, rows: i64, columns: i64) -> bool:
-    return false if size < 0 or rows <= 0 or columns <= 0
-    return size / columns == rows and size % columns == 0
+# Sums and products of finite nonnegative numbers, each step rounded towards the safe side (THEORY §19, §21.6).
+module RoundedSums:
+    private:
+        # What rounding TOTAL + X to ROUNDED dropped.
+        @inline(always)
+        def dropped(total: f64, x: f64, rounded: f64) -> f64:
+            part = rounded - total
+            (total - (rounded - part)) + (x - part)
 
-def valid_observation_weights(values: view[f64]) -> bool can[Abort.Panic]:
-    return
-        for i in 0..<values.len.i64() |positive: bool = false| -> positive:
-            x: f64 = values[i]
-            return false if x != x or x < 0.0 or x == -log(0.0)
-            positive <- true if x > 0.0 else positive
+        def lower_product(a: f64, b: f64) -> f64:
+            product = a * b
+            nextafter(product, 0.0) if product > 0.0 else 0.0
 
-# Validate nonnegative finite weights and produce their floored logarithms.
-# An empty result signals an invalid vector (including an all-zero vector).
-def observation_logs(values: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    return [] if not valid_observation_weights(values)
-    return [log(values[i] if values[i] > 0.0 else nextafter(0.0, 1.0)) for i in 0..<values.len.i64()]
+        def lower_half(x: f64) -> f64:
+            half = x * 0.5
+            nextafter(half, 0.0) if half + half > x else half
 
-def observation_logs_into(values: view[f64], output: mutable view[f64]) -> i64 can[Abort.Panic]:
-    return -1 if output.len.i64() != values.len.i64() or not valid_observation_weights(values)
-    for i in 0..<values.len.i64():
-        output[i] <- log(values[i] if values[i] > 0.0 else nextafter(0.0, 1.0))
-    return 0
+        def upper_product(a: f64, b: f64) -> f64:
+            product = a * b
+            product if a == 0.0 or b == 0.0 or product == -UNREACHABLE else nextafter(product, -UNREACHABLE)
 
-# Sum finite nonnegative binary64 values, rounding each inexact addition up.
-def upper_add(total: f64, x: f64) -> f64:
-    rounded: f64 = total + x
-    part: f64 = rounded - total
-    residual: f64 = (total - (rounded - part)) + (x - part)
-    return nextafter(rounded, -log(0.0)) if residual > 0.0 else rounded
+        def upper_half(x: f64) -> f64:
+            half = x * 0.5
+            nextafter(half, -UNREACHABLE) if half + half < x else half
 
-def upper_sum(values: view[f64]) -> f64 can[Abort.Panic]:
-    return
-        for i in 0..<values.len.i64() |total: f64 = 0.0| -> total:
-            total <- upper_add(total, values[i])
+    public:
+        def upper_add(total: f64, x: f64) -> f64:
+            rounded = total + x
+            nextafter(rounded, -UNREACHABLE) if dropped(total, x, rounded) > 0.0 else rounded
 
-# Sum finite nonnegative binary64 values with downward rounding.
-def lower_add(total: f64, x: f64) -> f64:
-    rounded: f64 = total + x
-    part: f64 = rounded - total
-    residual: f64 = (total - (rounded - part)) + (x - part)
-    return nextafter(rounded, 0.0) if residual < 0.0 or rounded == -log(0.0) else rounded
+        def lower_add(total: f64, x: f64) -> f64:
+            rounded = total + x
+            nextafter(rounded, 0.0) if dropped(total, x, rounded) < 0.0 or rounded == -UNREACHABLE else rounded
 
-def lower_sum(values: view[f64]) -> f64 can[Abort.Panic]:
-    return
-        for i in 0..<values.len.i64() |total: f64 = 0.0| -> total:
-            total <- lower_add(total, values[i])
+        def upper_sum(values: view[f64]) -> f64:
+            (upper_add(total, value) for value in values with total: f64 = 0.0)
 
-def lower_product(a: f64, b: f64) -> f64:
-    product: f64 = a * b
-    return nextafter(product, 0.0) if product > 0.0 else 0.0
+        def lower_sum(values: view[f64]) -> f64:
+            (lower_add(total, value) for value in values with total: f64 = 0.0)
 
-def lower_half(x: f64) -> f64:
-    half: f64 = x * 0.5
-    return nextafter(half, 0.0) if half + half > x else half
+        # Lower bounds for half the sum and the sum of unordered pair products.
+        def detection_floors(risks: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            sum, pairs = (lower_add(sum, risk), lower_add(pairs, lower_product(sum, risk)) for risk in risks with sum: f64 = 0.0, pairs: f64 = 0.0)
+            [lower_half(sum), pairs]
 
-# Lower bounds for half the sum and the sum of unordered pair products.
-def detection_floors(risks: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    state: darray[f64] = [0.0, 0.0]
-    for i in 0..<risks.len.i64():
-        state[1] <- lower_add(state[1], lower_product(state[0], risks[i]))
-        state[0] <- lower_add(state[0], risks[i])
-    return [lower_half(state[0]), state[1]]
+        def markov_shares(risks: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            [upper_half(risk) for risk in risks]
 
-# Upper-bounding products of nonnegative binary64 operands.
-def upper_product(a: f64, b: f64) -> f64:
-    product: f64 = a * b
-    return product if a == 0.0 or b == 0.0 or product == -log(0.0)
-    return nextafter(product, -log(0.0))
+        def combine_shares(shares: view[f64], within: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            [upper_add(share, within[place]) for place, share in shares.enumerate()]
 
-def upper_half(x: f64) -> f64:
-    half: f64 = x * 0.5
-    return nextafter(half, -log(0.0)) if half + half < x else half
+        # Half of each item's risk times the sum of all other risks, without subtraction.
+        def pair_shares(risks: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            before, after =
+                for place in 0..<risks.len |before: darray[f64] = [0.0 for _ in 0..<(risks.len + 1)], after: darray[f64] = [0.0 for _ in 0..<(risks.len + 1)]| -> (before, after):
+                    before[place + 1] <- upper_add(before[place], risks[place])
+                    after[risks.len - place - 1] <- upper_add(after[risks.len - place], risks[risks.len - place - 1])
+            [upper_product(upper_product(risk, upper_add(before[place], after[place + 1])), 0.5) for place, risk in risks.enumerate()]
 
-def markov_shares(risks: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    return [upper_half(risks[i]) for i in 0..<risks.len.i64()]
+# The logarithms of what experts gave as weights.
+module Observations:
+    private:
+        # Weights are finite and not negative, and one at least is positive.
+        def valid(values: view[f64]) -> bool can[Abort.Panic]:
+            (all value in values where value >= 0.0 and value != -UNREACHABLE) and (any value in values where value > 0.0)
 
-def combine_shares(shares: view[f64], within: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    return [upper_add(shares[i], within[i]) for i in 0..<shares.len.i64()]
+        @inline(always)
+        def floored(value: f64) -> f64:
+            log(value if value > 0.0 else nextafter(0.0, 1.0))
 
-# Half of each item's risk times the sum of all other risks, without subtraction.
-def pair_shares(risks: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    n: i64 = risks.len.i64()
-    prefix: darray[f64] = [0.0 for _ in 0..<(n + 1)]
-    suffix: darray[f64] = [0.0 for _ in 0..<(n + 1)]
-    for i in 0..<n:
-        prefix[i + 1] <- upper_add(prefix[i], risks[i])
-        suffix[n - i - 1] <- upper_add(suffix[n - i], risks[n - i - 1])
-    return [upper_product(upper_product(risks[i], upper_add(prefix[i], suffix[i + 1])), 0.5) for i in 0..<n]
+    public:
+        # Validate nonnegative finite weights and produce their floored logarithms.
+        # An empty result signals an invalid vector (including an all-zero vector).
+        def logs(values: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            return [] if not valid(values)
+            [floored(value) for value in values]
 
-# Return indices of rows with any unequal values, preserving row order.
-def changed_rows(left: view[f64], right: view[f64], output: mutable view[i64], width: i64) -> i64 can[Abort.Panic]:
-    return -1 if width <= 0 or left.len.i64() != right.len.i64()
-    return -1 if left.len.i64() % width != 0
-    rows: i64 = left.len.i64() / width
-    return -1 if output.len.i64() < rows
-    return
-        for k in 0..<rows |count: i64 = 0, output| -> count:
-            different: bool =
-                for j in 0..<width |different: bool = false| -> different:
-                    if left[k * width + j] != right[k * width + j]:
-                        different <- true
-                        break
-            if different:
-                output[count] <- k
-                count += 1
+        def logs_into(values: view[f64], output: mutable view[f64]) -> i64 can[Abort.Panic]:
+            return -1 if output.len != values.len or not valid(values)
+            for place, value in values.enumerate() |output|:
+                output[place] <- floored(value)
+            0
 
-# Map arities outside the usable range to its two sentinel boundaries.
-def clamp_format_symbols(symbols: mutable view[i64], length: i64) -> i64 can[Abort.Panic]:
-    for i in 0..<symbols.len.i64():
-        if symbols[i] < -1:
-            symbols[i] <- -1
-        elif symbols[i] > length:
-            symbols[i] <- length
-    return 0
+# Arities and rows as callers give them.
+module FormatSymbols:
+    public:
+        # Return indices of rows with any unequal values, preserving row order.
+        def changed_rows(left: view[f64], right: view[f64], output: mutable view[i64], width: i64) -> i64 can[Abort.Panic]:
+            return -1 if width <= 0 or left.len != right.len or left.len.i64() % width != 0 or output.len.i64() < left.len.i64() / width
+            for row in 0..<left.len.i64() / width |output, count: i64 = 0| -> count:
+                if any place in row * width..<(row + 1) * width where left[place] != right[place]:
+                    output[count] <- row
+                    count += 1
 
-# Reinterpreted unsigned values with the high bit set are above any i64 length.
-def clamp_unsigned_format_symbols(symbols: mutable view[i64], length: i64) -> i64 can[Abort.Panic]:
-    for i in 0..<symbols.len.i64():
-        if symbols[i] < 0 or symbols[i] > length:
-            symbols[i] <- length
-    return 0
+        # Map arities outside the usable range to its two sentinel boundaries.
+        def clamp(symbols: mutable view[i64], length: i64) -> i64 can[Abort.Panic]:
+            for place, symbol in symbols.enumerate() |symbols|:
+                symbols[place] <- -1 if symbol < -1 else (length if symbol > length else symbol)
+            0
 
-# Validate the signed integer representation of a nonnegative arity sequence.
-def nonnegative_arities(symbols: view[i64]) -> bool can[Abort.Panic]:
-    for i in 0..<symbols.len.i64():
-        return false if symbols[i] < 0
-    return true
+        # Reinterpreted unsigned values with the high bit set are above any i64 length.
+        def clamp_unsigned(symbols: mutable view[i64], length: i64) -> i64 can[Abort.Panic]:
+            for place, symbol in symbols.enumerate() |symbols|:
+                symbols[place] <- length if symbol < 0 or symbol > length else symbol
+            0
 
-# Accept only rows comfortably inside the normalization tolerance. A false
-# result asks the caller to run its full validator, including boundary cases.
-def normalized_rows_fast(rows: view[f64], base: view[f64]) -> bool can[Abort.Panic]:
-    width: i64 = base.len.i64()
-    return false if width < 1 or width > 3 or rows.len.i64() % width != 0
-    for k in 0..<(rows.len.i64() / width):
-        total: f64 =
-            for j in 0..<width |total: f64 = 0.0| -> total:
-                x: f64 = rows[k * width + j]
-                return false if x != x or x > 0.0 or (base[j] == log(0.0) and x != log(0.0))
-                total += exp(x)
-        return false if total < 1.0 - 9.0e-13 or total > 1.0 + 9.0e-13
-    return true
+        # Validate the signed integer representation of a nonnegative arity sequence.
+        def nonnegative(symbols: view[i64]) -> bool can[Abort.Panic]:
+            all symbol in symbols where symbol >= 0
 
-# The log-weight of an unreachable state, and log Z when no sequence is accepted.
-const FLOOR: f64 = -1.0e308
+# Whether rows of probabilities, or of their logs, are normalized.
+module NormalizedRows:
+    private:
+        const POSTERIOR_TOLERANCE: f64 = 1.01e-8
 
-def live(k: i64, m: i64, max_arity: i64) -> i64:
-    remaining: i64 = m - k
-    return 0 if remaining == 0
-    return 1 if k == 0 or max_arity <= 1
-    growth: i64 = max_arity - 1
-    return remaining if growth > (remaining - 1) / k
-    return 1 + k * growth
+        def posterior_row(row: view[f64]) -> bool can[Abort.Panic]:
+            total: f64 =
+                for value in row |total: f64 = 0.0| -> total:
+                    return false if not (value >= 0.0 and value <= 1.0 + POSTERIOR_TOLERANCE)
+                    total += value
+            total - 1.0 >= -POSTERIOR_TOLERANCE and total - 1.0 <= POSTERIOR_TOLERANCE
 
-const POSTERIOR_TOLERANCE: f64 = 1.01e-8
+        def log_row(row: view[f64], base: view[f64]) -> bool can[Abort.Panic]:
+            total: f64 =
+                for place, value in row.enumerate() |total: f64 = 0.0| -> total:
+                    return false if not (value <= 0.0) or (base[place] == UNREACHABLE and value != UNREACHABLE)
+                    total += exp(value)
+            total >= 1.0 - 9.0e-13 and total <= 1.0 + 9.0e-13
 
-# Detect invalid posterior rows without claiming a floating-point error bound.
-def posterior_rows_valid(rows: view[f64], width: i64) -> bool can[Abort.Panic]:
-    return false if width < 1 or rows.len.i64() % width != 0
-    for k in 0..<(rows.len.i64() / width):
-        total: f64 =
-            for value in rows[k * width..<(k + 1) * width] |total: f64 = 0.0| -> total:
-                return false if value != value or value < 0.0 or value > 1.0 + POSTERIOR_TOLERANCE
-                total += value
-        return false if total - 1.0 < -POSTERIOR_TOLERANCE or total - 1.0 > POSTERIOR_TOLERANCE
-    true
+    public:
+        # Accept only rows comfortably inside the normalization tolerance. A false
+        # result asks the caller to run its full validator, including boundary cases.
+        def fast(rows: view[f64], base: view[f64]) -> bool can[Abort.Panic]:
+            return false if base.len < 1 or base.len > 3 or rows.len % base.len != 0
+            all row in 0..<rows.len / base.len where log_row(rows[row * base.len:(row + 1) * base.len], base)
 
-# `log_probs` holds m rows of one log-probability per entry of `alphabet` (the arities).
-# The result is [log Z, decoded arities (m), posterior marginals (m rows)], or [FLOOR] when
-# no parseable sequence has positive weight.
+        # Detect invalid posterior rows without claiming a floating-point error bound.
+        def posterior(rows: view[f64], width: i64) -> bool can[Abort.Panic]:
+            return false if width < 1 or rows.len.i64() % width != 0
+            all row in 0..<rows.len.i64() / width where posterior_row(rows[row * width:(row + 1) * width])

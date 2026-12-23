@@ -27,7 +27,7 @@ def test_store_error_translation_covers_native_variants(store: IndexedStore) -> 
         "Corrupt": ValueError, "Unsupported": ValueError, "Conflict": StoreConflict,
         "Storage": OSError, "Uncertain": UncertainCommit, "Exhausted": BufferError,
         "Capacity": MemoryFull, "RetainedParent": ValueError, "MissingParent": ValueError,
-        "DigestMismatch": ValueError, "SupersessionType": ValueError,
+        "DigestMismatch": ValueError, "SupersessionType": ValueError, "Refused": ValueError,
     }
     assert set(store._kernel.RootError.variants) == set(expected)
     for variant, exception in expected.items():

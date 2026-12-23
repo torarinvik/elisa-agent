@@ -1,8 +1,15 @@
 include "./evidence/python.elisa.inc"
+include "./counting.elisa.inc"
 include "./ladder/python.elisa.inc"
 include "./asking/python.elisa.inc"
 
 export pymodule stats:
+    fn family_share = Counting::share
+    fn count_most = Counting::most
+    fn count_tails = Counting::tails
+    fn count_above = Counting::above
+    fn rate_exceeds = Counting::exceeds
+    fn rate_within = Counting::within
     fn audit_share
     fn decision_cutoff
     fn decision_cutoffs
@@ -16,12 +23,26 @@ export pymodule stats:
     fn clopper_upper
     fn binomial_cdf_upper
     fn certified_cutoff
+    fn rate_interval
+    fn rate_difference
     fn evidence_sign_test
     fn evidence_promotion
     fn evidence_audit
     fn evidence_failure_bound
     fn evidence_verifier_rates
     fn evidence_verified_risk
+    fn vote_risk_independent
+    fn vote_risk_dependent
+    class Explanations = KeptExplanations
+    fn open_explanations
+    fn explanation_weights
+    fn explanation_logs
+    fn explanation_best
+    fn explanations_spread
+    fn explanations_observe
+    fn explanations_propose
+    fn explanations_lightest
+    fn explanations_drop
     fn trust_verifies
     fn calibration_temperature
     fn ladder_begin

@@ -1,0 +1,68 @@
+"""Results of pure experts by what they were asked (THEORY §28.5), for `nca.cache`."""
+include "std:elisacore_runtime_prelude.elisa"
+include "./caching/kept_results.elisa.inc"
+
+struct ResultStore:
+    memory: owned region
+    state: mutable KeptResults @memory
+
+# What is known of the experts.
+struct CheckReport:
+    names: darray[darray[u8]]
+    checked: darray[i64]
+    mismatches: darray[i64]
+    refuted: darray[bool]
+
+error ResultError:
+    # The share of results to check is not from nought to one.
+    Rate
+
+def open_results(limit: i64, rate: f64, seed: u64) -> ResultStore error[ResultError] can[Memory.Allocate]:
+    raise ResultError.Rate if not (rate >= 0.0 and rate <= 1.0)
+    region memory(4096)
+    ResultStore{memory: move memory, state: ResultKeeping::opened(limit, rate, seed)}
+
+def look_up(store: mutable ResultStore&, expert: view[u8], inputs: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
+    ResultKeeping::looked_up(&store.state, expert, inputs)
+
+def sample(store: mutable ResultStore&) -> bool:
+    ResultKeeping::sampled(&store.state)
+
+def keep(store: mutable ResultStore&, expert: view[u8], inputs: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    ResultKeeping::stored(&store.state, expert, inputs) can Global{Read,Write}
+
+def check(store: mutable ResultStore&, expert: view[u8], alike: bool) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    ResultKeeping::checked(&store.state, expert, alike) can Global{Read,Write}
+
+def refute(store: mutable ResultStore&, expert: view[u8]) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    ResultKeeping::refuted(&store.state, expert) can Global{Read,Write}
+
+def is_refuted(store: ResultStore&, expert: view[u8]) -> bool can[Abort.Panic]:
+    ResultKeeping::is_refuted(&store.state, expert)
+
+def let_go(store: mutable ResultStore&) -> darray[i64] can[Memory.Allocate]:
+    ResultKeeping::let_go(&store.state)
+
+def kept_count(store: ResultStore&) -> i64:
+    ResultKeeping::count(&store.state)
+
+def counts(store: ResultStore&) -> ResultCounts:
+    store.state.counts
+
+def checks(store: ResultStore&) -> CheckReport can[Memory.Allocate, Abort.Panic]:
+    names: darray[darray[u8]] = [Places::name(&store.state.experts, expert).clone() for expert in 0..<Places::room(&store.state.experts)]
+    CheckReport{names: names, checked: [entry.checked for entry in store.state.checks], mismatches: [entry.mismatches for entry in store.state.checks], refuted: [entry.refuted for entry in store.state.checks]}
+
+export pymodule results:
+    class ResultStore = ResultStore
+    fn open_results
+    fn look_up
+    fn sample
+    fn keep
+    fn check
+    fn refute
+    fn is_refuted
+    fn let_go
+    fn kept_count
+    fn counts
+    fn checks

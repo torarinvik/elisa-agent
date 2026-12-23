@@ -112,10 +112,7 @@ class ForecastBatch:
     """An independent, stationary forecast model and streaming belief state."""
 
     def __init__(self, source: Foretelling, actions: Sequence[Hashable], outcomes: Sequence[Hashable]) -> None:
-        kernel = native.load("forecasting")
-        if kernel is None:
-            raise RuntimeError("batch forecasting requires the native forecasting extension")
-        self._kernel = kernel
+        self._kernel = kernel = native.required("forecasting")
         self._actions = {action: index for index, action in enumerate(actions)}
         self._outcomes = {outcome: index for index, outcome in enumerate(outcomes)}
         if (not actions or not outcomes or None in self._outcomes
@@ -127,9 +124,8 @@ class ForecastBatch:
         broad = source.beliefs.open
         if callable(broad):
             raise ValueError("batch forecasting requires a constant open log likelihood")
-        self._broad, self._share = broad, source.beliefs.share
-        self._names = (OPEN, *names)
-        self._log = array("d", (source.beliefs._log[name] for name in self._names))
+        weights = source.beliefs.log_weights()
+        self._names = tuple(weights)
         probabilities = array("d")
         for action in actions:
             for name in names:
@@ -138,7 +134,8 @@ class ForecastBatch:
                     raise ValueError("forecast has an outcome outside the declared domain")
                 probabilities.extend(chances.get(outcome, 0.) for outcome in outcomes)
         try:
-            self._table = array("d", kernel.seal(probabilities, source._least))
+            self._kept = kernel.seal(len(actions), len(outcomes), probabilities, source._least, broad, source.beliefs.share,
+                                     array("d", weights.values()))
         except kernel.ForecastError as error:
             raise ValueError("forecast probabilities must be in [0, 1] and the floor in (0, 1]") from error
 
@@ -164,9 +161,7 @@ class ForecastBatch:
     def score_encoded(self, rows: Sequence[int]) -> float:
         """Score a flat buffer of action/outcome codes, with -1 for a missing outcome."""
         try:
-            surprise: float = self._kernel.score(
-                len(self._actions), len(self._outcomes), self._table, rows,
-                self._broad, self._share, self._log)
+            surprise: float = self._kernel.score(self._kept, rows)
         except self._kernel.ForecastError as error:
             if error.code == 3:
                 raise ValueError("no explanation, not even the open one, allows this observation") from error
@@ -175,4 +170,4 @@ class ForecastBatch:
 
     def weights(self) -> dict[Hashable, float]:
         """Current weights, including the open explanation."""
-        return {name: math.exp(weight) for name, weight in zip(self._names, self._log, strict=True)}
+        return dict(zip(self._names, self._kernel.weights(self._kept), strict=True))

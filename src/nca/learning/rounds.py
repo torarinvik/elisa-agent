@@ -10,34 +10,44 @@ several attempts at one goal into one attempt that shares its allowance among th
 """
 
 from collections.abc import Callable, Sequence
-from typing import TypeVar
+from typing import Any, TypeVar
+
+from nca import native
 
 Result = TypeVar("Result")
 Attempt = Callable[[int], tuple[Result | None, int]]
 """Given a limit on total spending, the result if reached and the total spent so far."""
+
+_MOST = 1 << 62
+"""The largest budget that the kernel counts; a larger one is as good as this."""
+
+
+def _ask(kernel: Any, shared: Any, attempts: Sequence[Attempt[Result]], position: int) -> Result | None:
+    """Let the attempt at a position go on to the kernel's limit, and keep what it reports."""
+    limit = kernel.attempt_limit(shared)
+    result, used = attempts[position](limit)
+    if not 0 <= used <= limit:
+        used = -1
+    try:
+        kernel.report_attempt(shared, used, result is not None)
+    except kernel.AttemptError:
+        raise ValueError("an attempt must report spending between its last report and its limit") from None
+    return result
 
 
 def doubling_rounds(attempts: Sequence[Attempt[Result]], budget: int) -> tuple[list[Result | None], int]:
     """Results in the order of the attempts, and the budget spent."""
     if type(budget) is not int or budget < 0:
         raise ValueError("the budget must be a nonnegative integer")
+    kernel = native.load("searches")
+    if kernel is None:
+        from nca.learning.references import rounds as reference
+        return reference.doubling_rounds(attempts, budget)
     results: list[Result | None] = [None] * len(attempts)
-    spent = [0] * len(attempts)
-    active = list(range(len(attempts)))
-    cap = 1
-    while active and sum(spent) < budget:
-        for position in list(active):
-            allowed = min(cap, spent[position] + budget - sum(spent))
-            if allowed <= spent[position]:
-                continue
-            result, used = attempts[position](allowed)
-            if not spent[position] <= used <= allowed:
-                raise ValueError("an attempt must report spending between its last report and its limit")
-            if result is not None or used < allowed:
-                active.remove(position)
-            results[position], spent[position] = result, used
-        cap *= 2
-    return results, sum(spent)
+    shared = kernel.share_budget(len(attempts), min(budget, _MOST), True)
+    while (position := kernel.next_attempt(shared)) >= 0:
+        results[position] = _ask(kernel, shared, attempts, position)
+    return results, kernel.attempts_spent(shared)
 
 
 def first_of(attempts: Sequence[Attempt[Result]]) -> Attempt[Result]:
@@ -46,24 +56,16 @@ def first_of(attempts: Sequence[Attempt[Result]]) -> Attempt[Result]:
     Each allowance is divided equally among the attempts still running; one that
     stops below its share is finished, and what it left passes to the others.
     """
-    spent = [0] * len(attempts)
-    running = list(range(len(attempts)))
+    kernel = native.load("searches")
+    if kernel is None:
+        from nca.learning.references import rounds as reference
+        return reference.first_of(attempts)
+    shared = kernel.share_budget(len(attempts), 0, False)
 
     def attempt(allowed: int) -> tuple[Result | None, int]:
-        while running and sum(spent) < allowed:
-            order = list(running)
-            for index, position in enumerate(order):
-                share = -(-(allowed - sum(spent)) // (len(order) - index))
-                if share <= 0:
-                    continue
-                limit = spent[position] + share
-                result, used = attempts[position](limit)
-                if not spent[position] <= used <= limit:
-                    raise ValueError("an attempt must report spending between its last report and its limit")
-                spent[position] = used
-                if result is not None:
-                    return result, sum(spent)
-                if used < limit:
-                    running.remove(position)
-        return None, sum(spent)
+        kernel.allow_attempts(shared, min(allowed, _MOST))
+        result = None
+        while result is None and (position := kernel.next_attempt(shared)) >= 0:
+            result = _ask(kernel, shared, attempts, position)
+        return result, kernel.attempts_spent(shared)
     return attempt

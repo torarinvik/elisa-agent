@@ -11,9 +11,12 @@ only on observations. What an observation is and what an explanation says of it 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from array import array
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Final, Protocol
+
+from nca.evidence.reference import kernel
 
 
 class Explanation(Protocol):
@@ -63,9 +66,8 @@ class Explanations:
             raise ValueError("room is a positive number of explanations or None")
         if not 0.0 < start <= 1.0:
             raise ValueError("the open explanation starts with a weight above nought")
-        self.open, self.share, self.room = open, share, room
-        self.named: dict[Hashable, Explanation] = {}
-        self._log: dict[Hashable, float] = {OPEN: 0.0}
+        self.open, self.room = open, room
+        self.share: Final = share
         self.observed = 0
         self.surprise = 0.0
         self.revisions: list[Revision] = []
@@ -75,24 +77,31 @@ class Explanations:
                     math.fsum(prior.values()) < 1.0):
                 raise ValueError("a prior gives each named explanation a weight, together below one")
             start = 1.0 - math.fsum(prior.values())
-        if given:
-            weights = prior or dict.fromkeys(given, (1.0 - start) / len(given))
-            self._log = {OPEN: math.log(start), **{name: math.log(weight) if weight > 0.0 else -math.inf
-                                                   for name, weight in weights.items()}}
-            self.named.update(given)
-        self._best = self.best()
+        if not given:
+            start = 1.0
+        weights = prior or dict.fromkeys(given, (1.0 - start) / max(len(given), 1))
+        self.named: dict[Hashable, Explanation] = given
+        # The kernel weighs places: the open explanation's first, then the named in the order they came.
+        self._names: list[Hashable] = [OPEN, *given]
+        self._kernel = kernel()
+        self._weighed = self._kernel.open_explanations(share, array("d", [
+            math.log(weight) if weight > 0.0 else -math.inf for weight in (start, *map(weights.__getitem__, given))]))
 
     def weights(self) -> dict[Hashable, float]:
         """The weight of each explanation, the open one under ``OPEN``; they sum to one."""
-        return {name: math.exp(value) for name, value in self._log.items()}
+        return dict(zip(self._names, self._kernel.explanation_weights(self._weighed), strict=True))
+
+    def log_weights(self) -> dict[Hashable, float]:
+        """The log of each weight, which tells apart weights too small for a float."""
+        return dict(zip(self._names, self._kernel.explanation_logs(self._weighed), strict=True))
 
     def weight(self, name: Hashable) -> float:
         """The weight of one explanation; nought for a name not held."""
-        return math.exp(self._log[name]) if name in self._log else 0.0
+        return self.weights().get(name, 0.0)
 
     def best(self) -> Hashable:
         """The explanation of greatest weight, the open one where it is."""
-        return max(self._log, key=lambda name: self._log[name])
+        return self._names[self._kernel.explanation_best(self._weighed)]
 
     def wanted(self, level: float) -> bool:
         """Whether the open explanation weighs more than ``level``: a new explanation is wanted (88.2)."""
@@ -102,59 +111,43 @@ class Explanations:
         """Move every named explanation on, and spread the share."""
         for explanation in self.named.values():
             explanation.predict(action, dt)
-        count = len(self._log)
-        if self.share > 0.0 and count > 1:
-            weights = self.weights()
-            spread = {name: (1.0 - self.share) * weight + self.share * (1.0 - weight) / (count - 1)
-                      for name, weight in weights.items()}
-            self._log = {name: math.log(weight) if weight > 0.0 else -math.inf for name, weight in spread.items()}
+        self._kernel.explanations_spread(self._weighed)
 
     def observe(self, observation: object) -> float:
         """Revise the weights by an observation and give its surprise; a missing one moves no weight."""
-        likely = {name: explanation.correct(observation) for name, explanation in self.named.items()}
+        said = [explanation.correct(observation) for explanation in self.named.values()]
         if observation is None:
             self.surprise = 0.0
             return 0.0
         broad = self.open(observation) if callable(self.open) else self.open
-        likely[OPEN] = broad
-        joint = {name: value + likely[name] for name, value in self._log.items()}
-        whole = _log_sum(joint.values())
-        if whole == -math.inf:
-            raise ValueError("no explanation, not even the open one, allows this observation")
-        self._log = {name: value - whole for name, value in joint.items()}
+        places = array("q", [0, 0])
+        try:
+            surprise = self._kernel.explanations_observe(self._weighed, array("d", [broad, *said]), places)
+        except self._kernel.ExplanationError:
+            raise ValueError("no explanation, not even the open one, allows this observation") from None
         self.observed += 1
-        self.surprise = -whole
-        best = self.best()
-        if best != self._best:
-            self.revisions.append(Revision(self.observed, self._best, best))
-            self._best = best
-        return self.surprise
+        self.surprise = surprise
+        before, after = places
+        if before != after:
+            self.revisions.append(Revision(self.observed, self._names[before], self._names[after]))
+        return surprise
 
     def propose(self, name: Hashable, explanation: Explanation, share: float = 0.5) -> None:
         """Let a newcomer in with ``share`` of the open explanation's weight; it is scored from now on (88.3)."""
-        if name in self._log:
+        if name in self._names:
             raise ValueError(f"an explanation named {name!r} is already held")
         if not 0.0 < share < 1.0:
             raise ValueError("a newcomer takes a share of the open weight strictly between nought and one")
         if self.room is not None and len(self.named) >= self.room:
-            self.drop(min(self.named, key=lambda held: self._log[held]))
+            self.drop(self._names[self._kernel.explanations_lightest(self._weighed)])
         self.named[name] = explanation
-        self._log[name] = self._log[OPEN] + math.log(share)
-        self._log[OPEN] += math.log1p(-share)
+        self._names.append(name)
+        self._kernel.explanations_propose(self._weighed, share)
 
     def drop(self, name: Hashable) -> Explanation:
         """Let a named explanation go; its weight goes to the open one."""
         if name is OPEN or name not in self.named:
             raise ValueError("only a named explanation that is held can be dropped")
-        self._log[OPEN] = _log_sum([self._log[OPEN], self._log.pop(name)])
-        if self._best == name:
-            self._best = self.best()
+        self._kernel.explanations_drop(self._weighed, self._names.index(name))
+        self._names.remove(name)
         return self.named.pop(name)
-
-
-def _log_sum(values: Iterable[float]) -> float:
-    held = [value for value in values if value != -math.inf]
-    if not held:
-        return -math.inf
-    top = max(held)
-    return top + math.log(math.fsum(math.exp(value - top) for value in held))

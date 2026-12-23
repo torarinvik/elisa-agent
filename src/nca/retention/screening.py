@@ -11,10 +11,14 @@ past requests. This screen cannot establish learnability when it passes.
 from __future__ import annotations
 
 import math
+from array import array
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
+
+from nca.native import required
+from nca.retention.reference import kernel
 
 
 @dataclass(frozen=True)
@@ -38,20 +42,21 @@ def _disjoint_pairs(cases: Sequence[tuple[Any, Any]], keys: Sequence[Hashable],
     callback work; arbitrary semantic separation cannot be replaced by label
     equality or interpreted inside a numerical kernel.
     """
-    pending: dict[Hashable, list[int]] = {}
-    pairs: list[tuple[int, int]] = []
-    for i, (_, label) in enumerate(cases):
-        bucket = pending.setdefault(keys[i], [])
-        position = next((p for p, j in enumerate(bucket)
-                         if separates(cases[j][1], label)), None)
-        if position is None:
-            bucket.append(i)
-        else:
-            j = bucket.pop(position)
-            pairs.append((j, i))
-            if not bucket:
-                del pending[keys[i]]
-    return pairs
+    numbers: dict[Hashable, int] = {}
+    native = required("gating")
+    matching = native.open_pairing(array("q", (numbers.setdefault(key, len(numbers)) for key in keys)))
+    contradicts = False
+    while compared := native.next_pair(matching, contradicts):
+        earlier, later = compared
+        contradicts = bool(separates(cases[earlier][1], cases[later][1]))
+    found = iter(native.pairs_found(matching))
+    return list(zip(found, found, strict=True))
+
+
+def _binary64(value: Fraction, side: float) -> float:
+    """The nearest number to a rational, or the next on the given side of it where that is not its own."""
+    nearest = float(value)
+    return nearest if Fraction(nearest) == value or (nearest < value) == (side < value) else math.nextafter(nearest, side)
 
 
 class FeasibilityScreen:
@@ -98,9 +103,9 @@ class FeasibilityScreen:
             raise ValueError("screen decision indices must increase without reuse")
         level = self.confidence / ((index + 1) * (index + 2))
         self.decisions = index + 1
-        epsilon = Fraction(tolerance)
-        threshold = next((r for r in range(1, n // 2 + 1)
-                          if math.comb(n, r) * epsilon ** r <= level), None)
+        needed = kernel().contradictions_needed(n, _binary64(Fraction(tolerance), 1.0), _binary64(self.confidence, 0.0),
+                                               index)
+        threshold = None if needed < 0 else needed
         keys = [self.key(value) for value, _ in cases]
         pairs = _disjoint_pairs(cases, keys, self.separates)
         # Runtime certificate check: endpoints are distinct and each pair

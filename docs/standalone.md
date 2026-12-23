@@ -12,36 +12,54 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | **Agent** | | | |
 | Stores of named channels, retention, stale receipts | Native | yes | `make -C src/nca/native/interface test` |
 | Expiring notes (`WorkingChannel`) | Native | yes | the same |
-| Storage roots, records and recovery | Native | no | `tests/native/storage_roots.elisa`, `tests/memory/recovery.elisa` |
+| Working memory: reading, writing and stepping channels, paging to disk, logs of records, recovery | Native; Python packs the parts of indexed records | yes | `make -C src/nca/native/interface test`, `tests/memory` |
+| Libraries of blocks and keys in folders | Native | yes | `make -C src/nca/native/interface test`, `tests/memory` |
+| Storage roots | Native | no | `tests/native/storage_roots.elisa` |
 | Stepping an open set of experts over a store, turn after turn | Native | yes | `make -C src/nca/native/interface test`, `tests/native/live` |
-| Routed batches from a store | Native | no | `tests/interface/test_runner.py` |
-| Finding and following typed routes, plans by positions, contingent and adaptive plans, forecasts, causal queries, inferring goals | Native; `GroundPlanner` prepares goals and widens the search in Python | yes | `make -C src/nca/native/interface test`, `tests/planner`, `standalone`, `planning`, `branching`, `horizon`, `adaptive`, `forecasting` and `causal` in `tests/native` |
-| Scoped and inverse planning | Kernel or Python | no | `tests/planner` |
-| Choosing among routes, sampling, replaying recorded graphs | Native | no | `choosing`, `sampling` and `graph_replay` in `tests/native` |
+| Routed batches from a store | Native | yes | `make -C src/nca/native/interface test`, `tests/interface/test_runner.py` |
+| Finding typed routes in a growing library: shallowest, stable, cheapest, with error bounds, calls of a named module, and what the library lacks | Native; Python installs contracts as text and builds the plans it reads | yes | `make -C src/nca/native/interface test`, `tests/planner` |
+| Batches of routes, and of prices over many lengths, error rates and subsets of the inputs | Native; Python writes the requests as text once and builds the plans it reads | yes | `make -C src/nca/native/interface test`, `tests/planner`, `tests/native/planning.elisa` |
+| Following typed routes, contingent and adaptive plans, forecasts, causal queries, inferring goals | Native | yes | `make -C src/nca/native/interface test`, `tests/planner`, `standalone`, `planning`, `branching`, `horizon`, `adaptive`, `forecasting` and `causal` in `tests/native` |
+| Watching what others want, measuring choices under floors, where to look, plans that branch on what is seen, ways through waypoints, thinking until it no longer pays | Native; Python passes on the functions of the caller's world and concepts | yes | `make -C src/nca/native/interface test`, `tests/planner`, `tests/runtime/test_thinking_kernel.py` |
+| Digests of values, results of pure experts kept and checked, and which experts stay in memory | Native; Python holds the results and the experts themselves | no | `tests/runtime/test_cache.py`, `tests/runtime/test_residents_kernel.py` |
+| Installing Python models for goal inference and inverse planning | Kernel; Python packs what the model's callables answer | no | `tests/planner` |
+| Choosing which experts to ask | Native; Python holds the arrays that a chooser learned | yes | `make -C src/nca/native/interface test`, `tests/native/choosing` |
+| Sampling, replaying recorded graphs | Native | no | `sampling` and `graph_replay` in `tests/native` |
 | Learning by inquiry against a world | Native | yes | `make -C src/nca/native/interface test`, `tests/learning/inquiry` |
 | Learning programs from examples | Native; the Python calls still hold their own loop | yes | `make -C src/nca/native/interface test`, `tests/learning` |
+| Teaching and taking over a task, searches that ask their caller, credit for proposals, where to look, fitting decoders | Native; Python weighs the two readings of a takeover and runs exchanges between agents | yes | `make -C src/nca/native/interface test`, `tests/learning` |
+| Learning signs, composing learned parts | Native; Python calls it, C cannot yet | no | `tests/learning` |
 | Learning value models from examples | Kernel or Python | no | `tests/learning` |
-| Retained cases, gates and consolidation of a learner | Native from C; the Python classes still hold their own state | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
-| Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; reading trusted evaluations from a store is Python | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
-| Calibration, trust in signed claims, ladders and asking | Native; Python keeps the evaluations it reads from its store | yes | `make -C src/nca/native/interface test`, `tests/evidence` |
+| Retained cases, gates, readiness and surprises | Native; Python holds the routes, the graph and the loops of consolidation | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
+| Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; Python holds the loops of promotion and of walks over risks | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
+| Calibration, trust in signed claims, ladders and asking | Native, reading trusted evaluations from a store too | yes | `make -C src/nca/native/interface test`, `tests/evidence` |
+| Decoding symbols from readings, partitions, prefixes, priors, exact limits and tails of counts | Native; Python keeps sessions whose risk, meaning or evaluation is a function of the caller | yes | `make -C src/nca/native/interface test`, `tests/decoding` |
 | Finding, checking and opening installed packages | Native; Python calls it too, and writes packages itself | yes | `make -C src/nca/native/interface test`, `tests/objects` |
+| Named agents: their home, locks, blobs, instances and host programs | Native, also as the program `elisa-agent`; Python supplies the packages of its environment | yes | `make -C src/nca/native/interface test`, `tests/objects`, `tests/interface/test_command.py` |
+| Adding a package from an index | Native, by `elisa-agent add`, which starts `git`, `curl` and `uv` or `pip`. Installing Python code needs the interpreter it is for | no, a program | `tests/objects/test_catalog.py`, `test_catalog_lock.py`, `test_downloads.py` |
 | **Learn** | | | |
 | Square-root ridge learner: train, predict, score, save, resume | Native | yes | `make test-library` |
-| Kalman and belief estimation, experts, objectives, row training, matrices | Kernel, with Elisa tests | no | `make test-native-*` |
+| Kalman filters, beliefs, particles, noise, calibration, change detection, least squares | Native; the Python classes keep their own state and call kernels | yes | `make test-library` |
+| Mixtures and teams of experts with a router | Native; Python steps single experts and runs fits of your own layers | yes | `make test-library`, `make test-native-experts` |
+| Objectives, row training, matrices | Native for Elisa programs; kernels from Python | no | `make test-native-objectives`, `test-native-rows`, `test-native-matrices` |
 | Dense networks and populations of them on the CPU: train, fit in many passes with callbacks, scores and checkpoints, predict, score, save, resume | Native | yes | `make test-library` |
 | Learned feedback and time constants, plasticity, learning-rate scales on the CPU | Native | yes | `make test-library` |
 | Block and Gauss–Newton training on the CPU and Metal | Native; the loops of `MultilayerGLE` and `GLEPopulation` on a GPU are Python | yes | `make test-library` |
 | The same on CUDA and ROCm | Written, never run | yes | none |
-| Policies, planning, prediction, exploration, plasticity, world models | Kernel | no | `make test` |
+| Policies: actor and critic for many environments or one, critics of all outcomes, learning from whole rollouts | Native, rollouts also on Metal | yes | `make test-library` |
+| Predictions of what follows, contexts, corrections, goals, world models, plans and searches | Native; Python runs predictors on a GPU and plans that score with a function of the caller | yes | `make test-library` |
+| Exploration: bandits, curiosity, progress | Native | yes | `make test-library` |
 | Learning-rate schedules | Native | yes | `make test-library` |
 | Metrics, held-out scores, choosing samples, drawing weights | Native | yes | `make test-library` |
-| Batching, tables, fitting histories | Python | no | `make test` |
+| Tables from CSV files, labels, files | Native | yes | `make test-library` |
+| Data sets, fitting histories | Python | no | `make test` |
 | **Distributed** | | | |
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
-| Ridge fits on many processes: retry, cancel, resume, merge | Native; not on Windows | yes | `make test-native` |
+| Ridge fits on many processes: retry, cancel, resume, merge | Native | yes | `make test-native` |
 | Fits of populations shared out among processes, on the CPU | Native; Python runs the passes where a callback, score or checkpoint comes between them | yes | `make test-native` |
-| One network trained by many processes, on Metal | Native, not yet for the CPU; Python runs the blocks for a `before_step` hook or a damping floor below 0.001 | yes | `make test-native` |
-| The launcher for other programs | Native; Python on Windows | not a library | `make test` |
+| One network trained by many processes, on the CPU or Metal | Native; on Metal, Python runs the blocks for a `before_step` hook or a damping floor below 0.001 | yes | `make test-native` |
+| The launcher for other programs | Native | not a library | `make test-native` |
+| All of the above on Windows 11 | Native, tested in a virtual machine; the Python package is untested there | yes | `make windows-folder`, run on Windows |
 | **Conversation package** | | | |
 | Reasoner, continual learner, their supervisor and trace | Native | no, programs | its live pressure runs |
 | Paced driver, audit of its trace, session over the standard streams | Native | no, programs | its tests |
@@ -57,13 +75,78 @@ Learn does not need Distributed. Distributed's ridge trainer compiles against Le
 | No Python needed at run time | Met by the *Native* rows only. |
 | No algorithm or lasting state held by Python | Open: every *Kernel* and *Python* row. |
 | Agent's event loop without Python in each turn | Met from C and Elisa, and for the conversation's reasoner, learner and driver. |
-| Learn trains, infers, scores, saves and resumes natively | Met for ridge models and dense networks on the CPU and, for blocks, on Metal. Open for policies, prediction and exploration. |
-| Distributed recovers from lost workers natively | Met for ridge models on one machine. A network's group stops when it loses a process, and resumes from a checkpoint. Tested with up to 8 containers that have an address each, not with separate computers. |
-| Versioned C interface with a generated header | Met for the rows marked *yes*. |
+| Learn trains, infers, scores, saves and resumes natively | Met for ridge models, dense networks, policies, predictors, exploration, estimation and experts on the CPU and, for networks trained in blocks, on Metal. Open for predictors and single steps of policies on a GPU, and for objectives, which have no C functions. CUDA and ROCm are built and have never run. |
+| Distributed recovers from lost workers natively | Met for ridge models on one machine. A network's group stops when it loses a process, and resumes from a checkpoint. Tested with up to 8 containers that have an address each, and on Windows 11 in a virtual machine, not with separate computers. |
+| Versioned C interface with a generated header | Met for the rows marked *yes*. `elisa_agent_abi_version`, `elisa_learn_abi_version` and `elisa_distributed_abi_version` change when a caller would break. `tests/test_published_interface.py` in each project fails when a published function or struct is lost or changed. |
+| Ownership, borrowed buffers, cancelling, errors, threads and teardown are defined | Met: the comment that opens `src/nca/native/interface/elisa_agent.elisa`, Learn's `src/interface/elisa_learn.elisa` and Distributed's `src/native/group.elisa` is the contract. |
+| No memory is lost, or touched outside a caller's arrays | Met on macOS as far as it is watched: the C callers of all three end without a leak under `leaks --atExit`, and without a fault with `DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib`, which ends every array from `malloc` at unreadable memory, give or take 15 bytes. Most of the Agent's callers keep their arrays on the stack, where nothing watches. |
+| Thin bindings with type information | Met by the Agent and Distributed, whose functions all state their types. Partly by Learn, where a stub types the package's own names. |
+| Python programs keep working | Met: every public Python name of 11 December 2026, before the move to Elisa, can still be imported. See [below](#moving-a-program-off-python). |
 | The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, for dense networks, whose weights and losses agree bit for bit, and for reading a store written from C. |
-| Python at most 10% of CPU in each sustained workload | Met by the ridge binding for blocks of 384 features (0.07–0.4%). Missed for small ones: 13% for 16 rows of 64 features, 64% for one row of 16. Met by fits of dense networks over many passes (0.003–0.06% for 20 to 200 passes), but not by a single short pass (10–45%). Met by a network that two processes train for 2,000 steps (0.2–1.4%), but not by one process with 16 samples (20%) nor by small calls of `ridge.fit` (6–42%). Met by measures of 10,000 rows (0.4–7%), missed by those of few (20–76%). |
+| Python at most 10% of CPU in each sustained workload | Met where one call carries much work, missed where it carries little; see [below](#pythons-share). |
 | Builds and runs with Python blocked | Met on macOS: `make test-without-python` builds and tests the C libraries of all three while Python can neither start nor load. |
 | Checks against Python creeping back | The same command also stops a child process or a loaded library that is Python, and `tests/test_python_loops.py` fails when a Python file gains loops. Workflows for hosted CI are written and have never run. |
 
-Fitting blocks of rows, rather than one row per call, is how a Python caller stays under the 10% limit. C and
-Elisa callers have no such cost.
+## Python's share
+
+Shares of the CPU time that Python takes, from calls that carry little work to calls that carry much, on an ARM64 Mac:
+
+| Workload | Little work per call | Much work per call |
+|---|---|---|
+| Ridge learner | 64%: one row of 16 features; 13%: 16 rows of 64 | 0.07–0.4%: blocks of 384 features |
+| Small calls of Distributed's `ridge.fit` | 6–42% | |
+| Fit of a dense network | 10–45%: one short pass | 0.003–0.06%: 20 to 200 passes |
+| One network trained by two processes | 20%: one process, 16 samples | 0.2–1.4%: 2,000 steps |
+| Fit on Metal, blocks of 1 sample / 16 samples | | 0.6–1.1% / 7.5–11% |
+| Actor and critic, one step / many steps a call | 14–52%: width 8 | 0.2–1.2% |
+| Learning from rollouts | 23–40%: one rollout of 8×16 | 6%: 50 rollouts |
+| Critic of all outcomes | 25%: 32×16 | 6%: 256×64 |
+| Learning feedback signals | 43–53%: one small block | 0.2–3%: 50 blocks |
+| Fitting rows | 9% | 1.4% |
+| Measures | 20–76%: a few rows | 0.4–7%: 10,000 rows |
+| Steps of the working memory | 1.3–1.7%: shared or indexed channels | 1.0–1.3%: plain channels |
+| Reads of the working memory, long histories | | under 1% |
+| Credit for proposals | 22%: small | 1.3%: large |
+| Learning signs | 3.9%: small | 0.7%: large |
+| Where to look, one frame | 20%: small | under 1%: large |
+| Fitting decoders | 38%: small | 2%: a million rows |
+| Teaching a learner | 16%: small | 0.5%: large |
+| Stable route in a library | 15%: 60 experts | 4%: 300 experts |
+| Cheapest route, all best routes, a new library | 40–52%: 60 experts | |
+| What a library lacks for a request | 21%: 60 experts | |
+| Decoding a reading | 37%: small | 0%: large |
+| Step of a decoding cursor | 30%: small | 9%: large |
+| Step of a decoding session | 70%: small | 18%: large |
+
+Many rows or steps in one call is how a Python caller stays under the limit of 10%. Sessions of decoding miss it at any
+size, because the risk they weigh is a function of the caller. C and Elisa callers have no such cost.
+
+## Moving a program off Python
+
+A Python program need not change: its imports and calls are the same, and more of the work behind them runs in
+Elisa. Build the kernels first, since what has not been built falls back to slower Python or is refused.
+`NCA_NATIVE=required` makes the Agent refuse every such fallback.
+
+To leave Python, build the libraries (`make library` in Learn, `make native ridge-library population blocks` in
+Distributed and `make -C src/nca/native/interface library` here), include the headers that this writes, and replace the
+calls:
+
+| In Python | In C | Header |
+|---|---|---|
+| `nca.memory.IndexedStore` | `elisa_agent_store_create`, `_inspect`, `_read`, `_write`, `_compact` | `elisa_agent.h` |
+| Working memory and its records | `elisa_agent_memory_*`, `elisa_agent_record_*` | `elisa_agent.h` |
+| `nca.planner.RoutePlanner` | `elisa_agent_planner_open`, `_add`, `_route`, `_routes`, `_close` | `elisa_agent_planning.h` |
+| `nca.planner.agency`, `wanting`, `looking`, `branching` and `waypoints`, `nca.thinking` | `elisa_agent_prospects_*`, `_watching_*`, `_choice_parts`, `_floors_weigh`, `_look_*`, `_branches_*`, `_way_*`, `_waypoints_*`, `_think` | `elisa_agent_acting.h` |
+| `nca.agents` | `elisa_agent_homes_create`, `_install`, `_lock`, `_run`, `_admit`, or the program `elisa-agent` | `elisa_agent_homes.h` |
+| `nca.decoding` | `elisa_agent_reader_open`, `_read`, `elisa_agent_automaton_decode` and others | `elisa_agent_decoding.h` |
+| Experts stepped in a loop of your own | `elisa_agent_loop_open`, `_step`, `_run`, `_reset` | `elisa_agent.h` |
+| `elisa_learn.estimation.RidgeLearner` | `elisa_learn_ridge_begin`, `_observe`, `_solve`, `_predict` | `elisa_learn.h` |
+| `elisa_learn.networks.DenseNetwork` | `elisa_learn_network_begin`, `_fit`, `_predict`, `_save` | `elisa_learn_networks.h` |
+| `elisa_learn.networks.BlockLearner` | `elisa_learn_blocks_begin`, `_train`, `_save` | `elisa_learn_networks.h` |
+| Policies and rollouts | `elisa_learn_actor_*`, `_policy_*`, `_rollout_*` | `elisa_learn_policies.h` |
+| Distributed's `ridge.fit` | `elisa_ridge_fit` | `elisa_ridge.h` |
+| Distributed's populations and shared networks | `elisa_population_fit`, `elisa_blocks_train` | `elisa_population.h`, `elisa_blocks.h` |
+
+Files carry over: a store, a ridge learner and a dense network saved by one language are read by the others. An
+Elisa program can call the same modules without the C interface. The C callers under each project's `tests` are complete
+examples, and `docs/library.md` in Learn and Distributed's README describe their functions.

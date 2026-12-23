@@ -96,6 +96,12 @@ static void decided(void) {
     REQUIRE(rates[0] == 1.0 && rates[1] == bound);
     REQUIRE(elisa_agent_evidence_verified_risk(0.5, 0.0, 0.2) == 0.0);
     REQUIRE(elisa_agent_evidence_verified_risk(0.5, 0.1, 0.0) == 0.1);
+    const double risks[] = {0.5, 0.25, 0.25}, wrong[] = {0.5, -0.25};
+    ANSWERS(0, elisa_agent_evidence_vote_risk(risks, 3, 1, &bound, 1));
+    REQUIRE(bound == 0.3125);
+    ANSWERS(0, elisa_agent_evidence_vote_risk(risks, 3, 0, &bound, 1));
+    REQUIRE(bound == 0.5);
+    ANSWERS(23, elisa_agent_evidence_vote_risk(wrong, 2, 0, &bound, 1));
 }
 
 static void *worked(void *path) {

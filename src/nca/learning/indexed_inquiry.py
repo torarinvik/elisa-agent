@@ -14,13 +14,6 @@ import numpy as np
 from nca import native
 
 
-def _kernel() -> Any:
-    module = native.load("inquiry")
-    if module is None:
-        raise RuntimeError("an inquiring learner requires the compiled inquiry kernel")
-    return module
-
-
 class InquiryActionCatalog:
     """Stable action IDs for repeated indexed inquiry batches."""
 
@@ -125,7 +118,7 @@ class IndexedInquirySession:
         self._catalog = catalog
         if catalog is not None:
             action_count = len(catalog.actions)
-        self._kernel = _kernel()
+        self._kernel = native.required("inquiry")
         self._lock = Lock()
         self._probes = index(probes)
         bound, self._capacity = _probe_capacity(self._probes, limit)
@@ -284,7 +277,7 @@ def replay_indexed_inquiry(rows: np.ndarray, actions: np.ndarray, good: np.ndarr
     bound, capacity = _probe_capacity(width, limit)
     view, lengths = np.empty(capacity, _PROBE_DTYPE), np.empty(len(ends), np.int64)
     votes = np.empty((len(asked), 2), _VOTE_DTYPE)
-    kernel = _kernel()
+    kernel = native.required("inquiry")
     try:
         held = kernel.replay(
             _opened(kernel, width, index(action_count), largest, keep, odds, price, bound),

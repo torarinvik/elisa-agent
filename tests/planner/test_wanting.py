@@ -6,6 +6,7 @@ from array import array
 from collections.abc import Iterator, Mapping
 from math import exp
 
+import acting_reference
 import pytest
 
 from nca.planner.wanting import MaximumEntropy, Watching
@@ -569,7 +570,7 @@ def test_installed_goal_inference_retains_rare_evidence_and_supports_deep_querie
 
 
 @pytest.mark.parametrize("seed", [3, 17, 49])
-def test_native_stochastic_suffixes_match_reference(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_stochastic_suffixes_match_reference(seed: int) -> None:
     from random import Random
 
     random = Random(seed)
@@ -581,8 +582,6 @@ def test_native_stochastic_suffixes_match_reference(seed: int, monkeypatch: pyte
         return {(state + action) % 5: p, (state + action + 1) % 5: 1. - p}
 
     learner = MaximumEntropy((0, 1, 2), model, features.__getitem__, spread=1.7)
-    if learner.backend != "elisa":
-        pytest.skip("requires the native planning extension")
     weights = [random.uniform(-1., 1.) for _ in range(4)]
     paths = [([random.randrange(5) for _ in range(n + 1)], [random.randrange(3) for _ in range(n)])
              for n in (0, 1, 3, 6, 2, 6)]
@@ -595,14 +594,13 @@ def test_native_stochastic_suffixes_match_reference(seed: int, monkeypatch: pyte
     assert batch.fit(rate=.007, rounds=13) == learned
     expected = learner.expected_features(weights, 4, 6)
     policy = learner.policy(weights)(4, 6)
-    monkeypatch.setenv("NCA_NATIVE", "0")
-    assert learner.backend == "python"
-    assert likelihood == pytest.approx(learner.likelihood(weights, paths), abs=1e-12)
-    assert gradient == pytest.approx(learner.gradient(weights, paths), abs=1e-12)
-    assert learned == pytest.approx(learner.fit(paths, rate=.007, rounds=13), abs=1e-12)
-    assert changed == pytest.approx(learner.fit(replacement, rate=.01, rounds=7), abs=1e-12)
-    assert expected == pytest.approx(learner.expected_features(weights, 4, 6), abs=1e-12)
-    assert policy == pytest.approx(learner.policy(weights)(4, 6), abs=1e-12)
+    reference = acting_reference.MaximumEntropy((0, 1, 2), model, features.__getitem__, spread=1.7)
+    assert likelihood == pytest.approx(reference.likelihood(weights, paths), abs=1e-12)
+    assert gradient == pytest.approx(reference.gradient(weights, paths), abs=1e-12)
+    assert learned == pytest.approx(reference.fit(paths, rate=.007, rounds=13), abs=1e-12)
+    assert changed == pytest.approx(reference.fit(replacement, rate=.01, rounds=7), abs=1e-12)
+    assert expected == pytest.approx(reference.expected_features(weights, 4, 6), abs=1e-12)
+    assert policy == pytest.approx(reference.policy(weights)(4, 6), abs=1e-12)
 
 
 def test_inverse_features_only_collect_reached_rows_and_stop_at_first_error() -> None:
@@ -720,8 +718,6 @@ def test_installed_fit_is_isolated_and_queries_only_reachable_rows() -> None:
 
     features = [[float(i)] for i in range(4)]
     learner = MaximumEntropy(("x", "y"), advance, features.__getitem__, spread=2.)
-    if learner.backend != "elisa":
-        pytest.skip("requires the native planning extension")
     states = [0, 1, 2, 3]
     moves = ["x", "y", "x"]
     batch = learner.prepare([(states, moves)])
@@ -764,8 +760,6 @@ def test_inverse_installation_rechecks_path_lengths_after_callbacks() -> None:
         return {state: 1.}
 
     learner: MaximumEntropy[int, str] = MaximumEntropy(("a",), transition, lambda _: [1.], spread=1.)
-    if learner.backend != "elisa":
-        pytest.skip("requires the native planning extension")
     with pytest.raises(ValueError, match="path lengths changed"):
         learner.prepare(paths)
 
@@ -829,9 +823,8 @@ def test_empty_evidence_and_deep_native_horizons() -> None:
     assert learner.likelihood([3.], []) == 0.
     assert learner.gradient([3.], []) == [-.75]
     assert learner.fit([([0], [])]) == [0.]
-    if learner.backend == "elisa":
-        assert learner.expected_features([.5], 0, 5000) == [5000.]
-        assert learner.policy([.5])(0, 5000) == {0: 1.}
+    assert learner.expected_features([.5], 0, 5000) == [5000.]
+    assert learner.policy([.5])(0, 5000) == {0: 1.}
 
 
 def test_native_inverse_rejects_invalid_shapes_mass_and_missing_transitions() -> None:

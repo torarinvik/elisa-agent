@@ -57,7 +57,8 @@ def test_core_and_its_tests_import_only_declared_dependencies() -> None:
         assert all(name.split(".")[0] != "elisa_learn" for name in imported_modules(script)), script
     owners = metadata.packages_distributions()
     allowed = set(sys.stdlib_module_names) | {"nca"} | declared
-    test_modules = {p.stem for p in (ROOT / "tests").rglob("*.py")}
+    # `reference` is the folder of the former Python versions that tests compare the native code with.
+    test_modules = {p.stem for p in (ROOT / "tests").rglob("*.py")} | {"reference"}
     offending = {}
     for path in [*PACKAGE.rglob("*.py"), *(ROOT / "tests").rglob("*.py")]:
         local = test_modules if path.is_relative_to(ROOT / "tests") else set()
@@ -71,6 +72,10 @@ def test_core_and_its_tests_import_only_declared_dependencies() -> None:
         if unexpected:
             offending[str(path.relative_to(ROOT))] = sorted(unexpected)
     assert offending == {}
+
+
+def test_only_tests_import_the_former_python_versions() -> None:
+    assert not [path for path in PACKAGE.rglob("*.py") for module in imported_modules(path) if module.split(".")[0] in ("reference", "tests")]
 
 
 def test_core_contains_no_bundled_expert_packages_or_catalog() -> None:

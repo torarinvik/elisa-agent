@@ -22,24 +22,14 @@ sequences and must still pass independent fresh cases.
 
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import accumulate, batched, chain
+from functools import cached_property
 from random import Random
-from types import ModuleType
 from typing import Any
 
 from nca import native
 from nca.abi import Contract, Manifest, Module
 
 Word = tuple[Hashable, ...]
-_NOTHING, _ANSWER = 0, 2
-"""What a native learner wants: nothing more, or the answer to a sequence; else a sequence to compare on."""
-
-
-def _machines() -> ModuleType:
-    kernel = native.load("machines")
-    if kernel is None:
-        raise RuntimeError("learning a machine requires the compiled machines extension")
-    return kernel
 
 
 @dataclass(frozen=True)
@@ -49,15 +39,32 @@ class Machine:
     transitions: dict[tuple[int, Hashable], int]
     outputs: tuple[Any, ...]
 
+    @cached_property
+    def _laid(self) -> tuple[Any, dict[Hashable, int]]:
+        return _laid_out(self, ())
+
     def state(self, word: Sequence[Hashable]) -> int:
         """The state after reading a sequence; an unknown symbol raises ``KeyError``."""
-        current = 0
-        for symbol in word:
-            current = self.transitions[current, symbol]
-        return current
+        found = native.required("teaching").state_after(*self._laid, word)
+        if found < 0:
+            raise KeyError((self.state(word[:-1 - found]), word[-1 - found]))
+        return found
 
     def run(self, word: Sequence[Hashable]) -> Any:
         return self.outputs[self.state(word)]
+
+
+_NO_ANSWER = object()
+"""Has the number 0 where answers are numbered, and equals none."""
+_LEFT, _UNANSWERED = 1, 2
+"""How the kernel's run of a machine ended, if not at the end of the sequence."""
+
+
+def _laid_out(machine: Machine, refused: tuple[Any, ...], delegate: type | None = None) -> tuple[Any, dict[Hashable, int]]:
+    """The machine as the kernel runs it, and the numbers of its symbols. A state whose answer is the one in ``refused``
+    has none, and one whose answer is a ``delegate`` has a helper's."""
+    symbols: dict[Hashable, int] = {}
+    return native.required("teaching").machine_runner(machine.transitions, symbols, machine.outputs, refused, delegate, "helper"), symbols
 
 
 def composed(paid: Sequence[tuple[Word, Any]], refused: Sequence[tuple[Word, Any]] = (), *,
@@ -72,23 +79,17 @@ def composed(paid: Sequence[tuple[Word, Any]], refused: Sequence[tuple[Word, Any
     Returns nothing where no such machine fits, as for answers a longer sequence can take apart again
     (``NCA.side_of_a_sum_is_not_carried``), or where ``budget`` tables are tried without one fitting.
     """
-    kernel = _machines()
-    codes: dict[Hashable, int] = {}
-    states = {answer: index for index, answer in enumerate(dict.fromkeys(answer for _, answer in paid), 1)}
-
-    def laid(cases: Sequence[tuple[Word, Any]]) -> tuple[list[int], list[int], list[int]]:
-        """The sequences end to end as numbers, where each ends and the state it ends in."""
-        words = [[codes.setdefault(symbol, len(codes)) for symbol in word] for word, _ in cases]
-        return list(chain.from_iterable(words)), list(accumulate(map(len, words))), [states[answer] for _, answer in cases]
-
-    found, *moves = kernel.composed(*laid(paid), *laid([case for case in refused if case[1] in states]), len(states), budget)
-    symbols = list(codes)
-    return Machine({(state, symbols[symbol]): target for state, symbol, target in batched(moves, 3, strict=True)},
-                   (None, *states)) if found else None
+    kernel = native.required("teaching")
+    symbols: dict[Hashable, int] = {}
+    numbers, answers = {_NO_ANSWER: 0}, [None]  # type: tuple[dict[Any, int], list[Any]]
+    right = kernel.numbered_sequences(list(map(tuple, paid)), symbols, numbers, answers, True)
+    count = len(answers) - 1
+    wrong = kernel.numbered_sequences(list(map(tuple, refused)), symbols, numbers, answers, True)
+    return _found(kernel, lambda: kernel.compose(right, wrong, count, budget), list(symbols), answers)
 
 
-class _Exhausted(Exception):
-    """The limit on queries was reached."""
+class Exhausted(Exception):
+    """A query or state limit was reached, or the answers contradict each other."""
 
 
 def learn_machine(query: Callable[[Word], Any], alphabet: Sequence[Hashable], sample: Sequence[tuple[Word, Any]], *,
@@ -104,40 +105,69 @@ def learn_machine(query: Callable[[Word], Any], alphabet: Sequence[Hashable], sa
     if not alphabet or any(type(limit) is not int or limit < 1 for limit in (max_queries, max_states)):
         raise ValueError("an alphabet and positive limits are required")
     known = answers if answers is not None else {}
+    caller = _Caller(alphabet, max_length)
+    asked = caller.asked(query, known, rng)
+    return _found(caller.kernel, lambda: caller.kernel.question_machine(
+        caller.alphabet, max_queries, max_states, checks, caller.sequences(list(map(tuple, sample))),
+        caller.sequences(list(known.items())), len(known), asked), caller.names, caller.answers)
 
-    def ask(word: Word) -> Any:
-        if word not in known:
-            if len(known) >= max_queries:
-                raise _Exhausted
-            known[word] = query(word)
-        return known[word]
 
-    kernel = _machines()
-    symbols = list(dict.fromkeys(alphabet))
-    numbers = {symbol: number for number, symbol in enumerate(symbols)}
-    codes: dict[Hashable, int] = {}
+def learn_changes(change: Callable[[Word], Any], alphabet: Sequence[Hashable], sample: Sequence[tuple[Word, Any]],
+                  add: Callable[[Any, Any], Any], mark: Any, seed: str, max_states: int) -> Machine | None:
+    """A machine of what one more symbol changes in the answer, whose sum along every sequence of the sample is its label.
 
-    def code(answer: Any) -> int:
-        return codes.setdefault(answer, len(codes))
+    ``change`` gives what the last symbol of a sequence changed, ``mark`` where that is nothing one can add, and the
+    answer itself of the empty sequence; with none there nothing can be rebuilt. It is asked once for each sequence.
+    One whose sum is wrong, or where ``add`` raises ``ValueError``, adds its prefixes as cases and learning repeats,
+    until all are right or no case is new.
+    """
+    caller = _Caller(alphabet, len(max(sample, key=lambda case: len(case[0]))[0]))
+    asked = caller.asked(change, None, Random(seed), add, seed)
+    return _found(caller.kernel, lambda: caller.kernel.question_changes(
+        caller.alphabet, UNBOUNDED, max_states, 100, caller.sequences(list(sample)), caller.number(mark), asked),
+        caller.names, caller.answers)
 
-    cases = [([numbers[symbol] for symbol in word], code(label)) for word, label in sample if numbers.keys() >= set(word)]
-    quest = kernel.quest(len(symbols), max_states, len({label for _, label in sample}) + 1, max(checks, 0),
-                         list(chain.from_iterable(word for word, _ in cases)),
-                         list(accumulate(len(word) for word, _ in cases)), [label for _, label in cases])
-    wanted = kernel.wanted(quest)
+
+class _Caller:
+    """The numbers of a caller's symbols and answers, and what the kernel calls while it learns a machine."""
+
+    def __init__(self, alphabet: Sequence[Hashable], max_length: int) -> None:
+        self.kernel = native.required("teaching")
+        self.names = list(dict.fromkeys(alphabet))
+        self._symbols = dict(zip(self.names, range(len(self.names)), strict=True))
+        self.alphabet = list(map(self._symbols.__getitem__, alphabet))
+        self._numbers: dict[Any, int] = {_NO_ANSWER: 0}
+        self.answers: list[Any] = [_NO_ANSWER]
+        self._max_length = max_length
+
+    def number(self, answer: Any) -> int:
+        self.sequences([((), answer)])
+        return self._numbers[answer]
+
+    def sequences(self, pairs: list[tuple[Word, Any]]) -> Any:
+        """The kernel's rows of sequences with their answers; a symbol outside the alphabet has no number."""
+        return self.kernel.numbered_sequences(pairs, self._symbols, self._numbers, self.answers, False)
+
+    def asked(self, query: Callable[[Word], Any], kept: dict[Word, Any] | None, rng: Random,
+              add: Callable[[Any, Any], Any] | None = None, seed: str = "") -> tuple[Any, ...]:
+        """What the kernel calls, in the order in which it reads it (``QuestionsHeld``)."""
+        return (query, kept, self.names, self._numbers, self.answers, rng.randint, (0, self._max_length), rng.choice,
+                (range(len(self.alphabet)),), rng.seed, (seed,), add, ValueError)
+
+
+def _found(kernel: Any, learn: Callable[[], Any], symbols: list[Hashable], answers: list[Any]) -> Machine | None:
+    """The machine that the kernel found, or ``None`` where it reached a limit or none fits."""
+    transitions: dict[tuple[int, Hashable], int] = {}
+    outputs: list[Any] = []
     try:
-        while wanted["kind"] != _NOTHING:
-            if wanted["kind"] == _ANSWER:
-                wanted = kernel.told(quest, code(ask(tuple(map(symbols.__getitem__, wanted["word"])))))
-            else:
-                wanted = kernel.drawn(quest, [numbers[rng.choice(alphabet)] for _ in range(rng.randint(0, max_length))])
-    except _Exhausted:
+        kernel.write_machine(learn(), symbols, answers, transitions, outputs)
+    except Exhausted:
         return None
-    learned = kernel.learned(quest)
-    answers_held = list(codes)
-    return Machine({(place // len(symbols), symbols[place % len(symbols)]): target
-                    for place, target in enumerate(learned["targets"])},
-                   tuple(answers_held[answer] for answer in learned["outputs"])) if learned["outputs"] else None
+    except kernel.MachineError as error:
+        if error.variant != "Exhausted":
+            raise
+        return None
+    return Machine(transitions, tuple(outputs))
 
 
 UNBOUNDED = 1 << 62
@@ -183,19 +213,15 @@ class StepwiseExpert:
                  helpers: Sequence[Helper] = ()) -> None:
         self.machine, self.undefined, self.helpers = machine, undefined, tuple(helpers)
         self.manifest = Manifest("learned.stepwise", "1", contract, effects=frozenset())
+        self._laid = _laid_out(machine, () if undefined is None else (undefined,), Delegate)
 
     def invoke(self, values: Sequence[Hashable]) -> tuple[Any, ...]:
-        state, answers = 0, []
-        for position, symbol in enumerate(values):
-            state = self.machine.transitions.get((state, symbol), -1)
-            if state < 0:
-                raise ValueError("the sequence leaves what the machine saw")
-            answer = self.machine.outputs[state]
-            if self.undefined is not None and answer == self.undefined:
-                raise ValueError("the machine has no answer for this sequence")
-            if isinstance(answer, Delegate):
-                answer = self.helpers[answer.helper](tuple(values[:position + 1]))
-            answers.append(answer)
+        answers: list[Any] = []
+        ended = native.required("teaching").answer_steps(*self._laid, values, self.machine.outputs, self.helpers, answers)
+        if ended == _LEFT:
+            raise ValueError("the sequence leaves what the machine saw")
+        if ended == _UNANSWERED:
+            raise ValueError("the machine has no answer for this sequence")
         return tuple(answers)
 
 
@@ -205,20 +231,16 @@ class SummingExpert:
     def __init__(self, contract: Contract, machine: Machine, add: Callable[[Any, Any], Any], undefined: Any) -> None:
         self.machine, self.add, self.undefined = machine, add, undefined
         self.manifest = Manifest("learned.counter", "1", contract, effects=frozenset())
+        self._laid = _laid_out(machine, (undefined,))
 
     def invoke(self, values: Sequence[Hashable]) -> Any:
-        state, total = 0, self.machine.outputs[0]
-        if total == self.undefined:
+        total = [self.machine.outputs[0]]
+        ended = native.required("teaching").sum_steps(*self._laid, values, self.machine.outputs, self.add, total)
+        if ended == _LEFT:
+            raise ValueError("the sequence has a symbol the machine never saw")
+        if ended == _UNANSWERED:
             raise ValueError("the machine has no answer for this sequence")
-        for symbol in values:
-            state = self.machine.transitions.get((state, symbol), -1)
-            if state < 0:
-                raise ValueError("the sequence has a symbol the machine never saw")
-            step = self.machine.outputs[state]
-            if step == self.undefined:
-                raise ValueError("the machine has no answer for this sequence")
-            total = self.add(total, step)
-        return total
+        return total[0]
 
 
 @dataclass
@@ -239,7 +261,7 @@ class _Asking:
             return labelled[word]
         if word not in self.answers:
             if self.paid >= self.max_queries:
-                raise _Exhausted
+                raise Exhausted
             self.answers[word] = self.query(word)
             self.paid += 1
         return self.answers[word]
@@ -316,30 +338,5 @@ class DifferenceLearner(_Asking):
             except TypeError:
                 return mark
 
-        try:
-            if difference(()) == mark:
-                return None
-            cases = {word: difference(word) for word, _ in sample}
-            while True:
-                machine = learn_machine(difference, alphabet, list(cases.items()), rng=Random(self.seed),
-                                        max_length=max(len(word) for word, _ in sample), max_queries=UNBOUNDED,
-                                        max_states=self.max_states)
-                if machine is None:
-                    return None
-                expert = SummingExpert(contract, machine, self.add, mark)
-                wrong = next((word for word, label in sample if self._answer(expert, word) != label), None)
-                if wrong is None:
-                    return expert
-                prefixes = [wrong[:cut] for cut in range(len(wrong) + 1) if wrong[:cut] not in cases]
-                if not prefixes:
-                    return None
-                cases.update({prefix: difference(prefix) for prefix in prefixes})
-        except _Exhausted:
-            return None
-
-    @staticmethod
-    def _answer(expert: SummingExpert, word: Word) -> Any:
-        try:
-            return expert.invoke(word)
-        except ValueError:
-            return NO_DIFFERENCE
+        machine = learn_changes(difference, alphabet, sample, self.add, mark, self.seed, self.max_states)
+        return None if machine is None else SummingExpert(contract, machine, self.add, mark)

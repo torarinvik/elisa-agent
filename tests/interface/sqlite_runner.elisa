@@ -56,3 +56,4 @@ module BatchStorage:
                     try read(store, channel, first, last, 2 * rows, 2 * room)
 
 include "../../src/nca/native/runner/runtime.elisa.inc"
+include "../../src/nca/native/runner/command.elisa.inc"

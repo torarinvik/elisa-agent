@@ -3,9 +3,9 @@
 import pickle
 import json
 import random
-import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from itertools import product
@@ -303,16 +303,13 @@ def replay_fixture(seed: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
 
 def test_run_retains_and_run_read_identity_match_executable_lean(
-        monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch: pytest.MonkeyPatch, lean_replay: Callable[[str, str, Any], Any]) -> None:
     """NCA.Artifacts.run_retains, admitted_read_stable and run_read_identity.
 
     Canonical object schemas are checked by Python; Lean instantiates its
     universally quantified codec boundary with their UTF-8 encodings. Digest
     tables include real SHA-256 and deliberately colliding digest functions.
     """
-    lake = shutil.which("lake")
-    if lake is None:
-        pytest.skip("Lean differential checks require the development toolchain")
     fixtures, expected = [], []
     for collision in (False, True):
         with monkeypatch.context() as scoped:
@@ -326,15 +323,7 @@ def test_run_retains_and_run_read_identity_match_executable_lean(
                 fixture, result = replay_fixture(seed)
                 fixtures.append(fixture)
                 expected.append(result)
-    lean = Path(__file__).resolve().parents[2] / "lean"
-    subprocess.run([lake, "build", "NCA.Execution.Artifacts"], cwd=lean,
-                   capture_output=True, text=True, check=True, timeout=120)
-    result = subprocess.run(
-        [lake, "env", "lean", "--run", "NCA/Execution/ArtifactReplay.lean"],
-        cwd=lean, input=json.dumps(fixtures), capture_output=True, text=True,
-        check=True, timeout=120,
-    )
-    actual = json.loads(result.stdout)
+    actual = lean_replay("NCA.Execution.Artifacts", "NCA/Execution/ArtifactReplay.lean", fixtures)
     assert len(actual) == len(expected)
     for fixture, (observed, wanted) in enumerate(zip(actual, expected, strict=True)):
         assert len(observed) == len(wanted)

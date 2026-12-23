@@ -53,14 +53,33 @@ The core is everything under `src/nca/`, including its native kernels. It must w
 
 ## Native computation
 
-The runtime must be usable directly from Elisa without CPython. Elisa owns
-agent algorithms, persistent state and recurring control flow, including
-expert dispatch. Reuse public native Elisa Learn interfaces for shared
-learning algorithms. Keep experts independently installable. Lean specifies
-semantics and proves invariants. Document which guarantees extend to the
-implementation and which depend on assumptions or differential tests.
-Python provides the public API, configuration, package discovery, experiments,
-visualization, debugging and lightweight orchestration.
+Everything is native Elisa, and the runtime must be usable directly from
+Elisa without CPython. Elisa owns agent algorithms, persistent state and all
+control flow, including expert dispatch. It also owns what runs once or
+seldom: configuration, package discovery and installation, command line tools,
+inspection, visualization and reading old files. That something runs rarely is
+no reason to write it in Python. Reuse public native Elisa Learn interfaces for
+shared learning algorithms. Keep experts independently installable. Lean
+specifies semantics and proves invariants. Document which guarantees extend to
+the implementation and which depend on assumptions or differential tests.
+
+Python only calls this through the public API and its bindings. A binding may
+check and convert arguments, call, build the result, hold a handle and pass on
+a function that the caller wrote. It holds no algorithm, no loop over the work
+and no state of its own. Without the native code it says what to build and
+computes nothing itself. Python under `src` that does more is unfinished work:
+replace it, and do not add to it. Tests and experiments may be Python programs
+that use the API. Reference implementations in Python belong to the tests.
+
+Elisa comes first. Design every interface for Elisa callers, with Elisa's types,
+enums, error unions, views, generics and effects. The C interface wraps it, and
+the Python API is a convenience on top for people who do not use Elisa. What C
+or Python needs never changes the shape of the Elisa code. Code that handles
+Python objects stays in the binding layer; an algorithm asks its caller through
+static effect handlers. Do not copy a habit of Python, such as its random draws,
+its rounding or the equality of `1` and `True`, unless it is right for Elisa
+too. Comparing with an earlier Python version tests a port and does not define
+the result.
 
 Python must consume at most 1% of agent CPU time **in each** representative
 sustained workload. Check reasoning, inference, routing, expert execution,
@@ -73,15 +92,15 @@ synchronization, I/O waits and external processes separately.
 
 Provide reproducible regression checks. Report throughput, latency, memory,
 allocations and language crossings alongside CPU shares. Verify which backend
-actually ran. Missing native capabilities and Python fallback must be visible
-and cannot pass a native gate. Native libraries may supply primitives. Do not
-transfer algorithms to Python library calls, pad native work or exclude
-expensive paths to meet the budget.
+actually ran. Missing native capabilities must be visible and cannot pass a
+native gate, and Python is no fallback. Native libraries may supply
+primitives. Do not transfer algorithms to Python library calls, pad native
+work or exclude expensive paths to meet the budget.
 
-Interactive single steps dominated by crossing overhead, debugging, inspection,
-visualization, configuration, installation, explicit research prototypes and
-independent verification references are exempt. Provide an efficient native
-form for every recurring operation and use it in sustained workloads.
+Exempt from this budget, though not from being native, are interactive single
+steps dominated by crossing overhead, debugging, inspection, visualization,
+configuration and installation. Provide an efficient native form for every
+recurring operation and use it in sustained workloads.
 
 ## Elisa code
 
@@ -102,9 +121,28 @@ These rules apply to all Elisa source in this repository.
   array starts as `[]`, zero-filled:
 
   ```elisa
-  for item in 0..<COUNT |values: f32[COUNT] = []| -> values:
-      values[item] <- source[item] * 2.0
+  for place, value in source.enumerate() |totals: f32[COUNT] = [], total: f32 = 0.0| -> totals:
+      total <- total + value
+      totals[place] <- total
   ```
+
+- Fill the elements of an array or view with one store into a slice, not with a
+  loop that stores at an index, wherever the store is the better form: for
+  copies, conversions, clearing, arithmetic on each element and updates in place:
+
+  ```elisa
+  output[0:places.len] <- places                            # copies
+  output[0:places.len] <- [place * 2 for place in places]   # computes each element
+  output[:] <- [0 for _ in output]                          # clears
+  sums[:] += [value * weight for value in values]           # adds to each element
+  ```
+
+  The store needs no memory of its own. Both lengths must agree, which is
+  checked once. Keep the loop where it does more or reads better: it carries a
+  value from one element to the next, as above, fills several arrays in one
+  pass, leaves elements out or stops early. A new array of its own is a
+  comprehension, and a plain copy of one is `clone()`. Until the installed
+  compiler accepts stores into slices, write the loop.
 
 - In `for` loops, iterate over a view, sview or container directly
   (`for item in collection:`) rather than by index. Use a range-based loop only

@@ -28,7 +28,7 @@ jobs:
           version: 0.11.1
           python-version: '3.13'
       - run: uvx ruff@0.17.8 check .
-      - run: uv run --frozen pytest tests/test_layout.py tests/test_python_loops.py tests/test_lock.py
+      - run: uv run --frozen pytest tests/test_layout.py tests/test_python_loops.py tests/test_published_interface.py tests/test_lock.py
 
   native:
     strategy:

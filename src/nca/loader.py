@@ -32,15 +32,20 @@ the executable dependency closure is checked by lifecycle tests.
 from __future__ import annotations
 
 import time
-from collections import OrderedDict
+from array import array
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import accumulate, count
 from numbers import Integral
-from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
+from nca import native
 from nca.abi import Demand, Manifest
 from nca.planner import Apply, Map, Plan
+
+_MOST = 2**63 - 1
+_OWNERS = count()
+"""A number for each lazy expert, since several may bear one reference."""
 
 
 @dataclass
@@ -53,16 +58,35 @@ class StoreStats:
     loaded_ids: set[str] = field(default_factory=set)
 
 
+class _Resident(Mapping[str, tuple[Any, int]]):
+    """What an ``ExpertStore`` holds, by reference and in the order of use."""
+
+    def __init__(self, store: ExpertStore) -> None:
+        self._store = store
+
+    def __getitem__(self, reference: str) -> tuple[Any, int]:
+        kernel, kept = self._store._kernel, self._store._kept
+        place = kernel.held(kept, reference)
+        if place < 0:
+            raise KeyError(reference)
+        return self._store._loaded[place], kernel.size(kept, place)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._store._names(False))
+
+    def __len__(self) -> int:
+        return len(self._store._names(False))
+
+
 class ExpertStore:
     def __init__(self, budget: int | None = None) -> None:
-        self._loading = False
-        self._pin_owners: dict[str, LazyExpert] = {}
+        self._kernel = native.required("residents")
+        self._kept = self._kernel.open_experts(-1)
+        self._loaded: dict[int, Any] = {}
+        """The implementations by the places the kernel gives them."""
+        self._load_seconds, self._loaded_ids = 0.0, set[str]()
+        self._budget: int | None = None
         self.budget = budget
-        self._resident: OrderedDict[str, tuple[Any, int]] = OrderedDict()
-        self._resident_bytes = 0
-        self._owners: dict[str, LazyExpert] = {}
-        self._pinned: frozenset[str] = frozenset()
-        self.stats = StoreStats()
 
     @property
     def budget(self) -> int | None:
@@ -70,27 +94,48 @@ class ExpertStore:
 
     @budget.setter
     def budget(self, value: int | None) -> None:
-        self._check_not_loading()
         if value is not None and (isinstance(value, bool) or not isinstance(value, Integral) or value < 0):
             raise ValueError("store budget must be a nonnegative integer or None")
-        if value is not None and hasattr(self, "_resident") and self.resident_bytes > value:
-            raise ValueError("store budget cannot be less than resident bytes")
-        if value is not None and sum(expert.size for expert in self._pin_owners.values()) > value:
-            raise ValueError("store budget cannot be less than the pinned route")
+        self._asked("limit", "", -1 if value is None else min(int(value), _MOST))
         self._budget = None if value is None else int(value)
+
+    @property
+    def stats(self) -> StoreStats:
+        """What the store has done so far."""
+        return StoreStats(**self._kernel.counts(self._kept), load_seconds=self._load_seconds, loaded_ids=self._loaded_ids)
 
     @property
     def resident(self) -> Mapping[str, tuple[Any, int]]:
         """Read-only view of currently loaded implementations and declared sizes."""
-        return MappingProxyType(self._resident)
+        return _Resident(self)
 
     @property
     def resident_bytes(self) -> int:
-        return self._resident_bytes
+        return self._kernel.held_bytes(self._kept)
 
     @property
     def pinned(self) -> frozenset[str]:
-        return self._pinned
+        return frozenset(self._names(True))
+
+    def _names(self, pinned: bool) -> list[str]:
+        found = self._kernel.names(self._kept, pinned)
+        ends = found["ends"]
+        return [found["names"][start:end].decode() for start, end in zip([0, *ends], ends)]
+
+    def _asked(self, function: str, about: str, *arguments: Any) -> Any:
+        try:
+            return getattr(self._kernel, function)(self._kept, *arguments)
+        except self._kernel.HoldingError as error:
+            kind, reason = {
+                "Held": (ValueError, "store budget cannot be less than resident bytes"),
+                "Pinned": (ValueError, "store budget cannot be less than the pinned route"),
+                "Conflict": (ValueError, f"conflicting expert definitions for {about}"),
+                "Route": (MemoryError, f"route requires {about}, exceeding the {self.budget} B store budget"),
+                "Room": (MemoryError, f"pinned experts leave no room for {about}"),
+                "Large": (MemoryError, f"{about} exceeds the store budget"),
+                "Loading": (RuntimeError, "expert loaders cannot re-enter their own store"),
+                "Shape": (ValueError, "the names, owners and sizes of experts do not fit together")}[error.variant]
+            raise kind(reason) from None
 
     def prepare(self, route: Plan, *, eager: bool = True) -> None:
         """Pin ``route``'s experts, optionally loading them immediately.
@@ -103,99 +148,55 @@ class ExpertStore:
         where their references have not been claimed by another expert.
         Evictions and successful partial loads are not rolled back.
         """
-        self._check_not_loading()
-        experts: dict[str, LazyExpert] = {}
-        for expert in route_experts(route):
-            if expert.store is not self:
-                raise ValueError("expert belongs to a different store")
-            key = expert.manifest.ref
-            if (key in experts and experts[key] is not expert) or (
-                    key in self._owners and self._owners[key] is not expert):
-                raise ValueError(f"conflicting expert definitions for {key}")
-            experts[key] = expert
-        required = sum(e.size for e in experts.values())
-        if self.budget is not None and required > self.budget:
-            raise MemoryError(f"route requires {required} B, exceeding the {self.budget} B store budget")
-        previous_pins = self.pinned
-        previous_owners = self._pin_owners
-        previously_pending = previous_pins.difference(self._resident)
-        self._pinned = frozenset(experts)
-        self._pin_owners = experts
-        if not eager:
-            return
-        try:
-            missing = [e for key, e in experts.items() if key not in self._resident]
-            self._make_room(sum(e.size for e in missing))
-            for expert in missing:
-                self.acquire(expert)
-        except BaseException:
-            # Evicted implementations cannot be restored without reloading them.
-            self._pinned = frozenset(
-                key for key in previous_pins
-                if (key in self._resident and self._owners[key] is previous_owners[key])
-                or (key in previously_pending and key not in self._resident))
-            self._pin_owners = {key: previous_owners[key] for key in self.pinned}
-            raise
+        experts = list({expert.owner: expert for expert in route_experts(route)}.values())
+        if any(expert.store is not self for expert in experts):
+            raise ValueError("expert belongs to a different store")
+        names = [expert.manifest.ref.encode() for expert in experts]
+        sizes = [expert.size for expert in experts]
+        missing = self._asked("prepare", f"{sum(sizes)} B by {', '.join(e.manifest.ref for e in experts)}", b"".join(names),
+                    array("q", accumulate(map(len, names))), array("q", [expert.owner for expert in experts]),
+                    array("q", sizes), eager)
+        self._let_go()
+        if eager:
+            try:
+                for index in missing:
+                    self.acquire(experts[index])
+            except BaseException:
+                # Evicted implementations cannot be restored without reloading them.
+                self._kernel.restore(self._kept)
+                raise
+            self._kernel.settle(self._kept)
 
-    def _make_room(self, size: int) -> None:
-        if self.budget is None or self.resident_bytes + size <= self.budget:
-            return
-        needed = self.resident_bytes + size - self.budget
-        victims: list[str] = []
-        released = 0
-        for key, (_, resident_size) in self._resident.items():
-            if key not in self.pinned:
-                victims.append(key)
-                released += resident_size
-                if released >= needed:
-                    break
-        if released < needed:
-            raise MemoryError(f"pinned experts leave no room for {size} B")
-        for victim in victims:
-            self._resident_bytes -= self._resident[victim][1]
-            del self._resident[victim]
-            del self._owners[victim]
-            self.stats.evictions += 1
+    def _let_go(self) -> None:
+        for place in self._kernel.given_up(self._kept):
+            del self._loaded[place]
 
     def acquire(self, expert: LazyExpert) -> Any:
-        self._check_not_loading()
         if expert.store is not self:
             raise ValueError("expert belongs to a different store")
-        key = expert.manifest.ref
-        if key in self._pin_owners and self._pin_owners[key] is not expert:
-            raise ValueError(f"conflicting expert definitions for {key}")
-        if key in self._resident:
-            if self._owners[key] is not expert:
-                raise ValueError(f"conflicting expert definitions for {key}")
-            self._resident.move_to_end(key)
-            return self._resident[key][0]
-        if self.budget is not None and expert.size > self.budget:
-            raise MemoryError(f"{key} ({expert.size} B) exceeds the store budget")
-        self._make_room(expert.size)
+        reference, owner, size = expert.manifest.ref, expert.owner, expert.size
+        try:
+            place = self._kernel.acquire(self._kept, reference, owner, size)
+        except self._kernel.HoldingError:
+            place = self._asked("acquire", reference, reference, owner, size)
+        if place >= 0:
+            return self._loaded[place]
+        self._let_go()
         start = time.perf_counter()
-        self._loading = True
         try:
             implementation = expert.load()
             if not callable(getattr(implementation, "invoke", None)):
-                raise TypeError(f"loader for {key} must return an implementation with an invoke method")
+                raise TypeError(f"loader for {reference} must return an implementation with an invoke method")
             accounting = getattr(implementation, "accounts_inside", False)
             if type(accounting) is not bool or accounting != expert.accounts_inside:
-                raise ValueError(f"loader for {key} changed its declared internal accounting")
-        finally:
-            self._loading = False
-        self.stats.load_seconds += time.perf_counter() - start
-        self.stats.loads += 1
-        self.stats.loaded_bytes += expert.size
-        self.stats.loaded_ids.add(expert.manifest.module_id)
-        self._resident[key] = (implementation, expert.size)
-        self._resident_bytes += expert.size
-        self._owners[key] = expert
-        self.stats.peak_bytes = max(self.stats.peak_bytes, self.resident_bytes)
+                raise ValueError(f"loader for {reference} changed its declared internal accounting")
+        except BaseException:
+            self._kernel.failed(self._kept)
+            raise
+        self._load_seconds += time.perf_counter() - start
+        self._loaded_ids.add(expert.manifest.module_id)
+        self._loaded[self._kernel.loaded(self._kept, reference, owner, size)] = implementation
         return implementation
-
-    def _check_not_loading(self) -> None:
-        if self._loading:
-            raise RuntimeError("expert loaders cannot re-enter their own store")
 
 
 class LazyExpert:
@@ -211,11 +212,12 @@ class LazyExpert:
                  relevant: Callable[[int, list[Any]], bool] | None = None,
                  identity: str | None = None,
                  dependencies: tuple[LazyExpert, ...] = (), accounts_inside: bool = False) -> None:
-        if isinstance(size, bool) or not isinstance(size, Integral) or size < 0:
-            raise ValueError("expert size must be a nonnegative integer")
+        if isinstance(size, bool) or not isinstance(size, Integral) or not 0 <= size <= _MOST:
+            raise ValueError("expert size must be a nonnegative integer below 2**63")
         if type(accounts_inside) is not bool:
             raise ValueError("internal accounting declaration must be Boolean")
         self._manifest = manifest
+        self._owner = next(_OWNERS)
         self.load = load
         self._size = int(size)
         self._store = store
@@ -236,6 +238,11 @@ class LazyExpert:
     def accounts_inside(self) -> bool:
         """Declared risk-accounting protocol, readable without loading."""
         return self._accounts_inside
+
+    @property
+    def owner(self) -> int:
+        """A number that no other lazy expert of this process has."""
+        return self._owner
 
     @property
     def manifest(self) -> Manifest:

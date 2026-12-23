@@ -71,20 +71,18 @@ module Configurations:
         const BatchMagic: u32 = 0x4241434E
         # The configuration whose record is the whole of `bytes`; its texts are views of `bytes`.
         def read(bytes: view[u8]) -> RunnerConfiguration error[RunnerError] can[Abort.Panic, Memory.Allocate]:
-            folder: Unpacking::Read[view[u8]] = try Unpacking::text_from(bytes, try Unpacking::header_from(bytes, Magic))
-            describer: Unpacking::Read[view[u8]] = try Unpacking::text_from(bytes, folder.next)
-            width: Unpacking::Read[i64] = try Unpacking::integer_from(bytes, describer.next)
-            sharpness: Unpacking::Read[f64] = try Unpacking::number_from(bytes, width.next)
-            kinds: Unpacking::Read[darray[i64]] = try Unpacking::integers_from(bytes, sharpness.next)
-            lasting: Unpacking::Read[f64] = try Unpacking::number_from(bytes, kinds.next)
-            experts: Unpacking::Read[darray[ConfiguredExpert]] = try experts_from(bytes, lasting.next)
-            explorings: Unpacking::Read[darray[ConfiguredExploring]] = try explorings_from(bytes, experts.next)
-            terms: Unpacking::Read[RunTerms] = try terms_from(bytes, explorings.next)
-            try Unpacking::ended(bytes, terms.next)
-            named: darray[Native::SignalKind] =
-                for number in kinds.value |named: mutable darray[Native::SignalKind] = []| -> named:
-                    named.push(get Native::SignalKind.from_value(number) else raise RunnerError.Configuration)
-            configuration: RunnerConfiguration = RunnerConfiguration{folder: folder.value, describer: describer.value, width: width.value, sharpness: sharpness.value, kinds: named, lasting: lasting.value, experts: experts.value, explorings: explorings.value, terms: terms.value}
+            configuration: RunnerConfiguration =
+                folder: Unpacking::Read[view[u8]] = try Unpacking::text_from(bytes, try Unpacking::header_from(bytes, Magic))
+                describer: Unpacking::Read[view[u8]] = try Unpacking::text_from(bytes, folder.next)
+                width: Unpacking::Read[i64] = try Unpacking::integer_from(bytes, describer.next)
+                sharpness: Unpacking::Read[f64] = try Unpacking::number_from(bytes, width.next)
+                kinds: Unpacking::Read[darray[i64]] = try Unpacking::integers_from(bytes, sharpness.next)
+                lasting: Unpacking::Read[f64] = try Unpacking::number_from(bytes, kinds.next)
+                experts: Unpacking::Read[darray[ConfiguredExpert]] = try experts_from(bytes, lasting.next)
+                explorings: Unpacking::Read[darray[ConfiguredExploring]] = try explorings_from(bytes, experts.next)
+                terms: Unpacking::Read[RunTerms] = try terms_from(bytes, explorings.next)
+                try Unpacking::ended(bytes, terms.next)
+                RunnerConfiguration{folder: folder.value, describer: describer.value, width: width.value, sharpness: sharpness.value, kinds: [get Native::SignalKind.from_value(number) else raise RunnerError.Configuration for number in kinds.value], lasting: lasting.value, experts: experts.value, explorings: explorings.value, terms: terms.value}
             try checked(configuration)
             configuration
 

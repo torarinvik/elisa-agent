@@ -2,6 +2,8 @@
 include "./decisions.elisa.inc"
 include "./signatures.elisa.inc"
 include "./calibration.elisa.inc"
+include "./explanations.elisa.inc"
+include "./voting.elisa.inc"
 
 struct TestedPair:
     accepted: bool
@@ -20,6 +22,18 @@ struct AuditedRisk:
     failures: i64
     reported: f64
     chance: f64
+
+def rate_interval(successes: i64, cases: i64, deviations: f64) -> Interval:
+    requires successes >= 0 and successes <= cases and deviations >= 0.0
+    Statistics::wilson(successes.u64(), cases.u64(), deviations)
+
+# The mean gain of the second outcomes over the first, and the ends of its interval.
+def rate_difference(first: view[u8], second: view[u8], deviations: f64, numbers: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
+    requires numbers.len == 3 and first.len == second.len and first.len >= 2 and deviations >= 0.0
+    found: PairedDifference = Statistics::paired(first, second, deviations)
+    numbers[0] <- found.mean
+    numbers[1] <- found.interval.low
+    numbers[2] <- found.interval.high
 
 def evidence_sign_test(current: view[u8], candidate: view[u8], level: f64) -> TestedPair error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     tested = try EvidenceDecisions::sign_test(current, candidate, level)
@@ -42,6 +56,14 @@ def evidence_verifier_rates(accepted: view[u8], correct: view[u8], level: f64) -
 def evidence_verified_risk(risk: f64, miss: f64, false_reject: f64) -> f64:
     EvidenceDecisions::verified_risk(risk, VerifierRates{miss: miss, false_reject: false_reject})
 
+def vote_risk_independent(risks: view[f64]) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    raise EvidenceError.Setting if not VoteRisks::fit(risks)
+    VoteRisks::independent(risks)
+
+def vote_risk_dependent(risks: view[f64]) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    raise EvidenceError.Setting if not VoteRisks::fit(risks)
+    VoteRisks::dependent(risks)
+
 struct FittedReading:
     matched: i64
     temperature: f64
@@ -53,3 +75,44 @@ def calibration_temperature(logits: view[f64], width: i64, labels: view[i64], co
     raise CalibrationError.Shape if width <= 0 or entries < 0
     fit = try Calibration::temperature(logits, width.usize(), labels, ServedDecision{columns: columns, groups: groups, entries: entries.usize()})
     FittedReading{matched: fit.matched.i64(), temperature: fit.temperature}
+
+struct KeptExplanations:
+    memory: owned region
+    state: mutable WeighedExplanations @memory
+
+def open_explanations(share: f64, logs: view[f64]) -> KeptExplanations error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    raise ExplanationError.Setting if not (share >= 0.0 and share < 1.0) or logs.len == 0
+    region memory(4096)
+    KeptExplanations{memory: move memory, state: ExplanationBooks::weighed(share, logs)}
+
+def explanation_weights(kept: KeptExplanations&) -> darray[f64] can[Memory.Allocate]:
+    ExplanationBooks::weights(&kept.state)
+
+# The logs of the weights, which tell apart weights too small for a f64.
+def explanation_logs(kept: KeptExplanations&) -> darray[f64] can[Memory.Allocate]:
+    kept.state.logs.clone()
+
+def explanation_best(kept: KeptExplanations&) -> i64 can[Abort.Panic]:
+    ExplanationBooks::greatest_of(&kept.state)
+
+def explanations_spread(kept: mutable KeptExplanations&) -> void can[Memory.Allocate, Abort.Panic]:
+    ExplanationBooks::spread(&kept.state)
+
+# The surprise, and the places of the greatest weight before and after.
+def explanations_observe(kept: mutable KeptExplanations&, likely: view[f64], places: mutable view[i64]) -> f64 error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    raise ExplanationError.Setting if likely.len != kept.state.logs.count or places.len != 2
+    found: WeighedObservation = try ExplanationBooks::observed(&kept.state, likely)
+    places[0] <- found.before
+    places[1] <- found.after
+    found.surprise
+
+def explanations_propose(kept: mutable KeptExplanations&, share: f64) -> void error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    raise ExplanationError.Setting if not (share > 0.0 and share < 1.0)
+    ExplanationBooks::proposed(&kept.state, share)
+
+def explanations_lightest(kept: KeptExplanations&) -> i64 can[Abort.Panic]:
+    ExplanationBooks::lightest(&kept.state)
+
+def explanations_drop(kept: mutable KeptExplanations&, place: usize) -> void error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
+    raise ExplanationError.Setting if place == 0 or place >= kept.state.logs.count
+    ExplanationBooks::dropped(&kept.state, place)

@@ -1,0 +1,130 @@
+"""
+Shelves for Python: the books of a library of blocks and of parts that change (THEORY §66), and vectors kept in a file,
+of which the nearest to a query are found.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "./memory/shelves.elisa.inc"
+include "./memory/key_columns.elisa.inc"
+
+struct KeptShelf:
+    memory: owned region
+    state: mutable Shelf @memory
+
+struct KeptKeys:
+    memory: owned region
+    state: mutable KeyColumns @memory
+
+# A library's books. Refresh them before use.
+def open_shelf(folder: view[u8], ending: sview, room: i64, logged: bool) -> KeptShelf can[Abort.Panic, Memory.Allocate]:
+    requires room > 0
+    region memory(4096)
+    KeptShelf{memory: move memory, state: Shelves::empty(folder, ending, room, logged)}
+
+def shelf_refresh(kept: mutable KeptShelf&) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    try (Shelves::refreshed(&kept.state) can Global{Read,Write})
+
+def shelf_path(kept: KeptShelf&, name: view[u8], fresh: bool) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+    Shelves::path(&kept.state, name, fresh)
+
+def shelf_number(kept: KeptShelf&, name: view[u8]) -> i64 can[Abort.Panic]:
+    Shelves::number(&kept.state, name)
+
+def shelf_stands(kept: KeptShelf&, name: view[u8]) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO]:
+    Shelves::stands(&kept.state, name)
+
+def shelf_place(kept: KeptShelf&, name: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    try Shelves::placed(&kept.state, name)
+
+def shelf_add(kept: mutable KeptShelf&, name: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    _ = try (Shelves::added(&kept.state, name) can Global{Read,Write})
+
+def shelf_remove(kept: mutable KeptShelf&, name: view[u8]) -> i64 error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    try (Shelves::removed(&kept.state, name) can Global{Read,Write})
+
+def shelf_register(kept: mutable KeptShelf&, expert: view[u8], reads: view[u8], ends: view[i64]) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    try (Shelves::registered(&kept.state, expert, reads, ends) can Global{Read,Write})
+
+def shelf_forget(kept: mutable KeptShelf&, expert: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    try (Shelves::forgotten(&kept.state, expert) can Global{Read,Write})
+
+# What was asked for, whether it is held already, and the numbers to let go for it.
+struct Granted:
+    number: i64
+    held: bool
+    gone: darray[i64]
+
+def shelf_ask(kept: mutable KeptShelf&, name: view[u8]) -> Granted error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    asked: Asked = try (Shelves::asked(&kept.state, name) can Global{Read,Write})
+    Granted{number: asked.number, held: asked.held, gone: kept.state.gone[:].clone()}
+
+def shelf_keep(kept: mutable KeptShelf&, name: view[u8]) -> Granted can[Abort.Panic, Memory.Allocate]:
+    asked: Asked = Shelves::kept(&kept.state, name)
+    Granted{number: asked.number, held: asked.held, gone: kept.state.gone[:].clone()}
+
+def shelf_release(kept: mutable KeptShelf&, number: i64) -> void can[Abort.Panic, Memory.Allocate]:
+    Shelves::released(&kept.state, number)
+
+def shelf_loads(kept: KeptShelf&) -> i64:
+    kept.state.loads
+
+def shelf_held(kept: KeptShelf&) -> ShelfNames can[Abort.Panic, Memory.Allocate]:
+    Shelves::named(&kept.state, Shelves::holding(&kept.state))
+
+def shelf_names(kept: KeptShelf&) -> ShelfNames can[Abort.Panic, Memory.Allocate]:
+    Shelves::named(&kept.state, Shelves::blocks(&kept.state))
+
+def shelf_reading(kept: KeptShelf&, expert: view[u8]) -> ShelfNames error[ShelfError] can[Abort.Panic, Memory.Allocate]:
+    Shelves::named(&kept.state, try Shelves::reads_of(&kept.state, expert))
+
+def shelf_readers(kept: KeptShelf&, name: view[u8]) -> ShelfNames can[Abort.Panic, Memory.Allocate]:
+    Shelves::named(&kept.state, Shelves::readers_of(&kept.state, name))
+
+def shelf_most_read(kept: KeptShelf&, count: usize) -> ShelfNames can[Abort.Panic, Memory.Allocate]:
+    Shelves::named(&kept.state, Shelves::most_read(&kept.state, count))
+
+# Vectors of a width in the file at one path, with their names at the other. Refresh them before use.
+def open_keys(keys: view[u8], names: view[u8], width: usize) -> KeptKeys can[Abort.Panic, Memory.Allocate]:
+    requires width > 0
+    region memory(4096)
+    KeptKeys{memory: move memory, state: KeyFiles::empty(keys, names, width)}
+
+def keys_refresh(kept: mutable KeptKeys&) -> i64 error[KeyFileError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    try (KeyFiles::refreshed(&kept.state) can Global{Read,Write})
+    kept.state.ends.count.i64()
+
+def keys_add(kept: mutable KeptKeys&, name: view[u8], key: view[f32]) -> i64 error[KeyFileError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    try (KeyFiles::added(&kept.state, name, key) can Global{Read,Write})
+    kept.state.ends.count.i64()
+
+def keys_nearest(kept: KeptKeys&, query: view[f32], count: usize) -> ShelfNames error[KeyFileError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    places: darray[usize] = try KeyFiles::nearest(&kept.state, query, count)
+    for place in places |texts: mutable darray[u8] = [], ends: mutable darray[i64] = []| -> ShelfNames{texts: texts, ends: ends}:
+        texts.extend(kept.state.texts[(0 if place == 0 else kept.state.ends[place - 1]).usize():kept.state.ends[place].usize()])
+        ends.push(texts.count.i64())
+
+export pymodule shelves:
+    class Books = KeptShelf
+    class Keys = KeptKeys
+    fn open_keys
+    fn keys_refresh
+    fn keys_add
+    fn keys_nearest
+    fn open_shelf
+    fn shelf_refresh
+    fn shelf_path
+    fn shelf_number
+    fn shelf_stands
+    fn shelf_place
+    fn shelf_add
+    fn shelf_remove
+    fn shelf_register
+    fn shelf_forget
+    fn shelf_ask
+    fn shelf_keep
+    fn shelf_release
+    fn shelf_loads
+    fn shelf_held
+    fn shelf_names
+    fn shelf_reading
+    fn shelf_readers
+    fn shelf_most_read

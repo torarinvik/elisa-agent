@@ -1,0 +1,19 @@
+"""Ways to a goal over predictions, and what is kept of them (THEORY §89.4), for a Python caller."""
+include "./acting/python_wayfinding.elisa.inc"
+
+def ways(counts: WaypointCounts&) -> i64:
+    counts.ways
+
+export pymodule wayfinding:
+    class FollowedWay = FollowedWay
+    class WaypointCounts = WaypointCounts
+    fn shortest = Wayfinding::shortest
+    fn through = Wayfinding::through
+    fn followed_way = FollowedWays::none
+    fn invalidate = FollowedWays::invalidate
+    fn matched = Wayfinding::matched
+    fn proposed = Wayfinding::proposed
+    fn waypoint_counts = Waypoints::none
+    fn learn = WaypointLabels::learn
+    fn most = WaypointLabels::most
+    fn ways

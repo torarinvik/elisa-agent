@@ -4,6 +4,7 @@ incumbent (THEORY §30), whether reported risks are refuted (§35), and what a
 verifier makes of an answer's risk (§41). Outcomes are flags, one byte a case.
 """
 include "../learning/bounds.elisa.inc"
+include "./statistics.elisa.inc"
 include "./sign_test.elisa.inc"
 
 error EvidenceError:
@@ -37,25 +38,11 @@ module EvidenceDecisions:
         # Below this a level's share of a family is not divided exactly.
         const LeastLevel: f64 = 1.0e-280
 
-        def finite(value: f64) -> bool:
-            value - value == 0.0
-
         def probability(value: f64) -> bool:
             value >= 0.0 and value <= 1.0
 
         def set(flags: view[u8]) -> u64:
             (count + 1 for flag in flags if flag != 0 with count: u64 = 0)
-
-        # The sum as Python's `sum` gives it: what rounding drops is kept and added last.
-        def total(values: view[f64]) -> f64:
-            sum = (step(sum, value) for value in values with sum: (whole: f64, dropped: f64) = (0.0, 0.0))
-            sum.whole + sum.dropped if finite(sum.dropped) else sum.whole
-
-        def step(sum: (whole: f64, dropped: f64), value: f64) -> (whole: f64, dropped: f64):
-            next = sum.whole + value
-            larger = sum.whole if fabs(sum.whole) >= fabs(value) else value
-            smaller = value if fabs(sum.whole) >= fabs(value) else sum.whole
-            (next, sum.dropped + ((larger - next) + smaller))
 
         # The chance of COUNT failures or more if each report bounds its own case's risk, independently of the others.
         def independent_chance(reports: view[f64], count: u64) -> f64 can[Memory.Allocate, Abort.Panic]:
@@ -67,10 +54,11 @@ module EvidenceDecisions:
             return 1.0 if count == 0 or reported >= count.f64()
             reported / count.f64()
 
+    public:
+        # An upper bound on a rate of failures, wrong with at most this chance.
         def failure_rate(failures: u64, cases: u64, level: f64) -> f64:
             1.0 if failures >= cases else clopper_upper(failures.i64(), cases.i64(), level)
 
-    public:
         # Whether paired outcomes favour the candidate at this level.
         def sign_test(current: view[u8], candidate: view[u8], level: f64) -> (counts: PairedCounts, test: SignTest) error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
             raise EvidenceError.Shape if current.len != candidate.len
@@ -99,7 +87,7 @@ module EvidenceDecisions:
             raise EvidenceError.Shape if reports.len != failures.len
             raise EvidenceError.Setting if any report in reports where not probability(report)
             count = set(failures)
-            reported = total(reports)
+            reported = CompensatedSums::total(reports)
             RiskAudit{failures: count, reported: reported, chance: independent_chance(reports, count) if independent else dependent_chance(reported, count)}
 
         # An upper bound on an expert's failure rate, wrong with at most this chance.

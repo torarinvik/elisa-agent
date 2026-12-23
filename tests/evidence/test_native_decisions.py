@@ -46,19 +46,6 @@ def test_sign_test_is_exact_at_every_level(monkeypatch: pytest.MonkeyPatch) -> N
     assert found == [router.sign_test(*case) for case in cases]
 
 
-def test_promotion_picks_the_references_challenger(monkeypatch: pytest.MonkeyPatch) -> None:
-    random = Random(4)
-    families = [(_flags(random, count, 0.5),
-                 [_flags(random, count, random.uniform(0.4, 1.0)) for _ in range(random.randrange(1, 6))])
-                for count in (1, 12, 40) for _ in range(30)]
-    # The first of equal challengers wins.
-    families.append(([False] * 12, [[False] * 12, [True] * 12, [True] * 12]))
-    found = [evidence._supported(base, challengers, 0.05) for base, challengers in families]
-    assert any(best is None for best in found) and found[-1] is not None and found[-1][0] == 1
-    _without_native(monkeypatch)
-    assert found == [evidence._supported(base, challengers, 0.05) for base, challengers in families]
-
-
 def test_audits_and_verifiers_match(monkeypatch: pytest.MonkeyPatch) -> None:
     random = Random(5)
     rounds = [([random.choice([0.0, 1.0, random.random(), random.random() * 1e-3]) for _ in range(count)],

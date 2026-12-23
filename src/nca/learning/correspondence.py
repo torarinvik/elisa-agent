@@ -29,13 +29,6 @@ Doubt = Sequence[Collection[tuple[int, int]]]
 """The ways one place of a structure may be read, each a set of joins."""
 
 
-def _kernel() -> ModuleType:
-    kernel = native.load("correspondence")
-    if kernel is None:
-        raise RuntimeError("comparing structures requires the compiled correspondence extension")
-    return kernel
-
-
 def _refusing(kernel: ModuleType, call: Callable[..., Any], *given: Any) -> Any:
     try:
         return call(*given)
@@ -66,7 +59,7 @@ def described(structures: Sequence[Structure]) -> list[list[int]]:
     joined to, taken until no round tells more parts apart. The numbers compare parts of all the structures
     given, and of those alone.
     """
-    kernel = _kernel()
+    kernel = native.required("correspondence")
     marks = _coded(*(marks for marks, _ in structures))
     ends = list(accumulate(map(len, marks)))
     numbers = _refusing(kernel, kernel.described, list(chain.from_iterable(marks)), ends,
@@ -78,7 +71,7 @@ def described(structures: Sequence[Structure]) -> list[list[int]]:
 def renaming(first: Structure, second: Structure) -> tuple[int, ...] | None:
     """For each part of the first structure the part of the second it is paired with, or nothing if no pairing
     keeps marks and joins."""
-    kernel = _kernel()
+    kernel = native.required("correspondence")
     mine, theirs = _coded(first[0], second[0])
     found, *partners = _refusing(kernel, kernel.renaming, mine, _flat(first[1]), theirs, _flat(second[1]))
     return tuple(partners) if found else None
@@ -108,7 +101,7 @@ def may_be_alike(first: Structure, second: Structure, mine: Sequence[Doubt] = ()
     Readings are compared only where as many parts have each number of joins. A structure with more than
     ``most`` readings is taken as it was given.
     """
-    kernel = _kernel()
+    kernel = native.required("correspondence")
     marks, others = _coded(first[0], second[0])
     return bool(_refusing(kernel, kernel.may_be_alike, marks, _flat(first[1]), others, _flat(second[1]),
                           *_laid(mine), *_laid(theirs), most))

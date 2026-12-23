@@ -42,17 +42,28 @@ message and the signature, whose ends are in `ends`. Believe a claim of another
 scheme only if you have verified its signature yourself. Where a text is too small these calls
 answer 21 and still tell its size.
 
-Learners, inquiries, relevance, scenes, machines, sameness of structures and
-programs (`learner`, `inquiry`, `relevance`, `scene`, `machine`, `structures` and
-`programs` calls) are described in `learner`, `inquiry`, `relevance`, `scene`,
-`machine`, `correspondence` and `programs` beside this file.
+The `memory` calls keep an agent's working memory, in a store or without one, and are
+described in `memory.elisa.inc`. The `record` calls keep records with their sources in a store, and `store_check`
+and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says.
+
+Learners, inquiries, relevance, scenes, sameness of structures and programs (`learner`, `inquiry`,
+`relevance`, `scene`, `structures` and `programs` calls) are described in `learner`, `inquiry`,
+`relevance`, `scene`, `correspondence` and `programs` in the folder `learning`, and statistics for
+reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
 
 The `loop` calls run an agent and the `route` calls find and follow routes, as
 `loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
-the library's forecasts, plans and inference of goals.
+the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
+its decoding of sequences and priors over them, `elisa_agent_causes.h` its
+causal models, `elisa_agent_choosing.h` which experts to ask in what order, and
+`elisa_agent_retention.h` what governs whether something may change; `elisa_agent_batches.h` runs routed batches
+that a store keeps, `elisa_agent_blocks.h` keeps blocks and vectors in folders,
+`elisa_agent_searches.h` declares searches that ask their caller, `elisa_agent_agreements.h` the choice
+among hypotheses by what they answer, and `elisa_agent_discovery.h` proposing experts from labelled cases
+and choosing among them.
 
-Ownership. The library keeps memory between calls only for an opened learner,
-inquiry, relevance or space of programs, until it is closed, and for expert libraries it has loaded,
+Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
+learner, until it is closed, and for expert libraries it has loaded,
 as many as `experts_keep` allows. It keeps no other open file. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
@@ -71,8 +82,8 @@ success. Running out of memory ends the process, as everywhere in Elisa.
 
 Threads. Calls on different stores and notes may run at the same time on any
 threads. Several processes and threads may use one store, which receipts and a
-file lock keep consistent. A note, a learner of any kind, a space of
-programs and a loop take one call at a time each. Calls that load or ask expert libraries
+file lock keep consistent. A note, a memory, a learner, a space of programs and
+a loop take one call at a time each. Calls that load or ask expert libraries
 wait for each other within a process.
 
 Compatibility. `elisa_agent_abi_version` is 1 for every library with this
@@ -84,19 +95,23 @@ include "../storage/channel_writes.elisa.inc"
 include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
-include "./judgement.elisa.inc"
-include "./ladder.elisa.inc"
-include "./asking.elisa.inc"
+include "./store_statuses.elisa.inc"
+include "./storage/memory.elisa.inc"
+include "./storage/records.elisa.inc"
+include "./evidence/statistics.elisa.inc"
+include "./evidence/judgement.elisa.inc"
+include "./evidence/evaluations.elisa.inc"
+include "./evidence/ladder.elisa.inc"
+include "./evidence/asking.elisa.inc"
 include "../packages/interface.elisa.inc"
-include "./learner.elisa.inc"
-include "./inquiry.elisa.inc"
-include "./relevance.elisa.inc"
-include "./machine.elisa.inc"
-include "./correspondence.elisa.inc"
-include "./scene.elisa.inc"
-include "./programs.elisa.inc"
-include "./loop.elisa.inc"
-include "./routes.elisa.inc"
+include "./learning/learner.elisa.inc"
+include "./learning/inquiry.elisa.inc"
+include "./learning/relevance.elisa.inc"
+include "./learning/correspondence.elisa.inc"
+include "./learning/scene.elisa.inc"
+include "./learning/programs.elisa.inc"
+include "./running/loop.elisa.inc"
+include "./running/routes.elisa.inc"
 
 module AgentInterface:
     private:
@@ -117,18 +132,7 @@ module AgentInterface:
         const Budget: usize = 0x7fffffffffffffff
 
         def storing(reason: RootError) -> i32:
-            match reason:
-                RootError.Corrupt: 1
-                RootError.Unsupported: 2
-                RootError.Conflict: 3
-                RootError.Storage: 4
-                RootError.Uncertain: 5
-                RootError.Exhausted: 6
-                RootError.Capacity: 7
-                RootError.RetainedParent: 8
-                RootError.MissingParent: 9
-                RootError.DigestMismatch: 10
-                RootError.SupersessionType: 11
+            StoreStatuses::of(reason)
 
         def noting(reason: ChannelError) -> i32:
             match reason:
@@ -213,6 +217,87 @@ module AgentInterface:
                 102: "the request took more steps, or nested deeper, than the planner may"
                 103: "no input, expert or type has this number"
                 104: "a price is not a number, or prices do not match the experts, or a length is negative"
+                105: "a plan has a map or an expert that what is to run it cannot call"
+                120: "a weight, an alphabet, an automaton or a rule is malformed"
+                121: "finite weights have no finite sum"
+                122: "the shares or the best sequence lost precision"
+                123: "the weights of the chosen sequence and the others lost precision"
+                124: "the chosen sequence weighs more than all together"
+                125: "nothing has any weight"
+                126: "the sequence is not one of those decoded among"
+                127: "the sequence's own weight is not finite or lost precision"
+                128: "no result or bound was asked for since the last new row"
+                129: "no sequence of this length has any weight"
+                130: "the sums are too large to be compared"
+                131: "the weights are too large, and what they share cannot be taken off exactly"
+                160: "the channel has an entry at this step already, or holds records"
+                161: "the memory holds nothing there"
+                162: "the memory lent is too small: the sizes say what is needed"
+                163: "the scratchpad holds as many notes as it may"
+                164: "the name is taken, and what is recorded under one is not changed"
+                165: "nothing has this name"
+                166: "an expert reads the block"
+                167: "the folder's log holds a line that no library wrote"
+                168: "a name is not UTF-8"
+                170: "a trusted case was given with another answer before"
+                171: "there is no room for so many cases"
+                172: "no number of cases is known to show so small a chance"
+                173: "no explanation, not even the open one, allows the observation"
+                174: "no trusted issuer evaluated this expert on this benchmark"
+                175: "trusted evaluations of this expert on this benchmark differ"
+                176: "the folder of objects could not be read, or holds what no store writes"
+                180: "a record is cut short, or of another kind or version"
+                181: "a configured expert is not in the folder, or cannot be asked for this"
+                182: "what the store learned belongs to another configuration, or its numbers do not follow"
+                183: "a batch failed: an expert was not available or broke its contract"
+                200: "a contract, a type or a request is not written as the search reads it, a limit is not positive, or numbers do not fit together"
+                201: "goals nest deeper than the search may"
+                202: "the caller ended the search, or answered what was not asked"
+                203: "the questions do not fit within the limit"
+                207: "an attempt reports less than it had spent, more than it was allowed, or without being asked"
+                208: "no machine fits, or none was found within the limits"
+                209: "no hypothesis of a family agrees with what was observed"
+                210: "hypotheses that agree with all that was observed answer differently"
+                211: "splits follow on more of each other than can be looked ahead"
+                212: "what a case measures or where a boundary is put is no finite number"
+                213: "how a cut is liked is no finite number"
+                214: "a boundary is outside the gap that it divides"
+                215: "a proposed expert cannot stand in for the one in use"
+                216: "what an expert costs is not finite and nonnegative"
+                217: "a learned measurement does not take what the expert in use does"
+                218: "the score of a rule is no finite number"
+                219: "a mean or a distance of prototypes is no finite number"
+                240: "no invocation is left to the run"
+                241: "what is left to the run does not pay for the expert"
+                242: "the plan reads an input that is not there"
+                243: "an evaluation names a record twice"
+                244: "two evaluations differ about a record"
+                245: "there are more cases than allowed"
+                280: "a state, a goal, a move, a weight or a number of steps is out of range, or the world leads nowhere"
+                281: "the world could not say where a move leads or what a state is worth"
+                282: "what a move is worth is not a finite number"
+                283: "no goal still weighed gives the moves seen a chance"
+                284: "no way that the predictions support leads to the goal"
+                285: "the search would keep more states than allowed"
+                286: "a cost is not a number from nought on"
+                287: "a chance or a risk does not lie between nought and one"
+                288: "an opinion has no chance, or not one for each hypothesis"
+                289: "chances are no distribution, a price is not a number from nought on, or a count is below nought"
+                290: "depths do not ascend with a cost each, or a rate, a count or a loss is out of its range"
+                291: "a context, a depth or a value of an audit does not fit"
+                292: "a count of choices has no room"
+                293: "a name is not one that an agent may have"
+                294: "the home has an agent of this name already"
+                295: "the home has no agent of this name"
+                296: "the agent has no such instance"
+                297: "a program runs on the instance already"
+                298: "the program cannot be found or started"
+                299: "a file or a folder of the home cannot be read or written"
+                300: "the file changed while it was copied"
+                301: "the lock is damaged or of another version"
+                302: "a folder of packages lacks something, or holds what it should not"
+                303: "the folders do not offer what the lock names"
+                304: "a program that was needed refused or failed"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

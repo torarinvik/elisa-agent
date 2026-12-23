@@ -135,9 +135,9 @@ extend IndexedPages:
                 _ = fclose(stream)
             try loaded_extent(stream, item, budget)
 
-        def read_into(path: cstr, points: darray[PageLookup]&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def read_into(path: cstr, points: darray[PageLookup]&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Exhausted if points.count > ends.len
-            requested = LookupKeys::structured(points) can[Global.Read, Global.Write, Memory.Allocate, Abort.Panic]
+            requested = LookupKeys::structured(points)
             try read_requests(path, &requested, ends, output, budget) can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]
 
         def read_encoded_into(path: cstr, pairs: view[u64], ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -195,6 +195,10 @@ extend IndexedPages:
                     try StoreRecovery::matched(stream, requested, transaction, payload)
                 else:
                     try StoreRecovery::verified_base(stream)
+            try directory_header(stream, base, budget)
+
+        # The directory of a root whose manifest is whole.
+        def directory_header(stream: mutable void&, base: CheckpointBase, budget: usize) -> DirectoryHeader error[RootError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             root: StoreRoot = base.root
             raise RootError.Corrupt if root.length < 16
             raise RootError.Exhausted if root.length > budget.u64()

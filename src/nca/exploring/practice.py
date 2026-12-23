@@ -7,10 +7,12 @@ scores alone; any object with its two methods serves in its place.
 """
 from __future__ import annotations
 
-from collections import deque
+from array import array
 from collections.abc import Hashable, Mapping, Sequence
-from math import fsum, isfinite
-from typing import Protocol
+from math import isfinite
+from typing import Final, Protocol
+
+from nca.exploring.worth import kernel
 
 
 class Progress(Protocol):
@@ -29,22 +31,21 @@ class Windows:
     def __init__(self, width: int = 8) -> None:
         if type(width) is not int or width < 1:
             raise ValueError("a window holds at least one score")
-        self.width = width
-        self.scores: dict[Hashable, deque[float]] = {}
+        self.width: Final = width
+        self._numbers: dict[Hashable, int] = {}
+        self._kernel = kernel()
+        self._scores = self._kernel.open_scores(width)
 
     def note(self, item: Hashable, score: float) -> None:
         """Take one score of a thing."""
         if not isfinite(score):
             raise ValueError("a score is finite")
-        self.scores.setdefault(item, deque(maxlen=2 * self.width)).append(score)
+        self._kernel.note_score(self._scores, self._numbers.setdefault(item, len(self._numbers)), score)
 
     def of(self, item: Hashable) -> float | None:
         """The progress of a thing, or nothing before it has two windows of scores."""
-        scores = self.scores.get(item, ())
-        if len(scores) < 2 * self.width:
-            return None
-        earlier, latest = list(scores)[:self.width], list(scores)[self.width:]
-        return abs(fsum(latest) - fsum(earlier)) / self.width
+        speed = self._kernel.progress(self._scores, self._numbers.get(item, -1))
+        return None if speed < 0.0 else speed
 
 
 class Practice:
@@ -59,23 +60,28 @@ class Practice:
             raise ValueError("a turn costs more than nothing")
         self.progress: Progress = Windows() if progress is None else progress
         self.back, self.costs = back, dict(costs or {})
-        self.turn = 0
-        self.last: dict[Hashable, int] = {}
+        self._numbers: dict[Hashable, int] = {}
+        self._kernel = kernel()
+        self._kept = self._kernel.open_practice()
+
+    @property
+    def turn(self) -> int:
+        """How many turns were given."""
+        return self._kernel.practice_turn(self._kept)
 
     def next(self, items: Sequence[Hashable]) -> Hashable:
         """The thing to practise at this turn, of those given."""
         if not items:
             raise ValueError("there is nothing to practise")
-        self.turn += 1
-        if self.turn % self.back == 0:
-            chosen = min(items, key=lambda item: self.last.get(item, 0))
+        numbers = array("q", [self._numbers.setdefault(item, len(self._numbers)) for item in items])
+        if self._kernel.begin_turn(self._kept, self.back):
+            place = self._kernel.neglected(self._kept, numbers)
         else:
-            moving = [(item, self.progress.of(item)) for item in items]
-            unmeasured = [item for item, speed in moving if speed is None]
-            chosen = unmeasured[0] if unmeasured else max(
-                moving, key=lambda pair: (pair[1] or 0.0) / self.costs.get(pair[0], 1.0))[0]
-        self.last[chosen] = self.turn
-        return chosen
+            speeds = [self.progress.of(item) for item in items]
+            place = self._kernel.fastest(array("d", [-1.0 if speed is None else abs(speed) for speed in speeds]),
+                                         array("d", [self.costs.get(item, 1.0) for item in items]))
+        self._kernel.practised(self._kept, numbers[place])
+        return items[place]
 
     def note(self, item: Hashable, score: float) -> None:
         """Take the score of a turn at a thing."""

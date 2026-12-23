@@ -1,0 +1,68 @@
+# the published C interface: see test_published_interface.py
+ElisaAgentInquiry {f64, f64, i64, i64, i64, u64, u32, u32, u32, u32, u32, u32}
+ElisaAgentProgramRule {f64, f64, i64, i64, i64, i64, i64, i64, i64}
+elisa_agent_abi_version () -> u32
+elisa_agent_asking_cells (u64, u64, u64) -> u64
+elisa_agent_asking_judge (mutable view[f64], u64, f64, f64) -> i32
+elisa_agent_asking_note (mutable view[f64], u64, view[f64], view[f64]) -> i32
+elisa_agent_asking_offer (u64, u64, u64, f64, view[f64], view[f64], u64, f64, f64, view[i64], f64, mutable view[i64], mutable view[f64]) -> i32
+elisa_agent_asking_value (u64, u64, view[i64], view[i64], view[f64], view[f64], view[f64], view[f64], view[f64], f64, u64, mutable view[f64]) -> i32
+elisa_agent_calibration_grouped (view[f64], u64, view[i64], view[i64], mutable view[f64]) -> i32
+elisa_agent_calibration_logs (view[f64], mutable view[f64]) -> i32
+elisa_agent_calibration_risks (view[f64], view[f64], view[i64], u64, f64, mutable view[f64]) -> i32
+elisa_agent_calibration_shares (view[f64], view[i64], u64, f64, u32, mutable view[f64]) -> i32
+elisa_agent_calibration_temperature (view[f64], u64, view[i64], view[i64], view[i64], u64, mutable view[u64], mutable view[f64]) -> i32
+elisa_agent_charges_counts (u64, view[i64], view[i64], view[i64], view[i64], view[f64], view[f64], i64, i64, mutable view[f64]) -> i32
+elisa_agent_charges_evaluate (u64, view[i64], view[i64], view[i64], view[i64], view[f64], view[f64], view[i64], view[i64], view[f64], mutable view[f64]) -> i32
+elisa_agent_charges_levels (f64, mutable view[f64]) -> i32
+elisa_agent_evidence_audit (view[f64], view[u8], u32, mutable view[u64], mutable view[f64]) -> i32
+elisa_agent_evidence_failure_bound (view[u8], f64, mutable view[f64]) -> i32
+elisa_agent_evidence_promotion (view[u8], view[u8], f64, mutable view[i64], mutable view[f64]) -> i32
+elisa_agent_evidence_sign_test (view[u8], view[u8], f64, mutable view[i64], mutable view[f64]) -> i32
+elisa_agent_evidence_verified_risk (f64, f64, f64) -> f64
+elisa_agent_evidence_verifier_rates (view[u8], view[u8], f64, mutable view[f64]) -> i32
+elisa_agent_inquiry_function (uintptr, uintptr, ElisaAgentInquiry&, view[i64], mutable view[i64], mutable view[i64], mutable view[u8], mutable view[i64]) -> i32
+elisa_agent_inquiry_library (cstr, ElisaAgentInquiry&, view[i64], mutable view[i64], mutable view[i64], mutable view[u8], mutable view[i64]) -> i32
+elisa_agent_keep_libraries (i64, mutable view[i64]) -> i32
+elisa_agent_ladder_advance (mutable view[u64], mutable view[f64], view[f64], mutable view[i64], mutable view[f64]) -> i32
+elisa_agent_ladder_begin (mutable view[u64], mutable view[f64], view[i64], view[f64], u64, f64, u32, u32) -> i32
+elisa_agent_ladder_numbers (u64, u64) -> u64
+elisa_agent_ladder_places (u64) -> u64
+elisa_agent_learner_answer (uintptr, i64, view[u8], mutable view[u8], mutable view[i64]) -> i32
+elisa_agent_learner_close (uintptr) -> void
+elisa_agent_learner_consolidate (uintptr, i64, i64, view[i64], i64, mutable view[i64]) -> i32
+elisa_agent_learner_evict (uintptr, view[i64], i64, u32, mutable view[i64], mutable view[i64]) -> i32
+elisa_agent_learner_gate (uintptr, view[i64], view[i64], i64, u32, mutable view[i64]) -> i32
+elisa_agent_learner_library (uintptr, cstr, u32, mutable view[i64]) -> i32
+elisa_agent_learner_open (i64, i64, f64, f64, mutable view[uintptr]) -> i32
+elisa_agent_learner_record (uintptr, i64, view[u8], view[u8], i32, mutable view[i64]) -> i32
+elisa_agent_learner_resume (view[u8], mutable view[uintptr]) -> i32
+elisa_agent_learner_route (uintptr, i64, i64, mutable view[i64]) -> i32
+elisa_agent_learner_route_state (uintptr, i64, mutable view[i64]) -> i32
+elisa_agent_learner_save (uintptr, mutable view[u8], mutable view[i64]) -> i32
+elisa_agent_learner_screen (uintptr, i64, i64, f64, mutable view[i64]) -> i32
+elisa_agent_note_begin (view[u8], view[u64], mutable view[u64]) -> i32
+elisa_agent_note_commit (mutable view[u8], mutable view[u64], view[u64], view[u8]) -> i32
+elisa_agent_note_recall (view[u8], view[u64], view[u64], mutable view[u8], mutable view[u64]) -> i32
+elisa_agent_package_blob (cstr, view[u8], mutable view[u8], mutable view[u64]) -> i32
+elisa_agent_package_claim_signed (cstr, view[u8], view[u8], mutable view[u8], mutable view[u64]) -> i32
+elisa_agent_package_claims (cstr, view[u8], mutable view[u8], mutable view[u64]) -> i32
+elisa_agent_package_experts (cstr, view[u8], mutable view[u8], mutable view[u64]) -> i32
+elisa_agent_package_library (cstr, view[u8], mutable view[u8], mutable view[u64]) -> i32
+elisa_agent_package_object (cstr, view[u8], mutable view[u8], mutable view[u64]) -> i32
+elisa_agent_packages_list (view[u8], mutable view[u8], mutable view[i64], mutable view[u64]) -> i32
+elisa_agent_programs_answer (uintptr, view[i64], view[u8], view[i64], mutable view[u8], mutable view[i64]) -> i32
+elisa_agent_programs_close (uintptr) -> void
+elisa_agent_programs_learn (uintptr, ElisaAgentProgramRule&, view[u8], view[i64], mutable view[i64], mutable view[i64], mutable view[f64]) -> i32
+elisa_agent_programs_open (view[u8], view[i64], view[i64], view[i64], view[i64], view[i64], view[i64], view[i64], i64, mutable view[uintptr]) -> i32
+elisa_agent_sources_chances (view[f64], view[f64], mutable view[f64]) -> i32
+elisa_agent_sources_fit (view[i64], view[f64], view[i64], view[i64], u64, f64, f64, u64, f64, mutable view[f64], mutable view[u64]) -> i32
+elisa_agent_sources_weight (f64, u64) -> f64
+elisa_agent_status_text (i32) -> cstr
+elisa_agent_store_create (cstr, u64, u64, u64, mutable view[u64]) -> i32
+elisa_agent_store_inspect (cstr, mutable view[u64]) -> i32
+elisa_agent_store_read (cstr, view[u64], view[u8], view[i64], mutable view[i64], mutable view[u8]) -> i32
+elisa_agent_store_write (cstr, mutable view[u64], u64, u64, view[u8], u64, view[u8], i64) -> i32
+elisa_agent_sureness_power (view[f64], view[f64], f64, mutable view[f64]) -> i32
+elisa_agent_sureness_read (view[f64], f64, mutable view[f64]) -> i32
+elisa_agent_trust_accepts (view[u8], view[u8], view[u8], view[u8]) -> u32
