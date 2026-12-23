@@ -55,7 +55,8 @@ The `loop` calls run an agent and the `route` calls find and follow routes, as
 the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
 its decoding of sequences and priors over them, `elisa_agent_causes.h` its
 causal models, `elisa_agent_choosing.h` which experts to ask in what order, and
-`elisa_agent_retention.h` what governs whether something may change.
+`elisa_agent_retention.h` what governs whether something may change; `elisa_agent_batches.h` runs routed batches
+that a store keeps.
 
 Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
 learner, until it is closed, and for expert libraries it has loaded,
@@ -228,6 +229,10 @@ module AgentInterface:
                 171: "there is no room for so many cases"
                 172: "no number of cases is known to show so small a chance"
                 173: "no explanation, not even the open one, allows the observation"
+                180: "a record is cut short, or of another kind or version"
+                181: "a configured expert is not in the folder, or cannot be asked for this"
+                182: "what the store learned belongs to another configuration, or its numbers do not follow"
+                183: "a batch failed: an expert was not available or broke its contract"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
