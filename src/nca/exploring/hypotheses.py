@@ -18,19 +18,12 @@ from typing import cast
 
 from nca import native
 from nca.memory.channels import Store
-from nca.value_codec import decode_value
+from nca.value_codec import KINDS, REFUSED, decode_value
 
 Rule = Mapping[Hashable, Hashable]
 Maker = Callable[[Mapping[Hashable, Hashable]], Iterable[tuple[str, Rule]]]
 """Given what was shown, hypotheses to propose, each under a name."""
 _END = 2**62
-_REFUSED: Mapping[str, tuple[type[Exception], str]] = {
-    "Unsupported": (TypeError, "model values must be JSON scalars or tuples"),
-    "Infinite": (ValueError, "canonical encoding needs finite numbers"),
-    "Deep": (RecursionError, "tuples lie in one another too deeply")}
-"""What is raised for each reason of the kernel's not to write a value."""
-_KINDS = str, int, float, bool, type(None), tuple
-"""The types of the values that are kept, in the order in which the kernel knows them."""
 
 
 class Changed(ValueError):
@@ -80,9 +73,9 @@ class Hypotheses:
 
     def _keep(self, write: Callable[..., bytes], *parts: object) -> None:
         try:
-            entry = write(*parts, _KINDS)
+            entry = write(*parts, KINDS)
         except self._kernel.ValueTextError as error:
-            kind, reason = _REFUSED[error.variant]
+            kind, reason = REFUSED[error.variant]
             raise kind(reason) from None
         self._store.write([(self._channel, self._next, entry, None)], self._store.clock())
         self._next += 1

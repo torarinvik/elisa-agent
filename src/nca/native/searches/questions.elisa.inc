@@ -38,13 +38,14 @@ module QuestionAccounts:
             account.reserved
 
         # Whether the questions not answered before fit within the limit.
-        def fits(account: QuestionAccount&, questions: view[i64]) -> bool can[Abort.Panic]:
-            (count + (1 if fresh(account, questions, place) else 0) for place in 0..<questions.len with count: i64 = 0) <= account.limit - account.labels - account.reserved
+        def fits(account: QuestionAccount&, questions: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            wanted: darray[bool] = fresh(account, questions)
+            counted(wanted[:]) <= account.limit - account.labels - account.reserved
 
         def begun(account: mutable QuestionAccount&, questions: view[i64]) -> QuestionBatch can[Memory.Allocate, Abort.Panic]:
             region memory(1024)
-            wanted: darray[bool] @memory = [fresh(account, questions, place) for place in 0..<questions.len]
-            held: i64 = (count + (1 if new else 0) for new in wanted with count: i64 = 0)
+            wanted: darray[bool] @memory = fresh(account, questions)
+            held: i64 = counted(wanted[:])
             account.reserved <- account.reserved + held
             QuestionBatch{memory: move memory, questions: questions.clone(), fresh: wanted, answers: [-1 for _ in questions], held: held, place: 0}
 
@@ -78,6 +79,11 @@ module QuestionAccounts:
             batch.held <- 0
 
     private:
-        # Whether the question at `place` has to be asked: no answer is known and it does not come before in the batch.
-        def fresh(account: QuestionAccount&, questions: view[i64], place: usize) -> bool can[Abort.Panic]:
-            questions[place] < 0 or not (NumberMaps::holds(&account.answers, questions[place]) or any earlier in questions[0:place] where earlier == questions[place])
+        # Whether each question has to be asked: no answer is known and it does not come before in the batch.
+        def fresh(account: QuestionAccount&, questions: view[i64]) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
+            for question in questions |seen: mutable NumberMap = NumberMaps::empty(), wanted: darray[bool] = []| -> wanted:
+                wanted.push(question < 0 or not (NumberMaps::holds(&account.answers, question) or NumberMaps::holds(&seen, question)))
+                NumberMaps::put(&seen, question, 0) if question >= 0
+
+        def counted(wanted: view[bool]) -> i64:
+            (count + (1 if new else 0) for new in wanted with count: i64 = 0)
