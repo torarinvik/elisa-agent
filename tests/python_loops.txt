@@ -49,7 +49,7 @@
 3 7 src/nca/learning/behaviour_table.py
 3 16 src/nca/learning/categorical.py
 26 63 src/nca/learning/correspondence.py
-70 253 src/nca/learning/discovery.py
+40 175 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
 34 91 src/nca/learning/exchange.py
 30 141 src/nca/learning/features.py
