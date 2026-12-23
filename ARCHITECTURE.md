@@ -4097,7 +4097,6 @@ strict floating-point compilation for conservative numeric bounds.
 | `discovery.elisa` | `learning.discovery`, `learning.interfaces`: trees, corrections, choices among experts, bridges, heads, companions, quotients and the states of trees as a type, and what an expert made of others costs and may do (`public/combined_experts.elisa`) |
 | `choosing.elisa` | `choosing`, `exploring`: keys, the order of asking, offers weighed, the allowance for exploring and what to practise |
 | `hypotheses.elisa` | `exploring.hypotheses`: hypotheses and their entries, and the tests worth making. Python's equal values are one; `hypotheses/written.elisa.inc` numbers values for Elisa and C by what they are written as |
-| `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
 | `results.elisa` | `cache.ResultCache`: which results of pure experts are kept within a limit, how often one is checked and which experts are refuted (§28.5, §32.3) |
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |
 | `asking.elisa` | `asking`: the record of askings and what it says they are worth, what is learned from one's own askings and from names, and which asking an inquiry sets beside its answers (§76.13–76.23). Elisa and C callers number places, askings and sources themselves |
