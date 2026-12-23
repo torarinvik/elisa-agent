@@ -1,7 +1,6 @@
 include "./evidence/python.elisa.inc"
 include "./counting.elisa.inc"
 include "./ladder/python.elisa.inc"
-include "./asking/python.elisa.inc"
 
 export pymodule stats:
     fn family_share = Counting::share
@@ -52,15 +51,3 @@ export pymodule stats:
     fn ladder_candidates
     fn ladder_rungs
     fn ladder_settled
-    fn asking_note
-    fn asking_judge
-    fn asking_times
-    fn asking_visits
-    fn asking_value
-    fn asking_offer
-    fn asking_answer
-    fn asking_had
-    fn sureness_read
-    fn sureness_drift
-    fn sureness_power
-    fn sources_chances

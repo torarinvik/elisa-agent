@@ -2,6 +2,7 @@
 include "./discovery/python_experts.elisa.inc"
 include "./discovery/python_interfaces.elisa.inc"
 include "./discovery/python_states.elisa.inc"
+include "./discovery/python_manifests.elisa.inc"
 
 def grow_tree(labels: view[i64], features: i64, nodes: i64, ahead: i64, parts: i64, proposing: bool, caller: py::Object) -> FeatureTree error[TreeError] can[Memory.Allocate, Abort.Panic]:
     limits: TreeLimits = TreeLimits{nodes: nodes, ahead: ahead, parts: parts, proposing: proposing}
@@ -63,3 +64,4 @@ export pymodule discovery:
     fn join_companions = PythonBridging::companions
     fn fit_quotient = PythonBridging::quotient
     fn code_states = PythonStates::coded
+    fn combined = PythonManifests::combined

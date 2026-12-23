@@ -12,10 +12,14 @@ such level (``NCA.nothing_recovered_grows``).
 alone. What a run is, what a lesson is and how a learner learns are the caller's.
 """
 
+from array import array
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Generic, TypeVar
+from itertools import chain
+from typing import Any, Generic, NoReturn, TypeVar
+
+from nca import native
 
 Lesson = TypeVar("Lesson")
 Learner = TypeVar("Learner")
@@ -58,20 +62,8 @@ def teach_to_count(run: Run[Lesson], keep: Callable[[Lesson], None], count: int,
     are kept or dropped, which is where a learner that learns between runs does so."""
     if type(count) is not int or type(limit) is not int or not 0 < count <= limit:
         raise ValueError("the count must be a positive integer no greater than the limit")
-    played = paid = kept = dropped = 0
-    while paid < count and played < limit:
-        lessons, was_paid = run()
-        lessons = list(lessons)
-        played += 1
-        if was_paid:
-            paid += 1
-            kept += len(lessons)
-            for lesson in lessons:
-                keep(lesson)
-        else:
-            dropped += len(lessons)
-        if after is not None:
-            after()
+    lessons: list[tuple[Lesson, ...]] = []
+    played, paid, kept, dropped = native.required("passing").teach_to_count((run, keep, after, lessons), count, limit)
     return Counted(played, paid, kept, dropped, paid == count)
 
 
@@ -85,36 +77,48 @@ class Chain(Generic[Learner]):
         """The ``links`` learners after the first teacher, each taught by the one before."""
         if type(links) is not int or links < 0:
             raise ValueError("the number of links must be a nonnegative integer")
-        made: list[Learner] = []
-        teacher = self._first
-        for _ in range(links):
-            teacher = self._taught_by(teacher)
-            made.append(teacher)
-        return made
+        learners = [self._first]
+        native.required("passing").teach_chain(self._taught_by, learners, links)
+        return learners[1:]
+
+
+def _ratios(function: str, reason: str, *arguments: Any) -> list[Fraction]:
+    """The ratios that the kernel answers, two integers each."""
+    kernel = native.required("passing")
+    try:
+        numbers = iter(getattr(kernel, function)(*arguments))
+    except kernel.RatioError as error:
+        _refuse(error.variant, reason)
+    return list(map(Fraction, numbers, numbers))
+
+
+def _refuse(variant: str, reason: str) -> NoReturn:
+    if variant == "Large":
+        raise OverflowError("a ratio does not fit 64-bit integers") from None
+    raise ValueError(reason) from None
+
+
+def _numbers(scores: Iterable[Fraction]) -> array[int]:
+    """The integers above and below each ratio."""
+    return array("q", chain.from_iterable(map(Fraction.as_integer_ratio, scores)))
 
 
 def level(recovered: Fraction, shortfall: Fraction) -> Fraction:
     """The least error no learner of a chain passes once under it (Theorem 81.1)."""
-    if not 0 < recovered <= 1 or shortfall < 0:
-        raise ValueError("the share recovered must lie in (0, 1] and the shortfall be nonnegative")
-    return shortfall / recovered
+    return _ratios("level", "the share recovered must lie in (0, 1] and the shortfall be nonnegative",
+                   _numbers((recovered,)), _numbers((shortfall,)))[0]
 
 
 def teaching_gain(alone: Cost | None, taught: Cost, budget: Cost | None = None) -> tuple[Fraction, bool]:
     """Cost alone over cost taught, each to first reaching the bar, and whether it is exact.
     Where the learner alone never reached the bar inside ``budget``, the gain is at least
     the budget over the cost taught, and is given as not exact."""
-    if taught.total <= 0:
-        raise ValueError("a taught pupil has a positive cost")
-    if alone is not None:
-        return Fraction(alone.total, taught.total), True
-    if budget is None:
+    compared = budget if alone is None else alone
+    if compared is None:
         raise ValueError("a learner that never reached the bar needs the budget it was given")
-    return Fraction(budget.total, taught.total), False
+    return _ratios("gain", "a taught pupil has a positive cost", compared.total, taught.total)[0], alone is not None
 
 
 def carry_on(scores: Sequence[Fraction]) -> list[Fraction]:
     """For each link, the pupil's score over its teacher's."""
-    if any(score <= 0 for score in scores[:-1]):
-        raise ValueError("a teacher's score must be positive")
-    return [after / before for before, after in zip(scores, scores[1:], strict=False)]
+    return _ratios("carried", "a teacher's score must be positive", _numbers(scores))

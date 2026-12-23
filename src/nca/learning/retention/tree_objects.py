@@ -4,39 +4,30 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+from nca import native
 from nca.abi import Module
 from nca.learning.discovery import FeatureTree, _Decision
+from nca.learning.retention.graphs import chosen_exports
 from nca.objects import (Json, Primitive, Ref, Store, digest,
                          manifest_data, manifest_from)
 from nca.packages import resolve_binding
-from nca.value_codec import decode_value, encode_value
+from nca.value_codec import REFUSED, STORED, UNREADABLE
+
+# What the kernel is told, in the order in which it reads it (`TreeHeld`).
+_CALLER = (STORED, *REFUSED.values(),
+           (ValueError, "stored structure must be a tree without shared or cyclic nodes"),
+           (ValueError, "tree child positions must point forward"),
+           (ValueError, "a stored tree needs whole nodes and valid feature positions"),
+           (ValueError, "duplicate tree key"), _Decision)
 
 
 def load_tree(manifest: dict[str, Any], nodes: list[dict[str, Any]], indices: list[int],
               dependencies: tuple[tuple[Module, ...], ...] = ()) -> FeatureTree:
     """Reconstruct a forward-linked node table without loading feature implementations."""
-    if not nodes or len(indices) != len(dependencies):
-        raise ValueError("tree data needs nodes and aligned feature bindings")
-    features = []
-    for scope, index in zip(dependencies, indices, strict=True):
-        if type(index) is not int or not 0 <= index < len(scope):
-            raise ValueError("invalid feature export position")
-        features.append(scope[index])
-    decoded = [_Decision(decode_value(n["chosen"]),
-                         tuple((decode_value(label), count) for label, count in n["counts"]))
-               for n in nodes]
-    for position, (data, node) in enumerate(zip(nodes, decoded, strict=True)):
-        feature = data["feature"]
-        if feature is not None and (type(feature) is not int or not 0 <= feature < len(features)):
-            raise ValueError("invalid tree feature position")
-        node.feature = feature
-        for key, child in data["children"]:
-            if type(child) is not int or not position < child < len(nodes):
-                raise ValueError("tree child positions must point forward")
-            key = decode_value(key)
-            if key in node.children:
-                raise ValueError("duplicate tree key")
-            node.children[key] = decoded[child]
+    features = chosen_exports("tree feature", dependencies, indices)
+    decoded: list[_Decision] = []
+    native.required("graphs").read_tree(
+        (STORED, *UNREADABLE.values(), *_CALLER[4:]), nodes, len(features), int, decoded)
     return FeatureTree(features, decoded[0], manifest_from(manifest))
 
 
@@ -54,20 +45,8 @@ def tree_object(store: Store, tree: FeatureTree, bindings: Sequence[tuple[Ref, i
         raise ValueError("one binding is required for each trained feature")
     for feature, (reference, index) in zip(tree.features, bindings, strict=True):
         resolve_binding(store, reference, index, feature)
-    ordered = [tree.root]
-    positions = {tree.root: 0}
     nodes: list[dict[str, Json]] = []
-    for node in ordered:
-        children = []
-        for key, child in node.children.items():
-            if child in positions:
-                raise ValueError("stored structure must be a tree without shared or cyclic nodes")
-            positions[child] = len(ordered)
-            ordered.append(child)
-            children.append([encode_value(key), positions[child]])
-        nodes.append({"chosen": encode_value(node.fallback), "feature": node.feature,
-                      "counts": [[encode_value(label), count] for label, count in node.counts],
-                      "children": children})
+    native.required("graphs").write_tree(_CALLER, tree.root, [], {}, nodes)
     arguments = {"manifest": manifest_data(tree.manifest), "nodes": nodes,
                  "indices": [index for _, index in bindings]}
     references = tuple(reference for reference, _ in bindings)
