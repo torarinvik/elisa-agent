@@ -1,6 +1,8 @@
 """Durable scoped refusal replay and unique statistical spending (§20.17)."""
 
+import json
 from collections.abc import Hashable, Sequence
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from functools import partial
@@ -9,11 +11,13 @@ import pytest
 
 from nca.abi import Contract, Module
 from nca.effects import EffectDenied
-from nca.memory import MemoryFull, MemoryRecord
+from nca.memory import MemoryFull, MemoryRecord, StoreConflict
 from nca.learning.affine import fit_affine
 from nca.retention.acquisition import CertifiedAcquirer
 from nca.retention.history import AcquisitionHistory
+from nca.objects import canonical
 from nca.retention.sampled import decision_level, required_cases
+from nca.retention.screening import ScreenResult
 from test_acquisition_screening import make_screen
 from test_memory import authority, store
 
@@ -228,8 +232,7 @@ def test_history_consumes_skipped_positions_without_materializing_records(
             assert log.refused(b"a")
 
 
-def test_native_history_decodes_the_last_member_and_empty_keys(tmp_path: Path,
-                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_history_decodes_the_last_member_and_empty_keys(tmp_path: Path) -> None:
     log = history(tmp_path / "history")
     payloads = (
         b'{"kind":"refusal","kind":"attempt","key":"01"}',
@@ -239,21 +242,18 @@ def test_native_history_decodes_the_last_member_and_empty_keys(tmp_path: Path,
     )
     with authority():
         refs = [log.memory.append(MemoryRecord("record", data, "host", 0)) for data in payloads]
-        monkeypatch.setattr(log, "_read_payload", lambda *_: pytest.fail("compatibility reader"))
         assert not log.refused(b"missing")
-        assert list(log._index.items()) == [(b"\x00\xff", refs[1]), (b"", refs[2])]
-        assert log._cursor == len(payloads)
+        assert list(log.refusals.items()) == [(b"\x00\xff", refs[1]), (b"", refs[2])]
+        assert log.position == len(payloads)
 
 
-@pytest.mark.parametrize(("bad", "error"), [
-    (b"{", ValueError), (b'{"kind":"refusal"}', KeyError),
-    (b'{"kind":"refusal","key":5}', TypeError), (b'{"kind":"refusal","key":"a"}', ValueError),
-    (b'{"kind":"refusal","key":"gg"}', ValueError), (b"[]", AttributeError),
+@pytest.mark.parametrize("bad", [
+    b"{", b'{"kind":"refusal"}', b'{"kind":"refusal","key":5}', b'{"kind":"refusal","key":"a"}',
+    b'{"kind":"refusal","key":"gg"}', b'{"kind":"refusal","key":"AB"}', b"[]", b'{"kind":"\xff"}',
+    '{"kind":"refusal","key":"61"}'.encode("utf-16"),
 ])
 @pytest.mark.parametrize("batched", [False, True])
-def test_history_errors_preserve_partial_progress(
-    tmp_path: Path, bad: bytes, error: type[Exception], batched: bool,
-) -> None:
+def test_history_errors_preserve_partial_progress(tmp_path: Path, bad: bytes, batched: bool) -> None:
     log = history(tmp_path / "history")
     with authority():
         first = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
@@ -262,20 +262,44 @@ def test_history_errors_preserve_partial_progress(
         def refused() -> bool:
             return log.refused_many((b"b",))[0] if batched else log.refused(b"b")
 
-        with pytest.raises(error):
+        with pytest.raises(ValueError, match="not written as its writers write"):
             refused()
-        assert log._cursor == 2
-        assert list(log._index.items()) == [(b"a", first)]
+        assert log.position == 2
+        assert list(log.refusals.items()) == [(b"a", first)]
         assert refused()
 
 
-def test_history_legacy_json_encodings_remain_visible(tmp_path: Path) -> None:
+def test_history_entries_may_hold_any_text(tmp_path: Path) -> None:
     log = history(tmp_path / "history")
     with authority():
-        legacy = '{"kind":"refusal","key":"AB CD"}'.encode("utf-16")
-        log.memory.append(MemoryRecord("record", legacy, "host", 0))
+        log.memory.append(MemoryRecord("record", '{"by":"Åse","kind":"refusal","key":"abcd"}'.encode(), "host", 0))
         assert log.refused(bytes.fromhex("abcd"))
-        assert log._compatibility_reads == 1
+
+
+def test_history_writes_its_entries_as_canonical_json(tmp_path: Path) -> None:
+    log = history(tmp_path / "history")
+    level = Fraction(0.05) / (10**6 * (10**6 + 1))
+    with authority():
+        for pairs in (((0, 1),), ((0, 1), (2, 10), (11, 63)), tuple((2 * i, 2 * i + 1) for i in range(32))):
+            index, ticket = log.reserve(b"\x00\xffkey")
+            attempt = log.memory.get(ticket)
+            entry = json.loads(attempt.payload)
+            assert attempt == MemoryRecord("record", canonical(entry), "host", 0.0)
+            assert entry == {"kind": "attempt", "key": b"\x00\xffkey".hex(), "nonce": entry["nonce"]}
+            assert len(bytes.fromhex(entry["nonce"])) == 16
+            reference = log.remember(b"\x00\xffkey", ticket, ScreenResult(64, pairs, 1, level))
+            assert log.memory.get(reference) == MemoryRecord("record", canonical({
+                "kind": "refusal", "key": b"\x00\xffkey".hex(), "cases": 64, "pairs": pairs, "threshold": 1,
+                "level": str(level)}), "host", 0.0, parents=(ticket,))
+            assert log.refusals == {b"\x00\xffkey": reference}
+        assert log.reserve(b"")[0] == index + 2
+        with pytest.raises(ValueError):
+            log.remember(b"a", ticket, ScreenResult(4, ((0, 1),), 2, level))
+        with pytest.raises(StoreConflict):
+            log.remember(b"a", ticket, ScreenResult(4, ((0, 4),), 1, level))
+        with pytest.raises(ValueError, match="parent"):
+            log.remember(b"a", "sha256:" + "0" * 64, ScreenResult(4, ((0, 1),), 1, level))
+        assert list(log.refusals) == [b"\x00\xffkey"]
 
 
 def test_warm_refusal_validates_without_loading_a_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -288,7 +312,20 @@ def test_warm_refusal_validates_without_loading_a_record(tmp_path: Path, monkeyp
             assert log.refused(b"a")
             log.memory.remove(first)
             assert not log.refused(b"a")
-            assert b"a" not in log._index
+            assert b"a" not in log.refusals
+
+
+@pytest.mark.parametrize("keys", [(b"a",), (b"a", b"b")])
+def test_a_known_refusal_with_a_damaged_record_does_not_stand(tmp_path: Path, keys: tuple[bytes, ...]) -> None:
+    log = history(tmp_path / "history")
+    records = log.memory.store
+    with authority():
+        log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
+        assert log.refused(b"a")
+        records.update(records.inspect(), 20, [dict(channel=1, address=1, bytes=b"{}")])
+        for _ in range(2):
+            with pytest.raises(ValueError, match="damaged"):
+                log.refused_many(keys)
 
 
 def test_new_refusal_replaces_evicted_hit_before_the_index_is_checked(tmp_path: Path) -> None:
@@ -299,7 +336,7 @@ def test_new_refusal_replaces_evicted_hit_before_the_index_is_checked(tmp_path: 
         log.memory.remove(first)
         second = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 1))
         assert log.refused(b"a")
-        assert log._index[b"a"] == second
+        assert log.refusals[b"a"] == second
 
 
 def test_refusal_batch_checks_eviction_and_refreshes_before_reusing_a_key(
@@ -313,25 +350,27 @@ def test_refusal_batch_checks_eviction_and_refreshes_before_reusing_a_key(
         with monkeypatch.context() as patch:
             patch.setattr(log.memory, "get", lambda *_: pytest.fail("materialized a cached record"))
             assert log.refused_many((b"b", b"b", b"missing", b"a")) == (True, True, False, True)
-            assert list(log._index) == [b"b", b"a"]
+            assert list(log.refusals) == [b"b", b"a"]
             log.memory.remove(first)
             assert log.refused_many((b"a", b"b", b"a")) == (False, True, False)
-            assert list(log._index.items()) == [(b"b", second)]
+            assert list(log.refusals.items()) == [(b"b", second)]
         replacement = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 1))
         with monkeypatch.context() as patch:
             patch.setattr(log.memory, "get", lambda *_: pytest.fail("materialized a refreshed record"))
             assert log.refused_many((b"a", b"missing", b"b")) == (True, False, True)
-        assert list(log._index.items()) == [(b"a", replacement), (b"b", second)]
+        assert list(log.refusals.items()) == [(b"a", replacement), (b"b", second)]
     with pytest.raises(EffectDenied):
         log.refused_many((b"a", b"b"))
 
 
-def test_refusal_batch_keeps_per_key_page_order_when_history_is_behind(tmp_path: Path) -> None:
+def test_refusal_batch_reads_a_page_for_each_key_when_history_is_behind(tmp_path: Path) -> None:
     log = history(tmp_path / "history", entries=1)
     with authority():
         log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"61"}', "host", 0))
         log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"62"}', "host", 1))
         last = log.memory.append(MemoryRecord("record", b'{"kind":"refusal","key":"63"}', "host", 2))
-        assert log.refused_many((b"b", b"a", b"c")) == (False, False, True)
-        assert list(log._index.items()) == [(b"c", last)]
-        assert log._cursor == 3
+        assert log.refused_many((b"b",)) == (False,)
+        assert log.position == 1
+        assert log.refused_many((b"c", b"a", b"b")) == (True, False, False)
+        assert list(log.refusals.items()) == [(b"c", last)]
+        assert log.position == 3

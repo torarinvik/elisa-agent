@@ -10,6 +10,7 @@ import pytest
 from nca import native
 from nca.effects import EffectDenied, effect_scope, expert_scope
 from nca.memory import IndexedRecords, IndexedStore, MemoryFull, MemoryRecord, PageLookup, StoreConflict
+from nca.retention.history import AcquisitionHistory
 
 BOTH = frozenset({"read", "write"})
 
@@ -514,9 +515,7 @@ def test_validation_only_rejects_bad_hex_before_publication(store: IndexedStore,
         with pytest.raises(ValueError, match="damaged"):
             list(channel._replay_payloads("other", "other", after=0, limit=2))
         with pytest.raises(ValueError, match="damaged"):
-            known = kernel.open_refusals(1)
-            kernel.note_refusal(known, b"key", reference)
-            channel._refresh_refusals(known, "item", "source", (b"key",), after=2, limit=2)
+            AcquisitionHistory(channel, context="ctx", type_id="other", producer="other", entries=2).refused(b"key")
         with pytest.raises(ValueError, match="damaged"):
             channel.replay(limit=2)
         before = store.inspect()
@@ -1009,8 +1008,6 @@ def test_replay_page_limits_and_cursor(store: IndexedStore) -> None:
 
 
 def test_history_replays_native_records(store: IndexedStore, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca.retention.history import AcquisitionHistory
-
     store.create_channels(1, 1, capacity_bytes=5000)
     channel = store.records(read_effect="read", write_effect="write")
     history = AcquisitionHistory(channel, context="ctx", type_id="item", producer="host", entries=2)
