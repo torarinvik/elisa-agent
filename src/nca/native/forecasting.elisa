@@ -1,12 +1,8 @@
-include "./public/beliefs/sealed_forecasts.elisa"
+include "./public/beliefs/foretelling.elisa"
 
 struct KeptForecasts:
     memory: owned region
     state: mutable SealedForecasts @memory
-
-def seal(actions: i64, outcomes: i64, probabilities: view[f64], least: f64, broad: f64, share: f64, weights: view[f64]) -> KeptForecasts error[ForecastError] can[Abort.Panic, Memory.Allocate]:
-    region memory(4096)
-    KeptForecasts{memory: move memory, state: try ForecastBooks::sealed(actions, outcomes, probabilities, weights, ForecastTerms{least: least, broad: broad, share: share})}
 
 def saved(kept: KeptForecasts&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
     ForecastImages::saved(&kept.state)
@@ -22,13 +18,115 @@ def score(kept: mutable KeptForecasts&, rows: view[i64]) -> f64 error[ForecastEr
 def weights(kept: KeptForecasts&) -> darray[f64] can[Memory.Allocate]:
     ForecastBooks::weights(&kept.state)
 
+struct KeptForetelling:
+    memory: owned region
+    state: mutable Foretelling @memory
+
+# What a caller's models gave: for each action from the earliest on a row for each model, in the order of `models`, with a chance for each outcome.
+handler static ForeseenRows(given: view[f64], models: view[i64], earliest: i64) for Foreseeing:
+    def chances(model: i64, action: i64, chances: mutable view[f64]) -> bool:
+        row: view[f64] =
+            first: i64 = ((action - earliest) * models.len.i64() + place_among(models, model)) * chances.len.i64()
+            given[first:first + chances.len.i64()]
+        for outcome, chance in row.enumerate() |chances|:
+            chances[outcome] <- chance
+        true
+
+# Where a model stands among models that all are there.
+def place_among(models: view[i64], model: i64) -> i64 can[Abort.Panic]:
+    while models[place] != model |place: i64 = 0| -> place:
+        place <- place + 1
+
+def open_foretelling(models: i64, open: f64, least: f64, broad: f64, share: f64) -> KeptForetelling error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptForetelling{memory: move memory, state: try Foretellings::opened(models, open, null, ForecastTerms{least: least, broad: broad, share: share})}
+
+def foretelling_saved(kept: KeptForetelling&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    ForetellingImages::saved(&kept.state)
+
+def foretelling_opened(image: view[u8]) -> KeptForetelling error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptForetelling{memory: move memory, state: try ForetellingImages::opened(image)}
+
+# How many outcomes the rows for so many actions are about, or an error where they are no whole rows.
+def outcomes_in(kept: KeptForetelling&, actions: i64, given: view[f64], outcomes: i64) -> i64 error[ForetellingError]:
+    raise ForetellingError.Setting if actions < 0 or outcomes < 1 or given.len.i64() != actions * outcomes * (kept.state.beliefs.numbers.count.i64() - 1)
+    outcomes
+
+def foretell(kept: mutable KeptForetelling&, action: i64, outcomes: i64, given: view[f64]) -> void error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    models: darray[i64] = kept.state.beliefs.numbers[1:].clone()
+    can Foreseeing with ForeseenRows(given, models[:], action):
+        try Foretellings::foretold(&kept.state, action, try outcomes_in(kept, 1, given, outcomes))
+
+# -1 for an outcome that was missed.
+def foretelling_seen(kept: mutable KeptForetelling&, outcome: i64) -> f64 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    came: i64? = null if outcome == -1 else outcome
+    try Foretellings::seen(&kept.state, came)
+
+def seal_foretelling(kept: KeptForetelling&, actions: i64, outcomes: i64, given: view[f64]) -> KeptForecasts error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    models: darray[i64] = kept.state.beliefs.numbers[1:].clone()
+    region memory(4096)
+    can Foreseeing with ForeseenRows(given, models[:], 0):
+        return KeptForecasts{memory: move memory, state: try Foretellings::sealed(&kept.state, actions, try outcomes_in(kept, actions, given, outcomes))}
+
+def foretelling_models(kept: KeptForetelling&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    kept.state.beliefs.numbers.clone()
+
+def foretelling_weights(kept: KeptForetelling&) -> darray[f64] can[Memory.Allocate]:
+    ExplanationBooks::weights(&kept.state.beliefs)
+
+def foretelling_best(kept: KeptForetelling&) -> i64 can[Abort.Panic]:
+    ExplanationBooks::greatest_of(&kept.state.beliefs)
+
+def foretelling_unforeseen(kept: KeptForetelling&, level: f64) -> bool can[Abort.Panic]:
+    Foretellings::unforeseen(&kept.state, level)
+
+def foretelling_waits(kept: KeptForetelling&) -> bool:
+    Foretellings::is_waiting(&kept.state)
+
+# The number of the model that came in.
+def enter_model(kept: mutable KeptForetelling&, share: f64) -> i64 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    entered: EnteredExplanation = try Foretellings::entered(&kept.state, share)
+    entered.number
+
+def leave_model(kept: mutable KeptForetelling&, model: i64) -> void error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
+    try Foretellings::left(&kept.state, model)
+
+# The model, the action and the outcome of each forecast scored.
+def foretelling_record(kept: KeptForetelling&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for forecast in kept.state.record |rows: darray[i64] = []| -> rows:
+        row: i64[3] = [forecast.model, forecast.action, forecast.outcome]
+        rows.extend(row[:])
+
+def foretelling_scores(kept: KeptForetelling&) -> darray[f64] can[Memory.Allocate]:
+    [forecast.score for forecast in kept.state.record]
+
+def forget_record(kept: mutable KeptForetelling&) -> void can[Memory.Allocate]:
+    _ = Foretellings::recorded(&kept.state)
+
 include "./planning_parts/python_forecasts.elisa.inc"
 
 export pymodule forecasting:
     class Forecasts = KeptForecasts
+    class Foretellings = KeptForetelling
+    fn enter_model
+    fn foretell
+    fn foretelling_best
+    fn foretelling_models
+    fn foretelling_opened
+    fn foretelling_record
+    fn foretelling_saved
+    fn foretelling_scores
+    fn foretelling_seen
+    fn foretelling_unforeseen
+    fn foretelling_waits
+    fn foretelling_weights
+    fn forget_record
+    fn leave_model
+    fn open_foretelling
     fn opened
     fn pack_episode
     fn saved
     fn score
-    fn seal
+    fn seal_foretelling
     fn weights

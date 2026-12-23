@@ -1,0 +1,117 @@
+"""
+A program that evaluates sums as it reads them (see test_decoding_programs.py). It exits with the number of the first check
+that fails.
+
+The classes are `one`, `two`, `negated` and `sum`. Three positions read `sum one two`, whose value is 3.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/decoding/term_evaluation.elisa"
+
+const Arities: i64[4] = [0, 0, 1, 2]
+const Scores: f64[12] = [0.05, 0.05, 0.2, 0.7, 0.6, 0.3, 0.05, 0.05, 0.2, 0.7, 0.05, 0.05]
+
+def near(value: f64, expected: f64) -> bool:
+    difference: f64 = value - expected
+    difference < 0.000000001 and difference > -0.000000001
+
+handler static Sums(values: mutable view[i64]) for TermMeaning:
+    def value(position: i64, class_number: i64, children: view[i64]) -> void error[TermHostError]:
+        values[position] <-
+            if class_number < 2:
+                class_number + 1
+            elif class_number == 2:
+                -values[children[0]]
+            else:
+                values[children[0]] + values[children[1]]
+
+# Readings as sure as their scores say, which count how often they are asked for chances.
+handler static Risks(scores: view[f64], versions: view[i64], asked: mutable view[i64]) for TermHost:
+    def version(position: i64) -> i64 error[TermHostError]:
+        versions[position]
+
+    def log_chances(position: i64, row: mutable view[f64]) -> void error[TermHostError]:
+        asked[position] <- asked[position] + 1
+        row[0] <- log(scores[4 * position] + scores[4 * position + 1])
+        row[1] <- log(scores[4 * position + 2])
+        row[2] <- log(scores[4 * position + 3])
+
+    def risk(position: i64, decision: TermDecision) -> f64 error[TermHostError]:
+        match decision:
+            TermDecision.Class: 0.3
+            TermDecision.Arity: 0.1
+            TermDecision.Among(_): 0.01
+
+    # The value rests on the class of the first position alone.
+    def rests_on(classes: view[i64], weights: view[f64], left_out: view[f64], marks: mutable view[bool]) -> void error[TermHostError]:
+        marks[0] <- true
+
+def rule(corrected: bool, detection: TermDetection, selective: bool) -> EvaluationRule:
+    EvaluationRule{corrected: corrected, detection: detection, selective: selective}
+
+def valued(evaluation: mutable KeptEvaluation&, values: mutable view[i64]) -> bool error[DecodingError, TermHostError] can[Memory.Allocate, Abort.Panic]:
+    can TermMeaning with Sums(values):
+        return try TermEvaluator::valued(evaluation, Scores[:], Scores[:0])
+
+def evaluated(corrected: bool) -> i64 error[DecodingError, TermHostError] can[Memory.Allocate, Abort.Panic]:
+    values: mutable i64[3] = []
+    found: bool = |values|
+        evaluation: mutable KeptEvaluation = try TermEvaluator::opened(Arities[:], rule(corrected, TermDetection.Unused, false), 0.0, null)
+        try valued(&evaluation, values[:])
+    values[0] if found else -100
+
+def accounted(evaluation: mutable KeptEvaluation&, scores: view[f64], versions: view[i64], charges: mutable view[f64], asked: mutable view[i64]) -> bool error[DecodingError, TermHostError] can[Memory.Allocate, Abort.Panic]:
+    can TermHost with Risks(scores, versions, asked):
+        return try TermEvaluator::account(evaluation, scores, scores[:0], charges)
+
+# The charges of positions that are read alone, or nothing where there are none.
+def charged(detection: TermDetection, selective: bool) -> f64[3] error[DecodingError, TermHostError] can[Memory.Allocate, Abort.Panic]:
+    charges: mutable f64[3] = []
+    _: bool = |charges|
+        evaluation: mutable KeptEvaluation = try TermEvaluator::opened(Arities[:], rule(false, detection, selective), 0.0, null)
+        versions: i64[3] = [0, 0, 0]
+        asked: mutable i64[3] = []
+        try accounted(&evaluation, Scores[:], versions[:], charges[:], asked[:])
+    charges
+
+# Whether the first two positions are charged so much.
+def charges_are(detection: TermDetection, selective: bool, first: f64, second: f64) -> bool error[DecodingError, TermHostError] can[Memory.Allocate, Abort.Panic]:
+    charges: f64[3] = try charged(detection, selective)
+    near(charges[0], first) and near(charges[1], second)
+
+def alone() -> i32 error[DecodingError, TermHostError] can[Memory.Allocate, Abort.Panic]:
+    return 10 if not (try charges_are(TermDetection.Unused, false, 0.3, 0.3))
+    return 11 if not (try charges_are(TermDetection.Unused, true, 0.3, 0.1))
+    return 12 if not (try charges_are(TermDetection.Markov, true, 0.06, 0.05))
+    # Two failures at once: 0.1 times the 0.2 of the others, halved.
+    13 if not (try charges_are(TermDetection.Pairs, true, 0.02, 0.01)) else 0
+
+# Accounts twice, with another reading at the last position in between.
+def together(charges: mutable view[f64], asked: mutable view[i64]) -> bool error[DecodingError, TermHostError] can[Memory.Allocate, Abort.Panic]:
+    evaluation: mutable KeptEvaluation = try TermEvaluator::opened(Arities[:], rule(true, TermDetection.Unused, false), 0.0, null)
+    scores: mutable f64[12] = Scores
+    versions: mutable i64[3] = [0, 0, 0]
+    for time in 0.usize()..<2 |evaluation, scores, versions, charges, asked, good: bool = true| -> good:
+        good <- (try accounted(&evaluation, scores[:], versions[:], charges[3 * time:3 * time + 3], asked)) and good
+        scores[8] <- 0.05
+        scores[10] <- 0.2
+        versions[2] <- 1
+
+# The chance that the arities are wrong: the terms are 2 0 0 and 1 1 0.
+def wrong(last: f64) -> f64:
+    (0.2 * 0.05 * last) / (0.2 * 0.05 * last + 0.7 * 0.9 * last)
+
+def corrects() -> i32 error[DecodingError, TermHostError] can[Memory.Allocate, Abort.Panic]:
+    charges: mutable f64[6] = []
+    _ = |charges|
+        asked: mutable i64[3] = []
+        return 20 if not (try together(charges[:], asked[:])) or asked[0] != 1 or asked[1] != 1 or asked[2] != 2
+    21 if not near(charges[0] + charges[1] + charges[2], wrong(0.9) + 0.03) or not near(charges[3] + charges[4] + charges[5], wrong(0.75) + 0.03) else 0
+
+def checked() -> i32 error[DecodingError, TermHostError] can[Memory.Allocate, Abort.Panic]:
+    return 1 if (try evaluated(false)) != 3 or (try evaluated(true)) != 3
+    code: i32 = try alone()
+    code if code != 0 else try corrects()
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic]:
+    try checked() else 50

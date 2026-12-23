@@ -283,8 +283,12 @@ that span before changing any cache entry.
 The Python packages `decoding` and `priors` check and convert what they are
 given and call the kernel. Independent versions in NumPy stand in
 `tests/reference`, where the tests compare the kernel with them. Elisa programs
-decode with `native/public/decoding.elisa` and choose among priors with
-`native/public/prior_selection.elisa`, whose state can be saved.
+decode with `native/public/decoding/decoding.elisa` and choose among priors with
+`native/public/decoding/prior_selection.elisa`, whose state can be saved. They evaluate
+terms and account for their risk with `native/public/decoding/term_evaluation.elisa`,
+which asks for risks, chances and meanings by effects; `prefix.PrefixEvaluator`
+is its Python handle. What an evaluation keeps between readings only saves time,
+so it has no saved form.
 
 `decoding.cursors` holds the incremental `Split` and `CertifiedSplit` cursors
 of the kernel. `prefix.vocabulary`
@@ -557,7 +561,8 @@ their charges meet every target, the caller's policy stops, or no reading can he
 first state that meets its target. `Selective` in
 [`ladder/selective.elisa.inc`](src/nca/native/ladder/selective.elisa.inc) finds what an answer reads of a value and which
 decision each reading serves. The caller gives readings, accounts, floors and scores through the effects `RefinementHost`
-and `SelectionHost`, and computes the answer from the chances that it rests on. `tests/native/selective.elisa` checks it.
+and `SelectionHost`, and computes the answer from the chances that it rests on.
+Programs include `native/public/decoding/selective_answering.elisa`; `tests/native/decoding/selective_answers.elisa` is one.
 The Python functions `refine` and `solve` still have loops of their own.
 
 An expert whose contract has slots (§20.2) implements ABI version 3:
@@ -802,6 +807,8 @@ are internal: they move and change without notice, and no package includes them.
   adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
   `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
   A program includes one as `learned/experts.elisa`.
+  [`public/memory`](src/nca/native/public/memory) has how the pages of a memory were used (`uses.elisa`) and what a
+  rule for keeping them should have foretold (`lessons.elisa`).
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
   support, `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
@@ -1716,9 +1723,10 @@ episode leaves the installed beliefs intact.
 `batch.score_encoded(rows)` takes action/outcome integer pairs in
 declared domain order, using `-1` for a missing outcome. The batch
 returns the sum of predictive surprises and retains only the current
-beliefs. Inspect them through `batch.weights()`. The original
-interactive API still supports callback-based forecasts and a detailed
-record of predictions and revisions. The [standalone test](tests/native/forecasting.elisa)
+beliefs. Inspect them through `batch.weights()`. `Foretelling` scores
+one action at a time: it asks the caller's models, and Elisa
+(`Foretellings`) seals what they said, scores it on the outcome, weighs
+the models and keeps the record until `take_record()`. The [standalone test](tests/native/forecasting.elisa)
 seals and scores a complete episode without CPython.
 `forecast_episode_surprise` proves the real-valued identity underlying
 the aggregate score. Numeric equivalence is tested separately.
@@ -1866,8 +1874,9 @@ priors. `LogMixture::add_information` accumulates joint probability
 times log likelihood ratio against the predictive mixture in nats. Pass `max_outcomes` to bound the
 enumeration for each setting. `information_cell` proves the equivalence
 between this likelihood-ratio contribution and the change in log
-belief for a positive joint cell. The original single-row reference
-methods still run in Python.
+belief for a positive joint cell. `Structures` asks and teaches the same value
+one labeled row at a time; the earlier Python version is a reference of the
+tests.
 
 `structures(variables, most_parents)` uses native candidate search when
 the causal extension is available. It preserves the cardinality-then-
@@ -1879,7 +1888,9 @@ most_parents)` generates the same candidates with uniform prior weights
 and installs their shared numeric family tables directly. An Elisa
 `CausalStructures` holds the tables, domain sizes, counts and log weights,
 whether its graphs were generated or given, and `StructureImages` keeps it
-as bytes. Python keeps the label mapping and a handle to it. Observations borrow it for the duration of an update.
+as bytes. Up to `StructureLimits.whole` counts are held for all combinations of
+parents' values; where there would be more, only those of combinations that
+occurred are held, up to `cells` counts. Python keeps the label mapping and a handle to it. Observations borrow it for the duration of an update.
 The public `structures` function projects labeled graphs for inspection. Both
 paths accept a graph count budget, and learner generation also accepts
 a count cell budget. The standalone causal test feeds the generated
@@ -4152,7 +4163,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `asking.elisa` | `asking`: the record of askings and what it says they are worth, what is learned from one's own askings and from names, and which asking an inquiry sets beside its answers (§76.13–76.23). Elisa and C callers number places, askings and sources themselves |
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
 | `wayfinding.elisa` | `planner.dynamics`, `planner.waypoints`: shortest ways over predictions, ways through learned waypoints, and what is kept of the way followed |
-| `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight_into` extracts observed and censored waits. |
+| `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight` draws the lessons of a log (`PageLessons` in `public/memory/lessons.elisa`), and `memory.hindsight_into` writes those of a packed trace. |
 | `old_stores.elisa` | `memory.legacy`: imports memory stores of the earlier format, SQLite databases of versions 1 to 4. It alone links with the system SQLite library, and is built only by name |
 | `acting.elisa` | `planner.agency`, `planner.wanting`, `planner.asked`, `planner.looking`: goals weighed by moves seen, finite-horizon worths, meaningful choice, floors with their price, and where to look. A world's functions are asked once for each question |
 | `adaptive.elisa` | `planner.horizon.AdaptivePlanner`: horizon selection, contingent search, audits and closed-loop simulation |
@@ -4161,7 +4172,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
 | `digests.elisa` | `cache`: SHA-256 of a value by its content (§28.5) |
 | `foresight.elisa` | `planner.branching.Branching`: plans that branch on what is seen, over beliefs that the kernel holds |
-| `forecasting.elisa` | `planner.foretelling.ForecastBatch`, a handle of `SealedForecasts` in `public/beliefs/sealed_forecasts.elisa`: sealed fixed-share scoring for complete episodes |
+| `forecasting.elisa` | `planner.foretelling.Foretelling`, a handle of `Foretelling` in `public/beliefs/foretelling.elisa`: models scored on what they foretold of one action after another. `ForecastBatch`, a handle of `SealedForecasts` in `public/beliefs/sealed_forecasts.elisa`: sealed fixed-share scoring for complete episodes |
 | `causal.elisa` | `evidence.causes.CausalBatch`: finite observational, interventional and counterfactual inference |
 | `planner.elisa` | `planner.route_planner.RoutePlanner`: shallow, stable, cheapest and undominated routes, one at a time or in batches, gaps, connectors, calls of a named module and requests that evidence allows, over a growing library; `planner.graph_witness.MapPlanner`: plans for `episodes.elisa` |
 | `planning.elisa` | `planner.inverse`: goals and preferences from observed moves; `planner.agency`: meaningful choice; `evidence.risk`: charges of routes |

@@ -4,17 +4,7 @@ go, the use of the latest ones is recalled, so a page that comes back goes on fr
 arrays and are used again, so a ledger takes room for the most pages it ever held and no more.
 """
 include "./pool.elisa.inc"
-
-# How many of a page's latest reads its use recalls.
-const RecalledReads: usize = 4
-
-# A page's own past: the step it was written at, how often it was read, and its latest reads, the newest first.
-struct PageUse:
-    written: i64
-    reads: i64
-    recalled: i64
-    # `RecalledReads` of them. A Python class can only hold an array whose length is a literal.
-    last: i64[4]
+include "../public/memory/uses.elisa"
 
 # A page by its channel and step.
 struct ReadPage:
@@ -61,23 +51,6 @@ struct CacheLimits:
     spare: f64
     # Of how many pages that left the use is recalled.
     history: i64
-
-module PageUses:
-    public:
-        def written_at(step: i64) -> PageUse:
-            PageUse{written: step, reads: 0, recalled: 0, last: []}
-
-        def read_at(use: PageUse, step: i64) -> PageUse can[Abort.Panic]:
-            for place in 1..<RecalledReads |last: i64[RecalledReads] = []| -> PageUse{written: use.written, reads: use.reads + 1, recalled: use.recalled + 1 if use.recalled < RecalledReads.i64() else use.recalled, last: last}:
-                last[0] <- step
-                last[place] <- use.last[place - 1]
-
-        def read_last_at(use: PageUse, step: i64) -> bool can[Abort.Panic]:
-            use.recalled > 0 and use.last[0] == step
-
-        # The step of the latest read, or of the writing where there was none.
-        def touched(use: PageUse) -> i64 can[Abort.Panic]:
-            use.last[0] if use.recalled > 0 else use.written
 
 module PageLedgers:
     public:

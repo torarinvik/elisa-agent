@@ -102,3 +102,40 @@ def test_a_correction_session_follows_changed_readings(band_slack: float | None,
         k = int(generator.integers(9))
         rows[k], masses[k] = generator.dirichlet(np.full(4, 0.5)), generator.dirichlet(np.ones(3))
         versions[k] += 1
+
+
+@pytest.mark.parametrize("decode", [False, True])
+def test_what_a_caller_raises_comes_through_and_leaves_no_account_behind(decode: bool) -> None:
+    subject = evaluator(decode=decode)
+    rows = readings(["add", "one", "two"], 0.1)
+    masses = prefix.arity_masses(rows, TERMS)
+    failing: list[str] = []
+
+    def fails_at(place: str) -> None:
+        if place in failing:
+            raise KeyError(place)
+
+    def risk(position: int, decision: object) -> float:
+        fails_at("risk")
+        return 0.01
+
+    def chances(position: int, decision: object) -> torch.Tensor:
+        fails_at("chances")
+        return torch.tensor(masses[position])
+
+    distribution = Distribution(chances, lambda position: 0)
+    expected = subject.certificate(rows, risk, distribution)
+    for place in ("risk", "chances") if decode else ("risk",):
+        state = CorrectionState()
+        failing[:] = [place]
+        with pytest.raises(KeyError, match=place):
+            subject.certificate(rows, risk, distribution, state)
+        failing.clear()
+        assert subject.certificate(rows, risk, distribution, state) == expected
+
+    def refuses(symbol: str, children: Sequence[int]) -> int:
+        raise KeyError(symbol)
+
+    subject.semantics = refuses
+    with pytest.raises(KeyError, match="two"):
+        subject.invoke(rows)

@@ -17,7 +17,7 @@
 43 208 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 8 40 src/nca/evidence/attestations.py
-80 268 src/nca/evidence/causes.py
+60 221 src/nca/evidence/causes.py
 6 28 src/nca/evidence/experiments.py
 3 16 src/nca/evidence/explanations.py
 3 19 src/nca/evidence/grouped.py
@@ -73,7 +73,7 @@
 7 37 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py
 20 148 src/nca/memory/indexed_records.py
-8 30 src/nca/memory/keeping.py
+8 29 src/nca/memory/keeping.py
 3 16 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
 6 57 src/nca/memory/replay.py
@@ -88,7 +88,7 @@
 2 8 src/nca/planner/__init__.py
 2 19 src/nca/planner/agency.py
 10 50 src/nca/planner/branching.py
-10 60 src/nca/planner/foretelling.py
+10 45 src/nca/planner/foretelling.py
 7 38 src/nca/planner/gaps.py
 6 49 src/nca/planner/graph_witness.py
 14 50 src/nca/planner/horizon.py
@@ -98,7 +98,7 @@
 29 125 src/nca/planner/route_planner.py
 4 31 src/nca/planner/terms.py
 6 40 src/nca/planner/wanting.py
-33 266 src/nca/prefix/__init__.py
+5 28 src/nca/prefix/__init__.py
 11 29 src/nca/prefix/vocabulary.py
 3 17 src/nca/priors/__init__.py
 4 35 src/nca/priors/decoding.py
@@ -130,6 +130,6 @@
 2 21 src/nca/runtime/process.py
 9 121 src/nca/runtime/slots.py
 34 147 src/nca/selective.py
-2 7 src/nca/shares.py
+1 5 src/nca/shares.py
 2 23 src/nca/thinking.py
 1 11 src/nca/workspace.py

@@ -1,0 +1,61 @@
+"""
+Answers whose chance of being wrong stays below a target, for programs written in Elisa (THEORY §16, §20, §22).
+
+An answer rests on readings of the elements of a value. Each reader has a ladder of experts, cheapest first, and only readings
+that can change the answer are made. While the charges of the readings exceed the target, one element is read by the next expert
+of its ladder; an answer whose target no reading can meet is `abstained`.
+
+The program handles two effects. By `SelectionHost` it says which elements a value has, what the answer reads of each and which
+decision a reading serves. By `RefinementHost` it asks the experts, and may charge the readings by an account of its own, tell a
+floor, stop early or score what to read next.
+
+    can SelectionHost with World():
+        selection: Selection = get SelectiveAnswers::chosen(readers) else return nothing_to_read()
+        places: darray[LadderPlace] = SelectiveAnswers::ladders_of(&selection, ladders[:])
+        can RefinementHost with Readers(&selection):
+            refinement: Refinement = try SelectiveAnswers::solve(&selection, places[:], rungs[:], costs[:], targets[:], rule)
+
+What the answer is, the program computes from the `chances` that it rests on.
+"""
+include "../internal/refinement.elisa"
+
+module SelectiveAnswers:
+    public:
+        # A rung whose expert is read as it speaks, and one that is calibrated by what its expert said of cases whose classes
+        # are known.
+        def uncalibrated() -> RungState can[Memory.Allocate]:
+            Rungs::empty()
+
+        def calibrated(observed: HeldOut) -> RungState error[RungError] can[Memory.Allocate, Abort.Panic]:
+            rung: mutable RungState = try Rungs::observing(observed)
+            if observed.labels.len > 0:
+                try Rungs::fit_whole(&rung)
+            rung
+
+        # What is read of the first candidate of which the answer reads anything, or null where there is none.
+        def chosen(readers: i64) -> Selection? can[SelectionHost, Memory.Allocate, Abort.Panic]:
+            requires readers > 0
+            Selective::chosen(readers)
+
+        # The ladder of each reading, where reader r climbs `ladders[r]`.
+        def ladders_of(selection: Selection&, ladders: view[LadderPlace]) -> darray[LadderPlace] can[Memory.Allocate, Abort.Panic]:
+            requires ladders.len.i64() == selection.readers
+            Selective::ladders_of(selection, ladders)
+
+        # One answer for each target, from one path of refinement. `rungs` and `costs` are those of all ladders.
+        def solve(selection: Selection&, ladders: view[LadderPlace], rungs: mutable view[RungState], costs: view[f64], targets: view[f64], rule: RefinementRule) -> Refinement error[RefinementError, ClimbError, RungError] can[RefinementHost, Memory.Allocate, Memory.Release, Abort.Panic]:
+            try Selective::solve(selection, ladders, rungs, costs, targets, rule)
+
+        # One answer for each stopping policy of the program at the same target.
+        def solve_until(selection: Selection&, ladders: view[LadderPlace], rungs: mutable view[RungState], costs: view[f64], target: f64, policies: usize, rule: RefinementRule) -> Refinement error[RefinementError, ClimbError, RungError] can[RefinementHost, Memory.Allocate, Memory.Release, Abort.Panic]:
+            try Selective::solve_until(selection, ladders, rungs, costs, target, policies, rule)
+
+        # The chances of an element's classes that an answer rests on, or null where the answer does not read it.
+        def chances[@storage](selection: Selection&, refinement: Refinement& @storage, answer: usize, element: i64, reader: i64) -> view[f64]? @storage can[Abort.Panic]:
+            requires reader >= 0 and reader < selection.readers
+            Selective::chances(selection, refinement, answer, element, reader)
+
+        # For an account of the program's: the risk that an item's present reading errs about a decision, or null where its
+        # rung cannot tell.
+        def risk(seen: SeenReadings&, ladder: LadderPlace, rungs: mutable view[RungState], item: i64, decision: AskedDecision) -> f64? error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            try Refining::risk(seen, ladder, rungs, item, decision)

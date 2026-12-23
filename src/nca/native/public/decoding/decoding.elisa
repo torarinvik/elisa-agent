@@ -9,7 +9,7 @@ no sequence that counts has any weight. `TermReading` reads classes, each of one
 Weights that lose precision when they are summed as they are get summed once more with what each row has in common taken off.
 Where that is not enough, a call refuses with a `DecodingError` rather than answer what it cannot vouch for.
 """
-include "./internal/decoding.elisa"
+include "../internal/decoding.elisa"
 
 module TermDecoding:
     private:

@@ -14,9 +14,9 @@ mean.
 from __future__ import annotations
 
 import copy
-import math
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -24,11 +24,10 @@ import numpy as np
 import torch
 
 from nca.abi import Manifest
-from nca.decoding import Banded, CertifiedSplit, Split, decode, parse
-from nca.ladder import Decision, _lower_sum, allocate_risk
-from nca.partition import PartitionCursor
-from nca.priors import ArityPrior, _kernel, format_prior, format_sequence_risk, risk_from_partition
-from nca.shares import _combine_shares, _detection_floors, _markov_shares, _pair_shares
+from nca.decoding import parse
+from nca.ladder import Decision, _lower_values
+from nca.ladder.engine import _above
+from nca.priors import ArityPrior, _kernel, _native_refusal
 
 Semantics = Callable[[str, Sequence[Any]], Any]
 """The value of a node labeled with a symbol, given its children's values."""
@@ -40,100 +39,30 @@ children, the weight ``full[k]`` of evaluating symbol ``k`` and the weight
 ``shape[k]`` of skipping it (``NCA.bestCert``)."""
 
 
-def _changed_rows(current: np.ndarray, previous: np.ndarray) -> tuple[int, ...]:
-    """Find changed rows without materializing a full comparison matrix."""
-    if not current.size:
-        return ()
-    out = np.empty(len(current), dtype=np.int64)
-    count = _kernel().changed_rows(np.ascontiguousarray(current, dtype=np.float64).ravel(),
-                                   np.ascontiguousarray(previous, dtype=np.float64).ravel(), out, current.shape[1])
-    if count < 0:
-        raise ValueError("rows to compare must have one shape")
-    return tuple(out[:count].tolist())
-
-
 DETECTION = ("none", "markov", "pairs")
 
 
 @dataclass
 class CorrectionState:
-    """Per-solve cursor and priorities; never shared between terms."""
+    """What the kernel keeps for one solve; never shared between terms."""
 
-    length: int | None = None
-    evaluator: PrefixEvaluator | None = None
-    decoder_config: tuple[bool, float | None, bool] | None = None
-    answer_band: CertifiedSplit | None = None
-    answer_band_result: Banded | None = None
-    answer_cursor: Split | None = None
-    answer_readings: np.ndarray | None = None
-    answer_arities: tuple[int, ...] | None = None
-    cursor: Split | CertifiedSplit | None = None
-    normalizer_valid: bool = False
-    risk_band: CertifiedSplit | None = None
-    prior_log_probs: np.ndarray | None = None
-    priorities: list[float] | None = None
-    priorities_prior: ArityPrior | None = None
-    steps: int = 0
-    changed: tuple[int, ...] = ()
-    revisions: tuple[int, ...] | None = None
-    distribution_source: object | None = None
-    risk_source: object | None = None
-    within: dict[tuple[int, int], float] = field(default_factory=dict)
-    risk_prior: ArityPrior | None = None
-    risk_arities: tuple[int, ...] | None = None
-    risk_value: float | None = None
-    partition_cursor: PartitionCursor | None = None
+    kept: Any = None
+    opened_for: tuple[Any, ...] = ()
+    chances: object = None
+    risks: object = None
 
-    def ensure_length(self, length: int, evaluator: PrefixEvaluator) -> None:
-        config = evaluator.decode, evaluator.band_slack, evaluator.prior is not None
-        if self.length is not None and (self.length != length or self.evaluator is not evaluator
-                                        or self.decoder_config != config):
-            self.answer_band = None
-            self.answer_band_result = None
-            self.answer_cursor = None
-            self.answer_readings = None
-            self.answer_arities = None
-            self.cursor = None
-            self.normalizer_valid = False
-            self.risk_band = None
-            self.prior_log_probs = None
-            self.priorities = None
-            self.priorities_prior = None
-            self.steps = 0
-            self.changed = ()
-            self.revisions = None
-            self.distribution_source = None
-            self.risk_source = None
-            self.within.clear()
-            self.risk_prior = None
-            self.risk_arities = None
-            self.risk_value = None
-            self.partition_cursor = None
-        self.length = length
-        self.evaluator = evaluator
-        self.decoder_config = config
+    def evaluation(self, evaluator: PrefixEvaluator, prior: ArityPrior | None) -> Any:
+        """The kernel's evaluation, a new one for another evaluator, setting or prior."""
+        wanted = evaluator, prior, evaluator.settings
+        if self.kept is None or any(old is not new for old, new in zip(self.opened_for[:2], wanted)) or self.opened_for[2] != wanted[2]:
+            self.kept, self.opened_for, self.chances, self.risks = evaluator.opened(prior), wanted, None, None
+        return self.kept
 
-    def cached_risk(self, prior: ArityPrior | None, arities: Sequence[int],
-                    calculate: Callable[[], float | None]) -> float | None:
-        selected = tuple(arities)
-        if self.risk_value is not None and self.risk_prior is prior and self.risk_arities == selected:
-            return self.risk_value
-        value = calculate()
-        self.risk_prior, self.risk_arities, self.risk_value = prior, selected, value
-        return value
-
-    def partition_risk(self, prior: ArityPrior, rows: np.ndarray,
-                       arities: Sequence[int]) -> float | None:
-        if self.partition_cursor is None or self.partition_cursor.prior is not prior:
-            self.partition_cursor = PartitionCursor(prior)
-        chosen, other = self.partition_cursor.partition(rows, tuple(arities))
-        return None if chosen == -math.inf and other == -math.inf else risk_from_partition(chosen, other)
-
-    def format_risk(self, order: tuple[int, ...], rows: np.ndarray, arities: Sequence[int]) -> float | None:
-        """The chance that ``arities`` are wrong among all terms, kept between steps for arities 0, 1 and 2."""
-        if order == (0, 1, 2):
-            return self.partition_risk(format_prior(len(rows)), rows, arities)
-        return format_sequence_risk(rows, order, arities)
+    def heed(self, chances: object, risks: object) -> None:
+        """Have the kernel ask again for what comes from elsewhere now."""
+        if self.chances is not chances or self.risks is not risks:
+            _kernel().evaluation_forget(self.kept, self.chances is not chances)
+            self.chances, self.risks = chances, risks
 
 
 class PrefixEvaluator:
@@ -206,12 +135,6 @@ class PrefixEvaluator:
             raise ValueError("evaluator prior must use the vocabulary's arity order")
         return prior
 
-    def _evaluated(self, symbols: Sequence[str], children: Sequence[Sequence[int]],
-                   full: Sequence[float], shape: Sequence[float]) -> set[int]:
-        if self.short_circuit and self.evaluates is not None:
-            return self.evaluates(symbols, children, full, shape)
-        return set(range(len(symbols)))
-
     def solve_session(self) -> PrefixEvaluator:
         """Keep one prior per length for an entire selective solve."""
         if self.prior is None:
@@ -220,276 +143,51 @@ class PrefixEvaluator:
         session.prior = lru_cache(maxsize=None)(self.prior)
         return session
 
+    @property
+    def settings(self) -> tuple[bool, int, bool, float]:
+        """What the kernel is told of this evaluator."""
+        return (self.decode, DETECTION.index(self.detection), self.short_circuit and self.evaluates is not None,
+                self.band_slack or 0.0)
+
+    def opened(self, prior: ArityPrior | None) -> Any:
+        """A new evaluation of the kernel."""
+        decode, detection, selective, slack = self.settings
+        if prior is not None:
+            return _kernel().open_weighed_evaluation(self.vocabulary.class_arities, *prior._tables(), selective)
+        return _kernel().open_evaluation(self.vocabulary.class_arities, decode, detection, selective, slack)
+
+    def _scores(self, readings: Sequence[Sequence[float]]) -> tuple[np.ndarray, np.ndarray]:
+        """The readings as the kernel takes them, and the weights that rank their classes, if any do."""
+        scores, ranks = np.asarray(readings, dtype=np.float64), _ranks(readings)
+        if scores.shape != (len(readings), len(self.vocabulary.symbols)) or (ranks is not None and ranks.shape != scores.shape):
+            raise ValueError("each reading needs one weight for each symbol")
+        return np.ascontiguousarray(scores).reshape(-1), np.empty(0) if ranks is None else ranks.reshape(-1)
+
     def symbols(self, readings: Sequence[Sequence[float]],
                 state: CorrectionState | None = None, *,
                 _prior: ArityPrior | None = None) -> list[str]:
         """The symbols read: each one's most probable class, or, when decoding,
         the most probable class within its decoded arity group."""
-        vocabulary = self.vocabulary
-        if state is not None:
-            state.ensure_length(len(readings), self)
-        if not self.decode:
-            return most_likely(readings, vocabulary)
-        if state is None or self.prior is not None:
-            prior = (None if self.prior is None else
-                     _prior if _prior is not None else self._arity_prior(len(readings)))
-            if self.prior is None or prior is not None:
-                classes = _read_at_once(readings, vocabulary, prior)
-                if classes is not None:
-                    return [vocabulary.symbols[c] for c in classes] or most_likely(readings, vocabulary)
-            masses = arity_masses(readings, vocabulary)
-            with np.errstate(divide="ignore"):
-                if self.prior is None:
-                    decoded = decode(np.log(masses), vocabulary.order)
-                    arities = None if decoded is None else decoded.arities
-                else:
-                    arities = None if prior is None else prior.best(np.log(masses))
-            if arities is None:
-                return most_likely(readings, vocabulary)
-            if state is not None:
-                state.answer_readings = np.asarray(readings, dtype=np.float64).copy()
-        elif self.band_slack is not None:
-            selected = self._banded_arities(readings, state)
-            if selected is None:
-                return most_likely(readings, vocabulary)
-            arities = selected
-        else:
-            current = np.asarray(readings, dtype=np.float64)
-            changed = (() if state.answer_readings is None else
-                       _changed_rows(current, state.answer_readings))
-            if state.answer_cursor is None:
-                masses = arity_masses(readings, vocabulary)
-                with np.errstate(divide="ignore"):
-                    state.answer_cursor = Split(np.log(masses), vocabulary.order)
-            if state.answer_arities is None or len(changed):
-                state.answer_arities = None
-                anchor = 0
-                scored = None
-                for k in changed:
-                    anchor = int(k)
-                    row = arity_masses([readings[k]], vocabulary)[0]
-                    with np.errstate(divide="ignore"):
-                        scored = state.answer_cursor.climb(anchor, np.log(row))
-                state.answer_readings = current.copy()
-                log_z, _ = (scored if scored is not None else
-                            state.answer_cursor.scores(anchor, state.answer_cursor.log_probs[anchor]))
-                if not math.isfinite(log_z):
-                    return most_likely(readings, vocabulary)
-                _, state.answer_arities = state.answer_cursor.best(anchor)
-            arities = state.answer_arities
-        symbols = vocabulary.symbols
-        ranks = _ranks(readings)
-        scores = (ranks if ranks is not None else state.answer_readings if state is not None else
-                  np.asarray(readings, dtype=np.float64))
-        assert scores is not None
-        chosen = _kernel().grouped_argmax(scores.reshape(-1), vocabulary.class_arities, np.asarray(arities, dtype=np.int64))
-        return [symbols[c] for c in chosen]
-
-    def _banded_arities(self, readings: Sequence[Sequence[float]],
-                        state: CorrectionState) -> tuple[int, ...] | None:
-        vocabulary = self.vocabulary
-        current = np.asarray(readings, dtype=np.float64)
-        changed = (() if state.answer_readings is None else
-                   _changed_rows(current, state.answer_readings))
-        if state.answer_band is None:
-            masses = arity_masses(readings, vocabulary)
-            totals = masses.sum(axis=1, keepdims=True)
-            if np.any(totals <= 0):
-                return None
-            with np.errstate(divide="ignore"):
-                weights = np.log(masses / totals)
-            assert self.band_slack is not None
-            state.answer_band = CertifiedSplit(weights, vocabulary.order, self.band_slack)
-            state.answer_band_result = state.answer_band.result()
-        else:
-            for k in changed:
-                row = arity_masses([readings[k]], vocabulary)[0]
-                total = row.sum()
-                if total <= 0:
-                    state.answer_band = None
-                    state.answer_band_result = None
-                    return None
-                with np.errstate(divide="ignore"):
-                    state.answer_band_result = state.answer_band.climb(int(k), np.log(row / total))
-        state.answer_readings = current.copy()
-        result = state.answer_band_result
-        return None if result is None else result.arities
+        if self.prior is not None and _prior is None:
+            _prior = self._arity_prior(len(readings))
+        if not len(readings) or (self.prior is not None and _prior is None):
+            return most_likely(readings, self.vocabulary)
+        evaluation = (state or CorrectionState()).evaluation(self, _prior)
+        with _refusals():
+            return [self.vocabulary.symbols[c] for c in _kernel().evaluation_read(evaluation, *self._scores(readings))]
 
     def invoke(self, readings: Sequence[Sequence[float]]) -> Any:
         prior = self._arity_prior(len(readings))
-        if self.prior is not None and prior is None:
+        if not len(readings) or (self.prior is not None and prior is None):
             return None
-        symbols = self.symbols(readings, _prior=prior)
-        arities = [self.vocabulary.arity(s) for s in symbols]
-        if prior is not None and not math.isfinite(prior.log_weight(arities)):
-            return None
-        children = parse(arities)
-        if children is None:
-            return None
-        values: list[Any] = [None] * len(symbols)
-        for k in reversed(range(len(symbols))):
-            values[k] = self.semantics(symbols[k], [values[c] for c in children[k]])
+        values: list[Any] = [None] * len(readings)
+
+        def value(position: int, symbol: int, children: list[int]) -> None:
+            values[position] = self.semantics(self.vocabulary.symbols[symbol], [values[c] for c in children])
+
+        with _refusals():
+            _kernel().evaluation_valued(self.opened(prior), *self._scores(readings), value)
         return values[0]
-
-    def corrected(self, symbols: Sequence[str], children: Sequence[Sequence[int]],
-                  risk: Callable[[int, Decision], float],
-                  distribution: Callable[[int, Decision], torch.Tensor],
-                  state: CorrectionState | None = None,
-                  *, _prior: ArityPrior | None = None,
-                  ) -> dict[int, float] | None:
-        """The correction account (§21.5–21.6) of the decoded ``symbols``."""
-        vocabulary = self.vocabulary
-        order, decision = vocabulary.order, vocabulary.decision
-        n = len(symbols)
-        if self.band_slack is not None and state is None:
-            state = CorrectionState()
-        if state is not None:
-            state.ensure_length(n, self)
-        revision = getattr(distribution, "revision", None)
-        source = getattr(distribution, "source", distribution)
-        versions = tuple(revision(k) for k in range(n)) if revision is not None else None
-        if (state is None or versions is None or state.distribution_source is not source
-                or state.revisions is None or len(state.revisions) != n):
-            invalidated = tuple(range(n))
-        else:
-            invalidated = tuple(k for k, (current, previous) in enumerate(
-                zip(versions, state.revisions, strict=True)) if current != previous)
-        cached = None
-        if state is not None:
-            if invalidated:
-                state.risk_value = None
-            risk_source = getattr(risk, "source", risk)
-            if state.risk_source is not risk_source:
-                state.within.clear()
-                state.risk_source = risk_source
-            if self.prior is not None:
-                cached = state.prior_log_probs
-            elif state.cursor is not None:
-                cached = state.cursor.log_probs
-        log_lookup = getattr(distribution, "log", None)
-        def log_row(k: int) -> torch.Tensor:
-            if log_lookup is not None:
-                return torch.as_tensor(log_lookup(k, decision)).double()
-            return torch.as_tensor(distribution(k, decision)).double().log()
-
-        if cached is None or (self.prior is not None and versions is None):
-            log_probs = torch.stack([log_row(k) for k in range(n)]).cpu().numpy()
-        else:
-            log_probs = cached.copy() if invalidated else cached
-            for k in invalidated:
-                log_probs[k] = log_row(k).cpu().numpy()
-        if self.band_slack is not None:
-            # Row factors cancel from both the selected weight and normalizer.
-            for k in invalidated:
-                total = np.logaddexp.reduce(log_probs[k])
-                if not math.isfinite(total):
-                    return None
-                log_probs[k] -= total
-        if state is not None:
-            if self.prior is not None:
-                state.prior_log_probs = log_probs
-            state.revisions = versions
-            state.distribution_source = source
-            for k in invalidated:
-                for a in order:
-                    state.within.pop((k, a), None)
-        arities = [vocabulary.arity(s) for s in symbols]
-        if state is None:
-            prior = (None if self.prior is None else
-                     _prior if _prior is not None else self._arity_prior(n))
-            if self.prior is not None and prior is None:
-                return None
-            shares = _account_at_once(log_probs, order, prior, arities)
-            if shares is None:
-                posterior = decode(log_probs, order) if prior is None else prior.decode(log_probs)
-                if posterior is None:
-                    return None
-                shares = allocate_risk(posterior.risk(log_probs, order, arities),
-                                       [max(0.0, 1.0 - posterior.marginals[k, order.index(a)])
-                                        for k, a in enumerate(arities)])
-            if not shares:
-                return None
-        elif self.prior is not None:
-            prior = _prior if _prior is not None else self._arity_prior(n)
-            if prior is None:
-                return None
-            state.steps += len(invalidated)
-            if (state.priorities is None or state.priorities_prior is not prior
-                    or state.steps >= math.isqrt(n)):
-                posterior = prior.decode(log_probs)
-                if posterior is None:
-                    return None
-                state.priorities = [max(0.0, 1.0 - posterior.marginals[k, order.index(a)])
-                                    for k, a in enumerate(arities)]
-                state.priorities_prior = prior
-                state.steps = 0
-            def calculate_prior_risk() -> float | None:
-                return state.partition_risk(prior, log_probs, arities)
-            sequence_risk = state.cached_risk(prior, arities, calculate_prior_risk)
-            if sequence_risk is None:
-                return None
-            priorities = state.priorities
-        else:
-            if state.cursor is None:
-                if self.band_slack is None:
-                    state.cursor = Split(log_probs, order)
-                else:
-                    state.cursor = state.risk_band = CertifiedSplit(log_probs, order, self.band_slack)
-            state.changed = _changed_rows(state.cursor.log_probs, log_probs)
-            if state.risk_band is not None:
-                for k in state.changed:
-                    if state.risk_band.climb_normalizer(k, log_probs[k]) is None:
-                        return None
-                if (not state.changed and state.risk_band.log_upper is None
-                        and state.risk_band.normalizer() is None):
-                    return None
-                sequence_risk = state.risk_band.sequence_risk(arities)
-                if sequence_risk == 0.0:
-                    recovered = state.format_risk(order, log_probs, arities)
-                    if recovered is None:
-                        return None
-                    sequence_risk = recovered
-            else:
-                scored = None
-                assert isinstance(state.cursor, Split)
-                if state.changed:
-                    state.normalizer_valid = False
-                for k in state.changed:
-                    scored = state.cursor.climb(k, log_probs[k])
-                if not state.normalizer_valid:
-                    anchor = state.changed[-1] if state.changed else 0
-                    log_z, _ = (scored if scored is not None else
-                                state.cursor.scores(anchor, log_probs[anchor]))
-                    if not math.isfinite(log_z):
-                        # The linear cursor can lose every accepted path to underflow.
-                        return self.corrected(symbols, children, risk, distribution, None,
-                                              _prior=_prior)
-                    state.normalizer_valid = True
-                sequence_risk = state.cached_risk(
-                    None, arities, lambda: state.format_risk(order, log_probs, arities))
-                if sequence_risk is None:
-                    return None
-            if state.priorities is None or state.steps >= math.isqrt(n):
-                posterior = decode(log_probs, order)
-                if posterior is None:
-                    return None
-                state.priorities = [max(0.0, 1.0 - posterior.marginals[k, order.index(a)])
-                                    for k, a in enumerate(arities)]
-                state.steps = 0
-            priorities = state.priorities
-            state.steps += len(state.changed)
-        if state is not None:
-            shares = allocate_risk(sequence_risk, priorities)
-        if state is None:
-            within = [risk(k, vocabulary.group(a)) for k, a in enumerate(arities)]
-        else:
-            for k, a in enumerate(arities):
-                if (k, a) not in state.within:
-                    state.within[k, a] = risk(k, vocabulary.group(a))
-            within = [state.within[k, a] for k, a in enumerate(arities)]
-        kept = self._evaluated(symbols, children, within, [0.0] * n)
-        combined = _combine_shares(shares, [within[k] if k in kept else 0.0 for k in range(n)])
-        return dict(enumerate(combined))
 
     def certificate_session(self) -> Callable[..., dict[int, float] | None]:
         """Create certificate state owned by one solve, including its cursor."""
@@ -503,62 +201,72 @@ class PrefixEvaluator:
 
         return account
 
+    def _risk(self, risk: Callable[[int, Decision], float], rounded: Callable[[Any], float]) -> Callable[[int, int], float]:
+        """The risk function by the kernel's numbers of decisions."""
+        decision = self.vocabulary.decision
+        return lambda position, number: rounded(risk(position, None if number == -2 else decision if number == -1 else decision[number]))
+
+    def _rests_on(self, classes: list[int], weights: list[float], left_out: list[float]) -> tuple[int, ...]:
+        assert self.evaluates is not None
+        children = parse([self.vocabulary.arities[c] for c in classes])
+        assert children is not None
+        return tuple(self.evaluates([self.vocabulary.symbols[c] for c in classes], children, weights, left_out))
+
     def certificate(self, readings: Sequence[Sequence[float]],
                     risk: Callable[[int, Decision], float],
                     distribution: Callable[[int, Decision], torch.Tensor],
                     state: CorrectionState | None = None,
                     ) -> dict[int, float] | None:
-        vocabulary = self.vocabulary
+        """What each symbol is charged of the bound on the value's error, or ``None`` if the readings
+        spell no term, no term has any weight, or the prior has nothing for this length."""
         prior = self._arity_prior(len(readings))
-        if self.prior is not None and prior is None:
+        if not len(readings) or (self.prior is not None and prior is None):
             return None
-        symbols = self.symbols(readings, state, _prior=prior)
-        children = parse([vocabulary.arity(s) for s in symbols])
-        if children is None:
-            return None
-        n = len(symbols)
-        if self.decode:
-            return self.corrected(symbols, children, risk, distribution, state, _prior=prior)
-        arity = [risk(k, vocabulary.decision) for k in range(n)]
-        if self.detection == "none":
-            full = [risk(k, None) for k in range(n)]
-            kept = self._evaluated(symbols, children, full, arity)
-            return {k: full[k] if k in kept else arity[k] for k in range(n)}
-        within = [risk(k, vocabulary.group(vocabulary.arity(s))) for k, s in enumerate(symbols)]
-        kept = self._evaluated(symbols, children, within, [0.0] * n)
-        shares = _markov_shares(arity)
-        if self.detection == "pairs":
-            pairs = _pair_shares(arity)
-            if sum(pairs) < sum(shares):
-                shares = pairs
-        combined = _combine_shares(shares, [within[k] if k in kept else 0.0 for k in range(n)])
-        return dict(enumerate(combined))
+        state = state or CorrectionState()
+        evaluation = state.evaluation(self, prior)
+        state.heed(getattr(distribution, "source", distribution), getattr(risk, "source", risk))
+        host = (*_chances(distribution, self.vocabulary.decision), self._risk(risk, _above), self._rests_on)
+        charges = np.empty(len(readings))
+        with _refusals():
+            found = _kernel().evaluation_account(evaluation, *self._scores(readings), host, charges)
+        return dict(enumerate(charges.tolist())) if found else None
 
     def floor(self, readings: Sequence[Sequence[float]], risk: Callable[[int, Decision], float],
               fixed: frozenset[int]) -> float:
-        decision = self.vocabulary.decision
-        if self.decode:
-            return 0.0
-        if self.detection == "none":
-            if not self.short_circuit or self.evaluates is None:
-                return _lower_sum([risk(k, None) for k in fixed])
-            # A symbol is charged its full or its arity risk; under separately
-            # fitted temperatures either may be the smaller (§18.3).
-            return _lower_sum([min(risk(k, None), risk(k, decision)) for k in fixed])
-        arity = [risk(k, decision) for k in fixed]
-        markov, pairs = _detection_floors(arity)
-        if self.detection == "markov":
-            return markov
-        return min(markov, pairs)
+        """The least that ``certificate`` can still charge while the readings in ``fixed`` stay as they are."""
+        evaluation = _kernel().open_evaluation(self.vocabulary.class_arities, *self.settings)
+        host = None, None, self._risk(risk, lambda value: _lower_values([value])[0])
+        with _refusals():
+            return float(_kernel().evaluation_floor(evaluation, np.fromiter(fixed, dtype=np.int64, count=len(fixed)), host))
+
+
+def _chances(distribution: Callable[[int, Decision], torch.Tensor],
+             decision: Decision) -> tuple[Callable[[int, int], int], Callable[[int, int], tuple[float, ...]]]:
+    """Each position's revision, -1 where there is none, and the logarithms of its arities' chances."""
+    revision, log = getattr(distribution, "revision", None), getattr(distribution, "log", None)
+
+    def chances(position: int, _: int) -> tuple[float, ...]:
+        if log is not None:
+            return tuple(torch.as_tensor(log(position, decision)).double().tolist())
+        return tuple(torch.as_tensor(distribution(position, decision)).double().log().tolist())
+
+    return (lambda position, _: -1 if revision is None else revision(position)), chances
+
+
+@contextmanager
+def _refusals() -> Iterator[None]:
+    """Raise what the kernel refuses as a ``ValueError``."""
+    try:
+        yield
+    except _kernel().DecodingError as error:
+        raise _native_refusal(error, "format decoding", Malformed="readings and chances must be weights, none of them NaN") from None
+    except _kernel().TermHostError:
+        raise ValueError("each position needs one chance for each arity, and an account one of its own positions") from None
+
 
 from nca.prefix.vocabulary import (
     RankedVocabulary as RankedVocabulary,
     _ranks as _ranks,
     most_likely as most_likely,
     arity_masses as arity_masses,
-)
-
-from nca.prefix.whole import (
-    _account_at_once as _account_at_once,
-    _read_at_once as _read_at_once,
 )
