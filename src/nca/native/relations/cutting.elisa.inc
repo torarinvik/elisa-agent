@@ -1,0 +1,129 @@
+"""
+Every way to cut some slots into lines of one length, with one slot the last of its line (THEORY §60.9).
+
+The slots that stand before the last are chosen first, then the others of the line of the first slot left, and so on: each
+choice in the order of the slots, the last changing fastest. Then the slots of every line are put in each order.
+"""
+include "./joining.elisa.inc"
+
+struct Cutting:
+    memory: owned region
+    slots: i64
+    long: i64
+    lines: i64
+    # What each choice takes of the slots left to it: the places of `long` - 1 of them.
+    chosen: mutable darray[i64] @memory
+    # The order of the slots of each line.
+    order: mutable darray[i64] @memory
+    # The cut in hand: the lines one after another as they were chosen, and then the slots before the last.
+    cut: mutable darray[i64] @memory
+    # Whether the first cut was given, and whether none is left.
+    begun: mutable bool
+    ended: mutable bool
+
+module Cuts:
+    private:
+        # How many slots a choice may take of. The first slot left to a line is in it anyway.
+        def offered(cutting: Cutting&, choice: i64) -> i64:
+            cutting.slots if choice == 0 else cutting.slots - (cutting.long - 1) - (choice - 1) * cutting.long - 1
+
+        # Puts a choice at the first there is.
+        def begin(cutting: mutable Cutting&, choice: i64) -> void can[Abort.Panic]:
+            for place in 0..<cutting.long - 1 |cutting|:
+                cutting.chosen[choice * (cutting.long - 1) + place] <- place
+
+        # Lets a choice take slots that follow on each other from a place on.
+        def counted_on(cutting: mutable Cutting&, at: i64, count: i64, first: i64) -> bool can[Abort.Panic]:
+            for after in 0..<count |cutting| -> true:
+                cutting.chosen[at + after] <- first + after
+
+        # Steps a choice to the next, or says that there is none.
+        def stepped(cutting: mutable Cutting&, choice: i64) -> bool can[Abort.Panic]:
+            size: i64 = cutting.long - 1
+            for back in 0..<size |cutting| -> false:
+                at: i64 = choice * size + size - 1 - back
+                continue if cutting.chosen[at] + 1 + back >= offered(cutting, choice)
+                return counted_on(cutting, at, back + 1, cutting.chosen[at] + 1)
+
+        # Steps to the next order of the slots of a line, or puts them back in their first order and says that it was the last.
+        def turned(cutting: mutable Cutting&, line: i64) -> bool can[Abort.Panic]:
+            start: i64 = line * cutting.long
+            falling: i64 =
+                while at > 0 and cutting.order[start + at - 1] > cutting.order[start + at] |at: i64 = cutting.long - 1| -> at:
+                    at <- at - 1
+            if falling > 0:
+                other: i64 =
+                    while cutting.order[start + at] < cutting.order[start + falling - 1] |at: i64 = cutting.long - 1| -> at:
+                        at <- at - 1
+                exchange(cutting, start + falling - 1, start + other)
+            for step in 0..<(cutting.long - falling) / 2 |cutting| -> falling > 0:
+                exchange(cutting, start + falling + step, start + cutting.long - 1 - step)
+
+        def exchange(cutting: mutable Cutting&, left: i64, right: i64) -> void can[Abort.Panic]:
+            held: i64 = cutting.order[left]
+            cutting.order[left] <- cutting.order[right]
+            cutting.order[right] <- held
+
+        # Puts the slots that a choice takes of those offered into the cut.
+        def put(cutting: mutable Cutting&, offered: view[i64], choice: i64, target: i64) -> void can[Abort.Panic]:
+            for place in 0..<cutting.long - 1 |cutting|:
+                cutting.cut[target + place] <- offered[cutting.chosen[choice * (cutting.long - 1) + place]]
+
+        # Takes them out of the slots left, with those before the ones offered.
+        def take_out(cutting: Cutting&, left: mutable darray[i64]&, choice: i64, before: i64) -> void can[Memory.Allocate, Abort.Panic]:
+            kept: usize =
+                for at in before..<left.count.i64() |left, kept: usize = 0, next: i64 = 0| -> kept:
+                    if next < cutting.long - 1 and cutting.chosen[choice * (cutting.long - 1) + next] == at - before:
+                        next <- next + 1
+                    else:
+                        left[kept] <- left[at]
+                        kept <- kept + 1
+            left.resize(kept)
+
+        # Lays out the cut of the choices.
+        def lay_out(cutting: mutable Cutting&) -> void can[Memory.Allocate, Abort.Panic]:
+            left: mutable darray[i64] = [slot for slot in 0..<cutting.slots]
+            _ = |cutting, left|
+                for choice in 0..<cutting.lines + 1 |cutting, left|:
+                    if choice > 0:
+                        cutting.cut[(choice - 1) * cutting.long] <- left[0]
+                    put(cutting, left[(0 if choice == 0 else 1):], choice, (cutting.lines * cutting.long if choice == 0 else (choice - 1) * cutting.long + 1))
+                    take_out(cutting, &left, choice, (0 if choice == 0 else 1))
+
+        # Goes on to the next lines: the last choice that can step does, and those after it begin anew.
+        def chosen_next(cutting: mutable Cutting&) -> bool can[Memory.Allocate, Abort.Panic]:
+            for back in 0..<cutting.lines + 1 |cutting| -> false:
+                if stepped(cutting, cutting.lines - back):
+                    for choice in cutting.lines - back + 1..<cutting.lines + 1 |cutting|:
+                        begin(cutting, choice)
+                    lay_out(cutting)
+                    return true
+
+    public:
+        # The cuts of so many slots, without the last, into lines of `long`.
+        def opened(slots: i64, long: i64) -> Cutting error[RelationError] can[Memory.Allocate, Abort.Panic]:
+            raise RelationError.Malformed if slots < 0 or long < 1
+            left: i64 = slots - (long - 1)
+            lines: i64 = left / long if left > 0 else 0
+            region memory(4096)
+            Cutting{
+                memory: move memory, slots: slots, long: long, lines: lines,
+                chosen: [place for _ in 0..<lines + 1 for place in 0..<long - 1], order: [place for _ in 0..<lines for place in 0..<long],
+                cut: [0 for _ in 0..<lines * long + long - 1], begun: false, ended: left < 0 or left % long != 0
+            }
+
+        # Steps to the next cut, which is then in hand, or says that there is none.
+        def next(cutting: mutable Cutting&) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if cutting.ended
+            if not cutting.begun:
+                cutting.begun <- true
+                lay_out(cutting)
+                return true
+            for back in 0..<cutting.lines |cutting|:
+                return true if turned(cutting, cutting.lines - 1 - back)
+            cutting.ended <- not chosen_next(cutting)
+            not cutting.ended
+
+        # The cut in hand: the slots of each line in their order, and then those before the last.
+        def in_hand(cutting: Cutting&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [cutting.cut[place / cutting.long * cutting.long + cutting.order[place]] if place < cutting.lines * cutting.long else cutting.cut[place] for place in 0..<cutting.cut.count.i64()]
