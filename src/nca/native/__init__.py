@@ -12,8 +12,8 @@ which uses ``elisac-stage1`` from ``PATH`` (or ``--compiler``, or
 ``ELISA_STAGE1``). Kernels include shared learning algorithms from Elisa
 Learn's Elisa sources: name their folder (``src`` of an Elisa Learn checkout
 or source distribution) with ``--learn`` or ``ELISA_LEARN_SOURCES``.
-The SQLite comparison journal is opt-in: build it separately with
-``python -m nca.native page_journal``.
+The kernel ``old_stores``, which imports memory stores of the earlier format, links with
+the system's SQLite library.
 ``NCA_NATIVE=0`` disables the kernels at run time.
 ``NCA_NATIVE=required`` requires every requested module to be a compiled
 extension. The default (``1``) permits missing kernels for reference runs.
@@ -62,7 +62,7 @@ LEARN_INTERFACES = (
     "estimation/softmax.elisa",
     "estimation/temperature.elisa",
 )
-_SQLITE_KERNELS = frozenset(Path(__file__).with_name(name).resolve() for name in ("page_journal.elisa", "old_stores.elisa"))
+_SQLITE_KERNELS = frozenset((Path(__file__).with_name("old_stores.elisa").resolve(),))
 
 
 ABI = Path(__file__).with_name("abi")
@@ -239,7 +239,7 @@ def main() -> None:
                         default=os.environ.get("ELISA_STAGE1") or shutil.which("elisac-stage1"),
                         help="the Elisa stage1 compiler (default: elisac-stage1 on PATH)")
     parser.add_argument("names", nargs="*",
-                        help="kernels by name or package path (default: all except the SQLite page_journal)")
+                        help="kernels by name or package path (default: all except old_stores, which needs SQLite)")
     parser.add_argument("--package", action="append", dest="packages",
                         help="installed package whose kernels and standalone experts to build, each expert "
                              "beside its source (repeatable; default: nca.native)")

@@ -324,7 +324,7 @@ def test_an_expert_using_the_standard_collections_links_beside_the_runtime(tmp_p
     assert [result.value(0), result.value(1)] == [b"\x01\x02\x03", b"\x09"]
 
 
-def test_sqlite_journal_requires_explicit_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_import_of_old_stores_requires_explicit_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     builds: list[list[Path]] = []
     monkeypatch.setattr(native, "build", lambda compiler, sources, learn=None: builds.append(sources))
     command = ["native", "--compiler", "/compiler"]
@@ -332,11 +332,11 @@ def test_sqlite_journal_requires_explicit_selection(monkeypatch: pytest.MonkeyPa
     native.main()
     assert any(source.stem == "indexed_pages" for source in builds[0])
     assert all("sqlite3" not in native.link_flags(source) for source in builds[0])
-    monkeypatch.setattr(sys, "argv", [*command, "page_journal"])
+    monkeypatch.setattr(sys, "argv", [*command, "old_stores"])
     native.main()
-    journal, = builds[1]
-    assert journal.stem == "page_journal"
-    assert native.link_flags(journal) == ("-l", "sqlite3")
+    old, = builds[1]
+    assert old.stem == "old_stores"
+    assert native.link_flags(old) == ("-l", "sqlite3")
 
 
 def test_residency_follows_the_loaded_kernel_and_respects_mode(monkeypatch: pytest.MonkeyPatch) -> None:

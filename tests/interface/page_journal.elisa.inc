@@ -1,7 +1,8 @@
-include "./storage/journal_layout.elisa.inc"
-include "./storage/sqlite.elisa.inc"
+# The durable pages of the earlier format, SQLite databases, which `sqlite_runner.elisa` keeps its batches in.
+include "../../src/nca/native/storage/journal_layout.elisa.inc"
+include "./sqlite.elisa.inc"
 include "std:collections.elisa"
-include "./resident_pages.elisa.inc"
+include "../../src/nca/native/resident_pages.elisa.inc"
 
 error PageJournalError:
     Database(code: i32)

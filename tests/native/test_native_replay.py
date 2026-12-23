@@ -11,13 +11,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from sqlite_store import sqlite_records
 from test_episodes import compile_object
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
 from nca.evidence import benchmark, evaluation
 from nca.memory import IndexedStore, MemoryBackend, MemoryRecord
-from nca.memory.sqlite import record_store
 from nca.objects import Attestation
 from nca.retention import replay_gate
 from nca.retention.native import NativeReplay
@@ -52,7 +52,7 @@ def store(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[MemoryBack
         indexed.create_channels(1, 1, capacity_bytes=1 << 20)
         records = indexed.records(read_effect="read", write_effect="write")
     else:
-        records = record_store(tmp_path / "memory.sqlite", capacity_bytes=1 << 20, read_effect="read",
+        records = sqlite_records(tmp_path / "memory.sqlite", capacity_bytes=1 << 20, read_effect="read",
                                write_effect="write")
     try:
         with effect_scope(frozenset({"read", "write"})), expert_scope(frozenset({"read", "write"})):

@@ -1,5 +1,4 @@
-"""Working memory in Python (§64): the one for the older SQLite stores, for which ``WorkingMemory`` makes it,
-and the reference that the kernel is compared with."""
+"""Working memory in Python (§64), which the kernel is compared with."""
 from __future__ import annotations
 
 import time
@@ -9,10 +8,8 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 from nca.memory.channels import IndexedChannels, Store
 from nca.memory.indexed import CachedPageReadResult, ChannelState, IndexedStore
-from nca.memory.journal import PageJournal
 from nca.memory.keeping import Access, Ahead, Guarded, Keeping, Key, Use
 from nca.memory.replay import ResidencyReport
-from nca.memory.store import Store as SQLiteStore
 from nca.memory.working import Codec, Entry, Paging, Scratchpad, WorkingMemory
 
 
@@ -109,7 +106,7 @@ class WorkingMemoryReference(WorkingMemory):
     keeping: Keeping | None = None
     ahead: Ahead | None = None
 
-    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | SQLiteStore | IndexedStore | None = None,
+    def __init__(self, capacities: Mapping[str, int | None], notes: int | None = 64, *, store: Store | IndexedStore | None = None,
                  codecs: Mapping[str, Codec] | None = None, resident_bytes: int | None = None,
                  resident_entries: int | None = None, log: int = 0, keeping: Keeping | None = None, ahead: Ahead | None = None,
                  spare: float = 0.0) -> None:
@@ -189,12 +186,9 @@ class WorkingMemoryReference(WorkingMemory):
         buffers exclusive to this call. Failure leaves both outputs intact.
         """
         pages, names, channels, available, entries = self._read_context(payload, resident_entries)
-        if isinstance(pages, IndexedChannels):
-            return pages.store.read_working_into(
-                pages.receipt, names, channels, points, rows, payload,
-                resident_bytes=available, resident_entries=entries, _shared=isinstance(pages, Store))
-        journal = PageJournal(pages)
-        return journal._read_working_into(self.step, names, channels, points, rows, payload, available, entries)
+        return pages.store.read_working_into(
+            pages.receipt, names, channels, points, rows, payload,
+            resident_bytes=available, resident_entries=entries, _shared=isinstance(pages, Store))
 
     def read_and_replay_into(self, points: array[int] | memoryview, rows: array[int] | memoryview,
                              payload: bytearray | memoryview, budgets: Sequence[int], *,
@@ -206,15 +200,13 @@ class WorkingMemoryReference(WorkingMemory):
         and ignores missing pages. The receipt describes the actual read.
         """
         pages, names, channels, available, entries = self._read_context(payload, resident_entries)
-        if not isinstance(pages, IndexedChannels):
-            raise ValueError("snapshot replay requires indexed working memory")
         return pages.store.read_and_replay_into(
             pages.receipt, names, channels, points, rows, payload, budgets,
             resident_bytes=available, resident_entries=entries, _shared=isinstance(pages, Store))
 
     def _read_context(
         self, payload: bytearray | memoryview, resident_entries: int,
-    ) -> tuple[IndexedChannels | SQLiteStore, tuple[str, ...], list[ChannelState], int, int]:
+    ) -> tuple[IndexedChannels, tuple[str, ...], list[ChannelState], int, int]:
         if self._pages is None or not self._codecs:
             raise ValueError("encoded reads require paged channels")
         if type(resident_entries) is not int or resident_entries < 0:
@@ -254,11 +246,8 @@ class WorkingMemoryReference(WorkingMemory):
         limits = array("q", (self.capacities[name] or 0 for name in names))
         if isinstance(self._pages, Store):
             following = self._pages.advance_encoded(names, limits, sizes, payload, expected_clock=self.step)
-        elif isinstance(self._pages, IndexedChannels):
-            following = self._pages.advance_encoded(names, limits, sizes, payload)
         else:
-            journal = PageJournal(self._pages)
-            following = journal.advance_encoded(self.step, names, limits, sizes, payload)
+            following = self._pages.advance_encoded(names, limits, sizes, payload)
         if following == self.step:
             return self.step
         return self._finish_advance(following)

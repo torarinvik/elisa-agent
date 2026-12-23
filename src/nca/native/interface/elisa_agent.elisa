@@ -289,6 +289,8 @@ module AgentInterface:
                 246: "a score is no number"
                 247: "the decision ranges over the right class of no observation"
                 248: "a record of the history is not written as its writers write"
+                249: "the file is a memory store of the earlier format, an SQLite database, and has to be imported"
+                250: "the old store does not say how many positions it has given out"
                 280: "a state, a goal, a move, a weight or a number of steps is out of range, or the world leads nowhere"
                 281: "the world could not say where a move leads or what a state is worth"
                 282: "what a move is worth is not a finite number"
