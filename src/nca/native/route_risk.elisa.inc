@@ -27,6 +27,27 @@ module RouteRisk:
                     start <- ends[row]
             raise PlanningError.InvalidGraph if consumed.usize() != inputs.len
 
+        # Nonnegative Neumaier summation matches the independent float reference.
+        # A missing dependency is infeasible even when its multiplier is zero.
+        def subtotal(previous: view[f64], inputs: view[i64], fixed: view[f64], rates: view[f64], length: f64, weighted: bool, compensated: bool) -> f64 can[Abort.Panic]:
+            requires inputs.len == fixed.len and inputs.len == rates.len
+            total, correction =
+                for vertex in inputs |index: mutable usize = 0, total: mutable f64 = 0.0, correction: mutable f64 = 0.0| -> (total, correction):
+                    value: f64 =
+                        cost: f64 = previous[vertex]
+                        return -1.0 if cost < 0.0
+                        (fixed[index] + rates[index] * length) * cost if weighted else cost
+                    index += 1
+                    prior: f64 = total
+                    total <- prior + value
+                    if compensated:
+                        correction <-
+                            if prior >= value:
+                                correction + ((prior - total) + value)
+                            else:
+                                correction + ((value - total) + prior)
+            total + correction if correction != 0.0 and correction - correction == 0.0 else total
+
         def own(source: i64, bounds: view[f64], basis: i64, values: view[f64]) -> f64 can[Abort.Panic]:
             return values[source] if source >= 0
             return 0.0 if source == -1
@@ -46,7 +67,7 @@ module RouteRisk:
                     arguments, slots =
                         split: i64 = splits[row]
                         stop: i64 = ends[row]
-                        (Planning::subtotal(values[0:row], inputs[split:stop], fixed[split:stop], rates[split:stop], length.f64(), false, compensated), Planning::subtotal(values[0:row], inputs[start:split], fixed[start:split], rates[start:split], length.f64(), true, compensated))
+                        (subtotal(values[0:row], inputs[split:stop], fixed[split:stop], rates[split:stop], length.f64(), false, compensated), subtotal(values[0:row], inputs[start:split], fixed[start:split], rates[start:split], length.f64(), true, compensated))
                     if unit < 0.0 or arguments < 0.0 or slots < 0.0:
                         -1.0
                     else:

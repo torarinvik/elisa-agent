@@ -9,8 +9,8 @@ include "./graphs.elisa.inc"
 extern fabs(x: f64) -> f64
 
 # How plans are priced: the elements a sequence has, whether slots are called as often as expected or as at worst, and
-# whether sums make good what rounding loses. `rates` has each rule's error rate, not a number where it is unknown and
-# the rule may not be used, or nothing to ask for the cheapest plan alone.
+# whether sums make good what rounding loses. `rates` has each rule's error rate, or nothing to ask for the cheapest plan
+# alone. A rule whose rate is negative or not a number has an unknown one and is not used.
 struct Pricing:
     length: i64
     expected: bool
@@ -110,7 +110,7 @@ module NodePricing:
         def with_choices(rules: RuleTable&, search: mutable RouteSearch&, graph: WayGraph&, way: i64, pricing: Pricing, charges: view[f64], frontiers: NodeFrontiers&, kept: mutable darray[PricedPlan]) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             taken: Way = graph.rows.ways[way]
             return Prices::joined(kept[:], PricedPlan{plan: taken.detail, cost: 0.0, risk: 0.0}) if taken.kind == Planner::Given
-            return kept if taken.kind >= 0 and pricing.rates[taken.kind] != pricing.rates[taken.kind]
+            return kept if taken.kind >= 0 and not (pricing.rates[taken.kind] >= 0.0)
             parts: view[i64] = Rows::row(&graph.rows.parts, way)
             return kept if any part in parts where row(frontiers, part).len == 0
             places: darray[i64] = [place.i64() for place in 0..<parts.len]

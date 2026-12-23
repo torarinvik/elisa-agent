@@ -29,9 +29,6 @@ module GoalInterface:
                 PlanningError.InvalidWorkspace: Shape
                 PlanningError.InvalidCost: Impossible
                 PlanningError.ResourceLimit: Exceeded
-                PlanningError.RequiresScope: Malformed
-                PlanningError.Unsupported: Malformed
-                PlanningError.DecisionLimit: Exceeded
 
         def written(found: view[f64], output: mutable view[f64]) -> i32 can[Abort.Panic]:
             return Shape if found.len != output.len

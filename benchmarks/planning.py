@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 from dataclasses import dataclass
 from itertools import pairwise
 
 from nca.abi import Calls, Contract, Manifest, Module, Slot
-from nca.optimize import GroundPlanner, _reference_min
+from nca.optimize import _reference_min
+from nca.planner import Plan
 
 if TYPE_CHECKING:
     from nca.planner.wanting import Watching
@@ -45,50 +46,51 @@ def library(*, generic: bool = False) -> list[Module]:
     return modules
 
 
-def batched() -> Callable[[], int]:
-    """Check all 32 target costs on every pass. Verify plan identities at setup."""
-    return _batch(("t0",), frozenset(), 32)
+def batched() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Price 32 lengths of one request over a kept library."""
+    return _priced(("t0",), frozenset(), 32)
 
 
-def specialized() -> Callable[[], int]:
+def specialized() -> tuple[Callable[[], int], Callable[[], None]]:
     """Resolve the parameter of every contract from a nested goal."""
-    return _batch(("t0[pair[a,b]]",), frozenset(), 32, generic=True)
+    return _priced(("t0[pair[a,b]]",), frozenset(), 32, generic=True)
 
 
-def constrained() -> Callable[[], int]:
+def constrained() -> tuple[Callable[[], int], Callable[[], None]]:
     """Require both occurrences of t0 and the third position, t1."""
-    return _batch(("t0", "t0", "t1"), frozenset({0, 1, 2}), 8)
+    return _priced(("t0", "t0", "t1"), frozenset({0, 1, 2}), 8)
 
 
-def prices() -> Callable[[], int]:
-    """Measure the constrained batch without retaining decisions."""
-    return _batch(("t0", "t0", "t1"), frozenset({0, 1, 2}), 8, retain_plans=False)
-
-
-def _batch(available: tuple[str, ...], required: frozenset[int], count: int,
-           *, retain_plans: bool = True, generic: bool = False) -> Callable[[], int]:
+def _priced(available: tuple[str, ...], required: frozenset[int], count: int, *,
+            generic: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     modules = library(generic=generic)
     goal = "t24[pair[a,b]]" if generic else "t24"
     lengths = array("q", range(1, count + 1))
-    plans = GroundPlanner(modules, available, required=required, goals=(goal,),
-                          specialization_fuel=12).solve(
-        lengths, fuel=12, retain_plans=retain_plans)
-    expected = array("d")
-    for index, length in enumerate(lengths):
-        reference = _reference_min(modules, available, goal, length, 12, required=required)
-        if reference is None or plans.cost(index, goal) != reference[1]:
-            raise RuntimeError("incorrect minimum cost")
-        if retain_plans and plans.result(index, goal) != reference:
-            raise RuntimeError("planning disagrees with the independent search")
-        expected.append(reference[1])
+    expected = [[(reference[0], reference[1], 0.)] for length in lengths
+                if (reference := _reference_min(modules, available, goal, length, 12, required=required))]
+    return _price_batch(modules, [(available, goal)], lengths, [expected], required=[required])
+
+
+def _price_batch(modules: list[Module], requests: list[tuple[tuple[str, ...], str]], lengths: Sequence[int],
+                 expected: list[list[list[tuple[Plan, float, float]]]], *, required: Sequence[frozenset[int]] = (),
+                 rates: Callable[[], Sequence[float]] = tuple, max_error: float | None = None,
+                 ) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Ask a kept library for the prices of the same written requests again, with the plans at each."""
+    from nca.planner import PlannedPrices, RoutePlanner, RouteRequests
+
+    planner, written = RoutePlanner.available(modules), RouteRequests(requests, required)
+    latest: list[PlannedPrices] = []
 
     def run() -> int:
-        plans.refresh(lengths)
-        if plans.costs(goal) != expected:
-            raise RuntimeError("incorrect minimum costs")
-        return len(lengths)
+        latest[:] = [planner.prices(written, lengths, 12, rates=rates(), max_error=max_error)]
+        return len(requests) * len(lengths)
 
-    return run
+    def check() -> None:
+        if [[latest[0].options(request, query) for query in range(len(lengths))]
+                for request in range(len(requests))] != expected:
+            raise RuntimeError("the prices disagree with the reference search")
+
+    return run, check
 
 
 def single() -> Callable[[], int]:
@@ -116,31 +118,17 @@ def single() -> Callable[[], int]:
     return run
 
 
-def pareto() -> Callable[[], int]:
-    """Evaluate all cost/error tradeoffs and select under a fixed risk limit."""
-    from nca.optimize import _reference_pareto, cheapest_within
+def pareto() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Find every plan worth its cost at eight lengths with fixed error rates."""
+    from nca.optimize import _reference_pareto
 
     modules = library()
     errors = {m.manifest.ref: (1, 6, 2)[i % 3] / 128 for i, m in enumerate(modules)}
     lengths = array("q", range(1, 9))
-    limit = .15
-    batch = GroundPlanner(modules, ("t0",)).frontiers(
-        lengths, "t24", errors, fuel=12, max_error=limit)
-    expected = array("d")
-    for index, length in enumerate(lengths):
-        reference = _reference_pareto(modules, ("t0",), "t24", length, errors, fuel=12)
-        if batch.result(index) != reference:
-            raise RuntimeError("incorrect plan frontier")
-        chosen = cheapest_within(reference, limit)
-        expected.append(-1. if chosen is None else chosen.cost)
-
-    def run() -> int:
-        batch.refresh(lengths)
-        if batch.prices() != expected:
-            raise RuntimeError("incorrect risk-constrained prices")
-        return len(lengths)
-
-    return run
+    fronts = [[(option.plan, option.cost, option.error) for option in
+               _reference_pareto(modules, ("t0",), "t24", length, errors, fuel=12)] for length in lengths]
+    rates = array("d", errors.values()) * len(lengths)
+    return _price_batch(modules, [(("t0",), "t24")], lengths, [fronts], rates=lambda: rates)
 
 
 def _joins() -> list[Module]:
@@ -149,35 +137,6 @@ def _joins() -> list[Module]:
         for i in range(8)]
     modules.append(Declaration(Manifest("finish", "1", Contract(("z[?b]",), "goal"))))
     return modules
-
-
-def _paired_scopes() -> list[tuple[str, ...]]:
-    """Eight scopes of the joins' inputs, each without one of the eight pairs."""
-    return [tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8) if i != skip)
-            for skip in range(8)]
-
-
-def binding_installation() -> Callable[[], int]:
-    """Measure installation when the available scope changes between requests."""
-    from itertools import cycle
-
-    modules = _joins()
-    scopes = _paired_scopes()
-    requests = cycle(scopes)
-
-    def install(available: tuple[str, ...]) -> GroundPlanner:
-        return GroundPlanner(modules, available, goals=("goal",), specialization_fuel=3)
-
-    for scope in scopes:
-        result = install(scope).solve([1], fuel=3).result(0, "goal")
-        if result is None or result != _reference_min(modules, scope, "goal", 1, 3):
-            raise RuntimeError("incorrect free binding")
-
-    def run() -> int:
-        install(next(requests))
-        return 1
-
-    return run
 
 
 def batched_installation() -> tuple[Callable[[], int], Callable[[], None]]:
@@ -196,8 +155,7 @@ def route_batch() -> tuple[Callable[[], int], Callable[[], None]]:
 
 
 def _installation_batch(count: int, *, decode: bool, kept: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
-    from nca.planner import PlannedRoutes, RouteRequests, plan
-    from nca.planner.route_planner import RoutePlanner
+    from nca.planner import plan, PlannedRoutes, RoutePlanner, RouteRequests
 
     modules = _joins()
     requests = [(tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(first, first + 7)), "goal")
@@ -222,205 +180,78 @@ def _installation_batch(count: int, *, decode: bool, kept: bool = False) -> tupl
     return run, check
 
 
-def changing_inputs() -> Callable[[], int]:
-    """The eight installation scopes streamed as masks over their union."""
-    return _masked(tuple(255 ^ (1 << bit) for bit in range(8)))
-
-
 def all_subsets() -> Callable[[], int]:
-    """Every subset of eight input pairs, including no available pairs."""
-    return _masked(tuple(range(256)))
-
-
-def _masked(subsets: tuple[int, ...]) -> Callable[[], int]:
-    modules = _joins()
-    available = tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8))
-    planner = GroundPlanner(modules, available, goals=("goal",), specialization_fuel=3)
-    lengths = array("q", [1]) * len(subsets)
-    masks = bytearray()
-    expected = array("d")
-    for bits in subsets:
-        row = bytes((bits >> (i % 8)) & 1 for i in range(len(available)))
-        masks.extend(row)
-        scope = tuple(t for t, enabled in zip(available, row, strict=True) if enabled)
-        result = _reference_min(modules, scope, "goal", 1, 3)
-        expected.append(-1. if result is None else result[1])
-
-    def run() -> int:
-        if planner.scoped_prices(masks, lengths, "goal", fuel=3) != expected:
-            raise RuntimeError("incorrect prices for changing inputs")
-        return len(lengths)
-
-    return run
-
-
-def stream_eight() -> Callable[[], int]:
-    return _scope_stream(8, False)
-
-
-def bound_eight() -> Callable[[], int]:
-    return _scope_stream(8, True)
-
-
-def stream_subsets() -> Callable[[], int]:
-    return _scope_stream(256, False)
-
-
-def bound_subsets() -> Callable[[], int]:
-    return _scope_stream(256, True)
-
-
-def _scope_stream(rows: int, bind: bool) -> Callable[[], int]:
-    """Alternate paired and disjoint inputs, copying each incoming frame and exporting every price."""
-    from itertools import cycle
-
-    available = tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8))
-    planner = GroundPlanner(_joins(), available, goals=("goal",), specialization_fuel=3)
-    subsets = tuple(range(256)) if rows == 256 else tuple(255 ^ (1 << i) for i in range(8))
-    frames = cycle((
-        (bytes((bits >> (i % 8)) & 1 for bits in subsets for i in range(16)),
-         array("d", (2. if bits else -1. for bits in subsets)).tobytes()),
-        (bytes(((bits >> (i % 8)) & 1) ^ (i // 8) for bits in subsets for i in range(16)),
-         (array("d", [-1.]) * rows).tobytes()),
-    ))
-    masks = memoryview(bytearray(rows * len(available)))
-    lengths = array("q", [1]) * rows
-    query = (planner.bind_scoped_prices(masks, lengths, "goal", fuel=3) if bind else
-             lambda: planner.scoped_prices(masks, lengths, "goal", fuel=3))
-
-    def run() -> int:
-        incoming, expected = next(frames)
-        masks[:] = incoming
-        if query().tobytes() != expected:
-            raise RuntimeError("incorrect streamed prices")
-        return rows
-
-    return run
+    """Price every subset of eight input pairs."""
+    return _subsets([bits | bits << 8 for bits in range(256)])
 
 
 def independent_inputs() -> Callable[[], int]:
-    """Price every independent subset of the sixteen inputs as byte masks."""
-    return _independent_inputs(False)
+    """Price every independent subset of the sixteen inputs."""
+    return _subsets(range(1 << 16))
 
 
-def packed_inputs() -> Callable[[], int]:
-    """The same independent scopes with one bit per installed input."""
-    return _independent_inputs(True)
+def _subsets(subsets: Sequence[int]) -> Callable[[], int]:
+    from nca.planner import RoutePlanner
 
-
-def _independent_inputs(packed: bool) -> Callable[[], int]:
     available = tuple(f"{name}[t{i}]" for name in ("x", "y") for i in range(8))
-    planner = GroundPlanner(_joins(), available, goals=("goal",), specialization_fuel=3)
-    rows = range(1 << len(available))
-    lengths = array("q", [1]) * len(rows)
-    masks = (b"".join(bits.to_bytes(2, "little") for bits in rows) if packed else
-             bytes((bits >> i) & 1 for bits in rows for i in range(len(available))))
+    planner, places = RoutePlanner.available(_joins()), range(len(available))
+    lengths = array("q", [1]) * len(subsets)
+    masks = bytes((bits >> i) & 1 for bits in subsets for i in places)
     # Exactly one join and one finish are necessary and sufficient for any matched pair.
-    expected = array("d", (2. if bits & (bits >> 8) else -1. for bits in rows)).tobytes()
+    expected = array("d", (2. if bits & (bits >> 8) else -1. for bits in subsets)).tobytes()
+    costs = array("d", bytes(8 * len(subsets)))
+    planner.subset_prices(available, "goal", places, masks, lengths, 3, costs=costs)
+    if array("d", (-1. if cost != cost else cost for cost in costs)).tobytes() != expected:
+        raise RuntimeError("incorrect prices for changing inputs")
+    reference = costs.tobytes()
 
     def run() -> int:
-        prices = planner.scoped_prices(masks, lengths, "goal", fuel=3, packed=packed)
-        if prices.tobytes() != expected:
-            raise RuntimeError("incorrect prices for independent inputs")
-        return len(lengths)
+        if planner.subset_prices(available, "goal", places, masks, lengths, 3, costs=costs).tobytes() != reference:
+            raise RuntimeError("incorrect prices for changing inputs")
+        return len(subsets)
 
     return run
 
 
-def _competitors() -> list[Module]:
+def competing() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Find the first of 64 producers whose costs tie, for 32 lengths."""
     rules: list[tuple[tuple[str, ...], str, float]] = [(("x[?a]",), "goal", 1.)]
     rules.extend((("source",), f"x[t{i}]", 0.) for i in range(32))
     rules.extend(((), f"x[t{i}]", 1.) for i in reversed(range(32)))
     rules.append(((), "source", 1.))
-    return [Declaration(Manifest(str(i), "1", Contract(args, out), cost))
-            for i, (args, out, cost) in enumerate(rules)]
-
-
-def competing() -> Callable[[], int]:
-    """Inspect the tied winner at alternating depths over one installed graph."""
-    from itertools import cycle
-
-    modules = _competitors()
-    planner = GroundPlanner(modules, (), goals=("goal",), specialization_fuel=3)
-    requests = cycle([(fuel, _reference_min(modules, (), "goal", 1, fuel)) for fuel in (2, 3)])
-    lengths = array("q", [1])
-
-    def run() -> int:
-        fuel, expected = next(requests)
-        if expected is None or planner.solve(lengths, fuel=fuel).result(0, "goal") != expected:
-            raise RuntimeError("wrong depth-dependent winner")
-        return 1
-
-    return run
-
-
-def competing_batch() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Retain minimum-cost decisions at both depths and check every tied winner."""
-    modules = _competitors()
-    planner = GroundPlanner(modules, (), goals=("goal",), specialization_fuel=3)
+    modules: list[Module] = [Declaration(Manifest(str(i), "1", Contract(args, out), cost))
+                             for i, (args, out, cost) in enumerate(rules)]
     lengths = array("q", range(1, 33))
-    batches = [(planner.solve(lengths, fuel=fuel),
-                [_reference_min(modules, (), "goal", length, fuel) for length in lengths])
-               for fuel in (2, 3)]
-
-    def run() -> int:
-        for plans, _ in batches:
-            plans.refresh(lengths)
-        return len(lengths) * len(batches)
-
-    def check() -> None:
-        for plans, expected in batches:
-            for index, winner in enumerate(expected):
-                if winner is None or plans.result(index, "goal") != winner:
-                    raise RuntimeError("wrong depth-dependent minimum-cost winner")
-
-    return run, check
+    winner = _reference_min(modules, (), "goal", 1, 12)
+    if winner is None:
+        raise RuntimeError("missing reference plan")
+    return _price_batch(modules, [((), "goal")], lengths, [[[(*winner, 0.)]] * len(lengths)])
 
 
-def changing_risk() -> Callable[[], int]:
-    """Replay packed, length-specific error bounds on a fixed cyclic library."""
-    return _changing_risk(pack=False)
+def changing_risk() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Take the cheapest plan within an error bound at 16 lengths, each with error rates of its own."""
+    modules = library()
+    lengths = array("q", range(1, 17))
+    rows = [{m.manifest.ref: (i + length) % 5 / 128 for i, m in enumerate(modules)} for length in lengths]
+    rates = array("d", (rate for row in rows for rate in row.values()))
+    return _price_batch(modules, [(("t0",), "t24")], lengths, [_within(modules, lengths, rows, .15)],
+                        rates=lambda: rates, max_error=.15)
 
 
-def mapped_risk() -> Callable[[], int]:
-    """Include conversion of per-request mappings into packed rate rows."""
-    return _changing_risk(pack=True)
-
-
-def _changing_risk(*, pack: bool) -> Callable[[], int]:
+def _within(modules: list[Module], lengths: Sequence[int], rows: Iterable[Mapping[str, float]],
+            limit: float) -> list[list[tuple[Plan, float, float]]]:
+    """The reference's cheapest plan for ``t24`` within the limit at each length."""
     from nca.optimize import _reference_pareto, cheapest_within
 
-    modules = library()
-    planner = GroundPlanner(modules, ("t0",))
-    lengths = array("q", range(1, 17))
-    mappings = []
-    expected = array("d")
-    for length in lengths:
-        rates = {m.manifest.ref: (i + length) % 5 / 128 for i, m in enumerate(modules)}
-        mappings.append(rates)
-        reference = _reference_pareto(modules, ("t0",), "t24", length, rates, fuel=12)
-        chosen = cheapest_within(reference, .15)
-        expected.append(-1. if chosen is None else chosen.cost)
-
-    def prepare() -> array[float]:
-        return planner.pack_risk_rates(mappings)
-
-    rows = prepare()
-    batch = planner.risk_prices(lengths, "t24", rows, fuel=12, max_error=.15)
-
-    def run() -> int:
-        batch.refresh(lengths, prepare() if pack else rows)
-        if batch.prices() != expected:
-            raise RuntimeError("incorrect length-dependent risk prices")
-        return len(lengths)
-
-    return run
+    chosen = [cheapest_within(_reference_pareto(modules, ("t0",), "t24", length, rates, fuel=12), limit)
+              for length, rates in zip(lengths, rows, strict=True)]
+    return [[] if option is None else [(option.plan, option.cost, option.error)] for option in chosen]
 
 
 def route_charges() -> Callable[[], int]:
     """Charge shared applications through maps and higher-order calls."""
     from nca.evidence import RiskProgram, rates, route_risk
-    from nca.planner import Apply, Given, Map, Plan
+    from nca.planner import Apply, Given, Map
 
     routes: list[Plan] = []
     bounds: dict[str, float] = {}
@@ -458,11 +289,10 @@ def route_charges() -> Callable[[], int]:
     return run
 
 
-def package_risk() -> Callable[[], int]:
+def package_risk() -> tuple[Callable[[], int], Callable[[], None]]:
     """Charge a composite's internal map and feed the entire table to search."""
     from nca.evidence import RiskProgram, rates
     from nca.objects import Composite
-    from nca.optimize import _reference_pareto, cheapest_within
     from nca.packages import Export
 
     modules = library()
@@ -474,248 +304,91 @@ def package_risk() -> Callable[[], int]:
     bounds = {m.manifest.ref: (i % 3 + 1) / 512 for i, m in enumerate(modules[:-1])}
     bounds.update({m.identity: 1 / 128 for m in members})
     lengths = array("q", range(1, 17))
-    expected = array("d")
-    for length in lengths:
-        reference = _reference_pareto(modules, ("t0",), "t24", length, rates(bounds, length), fuel=12)
-        chosen = cheapest_within(reference, .0625)
-        expected.append(-1. if chosen is None else chosen.cost)
-    if len(set(expected)) < 2:
+    expected = _within(modules, lengths, [rates(bounds, length) for length in lengths], .0625)
+    if len({cost for options in expected for _, cost, _ in options}) < 2:
         raise RuntimeError("expected a length-dependent choice")
-    planner = GroundPlanner(modules, ("t0",))
-    program = RiskProgram.for_modules(planner.risk_modules)
+    program = RiskProgram.for_modules(modules)
     packed = program.pack(bounds)
     rows = program.evaluate(lengths, packed)
-    batch = planner.risk_prices(lengths, "t24", rows, fuel=12, max_error=.0625)
+    return _price_batch(modules, [(("t0",), "t24")], lengths, [expected],
+                        rates=lambda: program.evaluate(lengths, packed, out=rows), max_error=.0625)
+
+
+def _route_batch(modules: list[Module], requests: list[tuple[tuple[str, ...], str]], fuel: int, *,
+                 required: Sequence[frozenset[int]] = (), stable: bool = False,
+                 ) -> tuple[Callable[[], int], Callable[[], None]]:
+    """Install the library and plan the written requests in one call, with the plans at each."""
+    from nca.index import ProducerIndex
+    from nca.planner import PlannedRoutes, RoutePlanner, RouteRequests, _plan
+
+    index = ProducerIndex(modules)
+    expected = [next((_plan(index, run, available, goal, depth, required=places)
+                      for run in (range(index.size + 1) if stable else (index.size,)) for depth in range(1, fuel + 1)
+                      if _plan(index, run, available, goal, depth, required=places) is not None), None)
+                for (available, goal), places in zip(requests, required or [frozenset[int]()] * len(requests))]
+    written = RouteRequests(requests, required)
+    latest: list[PlannedRoutes] = []
 
     def run() -> int:
-        program.evaluate(lengths, packed, out=rows)
-        batch.refresh(lengths, rows)
-        if batch.prices() != expected:
-            raise RuntimeError("incorrect package risk prices")
-        return len(lengths)
+        latest[:] = [RoutePlanner.available(modules).routes(written, fuel, stable=stable)]
+        return len(requests)
 
-    return run
+    def check() -> None:
+        if list(latest[0]) != expected:
+            raise RuntimeError("the routes disagree with the reference search")
 
-
-def shallow_depths() -> Callable[[], int]:
-    """Find first feasible depths under every subset of eight available types."""
-    return _reachability(False)
+    return run, check
 
 
-def stable_prefixes() -> Callable[[], int]:
-    """Check prefix lengths against direct search in seeded declaration order."""
-    return _reachability(True, shuffle=True)
+def shallow_routes() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Find a route under every subset of eight available types."""
+    return _route_batch(library(), _type_subsets(), 12)
 
 
-def ordered_prefixes() -> Callable[[], int]:
-    """The same scopes with the original library order."""
-    return _reachability(True)
-
-
-def _reachability(stable: bool, *, shuffle: bool = False) -> Callable[[], int]:
+def stable_routes() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Find the shortest prefix of a shuffled library with a route, for the same subsets."""
     from random import Random
 
-    from nca.index import ProducerIndex
-    from nca.planner import _plan
-
     modules = library()
-    available = tuple(f"t{i}" for i in range(8))
-    if shuffle:
-        Random(37).shuffle(modules)
-    planner = GroundPlanner(modules, available)
-    masks = bytearray()
-    expected = array("q")
-    for bits in range(256):
-        row = bytes((bits >> i) & 1 for i in range(8))
-        masks.extend(row)
-        scope = tuple(t for t, enabled in zip(available, row, strict=True) if enabled)
-        index = ProducerIndex(modules)
-        if stable:
-            expected.append(next((k for k in range(index.size + 1)
-                                  if _plan(index, k, scope, "t24", 12) is not None), -1))
-        else:
-            expected.append(next((d for d in range(1, 13)
-                                  if _plan(index, index.size, scope, "t24", d) is not None), 0))
-    query = planner.scoped_prefixes if stable else planner.scoped_depths
-
-    def run() -> int:
-        if query(masks, "t24", fuel=12) != expected:
-            raise RuntimeError("incorrect first feasible prefix or depth")
-        return len(expected)
-
-    return run
+    Random(37).shuffle(modules)
+    return _route_batch(modules, _type_subsets(), 12, stable=True)
 
 
-def repeated_arguments() -> Callable[[], int]:
-    """Inspect both witnesses for every subset of three positional inputs."""
-    return _argument_requests(False)
+def _type_subsets() -> list[tuple[tuple[str, ...], str]]:
+    return [(tuple(f"t{i}" for i in range(8) if bits >> i & 1), "t24") for bits in range(256)]
 
 
-def packed_arguments() -> Callable[[], int]:
-    """The same requests with a single crossing and packed witness comparison."""
-    return _argument_requests(True)
+def required_arguments() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Use given positions in eight independent type families, for every subset of eight that can be met."""
+    modules: list[Module] = []
+    requests, required = [], []
+    for family in range(8):
+        a, b, c = f"a{family}", f"b{family}", f"c{family}"
+        modules.append(Declaration(Manifest(f"combine{family}", "1", Contract((a, a, b), c))))
+        for bits in range(256):
+            if (bits & 15).bit_count() <= 2 and (bits >> 4).bit_count() <= 1:
+                requests.append(((a,) * 4 + (b,) * 4, c))
+                required.append(frozenset(i for i in range(8) if bits >> i & 1))
+    return _route_batch(modules, requests, 4, required=required)
 
 
-def _argument_requests(packed: bool) -> Callable[[], int]:
-    from nca.index import ProducerIndex
-    from nca.planner import _shallow
-    from nca.planner.witnesses import WitnessBatch
-
-    modules = [Declaration(Manifest("combine", "1", Contract(("a", "a", "b"), "c")))]
-    available = ("a", "a", "b")
-    requests = []
-    for mask in range(8):
-        required = frozenset(i for i in range(3) if mask >> i & 1)
-        graph = GroundPlanner(modules, available, required=required)
-        expected = _shallow(ProducerIndex(modules), 1, available, "c", 4, required)
-        if expected is None or graph.shallow("c", fuel=4) != expected:
-            raise RuntimeError("unexpected position order")
-        requests.append((graph, expected))
-
-    if packed:
-        batch = WitnessBatch([graph for graph, _ in requests])
-        queries = batch.pack((i, "c", 4, stable) for i in range(8) for stable in (False, True))
-        batch.refresh(queries)
-        for index, (_, route) in enumerate(requests):
-            if (batch.result(2 * index) != (None, 2, route)
-                    or batch.result(2 * index + 1) != (1, 2, route)):
-                raise RuntimeError("incorrect packed witness")
-        reference = batch.snapshot()
-
-        def refresh() -> int:
-            batch.refresh(queries)
-            if batch.snapshot() != reference:
-                raise RuntimeError("packed witnesses changed")
-            return 2 * len(requests)
-
-        return refresh
-
-    def run() -> int:
-        for planner, route in requests:
-            if (planner.shallow("c", fuel=4) != route
-                    or planner.stable("c", fuel=4) != (1, 2, route)):
-                raise RuntimeError("unexpected positional witness")
-        return 2 * len(requests)
-
-    return run
-
-
-def route_catalog() -> Callable[[], int]:
-    """Repack all requests, then compare the whole catalog."""
-    return _cyclic_catalog(False)
-
-
-def installed_catalog() -> Callable[[], int]:
-    """Reuse query identities and pass the depth bound at dispatch."""
-    return _cyclic_catalog(True)
-
-
-def competing_catalog() -> Callable[[], int]:
-    """Inspect both policies for all targets as producer eligibility changes."""
-    modules = _competitors()
-    goals = tuple(dict.fromkeys(m.manifest.contract.output for m in modules))
-    return _catalog(modules, (), goals, (2, 3), installed=True)
-
-
-def forward_catalog() -> Callable[[], int]:
-    """Combine recursively generated outputs with a free input pattern."""
+def generated_types() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Combine recursively generated outputs with a free input pattern, and sequences to map over."""
     modules: list[Module] = [
         Declaration(Manifest("wrap", "1", Contract(("?x",), "wrap[?x]"))),
         Declaration(Manifest("drop", "1", Contract(("wrap[?x]",), "goal"))),
+        Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
     ]
-    available = tuple(f"t{i}" for i in range(32))
-    goals = tuple(f"wrap[{t}]" for t in available) + ("goal", "missing")
-    return _catalog(modules, available, goals, (4, 8), installed=True)
+    available = tuple(f"t{i}" for i in range(16)) + tuple(f"box[seq[t{i}]]" for i in range(16))
+    goals = [f"wrap[t{i}]" for i in range(16)] + [f"seq[wrap[t{i}]]" for i in range(16)] + ["goal", "missing"]
+    return _route_batch(modules, [(available, goal) for goal in goals], 4)
 
 
-def late_sources() -> Callable[[], int]:
-    """Expose sequence values exactly at the catalog's maximum depth."""
-    modules: list[Module] = [
-        Declaration(Manifest("project", "1", Contract(("wrap[?x]",), "?x"))),
-    ]
-    targets = tuple(f"seq[t{i}]" for i in range(32))
-    available = tuple("wrap[" * 3 + t + "]" * 3 for t in targets)
-    return _catalog(modules, available, targets + ("seq[missing]",), (3, 4), installed=True)
-
-
-def nested_sources() -> Callable[[], int]:
-    """Alternate a depth-four hit and miss through two nested map scopes."""
-    from nca import native
-
-    kernel = native.load("planning")
-    if kernel is None:
-        raise RuntimeError("native planner required")
-    # Constructors 0 and 1 denote sequences and wrappers. The only
-    # declaration removes a wrapper, so both sequence levels must map.
-    arities = array("q", [1, 1] + [0] * 17)
-    program = array("q", [-1, 1, -1])
-    ends = array("q", [3])
-    requests = [(array("q", (token for i in root for token in (0, 0, 1, i))),
-                 array("q", [0, 0, goal])) for root, goal in _nested_catalog()]
-    scratch = tuple(array("q", [0]) * 4096 for _ in range(3))
-    index = 0
-
-    def run() -> int:
-        nonlocal index
-        available, goals = requests[index]
-        result = kernel.coverage(arities, program, ends, available, goals, 4, 0, *scratch)
-        if result["reached"] != (4 if index % 2 == 0 else 0):
-            raise RuntimeError("nested reachability disagrees with the source catalog")
-        index = (index + 1) % len(requests)
-        return 1
-
-    return run
-
-
-def _nested_catalog() -> list[tuple[list[int], int]]:
-    return [([i for i in range(2, 19) if i != omitted], 18 if omitted % 2 == 0 else omitted)
-            for omitted in range(2, 18)]
-
-
-def nested_batch() -> Callable[[], int]:
-    """Run the same independent nested requests together."""
-    from nca.planner.specialize import CoverageBatch
-
-    project = Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x")))
-    requests = [([f"seq[seq[box[t{i}]]]" for i in root], [f"seq[seq[t{goal}]]"], 4)
-                for root, goal in _nested_catalog()]
-    batch = CoverageBatch([project], requests)
-    expected = array("q", [4, 1, 0, 0] * (len(requests) // 2))
-
-    def run() -> int:
-        if batch.run() != expected:
-            raise RuntimeError("nested batch disagrees with the source catalog")
-        return len(requests)
-
-    return run
-
-
-def source_batch() -> Callable[[], int]:
-    """Plan the 32 changing-source requests together and compare every packed tree."""
-    from nca.planner import Apply, Given, Map, MapBatch
-
-    project = Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x")))
-    convert = Declaration(Manifest("convert", "1", Contract(("?x",), "pair[?x,?x]")))
-    requests = []
-    expected = []
-    for index in range(32):
-        element = f"t{index}"
-        source = f"seq[{element}]"
-        wrapped = f"box[{source}]"
-        requests.append((("seq[other]", wrapped), f"seq[pair[{element},{element}]]", 3))
-        expected.append(Map(element, Apply(convert, (Given(element),), binding=(("x", element),)),
-                            Apply(project, (Given(wrapped),), binding=(("x", source),))))
-    batch = MapBatch([project, convert], requests)
-    reference = batch.run().tobytes()
-    if any(batch.result(i) != tree for i, tree in enumerate(expected)):
-        raise RuntimeError("incorrect polymorphic batch result")
-
-    def run() -> int:
-        if batch.run().tobytes() != reference:
-            raise RuntimeError("changed packed map witnesses")
-        return len(requests)
-
-    return run
+def source_batch() -> tuple[Callable[[], int], Callable[[], None]]:
+    """Plan 32 requests whose sources to map over change."""
+    modules: list[Module] = [Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
+                             Declaration(Manifest("convert", "1", Contract(("?x",), "pair[?x,?x]")))]
+    return _route_batch(modules, [(("seq[other]", f"box[seq[t{i}]]"), f"seq[pair[t{i},t{i}]]") for i in range(32)], 3)
 
 
 def _scoped_source_workload() -> tuple[list[Module], list[tuple[tuple[str, ...], str, int]]]:
@@ -729,29 +402,6 @@ def _scoped_source_workload() -> tuple[list[Module], list[tuple[tuple[str, ...],
         modules.append(Declaration(Manifest(f"convert-{index}", "1", Contract((source,), f"box[{target}]"))))
         requests.extend([((f"box[seq[{source}]]",), f"seq[{target}]", depth) for depth in (3, 4)])
     return modules, requests
-
-
-def scoped_source_batch() -> Callable[[], int]:
-    """Check witnesses with competing open source productions and bounded misses."""
-    from nca.index import ProducerIndex
-    from nca.planner import MapBatch, _shallow
-
-    modules, requests = _scoped_source_workload()
-    producer_index = ProducerIndex(modules)
-    expected = [_shallow(producer_index, producer_index.size, root, goal, depth) for root, goal, depth in requests]
-    if any((route is not None) != bool(i % 2) for i, route in enumerate(expected)):
-        raise RuntimeError("scoped source control does not have the expected reachability")
-    batch = MapBatch(modules, requests)
-    reference = batch.run().tobytes()
-    if any(batch.result(i) != route for i, route in enumerate(expected)):
-        raise RuntimeError("scoped source witnesses differ from recursive search")
-
-    def run() -> int:
-        if batch.run().tobytes() != reference:
-            raise RuntimeError("changed packed scoped witnesses")
-        return len(requests)
-
-    return run
 
 
 def indexed_source_batch() -> Callable[[], int]:
@@ -1205,47 +855,6 @@ def _computed_sequence_execution(*, polymorphic: bool, nested: bool = False, sca
     return run, check
 
 
-def batched_arguments() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Positional witnesses for every satisfiable requirement in eight independent type families, in one crossing."""
-    from nca.index import ProducerIndex
-    from nca.planner import _shallow
-    from nca.planner.witnesses import WitnessBatch
-
-    graphs, routes = [], []
-    for family in range(8):
-        a, b, c = f"a{family}", f"b{family}", f"c{family}"
-        modules = [Declaration(Manifest(f"combine{family}", "1", Contract((a, a, b), c)))]
-        index = ProducerIndex(modules)
-        available = (a,) * 4 + (b,) * 4
-        for mask in range(1 << len(available)):
-            required = frozenset(i for i in range(len(available)) if mask >> i & 1)
-            expected = _shallow(index, 1, available, c, 4, required)
-            if expected is None:
-                continue
-            graph = GroundPlanner(modules, available, required=required)
-            if graph.shallow(c, fuel=4) != expected:
-                raise RuntimeError("unexpected position order")
-            graphs.append((graph, c))
-            routes.append(expected)
-    batch = WitnessBatch([graph for graph, _ in graphs])
-    queries = batch.pack((i, goal, 4, stable) for i, (_, goal) in enumerate(graphs) for stable in (False, True))
-    batch.refresh(queries)
-    for position, route in enumerate(routes):
-        if batch.result(2 * position) != (None, 2, route) or batch.result(2 * position + 1) != (1, 2, route):
-            raise RuntimeError("incorrect packed witness")
-    reference = batch.snapshot()
-
-    def run() -> int:
-        batch.refresh(queries)
-        return 2 * len(graphs)
-
-    def check() -> None:
-        if batch.snapshot() != reference:
-            raise RuntimeError("packed witnesses changed")
-
-    return run, check
-
-
 def changing_sources() -> Callable[[], int]:
     """Plan and inspect changing requests through the public convenience API."""
     from nca.planner import Apply, Given, Map, plan
@@ -1268,61 +877,6 @@ def changing_sources() -> Callable[[], int]:
         if route != expected:
             raise RuntimeError("incorrect polymorphic map source or binding")
         return 1
-
-    return run
-
-
-def first_maps() -> Callable[[], int]:
-    """Alternate the last source-only depth and the first reachable map layer."""
-    modules: list[Module] = [
-        Declaration(Manifest("project", "1", Contract(("wrap[?x]",), "?x"))),
-    ]
-    targets = tuple(f"t{i}" for i in range(32))
-    modules.extend(Declaration(Manifest(t, "1", Contract(("a",), t))) for t in targets)
-    goals = tuple(f"seq[{t}]" for t in targets) + ("seq[missing]",)
-    return _catalog(modules, ("wrap[seq[a]]",), goals, (2, 3), installed=True)
-
-
-def _cyclic_catalog(installed: bool) -> Callable[[], int]:
-    goals = tuple(f"t{i}" for i in range(32))
-    return _catalog(library(), ("t0",), goals, (12,), installed=installed)
-
-
-def _catalog(modules: list[Module], available: tuple[str, ...], goals: tuple[str, ...],
-             depths: tuple[int, ...], *, installed: bool) -> Callable[[], int]:
-    from itertools import cycle
-
-    from nca.index import ProducerIndex
-    from nca.planner import _plan
-    from nca.planner.witnesses import WitnessBatch
-
-    planner = GroundPlanner(modules, available, goals=goals, specialization_fuel=max(depths))
-    batch = WitnessBatch([planner], result_bytes=1024 * 1024)
-    queries = [(0, goal, max(depths), stable) for goal in goals for stable in (False, True)]
-    registered = batch.pack(queries)
-    index = ProducerIndex(modules)
-    references = {}
-    for fuel in depths:
-        batch.refresh(registered, fuel=fuel)
-        for i, (_, target, _, stable) in enumerate(queries):
-            prefixes = range(index.size + 1) if stable else (index.size,)
-            expected = next(((k if stable else None, d, route) for k in prefixes
-                             for d in range(1, fuel + 1)
-                             if (route := _plan(index, k, available, target, d)) is not None), None)
-            if batch.result(i) != expected:
-                raise RuntimeError("route catalog disagrees with prefix search")
-        references[fuel] = batch.snapshot()
-    requests = cycle(references.items())
-
-    def run() -> int:
-        fuel, reference = next(requests)
-        if installed:
-            batch.refresh(registered, fuel=fuel)
-        else:
-            batch.refresh(batch.pack(queries))
-        if batch.snapshot() != reference:
-            raise RuntimeError("route catalog changed")
-        return len(queries)
 
     return run
 

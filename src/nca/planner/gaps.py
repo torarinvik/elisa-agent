@@ -37,7 +37,7 @@ from nca.abi import Contract, Manifest, Module, TypeId, variables_of
 from nca.index import ProducerIndex
 from nca.objects import Constructor
 from nca.planner import Plan, native_planner, plan, plan_indexed
-from nca.planner.specialize import UnsupportedContract
+from nca.planner.terms import UnsupportedContract
 
 Acquire = Callable[[Contract], Module | Sequence[Module] | None]
 """Returns an expert with the given contract, or ``None`` if it cannot. It may

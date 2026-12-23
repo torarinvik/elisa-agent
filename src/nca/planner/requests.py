@@ -12,7 +12,7 @@ from nca.abi import (Contract, Message, Module, Request, Term, Var, VarName, for
 
 from nca.index import ProducerIndex
 from nca.planner import Apply, Given, Plan, native_planner, plan_stable_indexed
-from nca.planner.specialize import UnsupportedContract
+from nca.planner.terms import UnsupportedContract
 
 
 class ProviderGroup(Sequence[Module]):

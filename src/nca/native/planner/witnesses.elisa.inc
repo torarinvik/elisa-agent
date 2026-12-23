@@ -101,7 +101,7 @@ module Witnesses:
         # `requests` has at 3r, wants the one after it and may be as deep as the one after that. The first request
         # refused refuses all.
         def planned(planner: mutable RoutePlanner&, given: view[i64], requests: view[i64]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
-            raise PlannerError.Malformed if requests.len % 3 != 0
+            raise PlannerError.Unknown if requests.len % 3 != 0
             for request in 0..<requests.len / 3 |planner, plans: darray[i64] = []| -> plans:
                 RoutePlans::rested(planner)
                 goal: Goal = |planner|

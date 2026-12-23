@@ -604,7 +604,6 @@ class GraphSession:
 
     def _explicit_plan(self, nodes: Sequence[Plan], *, capacity: int, budget: int, confidence: float,
                        cost_budget: int | None, intermediate_capacity: int | None, tape_cells: int) -> _ExplicitGraph:
-        from nca.planner.graph_witness import explicit_graph_witness
         from nca.planner.terms import output_type
 
         if type(budget) is not int or budget < 0:
@@ -618,7 +617,7 @@ class GraphSession:
         if self._run_prepared is None:
             raise RuntimeError("Prepared graph execution requires an updated episodes extension")
         goal = output_type(nodes[-1])
-        witness = explicit_graph_witness(self._planner, self._input_types, nodes)
+        witness = self._planner.explicit(self._input_types, nodes)
         signed_limit = (1 << 63) - 1
         price = signed_limit if cost_budget is None else min(signed_limit, cost_budget)
         intermediate = capacity if intermediate_capacity is None else intermediate_capacity

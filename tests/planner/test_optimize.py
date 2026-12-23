@@ -1,11 +1,15 @@
+import os
 import random
+from contextlib import nullcontext
 from dataclasses import dataclass
+from typing import cast
 
 import pytest
 
+from nca import native
 from nca.abi import Calls, Contract, Manifest, TypeId, elem_type, seq_type
-from nca.optimize import Option, cheapest_within, plan_min, plan_pareto, slot_calls
-from nca.planner import Apply, Given, Map, elem_candidates, plan
+from nca.optimize import _reference_min, _reference_pareto, cheapest_within, Option, plan_min, plan_pareto, slot_calls
+from nca.planner import Apply, elem_candidates, Given, Map, plan, RoutePlanner, RouteRequests
 from nca.router import infer
 
 
@@ -187,47 +191,19 @@ def test_slot_planners_match_exhaustive_search() -> None:
     assert used > 20
 
 
-def test_prepared_search_matches_recursive_trees() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner, _reference_min
-
-    if native.load("planning") is None:
-        pytest.skip("native planning disabled")
-    rng = random.Random(931)
-    goals = ("a", "b", "c", "d", "seq[b]", "seq[seq[c]]")
-    available = ("a", "seq[a]", "seq[seq[a]]")
-    for _ in range(80):
-        modules = higher_order_library(rng)
-        for expected in (False, True):
-            planner = GroundPlanner(modules, available, goals=goals, expected=expected)
-            fuel = rng.randrange(6)
-            lengths = (0, 1, 7)
-            plans = planner.solve(lengths, fuel=fuel)
-            for goal in goals:
-                for query, length in enumerate(lengths):
-                    reference = _reference_min(modules, available, goal, length, fuel, expected)
-                    assert plans.result(query, goal) == reference
-                    assert planner.minimum(goal, length, fuel=fuel) == reference
-
-
-def test_ground_depth_ties_and_rounding() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner, _reference_min
-
-    if native.load("planning") is None:
-        pytest.skip("native planning disabled")
+def test_equal_prices_deep_routes_and_rounding() -> None:
     constant = Stub(Manifest("c", "1", Contract((), "a"), cost=1.))
     cycle = Stub(Manifest("r", "1", Contract(("a",), "a"), cost=0.))
     huge = Stub(Manifest("h", "1", Contract((), "b"), cost=1e16))
     join = Stub(Manifest("j", "1", Contract(("b", "a", "a"), "c"), cost=0.))
     direct = Stub(Manifest("d", "1", Contract((), "c"), cost=1e16))
     modules = [cycle, constant, huge, join, direct]
-    planner = GroundPlanner(modules, ())
     for fuel in range(7):
-        plans = planner.solve([0], fuel=fuel)
         for goal in ("a", "b", "c"):
-            assert plans.result(0, goal) == _reference_min(modules, (), goal, 0, fuel)
-    deep = planner.solve([0], fuel=1500).result(0, "a")
+            assert plan_min(modules, (), goal, 0, fuel) == _reference_min(modules, (), goal, 0, fuel)
+    if os.getenv("NCA_NATIVE") == "0":
+        return
+    deep = plan_min(modules, (), "a", 0, fuel=1500)
     assert deep is not None
     node = deep[0]
     for _ in range(1499):
@@ -236,107 +212,28 @@ def test_ground_depth_ties_and_rounding() -> None:
     assert isinstance(node, Apply) and node.module is constant
 
 
-def test_ground_validation_and_refresh() -> None:
-    from array import array
-
-    from nca import native
-    from nca.optimize import GroundPlanner
-
-    kernel = native.load("planning")
-    if kernel is None:
-        pytest.skip("native planning disabled")
-    planner = GroundPlanner([], ("a",), goals=("b",))
-    plans = planner.solve([1])
-    assert list(plans.costs("a")) == [0.]
-    assert list(plans.costs("b")) == [-1.]
-    assert plans.costs("a").readonly
-    assert not planner.solve([]).costs("b")
-    assert planner.minimum("a", 1, fuel=0) is None
-    assert planner.minimum("b", 1) is None
-    with pytest.raises(kernel.PlanningError):
-        planner.minimum("a", -1)
-    for target, cells in [(-1, 2), (2, 2), (0, 0), (0, 1), (0, 4)]:
-        with pytest.raises(kernel.PlanningError):
-            kernel.minimum([], [1, 0], [], [], [], [], [], [], [], target, 1, 1, True,
-                           array("d", [0., 0.]), array("q", [0]) * cells)
-    with pytest.raises(IndexError):
-        plans.result(-1, "b")
-    for bad in ([], [1, 2], [-1]):
-        with pytest.raises(kernel.PlanningError):
-            plans.refresh(bad)
-        with pytest.raises(RuntimeError, match="invalid planning batch"):
-            plans.result(0, "a")
-        plans.refresh([7])
-        assert plans.result(0, "a") == (Given("a"), 0.)
-    with pytest.raises(ValueError, match="ground"):
-        GroundPlanner([Stub(Manifest("f", "1", Contract(("?x",), "a")))], ())
-    for target, split, end, source, price in [
-            (2, 0, 1, 0, 0.), (1, -1, 1, 0, 1.), (1, 1, 0, 0, 1.),
-            (1, 1, 2, 0, 1.), (1, 1, 1, -1, 1.), (1, 0, 1, 1, float("nan")),
-            (1, 0, 1, 0, float("inf")), (1, 0, 1, 1, -1.)]:
-        costs = array("d", [8., 9.])
-        choices = array("q", [8, 9])
-        with pytest.raises(kernel.PlanningError):
-            kernel.solve(b"\1\0", [target], [split], [end], [source], [price], [0.], [0.],
-                         [1], 1, True, costs, choices)
-        assert list(costs) == list(choices) == [8, 9]
-
-
-@pytest.mark.parametrize("compensated", [False, True])
-def test_native_pricing_preserves_slot_and_argument_semantics(compensated: bool) -> None:
-    from array import array
-
-    from nca import native
-
-    kernel = native.load("planning")
-    if kernel is None:
-        pytest.skip("native planning disabled")
-    # The two unit charges disappear when added separately at this magnitude.
-    large = float(2**53)
-    total = large + 2 if compensated else large
-    costs = array("d", [-9.]) * 16
-    choices = array("q", [-9]) * 32
-    # Rows 3 and 4 sum identical dependencies as slots and arguments.
-    # Row 5 mixes both. Rows 6 and 7 have zero-weight slots, of which
-    # only the latter has a reachable dependency. Vertex 2 has no producer.
-    kernel.solve(bytes(8), [0, 1, 3, 4, 5, 6, 7], [0, 0, 3, 3, 7, 9, 10],
-                 [0, 0, 3, 6, 8, 9, 10], [0, 1, 1, 0, 1, 1, 1, 1, 2, 1],
-                 [large, 1., 0., 0., 0., 0., 0.], [1., 1., 1., 0., 0., 0., 2., 0., 0., 0.],
-                 [0.] * 6 + [3., 0., 0., 0.], [0, 4], 2, compensated, costs, choices)
-    for row, mixed in enumerate((3., 15.)):
-        assert list(costs[8 * row:8 * (row + 1)]) == [large, 1., -1., total, total, mixed, -1., 0.]
-        start = 16 * row + 8
-        assert list(choices[start:start + 8]) == [0, 1, -1, 2, 3, 4, -1, 6]
-
-
-def test_position_obligations_match_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner, _reference_min
+def test_prices_with_required_positions_match_the_reference(monkeypatch: pytest.MonkeyPatch) -> None:
     from nca.planner import terms
 
-    if native.load("planning") is None:
+    if native.load("planner") is None:
         pytest.skip("native planning disabled")
-    # Keep the order oracle independent of the shared Elisa histogram.
+    # Keep the reference's order of positions independent of the native histogram.
     monkeypatch.setattr(terms, "_ASSIGNMENT_NATIVE", None)
     terms._assignment_table.cache_clear()
     rng = random.Random(803)
-    goals = ("a", "b", "c", "d", "seq[b]")
     available = ("a", "b", "a", "seq[a]")
+    requests = [(available, goal) for goal in ("a", "b", "c", "d", "seq[b]") for _ in range(15)]
+    required = [frozenset(i for i in range(4) if mask & (1 << i)) for _ in range(5) for mask in range(1, 16)]
+    written = RouteRequests(requests, required)
     for sample in range(36):
-        modules = higher_order_library(rng)
-        for mask in range(1, 16):
-            required = frozenset(i for i in range(4) if mask & (1 << i))
-            expected = sample % 2 == 0
-            planner = GroundPlanner(modules, available, goals=goals, expected=expected,
-                                    required=required)
-            plans = planner.solve((0, 3), fuel=4)
-            for goal in goals:
-                for query, length in enumerate((0, 3)):
-                    result = plans.result(query, goal)
-                    assert result == _reference_min(modules, available, goal, length, 4,
-                                                    expected, required)
-                    if result:
-                        assert required <= terms.uses(result[0], available)
+        modules, expected = higher_order_library(rng), sample % 2 == 0
+        prices = RoutePlanner.available(modules).prices(written, (0, 3), 4, expected=expected)
+        for request, ((_, goal), places) in enumerate(zip(requests, required)):
+            for query, length in enumerate((0, 3)):
+                found = [option[:2] for option in prices.options(request, query)]
+                reference = _reference_min(modules, available, goal, length, 4, expected, places)
+                assert found == ([] if reference is None else [reference])
+                assert all(places <= terms.uses(route, available) for route, _ in found)
     terms._assignment_table.cache_clear()
 
 
@@ -358,123 +255,11 @@ def test_required_duplicate_inputs_slots_and_maps() -> None:
     assert plan_min([], available, "a", 1, required=frozenset({4})) is None
 
 
-def test_position_expansion_resources() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner
-
-    kernel = native.load("planning")
-    if kernel is None:
-        pytest.skip("native planning disabled")
-    join = Stub(Manifest("join", "1", Contract(("a", "a"), "b")))
-    # Two bytes for vertices, two 40-byte rules, four 24-byte dependencies.
-    with pytest.raises(MemoryError, match="max_expansion_bytes"):
-        GroundPlanner([join], ("a",), required=frozenset({0}), max_expansion_bytes=177)
-    planner = GroundPlanner([join], ("a",), required=frozenset({0}), max_expansion_bytes=178)
-    assert planner.solve([0]).cost(0, "b") == 1.
-    available = ("a",) * 10000
-    assert GroundPlanner([], available, required=frozenset({9999})).solve([0]).result(
-        0, "a") == (Given("a", 9999), 0.)
-    many = frozenset(range(len(available)))
-    assert GroundPlanner([], available, required=many).solve([0]).result(0, "a") is None
-    with pytest.raises(MemoryError):
-        GroundPlanner([join], available, required=many)
-    with pytest.raises(kernel.PlanningError):
-        kernel.size(1, 63, [0], [0], [2], 2**63 - 1)
-    with pytest.raises(kernel.PlanningError):
-        kernel.size(1, 1, [0], [0], [2**63 - 1], 2**63 - 1)
-    with pytest.raises(kernel.PlanningError):
-        kernel.size(1, 1, [0], [-1], [2], 256)
-
-
-def test_invalid_expansion_leaves_buffers_untouched() -> None:
-    from array import array
-
-    from nca import native
-
-    kernel = native.load("planning")
-    if kernel is None:
-        pytest.skip("native planning disabled")
-    base = dict(vertices=2, rules=1, ports=1)
-    for source, capacity in ((1, 3), (0, 2)):
-        # An ordinary root argument must stay in root scope. Otherwise
-        # the second case is valid except for a missing destination byte.
-        given = bytearray([1] * capacity)
-        buffers = [array("q", pair) for pair in ([0, 8], [0, 8], [1, 8], [source, 8])]
-        coefficients = [array("d", [1., 8.]) for _ in range(3)]
-        origins = array("q", [8])
-        workspace: tuple[bytearray | array[int] | array[float], ...] = (given, *buffers, *coefficients, origins)
-        before = tuple(map(bytes, workspace))
-        with pytest.raises(kernel.PlanningError):
-            kernel.expand(1, [0], base, *workspace)
-        assert tuple(map(bytes, workspace)) == before
-
-
-def test_cost_only_batches_match_every_depth_without_decision_storage() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner
-
-    kernel = native.load("planning")
-    if kernel is None:
-        pytest.skip("native planning disabled")
-    rng = random.Random(71)
-    goals = ("a", "b", "c", "d", "seq[b]")
-    for required in (frozenset(), frozenset({0, 1})):
-        planner = GroundPlanner(higher_order_library(rng), ("a", "a", "seq[a]"),
-                                goals=goals, required=required)
-        for fuel in (0, 1, 2, 3, 4, 9):
-            prices = planner.solve([0, 3], fuel=fuel, retain_plans=False)
-            assert not prices._choices
-            with pytest.raises(RuntimeError, match="cost-only"):
-                prices.result(0, "a")
-            for lengths in ([0, 3], [2, 1]):
-                prices.refresh(lengths)
-                full = planner.solve(lengths, fuel=fuel)
-                for goal in goals:
-                    assert prices.costs(goal) == full.costs(goal)
-            with pytest.raises(kernel.PlanningError) as failure:
-                prices.refresh([0])
-            assert failure.value.code == 2
-            with pytest.raises(RuntimeError, match="invalid planning batch"):
-                prices.cost(0, "a")
-        assert not planner.solve([], retain_plans=False).costs("a")
-
-
-def test_native_frontiers_match_recursive_options() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner, _reference_pareto
-
-    if native.load("planning") is None:
-        pytest.skip("native planning disabled")
-    rng = random.Random(3105)
-    available = ("a", "a", "seq[a]")
-    for sample in range(120):
-        modules = higher_order_library(rng)
-        errors = {m.manifest.ref: rng.choice([0., .01, .05, .125, .3]) for m in modules}
-        required = frozenset(i for i in range(3) if sample & (1 << i))
-        expected = sample % 3 == 1
-        goal = rng.choice(("a", "b", "c", "d", "seq[b]"))
-        limit = rng.choice([0., .05, .25, .75])
-        planner = GroundPlanner(modules, available, goals=(goal,), expected=expected,
-                                required=required)
-        batch = planner.frontiers([0, 1, 3], goal, errors, fuel=4, max_error=limit)
-        for query, length in enumerate((0, 1, 3)):
-            reference = _reference_pareto(modules, available, goal, length, errors, 4,
-                                          expected, required)
-            assert batch.result(query) == reference
-            selected = cheapest_within(reference, limit)
-            assert batch.prices()[query] == (-1. if selected is None else selected.cost)
-
-
-def test_native_frontier_products_pruning_and_equal_prices() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner, _reference_pareto
-
-    if native.load("planning") is None:
-        pytest.skip("native planning disabled")
+def test_plans_worth_their_cost_keep_their_order_at_equal_prices() -> None:
     modules = [Stub(Manifest(str(i), "1", Contract(("a",), "b"), cost=cost))
-               for i, cost in enumerate([9., 4., 4., 1., 2., 3., 2., 0.])]
+               for i, cost in enumerate([9., 4., 4., 1., 2., 3., 2., 0., 0.])]
     rates = dict(zip((m.manifest.ref for m in modules),
-                     [.5, .5, .125, .75, .625, .25, .625, None], strict=True))
+                     [.5, .5, .125, .75, .625, .25, .625, None, -1.], strict=True))
     modules.append(Stub(Manifest("join", "1", Contract(("b", "b"), "c",
                         ((("a",), "b"),)), calls=(Calls(.5, .25),))))
 
@@ -482,60 +267,13 @@ def test_native_frontier_products_pruning_and_equal_prices() -> None:
         assert isinstance(module, Stub)
         return rates.get(module.manifest.ref, 0.)
 
-    available = ("a", "a")
-    required = frozenset({0, 1})
-    planner = GroundPlanner(modules, available, required=required)
-    front = planner.frontiers([2, 3], "c", rate, fuel=3, max_error=.375)
-    for i, length in enumerate((2, 3)):
-        options = _reference_pareto(modules, available, "c", length, rate, 3, False, required)
+    for length in (2, 3):
+        options = _reference_pareto(modules, ("a", "a"), "c", length, rate, 3, required=frozenset({0, 1}))
         assert len(options) > 3
-        assert front.result(i) == options
-        assert plan_pareto(modules, available, "c", length, rate, 3, required=required) == options
-    assert list(front.prices()) == [13., -1.]
-    assert front.prices().readonly
-    front.refresh([3, 2])
-    assert list(front.prices()) == [-1., 13.]
-
-
-def test_frontier_workspace_and_failed_refresh() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner
-
-    kernel = native.load("planning")
-    if kernel is None:
-        pytest.skip("native planning disabled")
-    modules = [Stub(Manifest(str(i), "1", Contract((), "a"), cost=float(20 - i)))
-               for i in range(20)]
-    planner = GroundPlanner(modules, ())
-    with pytest.raises(MemoryError, match="max_workspace_bytes"):
-        planner.frontiers([0], "a", {}, fuel=1, max_workspace_bytes=20 * 56 - 1)
-    batch = planner.frontiers([0], "a", {}, fuel=1, max_workspace_bytes=20 * 56)
-    assert batch.result(0) == [Option(Apply(modules[-1], ()), 1., 0.)]
-    with pytest.raises(IndexError):
-        batch.result(-1)
-    for bad in ([], [0, 1], [-1]):
-        with pytest.raises(kernel.PlanningError):
-            batch.refresh(bad)
-        with pytest.raises(RuntimeError, match="invalid frontier"):
-            batch.prices()
-        with pytest.raises(RuntimeError, match="invalid frontier"):
-            batch.result(0)
-        batch.refresh([0])
-        assert list(batch.prices()) == [1.]
-    assert planner.frontiers([1], "a", {}, fuel=0, max_workspace_bytes=0).result(0) == []
-    assert not planner.frontiers([], "a", {}).prices()
-    for error in (-1., float("inf"), float("nan")):
-        with pytest.raises(ValueError):
-            planner.frontiers([0], "a", {modules[0].manifest.ref: error})
+        assert plan_pareto(modules, ("a", "a"), "c", length, rate, 3, required=frozenset({0, 1})) == options
 
 
 def test_custom_assessment_is_never_silently_treated_as_additive() -> None:
-    import os
-    from contextlib import nullcontext
-
-    from nca import native
-    from nca.optimize import GroundPlanner
-
     class Custom(Stub):
         def assess(self, fillings: tuple[Option, ...]) -> tuple[float, float]:
             return 3., .5
@@ -544,85 +282,9 @@ def test_custom_assessment_is_never_silently_treated_as_additive() -> None:
     with (nullcontext() if os.getenv("NCA_NATIVE") == "0"
           else pytest.warns(RuntimeWarning, match="Python search")):
         assert plan_pareto([module], (), "a", 2, {}) == [Option(Apply(module, ()), 4., .5)]
-    if native.load("planning") is not None:
-        with pytest.raises(ValueError, match="additive"):
-            GroundPlanner([module], ()).frontiers([2], "a", {})
 
 
-def test_ground_registration_preserves_module_order_and_slot_boundaries() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner
-
-    if native.load("planning") is None:
-        pytest.skip("native planning disabled")
-    producer = Stub(Manifest("producer", "1", Contract(("a",), "b")))
-    owner = Stub(Manifest("owner", "1", Contract(("c",), "d", ((("a",), "b"),)),
-                          calls=(Calls(1.),)))
-    modules = [producer, owner]
-    planner = GroundPlanner(modules, ("c",))
-    modules.clear()
-    route = Apply(owner, (Given("c"),), (Apply(producer, (Given("a"),)),))
-    assert planner.solve([1]).result(0, "d") == (route, 2.)
-    assert planner.stable("d") == (2, 3, route)
-    assert planner.risk_modules == (producer, owner)
-    owner.manifest = Manifest("owner", "2", Contract(("c",), "d"), cost=3.)
-    assert plan_min([producer, owner], ("c",), "d", 1) == (Apply(owner, (Given("c"),)), 3.)
-
-
-def test_minimum_extracts_the_first_equal_cost_rule_in_schedule_order() -> None:
-    from array import array
-
-    from nca import native
-
-    kernel = native.load("planning")
-    if kernel is None:
-        pytest.skip("native planning disabled")
-    for schedule, winner in [([], 0), ([1, 0], 1)]:
-        costs = array("d", [-1.])
-        choices = array("q", [-1])
-        records = kernel.minimum(schedule, [0], [0, 0], [0, 0], [0, 0], [], [1., 1.],
-                                 [], [], 0, 1, 1, True, costs, choices)
-        assert records == [winner, 0, 0, -1, 0]
-        assert costs[0] == 1.
-        assert choices[0] == winner
-
-
-def test_repeated_registration_keeps_private_columns_and_current_experts() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner
-
-    if native.load("planning") is None:
-        pytest.skip("native planning disabled")
-    source = Stub(Manifest("source", "1", Contract(("a",), "b"), cost=2.))
-    owner = Stub(Manifest("owner", "1", Contract((), "c", ((("a",), "b"),)),
-                          calls=(Calls(3.),), expected_calls=(Calls(1.),)))
-    modules = [owner, source]
-    for _ in range(3):
-        planner = GroundPlanner(modules, ())
-        assert planner.minimum("c", 1) == (Apply(owner, (), (Apply(source, (Given("a"),)),)), 7.)
-        planner._prices[0] = 123.
-    replacement = Stub(owner.manifest)
-    modules[0] = replacement
-    result = GroundPlanner(modules, ()).minimum("c", 1)
-    assert result is not None and isinstance(result[0], Apply)
-    assert result[0].module is replacement and result[1] == 7.
-    for _ in range(3):
-        assert GroundPlanner(modules, (), expected=True).solve([1]).cost(0, "c") == 3.
-    assert GroundPlanner(modules, ("b",), goals=("d",)).solve([1]).cost(0, "c") == 7.
-    modules.reverse()
-    assert GroundPlanner(modules, ()).solve([1]).cost(0, "c") == 7.
-    source.manifest = Manifest("source", "1", Contract(("a",), "b"), cost=4.)
-    assert GroundPlanner(modules, ()).solve([1]).cost(0, "c") == 13.
-
-
-def test_registration_rechecks_mutable_slot_charges() -> None:
-    from typing import cast
-
-    from nca import native
-    from nca.optimize import GroundPlanner
-
-    if native.load("planning") is None:
-        pytest.skip("native planning disabled")
+def test_prices_follow_a_slot_charge_that_changes() -> None:
     # Untyped callers can supply a mutable list despite the tuple annotation.
     charges = [Calls(2.)]
     source = Stub(Manifest("source", "1", Contract((), "a")))
@@ -630,61 +292,5 @@ def test_registration_rechecks_mutable_slot_charges() -> None:
                           calls=cast(tuple[Calls, ...], charges)))
     for price in (2., 2., 4., 5.):
         charges[0] = Calls(price)
-        assert GroundPlanner([source, owner], ()).solve([1]).cost(0, "b") == price + 1.
-
-
-def test_ground_layout_reuse_isolates_positions_and_tracks_goal_changes() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner, _reference_min
-
-    if native.load("planning") is None:
-        pytest.skip("native planning disabled")
-    modules = [Stub(Manifest("pair", "1", Contract(("a", "a"), "b"))),
-               Stub(Manifest("wrap", "1", Contract((), "c", ((("a", "a"), "b"),)),
-                             calls=(Calls(1.),)))]
-    available = ["a", "a", "seq[a]"]
-    goals = ["seq[b]"]
-    for position in (0, 1, 0, 1):
-        required = frozenset({position})
-        planner = GroundPlanner(modules, available, goals=goals, required=required)
-        for goal in ("b", "c", "seq[b]"):
-            assert planner.minimum(goal, 2, fuel=3) == _reference_min(
-                modules, available, goal, 2, 3, required=required)
-        planner._targets.clear()
-        planner._scope_givens[0][0] = -1
-        planner._scope_givens[1][0] = -1
-    goals[0] = "seq[c]"
-    assert GroundPlanner(modules, available, goals=goals).minimum("seq[c]", 2, fuel=4) == (
-        _reference_min(modules, available, "seq[c]", 2, 4))
-    available[:] = ["c"]
-    assert GroundPlanner(modules, available, goals=goals).minimum("c", 2) == (Given("c"), 0.)
-
-
-def test_ground_registration_reads_each_manifest_once() -> None:
-    from nca import native
-    from nca.optimize import GroundPlanner
-
-    if native.load("planning") is None:
-        pytest.skip("native planning disabled")
-
-    class Provider:
-        def __init__(self, manifest: Manifest) -> None:
-            self._manifest = manifest
-            self.reads = 0
-
-        @property
-        def manifest(self) -> Manifest:
-            self.reads += 1
-            return self._manifest
-
-        @manifest.setter
-        def manifest(self, value: Manifest) -> None:
-            self._manifest = value
-
-        def invoke(self) -> None:
-            raise AssertionError("planning cannot execute an expert")
-
-    provider = Provider(Manifest("source", "1", Contract((), "a")))
-    for _ in range(3):
-        GroundPlanner([provider], ())
-    assert provider.reads == 3
+        found = plan_min([source, owner], (), "b", 1)
+        assert found is not None and found[1] == price + 1.

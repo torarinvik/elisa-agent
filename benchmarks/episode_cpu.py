@@ -68,7 +68,6 @@ uint64_t episode_calls(unsigned index) { return calls[index]; }
 # These entries can run Python callbacks and convert Python objects. Count
 # their crossings while charging their entire CPU cost to the host.
 PLANNING_BOUNDARIES = {
-    "planning:mapped_risk": ("pack_risk_rates",),
     "planning:changing_forecasts": ("encode_queries",),
     "planning:changing_watching": ("encode_observations",),
     "planning:fresh_watching": ("discover_observations", "goal_values", "encode_observations"),
@@ -335,7 +334,6 @@ CONVERSIONS = {
     "page_journal:mixed_records": "page_journal:mixed_payloads",
     "planning:fresh_watching": "planning:reachable_watching",
     "planning:changing_watching": "planning:labeled_watching",
-    "planning:all_subsets": "planning:bound_subsets",
     "planning:decoded_installation": "planning:batched_installation",
     "grounding.scopes:batched": "planning:batched_installation",
     "adaptive:visits": "adaptive:encoded_visits",
@@ -352,15 +350,8 @@ CONVERSIONS = {
 FORMS: dict[str, tuple[str, str]] = {
     "retained_replay:composed_reference": ("reference", "retained_replay:composed"),
     "learning.acquisition:polynomial_graph_reference": ("reference", "learning.acquisition:polynomial_graph"),
-    "planning:binding_installation": ("single step", "planning:batched_installation"),
     "planning:single": ("single step", "planning:batched"),
     "planning:changing_sources": ("single step", "planning:source_batch"),
-    "planning:competing": ("single step", "planning:competing_batch"),
-    "planning:repeated_arguments": ("single step", "planning:batched_arguments"),
-    "planning:packed_arguments": ("single step", "planning:batched_arguments"),
-    "planning:changing_inputs": ("single step", "planning:bound_subsets"),
-    "planning:bound_eight": ("single step", "planning:bound_subsets"),
-    "planning:stream_eight": ("single step", "planning:stream_subsets"),
     "page_journal:record_turnover_scalar": ("single step", "page_journal:record_turnover"),
     "causal:graph_search": ("setup", "causal:graph_installation"),
     "learning.inquiry:appending": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
@@ -377,12 +368,7 @@ FORMS: dict[str, tuple[str, str]] = {
 }
 
 WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("planning", "planning:batched", "planning", (), ()),
-    ("changing risk, mappings", "planning:mapped_risk", "planning", ("--entry", "risk_prices"), ()),
-    ("changing risk, packed", "planning:changing_risk", "planning", ("--entry", "risk_prices"), ()),
     ("route risk, charges", "planning:route_charges", "planning", ("--entry", "route_bounds"), ()),
-    ("route risk, composite", "planning:package_risk", "planning",
-     ("--entry", "route_bounds", "--entry", "risk_prices"), ()),
     ("inverse fit, installed", "planning:installed_inverse", "planning", ("--entry", "inverse_paths"), ()),
     ("inverse fit, changing", "planning:changing_inverse", "planning", ("--entry", "inverse_paths"), ()),
     ("inverse fit, fresh", "planning:inverse", "planning", ("--entry", "inverse_paths"), ()),
@@ -398,41 +384,26 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("goal inference, discovery", "planning:reachable_watching", "goal_model", ("--entry", "reachable"), ()),
     ("goal inference, finite model", "planning:finite_watching", "goal_model", (), ()),
     ("goal inference, fresh", "planning:fresh_watching", "planning", ("--entry", "infer_goals_into"), ()),
+    ("prices, 32 lengths", "planning:batched", "planner", ("--entry", "prices"), ()),
+    ("prices, required inputs", "planning:constrained", "planner", ("--entry", "prices"), ()),
+    ("prices, every plan worth its cost", "planning:pareto", "planner", ("--entry", "prices"), ()),
+    ("prices, changing error rates", "planning:changing_risk", "planner", ("--entry", "prices"), ()),
+    ("prices, composite charges", "planning:package_risk", "planner",
+     ("--entry", "prices", "--with", "planning:route_bounds:1"), ()),
+    ("prices, equal costs", "planning:competing", "planner", ("--entry", "prices"), ()),
+    ("prices, all subsets", "planning:all_subsets", "planner", ("--entry", "subset_prices"), ()),
+    ("prices, independent inputs", "planning:independent_inputs", "planner", ("--entry", "subset_prices"), ()),
+    ("routes, changing inputs", "planning:shallow_routes", "planner", ("--entry", "routes"), ()),
+    ("routes, shortest prefixes", "planning:stable_routes", "planner", ("--entry", "routes"), ()),
+    ("routes, required inputs", "planning:required_arguments", "planner", ("--entry", "routes"), ()),
+    ("routes, generated types", "planning:generated_types", "planner", ("--entry", "routes"), ()),
+    ("routes, changing sources", "planning:source_batch", "planner", ("--entry", "routes"), ()),
+    ("plans for native experts", "planning:indexed_source_batch", "planner", ("--entry", "witnesses"), ()),
     ("planning, one request", "planning:single", "planner", ("--entry", "priced"), ()),
-    ("installation, changing scopes", "planning:binding_installation", "planning", ("--entry", "install_joined"), ()),
     ("routes, new library and decoded plans", "planning:decoded_installation", "planner", ("--entry", "routes"), ()),
     ("routes, new library", "planning:batched_installation", "planner", ("--entry", "routes"), ()),
     ("routes, kept library", "planning:route_batch", "planner", ("--entry", "routes"), ()),
-    ("scoped prices, eight changing inputs", "planning:changing_inputs", "planning", ("--entry", "scoped"), ()),
-    ("scoped prices, all subsets", "planning:all_subsets", "planning", ("--entry", "scoped"), ()),
-    ("scoped prices, eight bound frames", "planning:bound_eight", "planning", ("--entry", "scoped"), ()),
-    ("scoped prices, bound subsets", "planning:bound_subsets", "planning", ("--entry", "scoped"), ()),
-    ("scoped prices, eight streamed frames", "planning:stream_eight", "planning", ("--entry", "scoped"), ()),
-    ("scoped prices, streamed subsets", "planning:stream_subsets", "planning", ("--entry", "scoped"), ()),
-    ("scoped prices, independent inputs", "planning:independent_inputs", "planning", ("--entry", "scoped"), ()),
-    ("scoped prices, packed inputs", "planning:packed_inputs", "planning", ("--entry", "scoped_packed"), ()),
     ("changing sources, one request", "planning:changing_sources", "planner", ("--entry", "shallow"), ()),
-    ("changing sources, batched", "planning:source_batch", "planning", ("--entry", "map_batch"), ()),
-    ("scoped sources, batched", "planning:scoped_source_batch", "planning", ("--entry", "map_batch"), ()),
-    ("indexed sources, batched", "planning:indexed_source_batch", "planning", ("--entry", "map_indexed_batch"), ()),
-    ("competing producers, one request", "planning:competing", "planning", ("--entry", "ordered_solve", "--entry", "extract"), ()),
-    ("competing producers, minimum cost", "planning:competing_batch", "planning",
-     ("--entry", "ordered_solve", "--calls-per-batch", "2"), ()),
-    ("competing producers, catalog", "planning:competing_catalog", "planning", ("--entry", "ordered_witnesses"), ()),
-    ("late sources", "planning:late_sources", "planning", ("--entry", "ordered_witnesses"), ()),
-    ("forward catalog", "planning:forward_catalog", "planning", ("--entry", "ordered_witnesses"), ()),
-    ("first map witnesses", "planning:first_maps", "planning", ("--entry", "witnesses"), ()),
-    ("installed catalog", "planning:installed_catalog", "planning", ("--entry", "witnesses"), ()),
-    ("route catalog", "planning:route_catalog", "planning", ("--entry", "witnesses"), ()),
-    ("positional arguments, one witness at a time", "planning:repeated_arguments", "planning", ("--entry", "shallow", "--calls-per-batch", "8", "--entry", "stable", "--calls-per-batch", "8"), ()),
-    ("positional arguments, packed", "planning:packed_arguments", "planning", ("--entry", "witnesses"), ()),
-    ("positional arguments, batched", "planning:batched_arguments", "planning", ("--entry", "witnesses"), ()),
-    ("nested sources", "planning:nested_sources", "planning", ("--entry", "coverage"), ()),
-    ("nested sources, batched", "planning:nested_batch", "planning", ("--entry", "coverage_batch"), ()),
-    ("ordered prefixes", "planning:ordered_prefixes", "planning", ("--entry", "prefixes"), ()),
-    ("stable prefixes", "planning:stable_prefixes", "planning", ("--entry", "prefixes"), ()),
-    ("shallow depths", "planning:shallow_depths", "planning", ("--entry", "depths"), ()),
-    ("pareto fronts", "planning:pareto", "planning", ("--entry", "pareto"), ()),
     ("meaningful choice", "planning:choice", "planning", ("--entry", "meaningful_choice"), ()),
     ("composed witness search", "learning.witness:composed", "episodes", ("--entry", "search_witnesses_packed"), ("PORT_EXPERT",)),
     ("composed witness search, zero room", "learning.witness:composed_zero_room", "episodes",
@@ -911,9 +882,9 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
                        "replay_indexed_inquiry", "step_retained_inquiry", "replay_retained_inquiry", "close_indexed_inquiry", "search_witnesses_packed", "fit_witnesses_packed",
                        "enumerate_routes_packed", "enumerate_routes")
     branching_entries = ("stochastic_retain", "retained_decision", "actions_after", "plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=("fit_centers", "fresh", "reachable", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice", "solve", "pareto", "join", "install", "scoped", "scoped_packed",
-                                            "minimum", "ordered_solve", "ordered_pareto", "populate", "register_ground", "map_sources", "map_sources_into", "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
-                                            "forward", "specialize", "ground", "install_joined", "install_scoped", "routes", "programs", "priced", "generations", "positional", "map_batch", "map_indexed_batch", "coverage", "coverage_batch", "witnesses", "ordered_witnesses", "stable", "shallow", "prefixes", "depths", "extract", "risk_prices", "route_bounds"),
+    parser.add_argument("--entry", choices=("fit_centers", "fresh", "reachable", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "record_answers", "consolidate_selected", "consolidate_fitted", "compact_parameters", "sample", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice",
+                                            "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_history", "retained_at_cursor", "refresh_history_batch", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
+                                            "routes", "programs", "priced", "prices", "subset_prices", "witnesses", "shallow", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
     parser.add_argument("--with", dest="others", action="append", default=[], metavar="KERNEL:ENTRY:CALLS",
                         help="expected calls per batch to an entry in another kernel, 0 for warmup only (repeat)")
@@ -940,7 +911,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     if any(entry not in owned[args.kernel] if args.kernel in owned else entry in claimed
            for entry in args.entry or ()):
         parser.error("entry does not belong to the selected kernel")
-    entries: list[str] = args.entry or [{"prototypes": "fit_centers", "planning": "solve", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider in ("horizon:decisions", "horizon:prepared_decisions") else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
+    entries: list[str] = args.entry or [{"prototypes": "fit_centers", "planning": "infer_goals_into", "planner": "routes", "goal_model": "fresh", "episodes": "run", "causal": "infer", "forecasting": "score", "branching": "decide", "horizon": "run_packed" if args.provider in ("horizon:decisions", "horizon:prepared_decisions") else "run", "adaptive": "run", "residency": "replay", "page_journal": "write", "indexed_pages": "read_encoded_into", "decoding": "decode_many"}[args.kernel]]
     if len(set(entries)) != len(entries):
         parser.error("specify each entry once")
     calls: list[int | Fraction] = args.calls_per_batch or [1]

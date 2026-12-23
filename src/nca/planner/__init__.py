@@ -33,17 +33,13 @@ from typing import Sequence, Union
 from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, Var, VarName, elem_type, format_type,
                      parse_type, resolve, seq_type, type_variables, variables_of, unify)
 from nca.index import ProducerIndex, rename_apart
+from nca.planner.graph_witness import MapPlanner as MapPlanner
 from nca.planner.route_planner import (
     plan_batch as plan_batch,
+    PlannedPrices as PlannedPrices,
     PlannedRoutes as PlannedRoutes,
-    RoutePlanner,
+    RoutePlanner as RoutePlanner,
     RouteRequests as RouteRequests,
-)
-from nca.planner.specialize import (
-    CoverageBatch as CoverageBatch,
-    MapBatch as MapBatch,
-    MapPlanner as MapPlanner,
-    UnsupportedContract,
 )
 from nca.planner.terms import (
     assignments as assignments,
@@ -54,6 +50,7 @@ from nca.planner.terms import (
     uses as uses,
     slot_goals as slot_goals,
     output_type as output_type,
+    UnsupportedContract as UnsupportedContract,
 )
 
 

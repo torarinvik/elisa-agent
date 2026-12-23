@@ -9,8 +9,7 @@ import pytest
 from nca import native
 from nca.abi import Calls, Contract, Manifest
 from nca.evidence import RiskProgram, rates, route_risk
-from nca.optimize import GroundPlanner
-from nca.planner import Apply, Given, Map, Plan
+from nca.planner import Apply, Given, Map, Plan, RoutePlanner, RouteRequests
 
 pytestmark = pytest.mark.skipif(native.load("planning") is None, reason="native planner disabled")
 
@@ -78,11 +77,11 @@ def test_deep_routes_and_cycle_rejection() -> None:
 def test_charges_feed_variable_risk_search() -> None:
     modules = [Expert(Manifest(str(i), "1", Contract((), "a"), cost=float(i + 1)), str(i))
                for i in range(3)]
-    planner = GroundPlanner(modules, ())
-    program = RiskProgram.for_modules(planner.risk_modules)
+    program = RiskProgram.for_modules(modules)
     lengths = [1, 2, 3]
     rows = program.evaluate(lengths, [.125, .25, .5, .5, -1., .125, .25, .5, .25])
-    assert list(planner.risk_prices(lengths, "a", rows, max_error=.125).prices()) == [1., 3., -1.]
+    prices = RoutePlanner.available(modules).prices(RouteRequests([((), "a")]), lengths, 2, rates=rows, max_error=.125)
+    assert list(prices.ends) == [1, 2, 2] and list(prices.costs) == [1., 3.]
 
 
 def test_native_charge_validation_and_empty_graph() -> None:
@@ -118,17 +117,15 @@ def test_export_rates_charge_requirements_only_at_the_call_site() -> None:
     spec = Composite("nested", "1", (), requires=((("a",), "b"),),
                      exports=(Contract(("x",), "y"),))
     package = Export(spec, 0, [source, sink])
-    planner = GroundPlanner([leaf, package], ("x",))
+    planner = RoutePlanner.available([leaf, package])
     lengths = [0, 1, 5]
-    direct = RiskProgram.for_modules(planner.risk_modules)
+    direct = RiskProgram.for_modules(planner.modules)
     bounds = {"source": .25, "sink": .125, "leaf": .0625}
     rows = direct.evaluate(lengths, direct.pack(bounds))
     assert list(rows) == [.0625, .375] * 3
-    prices = planner.risk_prices(lengths, "y", rows, fuel=5, max_error=.5).prices()
-    assert prices[0] >= 0 and prices[1] >= 0 and prices[2] == -1.
-    result = planner.solve([1], fuel=5).result(0, "y")
-    assert result is not None
-    complete = RiskProgram([result[0]])
+    prices = planner.prices(RouteRequests([(("x",), "y")]), lengths, 5, rates=rows, max_error=.5)
+    assert list(prices.ends) == [1, 2, 2]
+    complete = RiskProgram([prices.options(0, 1)[0][0]])
     assert list(complete.evaluate(lengths, complete.pack(bounds))) == [.375, .4375, .6875]
     assert dict(zip(complete.identities, complete.counts(5), strict=True)) == {
         "source": 1., "sink": 1., "leaf": 5.}

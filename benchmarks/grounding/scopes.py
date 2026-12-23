@@ -1,22 +1,17 @@
-"""Install a library with callable slots and maps on changing givens, then plan.
+"""Plan with a library that has callable slots and maps, for changing givens.
 
-`installation` grounds the generic declarations scope by scope in Elisa (THEORY
-§2.19), installs the scoped graph and answers one shallow query a call through
-`GroundPlanner`. `batched`, the sustained form, answers a batch of requests in one
-native call of `RoutePlanner` and reads all plans back. Setup checks
-every request against the independent reference search.
+`batched` installs the library, answers a batch of requests in one native call and
+reads all plans back. Setup checks every request against the independent reference search.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from itertools import cycle
 
 from nca.abi import Calls, Contract, Manifest, Module
 from nca.index import ProducerIndex
-from nca.optimize import GroundPlanner
-from nca.planner import _shallow, Plan, plan_batch
+from nca.planner import _shallow, plan_batch
 
 
 @dataclass
@@ -48,27 +43,6 @@ def library() -> list[Module]:
 REQUESTS = ((("a", "b"), "d"), (("a",), "b"), (("seq[b]", "b"), "c"), (("a", "seq[b]"), "box[c]"))
 FUEL = 3
 BATCH = 64
-
-
-def installation() -> Callable[[], int]:
-    """Ground, install and answer one request per call, cycling the givens."""
-    modules = library()
-    index = ProducerIndex(modules)
-
-    def answer(available: tuple[str, ...], goal: str) -> Plan | None:
-        planner = GroundPlanner(modules, available, goals=(goal,), specialization_fuel=FUEL)
-        return planner.shallow(goal, fuel=FUEL)
-
-    for available, goal in REQUESTS:
-        if answer(available, goal) != _shallow(index, len(modules), available, goal, FUEL, frozenset()):
-            raise RuntimeError("scoped grounding disagrees with the reference search")
-    requests = cycle(REQUESTS)
-
-    def run() -> int:
-        answer(*next(requests))
-        return 1
-
-    return run
 
 
 def batched() -> Callable[[], int]:

@@ -15,7 +15,7 @@ from nca.index import ProducerIndex
 from nca.optimize import plan_min, plan_pareto
 from nca.planner import Apply, Given, Map, Plan, _shallow, plan, plan_stable
 from nca.planner.route_planner import RoutePlanner
-from nca.planner.specialize import UnsupportedContract
+from nca.planner.terms import UnsupportedContract
 from nca.router import infer
 from nca.runtime import execute
 from nca.workspace import Workspace

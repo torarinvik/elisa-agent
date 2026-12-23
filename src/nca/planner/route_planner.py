@@ -15,8 +15,7 @@ from typing import Any, overload
 
 from nca import native
 from nca.abi import Contract, Module, TypeId
-from nca.planner.specialize import UnsupportedContract
-from nca.planner.terms import Apply, Given, Map, Plan
+from nca.planner.terms import Apply, Given, Map, Plan, UnsupportedContract
 
 MOST_STEPS = 1 << 24
 """The goals and priced choices one request may take before the planner gives it up."""
@@ -205,8 +204,8 @@ class RoutePlanner:
 
     def priced(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int], length: int,
                expected: bool, errors: Sequence[float] = ()) -> list[tuple[Plan, float, float]]:
-        """The cheapest plan with its cost and 0. With each module's error rate, not a number where it is
-        unknown, every plan no other beats in cost and error bound, with both."""
+        """The cheapest plan with its cost and 0. With each module's error rate, negative or not a number
+        where it is unknown, every plan no other beats in cost and error bound, with both."""
         count = length if type(length) is int and length < 1 << 63 else -1
         found = self._ask(self.kernel.priced, available, goal, fuel, required, count, expected, _COMPENSATED, errors)
         plans = self.decoded(found["nodes"])
@@ -216,7 +215,8 @@ class RoutePlanner:
                rates: Sequence[float] = (), max_error: float | None = None) -> PlannedPrices:
         """The cheapest plan of every request for a query of each length, in one call.
 
-        ``rates`` has a row for each query with each module's error rate, not a number where that is unknown.
+        ``rates`` has a row for each query with each module's error rate, negative or not a number where that is
+        unknown, as ``RiskProgram.evaluate`` gives them.
         A query then gets every plan no other beats in cost and error bound, or with ``max_error`` the
         cheapest whose bound is at most that."""
         if max_error is not None and not max_error >= 0:

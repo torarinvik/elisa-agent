@@ -1,10 +1,5 @@
 include "../../src/nca/native/experts.elisa.inc"
-include "../../src/nca/native/pareto.elisa.inc"
-include "../../src/nca/native/planning_parts/word_table.elisa.inc"
-include "../../src/nca/native/specialize.elisa.inc"
-include "../../src/nca/native/witness.elisa.inc"
-include "../../src/nca/native/shallow.elisa.inc"
-include "../../src/nca/native/map_witness.elisa.inc"
+include "./planned.elisa.inc"
 
 def feedback_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     counts: mutable i64[2] = []
@@ -57,30 +52,15 @@ def stream_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast
             return 4
 
 
-def connected_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    witness: darray[i64] =
-        arities: i64[4] = [0, 0, 0, 1]
-        program: i64[7] = [2, 1, 1, 0, 3, -1, -1]
-        ends: i64[3] = [2, 4, 7]
-        types: i64[2] = [0, 2]
-        limits: i64[2] = [1, 2]
-        givens: i64[1] = [0]
-        requests: i64[3] = [1, 1, 3]
-        expanded: mutable i64[8] = []
-        pool: mutable i64[64] = []
-        records: mutable i64[64] = []
-        cache: mutable i64[64] = []
-        terms: mutable i64[64] = []
-        result_words: mutable i64[16] = []
-        catch Specialize::map_indexed_batch(arities[0:4], program[0:7], ends[0:3], types[0:2], limits[0:2], givens[0:1], requests[0:3], 256, expanded[0:8], pool[0:64], records[0:64], cache[0:64], terms[0:64], result_words[0:16]):
-            used:
-                result_words[1:used].clone()
-            error failure:
-                return 1
+def connected_episode() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    given, witness =
+        words: PlannedWords =
+            planner: mutable RoutePlanner = RoutePlans::created(1000, 10)
+            try planned(&planner, "b -> c\na -> b", "a\nc", 1, 3) else return 1
+        (row_of(&words.types, 0).clone(), words.witness[:].clone())
     second: Expert = Expert{library: "./expert.so", input_type: 1, output_type: 2, cost: 2}
     first: Expert = Expert{library: "./expert.so", input_type: 0, output_type: 1, cost: 1}
     episode: Episode = Episode{input_type: 0, output_type: 2, budget: 3, confidence: 1.0, capacity: 1}
-    given: i64[1] = [0]
     payload: u8[2] = [1, 2]
     ends: i64[2] = [1, 2]
     feedback: f64[2] = [-1.0, -1.0]
@@ -91,14 +71,14 @@ def connected_episode() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerC
     output: mutable u8[2] = []
     lengths: mutable i64[2] = []
     choices: mutable i64[2] = []
-    catch Native::advance_witness(state[0:0], carry[0:0], given[0:1], witness[0:witness.count], 1, [second, first], counts[0:2], rewards[0:2], episode, [], payload[0:2], ends[0:2], feedback[0:2], output[0:2], lengths[0:2], choices[0:2]) can Global{Read,Write}:
+    catch Native::advance_witness(state[0:0], carry[0:0], given[:], witness[:], 1, [second, first], counts[0:2], rewards[0:2], episode, [], payload[0:2], ends[0:2], feedback[0:2], output[0:2], lengths[0:2], choices[0:2]) can Global{Read,Write}:
         result:
             0 if result.spent == 3 and result.attempts == 2 and result.accepted == 1 and choices[0] == 0 and choices[1] == -1 else 2
         error failure:
             3
 
 
-def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def main() -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     return 7 if (connected_episode() can Global{Read,Write}) != 0
     return 6 if (stream_episode() can Global{Read,Write}) != 0
     return 1 if (feedback_episode() can Global{Read,Write}) != 0
