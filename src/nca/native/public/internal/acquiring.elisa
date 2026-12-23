@@ -1,0 +1,13 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Learners, experts, judges and sources of cases in shared libraries, and a decision about what a learner fitted.
+"""
+include "./experts.elisa"
+include "./case_tests.elisa"
+include "../../retention/replay.elisa.inc"
+include "../../retention/recording.elisa.inc"
+include "../../retention/fitting.elisa.inc"
+include "../../retention/testing.elisa.inc"
+include "../../retention/acquiring.elisa.inc"
+include "../../retention/sourcing.elisa.inc"

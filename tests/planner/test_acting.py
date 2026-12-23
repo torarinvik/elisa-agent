@@ -5,6 +5,7 @@ import itertools
 import math
 import pickle
 from random import Random
+from typing import Any
 
 import pytest
 from reference.foretelling import ScoredForetelling
@@ -242,6 +243,32 @@ def test_native_contingent_search_counts_the_budget_and_supports_deep_horizons()
         model.decide_encoded([1.], 5000, budget=4999)
     with pytest.raises(ValueError):
         model.decide_encoded([float("nan")], 1)
+
+
+def test_a_contingent_model_refuses_what_is_no_step_and_passes_on_the_errors_of_the_caller() -> None:
+    if native.load("branching") is None:
+        pytest.skip("requires the native branching extension")
+
+    def fails(_world: Hashable, _state: Hashable, _action: str) -> tuple[Hashable, int, float]:
+        raise LookupError("no such step")
+
+    pairs, leaves = ((0, 0),), {(0, 0): 0.}
+    with pytest.raises(LookupError, match="no such step"):
+        ContingentModel(pairs, ("stay",), fails, leaves)
+    with pytest.raises(LookupError, match="no such step"):
+        ContingentModel.stochastic(pairs, ("stay",), fails, leaves)
+    with pytest.raises(ValueError, match="leaves the installed"):
+        ContingentModel(pairs, ("stay",), lambda *_: (1, 0, 0.), leaves)
+    longer: Any = (0, 0, 0., 0.)
+    with pytest.raises(ValueError, match="invalid contingent model"):
+        ContingentModel(pairs, ("stay",), lambda *_: longer, leaves)
+    with pytest.raises(TypeError):
+        ContingentModel(pairs, ("stay",), lambda *_: (0, 0, "much"), leaves)  # type: ignore[arg-type,return-value]
+    for discount in (0., 1.5, math.nan):
+        with pytest.raises(ValueError):
+            ContingentModel(pairs, ("stay",), lambda *_: (0, 0, 0.), leaves, discount=discount)
+    with pytest.raises(ValueError):
+        ContingentModel((), ("stay",), lambda *_: (0, 0, 0.), {})
 
 
 def test_stochastic_branching_conditions_on_noisy_observations_and_charges_edges() -> None:

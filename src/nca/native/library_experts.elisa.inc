@@ -1,40 +1,14 @@
 # Version 1 borrows the three byte spans for a single synchronous call.
 # Handles stay in the table of open libraries between calls and never cross the host boundary. Whoever includes this file
 # also includes a module `ResidentLibraries`: `experts.elisa.inc` does, with a table of its own.
+include "./public/experts.elisa"
 include "./libraries/descriptions.elisa.inc"
 include "./libraries/manifests.elisa.inc"
 include "./libraries/registry.elisa.inc"
 
-error EpisodeError:
-    InvalidContract
-    InvalidObservation
-    Unavailable
-    InvalidResponse
-    ReleaseFailed
-    UnsupportedWitness
-    ResourceLimit
-    InvocationLimit
-    PriceLimit
-
-# Types are handles the caller gives: equal handles name the same type, and a handle is
-# never negative.
-struct Expert:
-    library: cstr
-    input_type: i64
-    output_type: i64
-    cost: i64
-
-struct Episode:
-    input_type: i64
-    output_type: i64
-    budget: i64
-    confidence: f64
-    capacity: i64
-
-struct Outcome:
-    spent: i64
-    attempts: i64
-    accepted: i64
+type Expert = Experts::Expert
+type Episode = Experts::Episode
+type Outcome = Experts::Outcome
 
 module Outcomes:
     public:

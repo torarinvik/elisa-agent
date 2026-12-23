@@ -470,16 +470,16 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "consolidate_selected"), ("EXPERT", "HESITANT")),
     ("acquisition", "learning.testing:acquiring", "episodes",
      ("--entry", "loss_test"), ("EXPERT", "JUDGE")),
-    ("acquisition, native learner", "learning.testing:acquiring_fitted", "episodes", ("--entry", "acquire_fitted"),
+    ("acquisition, native learner", "learning.testing:acquiring_fitted", "episodes", ("--entry", "acquire_packed"),
      ("LEARNER", "JUDGE")),
-    ("acquisition, native source", "learning.testing:acquiring_sourced", "episodes", ("--entry", "acquire_sourced"),
+    ("acquisition, native source", "learning.testing:acquiring_sourced", "episodes", ("--entry", "acquire_from_library"),
      ("LEARNER", "JUDGE", "SOURCE")),
     ("acquisition, native independent streams", "learning.testing:acquiring_source_rows", "episodes",
-     ("--entry", "acquire_source_rows"), ("LEARNER", "JUDGE", "SOURCE")),
+     ("--entry", "acquire_first"), ("LEARNER", "JUDGE", "SOURCE")),
     ("acquisition, packed series", "learning.testing:acquiring_packed_series", "episodes",
-     ("--entry", "acquire_packed_series"), ("LEARNER", "JUDGE")),
+     ("--entry", "acquire_packed"), ("LEARNER", "JUDGE")),
     ("acquisition, source series", "learning.testing:acquiring_source_series", "episodes",
-     ("--entry", "acquire_source_series"), ("LEARNER", "JUDGE", "SOURCE")),
+     ("--entry", "acquire_from_library"), ("LEARNER", "JUDGE", "SOURCE")),
     ("certification", "learning.testing:streamed_certifying", "episodes", ("--entry", "loss_tests"),
      ("EXPERT", "JUDGE")),
     ("evaluation", "learning.testing:streamed_evaluating", "episodes", ("--entry", "score_windows"), ("EXPERT", "JUDGE")),
@@ -487,10 +487,11 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("DESCRIBER", "EXPERT", "HESITANT", "ROUTER")),
     ("contingent decisions", "branching:decisions", "branching", (), ()),
     ("contingent decisions, encoded", "branching:encoded_decisions", "branching", (), ()),
-    ("contingent policies", "branching:policies", "branching", ("--entry", "plan"), ()),
-    ("stochastic policies", "branching:stochastic_policies", "branching", ("--entry", "stochastic_plan"), ()),
+    ("contingent policies", "branching:policies", "branching", ("--entry", "retain", "--entry", "tree"), ()),
+    ("stochastic policies", "branching:stochastic_policies", "branching",
+     ("--entry", "retain", "--entry", "tree"), ()),
     ("retained stochastic search", "branching:retained_search", "branching",
-     ("--entry", "stochastic_retain", "--entry", "retained_decision", "--entry", "actions_after"), ()),
+     ("--entry", "retain", "--entry", "decision", "--entry", "actions_after"), ()),
     ("retained policy, 2 outcomes", "branching:retained_pair", "branching", ("--entry", "actions_after"), ()),
     ("retained policy, 16 outcomes", "branching:retained_medium", "branching", ("--entry", "actions_after"), ()),
     ("retained policy, 128 outcomes", "branching:retained_wide", "branching", ("--entry", "actions_after"), ()),
@@ -711,7 +712,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     parser.add_argument("--kernel", choices=("episodes", "replaying", "vectors", "asking", "planning", "planner", "goal_model", "causal", "forecasting", "branching", "horizon", "adaptive", "residency", "indexed_pages", "working_memory", "decoding", "inquiry", "relevance"), default="episodes")
     causal_entries = ("infer_into", "observe_learner", "observe_flagged_learner", "learner_information",
                       "enumerate_structures", "generate_learner", "candidate_count", "update_learner")
-    episode_entries = ("search_witnesses", "acquire_source_rows", "acquire_packed_series", "acquire_source_series", "acquire_fitted", "acquire_sourced", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "prepare_explicit_graph", "run_prepared_graph", "grow_polynomial_graph", "fit_centered_graph", "grow_polynomial_mapped_graph", "fit_centered_mapped_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
+    episode_entries = ("search_witnesses", "acquire_first", "acquire_packed", "acquire_from_library", "run", "run_witness", "run_prepared_witness", "run_prepared_witness_batches", "run_graph", "prepare_graph", "prepare_explicit_graph", "run_prepared_graph", "grow_polynomial_graph", "fit_centered_graph", "grow_polynomial_mapped_graph", "fit_centered_mapped_graph", "replay_graphs", "run_slotted_graph", "run_slotted_programs",
                        "run_sequence_map", "run_computed_map", "run_nested_map", "run_inner_computed_map",
                        "run_graph_maps", "choose_experts", "fit_polynomial_projection", "grow_polynomial_projections", "project_polynomial_rows", "read_f64_observations", "fit_regions", "version_fit", "version_predict", "version_question", "behaviour_classes", "version_narrow", "project_readings", "probe_set_costs", "score_windows",
                        "search_witnesses_packed", "fit_witnesses_packed",
@@ -719,7 +720,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     vector_entries = ("fit_prototypes", "regression_slopes", "grow_polynomials", "fit_line", "fit_affine_vectors", "fit_affine", "apply_affine", "fit_slopes")
     relevance_entries = ("create", "judge", "votes_into", "choices", "replay", "replayed_votes", "replayed_choices")
     inquiry_entries = ("judge", "votes", "votes_viewed", "costs", "resumed", "run", "step", "replay", "close", "matched_labels")
-    branching_entries = ("stochastic_retain", "retained_decision", "actions_after", "plan", "stochastic_decide", "stochastic_plan")
+    branching_entries = ("retain", "decision", "actions_after", "tree", "decide")
     parser.add_argument("--entry", choices=(*vector_entries, "fit_trust", "fresh", "reachable", "rung_temperature", "rung_shares", "rung_log_shares_f32", "rung_shares_f32", *episode_entries, *causal_entries, *branching_entries, *inquiry_entries, *relevance_entries, "replay", "replay_compact", "replay_encoded", "record_answers", "consolidate_version", "consolidate_selected", "consolidate_fitted", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice",
                                             "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "history_refuses", "history_refused", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
                                             "routes", "programs", "priced", "prices", "subset_prices", "witnesses", "offers", "shallow", "route_bounds"),

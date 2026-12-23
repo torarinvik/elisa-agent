@@ -1,0 +1,69 @@
+"""
+An Elisa program that acquires experts with a learner and cases from the libraries whose paths it is given, without Python.
+It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/public/learned/library_acquiring.elisa"
+
+const Terms: AcquiringTerms = AcquiringTerms{train: 2, validation_cases: 200, tolerance: 0.1, confidence: 0.1, capacity: 2}
+
+def text_at(argv: mutable void&, place: usize) -> view[u8] can[Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    arguments: mutable cstr&& = argv.cast[mutable cstr&&]
+    arguments[place].cast[cstr][:]
+
+def is_admitted(made: LibraryDecisions&, index: usize, key: u8) -> bool can[Abort.Panic]:
+    parameters: view[u8] = LibraryAcquirers::parameters_of(made, index)
+    made.rows[index].verdict == LibraryVerdict.Admitted and made.rows[index].labels == 202 and made.rows[index].errors == 0 and parameters.len == 1 and parameters[0] == key
+
+# The cases' labels are turned by the key in the settings, which is what the learner fits.
+def acquired(learner: view[u8], source: view[u8]) -> i32 error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+    keys: u8[2] = [90, 7]
+    stream: mutable FreshStream = FreshStream{origin: CaseOrigin.Library(source, keys[0:1]), position: 23}
+    acquirer: mutable LibraryAcquirer = try LibraryAcquirers::opened(learner, null, Terms)
+    _ = |acquirer, stream|
+        failed: i32 = try in_a_row(&acquirer, &stream) can Global{Read,Write}
+        return failed if failed != 0
+    return 3 if not (try on_each(&acquirer, source, keys[:]) can Global{Read,Write})
+    0 if (try goes_on(learner, &acquirer, &stream) can Global{Read,Write}) else 4
+
+# Each decision is tested at a lower level than the one before it.
+def in_a_row(acquirer: mutable LibraryAcquirer&, stream: mutable FreshStream&) -> i32 error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+    made: LibraryDecisions = try LibraryAcquirers::decided(acquirer, stream, 3) can Global{Read,Write}
+    return 1 if made.rows.count != 3 or not is_admitted(&made, 0, 90) or not is_admitted(&made, 2, 90)
+    0 if made.rows[2].level < made.rows[1].level and acquirer.level == made.rows[2].level and acquirer.decisions == 3 and acquirer.labels == 606 and stream.position == 629 else 2
+
+# The first decisions on other streams leave the acquirer as it is.
+def on_each(acquirer: LibraryAcquirer&, source: view[u8], keys: view[u8]) -> bool error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+    first: LibraryDecisions =
+        streams: view[u8][2] = [keys[0:1], keys[1:2]]
+        try LibraryAcquirers::first_decided(acquirer, source, streams[:]) can Global{Read,Write}
+    first.rows.count == 2 and is_admitted(&first, 0, 90) and is_admitted(&first, 1, 7) and acquirer.decisions == 3
+
+# An acquirer that another process opens with what this one spent plans the decision that this one would.
+def goes_on(learner: view[u8], acquirer: mutable LibraryAcquirer&, stream: mutable FreshStream&) -> bool error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+    other: mutable LibraryAcquirer = try LibraryAcquirers::opened(learner, null, Terms, acquirer.decisions, acquirer.labels)
+    _ = |other, stream|
+        place: i64 = stream.position
+        _ = try LibraryAcquirers::decided(&other, stream, 1) can Global{Read,Write}
+        stream.position <- place
+    _ = try LibraryAcquirers::decided(acquirer, stream, 1) can Global{Read,Write}
+    other.level == acquirer.level and other.labels == acquirer.labels
+
+# A learner's library is no source of cases, and what fails is not counted.
+def refused(learner: view[u8]) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+    catch LibraryAcquirers::opened(learner, null, Terms):
+        opened:
+            acquirer: mutable LibraryAcquirer = opened
+            stream: mutable FreshStream = FreshStream{origin: CaseOrigin.Library(learner, learner[0:1]), position: 0}
+            stopped: bool = |acquirer, stream|
+                catch LibraryAcquirers::decided(&acquirer, &stream, 1) can Global{Read,Write}:
+                    _: false
+                    error _: true
+            stopped and acquirer.decisions == 0 and stream.position == 0
+        error _: false
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+    return 7 if argc != 3
+    catch acquired(text_at(argv, 1), text_at(argv, 2)) can Global{Read,Write}:
+        failed: failed if failed != 0 else (0 if refused(text_at(argv, 1)) can Global{Read,Write} else 6)
+        error _: 8

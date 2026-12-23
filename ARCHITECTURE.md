@@ -790,6 +790,7 @@ are internal: they move and change without notice, and no package includes them.
 - [`native/public`](src/nca/native/public) holds sources that a program compiles into itself and shares
   with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later,
   `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back,
+  `episodes.elisa` (with `experts.elisa`), cases answered by the cheapest experts that can,
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
   `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
   many cases,
@@ -813,7 +814,10 @@ are internal: they move and change without notice, and no package includes them.
   learned experts as values (`values.elisa`), the learners that make them (`fitting.elisa`, `vectors.elisa`),
   adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
   `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
+  `library_acquiring.elisa` has a learner from a shared library fit an expert and tests it on fresh cases.
   A program includes one as `learned/experts.elisa`.
+  [`public/live`](src/nca/native/public/live) has an agent stepped by its host (`live_loop.elisa`, with
+  `loop_types.elisa`).
   [`public/memory`](src/nca/native/public/memory) has how the pages of a memory were used (`uses.elisa`) and what a
   rule for keeping them should have foretold (`lessons.elisa`). `eviction.elisa` chooses which records leave a full
   memory and tells the evidence of each; the program answers for its store and its gates.
@@ -823,6 +827,11 @@ are internal: they move and change without notice, and no package includes them.
   `causal_errors.elisa`), `competing_explanations.elisa`, explanations weighed by the evidence,
   `foretelling.elisa`, models that foretell outcomes before acting and are believed by how well they did, and
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came.
+  [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
+  `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
+  [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:
+  `step_choosers.elisa`, the likeliest first for its cost, those that others lead to among them, and at times one
+  out of its turn.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
@@ -860,27 +869,36 @@ objects only; what it decodes is what the core checked.
 
 ### The live loop
 
-[`native/live/loop.elisa.inc`](src/nca/native/live/loop.elisa.inc) is the
+[`native/public/live/live_loop.elisa`](src/nca/native/public/live/live_loop.elisa) is the
 agent stepped by a host ([§94](theory/interface/94-live-loop.md)). A host is
 a native Elisa program outside the core that includes it; no Python runs in
-the loop. `Live::opened(folder, inputs, outputs, terms, memory)` takes the
-host's channels as `LiveInput{name, type_name, retention}` and
-`LiveOutput{name, type_name, capacity}`, finds the libraries in `folder`
-with `ExpertRegistry::discovered`, and builds one `LiveRoute` for each pair
+the loop. `AgentLoops::opened(folder, inputs, outputs, terms, memory)` takes the
+host's channels as `LoopInput{name, type_name, retention}` and
+`LoopOutput{name, type_name, capacity}`, finds the libraries in `folder`
+with `ExpertRegistry::discovered`, and keeps one `LoopRoute` for each pair
 of an input and an output that an eligible expert joins. `memory` is the
-path of an existing store of named channels, or nothing; the store's clock
-is where the count of steps resumes. `Live::stepped(loop, sizes, entries,
-lengths, answers)` takes one step: `sizes[i]` is the length of input `i`'s
+path of an existing store of named channels, or null; the store's clock
+is where the count of steps resumes. `AgentLoops::stepped(loop, sizes, entries,
+answers, bytes)` takes one step: `sizes[i]` is the length of input `i`'s
 entry in `entries`, or -1; the entries go to the store through
 `IndexedPages::advance_channels_encoded` with each input's retention as its
 limit; each ordinary route whose input has an entry is asked through
-`Native::advance`; and route `r`'s answer is left at
-`answers[route.offset:]` with its length in `lengths[r]`, nought where
-nothing was asked and `Live::Failed` where asking failed.
-`Live::answer_bytes` is the room `answers` needs. A refusal is a
-`LiveError`.
+`Native::advance`; and `answers[r]` says whether route `r` answered nothing,
+failed, or wrote so many bytes at its `offset` in `bytes`.
+`AgentLoops::answer_bytes` is the room `bytes` needs, and `AgentLoops::run`
+steps while an effect handler of the host, `LoopTurns`, fills in each step's
+entries. A refusal is a `LoopError`, which names the input, output or route it
+is about. The loop itself is in
+[`native/live`](src/nca/native/live/loop.elisa.inc), which the C calls
+`elisa_agent_loop_*` use as well.
 
-An optional sixth argument to `Live::opened` specifies private bytes per
+`AgentLoops::saved` gives a loop at rest as numbers and bytes, the same that C
+callers hold, and `resumed` a loop that answers the same turns with the same
+bytes. The present format is 2, which keeps the parameters installed in each
+stream; format 1, which had none, is still read. Evidence is not kept, since
+nobody judges a loop's answers and it is always nought.
+
+`LoopTerms.stream_bytes` specifies private bytes per
 streaming route. Zero keeps the synchronous ABI. A positive size enables
 `nca_stream_v1` where advertised alongside `nca_step_v1`. A streaming
 route needs one unambiguous implementation. Each step grants at most one
@@ -888,24 +906,24 @@ call within the declared cost budget. A pending route can run without an
 entry. Fresh input takes precedence. The expert controls interruption
 semantics. Invalid lengths, flags and confidences clear pending work and
 report failure. Below-threshold confidence discards output and state.
-`Live::reset` clears pending work, private bytes and previous answers
+`AgentLoops::reset` clears pending work, private bytes and previous answers
 while retaining the store and clock. Tests in `tests/native/live` exercise
 both paths. These checks assume cooperative native libraries that honor
 the buffer contract and bound their work. They do not prove timing or
 preempt a running call.
 
 An optional `nca_review_v1` entry lets a trusted controller request a
-resident transition through `Live::review` between steps. Pending work
+resident transition through `AgentLoops::review` between steps. Pending work
 defers it. The loop checks both review flags and installs the copied state
 only on the expected successor revision. The expert checks compatibility
 and its current revision. The controller owns evidence, candidate identity
 and session scoping. This call allocates and copies state outside normal
 stepping. It has no deadline guarantee and is never an input channel.
 
-For experts advertising both binary64 streaming entries, `Live::install`
+For experts advertising both binary64 streaming entries, `AgentLoops::install`
 checks the current revision and review flags, asks the expert to validate
 the proposed parameters and copies an accepted vector into the inactive
-slot. The single writer flips slots between steps. An empty proposal
+slot. The single writer flips slots between steps. A null proposal
 restores the previous slot once, including the original unmodified stream
 when applicable. Reset releases both vectors and starts again at revision
 one. A failed inference clears the continuation but retains its installed
@@ -2292,8 +2310,10 @@ Measure it with `--kernel episodes --entry loss_test`, which times the test
 alone. The native learner control below measures a different interface.
 
 `retention.native_acquisition.NativeAcquirer` takes a whole decision with
-a native learner (the learner ABI of `consolidate_fitted`) in one Elisa call
-(`acquire_fitted`, `src/nca/native/retention/acquiring.elisa.inc`): it plans
+a native learner (the learner ABI of `consolidate_fitted`) in one Elisa call.
+It is a handle of `LibraryAcquirer`
+(`src/nca/native/public/learned/library_acquiring.elisa`), which counts the
+decisions and labels, and which an Elisa program uses without Python. It plans
 the cutoff as `decision_cutoff` does before drawing anything, draws the
 training cases from the stream, has the learner fit them, and tests the
 fitted version on the fresh cases after them with the loss test's own loop.
@@ -2330,26 +2350,22 @@ call and borrows the output buffers for each attempt.
 A source that names the room it needs is
 called once more with it and is unavailable if it asks again
 (`sourceCalls_length`, `sourceFill_made`, `sourceFill_honest`, which model the
-loop in `filled`). `acquire_sourced` makes the training
-cases and every case the plan's test may draw, then decides as
-`acquire_fitted` does on them, so no case passes through Python, and
+loop in `filled`). For each decision Elisa makes the training
+cases and every case the plan's test may draw, then decides as it does on
+packed ones, so no case passes through Python, and
 `NativeAcquirer.decide_many` takes consecutive decisions on one stream.
-Elisa plans the decreasing confidence shares together. Static handlers
-either borrow a packed stream validated once per call or generate fresh
-cases from the current cursor. Each decision advances by its actual draws,
-including those spent on failed fits. Python records completed decisions
-even on error and retries only the unfinished suffix when the parameter
-buffer grows. When a later fit requires wider rows, Python allocates a
-fresh zero-filled buffer. Elisa checks both row layouts before copying
-the completed parameter rows, leaving padding and the unfinished suffix
-untouched. The batch exposes individual results on demand.
+Elisa plans the decreasing confidence shares together. A packed stream is
+validated once per call. Each decision advances by its actual draws,
+including those spent on failed fits. Completed decisions stay counted
+even on error. The parameters that decisions admitted stand one after
+another. Where a fit needs more room than any before it, its decision is
+taken once more, and a learner that asks again is refused. What a decision
+needs for itself is free before the next one begins. The batch exposes
+individual results on demand.
 
 `NativeAcquirer.first_decisions` takes the first decision of many streams of
 one source in one call, each at decision 0's share of the confidence.
-`acquire_source_rows` borrows the individual settings buffers. The native
-`acquire_sourced_many` entry accepts packed settings and validates all
-offsets before visiting any stream. Static `StreamSettings` handlers
-supply both layouts to the same decision loop. The native batch computes this common level and cutoff
+It borrows the individual settings buffers and computes the common level and cutoff
 once before visiting the streams. Cases, fitting, validation and evidence
 remain independent per stream. `tests/native/test_native_acquisition.py` checks that a
 sourced decision equals one on the same cases packed in Python and that a
@@ -2865,15 +2881,15 @@ Use `python benchmarks/episode_cpu.py branching:decisions --kernel branching`
 to evaluate changing labeled beliefs under a fixed finite contingent
 model. `branching:encoded_decisions` uses the same beliefs in numeric
 form. Both check the root action and worth against the recursive planner.
-`branching:policies --kernel branching --entry plan` includes Python
-tree materialization and checks the action, value and supported
+`branching:policies --kernel branching --entry retain --entry tree` includes
+making the Python tree and checks the action, value and supported
 observations at every returned node. The deterministic full-tree control
 measured 1.25–1.30% outside Elisa with Python verification included.
 
-`branching:stochastic_policies --kernel branching --entry stochastic_plan`
+`branching:stochastic_policies --kernel branching --entry retain --entry tree`
 checks stochastic policy trees against a separate Python implementation
 that explicitly normalizes the observation beliefs. The control includes
-Python tree construction and every-node verification. It measured
+making the Python tree and every-node verification. It measured
 14.57–16.36% outside Elisa, above the 10% milestone. Both bounded
 fixtures compare sibling counts and look up each observation in the
 reference tree. Values must agree within 1e-12, including at leaves.
@@ -4177,7 +4193,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `adaptive.elisa` | `planner.horizon.AdaptivePlanner`: horizon selection, contingent search, audits and closed-loop simulation |
 | `homes.elisa` | `agents`, `catalog`: named agents, their locks, blobs, instances and hosts, packages added from an index, and the command `elisa-agent` |
 | `horizon.elisa` | `planner.horizon.HorizonBatch`: persistent depth selection and audit updates |
-| `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
+| `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees. Elisa programs include `planning/contingent_models.elisa`, which also saves a model as bytes |
 | `digests.elisa` | `cache`: SHA-256 of a value by its content (§28.5) |
 | `foresight.elisa` | `planner.branching.Branching`: plans that branch on what is seen, over beliefs that the kernel holds |
 | `forecasting.elisa` | `planner.foretelling.Foretelling`, a handle of `Foretelling` in `public/beliefs/foretelling.elisa`: models scored on what they foretold of one action after another. `ForecastBatch`, a handle of `SealedForecasts` in `public/beliefs/sealed_forecasts.elisa`: sealed fixed-share scoring for complete episodes |

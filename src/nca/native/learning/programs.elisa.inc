@@ -107,7 +107,7 @@ extend Native:
 
         # `test_cases` for a program: doubling batches of fresh examples until all are right enough, one
         # too many is wrong or they run out.
-        def program_test(space: EnumerationSpace&, calls: darray[ProgramCall]&, examples: ProgramExamples&, test: LossTest) -> (verdict: i64, drawn: i64, errors: i64) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def program_test(space: EnumerationSpace&, calls: darray[ProgramCall]&, examples: ProgramExamples&, test: LibraryTest) -> (verdict: i64, drawn: i64, errors: i64) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             available = (examples.ends.len / (space.scope.count + 1)).i64() - test.first
             while drawn < test.cases |previous: mutable i64 = 0, drawn: mutable i64 = 0, errors: mutable i64 = 0| -> (Testing::Admitted, drawn, errors):
                 previous <- batch_size(test, previous, drawn)
@@ -129,7 +129,7 @@ extend Native:
             if searched.found.count == 0:
                 CertifiedProgram{status: Acquisition::Declined, route: [], work: searched.work, drawn: drawing.train, errors: 0, cutoff: rule.cutoff, level: rule.level}
             else:
-                tested = program_test(space, try program_calls(space, searched.found[:]), examples, LossTest{cases: rule.cases, max_errors: rule.cutoff, batch_limit: drawing.batch_limit, first: drawing.first + drawing.train})
+                tested = program_test(space, try program_calls(space, searched.found[:]), examples, LibraryTest{cases: rule.cases, max_errors: rule.cutoff, batch_limit: drawing.batch_limit, first: drawing.first + drawing.train})
                 CertifiedProgram{status: tested.verdict, route: searched.found, work: searched.work, drawn: drawing.train + tested.drawn, errors: tested.errors, cutoff: rule.cutoff, level: rule.level}
 
         def without_program(status: i64, drawn: i64, rule: AcquisitionRule) -> CertifiedProgram:

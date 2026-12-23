@@ -1,6 +1,6 @@
 # One acquisition decision with a native learner (§20.22): plan the decision's fresh test, draw
 # its training cases, have the learner fit them, and test the fitted version on the fresh cases
-# after them, all in one call.
+# after them.
 #
 # The order is the one an acquirer's guarantee needs. The test is planned before any case is
 # drawn, so a plan that certifies nothing spends no labels; the learner sees only the training
@@ -26,12 +26,9 @@ struct Drawing:
 
 module Acquisition:
     public:
-        # A decision's status, the labels it drew, the test's cases in whole batches, its errors and
-        # calls, the fitted parameters' bytes (or the room the learner needs) and the test's cutoff.
-        const Counters: usize = 7
         # Statuses besides the test's verdicts (Testing): the plan certifies nothing at this level,
-        # so nothing was drawn; the learner could not fit the training cases; or the learner needs
-        # more room for its parameters, the bytes it needs being in their column.
+        # so nothing was drawn; the learner could not fit the training cases; or it needs more room
+        # for its parameters, and the decision is to be taken again.
         const Unplanned: i64 = -2
         const Declined: i64 = -3
         const NeedsRoom: i64 = -4
@@ -41,6 +38,15 @@ struct AcquisitionRule:
     cases: i64
     cutoff: i64
     level: f64
+
+# What came of a decision: a status of `Testing` or `Acquisition`, the labels it drew, the errors and calls of its test, and the
+# bytes of what the learner fitted, or that it needs room for.
+struct FitDecision:
+    status: i64
+    labels: i64
+    errors: i64 = 0
+    calls: i64 = 0
+    bytes: usize = 0
 
 extend Native:
     private:
@@ -77,34 +83,16 @@ extend Native:
             raise EpisodeError.InvalidObservation if inputs.len == 0 or input_ends.len == 0 or label_ends.len != input_ends.len
             try fitted_bytes(try library_path(examining.expert), inputs, input_ends, labels, label_ends, parameters) can Global{Read,Write}
 
-        def acquire_planned(examining: Examining, rule: AcquisitionRule, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            raise EpisodeError.InvalidContract if counters.len != Acquisition::Counters or level.len != 1 or drawing.first.usize() > cases.input_ends.len
-            try check_examining(examining, cases)
-            try acquire_checked(examining, rule, drawing, cases, parameters, counters, level) can Global{Read,Write}
-
-        def acquire_checked(examining: Examining, rule: AcquisitionRule, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            level[0] <- rule.level
-            row: i64[7] = |parameters|
-                available: i64 = cases.input_ends.len.i64() - drawing.first
-                if rule.cutoff < 0:
-                    [Acquisition::Unplanned, 0, 0, 0, 0, 0, rule.cutoff]
-                elif available < drawing.train:
-                    [Testing::Inconclusive, available, 0, 0, 0, 0, rule.cutoff]
-                else:
-                    fit: i64 = try fitted_training(examining, cases, drawing.first.usize(), drawing.train.usize(), parameters) can Global{Read,Write}
-                    if fit < 0:
-                        [Acquisition::Declined, drawing.train, 0, 0, 0, 0, rule.cutoff]
-                    elif fit > parameters.len.i64():
-                        [Acquisition::NeedsRoom, drawing.train, 0, 0, 0, fit, rule.cutoff]
-                    else:
-                        tested: i64[5] = try tested(examining, LossTest{cases: rule.cases, max_errors: rule.cutoff, batch_limit: drawing.batch_limit, first: drawing.first + drawing.train}, cases, parameters[0:fit.usize()]) can Global{Read,Write}
-                        [tested[0], drawing.train + tested[1], tested[2], tested[3], tested[4], fit, rule.cutoff]
-            assert(counters.len == row[0:7].len)
-            counted(counters, row[0:7])
-
     public:
-        # One acquisition decision with the learner at `examining.expert` (see the head of this
-        # part). `level` receives the decision's level and `counters` its outcome (Acquisition).
-        def acquire_fitted(examining: Examining, plan: DecisionPlan, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            rule: AcquisitionRule = try acquisition_rule(plan, drawing)
-            try acquire_planned(examining, rule, drawing, cases, parameters, counters, level) can Global{Read,Write}
+        # One decision by a rule that was fixed before (see the head of this part). What was fitted stands at the head of `room`.
+        def decided(examining: Examining, rule: AcquisitionRule, drawing: Drawing, cases: LabelledCases, room: mutable view[u8]) -> FitDecision error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise EpisodeError.InvalidContract if drawing.first < 0 or drawing.first.usize() > cases.input_ends.len
+            return FitDecision{status: Acquisition::Unplanned, labels: 0} if rule.cutoff < 0
+            _ =
+                available: i64 = cases.input_ends.len.i64() - drawing.first
+                return FitDecision{status: Testing::Inconclusive, labels: available} if available < drawing.train
+            bytes: i64 = try fitted_training(examining, cases, drawing.first.usize(), drawing.train.usize(), room) can Global{Read,Write}
+            return FitDecision{status: Acquisition::Declined, labels: drawing.train} if bytes < 0
+            return FitDecision{status: Acquisition::NeedsRoom, labels: 0, bytes: bytes.usize()} if bytes > room.len.i64()
+            tested: i64[5] = try tested(examining, LibraryTest{cases: rule.cases, max_errors: rule.cutoff, batch_limit: drawing.batch_limit, first: drawing.first + drawing.train}, cases, room[0:bytes.usize()]) can Global{Read,Write}
+            FitDecision{status: tested[0], labels: drawing.train + tested[1], errors: tested[3], calls: tested[4], bytes: bytes.usize()}

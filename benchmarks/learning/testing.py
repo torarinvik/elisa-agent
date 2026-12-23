@@ -14,10 +14,10 @@ work a crossing; ``sustained_certifying`` and ``sustained_evaluating`` hand
 over four times as many. ``acquiring`` (entry ``loss_test``) is a whole
 acquisition decision a run: one ``CertifiedAcquirer`` draws four training
 cases, fits, plans a fixed-size test of 16,384 cases and tests its candidate
-natively on a packed stream. ``acquiring_fitted`` (entry ``acquire_fitted``,
+natively on a packed stream. ``acquiring_fitted`` (entry ``acquire_packed``,
 with ``NCA_BENCH_LEARNER``) is the same decision with a native learner as the
 fitter: planning, training, fitting and the test are one Elisa call.
-``acquiring_sourced`` (entry ``acquire_sourced``, also set ``NCA_BENCH_SOURCE``)
+``acquiring_sourced`` (entry ``acquire_from_library``, also set ``NCA_BENCH_SOURCE``)
 advances a continuous native case stream with the same training and test sizes.
 ``acquiring_packed_series`` and ``acquiring_source_series`` take eight consecutive
 decisions on one stream with those same per-decision budgets.
@@ -243,7 +243,7 @@ def acquiring_source_rows() -> Checked:
 
     def run() -> int:
         nonlocal latest
-        latest = acquire.first_decisions(source, settings, room=1)
+        latest = acquire.first_decisions(source, settings)
         return len(settings) * CASES
 
     def check() -> None:

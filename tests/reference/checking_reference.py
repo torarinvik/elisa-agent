@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from nca.abi import Module, TypeId, canonical_type, seq_type, variables_of
-from nca.planner.terms import Apply, Given, Plan, slot_goals, uses
+from nca.planner.terms import Apply, Given, Plan
+from reference.plan_terms import slot_goals, uses
 
 
 def infer(modules: Sequence[Module], available: Sequence[TypeId], node: Plan) -> TypeId | None:

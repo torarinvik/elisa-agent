@@ -22,7 +22,7 @@ extend Live:
             StreamParameters{first: [], second: [], alternate: false, rollback: false, revision: 1}
 
     private:
-        def stream_for(route: LiveRoute, columns: view[i64], streaming: view[StreamSupport], capacity: usize) -> LiveStream error[LiveError] can[Abort.Panic, Memory.Allocate]:
+        def stream_for(route: LiveRoute, columns: view[i64], streaming: view[StreamSupport], capacity: usize, place: usize) -> LiveStream error[LoopError] can[Abort.Panic, Memory.Allocate]:
             requires columns.len / PackedExperts::Columns == streaming.len
             selected: usize? =
                 for index, support in streaming.enumerate() |chosen: mutable usize? = null, joined: mutable usize = 0| -> chosen:
@@ -33,7 +33,7 @@ extend Live:
                     if support.enabled and capacity > 0:
                         chosen <- index
                     # Do not transfer a suspended computation between competing implementations.
-                    raise LiveError.Configuration if joined > 1 and chosen != null
+                    raise LoopError.Competing(place) if joined > 1 and chosen != null
             LiveStream{expert: selected, parameters: initial_parameters(), fitted: streaming[index].fitted if selected is index else false, reviewed: streaming[index].reviewed if selected is index else false, pending: false, state: [0 for _ in 0..<(capacity if selected != null else 0)]}
 
         def clear(bytes: mutable view[u8]) -> void can[Abort.Panic]:
@@ -56,7 +56,7 @@ extend Live:
                 return implementation.call_as[fn(f64&, usize, u8&, usize, mutable u8&, usize, mutable u8&, usize, mutable i64&, mutable f64&) -> i64](&parameters[0], parameters.len, source, entry.len, &state[0], state.len, &output[0], output.len, more, confidence) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
             implementation.call_as[fn(u8&, usize, mutable u8&, usize, mutable u8&, usize, mutable i64&, mutable f64&) -> i64](source, entry.len, &state[0], state.len, &output[0], output.len, more, confidence) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
 
-        def streamed(expert: Expert, terms: LiveTerms, slots: StreamParameters&, entry: view[u8], state: mutable view[u8], output: mutable view[u8]) -> (length: i64, pending: bool) can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def streamed(expert: Expert, terms: LoopTerms, slots: StreamParameters&, entry: view[u8], state: mutable view[u8], output: mutable view[u8]) -> (length: i64, pending: bool) can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return (0, false) if expert.cost > terms.budget
             more: mutable i64 = -1
             confidence: mutable f64 = -1.0
@@ -94,24 +94,26 @@ extend Live:
     public:
         # Trusted single writer only. The private copy protects a suspended
         # stream even if a rejected expert call has already changed its bytes.
-        def review(loop: mutable LiveLoop&, place: usize, expected: u64, fresh: bool, retained: bool) -> i64 can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            return -1 if:
+        def review(loop: mutable LiveLoop&, place: usize, expected: u64, fresh: bool, retained: bool) -> Reviewed can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Reviewed.Refused if:
                 not fresh or not retained or expected == 0 or expected >= 0x7fffffffffffffff
                 place >= loop.streams.count or not loop.streams[place].reviewed
-            return 0 if loop.streams[place].pending
-            copy: mutable darray[u8] = darray[u8](loop.streams[place].state[:])
-            revision: i64 = |copy|
-                index = get loop.streams[place].expert else return -1
-                catch PackedExperts::unpacked(loop.table.paths[:], loop.table.columns[:]):
-                    experts:
-                        proposed(experts[index].library, copy[:], expected) can Global{Read,Write}
-                    error failure:
-                        return -1
-            return -1 if not (ResidentLibraries::settled() can Global{Read,Write})
-            return 0 if revision == 0
-            return -1 if revision != expected.i64() + 1
-            loop.streams[place].state <- copy
-            revision
+            return Reviewed.Waiting if loop.streams[place].pending
+            loop.streams[place].state <-
+                copy: mutable darray[u8] = darray[u8](loop.streams[place].state[:])
+                _ = |copy|
+                    revision: i64 = |copy|
+                        index = get loop.streams[place].expert else return Reviewed.Refused
+                        catch PackedExperts::unpacked(loop.table.paths[:], loop.table.columns[:]):
+                            experts:
+                                proposed(experts[index].library, copy[:], expected) can Global{Read,Write}
+                            error failure:
+                                return Reviewed.Refused
+                    return Reviewed.Refused if not (ResidentLibraries::settled() can Global{Read,Write})
+                    return Reviewed.Waiting if revision == 0
+                    return Reviewed.Refused if revision != expected.i64() + 1
+                copy
+            Reviewed.Installed(expected + 1)
 
     private:
         def accepted(path: cstr, state: view[u8], parameters: view[f64]) -> i64 can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -125,24 +127,24 @@ extend Live:
 
     public:
         # An empty proposal requests the immediately preceding version.
-        def install(loop: mutable LiveLoop&, place: usize, expected: u64, fresh: bool, retained: bool, proposal: view[f64]) -> i64 can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            return -1 if:
+        def install(loop: mutable LiveLoop&, place: usize, expected: u64, fresh: bool, retained: bool, proposal: view[f64]) -> Reviewed can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Reviewed.Refused if:
                 not fresh or not retained or expected >= 0x7fffffffffffffff
                 place >= loop.streams.count or not loop.streams[place].fitted or loop.streams[place].reviewed
                 loop.streams[place].parameters.revision != expected
                 proposal.len == 0 and not loop.streams[place].parameters.rollback
-            return 0 if loop.streams[place].pending
+            return Reviewed.Waiting if loop.streams[place].pending
             _ =
                 result: i64 =
-                    index = get loop.streams[place].expert else return -1
+                    index = get loop.streams[place].expert else return Reviewed.Refused
                     catch PackedExperts::unpacked(loop.table.paths[:], loop.table.columns[:]):
                         experts:
                             accepted(experts[index].library, loop.streams[place].state[:], proposal) can Global{Read,Write}
                         error failure:
-                            return -1
-                return -1 if not (ResidentLibraries::settled() can Global{Read,Write})
-                return 0 if result == 0
-                return -1 if result != 1
+                            return Reviewed.Refused
+                return Reviewed.Refused if not (ResidentLibraries::settled() can Global{Read,Write})
+                return Reviewed.Waiting if result == 0
+                return Reviewed.Refused if result != 1
             if proposal.len > 0:
                 if loop.streams[place].parameters.alternate:
                     loop.streams[place].parameters.first <- darray[f64](proposal)
@@ -151,4 +153,4 @@ extend Live:
             loop.streams[place].parameters.alternate <- not loop.streams[place].parameters.alternate
             loop.streams[place].parameters.rollback <- proposal.len > 0
             loop.streams[place].parameters.revision <- expected + 1
-            expected.i64() + 1
+            Reviewed.Installed(expected + 1)

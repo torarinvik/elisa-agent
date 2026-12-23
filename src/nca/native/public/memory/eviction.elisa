@@ -7,6 +7,9 @@ a wish that something be deleted, takes guarded records too. Their evidence is t
 of it and never accepts without it (`NCA.evict_keeps_protected`, `NCA.withdraw_fresh`).
 
 The program answers for its store and its gates with `RecordShelf`.
+
+Records go by their names, which are the program's texts and are not copied. The program keeps them unchanged for as long as
+it uses what `candidates` gave, and until `evicted` has ended, also while its own `RecordShelf` runs.
 """
 
 error EvictionError:

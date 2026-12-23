@@ -1,0 +1,108 @@
+"""
+Choosing which experts of a program to ask, with no Python in the process (THEORY §83, §84, §87.5). There are four experts. One
+answers in situations of one kind and another in those of the other, one leads on to the fourth in a situation of its own, and
+nobody but the program says what came of it.
+"""
+include "choosing/step_choosers.elisa"
+
+const Leading: i64 = 2
+const Inner: i64 = 3
+
+def kind(first: bool) -> darray[f64] can[Memory.Allocate]:
+    [1.0, 0.0] if first else [0.0, 1.0]
+
+def keyed(rule: ChoosingRule) -> ProgramChooser error[ProgramChoosingError] can[Memory.Allocate, Abort.Panic]:
+    chooser: mutable ProgramChooser = try ProgramChoosers::opened(rule)
+    _ = |chooser|
+        near: darray[f64] = kind(true)
+        far: darray[f64] = kind(false)
+        try ProgramChoosers::key_added(&chooser, 0, near[:])
+        try ProgramChoosers::key_added(&chooser, 1, far[:])
+    move chooser
+
+# Asks until the wanted expert was asked, and gives how many were. The step is paid 1 for it.
+def asked_until(chooser: mutable ProgramChooser&, wanted: i64) -> i64 error[ProgramChoosingError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    experts: i64[3] = [1, 0, Leading]
+    costs: f64[3] = [1.0, 1.0, 1.0]
+    ProgramChoosers::begin(chooser)
+    _ = |chooser|
+        description: darray[f64] = kind(wanted != 1)
+        try ProgramChoosers::offer(chooser, 0, experts[:], costs[:], description[:])
+    while ProgramChoosers::next(chooser) is turn |chooser, asked: i64 = 0| -> asked:
+        asked <- asked + 1
+        if turn.expert == Leading:
+            inside: i64[1] = [Inner]
+            price: f64[1] = [1.0]
+            try ProgramChoosers::offer(chooser, 1, inside[:], price[:], null)
+        if turn.expert == wanted:
+            _ = ProgramChoosers::answered(chooser)
+            return -1 if (get (try ProgramChoosers::judge(chooser, 1.0, true)) else -1) != wanted
+            break
+
+# The expert with the key that points nearest is asked first, and an expert that another leads to is found.
+def orders() -> i32 error[ProgramChoosingError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    chooser: mutable ProgramChooser = try keyed(ChoosingRule{})
+    return 1 if (try asked_until(&chooser, 0)) != 1 or (try asked_until(&chooser, 1)) != 1
+    return 2 if (try asked_until(&chooser, Inner)) != 4
+    ProgramChoosers::begin(&chooser)
+    0 if ProgramChoosers::next(&chooser) == null else 3
+
+# An expert whose answers were paid nothing is believed less, also by a chooser that was saved and opened.
+def remembers() -> i32 error[ProgramChoosingError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    chooser: mutable ProgramChooser = try keyed(ChoosingRule{offered: 1, exploring: OutOfTurn{rate: 0.1, cap: 1.0, start: 0.5}})
+    only: i64[1] = [0]
+    price: f64[1] = [1.0]
+    for _ in 0..<3 |chooser|:
+        ProgramChoosers::begin(&chooser)
+        try ProgramChoosers::offer(&chooser, 0, only[:], price[:], null)
+        return 11 if ProgramChoosers::next(&chooser) == null
+        _ = ProgramChoosers::answered(&chooser)
+        return 12 if (get (try ProgramChoosers::judge(&chooser, 0.0, true)) else -1) != 0
+    image: darray[u8] = ProgramChooserImages::saved(&chooser)
+    opened: mutable ProgramChooser = get ProgramChooserImages::opened(image[:]) else return 13
+    again: darray[u8] = ProgramChooserImages::saved(&opened)
+    return 14 if again[:].sview() != image[:].sview() or ProgramChoosers::allowance(&opened) != ProgramChoosers::allowance(&chooser)
+    ProgramChoosers::begin(&opened)
+    try ProgramChoosers::offer(&opened, 0, only[:], price[:], null)
+    return 15 if ProgramChoosers::next(&opened) == null or ProgramChoosers::answered(&opened) != 0.25
+    damaged: darray[u8] = [byte ^ 1 if place == 40 else byte for place, byte in image.enumerate()]
+    0 if ProgramChooserImages::opened(damaged[:]) == null else 16
+
+# An allowance asks, at times, an expert that the order puts last.
+def explores() -> i32 error[ProgramChoosingError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    chooser: mutable ProgramChooser = try keyed(ChoosingRule{offered: 1, exploring: OutOfTurn{rate: 0.2, cap: 2.0}})
+    experts: i64[2] = [0, 1]
+    costs: f64[2] = [1.0, 1.0]
+    for _ in 0..<40 |chooser, seen: i32 = 21| -> seen:
+        ProgramChoosers::begin(&chooser)
+        _ = |chooser|
+            description: darray[f64] = kind(true)
+            try ProgramChoosers::offer(&chooser, 0, experts[:], costs[:], description[:])
+        turn: ExpertTurn = get ProgramChoosers::next(&chooser) else return 22
+        seen <- 0 if turn.expert == 1 else seen
+
+def refuses() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    catch ProgramChoosers::opened(ChoosingRule{sharpness: 0.0}):
+        _: return 31
+        error _: _
+    chooser: mutable ProgramChooser = try keyed(ChoosingRule{}) else return 32
+    wide: f64[3] = [1.0, 0.0, 0.0]
+    catch ProgramChoosers::key_added(&chooser, 0, wide[:]):
+        _: return 33
+        error _: _
+    catch ProgramChoosers::judge(&chooser, 2.0, true):
+        _: 34
+        error _: 0
+
+def checked() -> i32 error[ProgramChoosingError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    ordered: i32 = try orders()
+    return ordered if ordered != 0
+    remembered: i32 = try remembers()
+    return remembered if remembered != 0
+    explored: i32 = try explores()
+    explored if explored != 0 else refuses()
+
+def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    catch checked():
+        status: status
+        error _: 99

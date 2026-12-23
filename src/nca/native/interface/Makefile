@@ -39,7 +39,7 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer memory records histories packages learner inquiry relevance correspondence scene wholes programs agent plans follow goals planner decoding causes choosing retention batches blocks)
+PROGRAMS := $(addprefix $(BUILD)/,consumer memory records histories packages learner inquiry relevance correspondence scene wholes programs agent revising plans follow goals planner decoding causes choosing retention batches blocks)
 PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders runs judging gating parts machines agreements discovery)
 PROGRAMS += $(addprefix $(BUILD)/,amending relations probes intervals regions features policies hypotheses prototypes vectors acquiring acting branches ways thinking askers graphs signs passing homes dispatch)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
@@ -49,11 +49,12 @@ $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 # The expert libraries and the world that the tests ask. A loop opens all libraries of its folder.
 NATIVE_TESTS := ../../../../tests/native
 EXPERTS := $(addprefix $(BUILD)/,experts/described.so experts/expert.so experts/hesitant.so experts/learner.so \
-	experts/ports.so experts/inquiry_world.so live/summing.so routes/doubling.so routes/described.so \
+	experts/ports.so experts/inquiry_world.so live/summing.so fitted/fitted.so routes/doubling.so routes/described.so \
 	describers/describer.so)
 $(BUILD)/experts/described.so: $(TESTS)/expert.elisa $(TESTS)/../described.elisa
 $(BUILD)/experts/inquiry_world.so: ../../../../tests/learning/inquiry/inquiry_world.elisa
 $(BUILD)/live/summing.so: $(NATIVE_TESTS)/live/summing.elisa
+$(BUILD)/fitted/fitted.so: $(NATIVE_TESTS)/live/fitted.elisa
 $(BUILD)/routes/doubling.so: $(TESTS)/doubling.elisa
 $(BUILD)/routes/described.so: $(TESTS)/../described.elisa
 $(BUILD)/describers/describer.so: $(NATIVE_TESTS)/describer.elisa
@@ -86,6 +87,7 @@ test: library command $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/wholes"
 	"$(BUILD)/learner" "$(BUILD)/experts"
 	"$(BUILD)/agent" "$(BUILD)/live" "$(BUILD)/store.agent"
+	"$(BUILD)/revising" "$(BUILD)/fitted" "$(BUILD)/live" "$(NATIVE_TESTS)/live/loop_format_1.bin"
 	"$(BUILD)/plans"
 	"$(BUILD)/goals"
 	"$(BUILD)/decoding"

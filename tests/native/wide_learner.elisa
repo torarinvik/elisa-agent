@@ -1,0 +1,22 @@
+# A learner for tests (expert_abi.elisa) whose parameters differ in size: the byte that turns an input's first byte into its
+# answer, repeated once more than its value. The byte 255 makes a greedy learner that always asks for more than it was given.
+
+def fit(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], parameters: mutable view[u8]) -> i64 can[Abort.Panic]:
+    return -1 if input_ends.len == 0 or inputs.len == 0 or answers.len != input_ends.len or answer_ends.len != input_ends.len
+    key: u8 = inputs[0] ^ answers[0]
+    return -1 if any place in 0..<input_ends.len where inputs[(input_ends[place - 1].usize() if place > 0 else 0)] ^ answers[place] != key
+    return parameters.len.i64() + 1 if key == 255
+    size: usize = 1 + key.usize()
+    if parameters.len >= size:
+        for place in 0..<size |parameters|:
+            parameters[place] <- key
+    size.i64()
+
+def apply(parameters: view[u8], input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
+    return -1 if parameters.len == 0 or parameters.len != 1 + parameters[0].usize() or input.len < 1 or output.len < 1
+    chance <- 1.0
+    output[0] <- input[0] ^ parameters[0]
+    1
+
+export fn nca_fit_v1(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends: view[i64], parameters: mutable view[u8]) -> i64 = fit
+export fn nca_fitted_step_v1(parameters: view[u8], input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = apply

@@ -13,7 +13,7 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Generic, Literal, TypeVar, overload
+from typing import Any, ClassVar, Generic, TypeVar
 
 from nca import native
 from nca.runtime import BudgetExceeded
@@ -85,37 +85,9 @@ class RetainedPolicy(Generic[A, O]):
 class ContingentModel(Generic[A, O]):
     """A stationary finite model with an additive terminal value."""
 
-    def _configure(self, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A],
-                   leaves: Mapping[tuple[Hashable, Hashable], float], discount: float) -> None:
-        kernel = native.required("branching")
-        self._kernel = kernel
-        self._pairs = {pair: index for index, pair in enumerate(pairs)}
-        self._actions = tuple(actions)
-        if (not pairs or len(pairs) != len(self._pairs) or not actions
-                or leaves.keys() != self._pairs.keys() or not 0.0 < discount <= 1.0):
-            raise ValueError("require distinct states, actions, a terminal value for each state and a valid discount")
-        self._discount = discount
-        self._leaves = array("d", (leaves[pair] for pair in pairs))
-        self._targets, self._observations, self._rewards = array("q"), array("q"), array("d")
-        self._ends, self._probabilities = array("q"), array("d")
-
-    def _transition(self, world: Hashable, after: Hashable, seen: O, reward: float,
-                    outcomes: dict[O, int]) -> None:
-        if (world, after) not in self._pairs:
-            raise ValueError("transition leaves the installed contingent model")
-        self._targets.append(self._pairs[world, after])
-        self._observations.append(outcomes.setdefault(seen, len(outcomes)))
-        self._rewards.append(reward)
-
     def __init__(self, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A], step: Step[A, O],
                  leaves: Mapping[tuple[Hashable, Hashable], float], *, discount: float = 1.0) -> None:
-        self._configure(pairs, actions, leaves, discount)
-        outcomes: dict[O, int] = {}
-        for world, state in pairs:
-            for action in actions:
-                after, seen, reward = step(world, state, action)
-                self._transition(world, after, seen, reward, outcomes)
-        self._outcomes = tuple(outcomes)
+        self._install(pairs, actions, step, leaves, discount, noisy=False)
 
     @classmethod
     def stochastic(cls, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A],
@@ -123,16 +95,40 @@ class ContingentModel(Generic[A, O]):
                    discount: float = 1.0) -> ContingentModel[A, O]:
         """Install multiple possible transitions per state and action."""
         model = cls.__new__(cls)
-        model._configure(pairs, actions, leaves, discount)
-        outcomes: dict[O, int] = {}
-        for world, state in pairs:
-            for action in actions:
-                for transition in step(world, state, action):
-                    model._transition(world, transition.after, transition.observation, transition.reward, outcomes)
-                    model._probabilities.append(transition.probability)
-                model._ends.append(len(model._targets))
-        model._outcomes = tuple(outcomes)
+        model._install(pairs, actions, step, leaves, discount, noisy=True)
         return model
+
+    def _install(self, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A],
+                 step: Step[A, O] | StochasticStep[A, O], leaves: Mapping[tuple[Hashable, Hashable], float],
+                 discount: float, *, noisy: bool) -> None:
+        self._kernel = native.required("branching")
+        self._pairs = {pair: index for index, pair in enumerate(pairs)}
+        self._actions = tuple(actions)
+        if len(pairs) != len(self._pairs) or leaves.keys() != self._pairs.keys():
+            raise ValueError("a contingent model needs distinct states and a terminal value for each of them")
+        self._discount = discount
+        self._leaves = array("d", (leaves[pair] for pair in pairs))
+        seen: dict[O, int] = {}
+        host = (step, tuple(self._pairs), self._actions, self._pairs, seen)
+        self._model = self._asked(self._kernel.model, host, len(self._pairs), len(self._actions), noisy, discount,
+                                  self._leaves)
+        self._outcomes = tuple(seen)
+        self._ends: memoryview = self._kernel.ends(self._model)
+        self._targets: memoryview = self._kernel.targets(self._model)
+        self._observations: memoryview = self._kernel.observations(self._model)
+        self._probabilities: memoryview = self._kernel.probabilities(self._model)
+        self._rewards: memoryview = self._kernel.rewards(self._model)
+
+    def _asked(self, function: Callable[..., Any], *arguments: object) -> Any:
+        """What the kernel answers, its refusals as Python's errors."""
+        try:
+            return function(*arguments)
+        except self._kernel.ModelError as error:
+            if error.variant == "Budget":
+                raise BudgetExceeded("contingent search budget exhausted") from error
+            if error.variant == "Left":
+                raise ValueError("transition leaves the installed contingent model") from error
+            raise ValueError(f"invalid contingent model, belief or horizon: {error}") from error
 
     def _encode(self, belief: Belief) -> array[float]:
         initial = array("d", [0.]) * len(self._pairs)
@@ -146,30 +142,9 @@ class ContingentModel(Generic[A, O]):
                 raise ValueError("belief contains a state outside the installed model")
             output[offset + index] = weight
 
-    @overload
-    def _search(self, operation: Literal["decide", "plan"], belief: Sequence[float], depth: int,
-                budget: int) -> dict[str, Any]: ...
-
-    @overload
-    def _search(self, operation: Literal["retain"], belief: Sequence[float], depth: int,
-                budget: int) -> object: ...
-
-    def _search(self, operation: Literal["decide", "plan", "retain"], belief: Sequence[float], depth: int,
-                budget: int) -> object:
-        try:
-            if self._ends:
-                result = getattr(self._kernel, f"stochastic_{operation}")(
-                    len(self._actions), len(self._outcomes), self._ends, self._targets, self._observations,
-                    self._probabilities, self._rewards, self._leaves, belief, depth, budget, self._discount)
-            else:
-                result = getattr(self._kernel, operation)(
-                    len(self._actions), len(self._outcomes), self._targets, self._observations,
-                    self._rewards, self._leaves, belief, depth, budget, self._discount)
-        except self._kernel.BranchError as error:
-            if error.code == 3:
-                raise BudgetExceeded("contingent search budget exhausted") from error
-            raise ValueError(f"invalid contingent model, belief or horizon: {error}") from error
-        return result
+    def _decision(self, decided: Mapping[str, Any]) -> BranchDecision[A]:
+        action = self._actions[decided["action"]] if decided["action"] >= 0 else None
+        return BranchDecision(action, decided["worth"], decided["steps"])
 
     def decide(self, belief: Belief, depth: int, *, budget: int = 100_000) -> BranchDecision[A]:
         """Compute the best contingent value and first action for a labeled belief."""
@@ -177,17 +152,13 @@ class ContingentModel(Generic[A, O]):
 
     def decide_encoded(self, belief: Sequence[float], depth: int, *, budget: int = 100_000) -> BranchDecision[A]:
         """Evaluate a belief vector in the installed state order."""
-        result = self._search("decide", belief, depth, budget)
-        action = self._actions[result["action"]] if result["action"] >= 0 else None
-        return BranchDecision(action, result["worth"], result["steps"])
+        return self._decision(self._asked(self._kernel.decide, self._model, belief, depth, budget))
 
     def retain(self, belief: Belief, depth: int, *, budget: int = 100_000) -> RetainedPolicy[A, O]:
         """Search once and keep the selected policy in native storage."""
-        projection = self._search("retain", self._encode(belief), depth, budget)
-        root = self._kernel.retained_decision(projection)
-        action = self._actions[root["action"]] if root["action"] >= 0 else None
-        decision = BranchDecision(action, root["worth"], root["steps"])
-        return RetainedPolicy(self._actions, self._outcomes, decision, self._kernel, projection)
+        policy = self._asked(self._kernel.retain, self._model, self._encode(belief), depth, budget)
+        return RetainedPolicy(self._actions, self._outcomes, self._decision(self._kernel.decision(policy)),
+                              self._kernel, policy)
 
     def plan(self, belief: Belief, depth: int, *, budget: int = 100_000) -> Branch[A, O]:
         """Return the selected action and continuations for all supported observations."""
@@ -195,19 +166,10 @@ class ContingentModel(Generic[A, O]):
 
     def plan_encoded(self, belief: Sequence[float], depth: int, *, budget: int = 100_000) -> Branch[A, O]:
         """Return the full policy for a belief vector in the installed state order."""
-        result = self._search("plan", belief, depth, budget)
-        actions, observations = result["actions"], result["observations"]
-        parents, values = result["parents"], result["values"]
-        children: list[dict[O, Branch[A, O]]] = [{} for _ in parents]
-        for index in reversed(range(len(parents))):
-            action = self._actions[actions[index]] if actions[index] >= 0 else None
-            branch = Branch(action, values[index], children[index])
-            parent = parents[index]
-            if parent >= 0:
-                children[parent][self._outcomes[observations[index]]] = branch
-            else:
-                return branch
-        raise RuntimeError("native contingent search returned no root")
+        policy = self._asked(self._kernel.retain, self._model, belief, depth, budget)
+        branches: list[Branch[A, O]] = []
+        self._asked(self._kernel.tree, policy, Branch, self._actions, self._outcomes, None, branches)
+        return branches[-1]
 
 
 class _Shown:

@@ -26,7 +26,7 @@ struct Examining:
     confidence: f64
 
 # A test fixed before its first case is drawn.
-struct LossTest:
+struct LibraryTest:
     # The cases an admission answers.
     cases: i64
     # The most errors an admission allows.
@@ -83,9 +83,7 @@ extend Native:
 
         def check_examining(examining: Examining, cases: LabelledCases) -> void error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if examining.capacity <= 0 or not (examining.confidence >= 0.0 and examining.confidence <= 1.0)
-            try check_packed(cases.inputs, cases.input_ends)
-            try check_packed(cases.labels, cases.label_ends)
-            raise EpisodeError.InvalidObservation if cases.label_ends.len != cases.input_ends.len
+            try check_labelled(cases)
 
         # The expert and its judge opened: the expert's version 1 step, or the fitted step of the
         # learner at its path with `parameters` (expert_abi.elisa).
@@ -122,7 +120,7 @@ extend Native:
             answers.wrong + answers.abstained
 
         # The cases of the batch after one of `previous` cases, 0 before the first, with `tested` done.
-        def batch_size(test: LossTest, previous: i64, tested: i64) -> i64:
+        def batch_size(test: LibraryTest, previous: i64, tested: i64) -> i64:
             requires tested < test.cases
             wanted: i64 =
                 doubled: i64 = 2 * previous if previous > 0 else 1
@@ -137,7 +135,7 @@ extend Native:
 
         # A loss test of an opened expert: its verdict, the cases drawn, those in whole batches, and its
         # answers. The caller concludes the call.
-        def tested_opened(asked: Asked, examining: Examining, test: LossTest, cases: LabelledCases) -> Examined can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def tested_opened(asked: Asked, examining: Examining, test: LibraryTest, cases: LabelledCases) -> Examined can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires test.cases >= 1 and test.max_errors >= 0 and test.max_errors < test.cases and test.batch_limit >= 0
             requires test.first >= 0 and test.first.usize() <= cases.input_ends.len
             if asked.judge is judging:
@@ -146,7 +144,7 @@ extend Native:
             can AnswerCheck with ExactAnswer():
                 return test_cases(asked.expert, examining, test, cases)
 
-        def test_cases(expert: ExpertStep, examining: Examining, test: LossTest, cases: LabelledCases) -> Examined can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def test_cases(expert: ExpertStep, examining: Examining, test: LibraryTest, cases: LabelledCases) -> Examined can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires test.cases >= 1 and test.max_errors >= 0 and test.max_errors < test.cases and test.batch_limit >= 0
             requires test.first >= 0 and test.first.usize() <= cases.input_ends.len
             answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
@@ -168,7 +166,7 @@ extend Native:
 
         # A whole loss test of the expert, fitted with `parameters` if given: its counters as
         # `loss_test` leaves them.
-        def tested(examining: Examining, test: LossTest, cases: LabelledCases, parameters: view[u8]?) -> i64[5] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def tested(examining: Examining, test: LibraryTest, cases: LabelledCases, parameters: view[u8]?) -> i64[5] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             examined: Examined = tested_opened((try opened(examining, parameters) can Global{Read,Write}), examining, test, cases)
             try concluded(examined.answers.valid) can Global{Read,Write}
             [examined.verdict, examined.drawn, examined.whole, errors(examined.answers), examined.answers.calls]
@@ -179,10 +177,16 @@ extend Native:
                 counters[column] <- value
 
     public:
+        # Refuses cases whose packing is broken or that have no label each.
+        def check_labelled(cases: LabelledCases) -> void error[EpisodeError] can[Abort.Panic]:
+            try check_packed(cases.inputs, cases.input_ends)
+            try check_packed(cases.labels, cases.label_ends)
+            raise EpisodeError.InvalidObservation if cases.label_ends.len != cases.input_ends.len
+
         # Test the expert on fresh cases, read in order from `test.first`, and leave in `counters` the
         # verdict, the cases drawn, those of them in whole batches, the errors found and the expert
         # and judge calls made. InvalidResponse when an answer or a judgement breaks its contract.
-        def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def loss_test(examining: Examining, test: LibraryTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Testing::TestCounters or test.cases < 1 or test.batch_limit < 0 or test.max_errors < 0 or test.max_errors >= test.cases
             try check_examining(examining, cases)
             raise EpisodeError.InvalidContract if test.first < 0 or test.first.usize() > cases.input_ends.len
@@ -191,12 +195,12 @@ extend Native:
 
         # One loss test from each of `firsts`, as successive `loss_test` calls with those first
         # cases would; each test's counters follow the previous test's in `counters`.
-        def loss_tests(examining: Examining, test: LossTest, cases: LabelledCases, firsts: view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def loss_tests(examining: Examining, test: LibraryTest, cases: LabelledCases, firsts: view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Testing::TestCounters * firsts.len or test.cases < 1 or test.batch_limit < 0 or test.max_errors < 0 or test.max_errors >= test.cases
             try check_examining(examining, cases)
             raise EpisodeError.InvalidContract if any first in firsts where first < 0 or first.usize() > cases.input_ends.len
             for index, first in firsts.enumerate() |counters|:
-                row: i64[5] = try tested(examining, LossTest{cases: test.cases, max_errors: test.max_errors, batch_limit: test.batch_limit, first: first}, cases, null) can Global{Read,Write}
+                row: i64[5] = try tested(examining, LibraryTest{cases: test.cases, max_errors: test.max_errors, batch_limit: test.batch_limit, first: first}, cases, null) can Global{Read,Write}
                 counted(counters[Testing::TestCounters * index..<Testing::TestCounters * (index + 1)], row[0:5])
 
         # Ask the expert every case, write each outcome and leave in `counters` the right, wrong and

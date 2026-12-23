@@ -166,9 +166,9 @@ def test_suite_rejects_unverified_evidence(field: str, value: object, monkeypatc
 
 
 @pytest.mark.parametrize(("provider", "entry", "cases"), [
-    ("learning.testing:acquiring_fitted", "acquire_fitted", 16_384),
-    ("learning.testing:acquiring_source_rows", "acquire_source_rows", 16 * 4096),
-    ("learning.testing:acquiring_packed_series", "acquire_packed_series", 8 * 16_384),
+    ("learning.testing:acquiring_fitted", "acquire_packed", 16_384),
+    ("learning.testing:acquiring_source_rows", "acquire_first", 16 * 4096),
+    ("learning.testing:acquiring_packed_series", "acquire_packed", 8 * 16_384),
     ("learning.testing:streamed_certifying", "loss_tests", 4 * 16_384),
     ("learning.testing:sustained_evaluating", "score", 16_384),
     ("learning.inquiry:replaying_histories", "replayed_votes", 64 * 64),

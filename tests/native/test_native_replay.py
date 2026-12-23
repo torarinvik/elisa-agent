@@ -34,7 +34,7 @@ KINDS = ("expert", "hesitant")
 def libraries(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     directory = tmp_path_factory.mktemp("replay")
     built = {}
-    for source in (*KINDS, "judge", "learner", "source"):
+    for source in (*KINDS, "judge", "learner", "wide_learner", "source"):
         target = directory / (source + ".so")
         subprocess.run(["cc", "-dynamiclib" if sys.platform == "darwin" else "-shared",
                         compile_object(source, directory), "-o", target], check=True, timeout=10)
