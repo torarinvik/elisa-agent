@@ -218,7 +218,11 @@ def route_risk(plan: Plan, rate: Callable[[Module], float | None], length: int =
             plan = shifted(plan, shift)
         if relevant:
             return relevant_charge(plan, None)
-        return charge(plan, length, unit, strict=True)
+        if type(length) is not int or not 0 <= length < 2**63:
+            return None
+        program = RiskProgram([plan], by_module=True)
+        total = program.evaluate([length], array("d", map(unit, program.modules)))[0]
+        return None if total < 0 else total
     except (_Unknown, ValueError):
         return None
 

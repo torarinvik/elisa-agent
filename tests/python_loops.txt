@@ -17,7 +17,7 @@
 5 28 src/nca/decoding/cursors.py
 1 8 src/nca/effects.py
 14 144 src/nca/episodes.py
-44 214 src/nca/evidence/__init__.py
+44 218 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 10 42 src/nca/evidence/attestations.py
 88 297 src/nca/evidence/causes.py
@@ -26,7 +26,7 @@
 3 19 src/nca/evidence/grouped.py
 6 27 src/nca/evidence/redundancy.py
 9 38 src/nca/evidence/reference.py
-13 103 src/nca/evidence/risk.py
+13 105 src/nca/evidence/risk.py
 5 17 src/nca/evidence/verification.py
 5 24 src/nca/exploring/allowance.py
 8 34 src/nca/exploring/hypotheses.py
