@@ -38,6 +38,15 @@ struct KeptReadings:
     counting: i64
     loose: i64
 
+# What some lines are read for, each line alike: the probes line after line, then the parts of the bags of the last. `size` is
+# how many probes a line has, of which the first `fixing` and the `counting` after them make the first two groups.
+struct ReadLines:
+    probes: darray[i64]
+    lines: usize
+    size: usize
+    fixing: usize
+    counting: usize
+
 module Reading:
     public:
         const Nothing: i64 = -1
@@ -55,25 +64,25 @@ module Reading:
                     readings.push((try read(book, readings[:], probe)) if wanted[probe] else Nothing)
             [readings[probe] for probe in probes]
 
+        # What there is to read of lines of the same length, one after another in `slots`.
+        def lines_of(book: mutable ProbeBook&, slots: view[i64], lines: usize, sets: bool, ring: i64) -> ReadLines error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+            raise ProbeError.Malformed if lines == 0 or slots.len % lines != 0
+            first: LineReadings = try ProbeComposing::told(book, slots[:slots.len / lines], sets, ring)
+            size: usize = first.fixing.count + first.counting.count + first.loose.count
+            probes: darray[i64] = |book|
+                every: darray[i64] = try every_line(book, slots, lines, sets, ring)
+                with_last_parts(book, every[:], size)
+            ReadLines{probes: probes, lines: lines, size: size, fixing: first.fixing.count, counting: first.counting.count}
+
         # How many readings of each group of `told` the lines before the last agree on and the last keeps. That sets are not
         # made in some way, or not turned alike, does not turn on the last slot and is counted in the last group. What a line
         # holds between its slots is counted as fixing the last where the slots before it hold all but one of it. A reading that
         # the lines before differ in, or that is nothing in one of them, says nothing of the last.
-        def kept(slots: view[i64], lines: i64, sets: bool, ring: i64) -> KeptReadings error[ProbeError] can[ReadingCaller, Memory.Allocate, Abort.Panic]:
-            return KeptReadings{fixing: 0, counting: 0, loose: 0} if lines == 0
-            raise ProbeError.Malformed if lines < 0 or slots.len % lines.usize() != 0
-            book: mutable ProbeBook = Probes::empty()
-            groups: i64[3] = |book|
-                first: LineReadings = try Composing::told(&book, slots[:slots.len / lines.usize()], sets, ring)
-                [first.fixing.count.i64(), first.counting.count.i64(), first.loose.count.i64()]
-            probes: darray[i64] = try every_line(&book, slots, lines.usize(), sets, ring)
-            size: usize = probes.count / lines.usize()
-            readings: darray[i64] =
-                asked: darray[i64] = with_last_parts(&book, probes[:], size)
-                try of(&book, asked[:])
-            for place in 0..<size |counts: i64[3] = []| -> KeptReadings{fixing: counts[0], counting: counts[1], loose: counts[2]}:
-                if try agreed(readings[:probes.count], size, place):
-                    group: usize = try group_of(&book, probes[:], readings[:], size, place, groups)
+        def kept(book: ProbeBook&, read: ReadLines&) -> KeptReadings error[ProbeError] can[ReadingCaller, Memory.Allocate, Abort.Panic]:
+            readings: darray[i64] = try of(book, read.probes[:])
+            for place in 0..<read.size |counts: i64[3] = []| -> KeptReadings{fixing: counts[0], counting: counts[1], loose: counts[2]}:
+                if try agreed(readings[:read.lines * read.size], read.size, place):
+                    group: usize = try group_of(book, read, readings[:], place)
                     counts[group] <- counts[group] + 1
 
     private:
@@ -116,7 +125,7 @@ module Reading:
         def every_line(book: mutable ProbeBook&, slots: view[i64], lines: usize, sets: bool, ring: i64) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
             long: usize = slots.len / lines
             for line in 0..<lines |book, probes: darray[i64] = []| -> probes:
-                read: LineReadings = try Composing::told(book, slots[line * long:(line + 1) * long], sets, ring)
+                read: LineReadings = try ProbeComposing::told(book, slots[line * long:(line + 1) * long], sets, ring)
                 probes.extend(read.fixing[:])
                 probes.extend(read.counting[:])
                 probes.extend(read.loose[:])
@@ -142,18 +151,18 @@ module Reading:
             true
 
         # The group that a reading kept by every line counts in.
-        def group_of(book: ProbeBook&, probes: view[i64], readings: view[i64], size: usize, place: usize, groups: i64[3]) -> usize error[ProbeError] can[ReadingCaller, Abort.Panic]:
+        def group_of(book: ProbeBook&, read: ReadLines&, readings: view[i64], place: usize) -> usize error[ProbeError] can[ReadingCaller, Abort.Panic]:
             return 2 if readings[place] == False
             _ =
-                last: i64 = probes[probes.len - size + place]
+                last_line: view[i64] = read.probes[(read.lines - 1) * read.size:read.lines * read.size]
+                last: i64 = last_line[place]
                 if Probes::kind(book, last) is ProbeKind.Bag:
-                    first: usize = probes.len + parts_before(book, probes, size, place)
+                    first: usize = read.lines * read.size + parts_before(book, last_line, place)
                     parts: view[i64] = Probes::parts(book, last)
                     if try last_alone(readings[first:first + parts.len]):
                         return 1 if Probes::kind(book, parts[0]) is ProbeKind.Count else 0
-            0 if place.i64() < groups[0] else 1 if place.i64() < groups[0] + groups[1] else 2
+            0 if place < read.fixing else 1 if place < read.fixing + read.counting else 2
 
         # How many parts of bags of the last line come before those of the one at a place.
-        def parts_before(book: ProbeBook&, probes: view[i64], size: usize, place: usize) -> usize can[Abort.Panic]:
-            last: view[i64] = probes[probes.len - size:]
+        def parts_before(book: ProbeBook&, last: view[i64], place: usize) -> usize can[Abort.Panic]:
             (count + Probes::parts(book, probe).len for probe in last[:place] if Probes::kind(book, probe) is ProbeKind.Bag with count: usize = 0)

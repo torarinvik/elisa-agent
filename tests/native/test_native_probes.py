@@ -133,6 +133,7 @@ def test_probes_read_what_the_reference_reads(sets: bool) -> None:
                     reader(seen)
             else:
                 assert [(type(found), found) for found in reader(seen)] == wanted, seed
+                assert reader.all([seen, seen]) == [reader(seen)] * 2
 
 
 @pytest.mark.parametrize("sets", (False, True))

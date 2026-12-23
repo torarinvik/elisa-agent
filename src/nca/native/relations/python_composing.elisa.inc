@@ -72,9 +72,39 @@ module PythonComposing:
             can ReadingCaller with AskedReadings(caller):
                 return try Reading::of(book, probes)
 
-        def kept_from(slots: view[i64], lines: i64, sets: bool, ring: i64, caller: py::Object) -> KeptReadings error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+        def kept_from(book: ProbeBook&, lines: ReadLines&, caller: py::Object) -> KeptReadings error[ProbeError] can[Memory.Allocate, Abort.Panic]:
             can ReadingCaller with AskedReadings(caller):
-                return try Reading::kept(slots, lines, sets, ring)
+                return try Reading::kept(book, lines)
+
+        # What an observation reads, as a tuple in the list of answers.
+        def read_one(book: ProbeBook&, probes: view[i64], seen: py::Object, nothing: py::Object, answers: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            catch read_from(book, probes, seen):
+                readings: try PythonReadings::answer(seen, readings[:], nothing, answers)
+                error _: raise NumberingError.Raised
+
+        # What the last line keeps in an observation, as a tuple of three counts in the caller's list of answers.
+        def keep_one(book: ProbeBook&, lines: ReadLines&, seen: py::Object, answers: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            catch kept_from(book, lines, seen):
+                kept:
+                    counts: i64[3] = [kept.fixing, kept.counting, kept.loose]
+                    try PythonCalls::append_new(answers, (try counts_of(counts[:])))
+                error _: raise NumberingError.Raised
+
+        # A tuple of some counts.
+        def counts_of(counts: view[i64]) -> py::Object error[NumberingError] can[Abort.Panic]:
+            made: py::Object = get PyTuple_New(counts.len.isize()) else raise NumberingError.Raised
+            for at, count in counts.enumerate():
+                raise NumberingError.Raised if PyTuple_SetItem(made, at.isize(), (get PyLong_FromLongLong(count) else raise NumberingError.Raised)) != 0
+            made
+
+        # What there is to read of the lines of a caller.
+        def lines_read(caller: py::Object, book: mutable ProbeBook&, rows: NumberRows&, sets: bool, ring: i64) -> ReadLines error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            _ = try levelled(caller, rows)
+            catch Reading::lines_of(book, rows.values[:], rows.ends.count, sets, ring):
+                lines: lines
+                error reason:
+                    try PythonProbes::refuse(caller, reason)
+                    raise NumberingError.Raised
 
         # The three groups of readings of a line, one answer for each.
         def answer_groups(caller: py::Object, book: ProbeBook&, read: LineReadings&, nothing: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
@@ -135,7 +165,7 @@ module PythonComposing:
             _ = |book|
                 rows: NumberRows = try kind_rows(kinds, caller)
                 flags: darray[bool] = try ordered_flags(kinds, ordered)
-                catch Composing::pool(&book, &rows, flags[:]):
+                catch ProbeComposing::pool(&book, &rows, flags[:]):
                     probes: try PythonProbes::answer(caller, &book, probes[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 
@@ -146,9 +176,9 @@ module PythonComposing:
             _ = |book|
                 standing: NumberRows = try places_of(caller, places)
                 stand: SlotPlaces = SlotPlaces{width: (try levelled(caller, &standing)), numbers: standing.values[:]}
-                read: darray[i64] = (try PythonProbes::numbers(caller, &book, readings)) if Py_IsNone(readings) == 0 else Composing::slot_values(&book, standing.ends.count.i64())
+                read: darray[i64] = (try PythonProbes::numbers(caller, &book, readings)) if Py_IsNone(readings) == 0 else ProbeComposing::slot_values(&book, standing.ends.count.i64())
                 pairs: PairReading = PairReading.Turn(ring) if ring >= 0 else PairReading.Step
-                catch Composing::analogies(&book, stand, read[:], pairs):
+                catch ProbeComposing::analogies(&book, stand, read[:], pairs):
                     probes: try PythonProbes::answer(caller, &book, probes[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 
@@ -159,7 +189,7 @@ module PythonComposing:
                 rows: NumberRows = try slot_rows(caller, given)
                 if rows.ends.count > 0 and (try levelled(caller, &rows)) != 3:
                     try PythonProbes::refuse(caller, ProbeError.Malformed)
-                catch Composing::lines(&book, rows.values[:], line_reading(reading)):
+                catch ProbeComposing::lines(&book, rows.values[:], line_reading(reading)):
                     probes: try PythonProbes::answer(caller, &book, probes[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 
@@ -167,7 +197,7 @@ module PythonComposing:
             book: mutable ProbeBook = Probes::empty()
             _ = |book|
                 rows: NumberRows = try probe_rows(caller, &book, groups)
-                catch Composing::agreeing(&book, &rows):
+                catch ProbeComposing::agreeing(&book, &rows):
                     probes: try PythonProbes::answer(caller, &book, probes[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 
@@ -176,7 +206,7 @@ module PythonComposing:
             book: mutable ProbeBook = Probes::empty()
             _ = |book|
                 slots: darray[i64] = try PythonProbes::slot_numbers(caller, line)
-                catch Composing::told(&book, slots[:], sets, ring):
+                catch ProbeComposing::told(&book, slots[:], sets, ring):
                     read: try answer_groups(caller, &book, &read, nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 
@@ -186,7 +216,7 @@ module PythonComposing:
                 standing: NumberRows = try places_of(caller, places)
                 stand: SlotPlaces = SlotPlaces{width: (try levelled(caller, &standing)), numbers: standing.values[:]}
                 below: darray[i64] = try PythonProbes::numbers(caller, &book, held)
-                catch Composing::lifted(&book, below[:], stand):
+                catch ProbeComposing::lifted(&book, below[:], stand):
                     probes: try PythonProbes::answer(caller, &book, probes[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 
@@ -197,7 +227,7 @@ module PythonComposing:
                 given: darray[i64] = try PythonProbes::numbers(caller, &book, probes)
                 slots: i64 = PyList_Size(try PythonProbes::held(caller, ProbesHeld.Slots)).i64()
                 rows: darray[i64] = try move_rows(moves, caller, slots)
-                catch Composing::moved(&book, given[:], rows[:], slots.usize()):
+                catch ProbeComposing::moved(&book, given[:], rows[:], slots.usize()):
                     images: try PythonProbes::answer(caller, &book, images[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 
@@ -215,18 +245,23 @@ module PythonComposing:
                     probes: try PythonProbes::answer(caller, &book, probes[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 
-        # How many readings of each group the lines before the last agree on and the last keeps.
-        def kept(lines: py::Object, sets: bool, ring: i64, caller: py::Object, observation: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            rows: NumberRows = try slot_rows(caller, lines)
-            _ = try levelled(caller, &rows)
-            catch kept_from(rows.values[:], rows.ends.count.i64(), sets, ring, observation):
-                kept: [kept.fixing, kept.counting, kept.loose]
-                error reason:
-                    try PythonProbes::refuse(caller, reason)
-                    raise NumberingError.Raised
+        # How many readings of each group the lines before the last agree on and the last keeps, in each of some observations.
+        def kept(lines: py::Object, sets: bool, ring: i64, observations: py::Object, reserved: py::Object, caller: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            book: mutable ProbeBook = Probes::empty()
+            _ = |book|
+                rows: NumberRows = try slot_rows(caller, lines)
+                read: ReadLines = try lines_read(caller, &book, &rows, sets, ring)
+                names: py::Object = try PythonProbes::held(caller, ProbesHeld.Slots)
+                for at in 0..<PyTuple_Size(observations):
+                    seen: py::Object = try PythonReadings::opened((try PythonValues::item(observations, at)), names, reserved)
+                    defer block:
+                        Py_DecRef(seen)
+                    try keep_one(&book, &read, seen, (try PythonProbes::held(caller, ProbesHeld.Answer)))
 
-        # The readings of some probes of a book, as a tuple in a list of answers.
-        def read(book: ProbeBook&, probes: view[i64], nothing: py::Object, observation: py::Object, answers: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            catch read_from(book, probes, observation):
-                readings: try PythonReadings::answer(observation, readings[:], nothing, answers)
-                error _: raise NumberingError.Raised
+        # The readings of some probes of a book in each of some observations, as tuples in a list of answers.
+        def read(book: ProbeBook&, probes: view[i64], observations: py::Object, names: py::Object, reserved: py::Object, nothing: py::Object, answers: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            for at in 0..<PyTuple_Size(observations):
+                seen: py::Object = try PythonReadings::opened((try PythonValues::item(observations, at)), names, reserved)
+                defer block:
+                    Py_DecRef(seen)
+                try read_one(book, probes, seen, nothing, answers)

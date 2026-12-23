@@ -3,6 +3,8 @@ include "./python_probes.elisa.inc"
 include "./reading.elisa.inc"
 include "./turning.elisa.inc"
 
+extern PyObject_GetAttrString(value: py::Object, name: cstr) -> py::Object?
+extern PySequence_List(value: py::Object) -> py::Object?
 extern PyFrozenSet_New(items: py::Object?) -> py::Object?
 extern PyIter_Next(iterator: py::Object) -> py::Object?
 extern PyNumber_And(first: py::Object, second: py::Object) -> py::Object?
@@ -183,6 +185,16 @@ module PythonReadings:
         def order(caller: py::Object, first: i64, second: i64) -> i64 error[NumberingError]:
             one: py::Object = try reading(caller, first)
             try PythonOperations::order(one, (try reading(caller, second)))
+
+        # An observation of a caller, for whose slots `names` is the list and whose readings begin with those of `reserved`. It
+        # is the caller's to let go.
+        def opened(observation: py::Object, names: py::Object, reserved: py::Object) -> py::Object error[NumberingError]:
+            made: py::Object = get PyTuple_New(3) else raise NumberingError.Raised
+            Py_IncRef(names)
+            raise NumberingError.Raised if PyTuple_SetItem(made, ObservationHeld.Look.i64().isize(), (get PyObject_GetAttrString(observation, "get") else raise NumberingError.Raised)) != 0
+            raise NumberingError.Raised if PyTuple_SetItem(made, ObservationHeld.Names.i64().isize(), names) != 0
+            raise NumberingError.Raised if PyTuple_SetItem(made, ObservationHeld.Readings.i64().isize(), (get PySequence_List(reserved) else raise NumberingError.Raised)) != 0
+            made
 
         # Answers the caller with a tuple of some readings.
         def answer(caller: py::Object, readings: view[i64], nothing: py::Object, answers: py::Object) -> void error[NumberingError] can[Abort.Panic]:

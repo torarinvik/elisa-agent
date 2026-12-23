@@ -1,7 +1,7 @@
 """Probes at other slots than those they were made for: at every place that stands alike, or where moves take them (THEORY §55.7, §59.4)."""
 include "./composing.elisa.inc"
 
-extend Composing:
+extend ProbeComposing:
     private:
         # A probe of the same make on other slots: `slots` says where each goes, or less than 0.
         def image(book: mutable ProbeBook&, probe: i64, slots: view[i64]) -> i64 error[ProbeError] can[Memory.Allocate, Abort.Panic]:

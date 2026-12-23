@@ -80,6 +80,16 @@ module Probes:
                 7: ProbeKind.Count
                 _: ProbeKind.Bag
 
+        # Whether a probe of a kind has such a number and so many parts.
+        def fits(kind: ProbeKind, detail: i64, parts: usize) -> bool:
+            match kind:
+                ProbeKind.Value: detail >= 0 and parts == 0
+                ProbeKind.Meld: detail >= 0 and detail < 8 and parts == 2
+                ProbeKind.Turn: detail >= 0 and parts == 2
+                ProbeKind.Count: detail == 0 and parts == 1
+                ProbeKind.Bag: detail == 0
+                _: detail == 0 and parts == 2
+
         def pair(book: mutable ProbeBook&, kind: ProbeKind, detail: i64, first: i64, second: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             requires holds(book, first) and holds(book, second)
             word: i64[4] = [code(kind), detail, first, second]
@@ -124,6 +134,19 @@ module Probes:
         def melding(book: ProbeBook&, probe: i64) -> Melding can[Abort.Panic]:
             taken: i64 = detail(book, probe)
             Melding{second_alone: taken & 1 != 0, first_alone: taken & 2 != 0, both: taken & 4 != 0}
+
+        # A probe as it is written: the number of its kind in the order of `ProbeKind`, from 0 on, the number that goes with it and
+        # the probes it is made of.
+        def word[@storage](book: ProbeBook& @storage, probe: i64) -> view[i64] @storage can[Abort.Panic]:
+            requires holds(book, probe)
+            WordTables::entry(&book.words, probe)
+
+        # The probe that is written so.
+        def added(book: mutable ProbeBook&, word: view[i64]) -> i64 error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+            raise ProbeError.Malformed if word.len < Head or word[0] < 0 or word[0] > code(ProbeKind.Bag)
+            raise ProbeError.Malformed if not fits(kind_of(word[0]), word[1], word.len - Head)
+            raise ProbeError.Malformed if any part in word[Head:] where not holds(book, part)
+            WordTables::intern(&book.words, word)
 
         # The probes that a probe is made of.
         def parts[@storage](book: ProbeBook& @storage, probe: i64) -> view[i64] @storage can[Abort.Panic]:

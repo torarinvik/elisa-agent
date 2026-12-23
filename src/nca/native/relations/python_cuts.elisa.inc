@@ -113,6 +113,11 @@ module PythonCuts:
             raise NumberingError.Raised if PyList_SetItem((try list_of(held, CutsHeld.Given)), 0, cuts) != 0
             cuts
 
+        # Writes the next cuts as rows of the caller's, and says how many there were.
+        def take(cutting: mutable Cutting&, most: i64, rows: mutable view[i64]) -> i64 error[RelationError] can[Memory.Allocate, Abort.Panic]:
+            raise RelationError.Malformed if most < 0 or rows.len.i64() != most * cutting.slots
+            Cuts::take(cutting, most, rows)
+
         def line_count(cutting: Cutting&) -> i64:
             cutting.lines
 

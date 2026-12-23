@@ -1,10 +1,9 @@
 """Probes as a Python caller has them: tuples that begin with the name of their kind."""
 include "./moving.elisa.inc"
-include "../credit/calls.elisa.inc"
+include "./python_refusals.elisa.inc"
 
 extern Py_EnterRecursiveCall(place: cstr) -> i32
 extern Py_LeaveRecursiveCall() -> void
-extern PyErr_SetObject(kind: py::Object, value: py::Object) -> void
 extern PyBool_FromLong(value: i64) -> py::Object?
 extern PyObject_RichCompareBool(first: py::Object, second: py::Object, operation: i32) -> i32
 
@@ -144,8 +143,7 @@ module PythonProbes:
         # Has Python raise what the caller has for a reason, or what it raises already where the caller stopped.
         def refuse(caller: py::Object, reason: ProbeError) -> void error[NumberingError]:
             if reason != ProbeError.Stopped:
-                refusal: py::Object = try PythonValues::item((try held(caller, ProbesHeld.Refusals)), refusal_place(reason))
-                PyErr_SetObject((try PythonValues::item(refusal, 0)), (try PythonValues::item(refusal, 1)))
+                try PythonRefusals::refuse(try PythonValues::item((try held(caller, ProbesHeld.Refusals)), refusal_place(reason)))
             raise NumberingError.Raised
 
         def slot_number(caller: py::Object, slot: py::Object) -> i64 error[NumberingError]:

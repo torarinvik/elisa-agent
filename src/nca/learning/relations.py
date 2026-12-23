@@ -28,9 +28,12 @@ written beforehand, and ``moved`` offers a relation at every place that stands a
 from array import array
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from functools import cache, partial
-from itertools import chain, islice
+from itertools import chain
 from operator import attrgetter
 from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
 
 from nca import native
 
@@ -71,9 +74,8 @@ def _composed(function: str, *arguments: object) -> list[tuple[Probe, ...]]:
     return answers
 
 
-def _seen(observation: Mapping[Hashable, Any], slots: list[Hashable]) -> tuple[object, ...]:
-    """An observation in the order in which the kernel reads it (`ObservationHeld`)."""
-    return observation.get, slots, [False, True, -1, 0, 1]
+_RESERVED = False, True, -1, 0, 1
+"""The readings that the kernel has numbers for from the start."""
 
 
 def value(slot: Hashable) -> Probe:
@@ -197,15 +199,25 @@ def kept(observation: Mapping[Hashable, Any], lines: Sequence[Sequence[Hashable]
     where the last line's earlier slots hold all of it but one. A reading the earlier lines differ in, or that reads nothing of one
     of them, says nothing of the last.
     """
-    held = tuple(lines)
-    slots: list[Hashable] = []
-    counts = _kernel().kept_readings(held, sets, ring, _named(slots, []), _seen(observation, slots))
-    return tuple(counts) if held else ()
+    return kept_in((observation,), lines, sets=sets, ring=ring)[0]
+
+
+def kept_in(observations: Iterable[Mapping[Hashable, Any]], lines: Sequence[Sequence[Hashable]], *,
+            sets: bool = False, ring: int = 0) -> list[tuple[int, ...]]:
+    """What ``kept`` counts in each of some observations. What there is to read of the lines is found once."""
+    held, seen = tuple(lines), tuple(observations)
+    if not held:
+        return [()] * len(seen)
+    counts: list[tuple[int, ...]] = []
+    _kernel().kept_readings(held, sets, ring, seen, _RESERVED, _named([], counts))
+    return counts
 
 
 Way = tuple[Callable[[Any, Any, int], Any], Callable[[Any, Any, int], Any]]
 """A way of stepping: what leads from one value to the next, and the value a step leads to from a value. Each
 is also handed the step's place in its line, counted from one."""
+
+_UNSTATED = ValueError, "a statement is a label and two names"
 
 STEPS: Way = (lambda first, second, _: second - first, lambda first, by, _: first + by)
 """Stepping by what is added."""
@@ -237,13 +249,29 @@ def between(statements: Iterable[tuple[Hashable, Hashable, Hashable]], first: Ha
     where no statements join the names, and the empty word where the names are one. At most ``reach`` ways
     on from the first name are followed.
     """
-    if most < 1:
-        return []
-    names: dict[Hashable, int] = {}
-    labels, ones, twos = tuple(zip(*statements, strict=True)) or ((), (), ())
-    ends = [array("q", [names.setdefault(name, len(names)) for name in side]) for side in (ones, twos, (first, last))]
-    symbols = iter(_kernel().join_names(*ends[:2], *ends[2], min(most, _MOST), min(max(reach, 0), _MOST)))
-    return [tuple([(labels[symbol // 2], symbol % 2 == 1) for symbol in islice(symbols, size)]) for size in symbols]
+    words: list[tuple[tuple[Hashable, bool], ...]] = []
+    # In the order in which the kernel reads them (`JoiningHeld`).
+    _kernel().join_names(statements, (first, last), min(max(most, 0), _MOST), min(max(reach, 0), _MOST), ({}, _UNSTATED, words))
+    return words
+
+
+class Cuts:
+    """Every way to cut slots into lines as ``cuts`` does, in the same order, in tables of numbers.
+
+    The slots are numbered from 0, without the last one, and those of a line come in order.
+    """
+
+    def __init__(self, slots: int, long: int) -> None:
+        if slots < 0 or long < 1:
+            raise ValueError("a line has at least one slot, and no fewer than 0 slots are cut")
+        self._slots = slots
+        self._cutting = _kernel().cutting(slots, long)
+
+    def take(self, most: int = 4096) -> NDArray[np.int64]:
+        """The next cuts, at most ``most`` and none after the last: a row for each, with the slots of one whole line
+        after another and then those that stand before the last slot."""
+        table = np.empty((most, self._slots), np.int64)
+        return table[:_kernel().take_cuts(self._cutting, most, table.reshape(-1))]
 
 
 def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple[tuple[tuple[Hashable, ...], ...],
@@ -251,7 +279,7 @@ def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple
     """Every way to cut ``slots`` into lines of ``long`` slots in order with ``last`` the last of its line (§60.9).
 
     Each is given as its whole lines, those without ``last``, and the slots left to stand before ``last`` in
-    some order. Lines exchanged whole are one cut and given once.
+    some order. Lines exchanged whole are one cut and given once. ``Cuts`` gives many cuts in less time.
     """
     if long < 1:
         raise ValueError("a line has at least one slot")
@@ -299,9 +327,13 @@ class Reader:
 
     def __call__(self, observation: Mapping[Hashable, Any]) -> tuple[Hashable, ...]:
         """The reading of each probe, ``None`` where it reads nothing."""
+        return self.all((observation,))[0]
+
+    def all(self, observations: Iterable[Mapping[Hashable, Any]]) -> list[tuple[Hashable, ...]]:
+        """The readings of each of some observations."""
         answers: list[tuple[Hashable, ...]] = []
-        self._kernel.read_probes(self._book, self._probes, None, _seen(observation, self._slots), answers)
-        return answers[0]
+        self._kernel.read_probes(self._book, self._probes, tuple(observations), self._slots, _RESERVED, None, answers)
+        return answers
 
 
 def read(observation: Mapping[Hashable, Any], probe: Probe) -> Hashable:

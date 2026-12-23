@@ -31,7 +31,7 @@ struct LineReadings:
     counting: darray[i64]
     loose: darray[i64]
 
-module Composing:
+module ProbeComposing:
     public:
         const Melds: i64 = 5
 
@@ -238,6 +238,6 @@ module Composing:
         def told(book: mutable ProbeBook&, line: view[i64], sets: bool, ring: i64) -> LineReadings error[ProbeError] can[Memory.Allocate, Abort.Panic]:
             raise ProbeError.Malformed if line.len < 2
             held: darray[i64] = values(book, line)
-            return Composing::sets(book, held[:], ring) if sets
+            return ProbeComposing::sets(book, held[:], ring) if sets
             read = numbers(book, held[:])
             LineReadings{fixing: read.fixing, counting: [], loose: read.loose}

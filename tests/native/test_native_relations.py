@@ -77,5 +77,36 @@ def test_slots_are_cut_in_the_order_of_the_reference() -> None:
         relations.cuts("abc", "a", 0)
 
 
+def test_tables_of_cuts_have_the_cuts() -> None:
+    for count in range(9):
+        for long in range(1, 5):
+            for most in (1, 7, 5000):
+                cutting, rows = relations.Cuts(count, long), []
+                while len(table := cutting.take(most)):
+                    rows += table.tolist()
+                    if len(rows) >= 2000:
+                        break
+                wanted = [[*(slot for line in lines for slot in line), *before]
+                          for lines, before in islice(reference.cuts(range(count), None, long), len(rows))]
+                assert rows == wanted, (count, long, most)
+                assert len(rows) >= 2000 or not len(cutting.take(most))
+    for slots, long in ((-1, 2), (4, 0)):
+        with pytest.raises(ValueError):
+            relations.Cuts(slots, long)
+
+
+def test_a_statement_is_a_label_and_two_names() -> None:
+    for unfit in ([("near", "ann")], [("near", "ann", "bob"), ("near", "ann", "bob", "cy")]):
+        with pytest.raises(ValueError):
+            relations.between(unfit, "ann", "bob")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        relations.between([("near", [], "bob")], "ann", "bob")  # type: ignore[list-item]
+
+
+def test_joining_takes_no_more_memory() -> None:
+    assert growth("from nca.learning.relations import between\nstated = [('by', at, (3 * at + 1) % 50) for at in range(50)]",
+                  "between(stated, 0, 7, most=9)", 200, 3000) < .1
+
+
 def test_many_cuts_are_given_one_after_another_without_keeping_them() -> None:
     assert growth("from nca.learning.relations import cuts\nfound = cuts(range(30), 29, 5)", "next(found)", 500, 40000) < .1

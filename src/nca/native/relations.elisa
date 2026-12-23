@@ -1,23 +1,18 @@
 """Relations between the slots of an observation (THEORY §55, §59, §60, §62), for a Python caller with the values and names."""
 include "./relations/python_lines.elisa.inc"
+include "./relations/python_joining.elisa.inc"
 include "./relations/python_cuts.elisa.inc"
 include "./relations/python_composing.elisa.inc"
 
-# The words that join two names, each as its length and its symbols.
-def join_names(ones: view[i64], twos: view[i64], first: i64, last: i64, most: i64, reach: i64) -> darray[i64] error[RelationError] can[Memory.Allocate, Abort.Panic]:
-    words: NumberRows = try Joining::words(ones, twos, first, last, most, reach)
-    for word in 0..<words.ends.count.i64() |numbers: darray[i64] = []| -> numbers:
-        numbers.push(Rows::size(&words, word))
-        numbers.extend(Rows::row(&words, word))
-
 export pymodule relations:
     fn continue_line
-    fn join_names
+    fn join_names = PythonJoining::join
     class Cutting = Cutting
     fn cutting = Cuts::opened
     fn line_count = PythonCuts::line_count
     fn kept_lines = PythonCuts::kept_lines
     fn next_cuts = PythonCuts::next
+    fn take_cuts = PythonCuts::take
     fn pool_probes = PythonComposing::pool
     fn analogous_probes = PythonComposing::analogies
     fn line_probes = PythonComposing::lines
