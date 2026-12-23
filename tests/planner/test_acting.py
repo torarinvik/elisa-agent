@@ -415,7 +415,7 @@ def test_the_horizon_looks_deep_only_where_deep_looks_have_helped() -> None:
                 values = {"safe": 1.0, "greedy": 0.2 if deep_helps else 1.0}
                 choices = {0: "greedy", 2: "greedy", 6: "safe"} if deep_helps else {0: "greedy", 2: "safe", 6: "safe"}
                 horizon.judged(context, hindsight(choices, values))
-    assert horizon.loss[("trap", 0)] == pytest.approx(0.8) and horizon.loss[("open", 0)] == pytest.approx(0.0)
+    assert horizon.state("trap")[1][0] == pytest.approx(0.8) and horizon.state("open")[1][0] == pytest.approx(0.0)
     picked = {context: [horizon.depth(context) for _ in range(9)] for context in ("trap", "open")}
     assert set(picked["open"]) <= {0, 6} and picked["open"].count(0) >= 8
     assert set(picked["trap"]) == {6}
@@ -484,8 +484,8 @@ def test_native_horizon_keeps_context_state_and_audits_in_order() -> None:
         assert list(native_batch.run(episode)) == expected
         for context in contexts:
             visits, losses = native_batch.state(context)
-            assert visits == reference.made.get(context, 0)
-            known = {depth: value for (key, depth), value in reference.loss.items() if key == context}
+            made, known = reference.state(context)
+            assert visits == made
             assert losses == pytest.approx(known)
     native_batch.judge("unseen", DepthAudit(3., {2: 2., 7: 3.}))
     assert native_batch.state("unseen") == (0, {2: 1., 7: 0.})
@@ -535,7 +535,7 @@ def test_native_horizon_rejects_late_invalid_data_without_mutating_state() -> No
     if native.load("horizon") is None:
         pytest.skip("requires the native horizon extension")
     reference = Horizon([0, 3], lambda depth: float(depth))
-    reference.made["limit"] = (1 << 63) - 2
+    reference.resume("limit", (1 << 63) - 2)
     batch = reference.prepare(("normal", "limit"))
     result = array("q", [99, 99])
     with pytest.raises(ValueError, match="invalid depth"):

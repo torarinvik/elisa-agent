@@ -185,7 +185,36 @@ static void test_looks(void) {
     ANSWERS(92, elisa_agent_look_after(belief, 2, never, 2, left, 2));
 }
 
+static void test_depths(void) {
+    const int64_t depths[] = {0, 2, 5}, wrong[] = {0, 5, 2};
+    const double costs[] = {0, 0.1, 0.5}, all[] = {0.2, 1, 1}, high[] = {2, 1, 1};
+    double losses[3];
+    int64_t depth, made, held = 0;
+    uintptr_t learned;
+    ANSWERS(290, elisa_agent_depths_open(wrong, 3, costs, 3, 0.5, 1, 4, &learned, 1));
+    ANSWERS(0, elisa_agent_depths_open(depths, 3, costs, 3, 0.5, 1, 4, &learned, 1));
+    ANSWERS(0, elisa_agent_depths_choose(learned, 0, &depth, 1));
+    REQUIRE(depth == 5);
+    ANSWERS(0, elisa_agent_depths_judge(learned, 0, 1, all, 3));
+    ANSWERS(0, elisa_agent_depths_choose(learned, 0, &depth, 1));
+    REQUIRE(depth == 2);
+    ANSWERS(291, elisa_agent_depths_judge(learned, 0, 1, high, 3));
+    ANSWERS(291, elisa_agent_depths_choose(learned, 2, &depth, 1));
+    ANSWERS(0, elisa_agent_depths_read(learned, 0, &made, 1, losses, 3));
+    REQUIRE(made == 2 && losses[0] == 0.8 && losses[1] == 0 && losses[2] == 0);
+    ANSWERS(0, elisa_agent_depths_resume(learned, 1, INT64_MAX, losses, 3));
+    ANSWERS(292, elisa_agent_depths_choose(learned, 1, &depth, 1));
+    for (int round = 0; round < 400000; round++) {
+        if (round == 100000) held = most_held();
+        ANSWERS(0, elisa_agent_depths_choose(learned, 0, &depth, 1));
+        ANSWERS(0, elisa_agent_depths_judge(learned, 0, 1, all, 3));
+    }
+    REQUIRE(most_held() - held < 1 << 20);
+    elisa_agent_depths_close(learned);
+}
+
 int main(void) {
+    test_depths();
     test_looks();
     test_floors();
     test_prospects();

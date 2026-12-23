@@ -11,6 +11,7 @@ import looking_reference
 import pytest
 
 from nca.planner import looking
+from nca.planner.horizon import Horizon
 from nca.planner.agency import Plans, floored, least_price, meaningful_choice, priced, reachable, shortfall
 from nca.planner.wanting import Watching
 
@@ -144,6 +145,35 @@ def test_looks_match_the_reference(seed: int) -> None:
         looking.look_worth(belief, values, looking.Look("broken", [[.5, .6]] * worlds))
     with pytest.raises(ValueError):
         looking.look_worth(belief, values, looking.Look("ragged", [[1.]] * (worlds + 1)))
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_depths_learned_match_the_reference(seed: int) -> None:
+    random = Random(5000 + seed)
+    depths = random.sample(range(9), random.randint(1, 4))
+    costs = {depth: random.choice((0., .01 * depth, random.random())) for depth in depths}
+    settings = {"rate": random.choice((.1, .5, 1.)), "settle": random.randint(1, 3), "check": random.randint(1, 5)}
+    learned = Horizon(depths, costs.__getitem__, **settings)
+    old = looking_reference.Horizon(depths, costs.__getitem__, **settings)
+    for _ in range(200):
+        context = random.choice(("one", "two", 3))
+        assert learned.depth(context) == old.depth(context)
+        if random.random() < .5:
+            losses = {depth: random.choice((0., random.random())) for depth in depths if random.random() < .8}
+            learned.judged(context, losses)
+            old.judged(context, losses)
+        assert learned.state(context) == (old.made[context], {depth: old.loss[context, depth] for depth in sorted(depths)
+                                                               if (context, depth) in old.loss})
+
+
+def test_a_refused_audit_leaves_no_context_behind() -> None:
+    learned = Horizon([0, 1], float)
+    with pytest.raises(ValueError, match="outside the installed model"):
+        learned.judged("first", {2: 0.})
+    with pytest.raises(ValueError, match="invalid depth"):
+        learned.judged("first", {1: -1.})
+    assert learned.state("first") == (0, {})
+    assert learned.depth("second") == 1 and learned.state("second") == (1, {})
 
 
 def test_the_model_is_asked_once_for_each_state_and_move() -> None:
