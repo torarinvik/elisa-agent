@@ -39,10 +39,7 @@ def doubling_rounds(attempts: Sequence[Attempt[Result]], budget: int) -> tuple[l
     """Results in the order of the attempts, and the budget spent."""
     if type(budget) is not int or budget < 0:
         raise ValueError("the budget must be a nonnegative integer")
-    kernel = native.load("searches")
-    if kernel is None:
-        from nca.learning.references import rounds as reference
-        return reference.doubling_rounds(attempts, budget)
+    kernel = native.required("searches")
     results: list[Result | None] = [None] * len(attempts)
     shared = kernel.share_budget(len(attempts), min(budget, _MOST), True)
     while (position := kernel.next_attempt(shared)) >= 0:
@@ -56,10 +53,7 @@ def first_of(attempts: Sequence[Attempt[Result]]) -> Attempt[Result]:
     Each allowance is divided equally among the attempts still running; one that
     stops below its share is finished, and what it left passes to the others.
     """
-    kernel = native.load("searches")
-    if kernel is None:
-        from nca.learning.references import rounds as reference
-        return reference.first_of(attempts)
+    kernel = native.required("searches")
     shared = kernel.share_budget(len(attempts), 0, False)
 
     def attempt(allowed: int) -> tuple[Result | None, int]:

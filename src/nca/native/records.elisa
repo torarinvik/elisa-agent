@@ -1,9 +1,0 @@
-module RecordTables:
-    public:
-        # The rows of a packed table whose COLUMN holds NEEDLE, in order.
-        def select_equal(values: view[i64], width: i64, column: i64, needle: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            return [] if width <= 0 or column < 0 or column >= width or values.len.i64() % width != 0
-            [row for row in 0..<values.len.i64() / width if values[row * width + column] == needle]
-
-export pymodule records:
-    fn select_equal = RecordTables::select_equal

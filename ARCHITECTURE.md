@@ -706,11 +706,12 @@ A library opens the first time a call needs it and is found again by its
 path. A call may use any number of libraries; when it ends, the least
 recently used close until at most the limit stay open, so no library closes
 while a call still holds it. A failure to close is reported as a release
-failure of the call that ended. `nca.native` sets the limit to
-`RESIDENT_LIBRARIES` (64) when it loads the kernel, and
-`nca.native.keep_libraries(limit)` changes it, closes those past it at once
-and returns how many are open; with nought, each library closes when the call
-that opened it ends. A file replaced at an open library's path runs only once
+failure of the call that ended. The limit is 64 until `keep_libraries(limit)`
+of Elisa or Python, or `elisa_agent_experts_keep` of C, changes it, closes those
+past it at once and tells how many are open; with nought, each library closes
+when the call that opened it ends. The system's loader keeps some memory for
+every opening (0.24 KB for an empty library on macOS), so a program that runs
+for long keeps at least the libraries that its calls use open. A file replaced at an open library's path runs only once
 that library has closed. The table is a module global holding its own copy of
 each path, so a caller may free a path once its call returns, and the
 handles as plain values; every function that may open or close a library
@@ -2262,7 +2263,7 @@ Libraries stay open between calls; while each call reopened them, most of
 the native time was opening and closing libraries (140–280 µs a library).
 The test experts answer in about 18 ns an application, so the fixed cost of
 a crossing decides the share: the generated binding converts a record and
-borrows an array in some 20 ns each (0.22 µs for `fit_trust`'s two records
+borrows an array in some 20 ns each (0.22 µs for a call with two records
 and six arrays), and the Python wrapper of each operation adds the rest.
 These controls check their results apart. A chooser's snapshot keeps the
 layout of its arrays and lends them out. Restore checks that layout and
@@ -2377,15 +2378,13 @@ wrappers extend it to Python callers. The per-call identity checks the
 prepared forms made in Python are removed in its favour;
 `test_batches_sharing_memory_with_outputs_or_scratch_are_refused` covers it.
 
-`learning.trust:fitting --kernel episodes --entry fit_trust` refits trust
+`learning.trust:fitting --kernel asking --entry fit_trust` refits trust
 (§76.17) over 1,024 kept names from six sources over four answers, from where
 the last fit left the weights, as an asker does after every few names: one
-Newton step, 0.090 ms a batch. The fitted weights stay in the array Elisa
-writes, and `Trust.weights` is made from it when first read after a fit. Five
-256-batch samples used 0.63–0.68% CPU outside Elisa.
-`learning.trust:fitting_cold` fits from the starting weight every time and
-used 0.18–0.20% at 0.60 ms a batch. Both met the growth allowance. The asker
-still packs each name in Python as it keeps it.
+Newton step. `learning.trust:fitting_cold` fits from the starting weight
+every time. Both used 0.6–1.6% CPU outside Elisa on a busy machine on
+23 December 2026. The names and the weights are Elisa's; `Trust.weights`
+makes a dictionary of them when it is read.
 
 Agent groups observations by opaque labels, sets per-group and total
 budgets, and gives the resulting partition its identity. Learn's
@@ -4091,13 +4090,16 @@ strict floating-point compilation for conservative numeric bounds.
 | `partition.elisa` | `partition.PartitionCursor`: selected/alternative path mass |
 | `stats.elisa` | `stats`, `retention.sampled`: count tails, confidence limits and sample sizing (its bounds, `learning/bounds.elisa.inc`, are shared with `episodes.elisa`) |
 | `vectors.elisa` | `learning.projections`, `learning.polynomial`, `learning.vector`, `learning.affine`, `learning.numeric`: cases measured as vectors, and the directions, cuts, products, slopes, prototypes, lines and affine maps learned from them |
+| `graphs.elisa` | `learning.retention`: the order in which graphs of learned parts are kept, the exports that parts are bound to, and trees as tables |
+| `passing.elisa` | `learning.foresight`, `learning.passing`: how long an action lasts, teaching to a count of paid runs, chains of learners and exact ratios |
+| `wholes.elisa` | `learning.wholes`: which parts of a whole are to blame, and choosers heard in turn |
 | `stored_values.elisa` | `value_codec`: values in the form in which they are stored, and the order of a table's entries |
-| `discovery.elisa` | `learning.discovery`, `learning.interfaces`: trees, corrections, choices among experts, bridges, heads, companions, quotients and the states of trees as a type |
+| `discovery.elisa` | `learning.discovery`, `learning.interfaces`: trees, corrections, choices among experts, bridges, heads, companions, quotients and the states of trees as a type, and what an expert made of others costs and may do (`public/combined_experts.elisa`) |
 | `choosing.elisa` | `choosing`, `exploring`: keys, the order of asking, offers weighed, the allowance for exploring and what to practise |
 | `hypotheses.elisa` | `exploring.hypotheses`: hypotheses and their entries, and the tests worth making. Python's equal values are one; `hypotheses/written.elisa.inc` numbers values for Elisa and C by what they are written as |
-| `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
 | `results.elisa` | `cache.ResultCache`: which results of pure experts are kept within a limit, how often one is checked and which experts are refuted (§28.5, §32.3) |
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |
+| `asking.elisa` | `asking`: the record of askings and what it says they are worth, what is learned from one's own askings and from names, and which asking an inquiry sets beside its answers (§76.13–76.23). Elisa and C callers number places, askings and sources themselves |
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
 | `wayfinding.elisa` | `planner.dynamics`, `planner.waypoints`: shortest ways over predictions, ways through learned waypoints, and what is kept of the way followed |
 | `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight_into` extracts observed and censored waits. |

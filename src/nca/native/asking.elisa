@@ -1,0 +1,290 @@
+"""Asking while unsure (THEORY §76.13 to §76.23), for a Python caller."""
+include "./asking/python_asking.elisa.inc"
+
+struct SurenessDrift:
+    mean: f64
+    deviation: f64
+
+def open_askings(bands: i64) -> AskingBook error[AskerError] can[Memory.Allocate]:
+    catch AskingBooks::opened(bands):
+        book: book
+        error reason: raise PythonAskers::stated(reason)
+
+def note_askings(book: mutable AskingBook&, caller: py::Object, place: py::Object, asking: py::Object, later: py::Object, before: view[f64], after: view[f64]) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    served: ServedAsking = try PythonAskers::served(caller, place, asking, later)
+    catch AskingBooks::note(book, served.place, served.asking, served.later, before, after):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+def restore_askings(book: mutable AskingBook&, caller: py::Object, place: py::Object, asking: py::Object, later: py::Object, table: view[f64]) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    served: ServedAsking = try PythonAskers::served(caller, place, asking, later)
+    catch AskingBooks::restore(book, served.place, served.asking, served.later, table):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+def restore_answers(book: mutable AskingBook&, caller: py::Object, place: py::Object, table: view[f64]) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    catch AskingBooks::restore_answers(book, (try PythonAskers::new_place(caller, place)), table):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+def judge_answer(book: mutable AskingBook&, caller: py::Object, place: py::Object, chance: f64, paid: f64) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    catch AskingBooks::judge(book, (try PythonAskers::new_place(caller, place)), chance, paid):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+def count_askings(book: AskingBook&, caller: py::Object, place: py::Object, chance: f64, asking: py::Object) -> f64 error[AskerError] can[Abort.Panic]:
+    at: i64 = try PythonAskers::place(caller, place)
+    catch AskingBooks::times(book, at, (try PythonAskers::asking(caller, asking)), chance):
+        times: times
+        error reason: raise PythonAskers::stated(reason)
+
+def count_visits(book: AskingBook&, caller: py::Object, place: py::Object, chance: f64) -> f64 error[AskerError] can[Abort.Panic]:
+    catch AskingBooks::visits(book, (try PythonAskers::place(caller, place)), chance):
+        visits: visits
+        error reason: raise PythonAskers::stated(reason)
+
+def count_noted(book: AskingBook&) -> i64:
+    book.noted
+
+def give_counts(book: AskingBook&) -> darray[f64] can[Memory.Allocate]:
+    book.counts.clone()
+
+# The places where an answer was judged, and for each its table.
+def judged_places(book: AskingBook&) -> darray[i64] can[Memory.Allocate]:
+    book.judged.clone()
+
+def give_answers(book: AskingBook&) -> darray[f64] can[Memory.Allocate]:
+    book.answers.clone()
+
+def open_learning(charge: f64, tries: i64, every: i64, step: f64, told: f64) -> AskingLearning error[AskerError] can[Memory.Allocate]:
+    catch AskingLearnings::opened(charge, tries, every, step, told):
+        learning: learning
+        error reason: raise PythonAskers::stated(reason)
+
+def asking_price(learning: AskingLearning&, caller: py::Object, asking: py::Object) -> f64 error[AskerError] can[Abort.Panic]:
+    AskingLearnings::price(learning, (try PythonAskers::asking(caller, asking)))
+
+def make_asking(learning: mutable AskingLearning&, caller: py::Object, asking: py::Object) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    AskingLearnings::make(learning, (try PythonAskers::asking(caller, asking)))
+
+def is_untried(learning: AskingLearning&, book: AskingBook&, caller: py::Object, place: py::Object, chance: f64, asking: py::Object) -> bool error[AskerError] can[Abort.Panic]:
+    at: i64 = try PythonAskers::place(caller, place)
+    catch AskingLearnings::untried(learning, book, at, chance, (try PythonAskers::asking(caller, asking))):
+        untried: untried
+        error reason: raise PythonAskers::stated(reason)
+
+def value_askings(learning: mutable AskingLearning&, book: AskingBook&, middles: view[f64], pull: f64, sweeps: i64) -> AskingWorths error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    catch AskingLearnings::value(learning, book, middles, pull, sweeps.usize()):
+        worths: worths
+        error reason: raise PythonAskers::stated(reason)
+
+# What an asking is worth, or not a number.
+def worth_of(worths: AskingWorths&, book: AskingBook&, caller: py::Object, place: py::Object, chance: f64, stated: f64, asking: py::Object) -> f64 error[AskerError] can[Abort.Panic]:
+    stand: AskingStand = AskingStand{place: try PythonAskers::place(caller, place), chance: chance, stated: stated}
+    catch AskingValues::of(worths, book, stand, (try PythonAskers::asking(caller, asking))):
+        worth: worth
+        error reason: raise PythonAskers::stated(reason)
+
+def worth_of_answer(worths: AskingWorths&, book: AskingBook&, caller: py::Object, place: py::Object, chance: f64, stated: f64) -> f64 error[AskerError] can[Abort.Panic]:
+    catch AskingValues::answer(worths, book, AskingStand{place: try PythonAskers::place(caller, place), chance: chance, stated: stated}):
+        worth: worth
+        error reason: raise PythonAskers::stated(reason)
+
+def worth_had(worths: AskingWorths&, book: AskingBook&, caller: py::Object, place: py::Object, chance: f64, stated: f64) -> f64 error[AskerError] can[Abort.Panic]:
+    catch AskingValues::had(worths, book, AskingStand{place: try PythonAskers::place(caller, place), chance: chance, stated: stated}):
+        worth: worth
+        error reason: raise PythonAskers::stated(reason)
+
+def offer_asking(worths: AskingWorths&, book: AskingBook&, caller: py::Object, place: py::Object, chance: f64, stated: f64, open: py::Object) -> AskingTaken error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    stand: AskingStand = AskingStand{place: try PythonAskers::place(caller, place), chance: chance, stated: stated}
+    askings: darray[i64] = try PythonAskers::askings(caller, open)
+    catch AskingValues::offer(worths, book, stand, askings[:]):
+        taken: taken
+        error reason: raise PythonAskers::stated(reason)
+
+def open_sureness(shrink: f64, errors: f64) -> SurenessBook error[AskerError] can[Memory.Allocate]:
+    catch SurenessBooks::opened(shrink, errors):
+        book: book
+        error reason: raise PythonAskers::stated(reason)
+
+def note_change(book: mutable SurenessBook&, before: f64, after: f64) -> void error[AskerError] can[Memory.Allocate]:
+    catch SurenessBooks::note(book, before, after):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+def give_changes(book: SurenessBook&, after: bool) -> darray[f64] can[Memory.Allocate]:
+    book.after.clone() if after else book.before.clone()
+
+def sureness_drift(book: SurenessBook&, power: f64) -> SurenessDrift error[AskerError] can[Abort.Panic]:
+    catch SurenessBooks::drift(book, power):
+        found: SurenessDrift{mean: found.mean, deviation: found.deviation}
+        error reason: raise PythonAskers::stated(reason)
+
+def sureness_power(book: SurenessBook&) -> f64 error[AskerError] can[Abort.Panic]:
+    catch SurenessBooks::power(book):
+        power: power
+        error reason: raise PythonAskers::stated(reason)
+
+# The power that chances are read through.
+def reading_power(book: SurenessBook&) -> f64 error[AskerError] can[Abort.Panic]:
+    catch SurenessBooks::reading(book):
+        power: power
+        error reason: raise PythonAskers::stated(reason)
+
+def read_chances(stated: view[f64], power: f64, output: mutable view[f64]) -> void error[AskerError] can[Abort.Panic]:
+    catch Sureness::read_all(stated, power, output):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+def promised_over(book: PromiseBook&) -> f64:
+    Promises::mean_over(book)
+
+def promised_inquiries(book: PromiseBook&) -> i64:
+    book.inquiries
+
+def open_trust(believed: f64, start: f64, pull: f64, every: i64, coin: f64, steps: i64, tolerance: f64, seed: u64) -> TrustBook error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    # The namer is numbered first.
+    catch TrustBooks::opened(TrustRule{namer: 0, believed: believed, start: start, pull: pull, every: every, coin: coin, steps: steps, tolerance: tolerance}, seed):
+        book: book
+        error reason: raise PythonAskers::believed(reason)
+
+def set_learns(book: mutable TrustBook&, learns: bool) -> void:
+    book.learns <- learns
+
+def give_named(book: TrustBook&) -> darray[i64] can[Memory.Allocate]:
+    book.named.clone()
+
+# The weight of each source, or not a number for one that has none but the start.
+def give_weights(book: TrustBook&, sources: i64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+    [TrustBooks::own_weight(book, source) for source in 0..<sources]
+
+def set_weights(book: mutable TrustBook&, caller: py::Object, sources: py::Object, weights: view[f64]) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    given: darray[f64] =
+        numbers: darray[i64] = try PythonAskers::sources(caller, sources)
+        for at, source in numbers.enumerate() |given: darray[f64] = []| -> given:
+            while given.count.i64() <= source |given|:
+                given.push(0.0 / 0.0)
+            given[source] <- weights[at]
+    TrustBooks::give(book, given[:])
+
+def trusted_chances(book: TrustBook&, caller: py::Object, sources: py::Object, words: py::Object) -> darray[f64] error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    rows: darray[f64] = try PythonAskers::words(words)
+    numbers: darray[i64] = try PythonAskers::sources(caller, sources)
+    raise AskerError.Words if numbers.count == 0
+    catch TrustBooks::chances(book, SourceWords{sources: numbers[:], words: rows[:], answers: rows.count / numbers.count}):
+        chances: chances
+        error reason: raise PythonAskers::believed(reason)
+
+def note_name(book: mutable TrustBook&, caller: py::Object, sources: py::Object, words: py::Object, named: i64) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    rows: darray[f64] = try PythonAskers::words(words)
+    numbers: darray[i64] = try PythonAskers::sources(caller, sources)
+    raise AskerError.Words if numbers.count == 0
+    catch TrustBooks::note(book, SourceWords{sources: numbers[:], words: rows[:], answers: rows.count / numbers.count}, named):
+        _: return
+        error reason: raise PythonAskers::believed(reason)
+
+def fit_trust(book: mutable TrustBook&) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    catch TrustBooks::fit(book):
+        _: return
+        error reason: raise PythonAskers::believed(reason)
+
+def hear_sources(inquiry: mutable UnsureInquiry&, trust: mutable TrustBook&, caller: py::Object, sources: py::Object, words: py::Object, by_namer: bool) -> darray[f64] error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    rows: darray[f64] = try PythonAskers::words(words)
+    numbers: darray[i64] = try PythonAskers::sources(caller, sources)
+    raise AskerError.Words if numbers.count == 0
+    catch UnsureInquiries::heard(inquiry, trust, SourceWords{sources: numbers[:], words: rows[:], answers: rows.count / numbers.count}, by_namer):
+        chances: chances
+        error reason: raise PythonAskers::believed(reason)
+
+def arrive(inquiry: UnsureInquiry&, learning: mutable AskingLearning&, book: mutable AskingBook&, caller: py::Object, place: py::Object, asking: py::Object, later: py::Object, chances: view[f64]) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    catch UnsureInquiries::arrive(inquiry, learning, book, (try PythonAskers::served(caller, place, asking, later)), chances):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+def follow(inquiry: UnsureInquiry&, sure: mutable SurenessBook&, chances: view[f64]) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    catch UnsureInquiries::follow(inquiry, sure, chances):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+def end_inquiry(inquiry: UnsureInquiry&, learning: mutable AskingLearning&, book: mutable AskingBook&, caller: py::Object, place: py::Object, asking: py::Object, later: py::Object, paid: f64) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    catch UnsureInquiries::end(inquiry, learning, book, (try PythonAskers::served(caller, place, asking, later)), paid):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+def judge_inquiry(inquiry: UnsureInquiry&, book: mutable AskingBook&, caller: py::Object, place: py::Object, paid: f64) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    catch UnsureInquiries::judge(inquiry, book, (try PythonAskers::new_place(caller, place)), paid):
+        _: return
+        error reason: raise PythonAskers::stated(reason)
+
+# `served` is the asking that led here in a tuple, or an empty one, and `namer` the place of the namer among the open askings.
+def decide(inquiry: mutable UnsureInquiry&, learning: AskingLearning&, worths: AskingWorths&, book: AskingBook&, promise: mutable PromiseBook&, caller: py::Object, place: py::Object, open: py::Object, served: py::Object, namer: i64, chances: view[f64], readings: view[f64], shown: mutable view[f64]) -> UnsureChoice error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    at: i64 = try PythonAskers::place(caller, place)
+    askings: darray[i64] = try PythonAskers::askings(caller, open)
+    charge: f64 =
+        before: darray[i64] = try PythonAskers::askings(caller, served)
+        AskingLearnings::charge(learning, before[0]) if before.count > 0 else 0.0
+    catch UnsureInquiries::decide(inquiry, learning, worths, book, promise, UnsurePlace{place: at, chances: chances, readings: readings, open: askings[:], namer: namer, charge: charge}, shown):
+        choice: choice
+        error reason: raise PythonAskers::stated(reason)
+
+export pymodule asking:
+    class AskingBook = AskingBook
+    class AskingWorths = AskingWorths
+    class AskingLearning = AskingLearning
+    class SurenessBook = SurenessBook
+    class PromiseBook = PromiseBook
+    class TrustBook = TrustBook
+    class UnsureInquiry = UnsureInquiry
+    fn open_askings
+    fn note_askings
+    fn restore_askings
+    fn restore_answers
+    fn judge_answer
+    fn count_askings
+    fn count_visits
+    fn count_noted
+    fn way_keys = PythonAskers::way_keys
+    fn give_counts
+    fn judged_places
+    fn give_answers
+    fn open_learning
+    fn set_shares = PythonAskers::set_shares
+    fn asking_price
+    fn begin_inquiry = AskingLearnings::begin
+    fn make_asking
+    fn is_due = AskingLearnings::due
+    fn is_untried
+    fn value_askings
+    fn worth_of
+    fn worth_of_answer
+    fn worth_had
+    fn offer_asking
+    fn open_sureness
+    fn note_change
+    fn give_changes
+    fn sureness_drift
+    fn sureness_power
+    fn reading_power
+    fn read_chances
+    fn open_promise = Promises::opened
+    fn begin_promise = Promises::begin
+    fn hold_promise = Promises::hold
+    fn leave_out_promise = Promises::leave_out
+    fn promised_over
+    fn promised_inquiries
+    fn open_trust
+    fn set_learns
+    fn toss = TrustBooks::tossed
+    fn give_named
+    fn give_weights
+    fn set_weights
+    fn trusted_chances
+    fn note_name
+    fn fit_trust
+    fn open_inquiry = UnsureInquiries::opened
+    fn hear_sources
+    fn arrive
+    fn follow
+    fn end_inquiry
+    fn judge_inquiry
+    fn decide

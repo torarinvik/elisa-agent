@@ -5,7 +5,7 @@ from collections.abc import Callable, Hashable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from nca.learning.state_machine import Delegate, Helper, Machine, Word
+from nca.learning.state_machine import UNBOUNDED, Delegate, Helper, Machine, Word
 from nca.learning.takeover import UNLABELLED, Episode, Practice, Start, Taught, Teacher
 
 Choices = frozenset[Any]
@@ -268,9 +268,15 @@ def watch(start: Start, teacher: Teacher, machine: Machine, helpers: Sequence[He
     return Watched(tuple(seen), tuple(right), judged, taken, taken is None and wrong is None, mistakes)
 
 
-def teach(start: Start, teacher: Teacher, *, clean: int, max_episodes: int, ask: Teacher | None, max_states: int,
-          helpers: Sequence[Helper], delay: Callable[[], int] | None, unjudged: int, max_takeovers: int,
-          accepts: Callable[[Word, Any], bool] | None) -> Taught:
+def merge_states(episodes: Iterable[Episode]) -> Machine:
+    """``nca.learning.takeover.merge_states`` in Python."""
+    return merge((seen, tuple([Evidence(frozenset((action,))) for action in actions])) for seen, actions in episodes)
+
+
+def teach(start: Start, teacher: Teacher, *, clean: int, max_episodes: int, ask: Teacher | None = None,
+          max_states: int = UNBOUNDED, helpers: Sequence[Helper] = (), delay: Callable[[], int] | None = None,
+          unjudged: int = 0, max_takeovers: int = UNBOUNDED,
+          accepts: Callable[[Word, Any], bool] | None = None) -> Taught:
     """``nca.learning.takeover.teach`` on checked arguments."""
     table = _Table(ask, max_states) if ask is not None else None
     kept: list[Judged] = []

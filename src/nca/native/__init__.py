@@ -18,8 +18,8 @@ the system's SQLite library.
 ``NCA_NATIVE=required`` requires every requested module to be a compiled
 extension. The default (``1``) permits missing kernels for reference runs.
 
-Kernels that run expert libraries keep them open between calls, up to
-``RESIDENT_LIBRARIES`` of them; ``keep_libraries`` changes the limit.
+Kernels that run expert libraries keep up to 64 of them open between calls;
+``keep_libraries`` changes the limit.
 """
 
 from __future__ import annotations
@@ -39,11 +39,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from weakref import WeakValueDictionary
 
-# Expert libraries a kernel keeps open between calls: past it, the least recently used close when a call ends.
-RESIDENT_LIBRARIES = 64
-_KEPT: WeakValueDictionary[str, ModuleType] = WeakValueDictionary()
 LEARN_SOURCES = "ELISA_LEARN_SOURCES"
 LEARN_INTERFACES = (
     "estimation/centered_fit.elisa",
@@ -108,24 +104,15 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
     if mode not in ("1", "required"):
         raise ValueError("NCA_NATIVE must be 0, 1 or required")
     qualified = f"{package}.{name}"
-    # Only reuse a kernel whose import and residency setup both finished.
-    resident = _KEPT.get(qualified)
-    if resident is not None and sys.modules.get(qualified) is resident:
-        module = resident
-    else:
-        try:
-            module = sys.modules.get(qualified) or importlib.import_module(qualified)
-        except ModuleNotFoundError as error:
-            if mode == "required" or error.name != qualified:
-                raise
-            return None
+    try:
+        module = sys.modules.get(qualified) or importlib.import_module(qualified)
+    except ModuleNotFoundError as error:
+        if mode == "required" or error.name != qualified:
+            raise
+        return None
     if mode == "required" and not isinstance(getattr(module.__spec__, "loader", None),
                                              importlib.machinery.ExtensionFileLoader):
         raise ImportError(f"{qualified} is not a compiled extension")
-    if module is not resident:
-        if hasattr(module, "keep_libraries"):
-            module.keep_libraries(RESIDENT_LIBRARIES)
-        _KEPT[qualified] = module
     return module
 
 

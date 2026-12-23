@@ -8,7 +8,8 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Hashable, Iterator, Mapping, Sequence
 
-from nca.learning.references.takeover import Evidence, Judged, merge
+from reference.learning.takeover import Evidence, Judged, merge
+
 from nca.learning.state_machine import Machine, Word
 from nca.learning.takeover import UNLABELLED
 

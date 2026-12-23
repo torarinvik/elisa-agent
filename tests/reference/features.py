@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import math
-from array import array
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from itertools import product
-from typing import Any
 
 from nca.abi import Contract, Module, TypeId
 from nca.learning.discovery import Decoded
 from nca.learning.features import AppliedFeature
-
-_NATIVE: Any = None
 
 
 def _target_library(seeds: tuple[Module, ...], transforms: tuple[Module, ...],
@@ -63,8 +59,6 @@ def compose_features(seeds: Sequence[Module], transforms: Sequence[Module], *,
     only queried buckets. New types scan headers beyond the prefetched prefix.
     This trades repeated comparisons for fewer unused entries, not a byte cap
     on headers, queried buckets, native buffers or returned models.
-    Available Elisa record scanning accelerates repeated unprefetched lookup;
-    full identifier equality always verifies coarse hash matches (§36.64).
     Optional priority scores eligible transformations once, highest first,
     stably within ties (§36.65). Scoring inspects the eligible library before
     construction; its compute and training evidence belong to the caller.
@@ -117,36 +111,16 @@ def compose_features(seeds: Sequence[Module], transforms: Sequence[Module], *,
     prefix = entries = 0
     prefetching = True
     headers: list[Contract | None] = []
-    packed: array | None = None
 
     def indexed_rules(type_id: TypeId) -> Iterator[tuple[Module, Contract, int]]:
-        nonlocal prefix, entries, prefetching, packed
+        nonlocal prefix, entries, prefetching
         cached = rules.get(type_id)
         if cached is not None:
             yield from cached
             return
         matches = list(prefetched.get(type_id, ()))
         yield from matches
-        start = prefix
-        if _NATIVE is not None and len(headers) == len(transforms) and start < len(headers):
-            if packed is None:
-                packed = array("q")
-                for index in range(start, len(headers)):
-                    head = headers[index]
-                    if head is not None:
-                        for position, required in enumerate(head.inputs):
-                            packed.extend((hash(required), index, position))
-            for row in _NATIVE.select_equal(packed, 3, 0, hash(type_id)):
-                index, position = packed[3 * row + 1], packed[3 * row + 2]
-                head = headers[index]
-                assert head is not None
-                if head.inputs[position] == type_id:  # Hashes never define type equality.
-                    entry = transforms[index], head, position
-                    matches.append(entry)
-                    yield entry
-            rules[type_id] = matches
-            return
-        for index in range(start, len(transforms)):
+        for index in range(prefix, len(transforms)):
             transform = transforms[index]
             if index == len(headers):
                 head = transform.manifest.contract
