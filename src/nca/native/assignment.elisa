@@ -1,7 +1,0 @@
-include "./assignments.elisa.inc"
-
-def order(arity: i64, size: i64, limit: i64) -> darray[i64] error[BucketError] can[Memory.Allocate, Abort.Panic]:
-    Assignments::order(arity, size, limit)
-
-export pymodule assignment:
-    fn order
