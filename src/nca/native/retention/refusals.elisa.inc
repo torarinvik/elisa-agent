@@ -30,6 +30,9 @@ module RefusalIndexes:
             if PageLedgers::exceeds(&index.used, -1, index.most):
                 left(index, index.used.rows[index.used.held.first].address)
 
+        def knows(index: RefusalIndex&, key: view[u8]) -> bool can[Abort.Panic]:
+            KeyTables::number(&index.keys, 0, key) >= 0
+
         # The reference of a known refusal, or nothing.
         def reference(index: RefusalIndex&, key: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             number: i64 = KeyTables::number(&index.keys, 0, key)

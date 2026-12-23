@@ -66,4 +66,8 @@ module RefusalHistory:
                     if event.reference.count != 0:
                         RefusalIndexes::noted(index, event.value[:], event.reference[:])
                 events[events.count - 1].position
+            # A single key that is not known needs no other look at the records, whether there are more or not.
+            if asked.ends.len == 1 and not RefusalIndexes::knows(index, key(asked, 0)):
+                answers[0] <- 0
+                return HistoryStep{position: position, foreign: false, answered: true}
             HistoryStep{position: position, foreign: false, answered: try standing(index, path, query.name, position, asked, answers, budget, payload_bytes)}
