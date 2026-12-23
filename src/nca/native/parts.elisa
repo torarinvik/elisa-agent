@@ -1,5 +1,6 @@
 """Learning answers by their parts and passing these between learners (THEORY §82), for a Python caller that fits the rules."""
 include "./parts/python.elisa.inc"
+include "./parts/image.elisa.inc"
 
 module PartsBinding:
     public:
@@ -144,3 +145,7 @@ export pymodule parts:
     fn join = PartsBinding::join
     fn leave = PartsBinding::leave
     fn exchange = PartsBinding::exchange
+    fn saved = PartsImage::saved
+    fn resumed = PartsImage::resumed
+    fn saved_rules = PartsImage::saved_rules
+    fn resumed_rules = PartsImage::resumed_rules

@@ -1,0 +1,77 @@
+"""
+Learning answers by their parts and passing these between learners, for programs written in Elisa (THEORY §82).
+
+An answer is made of values at places. The program holds the cases and the rules, under numbers from 0, and says by the
+effect `PartsCaller` what `PartsQuestion` asks: to fit a rule to cases, whether one is right on a case, and the like. The
+learner decides which rule answers where: its own, one taken from another learner, or that of whole answers. A learner has a
+number of its own too, by which the program is asked about it; those that exchange parts are numbered by their order.
+
+Learners, and the rules kept to be tried first, can be saved as bytes at any time. Those opened from them go on as they
+would have, where the program holds the same rules and cases under the same numbers.
+"""
+include "./internal/learners.elisa"
+
+# What answers a place: a rule of the learner's, by the number that it is kept under, or a case, whose value stands there.
+enum PlacedAnswer:
+    ByRule(place: i64, rule: i64)
+    ByCase(place: i64, case: i64)
+
+module PartLearners:
+    public:
+        # A learner that holds nothing, with its number.
+        def opened(number: i64) -> PartLearner can[Memory.Allocate]:
+            PartLearning::opened(number)
+
+        # Rules to be tried before one is fitted, of which there are none yet.
+        def no_rules() -> KeptRules can[Memory.Allocate]:
+            KeptParts::opened()
+
+        # Counts a rule once more, an old one or the next, which asks so many questions.
+        def keep(kept: mutable KeptRules&, rule: i64, asked: i64) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            try KeptParts::keep(kept, rule, asked)
+
+        # Names a place. Rules are fitted at the places in the order of their numbers.
+        def name_place(learner: mutable PartLearner&) -> i64 error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            try PartLearning::add_place(learner, learner.order.count)
+
+        # Holds more whole answers, as the cases that they are at their places, and fits again. Equal cases are best given
+        # one number, since a case that is held is not held twice.
+        def learn(learner: mutable PartLearner&, kept: KeptRules&, answers: i64, places: view[i64], cases: view[i64]) -> void error[PartsError] can[PartsCaller, Memory.Allocate, Abort.Panic]:
+            raise PartsError.Malformed if any case in cases where case < 0
+            try PartLearning::hold(learner, answers, places, cases)
+            try PartLearning::fit(learner, kept)
+
+        # Whether the parts answer, and not the rule of whole answers.
+        def by_parts(learner: PartLearner&) -> bool:
+            PartLearning::by_parts(learner)
+
+        # What answers each place that has an answer, where this was met, by the number that `PartsQuestion.Met` gives it, or
+        # -1 where it has none.
+        def answers(learner: PartLearner&, met: i64) -> darray[PlacedAnswer] can[Memory.Allocate, Abort.Panic]:
+            rows: darray[i64] = PartLearning::used(learner, met)
+            [PlacedAnswer.ByCase(rows[3 * at], rows[3 * at + 2]) if rows[3 * at + 2] >= 0 else PlacedAnswer.ByRule(rows[3 * at], rows[3 * at + 1]) for at in 0..<rows.count / 3]
+
+        # Lets learners, numbered by their order, show each other their parts, send back cases that these are wrong on and take
+        # the best. Says how many parts were shown and how many cases sent back.
+        def exchange(learners: view[mutable PartLearner&], kept: KeptRules&, rule: ExchangeRule) -> ExchangeCounts error[PartsError] can[PartsCaller, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise PartsError.Malformed if any at in 0..<learners.len where learners[at].name != at.i64()
+            addresses: darray[uintptr] = [learners[at].cast[uintptr] for at in 0..<learners.len]
+            rules: darray[uintptr] = [kept.cast[uintptr] for _ in 0..<learners.len]
+            peers: darray[i64] = [at.i64() % learners.len.i64() for at in 0..<learners.len * learners.len]
+            team: PartTeam = PartTeam{learners: addresses[:], kept: rules[:], peers: peers[:]}
+            try PartExchange::exchanged(&team, &rule)
+
+        # The learner as bytes.
+        def saved(learner: PartLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            PartsImage::saved(learner)
+
+        # The learner that such bytes hold. They are refused unless all of them are as they were written.
+        def resumed(bytes: view[u8]) -> PartLearner error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            try PartsImage::resumed(bytes)
+
+        # Kept rules as bytes, and those that such bytes hold.
+        def saved_rules(kept: KeptRules&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            PartsImage::saved_rules(kept)
+
+        def resumed_rules(bytes: view[u8]) -> KeptRules error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            try PartsImage::resumed_rules(bytes)

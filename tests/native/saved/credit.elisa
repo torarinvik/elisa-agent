@@ -1,0 +1,72 @@
+"""
+A learner of credit that a program keeps in a file (see test_saved_learners.py):
+
+    credit FILE    learn, save to FILE, open the file, take what another learner believes and go on with both
+
+It exits with the number of the first check that fails.
+"""
+include "credit_learners.elisa"
+include "./kept_bytes.elisa.inc"
+
+# Three places: 1 lies nowhere, 2 and 3 lie in it. The first way writes a number as it is, the second the next number.
+def fresh() -> CreditLearner error[CreditLearnerError] can[Memory.Allocate, Abort.Panic]:
+    trusts: darray[f64] = [3.0, 0.5]
+    learner: mutable CreditLearner = try CreditLearners::opened(CreditLearners::usual_rule(), trusts[:])
+    _ = |learner|
+        none: darray[i64] = []
+        outer: darray[i64] = [try CreditLearners::name_place(&learner, none[:])]
+        for _ in 0..<2 |learner|:
+            place: i64 = try CreditLearners::name_place(&learner, outer[:])
+            way: i64 = try CreditLearners::name_way(&learner, 0.5, none[:])
+            assert place == way + 2
+    move learner
+
+def met(place: i64, number: i64, right: i64?) -> ProposedCase can[Memory.Allocate]:
+    ProposedCase{place: place, ways: [ProposedWay{way: 0, value: number}, ProposedWay{way: 1, value: number + 1}], right: right}
+
+# In place 2 numbers stay as they are, and in place 3 the next one is right.
+def answered(first: i64, count: i64) -> darray[ProposedCase] can[Memory.Allocate, Abort.Panic]:
+    [met(2 + number % 2, number, number + number % 2) for number in first..<first + count]
+
+def writes(learner: CreditLearner&, place: i64, wanted: usize) -> bool error[CreditLearnerError] can[Memory.Allocate, Abort.Panic]:
+    way: usize? = try CreditLearners::write(learner, met(place, 100, null))
+    (get way else return false) == wanted
+
+def alike(one: CreditLearner&, other: CreditLearner&) -> bool error[CreditLearnerError] can[Memory.Allocate, Abort.Panic]:
+    for number in 0..<8:
+        return false if (try CreditLearners::believed(one, number / 2, number % 2)) != (try CreditLearners::believed(other, number / 2, number % 2))
+    CreditLearners::saved(one)[:].sview() == CreditLearners::saved(other)[:].sview()
+
+# A new learner that takes what one believes writes as that one does.
+def taken(learner: CreditLearner&) -> bool error[CreditLearnerError] can[Memory.Allocate, Abort.Panic]:
+    receiver: mutable CreditLearner = try fresh()
+    _ = |receiver|
+        table: CreditTable = CreditLearners::told(learner)
+        none: darray[ProposedCase] = []
+        refused: darray[i64] = try CreditLearners::take(&receiver, &table, none[:])
+        return false if refused.count > 0
+    (try writes(&receiver, 2, 0)) and (try writes(&receiver, 3, 1))
+
+def goes_on(learner: mutable CreditLearner&, bytes: view[u8]) -> i32 error[CreditLearnerError] can[Memory.Allocate, Abort.Panic]:
+    opened: mutable CreditLearner = try CreditLearners::resumed(bytes) else return 13
+    return 14 if not try alike(learner, &opened)
+    _ = |learner, opened|
+        cases: darray[ProposedCase] = answered(50, 9)
+        try CreditLearners::learn(learner, cases[:])
+        try CreditLearners::learn(&opened, cases[:])
+    return 15 if not try alike(learner, &opened)
+    0 if (try taken(&opened)) else 16
+
+def kept(path: cstr) -> i32 error[CreditLearnerError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    learner: mutable CreditLearner = try fresh()
+    _ = |learner|
+        cases: darray[ProposedCase] = answered(0, 12)
+        try CreditLearners::learn(&learner, cases[:])
+    return 10 if not (try writes(&learner, 2, 0)) or not (try writes(&learner, 3, 1))
+    return 11 if not KeptBytes::written(path, CreditLearners::saved(&learner)[:])
+    bytes: darray[u8] = get KeptBytes::read(path) else return 12
+    try goes_on(&learner, bytes[:])
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc != 2
+    try kept(argv.cast[mutable cstr&&][1].cast[cstr]) else 40

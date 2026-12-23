@@ -6,13 +6,6 @@ struct CompiledStructures:
     parents: darray[i64]
     members: darray[i64]
 
-struct StructureState:
-    domains: darray[i64]
-    table: CompiledStructures
-    counts: mutable darray[i64]
-    weights: mutable darray[f64]
-    sample_size: f64
-
 # Search prefixes of the same cardinality-then-lexicographic family
 # product used by the reference. A cycle in a prefix survives every
 # completion, so no choices below that prefix need to be visited.
@@ -63,6 +56,8 @@ module CausalGraphs:
                             length += 1
                 false
 
+    public:
+        # The family of a child with these parents in this order, or -1.
         def existing(child: i64, wanted: view[i64], children: view[i64], ends: view[i64], parents: view[i64]) -> i64 can[Abort.Panic]:
             for family, subject in children.enumerate():
                 if child == subject:
@@ -71,7 +66,6 @@ module CausalGraphs:
                         return family if not (any index in 0..<wanted.len.i64() where wanted[index] != parents[first + index])
             -1
 
-    public:
         # The first result cell is the number of leaves (including the
         # single empty graph when count is zero). Each leaf contains one
         # degree-prefixed list of parent IDs per variable.
@@ -101,11 +95,15 @@ module CausalGraphs:
         # Intern the emitted parent lists into the family-ID representation
         # consumed by StructureLearning. No labeled graph objects are needed.
         def compile(domains: view[i64], most_parents: i64, max_graphs: i64, max_cells: i64) -> CompiledStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            records: darray[i64] = try enumerate(domains.len.i64(), most_parents, max_graphs) can[Memory.Allocate, Abort.Panic]
+            try interned(domains, records[0], records[1:], max_cells) can[Memory.Allocate, Abort.Panic]
+
+        # Intern the parent lists of so many well-formed graphs: for each graph and variable how many parents, and which.
+        def interned(domains: view[i64], graphs: i64, records: view[i64], max_cells: i64) -> CompiledStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
             raise CausalError.InvalidGraph if domains.len == 0 or (any size in domains where size < 1 or size == 9223372036854775807)
             raise CausalError.ResourceLimit if max_cells < 1 or max_cells > 1152921504606846975
-            records: darray[i64] = try enumerate(domains.len.i64(), most_parents, max_graphs) can[Memory.Allocate, Abort.Panic]
             cells, children, ends, parents, members =
-                for _ in 0..<records[0] |cells: mutable i64 = 0, children: mutable darray[i64] = [], ends: mutable darray[i64] = [], parents: mutable darray[i64] = [], members: mutable darray[i64] = [], cursor: mutable i64 = 1| -> (cells, children, ends, parents, members):
+                for _ in 0..<graphs |cells: mutable i64 = 0, children: mutable darray[i64] = [], ends: mutable darray[i64] = [], parents: mutable darray[i64] = [], members: mutable darray[i64] = [], cursor: mutable i64 = 0| -> (cells, children, ends, parents, members):
                     for child, cardinality in domains.enumerate() |cells, children, ends, parents, members, cursor|:
                         cursor <- |cells, children, ends, parents, members|
                             stop: i64 = cursor + 1 + records[cursor]
@@ -131,11 +129,36 @@ module CausalGraphs:
                                         id
                                 members.push(family)
                             stop
-            CompiledStructures{graphs: records[0], cells: cells, children: children, ends: ends, parents: parents, members: members}
+            CompiledStructures{graphs: graphs, cells: cells, children: children, ends: ends, parents: parents, members: members}
 
-        def initialize(domains: view[i64], most_parents: i64, max_graphs: i64, max_cells: i64, sample_size: f64) -> StructureState error[CausalError] can[Memory.Allocate, Abort.Panic]:
-            raise CausalError.InvalidCost if not (sample_size > 0.0 and sample_size - sample_size == 0.0)
-            table: CompiledStructures = try compile(domains, most_parents, max_graphs, max_cells) can[Memory.Allocate, Abort.Panic]
-            counts: darray[i64] = [0 for _ in 0..<table.cells]
-            weights: darray[f64] = [0.0 for _ in 0..<table.graphs]
-            StructureState{domains: darray[i64](domains), table: table, counts: counts, weights: weights, sample_size: sample_size}
+        # Whether these are so many graphs without cycles over so many variables, in the form that `interned` reads.
+        def well_formed(variables: i64, graphs: i64, records: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            stop =
+                for _ in 0..<graphs |stop: i64 = 0| -> stop:
+                    start: i64 = stop
+                    for child in 0..<variables |stop|:
+                        return false if stop >= records.len.i64() or records[stop] < 0 or records[stop] > records.len.i64() - stop - 1
+                        return false if not (fit_parents(variables, child, records[stop + 1:stop + 1 + records[stop]]) can Abort.Panic)
+                        stop <- stop + 1 + records[stop]
+                    return false if not acyclic(variables, records[start:stop])
+            stop == records.len.i64()
+
+    private:
+        def fit_parents(variables: i64, child: i64, parents: view[i64]) -> bool can[Abort.Panic]:
+            for place, parent in parents.enumerate():
+                return false if parent < 0 or parent >= variables or parent == child or (any earlier in parents[0:place] where earlier == parent)
+            true
+
+        # Settle the variables whose parents are all settled, until a round settles none.
+        def acyclic(variables: i64, record: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            settled =
+                for _ in 0..<variables |settled: darray[u8] = [0 for _ in 0..<variables]| -> settled:
+                    changed =
+                        for child in 0..<variables |settled, changed: bool = false, cursor: i64 = 0| -> changed:
+                            changed <- |settled|
+                                ready: bool = settled[child] == 0 and not (any parent in record[cursor + 1:cursor + 1 + record[cursor]] where settled[parent] == 0)
+                                settled[child] <- 1 if ready else settled[child]
+                                changed or ready
+                            cursor <- cursor + 1 + record[cursor]
+                    break if not changed
+            not (any done in settled where done == 0)

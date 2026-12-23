@@ -88,6 +88,10 @@ module Dense:
             while values.count < count |values|:
                 values.push(value)
 
+        # Leaves out what a table holds from a place on.
+        def cut[T](values: mutable darray[T]&, count: usize) -> void can[Memory.Allocate, Abort.Panic]:
+            values.resize(count) if values.count > count
+
         # A number kept within what the exponential can take.
         def bounded(value: f64) -> f64:
             -700.0 if value < -700.0 else 700.0 if value > 700.0 else value

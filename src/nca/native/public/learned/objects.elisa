@@ -1,0 +1,45 @@
+"""
+What a program says when learned experts are kept in a store and loaded from it, and what is refused (THEORY §36.11, §36.16,
+§36.34). The objects are those of the entries `nca/decoder@1`, `composition`, `joint`, `correction`, `regional`, `regional-policy`,
+`tree`, `regions`, `partition`, `projection`, `polynomial` and `prototypes`, so whoever reads these entries reads what is kept
+here. An object names the experts that it is made of by their references, and they are kept before it.
+"""
+include "./values.elisa"
+include "../package_stores.elisa"
+
+# What the store has to know of a learned expert and the expert itself does not say.
+struct LearnedDeclaration:
+    # The contract of an expert that gives labels, as manifests have it. Others have that of their parts.
+    contract: CanonicalValue
+    # What it costs besides its parts, a number.
+    overhead: CanonicalValue
+    # How many bytes it takes in memory without its parts.
+    size: i64
+
+effect LearnedKeeper:
+    # The object of an expert of the host's, by its number in the store, or null where it has none.
+    def bound(expert: ExpertNumber) -> usize?
+    def declared(expert: ExpertNumber) -> LearnedDeclaration
+    # The value that a key stands for.
+    def spelled(key: ValueKey) -> CanonicalValue?
+
+effect LearnedLoader:
+    # The expert of the host's that an object is installed as, or null where there is none.
+    def installed(object: usize) -> ExpertNumber?
+    def keyed(value: CanonicalValue) -> ValueKey?
+
+error LearnedObjectError:
+    # The host has no object for this expert, or one that is no single expert.
+    Part(expert: ExpertNumber)
+    # The host has no expert for this object, which is none of a learned expert.
+    Unknown(object: usize)
+    # There is no form for an expert that is made in this way: a code as an answer, or work other than a table that stands alone.
+    Formless(expert: ExpertNumber)
+    # A key stands for nothing that can be kept, or a kept value has no key.
+    Value
+    # An object of a learned expert lacks something or holds it in another form.
+    Malformed
+    # A manifest says something else than follows from the experts that its object is made of.
+    Declared(object: usize)
+    Store(reason: PackageStoreError)
+    Learned(reason: LearnedError)

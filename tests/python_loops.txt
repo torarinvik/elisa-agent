@@ -17,7 +17,7 @@
 43 208 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 8 40 src/nca/evidence/attestations.py
-83 285 src/nca/evidence/causes.py
+60 221 src/nca/evidence/causes.py
 6 28 src/nca/evidence/experiments.py
 3 16 src/nca/evidence/explanations.py
 3 19 src/nca/evidence/grouped.py
@@ -44,7 +44,7 @@
 2 23 src/nca/learning/evaluation.py
 33 83 src/nca/learning/exchange.py
 8 41 src/nca/learning/features.py
-8 40 src/nca/learning/gaze.py
+8 39 src/nca/learning/gaze.py
 2 9 src/nca/learning/indexed_inquiry.py
 44 128 src/nca/learning/inquiry.py
 3 62 src/nca/learning/interfaces.py

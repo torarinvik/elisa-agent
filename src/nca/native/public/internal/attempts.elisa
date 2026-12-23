@@ -3,6 +3,6 @@ Not an interface: programs neither include this file nor name anything it brings
 
 The history of attempts at contracts, as records of a store.
 """
-include "./internal_storage.elisa"
-include "../storage/records.elisa.inc"
-include "../retention/refusal_history.elisa.inc"
+include "./storage.elisa"
+include "../../storage/records.elisa.inc"
+include "../../retention/refusal_history.elisa.inc"

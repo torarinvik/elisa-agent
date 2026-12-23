@@ -13,7 +13,7 @@ A step is written as a whole. If the process ends while `advanced` runs, the fil
 it is after it, never as a mixture. `tests/native/stores` kills a writer again and again and checks this. After
 `Uncertain` it is not known which of the two holds: open the store again.
 """
-include "./internal_storage.elisa"
+include "./internal/storage.elisa"
 
 error StoreError:
     # The file is damaged.

@@ -31,7 +31,7 @@ def agent_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
         # The judge comes after the C tests, one of which opens every library in its folder.
         for target in ("library" if tested.exists() else "test", folder / "experts/judge.so"):
             built = subprocess.run(["make", "-C", INTERFACE, target, f"ELISAC={compiler}", f"BUILD={folder}"], env=environment,
-                                   capture_output=True, text=True, timeout=280, check=False)
+                                   capture_output=True, text=True, timeout=600, check=False)
             assert built.returncode == 0, built.stderr
         tested.touch()
     return folder

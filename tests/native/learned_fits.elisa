@@ -1,0 +1,176 @@
+"""
+Learns from cases that a test describes in numbers and writes what was learned as numbers. Labels, and what features say, are keys;
+a code has the key that is a thousand higher.
+"""
+include "learned/vectors.elisa"
+include "learned/fitting.elisa"
+
+const FirstCode: usize = 1000
+
+# What to learn, how many cases there are and how long their vectors are, eight settings, the labels, and what features say.
+struct Lesson:
+    settings: view[i64]
+    labels: darray[ValueKey]
+    said: darray[ValueKey]
+    vectors: VectorCases
+    # What stands after the vectors: a tolerance, and numbers for the cases.
+    others: view[f64]
+
+handler static CodesAsKeys() for LearnedHost:
+    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
+        0
+    def key(value: ValueNumber) -> ValueKey?:
+        ValueKey{number: value.number.usize()}
+    def labelled(key: ValueKey) -> ValueNumber?:
+        null
+    def read(value: ValueNumber, numbers: mutable darray[f64]&) -> usize?:
+        null
+    def number(made: f64) -> ValueNumber?:
+        null
+    def vector(made: view[f64]) -> ValueNumber?:
+        null
+    def code(made: usize) -> ValueNumber?:
+        ValueNumber{number: (FirstCode + made).i64()}
+    def pair(left: ValueNumber, right: ValueNumber) -> ValueNumber?:
+        null
+
+module Written:
+    public:
+        def table(entries: view[Keyed[ValueKey]]) -> darray[f64] can[Memory.Allocate]:
+            for entry in entries |numbers: darray[f64] = [entries.len.f64()]| -> numbers:
+                numbers.push(entry.key.number.f64())
+                numbers.push(entry.target.number.f64())
+
+        # A number for the kind of work, and what it has.
+        def work(made: LearnedWork) -> darray[f64] can[Memory.Allocate]:
+            match made:
+                LearnedWork.Table(labels, otherwise): joined(0.0, table(labels[:])[:], otherwise.number.f64())
+                LearnedWork.Products(dimension, degree, most): [1.0, dimension.f64(), degree.f64(), most.f64()]
+                LearnedWork.Projection(direction): joined(2.0, direction[:], 0.0)
+                LearnedWork.Cuts(cuts): joined(3.0, cuts[:], 0.0)
+                LearnedWork.Nearest(dimension, centers): joined(4.0, centers[:], dimension.f64())
+
+        def joined(kind: f64, middle: view[f64], last: f64) -> darray[f64] can[Memory.Allocate]:
+            for number in middle |numbers: darray[f64] = [kind, middle.len.f64(), last]| -> numbers:
+                numbers.push(number)
+
+        def works(made: view[LearnedWork]) -> darray[f64] can[Memory.Allocate]:
+            for each in made |numbers: darray[f64] = []| -> numbers:
+                numbers.extend(work(each)[:])
+
+        def tree(made: Learned) -> darray[f64] can[Memory.Allocate]:
+            if made is Learned.Tree(features, nodes):
+                for node in nodes |numbers: darray[f64] = [feature.number.f64() for feature in features]| -> numbers:
+                    match node:
+                        DecisionNode.Asks(feature, answer, children):
+                            numbers.extend([feature.f64(), label(answer), children.count.f64()])
+                            for child in children |numbers|:
+                                numbers.extend([child.key.number.f64(), child.target.f64()])
+                        DecisionNode.Gives(answer): numbers.extend([-1.0, label(answer)])
+            else:
+                []
+
+        def label(answer: NodeAnswer) -> f64:
+            if answer is NodeAnswer.Label(label):
+                label.number.f64()
+            else:
+                -1.0
+
+module Lessons:
+    private:
+        def keys(numbers: view[i64]) -> darray[ValueKey] can[Memory.Allocate]:
+            [ValueKey{number: number.usize()} for number in numbers]
+
+        def setting(lesson: Lesson&, place: usize) -> usize can[Abort.Panic]:
+            lesson.settings[place].usize()
+
+        def placing(lesson: Lesson&) -> CutPlacing can[Abort.Panic]:
+            CutPlacing.Upper if lesson.settings[1] == 0 else CutPlacing.Middle
+
+        def cuts(found: darray[LearnedCut]) -> darray[f64] can[Memory.Allocate]:
+            for cut in found |numbers: darray[f64] = []| -> numbers:
+                numbers.extend(Written::works(cut.works[:])[:])
+                numbers.extend(Written::work(cut.head)[:])
+
+        def grown_prototypes(lesson: Lesson&) -> darray[f64] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            trials: usize? = setting(lesson, 5) if lesson.settings[5] > 0 else null
+            limits: PrototypeLimits = PrototypeLimits{of_category: setting(lesson, 0), of_all: setting(lesson, 1), wrong: setting(lesson, 2), steps: setting(lesson, 3), by_wrong: lesson.settings[4] != 0, trials: trials}
+            found: darray[LearnedWork] = try LearnedVectors::grown_prototypes(lesson.vectors, lesson.labels[:], limits)
+            Written::works(found[:])
+
+        def product_slopes(lesson: Lesson&) -> darray[f64] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            growth: ProductGrowth = ProductGrowth{degree: setting(lesson, 0), products: setting(lesson, 1), tolerance: lesson.others[0]}
+            for works in try LearnedVectors::product_slopes(lesson.vectors, lesson.others[1:], growth) |numbers: darray[f64] = []| -> numbers:
+                numbers.extend(Written::works(works[:])[:])
+
+        def corrections(lesson: Lesson&) -> darray[f64] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            cases: usize = lesson.labels.count
+            right: darray[bool] = [answer.number != 0 for answer in lesson.said[cases:]]
+            entries: darray[Keyed[ValueKey]] = try LearnedFitting::corrections(lesson.said[0:cases], lesson.labels[:], right[:], lesson.settings[0] != 0)
+            Written::table(entries[:])
+
+        def tree(lesson: Lesson&) -> darray[f64] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            count: usize = lesson.others.len - 1
+            features: darray[ExpertNumber] = [ExpertNumber{number: feature.i64()} for feature in 0..<count]
+            answers: FeatureAnswers = FeatureAnswers{features: features[:], costs: lesson.others[1:], said: lesson.said[:], labels: lesson.labels[:]}
+            growth: TreeGrowth = TreeGrowth{nodes: setting(lesson, 0), ahead: setting(lesson, 1), parts: setting(lesson, 2)}
+            Written::tree(try LearnedFitting::tree(answers, growth))
+
+        def slope(lesson: Lesson&) -> darray[f64] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            direction: LearnedWork? = try LearnedVectors::slope(lesson.vectors, lesson.others[1:])
+            Written::work(get direction else return [])
+
+        def intervals(lesson: Lesson&) -> darray[f64] error[LearningError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            learned: LearnedCode = try LearnedFitting::intervals(lesson.vectors.values, lesson.labels[:], setting(lesson, 0), placing(lesson))
+            both: darray[LearnedWork] = [learned.code, learned.head]
+            Written::works(both[:])
+
+        def sets(lesson: Lesson&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            for places in LearnedFitting::sets(setting(lesson, 0), setting(lesson, 1), setting(lesson, 2)) |numbers: darray[f64] = []| -> numbers:
+                numbers.push(places.count.f64())
+                for place in places |numbers|:
+                    numbers.push(place.f64())
+
+        def on_vectors(kind: i64, lesson: Lesson&) -> darray[f64] error[LearningError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            match kind:
+                0:
+                    found: darray[LearnedWork] = try LearnedVectors::directions(lesson.vectors, lesson.labels[:], setting(lesson, 0))
+                    Written::works(found[:])
+                1: cuts(try LearnedVectors::cut_directions(lesson.vectors, lesson.labels[:], setting(lesson, 0), placing(lesson)))
+                2:
+                    degrees: darray[usize] = [degree.usize() for degree in lesson.settings[3:3 + setting(lesson, 7)]]
+                    cuts(try LearnedVectors::cut_products(lesson.vectors, lesson.labels[:], degrees[:], setting(lesson, 2), setting(lesson, 0), placing(lesson)))
+                3: try slope(lesson)
+                4: try product_slopes(lesson)
+                5: Written::work(try LearnedVectors::prototypes(lesson.vectors, lesson.labels[:], setting(lesson, 0), setting(lesson, 1), setting(lesson, 2)))
+                _: try grown_prototypes(lesson)
+
+        def learned(kind: i64, lesson: Lesson&) -> darray[f64] error[LearningError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            match kind:
+                7: try corrections(lesson)
+                8: sets(lesson)
+                9: Written::work(try LearnedFitting::table(lesson.said[:], lesson.labels[:]))
+                10: try intervals(lesson)
+                11: try tree(lesson)
+                _: try on_vectors(kind, lesson)
+
+        # What was learned as numbers, or null where it was refused.
+        def answered(kind: i64, lesson: Lesson&) -> darray[f64]? can[Memory.Allocate, Abort.Panic]:
+            can LearnedHost with CodesAsKeys():
+                catch learned(kind, lesson):
+                    made: return made
+                    error _: return null
+
+    public:
+        # Writes what was learned and gives how many numbers that is, or less than nought where it was refused. The numbers are
+        # what to learn, how many cases there are and how long their vectors are, eight settings, the labels, and what features say.
+        def told(numbers: view[i64], reals: view[f64], written: mutable view[f64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            cases: usize = numbers[1].usize()
+            width: usize = numbers[2].usize()
+            lesson: Lesson = Lesson{settings: numbers[3:11], labels: keys(numbers[11:11 + cases]), said: keys(numbers[11 + cases:]), vectors: VectorCases{values: reals[0:cases * width], width: width}, others: reals[cases * width:]}
+            made: darray[f64] = get answered(numbers[0], &lesson) else return -1
+            for place, number in made.enumerate() |written|:
+                written[place] <- number
+            made.count.i64()
+
+export fn learned_fits(numbers: view[i64], reals: view[f64], written: mutable view[f64]) -> i64 = Lessons::told

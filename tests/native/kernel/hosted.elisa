@@ -1,0 +1,143 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/hosted_kernel.elisa"
+
+"""
+A program whose experts are its own and whose values are of its own type: numbers, texts by their length, and lists. None of
+them becomes bytes. `length` leads from a text to its length, `doubled` from there to twice as much, which has no answer for 13,
+and `total` from a list of these to their sum.
+"""
+
+enum Item:
+    Text(length: i64)
+    Number(value: i64)
+    # The places of its elements.
+    List(places: darray[i64])
+
+struct Items:
+    kept: mutable darray[Item]
+    length: ExpertNumber
+    doubled: ExpertNumber
+    asked: mutable i64
+
+def number_of(item: Item) -> i64:
+    match item:
+        Item.Text(length): length
+        Item.Number(value): value
+        Item.List(_): -1
+
+def total_of(items: Items&, list: ValueNumber) -> i64 can[Abort.Panic]:
+    match items.kept[list.number]:
+        Item.List(places): (sum + number_of(items.kept[place]) for place in places with sum: i64 = 0)
+        _: -1
+
+# What the program's experts answer; null where one has no answer.
+def answer_of(items: Items&, expert: ExpertNumber, input: ValueNumber) -> i64? can[Abort.Panic]:
+    value: i64 = number_of(items.kept[input.number])
+    if expert.number == items.length.number:
+        value
+    elif expert.number != items.doubled.number:
+        total_of(items, input)
+    elif value == 13:
+        null
+    else:
+        2 * value
+
+def newest(items: Items&) -> ValueNumber:
+    ValueNumber{number: items.kept.count.i64() - 1}
+
+def answered(items: mutable Items&, expert: ExpertNumber, input: ValueNumber) -> Asked can[Memory.Allocate, Abort.Panic]:
+    items.asked <- items.asked + 1
+    items.kept.push(Item.Number(get answer_of(items, expert, input) else return Asked.Abstained))
+    Asked.Answered(newest(items))
+
+# An element is a message that the program has already.
+def element_of(items: Items&, sequence: ValueNumber, place: i64) -> Element can[Abort.Panic]:
+    match items.kept[sequence.number]:
+        Item.List(places):
+            Element.End if place == places.count.i64() else Element.Found(ValueNumber{number: places[place]})
+        _: Element.Malformed
+
+def list_kept(items: mutable Items&, elements: view[ValueNumber]) -> ValueNumber can[Memory.Allocate, Abort.Panic]:
+    _ = |items|
+        places: darray[i64] = [element.number for element in elements]
+        items.kept.push(Item.List(places))
+    newest(items)
+
+handler static Hosting(items: mutable Items&) for MessageHost:
+    def invoke(expert: ExpertNumber, inputs: view[ValueNumber]) -> Asked:
+        answered(items, expert, inputs[0])
+
+    def element(sequence: ValueNumber, place: i64) -> Element:
+        element_of(items, sequence, place)
+
+    def joined(elements: view[ValueNumber]) -> ValueNumber:
+        list_kept(items, elements)
+
+def installed(kernel: mutable Kernel&, identity: sview, input: sview, output: sview) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity, version: "1", inputs: [input], output: output, cost: 2.0, effects: []}) can Global{Read,Write})
+
+def ran(kernel: Kernel&, plan: Kernels::PlanNumber, name: sview, items: mutable Items&, allowed: Allowance) -> Kernels::HostedAnswer error[KernelError] can[Memory.Allocate, Abort.Panic]:
+    given: Kernels::Message[1] = [Kernels::Message{type_name: name, message: ValueNumber{number: 0}}]
+    can MessageHost with Hosting(items):
+        return try HostedKernels::run(kernel, plan, given[:], allowed)
+
+def begun(lengths: view[i64]) -> Items can[Memory.Allocate]:
+    kept: darray[Item] =
+        places: darray[i64] = [place.i64() + 1 for place in 0..<lengths.len]
+        for length in lengths |kept: darray[Item] = [Item.List(places)]| -> kept:
+            kept.push(Item.Text(length))
+    Items{kept: kept, length: ExpertNumber{number: 0}, doubled: ExpertNumber{number: 1}, asked: 0}
+
+def reason_code(reason: KernelError) -> i64:
+    match reason:
+        KernelError.Abstained(expert): -1 - expert.number
+        KernelError.Calls: -3
+        KernelError.Funds: -4
+        _: -8
+
+# The sum of the doubled lengths, or below nought why there is none.
+def summed(kernel: Kernel&, plan: Kernels::PlanNumber, lengths: view[i64], allowed: Allowance) -> i64 can[Memory.Allocate, Abort.Panic]:
+    items: mutable Items = begun(lengths)
+    answer: Kernels::HostedAnswer = |items|
+        catch ran(kernel, plan, "seq[example.text]", &items, allowed):
+            answer: answer
+            error reason: return reason_code(reason)
+    number_of(items.kept[answer.message.number]) if answer.calls == items.asked and answer.cost == 2.0 * answer.calls.f64() else -9
+
+def planned(kernel: mutable Kernel&) -> Kernels::PlanNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = ["seq[example.text]"]
+    nothing: i64[1] = [0]
+    get (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: "example.total", required: nothing[0:0]}) can Global{Read,Write})) else raise KernelError.Unknown
+
+# A run that asks libraries alone names the program's expert before anything runs.
+def refused(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [0]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "seq[example.text]", bytes: bytes[:]}]
+    catch (Kernels::run(kernel, plan, given[:], Allowance{}) can Global{Read,Write}):
+        _: false
+        error reason: reason is KernelError.Own(_)
+
+def sums_right(kernel: Kernel&, plan: Kernels::PlanNumber) -> i32 can[Memory.Allocate, Abort.Panic]:
+    tried: (count: usize, allowed: Allowance, expected: i64)[6] = [(3, Allowance{}, 24), (0, Allowance{}, 0), (3, Allowance{calls: 7, funds: 14.0}, 24), (3, Allowance{calls: 6}, -3), (3, Allowance{funds: 13.0}, -4), (4, Allowance{}, -2)]
+    lengths: i64[4] = [4, 7, 1, 13]
+    for row in tried |status: i32 = 0, place: i32 = 10| -> status:
+        if summed(kernel, plan, lengths[0:row.count], row.allowed) != row.expected:
+            status <- place
+            break
+        place <- place + 1
+
+def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    _ = |kernel|
+        _ = try (installed(kernel, "example.length", "example.text", "example.count") can Global{Read,Write})
+        _ = try (installed(kernel, "example.doubled", "example.count", "example.twice") can Global{Read,Write})
+        _ = try (installed(kernel, "example.total", "seq[example.twice]", "example.total") can Global{Read,Write})
+    plan: Kernels::PlanNumber = try (planned(kernel) can Global{Read,Write})
+    return 1 if not (refused(kernel, plan) can Global{Read,Write})
+    sums_right(kernel, plan)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (checked(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 9

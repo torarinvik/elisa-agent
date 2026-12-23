@@ -52,6 +52,7 @@ module PlanInterface:
                 CausalError.InvalidCost: Malformed
                 CausalError.ResourceLimit: Exceeded
                 CausalError.Unavailable: Impossible
+                CausalError.Damaged: Malformed
 
         def branching(reason: BranchError) -> i32:
             match reason:
