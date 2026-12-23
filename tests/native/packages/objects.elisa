@@ -74,6 +74,11 @@ def repeated_checked() -> i32 can[Abort.Panic, Memory.Allocate]:
         _: 8
         error reason: 0 if reason == CanonicalValueError.Repeated else 9
 
+def types_checked() -> i32 can[Abort.Panic, Memory.Allocate]:
+    arguments: sview[2] = ["example.answer", "?a"]
+    return 23 if PackageObjects::type_of("pair", arguments[:])[:].sview() != "pair[example.answer,?a]"
+    0 if PackageObjects::type_of("pair", arguments[0:0])[:].sview() == "pair" else 24
+
 def values_checked() -> i32 error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
     checked: i32 =
         value: CanonicalValue = try arguments()
@@ -81,7 +86,7 @@ def values_checked() -> i32 error[CanonicalValueError] can[Abort.Panic, Memory.A
         return 2 if CanonicalValues::shape(&value) != CanonicalShape.Object or CanonicalValues::names(&value).count != 3 or CanonicalValues::field(&value, "absent") != null
         # Each check has numbers of its own, so the larger is that of one that failed.
         max(parts_checked(&value), name_checked(&value))
-    checked if checked != 0 else repeated_checked()
+    checked if checked != 0 else max(repeated_checked(), types_checked())
 
 def with_member(member: sview, reads_only: bool) -> PackageObject can[Memory.Allocate]:
     PackageObject.Composite(CompositeObject{name: "part", version: "1", members: [member], requires: [], exports: null, effects: (["reads"] if reads_only else null)})

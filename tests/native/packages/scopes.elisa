@@ -1,0 +1,76 @@
+"""
+What installing the objects of a folder takes, as a program outside the core finds it (see test_package_scopes.py):
+
+    scopes FOLDER REFERENCE...    print the parts to install, then what each object that is reached brings
+
+It exits with the number of the first check that fails.
+"""
+include "package_scopes.elisa"
+
+extern puts(text: cstr) -> i32 can[Blocking.IO]
+
+def printed(texts: view[sview]) -> void can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    line: mutable darray[u8] =
+        for place, text in texts.enumerate() |line: mutable darray[u8] = []| -> line:
+            line.push(9) if place > 0
+            line.extend(text[:])
+    line <- line.push(0)
+    _ = puts((&line[0]).cast[cstr])
+
+def decimal(number: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+    CanonicalValues::whole(number.i64()).spelling
+
+def part_printed(store: PackageStore&, part: ScopePart) -> void can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    match part:
+        ScopePart.Expert(object):
+            reference: darray[u8] = PackageStores::reference(store, object)
+            line: sview[2] = ["expert", reference[:].sview()]
+            printed(line[:])
+        ScopePart.Refinement(object, place):
+            texts: RefinementTexts = PackageScopes::refinement(store, object, place)
+            line: sview[5] = ["refinement", texts.name[:].sview(), texts.version[:].sview(), texts.input[:].sview(), texts.output[:].sview()]
+            printed(line[:])
+        ScopePart.Export(object, place):
+            reference: darray[u8] = PackageStores::reference(store, object)
+            digits: darray[u8] = decimal(place)
+            line: sview[3] = ["export", reference[:].sview(), digits[:].sview()]
+            printed(line[:])
+
+def numbers_printed(name: sview, numbers: view[usize]) -> void can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    text: mutable darray[u8] =
+        for number in numbers |text: mutable darray[u8] = []| -> text:
+            text.extend(decimal(number)[:])
+            text.push(32)
+    line: sview[2] = [name, text[:].sview()]
+    printed(line[:])
+
+def shown(store: PackageStore&, scopes: InstallScopes&) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    for part in scopes.parts:
+        part_printed(store, part)
+    for scope in scopes.objects:
+        _ =
+            reference: darray[u8] = PackageStores::reference(store, scope.object)
+            numbers_printed(reference[:].sview(), scope.inner[:])
+        numbers_printed("offers", scope.offered[:])
+    0
+
+def found(store: PackageStore&, references: view[sview]) -> InstallScopes? error[PackageScopeError] can[Abort.Panic, Memory.Allocate]:
+    roots: darray[usize] =
+        for reference in references |roots: mutable darray[usize] = []| -> roots:
+            roots.push(get PackageStores::find(store, reference) else return null)
+    scopes: InstallScopes = try PackageScopes::of(store, roots[:])
+    null if any root in roots where PackageScopes::scope(&scopes, root) is null else scopes
+
+def checked(folder: view[u8], references: view[sview]) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    store: PackageStore = try PackageStores::opened(folder) else return 1
+    catch found(&store, references):
+        made:
+            scopes: InstallScopes = get made else return 2
+            shown(&store, &scopes)
+        error reason: 3 if reason == PackageScopeError.Claim else 4
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc < 2
+    arguments: mutable cstr&& = argv.cast[mutable cstr&&]
+    references: darray[sview] = [arguments[2 + place].cast[cstr][:] for place in 0..<(argc - 2).usize()]
+    checked(arguments[1].cast[cstr][:][:], references[:])

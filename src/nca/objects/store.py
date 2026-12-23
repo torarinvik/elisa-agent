@@ -1,16 +1,14 @@
-"""Artifact DAG admission, directory persistence and mutable reference names."""
+"""Stores of package objects, which Elisa keeps, and mutable names for references."""
 from __future__ import annotations
 
-import hashlib
 import json
-import os
-import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from array import array
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from threading import RLock
+from types import ModuleType
+from typing import Any
 
 from nca import objects as _api
-from nca.abi import Contract
 from nca.native import library_path, required
 
 _REFUSALS = {
@@ -20,11 +18,14 @@ _REFUSALS = {
     "NotCanonical": "an object is not in its canonical encoding",
     "Fields": "an object lacks a field, or has one too many or of the wrong kind",
     "Missing": "objects refer to references missing from the store",
-    "Refused": "an object may not refer to another as it does",
-    "Arity": "a constructor is applied to, or refines one of, another arity",
+    "Refused": "an attestation is no part of an object, and only a constructor builds types",
+    "Arity": "a constructor is applied to more or fewer arguments than its arity, or refines one of another arity",
     "Effects": "an object does not declare the effects of one that it is made of",
+    "Conflict": "another content stands under an object's name",
     "Listing": "the list of packages is damaged or names a package twice",
     "Kind": "the object is of another kind",
+    "Text": "a name, a distribution or a version is not text",
+    "Changed": "a file changed while it was copied",
     "Library": "the expert library cannot be opened, or its manifest is not well formed",
     "Manifest": "the expert library describes another expert than the object does",
 }
@@ -33,76 +34,8 @@ _REFUSALS = {
 def refused(place: Path | str, error: RuntimeError) -> Exception:
     """The error to raise where the native reader of package folders refuses ``place``."""
     variant = getattr(error, "variant", None) or ""
-    kind = OSError if variant in ("Folder", "File") else ValueError
+    kind = OSError if variant in ("Folder", "File", "Changed") else ValueError
     return kind(f"{place}: {_REFUSALS.get(variant, 'refused')}")
-
-
-def _contracts(obj: _api.Object) -> list[Contract]:
-    if isinstance(obj, _api.Primitive):
-        return [obj.manifest.contract]
-    if isinstance(obj, _api.Composite):
-        return [*(obj.exports or ()), *(Contract(inputs, output) for inputs, output in obj.requires)]
-    return []
-
-
-def _requires(obj: _api.Object) -> list[_api.Ref]:
-    """The references ``obj`` cannot be admitted without."""
-    if isinstance(obj, _api.Primitive):
-        own = list(obj.dependencies)
-    elif isinstance(obj, _api.Composite):
-        own = list(obj.members)
-    elif isinstance(obj, _api.Attestation):
-        own = [obj.subject]
-    elif isinstance(obj, _api.Constructor):
-        own = list(obj.refines)
-    else:
-        own = []
-    return [*own, *_api.constructors(_contracts(obj))]
-
-
-def _effects_cover(declared: frozenset[str] | None, member: frozenset[str] | None) -> bool:
-    return declared is None or (member is not None and member <= declared)
-
-
-def _decode(reference: _api.Ref, encoded: bytes) -> _api.Object:
-    """Decode an independent canonical view, checking its stored identity."""
-    if "sha256:" + hashlib.sha256(encoded).hexdigest() != reference:
-        raise ValueError("artifact digest mismatch")
-    obj = _api.object_from(json.loads(encoded))
-    if _api.canonical(obj.data()) != encoded:
-        raise ValueError("artifact encoding does not round-trip canonically")
-    return obj
-
-
-def _publish(path: Path, encoded: bytes) -> None:
-    """Prepare privately, then atomically create a complete, immutable name.
-
-    Hard-link publication refuses replacement, including concurrent writers.
-    This is per-file atomicity, not a directory transaction or power-loss
-    durability guarantee. Filesystems must support same-directory hard links.
-    """
-    try:
-        existing = path.read_bytes()
-    except FileNotFoundError:
-        pass
-    else:
-        if existing != encoded:
-            raise ValueError(f"{path.name} conflicts with the stored artifact")
-        return
-    descriptor, temporary = tempfile.mkstemp(prefix=".nca-", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            if stream.write(encoded) != len(encoded):
-                raise OSError("incomplete artifact preparation")
-            stream.flush()
-            os.fsync(stream.fileno())
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            if path.read_bytes() != encoded:
-                raise ValueError(f"{path.name} conflicts with the stored artifact") from None
-    finally:
-        os.unlink(temporary)
 
 
 class Store:
@@ -114,97 +47,73 @@ class Store:
     (of equal arity), and every constructor its contracts mention (applied
     to as many arguments as its arity), so every stored object is a
     well-formed DAG node. ``save`` and ``open`` keep one canonical JSON file per object,
-    named by its digest. Stored contents are canonical immutable bytes; decoded
-    objects are independent views. Admission and index publication are serialized.
+    named by its digest. Elisa holds the canonical encodings and does all this; decoded
+    objects are independent views.
     """
 
     def __init__(self) -> None:
-        self._objects: dict[_api.Ref, bytes] = {}
-        self._lock = RLock()
-        self._about: dict[_api.Ref, list[_api.Ref]] = {}
+        self._kernel: ModuleType = required("artifacts")
+        self._held: Any = self._kernel.new_store()
 
     def __contains__(self, ref: object) -> bool:
-        with self._lock:
-            return ref in self._objects
+        return isinstance(ref, str) and self._kernel.has(self._held, ref.encode("utf-8", "replace"))
 
     def __len__(self) -> int:
-        with self._lock:
-            return len(self._objects)
+        return self._kernel.count(self._held)
+
+    def _asked(self, ask: Any, ref: _api.Ref) -> bytes:
+        """What the kernel says about an object that is here."""
+        try:
+            return ask(self._held, ref.encode("utf-8", "replace"))
+        except self._kernel.PackageError as error:
+            raise KeyError(ref) from error
+
+    def references(self) -> list[_api.Ref]:
+        """The reference of every object, in the order they joined."""
+        return _api.references(self._kernel.references(self._held))
+
+    def encoding(self, ref: _api.Ref) -> bytes:
+        """The canonical encoding of an object."""
+        return self._asked(self._kernel.encoding, ref)
 
     def put(self, obj: _api.Object) -> _api.Ref:
-        encoded = _api.canonical(obj.data())
-        ref = "sha256:" + hashlib.sha256(encoded).hexdigest()
-        snapshot = _decode(ref, encoded)
-        with self._lock:
-            return self._put(ref, encoded, snapshot)
+        return self._put(_api.canonical(obj.data()))
 
-    def _put(self, ref: _api.Ref, encoded: bytes, obj: _api.Object) -> _api.Ref:
-        if ref in self._objects:
-            if self._objects[ref] != encoded:
-                raise ValueError("artifact identity collision")
-            return ref
-        for needed in _requires(obj):
-            if needed not in self._objects:
-                raise KeyError(f"{needed}, needed by {ref}, is not in the store")
-        for constructor, arity in _api.constructors(_contracts(obj)).items():
-            found = self.get(constructor)
-            if not isinstance(found, _api.Constructor) or found.arity != arity:
-                raise ValueError(f"{constructor} is not a constructor of arity {arity}")
-        if isinstance(obj, _api.Constructor):
-            for refined in obj.refines:
-                found = self.get(refined)
-                if not isinstance(found, _api.Constructor) or found.arity != obj.arity:
-                    raise ValueError(f"{obj.name} refines {refined}, "
-                                     f"which is not a constructor of arity {obj.arity}")
-        if isinstance(obj, _api.Primitive) and obj.dependencies and "dependencies" in obj.arguments:
-            raise ValueError("dependencies is reserved for resolved expert scopes")
-        if isinstance(obj, (_api.Primitive, _api.Composite)):
-            declared = obj.manifest.effects if isinstance(obj, _api.Primitive) else obj.effects
-            members = obj.dependencies if isinstance(obj, _api.Primitive) else obj.members
-            for member in members:
-                if isinstance(self.get(member), _api.Attestation):
-                    raise ValueError("an attestation cannot be an executable dependency or member")
-                if not _effects_cover(declared, self.effects(member)):
-                    raise ValueError(f"{ref} does not declare the effects of {member}")
-        if isinstance(obj, _api.Attestation):
-            self._about.setdefault(obj.subject, []).append(ref)
-        self._objects[ref] = encoded
-        return ref
+    def _put(self, encoded: bytes) -> _api.Ref:
+        try:
+            return self._kernel.put(self._held, encoded).decode("ascii")
+        except self._kernel.PackageError as error:
+            if error.variant == "Missing":
+                missing = self._kernel.missing(self._held, encoded).decode("ascii")
+                raise KeyError(f"{missing}, needed by {self._kernel.reference_of(encoded).decode()}, is not in the store") from error
+            raise refused(self._kernel.reference_of(encoded).decode(), error) from error
 
     def __getstate__(self) -> dict[str, object]:
-        with self._lock:
-            return {"_objects": dict(self._objects)}
+        return {"_objects": {ref: self.encoding(ref) for ref in self.references()}}
 
-    def __setstate__(self, state: dict[str, object]) -> None:
-        if hasattr(self, "_objects"):
+    def __setstate__(self, state: Mapping[str, Any]) -> None:
+        if hasattr(self, "_held"):
             raise ValueError("artifact restore requires a fresh instance")
-        self.__init__()
         records = state["_objects"]
         if not isinstance(records, dict):
             raise ValueError("invalid artifact store state")
-        pending = {
-            ref: _decode(ref, value if isinstance(value, bytes) else _api.canonical(value.data()))
-            for ref, value in records.items()
-        }
-        while pending:
-            ready = [ref for ref, obj in pending.items() if _ready(self, obj)]
-            if not ready:
-                raise ValueError("objects refer to references missing from the store")
-            for ref in ready:
-                self.put(pending.pop(ref))
+        restored = Store()
+        for ref, value in records.items():
+            # Earlier states held the objects themselves.
+            encoded = value if isinstance(value, bytes) else _api.canonical(value.data())
+            if _api.reference_of(encoded) != ref:
+                raise ValueError("artifact digest mismatch")
+            restored._put(encoded)
+        self._kernel, self._held = restored._kernel, restored._held
 
     def update(self, other: Store) -> None:
         """Put every object of ``other``, in the order they joined it."""
-        with other._lock:
-            references = tuple(other._objects)
-        for reference in references:
-            self.put(other.get(reference))
+        for ref in other.references():
+            self._put(other.encoding(ref))
 
     def get(self, ref: _api.Ref) -> _api.Object:
         """Return a freshly decoded view; its mutations cannot change the store."""
-        with self._lock:
-            encoded = self._objects[ref]
-        return _decode(ref, encoded)
+        return _api.object_from(json.loads(self.encoding(ref)))
 
     def effects(self, ref: _api.Ref) -> frozenset[str] | None:
         obj = self.get(ref)
@@ -218,28 +127,10 @@ class Store:
 
     def attestations(self, subject: _api.Ref, kind: str | None = None) -> list[_api.Attestation]:
         """The attestations about ``subject``, in the order they were stored."""
-        with self._lock:
-            references = tuple(self._about.get(subject, ()))
-        found = [self.get(ref) for ref in references]
-        return [a for a in found if isinstance(a, _api.Attestation) and (kind is None or a.kind == kind)]
-
-    def _walk(self, ref: _api.Ref,
-              children: Callable[[_api.Object], Sequence[_api.Ref]]
-              ) -> Iterator[tuple[_api.Ref, _api.Object]]:
-        """Postorder over an admitted DAG, decoding each reachable node once."""
-        seen: set[_api.Ref] = set()
-        pending: list[tuple[_api.Ref, _api.Object | None]] = [(ref, None)]
-        while pending:
-            node, completed = pending.pop()
-            if completed is not None:
-                yield node, completed
-                continue
-            if node in seen:
-                continue
-            seen.add(node)
-            obj = self.get(node)
-            pending.append((node, obj))
-            pending.extend((needed, None) for needed in reversed(children(obj)))
+        if subject not in self:
+            return []
+        found = map(self.get, _api.references(self._asked(self._kernel.claims, subject)))
+        return [claim for claim in found if isinstance(claim, _api.Attestation) and kind in (None, claim.kind)]
 
     def flatten(self, ref: _api.Ref) -> list[_api.Ref]:
         """Primitives in first member occurrence order (§28.2).
@@ -247,28 +138,30 @@ class Store:
         Expand exported and transparent composites, but never a primitive's
         executable dependencies. Shared composites are visited only once.
         """
-        return [node for node, obj in self._walk(
-            ref, lambda obj: obj.members if isinstance(obj, _api.Composite) else ())
-                if isinstance(obj, _api.Primitive)]
+        return _api.references(self._asked(self._kernel.experts, ref))
 
     def walk(self, ref: _api.Ref) -> Iterator[_api.Ref]:
         """Every reachable object once, dependencies first, without recursion."""
-        for node, _ in self._walk(ref, _requires):
-            yield node
+        return iter(_api.references(self._asked(self._kernel.needed, ref)))
 
     def save(self, directory: Path) -> None:
         """Publish complete files without overwriting existing artifact names.
 
         An interrupted save can leave a dependency-first completed prefix;
-        it is not a transaction over the whole directory. Private preparation
-        files are ignored by open and removed on ordinary exception unwinding.
+        it is not a transaction over the whole directory. A file under preparation has
+        another name, which ``open`` ignores, and is removed when its writing fails.
         """
-        directory.mkdir(parents=True, exist_ok=True)
-        with self._lock:
-            records = tuple(self._objects.items())
-        for ref, encoded in records:
-            path = directory / f"{ref.removeprefix('sha256:')}.json"
-            _publish(path, encoded)
+        try:
+            self._kernel.save_store(self._held, library_path(directory)[:-1])
+        except self._kernel.PackageError as error:
+            raise refused(directory, error) from error
+
+    def write_folder(self, directory: Path, texts: bytes, ends: array[int], files: Sequence[Path]) -> None:
+        """Write a folder of packages for ``nca.agents.write_package_folder``, which packs what it lists."""
+        try:
+            self._kernel.write_folder(self._held, library_path(directory)[:-1], texts, ends, b"".join(map(library_path, files)))
+        except self._kernel.PackageError as error:
+            raise refused(directory, error) from error
 
     @classmethod
     def open(cls, directory: Path) -> Store:
@@ -276,31 +169,12 @@ class Store:
         encoding its name is the digest of. Names, versions and other texts that are not
         strings are refused. A folder that is not there holds nothing."""
         store = cls()
-        if not directory.is_dir():
-            return store
-        kernel = required("artifacts")
-        try:
-            found = kernel.admitted_objects(library_path(directory))
-        except kernel.PackageError as error:
-            raise refused(directory, error) from error
-        references = _references(found["references"])
-        start = 0
-        for reference, end in zip(references, found["ends"], strict=True):
-            store._objects[reference] = found["data"][start:end]
-            start = end
-        for claim, subject in zip(found["claims"], _references(found["subjects"]), strict=True):
-            store._about.setdefault(subject, []).append(references[claim])
+        if directory.is_dir():
+            try:
+                store._kernel.add_folder(store._held, library_path(directory)[:-1])
+            except store._kernel.PackageError as error:
+                raise refused(directory, error) from error
         return store
-
-
-def _references(joined: bytes) -> list[_api.Ref]:
-    """References of 71 characters each, one after another."""
-    text = joined.decode("ascii")
-    return [text[start:start + 71] for start in range(0, len(text), 71)]
-
-
-def _ready(store: Store, obj: _api.Object) -> bool:
-    return all(needed in store for needed in _requires(obj))
 
 
 class Names:

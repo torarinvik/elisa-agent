@@ -32,6 +32,10 @@ error PackageError:
     Listing
     # The object is of another kind than the call needs.
     Kind
+    # A name or another text is no UTF-8.
+    Text
+    # A file changed while it was copied.
+    Changed
     # The library cannot be opened, or its own manifest is not well formed.
     Library
     # The library describes another expert than the object does.

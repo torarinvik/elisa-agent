@@ -41,6 +41,8 @@ module HomeFiles:
         # Nobody may write a file made so.
         const Sealed: u32 = 256
         const Written: u32 = 384
+        # Everybody may read a file made so.
+        const Readable: u32 = 420
 
         # A small hexadecimal digit.
         def digit(value: u32) -> u8:

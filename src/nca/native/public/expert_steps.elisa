@@ -1,0 +1,12 @@
+"""
+Experts that a program steps itself, beside those that are libraries (THEORY §93.5).
+"""
+effect ExpertSteps:
+    # Step an expert that has no library, as `nca_step_v1` does: read the message and the answer before, write the answer and the
+    # confidence, and give the answer's length: nought for none, below nought for a failure. Null where nobody can.
+    def step(expert: i64, message: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable view[f64]) -> i64?
+
+# For choosers whose experts are all libraries.
+handler static NoSteps() for ExpertSteps:
+    def step(expert: i64, message: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable view[f64]) -> i64?:
+        null

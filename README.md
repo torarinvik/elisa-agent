@@ -201,7 +201,9 @@ writing to the old file:
     import_sqlite("memory.sqlite", "memory")
 
 This reads all four versions of the format, checks every record and page, and
-leaves the old file as it is. The new file appears when it is whole. Until then
+leaves the old file as it is. A page at a negative address, which only a program that
+wrote pages itself could make, has no place in the present format: a store with
+one is refused as a whole. The new file appears when it is whole. Until then
 the copy lies in `memory.importing`, and an import that was cut short goes on
 from there. The same import again finds the new store and changes nothing.
 Versions 1 and 2 held records alone, which come to the channel `records` or to

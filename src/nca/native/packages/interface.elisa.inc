@@ -22,6 +22,8 @@ module PackageInterface:
                 PackageError.Effects: 66
                 PackageError.Conflict: 62
                 PackageError.Listing: 67
+                PackageError.Text: 67
+                PackageError.Changed: 61
                 PackageError.Kind: 68
                 PackageError.Library: 69
                 PackageError.Manifest: 70

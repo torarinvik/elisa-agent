@@ -1,6 +1,25 @@
 include "./packages/python.elisa.inc"
+include "./packages/python_canonical.elisa.inc"
+include "./packages/python_objects.elisa.inc"
 
 export pymodule artifacts:
-    fn admitted_objects
+    class ObjectStore = ObjectStore
     fn listed_packages
     fn expert_library
+    fn canonical = CanonicalObjects::written
+    fn reference_of = PackageObjects::reference
+    fn constructors = ObjectStores::constructors
+    fn file_digest = ObjectStores::file_digest
+    fn new_store = ObjectStores::empty
+    fn add_folder = ObjectStores::add_folder
+    fn save_store = ObjectStores::saved
+    fn write_folder = ObjectStores::folder_written
+    fn put = ObjectStores::put
+    fn count = ObjectStores::count
+    fn has = ObjectStores::has
+    fn encoding = ObjectStores::encoding
+    fn references = ObjectStores::references
+    fn claims = ObjectStores::claims
+    fn needed = ObjectStores::needed
+    fn experts = ObjectStores::experts
+    fn missing = ObjectStores::missing

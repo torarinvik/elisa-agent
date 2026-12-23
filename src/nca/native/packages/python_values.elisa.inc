@@ -5,7 +5,7 @@ and a tuple is an object with its items under `$tuple`.
 include "./canonical.elisa.inc"
 
 extern PyObject_Type(value: py::Object) -> py::Object?
-extern PyObject_Str(value: py::Object) -> py::Object?
+extern PyNumber_ToBase(value: py::Object, base: i32) -> py::Object?
 extern PyLong_AsLongLongAndOverflow(value: py::Object, overflow: mutable i32&) -> i64
 extern PyFloat_AsDouble(value: py::Object) -> f64
 extern PyUnicode_AsUTF8AndSize(value: py::Object, size: mutable isize&) -> uintptr
@@ -43,31 +43,11 @@ module ValueTexts:
                 return place.i64() if kind == own
             raise ValueTextError.Unsupported
 
-        def bytes_of(value: py::Object) -> view[u8] error[ValueTextError] can[Unsafe.PointerCast]:
-            size: mutable isize = 0
-            address: uintptr = PyUnicode_AsUTF8AndSize(value, &size)
-            raise ValueTextError.Raised if address == 0
-            DynArrayView{data: address.cast[u8&], len: size.usize()} can Unsafe.PointerCast
-
         # An integer that fits, else nothing.
         def small(value: py::Object) -> i64?:
             overflow: mutable i32 = 0
             number: i64 = PyLong_AsLongLongAndOverflow(value, &overflow)
             number if overflow == 0 else null
-
-        def add_whole(value: py::Object, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            if small(value) is number:
-                CanonicalJson::add_whole(number, text)
-                return
-            digits: py::Object = get PyObject_Str(value) else raise ValueTextError.Raised
-            defer block:
-                Py_DecRef(digits)
-            text.extend(try bytes_of(digits))
-
-        def add_real(value: py::Object, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic]:
-            digits: darray[u8] = CanonicalJson::shortest(PyFloat_AsDouble(value))
-            raise ValueTextError.Infinite if digits.count == 0
-            text.extend(digits[:])
 
         def add_tuple(value: py::Object, kinds: view[py::Object], level: i32, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise ValueTextError.Deep if too_deep(level)
@@ -110,6 +90,26 @@ module ValueTexts:
             if kind == Kind.Text.i64():
                 _ = try bytes_of(value)
             raise ValueTextError.Infinite if kind == Kind.Real.i64() and PyFloat_AsDouble(value) - PyFloat_AsDouble(value) != 0.0
+
+        def bytes_of(value: py::Object) -> view[u8] error[ValueTextError] can[Unsafe.PointerCast]:
+            size: mutable isize = 0
+            address: uintptr = PyUnicode_AsUTF8AndSize(value, &size)
+            raise ValueTextError.Raised if address == 0
+            DynArrayView{data: address.cast[u8&], len: size.usize()} can Unsafe.PointerCast
+
+        def add_whole(value: py::Object, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            if small(value) is number:
+                CanonicalJson::add_whole(number, text)
+                return
+            digits: py::Object = get PyNumber_ToBase(value, 10) else raise ValueTextError.Raised
+            defer block:
+                Py_DecRef(digits)
+            text.extend(try bytes_of(digits))
+
+        def add_real(value: py::Object, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic]:
+            digits: darray[u8] = CanonicalJson::shortest(PyFloat_AsDouble(value))
+            raise ValueTextError.Infinite if digits.count == 0
+            text.extend(digits[:])
 
         def add_text(value: py::Object, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             CanonicalJson::add_quoted(try bytes_of(value), text)
