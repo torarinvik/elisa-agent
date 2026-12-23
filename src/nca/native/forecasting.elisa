@@ -1,10 +1,28 @@
 include "./forecasting.elisa.inc"
 
-def score(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
-    Forecasting::score(actions, outcomes, scores, rows, broad, share, weights)
+# What models foretell of each action, sealed as the logs of their chances, and the logs of what the open explanation and
+# each model weigh so far.
+struct SealedForecasts:
+    memory: owned region
+    actions: i64
+    outcomes: i64
+    broad: f64
+    share: f64
+    scores: darray[f64] @memory
+    weights: mutable darray[f64] @memory
+    work: mutable darray[f64] @memory
 
-def seal(probabilities: view[f64], least: f64) -> darray[f64] error[ForecastError] can[Abort.Panic, Memory.Allocate]:
-    Forecasting::seal(probabilities, least)
+def seal(actions: i64, outcomes: i64, probabilities: view[f64], least: f64, broad: f64, share: f64, weights: view[f64]) -> SealedForecasts error[ForecastError] can[Abort.Panic, Memory.Allocate]:
+    region memory(4096)
+    scores: darray[f64] = try Forecasting::seal(probabilities, least)
+    SealedForecasts{memory: move memory, actions: actions, outcomes: outcomes, broad: broad, share: share, scores: scores.clone(), weights: weights.clone(), work: weights.clone()}
+
+# How much an episode surprises. A refused one leaves the weights as they were.
+def score(kept: mutable SealedForecasts&, rows: view[i64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
+    try Forecasting::score_with_workspace(kept.actions, kept.outcomes, kept.scores[:], rows, kept.broad, kept.share, kept.weights[:], kept.work[:])
+
+def weights(kept: SealedForecasts&) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
+    [exp(weight) for weight in kept.weights]
 
 include "./planning_parts/labeled_pairs.elisa.inc"
 
@@ -31,6 +49,8 @@ def pack_episode(episode: py::Object, tuple_type: py::Object, unpack: py::Object
     (rows.len / 2).i64()
 
 export pymodule forecasting:
+    class SealedForecasts = SealedForecasts
     fn pack_episode
     fn score
     fn seal
+    fn weights
