@@ -261,6 +261,7 @@ module AgentInterface:
                 215: "a proposed expert cannot stand in for the one in use"
                 216: "what an expert costs is not finite and nonnegative"
                 217: "a learned measurement does not take what the expert in use does"
+                218: "the score of a rule is no finite number"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
