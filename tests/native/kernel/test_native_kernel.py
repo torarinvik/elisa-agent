@@ -279,6 +279,10 @@ def test_experts_that_are_plans_of_the_kernel(tmp_path: Path) -> None:
     run_program("exported", tmp_path)
 
 
+def test_a_plan_over_many_cases(tmp_path: Path) -> None:
+    run_program("cases", tmp_path)
+
+
 def test_libraries_that_ask_others(tmp_path: Path) -> None:
     built(HERE.parents[1] / "interface" / "described.elisa", tmp_path / "described.so")
     for name in ("total", "square"):

@@ -1,0 +1,22 @@
+"""
+Runs a plan of a `Kernel` on many cases for a program that keeps the values itself. An expert is asked about all cases at once,
+and one within a map about the elements of all their sequences, so that an expert that works on many inputs together is asked
+seldom. The program handles `MessageHost` as for `HostedKernels`, and `CaseHost` beside it:
+
+    can MessageHost with Items(&items):
+        can CaseHost with ItemCases(&items):
+            attempts: darray[Kernels::HostedAttempt] = KernelCases::run(&kernel, plan, types[:], CaseTable{values: values[:], arity: 1, count: 100}, Allowance{calls: 10})
+"""
+include "./hosted_kernel.elisa"
+include "./case_host.elisa"
+include "./internal/case_hosting.elisa"
+
+module KernelCases:
+    public:
+        # Runs a plan on every case, whose messages have these types, and gives each what `HostedKernels::attempt` gives it alone
+        # within the same allowance. Costs are added up in another order. Only where every expert of the plan declares that it
+        # has no effects are cases worked out together; otherwise one case ends before the next begins. A case that stops is
+        # begun again alone to say why, so that experts may be asked more often than the case counts.
+        def run(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], cases: CaseTable, allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> darray[Kernels::HostedAttempt] can[CaseHost, MessageHost, Memory.Allocate, Abort.Panic]:
+            requires cases.arity == types.len.i64() and cases.count >= 0 and cases.values.len.i64() == cases.arity * cases.count
+            KernelLibrary::case_attempts(&kernel.held, plan, types, cases, allowed, granted)

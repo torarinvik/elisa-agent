@@ -1,0 +1,49 @@
+"""
+The plans of a `Kernel` over many cases.
+"""
+include "./kernel_library.elisa.inc"
+include "./plan_cases.elisa.inc"
+
+extend KernelLibrary:
+    private:
+        # Whether nobody can tell from its effects in which order the experts of a plan are asked. Whatever else keeps the plan
+        # from running, each case is to say for itself.
+        def runs_together(state: KernelState&, plan: Kernels::PlanNumber, names: view[sview], allowed: Allowance, granted: Kernels::Granted) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if not has_plan(state, plan) or not Spending::sound(allowed) or (any name in names where Places::of(&state.types, name[:]) < 0)
+            catch permitted(state, state.plans[plan.number].open[:], granted):
+                _:
+                    has_none(effects(state, plan)) and not (any expert in state.plans[plan.number].table.experts where state.experts[expert.number].kind is ExpertKind.Asker(_, _))
+                error _: false
+
+        def has_none(effects: darray[sview]?) -> bool:
+            (get effects else return false).count == 0
+
+        def allowance_of(kind: ExpertKind) -> Allowance:
+            match kind:
+                ExpertKind.Plan(_, allowed): allowed
+                _: Allowance{}
+
+        def case_experts(state: KernelState&, plan: KernelPlan&) -> CaseExperts can[Memory.Allocate, Abort.Panic]:
+            CaseExperts{
+                costs: [state.experts[expert.number].cost for expert in plan.table.experts],
+                allowed: [allowance_of(state.experts[expert.number].kind) for expert in plan.table.experts],
+                passes: [state.experts[expert.number].kind is ExpertKind.Refinement for expert in plan.table.experts]}
+
+        def answered_together(state: KernelState&, plan: KernelPlan&, names: view[sview], cases: CaseTable, allowed: Allowance) -> darray[Kernels::HostedAnswer?] can[CaseHost, MessageHost, Memory.Allocate, Abort.Panic]:
+            experts: CaseExperts = case_experts(state, plan)
+            PlanCases::together(plan, &experts, [Places::of(&state.types, name[:]) for name in names], cases, allowed)
+
+        def alone(state: KernelState&, plan: Kernels::PlanNumber, names: view[sview], cases: CaseTable, case: usize, allowed: Allowance, granted: Kernels::Granted) -> Kernels::HostedAttempt can[MessageHost, Memory.Allocate, Abort.Panic]:
+            given: darray[Kernels::Message] = [Kernels::Message{type_name: name, message: cases.values[case * names.len + place]} for place, name in names.enumerate()]
+            hosted_attempt(state, plan, given[:], allowed, granted)
+
+    public:
+        # Runs a plan on every case, for a host that has their messages.
+        def case_attempts(state: KernelState&, plan: Kernels::PlanNumber, names: view[sview], cases: CaseTable, allowed: Allowance, granted: Kernels::Granted) -> darray[Kernels::HostedAttempt] can[CaseHost, MessageHost, Memory.Allocate, Abort.Panic]:
+            answers: darray[Kernels::HostedAnswer?] =
+                if runs_together(state, plan, names, allowed, granted):
+                    answered_together(state, &state.plans[plan.number], names, cases, allowed)
+                else:
+                    [null for _ in 0..<cases.count]
+            for case, answer in answers.enumerate() |attempts: darray[Kernels::HostedAttempt] = []| -> attempts:
+                attempts.push(Kernels::HostedAttempt.Answered(answer) if answer is found else alone(state, plan, names, cases, case, allowed, granted))
