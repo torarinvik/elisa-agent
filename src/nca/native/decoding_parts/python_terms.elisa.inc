@@ -1,79 +1,48 @@
 """Terms whose risks and values a Python caller's functions say. What such a function raises ends the call."""
-include "../credit/calls.elisa.inc"
-
-extern PyFloat_AsDouble(value: py::Object) -> f64
-extern PyFloat_FromDouble(value: f64) -> py::Object?
+include "./python_numbers.elisa.inc"
 
 module PythonTerms:
     private:
-        # A new list, and each number in it at once.
-        def list_of[T](values: view[T], made: fn(T) -> py::Object?) -> py::Object error[NumberingError] can[Abort.Panic]:
-            list: py::Object = get PyList_New(0) else raise NumberingError.Raised
-            for value in values:
-                try PythonCalls::append_new(list, (get made(value) else raise NumberingError.Raised))
-            list
-
-        def whole_object(value: i64) -> py::Object?:
-            PyLong_FromLongLong(value)
-
-        def real_object(value: f64) -> py::Object?:
-            PyFloat_FromDouble(value)
-
-        # What a function answers to a position and a number, which is the caller's to let go.
-        def told(function: py::Object, position: i64, number: i64) -> py::Object error[NumberingError]:
-            first: py::Object = try PythonCalls::integer(position)
-            defer block:
-                Py_DecRef(first)
-            second: py::Object = try PythonCalls::integer(number)
-            defer block:
-                Py_DecRef(second)
-            try PythonCalls::called(function, first, second)
-
-        def real(value: py::Object) -> f64 error[NumberingError]:
-            number: f64 = PyFloat_AsDouble(value)
-            raise NumberingError.Raised if number == -1.0 and PyErr_Occurred() != null
-            number
-
         # What the caller's functions stand for in a tuple: versions, chances, risks and what a value rests on.
         def function(host: py::Object, place: isize) -> py::Object error[NumberingError]:
             try PythonValues::item(host, place)
 
     public:
-        def version(host: py::Object, position: i64) -> i64 error[NumberingError]:
-            answer: py::Object = try told((try function(host, 0)), position, 0)
+        def version(host: py::Object, position: i64) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            answer: py::Object = try PythonNumbers::told((try function(host, 0)), [position, 0], [])
             defer block:
                 Py_DecRef(answer)
             try PythonValues::whole(answer)
 
-        def chances(host: py::Object, position: i64, row: mutable view[f64]) -> void error[NumberingError] can[Abort.Panic]:
-            answer: py::Object = try told((try function(host, 1)), position, 0)
+        def chances(host: py::Object, position: i64, row: mutable view[f64]) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            answer: py::Object = try PythonNumbers::told((try function(host, 1)), [position, 0], [])
             defer block:
                 Py_DecRef(answer)
             raise NumberingError.Malformed if PyTuple_Size(answer) != row.len.isize()
             for place in 0..<row.len |row|:
-                row[place] <- try real(try PythonValues::item(answer, place.isize()))
+                row[place] <- try PythonNumbers::real(try PythonValues::item(answer, place.isize()))
 
         # The decision is the place of an arity, -1 for which arity it is, or -2 for which class.
-        def risk(host: py::Object, position: i64, decision: TermDecision) -> f64 error[NumberingError]:
+        def risk(host: py::Object, position: i64, decision: TermDecision) -> f64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             answer: py::Object =
                 number: i64 =
                     match decision:
                         TermDecision.Class: -2
                         TermDecision.Arity: -1
                         TermDecision.Among(place): place
-                try told((try function(host, 2)), position, number)
+                try PythonNumbers::told((try function(host, 2)), [position, number], [])
             defer block:
                 Py_DecRef(answer)
-            try real(answer)
+            try PythonNumbers::real(answer)
 
-        def rests_on(host: py::Object, classes: view[i64], weights: view[f64], left_out: view[f64], marks: mutable view[bool]) -> void error[NumberingError] can[Abort.Panic]:
-            first: py::Object = try list_of(classes, whole_object)
+        def rests_on(host: py::Object, classes: view[i64], weights: view[f64], left_out: view[f64], marks: mutable view[bool]) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            first: py::Object = try PythonNumbers::wholes(classes)
             defer block:
                 Py_DecRef(first)
-            second: py::Object = try list_of(weights, real_object)
+            second: py::Object = try PythonNumbers::reals(weights)
             defer block:
                 Py_DecRef(second)
-            third: py::Object = try list_of(left_out, real_object)
+            third: py::Object = try PythonNumbers::reals(left_out)
             defer block:
                 Py_DecRef(third)
             arguments: py::Object[3] = [first, second, third]
@@ -85,14 +54,14 @@ module PythonTerms:
                 raise NumberingError.Malformed if position < 0 or position >= marks.len.i64()
                 marks[position] <- true
 
-        def value(meaning: py::Object, position: i64, class_number: i64, children: view[i64]) -> void error[NumberingError] can[Abort.Panic]:
+        def value(meaning: py::Object, position: i64, class_number: i64, children: view[i64]) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             first: py::Object = try PythonCalls::integer(position)
             defer block:
                 Py_DecRef(first)
             second: py::Object = try PythonCalls::integer(class_number)
             defer block:
                 Py_DecRef(second)
-            third: py::Object = try list_of(children, whole_object)
+            third: py::Object = try PythonNumbers::wholes(children)
             defer block:
                 Py_DecRef(third)
             arguments: py::Object[3] = [first, second, third]

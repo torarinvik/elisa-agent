@@ -23,6 +23,8 @@ error ClimbError:
     Order
     # A score is not a number.
     Score
+    # What a climb asked its host for did not come.
+    Host
 
 struct Climb:
     # Items, rungs in all, the order of climbing, what else is asked for, what is awaited, the item climbing and how many
@@ -159,7 +161,7 @@ module Climbing:
             nextafter(rounded, 0.0) if dropped < 0.0 or rounded == -log(0.0) else rounded
 
         # What the items without a further rung are charged at least, which no climb can lower.
-        def floor(climb: Climb) -> f64 can[Abort.Panic]:
+        def least(climb: Climb) -> f64 can[Abort.Panic]:
             (add_below(total, charge(climb, listed(climb, place))) if topped(climb, listed(climb, place)) else total for place in 0..<charged(climb) with total: f64 = 0.0)
 
         # The plain sum over the items that can climb, corrected for what each addition drops.
@@ -219,7 +221,7 @@ module Climbing:
             sum: f64 = try bound(climb)
             return ended(climb, ClimbState.Answered, sum) if sum <= climb.numbers[0] and sum != -log(0.0)
             return stepped(climb, ClimbState.Floor, Flooring, sum) if asks(climb, AskFloor) and not unknown(climb)
-            return ended(climb, ClimbState.Abstained, sum) if asks(climb, Early) and not unknown(climb) and floor(climb) > climb.numbers[0]
+            return ended(climb, ClimbState.Abstained, sum) if asks(climb, Early) and not unknown(climb) and least(climb) > climb.numbers[0]
             try floored(climb, sum)
 
         # No floor forbids going on.
