@@ -2860,15 +2860,15 @@ Use `python benchmarks/episode_cpu.py branching:decisions --kernel branching`
 to evaluate changing labeled beliefs under a fixed finite contingent
 model. `branching:encoded_decisions` uses the same beliefs in numeric
 form. Both check the root action and worth against the recursive planner.
-`branching:policies --kernel branching --entry plan` includes Python
-tree materialization and checks the action, value and supported
+`branching:policies --kernel branching --entry retain --entry tree` includes
+making the Python tree and checks the action, value and supported
 observations at every returned node. The deterministic full-tree control
 measured 1.25–1.30% outside Elisa with Python verification included.
 
-`branching:stochastic_policies --kernel branching --entry stochastic_plan`
+`branching:stochastic_policies --kernel branching --entry retain --entry tree`
 checks stochastic policy trees against a separate Python implementation
 that explicitly normalizes the observation beliefs. The control includes
-Python tree construction and every-node verification. It measured
+making the Python tree and every-node verification. It measured
 14.57–16.36% outside Elisa, above the 10% milestone. Both bounded
 fixtures compare sibling counts and look up each observation in the
 reference tree. Values must agree within 1e-12, including at leaves.
@@ -4172,7 +4172,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `adaptive.elisa` | `planner.horizon.AdaptivePlanner`: horizon selection, contingent search, audits and closed-loop simulation |
 | `homes.elisa` | `agents`, `catalog`: named agents, their locks, blobs, instances and hosts, packages added from an index, and the command `elisa-agent` |
 | `horizon.elisa` | `planner.horizon.HorizonBatch`: persistent depth selection and audit updates |
-| `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees |
+| `branching.elisa` | `planner.branching.ContingentModel`: finite contingent decisions and policy trees. Elisa programs include `planning/contingent_models.elisa`, which also saves a model as bytes |
 | `digests.elisa` | `cache`: SHA-256 of a value by its content (§28.5) |
 | `foresight.elisa` | `planner.branching.Branching`: plans that branch on what is seen, over beliefs that the kernel holds |
 | `forecasting.elisa` | `planner.foretelling.Foretelling`, a handle of `Foretelling` in `public/beliefs/foretelling.elisa`: models scored on what they foretold of one action after another. `ForecastBatch`, a handle of `SealedForecasts` in `public/beliefs/sealed_forecasts.elisa`: sealed fixed-share scoring for complete episodes |

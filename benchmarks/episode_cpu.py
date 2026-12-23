@@ -487,10 +487,11 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("DESCRIBER", "EXPERT", "HESITANT", "ROUTER")),
     ("contingent decisions", "branching:decisions", "branching", (), ()),
     ("contingent decisions, encoded", "branching:encoded_decisions", "branching", (), ()),
-    ("contingent policies", "branching:policies", "branching", ("--entry", "plan"), ()),
-    ("stochastic policies", "branching:stochastic_policies", "branching", ("--entry", "stochastic_plan"), ()),
+    ("contingent policies", "branching:policies", "branching", ("--entry", "retain", "--entry", "tree"), ()),
+    ("stochastic policies", "branching:stochastic_policies", "branching",
+     ("--entry", "retain", "--entry", "tree"), ()),
     ("retained stochastic search", "branching:retained_search", "branching",
-     ("--entry", "stochastic_retain", "--entry", "retained_decision", "--entry", "actions_after"), ()),
+     ("--entry", "retain", "--entry", "decision", "--entry", "actions_after"), ()),
     ("retained policy, 2 outcomes", "branching:retained_pair", "branching", ("--entry", "actions_after"), ()),
     ("retained policy, 16 outcomes", "branching:retained_medium", "branching", ("--entry", "actions_after"), ()),
     ("retained policy, 128 outcomes", "branching:retained_wide", "branching", ("--entry", "actions_after"), ()),
@@ -719,7 +720,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     vector_entries = ("fit_prototypes", "regression_slopes", "grow_polynomials", "fit_line", "fit_affine_vectors", "fit_affine", "apply_affine", "fit_slopes")
     relevance_entries = ("create", "judge", "votes_into", "choices", "replay", "replayed_votes", "replayed_choices")
     inquiry_entries = ("judge", "votes", "votes_viewed", "costs", "resumed", "run", "step", "replay", "close", "matched_labels")
-    branching_entries = ("stochastic_retain", "retained_decision", "actions_after", "plan", "stochastic_decide", "stochastic_plan")
+    branching_entries = ("retain", "decision", "actions_after", "tree", "decide")
     parser.add_argument("--entry", choices=(*vector_entries, "fit_trust", "fresh", "reachable", "rung_temperature", "rung_shares", "rung_log_shares_f32", "rung_shares_f32", *episode_entries, *causal_entries, *branching_entries, *inquiry_entries, *relevance_entries, "replay", "replay_compact", "replay_encoded", "record_answers", "consolidate_version", "consolidate_selected", "consolidate_fitted", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice",
                                             "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "history_refuses", "history_refused", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
                                             "routes", "programs", "priced", "prices", "subset_prices", "witnesses", "offers", "shallow", "route_bounds"),
