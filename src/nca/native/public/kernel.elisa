@@ -77,6 +77,23 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::refinement_installed(&kernel.held, scope.number, refinement) can Global{Read,Write})
 
+        # Adds an expert that is a plan of the kernel, found in any scope. What the plan asks need not stand in the scope that
+        # the expert is added to. Where something in it abstains or fails, this expert is named as the one that did.
+        def install_plan(kernel: mutable Kernel&, plan: PlanNumber, expert: PlanExpert, scope: ScopeNumber = shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try known(kernel, scope)
+            try (KernelLibrary::plan_installed(&kernel.held, scope.number, plan, expert) can Global{Read,Write})
+
+        # What the experts of a plan cost by their own accounts, where every sequence has so many elements.
+        def price(kernel: Kernel&, plan: PlanNumber, length: f64) -> f64 error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            raise KernelError.Unknown if not KernelLibrary::has_plan(&kernel.held, plan)
+            KernelLibrary::price(&kernel.held, plan, length)
+
+        # The effects that a run of a plan may have, or null where one of its experts does not say what it does. The texts are
+        # the kernel's and live as long as it does, until experts are added.
+        def effects[@storage](kernel: Kernel& @storage, plan: PlanNumber) -> darray[sview]? @storage error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            raise KernelError.Unknown if not KernelLibrary::has_plan(&kernel.held, plan)
+            KernelLibrary::effects(&kernel.held, plan)
+
         # The expert that a reference `identity@version` names.
         def expert(kernel: Kernel&, reference: sview, scope: ScopeNumber = shared()) -> ExpertNumber? can[Abort.Panic]:
             KernelLibrary::of_reference(&kernel.held, scope.number, reference) if KernelLibrary::has_scope(&kernel.held, scope.number) else null

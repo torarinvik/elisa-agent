@@ -536,9 +536,11 @@ that keeps the messages, which handles the effect `MessageHost`, and
 `Kernels::run_with` also asks experts that are part of the program, which handles `OwnExperts`
 ([`public/own_experts.elisa`](src/nca/native/public/own_experts.elisa)); one plan may use both. `Kernels::scope` adds a set of
 experts of its own to plan with, which `enter` fills with experts that the kernel has. `Kernels::install_refinement` lets a
-value of one type count as one of a wider type. Every expert's effects are checked
-before any is asked. A run that stops raises why; `Kernels::attempt` also says how many experts it had asked and what they
-cost. Experts with slots and experts that ask questions are refused when they are installed.
+value of one type count as one of a wider type. `Kernels::install_plan` makes a plan an expert of its own, with an allowance
+each time it is asked; [`runtime/kernel_plans.elisa.inc`](src/nca/native/runtime/kernel_plans.elisa.inc) puts a plan together
+with all that it may come to. Every expert's effects are checked before any is asked. A run that stops raises why;
+`Kernels::attempt` also says how many experts it had asked and what they cost. Experts with slots and experts that ask
+questions are refused when they are installed.
 `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
 `HostedKernels` in [`public/hosted_kernel.elisa`](src/nca/native/public/hosted_kernel.elisa) runs the same plans for a program
