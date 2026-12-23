@@ -88,23 +88,31 @@ def checked_admission() -> i32 can[Abort.Panic]:
             10
 
 
-def seeded_pool() -> i32 can[Abort.Panic]:
-    state: mutable u32[625] =
-        generator: mutable MT19937 = mt19937_new()
-        mt_seed_int(&generator, 19)
-        for index in 0..<625 |words: mutable u32[625] = []| -> words:
-            words[index] <- generator.mt[index] if index < MT_N else generator.mti.u32()
+# How many of CASES are pooled, all of one route, or -1. LATEST ones are not named: they are the last that came.
+def pooled(generator: mutable Xoshiro256&, membership: mutable view[u8], cases: mutable view[i64], latest: bool) -> i64 can[Abort.Panic]:
     owners: i64[10] = []
-    cases: mutable i64[10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-    membership: mutable u8[2] = []
-    catch Native::pool_cases(0, owners[:], membership[:], cases[:], state[:]):
-        count:
-            return 11 if count != 10 or state[MT_N] != 13
-            expected: i64[10] = [9, 5, 6, 2, 3, 7, 4, 1, 8, 0]
-            for index, value in expected[:].enumerate() |status: mutable i32 = 0| -> status:
-                status <- 12 if cases[index] != value else status
-        error failure:
-            13
+    if latest:
+        catch Native::pool_suffix(0, owners[:], membership, cases, generator):
+            count: count.i64()
+            error _: -1
+    else:
+        catch Native::pool_cases(0, owners[:], membership, cases, generator):
+            count: count.i64()
+            error _: -1
+
+# The cases that came last are pooled as they are when they are named, and those in a pool already draw nothing.
+def seeded_pool() -> i32 can[Abort.Panic]:
+    named: mutable i64[10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    latest: mutable i64[10] = []
+    first: mutable Xoshiro256 = xoshiro256_new(19)
+    second: mutable Xoshiro256 = xoshiro256_new(19)
+    kept: mutable u8[2] = []
+    other: mutable u8[2] = []
+    return 11 if pooled(&first, kept[:], named[:], false) != 10 or pooled(&second, other[:], latest[:], true) != 10
+    return 12 if any place in 0..<10 where named[place] != latest[place]
+    return 13 if (sum + case for case in named with sum: i64 = 0) != 45 or not (any place in 0..<10 where named[place] != place.i64())
+    return 14 if pooled(&first, kept[:], latest[:], false) != 0
+    15 if xoshiro256_next(&first) != xoshiro256_next(&second) else 0
 
 
 def and_then(status: i32, check: fn() -> i32 can[Abort.Panic]) -> i32 can[Abort.Panic]:

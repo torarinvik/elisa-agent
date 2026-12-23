@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 
-from nca.retention.plasticity import PlasticityField, Real, Smoothing
+import retaining_reference as reference
+from nca.retention.plasticity import PlasticityField, Smoothing
 
 
 def test_surprise_opens_and_stability_damps() -> None:
@@ -49,13 +50,13 @@ def test_hysteresis_prevents_flapping() -> None:
 
 
 def test_regulators_are_pluggable_but_must_stay_in_unit_range() -> None:
-    def jump(plasticity: Real, surprise: Real, stability: Real) -> Real:
+    def jump(plasticity: float, surprise: float, stability: float) -> float:
         return surprise
 
     field = PlasticityField(jump)
     assert field.observe("key", 0.7, 0.0) == 0.7 and field.is_open("key")
 
-    def escape(plasticity: Real, surprise: Real, stability: Real) -> Real:
+    def escape(plasticity: float, surprise: float, stability: float) -> float:
         return 1.5
 
     with pytest.raises(ValueError, match="regulated plasticity"):
@@ -78,7 +79,7 @@ def test_allocation_follows_plasticity_over_open_keys() -> None:
     assert PlasticityField().allocate(5) == {}
 
 
-def test_field_matches_the_lean_model_exactly_over_rationals(
+def test_the_model_of_a_field_is_the_lean_one_over_rationals(
         lean_replay: Callable[[str, str, Any], Any]) -> None:
     rng = random.Random(29)
     fixtures, expected = [], []
@@ -92,11 +93,11 @@ def test_field_matches_the_lean_model_exactly_over_rationals(
         hi = lo + Fraction(rng.randrange(1, 11 - int(lo * 10)), 10)
         steps = [(Fraction(rng.randrange(0, 5), 4), Fraction(rng.randrange(0, 5), 4))
                  for _ in range(rng.randrange(1, 12))]
-        field = PlasticityField(Smoothing(rate), open_at=hi, close_at=lo)
+        field = reference.open_plasticity(hi, lo, Fraction(0), rate)
         rows = []
         for surprise, stability in steps:
-            value = field.observe("key", surprise, stability)
-            rows.append([text(Fraction(value)), field.is_open("key")])
+            value = reference.observe(field, 0, surprise, stability)
+            rows.append([text(Fraction(value)), reference.plasticity_of(field, 0)["open"]])
         fixtures.append({"rate": text(rate), "lo": text(lo), "hi": text(hi),
                          "steps": [[text(s), text(w)] for s, w in steps]})
         expected.append(rows)

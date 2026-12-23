@@ -17,8 +17,8 @@ struct SamplePool:
 
 struct SamplePools:
     terms: SampleTerms
-    # The shuffle's state.
-    state: mutable darray[u32]
+    # What shuffles the cases that come.
+    generator: mutable Xoshiro256
     pools: mutable darray[SamplePool]
     # How many cases of each route were drawn, and then the decisions made.
     positions: mutable darray[i64]
@@ -35,8 +35,6 @@ struct SamplePools:
 
 module SampledPools:
     private:
-        const StateWords: usize = 625
-
         def cases_named(names: CaseNames&, references: RecordNames) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             for place in 0..<references.ends.len |cases: darray[i64] = []| -> cases:
                 case: mutable i64 = CaseNaming::newest(names, CaseNaming::at(references, place))
@@ -64,12 +62,10 @@ module SampledPools:
         def terms_fit(terms: SampleTerms) -> bool:
             terms.tolerance > 0.0 and terms.tolerance < 1.0 and terms.risk > 0.0 and terms.risk < 1.0
 
-        # A shuffle that starts from the state WORDS, or that WORDS are the seed of.
-        def empty(terms: SampleTerms, words: view[u32], started: bool) -> SamplePools error[StoreError] can[Memory.Allocate, Abort.Panic]:
+        # Pools whose cases the generator puts into the order in which they are to be drawn.
+        def empty(terms: SampleTerms, generator: Xoshiro256) -> SamplePools can[Memory.Allocate, Abort.Panic]:
             requires terms_fit(terms)
-            state: mutable darray[u32] = words.clone() if started else [0.u32() for _ in 0..<StateWords]
-            raise StoreError.Shape if words.len == 0 or not (Grouping::valid_shuffle(state[:]) if started else Grouping::seed_shuffle_words(words, state[:]))
-            SamplePools{terms: terms, state: state, pools: [], positions: [0], trial: [], membership: [], order: [], ends: [], whole: true, names: CaseNaming::empty()}
+            SamplePools{terms: terms, generator: generator, pools: [], positions: [0], trial: [], membership: [], order: [], ends: [], whole: true, names: CaseNaming::empty()}
 
         # Give routes and cases that came to the store since the last call their places here.
         def grown(pools: mutable SamplePools&, store: ReplayStore&) -> void can[Memory.Allocate, Abort.Panic]:
@@ -87,7 +83,7 @@ module SampledPools:
             grown(pools, store)
             region scratch(4096):
                 batch: mutable darray[i64] = cases.clone()
-                count: usize = try Native::pool_cases(route, store.cases.owners[:], pools.membership[:], batch[:], pools.state[:])
+                count: usize = try Native::pool_cases(route, store.cases.owners[:], pools.membership[:], batch[:], &pools.generator)
                 joined(pools, route, batch[:count])
 
         # The same with the COUNT cases that were retained last.
@@ -96,7 +92,7 @@ module SampledPools:
             grown(pools, store)
             region scratch(4096):
                 batch: mutable darray[i64] = [0 for _ in 0..<count]
-                kept: usize = try Native::pool_suffix(route, store.cases.owners[:], pools.membership[:], batch[:], pools.state[:])
+                kept: usize = try Native::pool_suffix(route, store.cases.owners[:], pools.membership[:], batch[:], &pools.generator)
                 joined(pools, route, batch[:kept])
 
         # Take cases out of a route's pool, for good if they are to be retired. Gives how many were not drawn yet.

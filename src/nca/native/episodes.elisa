@@ -159,13 +159,6 @@ def run_graph_maps(program: view[i64], paths: view[u8], columns: view[i64], conf
 def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::admit_cases(route, owners, membership, cases)
 
-# The host gate owns opaque record references. Only their order crosses the boundary.
-def sample_order(state: mutable view[u32], order: mutable view[i64]) -> bool can[Abort.Panic]:
-    return false if not Grouping::valid_shuffle(state)
-    for index in 0..<order.len:
-        order[index] <- index.i64()
-    Grouping::shuffle(state, order)
-
 def pack_retained_slice(rows: darray[view[u8]], first: usize, stop: usize, start: i64, ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::pack_retained_slice(&rows, first, stop, start, ends)
 
@@ -174,12 +167,6 @@ def pack_retained(rows: darray[view[u8]], start: i64, ends: mutable view[i64]) -
 
 def withdraw_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], positions: mutable view[i64], removed: view[i64], retire: bool = false) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     Native::withdraw_cases(route, owners, membership, cases, positions, removed, retire)
-
-def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
-    Native::pool_cases(route, owners, membership, cases, state)
-
-def pool_suffix(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
-    Native::pool_suffix(route, owners, membership, cases, state)
 
 # A fresh loss test of one frozen expert and its score on labelled cases (§20.22); see Native::loss_test.
 def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -668,12 +655,9 @@ export pymodule episodes:
     fn run_routed_hosted
     fn replay_graphs = Native::replay_graphs
     fn admit_cases
-    fn sample_order
     fn pack_retained
     fn pack_retained_slice
     fn withdraw_cases
-    fn pool_cases
-    fn pool_suffix
     fn loss_test
     fn loss_tests
     fn acquire_fitted

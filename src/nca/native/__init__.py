@@ -61,7 +61,6 @@ LEARN_INTERFACES = (
     "estimation/similarity.elisa",
     "estimation/softmax.elisa",
     "estimation/temperature.elisa",
-    "objectives/grouping.elisa",
 )
 _SQLITE_KERNELS = frozenset(Path(__file__).with_name(name).resolve() for name in ("page_journal.elisa", "old_stores.elisa"))
 

@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
-from nca.retention.reference import kernel
+from nca.native import required
 from nca.retention.sampled import required_cases
 from nca.stats import certified_cutoff
 
@@ -79,7 +79,7 @@ def loss_test(sample: Callable[[int], Sequence[T] | None], agree: Callable[[T], 
     validate_batch_limit(batch_limit)
     if type(max_errors) is not int or not 0 <= max_errors < cases:
         raise ValueError("error cutoff must be an integer from zero through cases minus one")
-    native = kernel()
+    native = required("retaining")
     test = native.open_test(cases, max_errors, batch_limit or 0)
     kept: list[T] = []
 

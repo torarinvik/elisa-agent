@@ -5,8 +5,6 @@ many are retained.
 """
 from __future__ import annotations
 
-import random
-import sys
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -17,6 +15,7 @@ from nca.evidence import Issuers
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref
 from nca.retention.native import NativeReplay
+from nca.retention.sampled import checked_seed
 
 # A sampled decision's index, cases, acceptance and calls.
 _VERDICT_COLUMNS = 4
@@ -59,16 +58,8 @@ class NativeSampledGate:
         if not (0 < tolerance < 1 and 0 < confidence < 1):
             raise ValueError("tolerance and confidence must lie in (0, 1)")
         kernel: Any = replay._kernel
-        if type(seed) is int:
-            magnitude = abs(seed)
-            words = array("I", magnitude.to_bytes(4 * max(1, (magnitude.bit_length() + 31) // 32), "little"))
-            if sys.byteorder != "little":
-                words.byteswap()
-        else:
-            # Preserve Python's other seed formats, including integer subclasses.
-            words = array("I", random.Random(seed).getstate()[1])
         self._kernel = kernel
-        self._samples = kernel.open_samples(float(tolerance), float(confidence), words, type(seed) is not int)
+        self._samples = kernel.open_samples(float(tolerance), float(confidence), checked_seed(seed))
         self.replay, self.tolerance, self.confidence = replay, tolerance, confidence
 
     @property
