@@ -8,9 +8,10 @@ import pytest
 
 from nca import native
 from nca.abi import Contract
-from nca.optimize import _reference_min, _reference_pareto, cheapest_within, plan_min
+from nca.optimize import cheapest_within, plan_min
 from nca.planner import plan_batch, RouteRequests, route_planner, UnsupportedContract
 from nca.planner.route_planner import RoutePlanner
+from reference import pricing_reference
 from test_route_planner import declared, random_library, random_request, random_type
 
 pytestmark = pytest.mark.skipif(native.load("planner") is None, reason="native planner disabled")
@@ -109,10 +110,10 @@ def test_a_batch_of_prices_gives_what_the_reference_recursions_give(polymorphic:
         for request, (available, goal, required) in enumerate(rows):
             for query, length in enumerate(lengths):
                 errors = {m.manifest.ref: None if math.isnan(rate) else rate for m, rate in zip(modules, rates[query])}
-                least = _reference_min(modules, available, goal, length, fuel, expected, required)
+                least = pricing_reference.plan_min(modules, available, goal, length, fuel, expected, required)
                 assert [option[:2] for option in cheapest.options(request, query)] == ([] if least is None else [least])
-                front = _reference_pareto(modules, available, goal, length, lambda m: errors[m.manifest.ref], fuel,
-                                          expected, required)
+                front = pricing_reference.plan_pareto(modules, available, goal, length, lambda m: errors[m.manifest.ref],
+                                                      fuel, expected, required)
                 assert frontiers.options(request, query) == [(o.plan, o.cost, o.error) for o in front]
                 best = cheapest_within(front, 0.15)
                 assert within.options(request, query) == ([] if best is None else [(best.plan, best.cost, best.error)])

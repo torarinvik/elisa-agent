@@ -9,16 +9,16 @@ import numpy as np
 import pytest
 
 from nca import native
-from nca.abi import (App, Calls, Contract, Manifest, Message, ScopedName, Term, Var, VarName,
+from nca.abi import (App, Calls, Contract, Manifest, Message, Var, VarName,
                      format_type, parse_type, type_variables)
-from nca.index import ProducerIndex
 from nca.optimize import plan_min, plan_pareto
-from nca.planner import Apply, Given, Map, Plan, _shallow, plan, plan_stable
+from nca.planner import Apply, Given, Map, Plan, plan, plan_stable
 from nca.planner.route_planner import RoutePlanner
 from nca.planner.terms import UnsupportedContract
 from nca.router import infer
 from nca.runtime import execute
 from nca.workspace import Workspace
+from reference import planning_reference
 
 TEXT = "text.v1"
 INT = "int.v1"
@@ -132,7 +132,7 @@ def test_mixed_contract_duplicate_givens_keep_first_occurrence() -> None:
     other = fn("other", ["?a", "box[?a]"], "other[?a]", list)
     modules = [consume, empty, other]
     available = ("box[x]", TEXT, "box[x]", TEXT)
-    expected = _shallow(ProducerIndex(modules), len(modules), available, INT, 3)
+    expected = planning_reference.plan(modules, available, INT, 3)
     assert isinstance(expected, Apply)
     assert expected.args[1] == Given("box[x]")
     assert plan(modules, available, INT, 3) == expected
@@ -140,18 +140,17 @@ def test_mixed_contract_duplicate_givens_keep_first_occurrence() -> None:
 
 
 @pytest.mark.skipif(native.load("planner") is None, reason="requires the native planner")
-def test_requests_the_native_planner_refuses_use_the_reference_search() -> None:
+def test_requests_with_open_or_malformed_types_are_refused() -> None:
     same = fn("same", ["?a"], "box[?a]", list)
-    with pytest.warns(RuntimeWarning, match="Python search .open request types"):
-        assert plan([same], ("?x",), "?x") == Given("?x")
-    with pytest.warns(RuntimeWarning, match="Python search .malformed request types"):
-        assert plan([same], ("pair[a, b]",), "pair[a, b]") == Given("pair[a, b]")
+    with pytest.raises(UnsupportedContract, match="open request types"):
+        plan([same], ("?x",), "?x")
+    with pytest.raises(UnsupportedContract, match="malformed request types"):
+        plan([same], ("pair[a, b]",), "pair[a, b]")
     for inputs in (("a b",), ("",), ("a", ""), ("a b", ""), ("", "a"), ("a -> c",), ("(a -> c)",)):
         with pytest.raises(UnsupportedContract, match="malformed request types"):
             RoutePlanner.available([same]).shallow(inputs, "c", 3, frozenset())
 
 
-@pytest.mark.filterwarnings("error:plan is using Python search")
 def test_free_variables_are_determined_by_the_inputs() -> None:
     """A contract whose input variables the goal leaves open is planned through
     pattern goals: its inputs' plans determine them (THEORY §2.2)."""
@@ -221,18 +220,10 @@ def test_free_variable_planning_is_sound_and_complete_against_instances() -> Non
 
 
 @pytest.mark.parametrize("seed", [7, 17])
-def test_map_sources_made_by_polymorphic_producers_are_found(
-    seed: int, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_map_sources_made_by_polymorphic_producers_are_found(seed: int) -> None:
     """A sequence that only a polymorphic producer makes is a ``map`` source:
     its element is found by solving ``seq[?a]`` as a pattern goal (THEORY
     §2.2). Planning succeeds exactly when planning over the instances does."""
-    if seed == 7 and native.load("planning") is not None:
-        # Keep the imported reference available for explicit comparisons.
-        def reject_fallback(*args: object) -> None:
-            pytest.fail("the seed-7 catalogs should use native shallow search")
-
-        monkeypatch.setattr("nca.planner._shallow", reject_fallback)
     unbox = fn("unbox", ["box[?a]"], "?a", lambda x: x)
     f = fn("f", ["c0.v1"], "c1.v1", str)
     route = plan([unbox, f], ("box[seq[c0.v1]]",), "seq[c1.v1]")
@@ -265,10 +256,10 @@ def test_map_sources_made_by_polymorphic_producers_are_found(
                      for m in modules
                      for t in (bindings if m.manifest.contract.variables else [""])]
         available = (str(rng.choice(universe)),)
-        index = ProducerIndex(modules)
+        index = planning_reference.ProducerIndex(modules)
         for goal in rng.choice(goals, size=6):
             found = plan(modules, available, str(goal), fuel=4)
-            assert found == _shallow(index, index.size, available, str(goal), 4), (goal, specs, available)
+            assert found == planning_reference._shallow(index, index.size, available, str(goal), 4), (goal, specs, available)
             expected = plan(instances, available, str(goal), fuel=4)
             assert (found is None) == (expected is None), (goal, specs, available)
             if found is not None:
@@ -326,25 +317,6 @@ def test_cost_planners_price_every_instance_of_free_variables() -> None:
     assert compared > 45
 
 
-def test_free_bindings_retry_after_failed_closure(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import planner
-    from nca.index import ProducerIndex
-
-    expert = fn("forget", ["box[?a]"], INT, lambda value: value)
-    index = ProducerIndex([expert])
-    monkeypatch.setattr(planner, "rename_apart",
-                        lambda contract, binding: ({"a": "fresh"}, tuple(map(parse_type, contract.inputs)),
-                                                   parse_type(contract.output)))
-    def solutions(*args: Any) -> Any:
-        solved = {"fresh": parse_type(TEXT)}
-        yield (Given("bad"),), solved
-        yield (Given("good"),), solved
-    monkeypatch.setattr(planner, "_solve_inputs", solutions)
-    monkeypatch.setattr(planner, "_close",
-                        lambda index, limit, node, binding, memo: None if node.type_id == "bad" else node)
-    assert planner.free_bindings(index, (), expert, (), 3) == [(("a", TEXT),)]
-
-
 def test_pattern_search_checks_later_input_after_binding_without_losing_alternatives() -> None:
     gate = fn("gate", ["trigger[?a]", "seq[?b]", "required[?a]"],
               "out.v1", lambda *args: None)
@@ -385,123 +357,6 @@ def test_free_expert_ground_slot_pruning_keeps_solvable_instances() -> None:
     assert plan_min([open_slot], available, "out.v1", 1, fuel=3) is not None
 
 
-def test_nested_pattern_prunes_only_unfillable_ground_slots() -> None:
-    from nca import planner
-
-    nested = Fn(Manifest("nested", "1.0.0", Contract(
-        ("seq[?b]",), "seq[?b]", (((TEXT,), "missing.v1"),), ((0,),)),
-        calls=(Calls(1, 0),)), lambda *args: None)
-    provider = fn("provider", [TEXT], "missing.v1", lambda value: value)
-    pattern = App("seq", (Var("x"),))
-    for modules, expected in (([nested], False), ([nested, provider], True)):
-        index = ProducerIndex(modules)
-        solutions = planner._solutions(index, index.size, (f"seq[{INT}]",), pattern,
-                                       {}, 3, index.memo(index.size))
-        assert any(isinstance(partial, planner._Open) and partial.module is nested
-                   for partial, _ in solutions) is expected
-
-
-def test_nested_slot_grounded_by_output_unification() -> None:
-    from nca import planner
-
-    nested = Fn(Manifest("nested", "1.0.0", Contract(
-        ("seq[?c]",), "pair[?a,?b]", ((("?a",), "missing.v1"),), ((0,),)),
-        calls=(Calls(1, 0),)), lambda *args: None)
-    provider = fn("provider", [INT], "missing.v1", lambda value: value)
-    pattern = App("pair", (parse_type(INT), Var("x")))
-    for modules, expected in (([nested], False), ([nested, provider], True)):
-        index = ProducerIndex(modules)
-        answers = planner._solutions(index, index.size, (f"seq[{TEXT}]",), pattern,
-                                     {}, 3, index.memo(index.size))
-        assert any(isinstance(partial, planner._Open) and partial.module is nested
-                   for partial, _ in answers) is expected
-    unresolved = Fn(Manifest("unresolved", "1.0.0", Contract(
-        ("seq[?c]",), "pair[?a,?b]", ((("?b",), "missing.v1"),)),
-        calls=(Calls(1, 0),)), lambda *args: None)
-    index = ProducerIndex([unresolved])
-    answers = planner._solutions(index, index.size, (f"seq[{TEXT}]",), pattern,
-                                 {}, 3, index.memo(index.size))
-    assert any(isinstance(partial, planner._Open) and partial.module is unresolved
-               for partial, _ in answers)
-
-
-def test_resolved_slot_follows_variable_aliases() -> None:
-    from nca import planner
-
-    nested = Fn(Manifest("nested-alias", "1.0.0", Contract(
-        (), "pair[?a,?b]", ((("?a",), "missing.v1"),)), calls=(Calls(1, 0),)),
-        lambda: None)
-    scoped = ScopedName("a", 100)
-    renaming = {"a": scoped}
-    index = ProducerIndex([nested])
-    memo = index.memo(index.size)
-    assert planner._resolved_slots_possible(index, index.size, nested, renaming, {}, 3, memo)
-    alias: dict[VarName, Term] = {scoped: Var("link"), "link": parse_type(INT)}
-    assert not planner._resolved_slots_possible(index, index.size, nested, renaming, alias, 3, memo)
-    provider = fn("provider", [INT], "missing.v1", lambda value: value)
-    index = ProducerIndex([nested, provider])
-    assert planner._resolved_slots_possible(index, index.size, nested, renaming, alias, 3,
-                                            index.memo(index.size))
-
-
-def test_pattern_search_at_one_depth_keeps_zero_input_producers() -> None:
-    from nca import planner
-
-    needs = fn("needs", [TEXT], INT, lambda value: 1)
-    seed = fn("seed", [], INT, lambda: 2)
-    index = ProducerIndex([needs, seed])
-    memo = index.memo(index.size)
-    results = list(planner._solutions(index, index.size, (), Var("goal"), {}, 1, memo))
-    closed = [planner._close(index, index.size, partial, binding, memo)
-              for partial, binding in results]
-    assert closed == [Apply(seed, ())]
-    available = list(planner._solutions(index, index.size, (TEXT,), Var("goal"), {}, 1, memo))
-    assert any(partial == Given(TEXT) for partial, _ in available)
-
-
-def test_single_pattern_input_preserves_answers_and_order() -> None:
-    from nca import planner
-
-    seed = fn("seed", [], INT, lambda: 1)
-    index = ProducerIndex([seed])
-    memo = index.memo(index.size)
-    answers = list(planner._solve_inputs(index, index.size, (TEXT,), (Var("x"),), {}, 2, memo))
-    closed = [(planner._close(index, index.size, args[0], binding, memo),
-               format_type(planner.resolve(Var("x"), binding)))
-              for args, binding in answers]
-    assert closed == [(Given(TEXT), TEXT), (Apply(seed, ()), INT)]
-    assert list(planner._solve_inputs(index, index.size, (), (Var("x"),), {}, 1, memo)) == []
-
-
-def test_pattern_sequence_at_one_depth_needs_no_map_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import planner
-
-    seed = fn("seed-sequence", [], f"seq[{INT}]", lambda: [])
-    index = ProducerIndex([seed])
-    memo = index.memo(index.size)
-
-    def unexpected(*args: Any) -> Any:
-        raise AssertionError("a map cannot be planned at depth one")
-
-    monkeypatch.setattr(index, "element_candidates", unexpected)
-    results = list(planner._solutions(index, index.size, (f"seq[{TEXT}]",),
-                                      App("seq", (Var("element"),)), {}, 1, memo))
-    closed = [planner._close(index, index.size, partial, binding, memo)
-              for partial, binding in results]
-    assert closed == [Given(f"seq[{TEXT}]"), Apply(seed, ())]
-
-
-def test_pattern_helpers_stop_at_nonpositive_depth() -> None:
-    from nca import planner
-
-    loop = fn("loop", ["?a"], "seq[?a]", lambda value: [value])
-    index = ProducerIndex([loop])
-    memo = index.memo(index.size)
-    assert planner._plan(index, index.size, (INT,), f"seq[{INT}]", -1) is None
-    assert list(planner._solutions(index, index.size, (INT,), Var("goal"), {}, -1, memo)) == []
-    assert planner.map_candidates(index, (), 0) == []
-
-
 def test_renaming_preserves_inputs_output_and_slot_only_variables() -> None:
     from nca.index import rename_apart
 
@@ -515,27 +370,6 @@ def test_renaming_preserves_inputs_output_and_slot_only_variables() -> None:
     assert set(first.values()).isdisjoint(second.values())
     with pytest.raises(ValueError, match="unresolved scoped variable"):
         format_type(inputs[0])
-
-
-def test_generated_variable_cannot_collide_with_user_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import index as index_module
-
-    producer = fn("nested", [], "box[seq[?a]]", lambda: None)
-    index = ProducerIndex([producer])
-    index.reachable((), index.size)
-    monkeypatch.setattr(index_module, "_fresh", itertools.count(0))
-    assert index.may_derive((), parse_type("box[?a_0]"), index.size)
-
-    from nca import planner
-    producer = fn("wrap", ["?a"], "box[seq[?a]]", lambda value: value)
-    index = ProducerIndex([producer])
-    monkeypatch.setattr(index, "pattern_candidates", lambda *args: [0])
-    monkeypatch.setattr(index_module, "_fresh", itertools.count(0))
-    memo = index.memo(index.size)
-    partial, solved = next(planner._solutions(index, index.size, (INT,),
-                                              parse_type("box[?a_0]"), {}, 3, memo))
-    result = planner._close(index, index.size, partial, solved, memo)
-    assert result is not None and infer([producer], (INT,), result) == f"box[seq[{INT}]]"
 
 
 def test_instance_cache_preserves_binding_and_slot_relevance() -> None:

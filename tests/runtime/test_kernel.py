@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from nca.abi import Contract, Manifest, Message
-from nca.planner import Apply, Given, Map, _shallow, plan, plan_stable, plan_stable_indexed
+from nca.planner import Apply, Given, Map, plan, plan_stable, plan_stable_indexed
 from nca.registry import Registry
 from nca.router import infer
 from nca.runtime import BudgetExceeded, execute
@@ -157,14 +157,12 @@ def test_stable_prefix_includes_declaration_enabling_a_nested_map() -> None:
     route = plan_stable_indexed(index, available, goal, fuel=5)
     assert isinstance(route, Map) and isinstance(route.source, Map)
     assert infer(modules, available, route) == goal
-    assert index.routes[available, goal, 5, frozenset()] == (5, route)
+    assert index.planner.stable(available, goal, 5, frozenset()) == (5, route)
     index.append(fn("shortcut", ["seq[t0]"], goal, lambda value: value))
     assert plan_stable_indexed(index, available, goal, fuel=5) is route
 
 
-def test_stable_planning_bounds_deep_search_by_a_shallow_witness(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import planner
-
+def test_an_earlier_prefix_wins_over_a_later_shortcut_with_required_inputs() -> None:
     combine = fn("combine", ["intermediate", "note"], "result", lambda x, y: (x, y))
     prepare = fn("prepare", ["sample"], "intermediate", lambda x: x)
     shortcut = fn("shortcut", ["sample", "note"], "result", lambda x, y: (x, y))
@@ -172,22 +170,10 @@ def test_stable_planning_bounds_deep_search_by_a_shallow_witness(monkeypatch: py
     registry = Registry()
     for module in (combine, prepare, shortcut, generic):
         registry.install(module)
-    original = planner._plan
-    probes = []
-
-    def recorded(index: Any, limit: Any, available: Any, goal: Any, fuel: Any,
-                 memo: Any = None, required: Any = frozenset()) -> Any:
-        if memo is None:
-            probes.append((limit, fuel))
-        return original(index, limit, available, goal, fuel, memo, required)
-
-    monkeypatch.setattr(planner, "_plan", recorded)
-    monkeypatch.setenv("NCA_NATIVE", "0")
     route = plan_stable_indexed(
         registry.index, ("sample", "note"), "result", fuel=8, required=frozenset({0, 1})
     )
     assert route == Apply(combine, (Apply(prepare, (Given("sample"),)), Given("note")))
-    assert (4, 8) not in probes
 
 
 def test_map_applies_elementwise_composition() -> None:
@@ -444,13 +430,9 @@ def test_uninstalling_keeps_plans_for_earlier_modules() -> None:
         registry.install(fn(f"m{k}", [f"t{k}.v1"], f"t{k + 1}.v1", lambda x: x))
     route = plan_stable_indexed(registry.index, ("t0.v1",), "t2.v1")
     assert route is not None
-    assert _shallow(registry.index, 2, ("t0.v1",), "t2.v1", 8) == route
-    routes, cached = dict(registry.index.routes), dict(registry.index.memo(2))
-    assert routes and cached
     registry.uninstall("m2")
-    assert registry.index.routes == routes and registry.index.memo(2) == cached
+    assert plan_stable_indexed(registry.index, ("t0.v1",), "t2.v1") == route
     registry.uninstall("m0")
-    assert not registry.index.routes and not registry.index.memo(2)
     assert plan_stable_indexed(registry.index, ("t0.v1",), "t2.v1") is None
 
 

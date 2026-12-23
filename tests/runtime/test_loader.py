@@ -10,6 +10,7 @@ from nca.index import ProducerIndex
 from nca.planner import Apply, Given, Map, Plan, plan, plan_stable_indexed
 from nca.runtime import execute
 from nca.workspace import Workspace
+from reference import planning_reference
 
 
 @dataclass
@@ -49,7 +50,7 @@ def test_index_candidates_match_scan_for_generic_heads_and_prefixes() -> None:
                "box[?a,?b]", "pair[x,y]", "box[?a]"]
     modules = [Fn(Manifest(f"m{i}", "1", Contract((), output)))
                for i, output in enumerate(outputs)]
-    original = ProducerIndex(modules)
+    original = planning_reference.ProducerIndex(modules)
     replacement = Fn(Manifest("replacement", "1", modules[0].manifest.contract))
     original.replace(0, replacement)
     for index in (original, original.without({1, 4})):
@@ -105,7 +106,6 @@ def reference_plan(modules: list[Fn], available: tuple[str, ...], goal: str,
                    fuel: int) -> Plan | None:
     """Unpruned, unmemoized transcription of ``NCA.plan``."""
     from nca.abi import elem_type, seq_type
-    from nca.planner import Apply, Given, Map, elem_candidates
 
     if fuel == 0:
         return None
@@ -121,7 +121,7 @@ def reference_plan(modules: list[Fn], available: tuple[str, ...], goal: str,
     element_goal = elem_type(goal)
     if element_goal is None:
         return None
-    for element in elem_candidates(modules, available):
+    for element in planning_reference.elem_candidates(modules, available):
         body = reference_plan(modules, (element,), element_goal, fuel - 1)
         source = reference_plan(modules, available, seq_type(element), fuel - 1)
         if body is not None and source is not None:
@@ -532,7 +532,6 @@ def test_lazy_relevance_rule_skips_unneeded_request() -> None:
 
 def test_depths_mirror_the_depth_bounded_closure() -> None:
     from nca.abi import elem_type
-    from nca.index import ProducerIndex
 
     def within(modules: list[Fn], available: tuple[str, ...], n: int) -> set[str]:
         """``NCA.Within lib avail n`` over the library's types, by its rules."""
@@ -551,7 +550,7 @@ def test_depths_mirror_the_depth_bounded_closure() -> None:
     for _ in range(300):
         modules = random_library(rng, rng.randint(0, 12), types)
         available = tuple(rng.sample(types, rng.randint(1, 2)))
-        depths = ProducerIndex(modules).depths(available, len(modules))
+        depths = planning_reference.ProducerIndex(modules).depths(available, len(modules))
         assert depths is not None
         for n in range(1, 8):
             expected = {t for t in within(modules, available, n) if elem_type(t) is None}

@@ -17,21 +17,20 @@ through ``planner.gaps.repair`` (``NCA.Repair``), installs what it supplies and
 serves the request through them. Acquired experts are appended, so every route found
 before remains (Theorem 3.3).
 
-A host may also append installed modules between requests. One planner index is kept per
-set of excluded modules, so requests from the same chain reuse the plans found
-for earlier ones. Each is derived from the index of the whole library, keeping
-its results for the modules installed before the first excluded one.
+A host may also append installed modules between requests. One native planner
+serves every chain and keeps the plans found for earlier requests. A route that
+needs only modules installed before the first of a chain serves that chain too.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from nca.abi import Contract, Module, Request, TypeId
-from nca.index import ProducerIndex
-from nca.planner import Plan, plan_stable_indexed
+from nca.planner import Plan, ProducerIndex
 from nca.planner.gaps import Acquire, repair
-from nca.planner.requests import RequestTemplates, bound_route
+from nca.planner.requests import RequestTemplates
 
 
 class Kernel:
@@ -47,7 +46,10 @@ class Kernel:
         input counts and ``priority`` scores valid single-gap candidates.
         ``fuel`` bounds planning depth, separately from runtime execution budgets."""
         self.modules = tuple(modules)
-        self._providers: dict[str, Module | None] | None = None
+        self._library = ProducerIndex(self.modules) if index is None else index
+        self._borrowed = index is not None
+        self._names: Any = None
+        """The kernel's names of the installed modules, given when a request is first planned."""
         self._templates: RequestTemplates | None = None
         self.acquire, self.attempts, self.missing = acquire, attempts, missing
         self.media = media
@@ -56,11 +58,6 @@ class Kernel:
         self.acquired: list[Module] = []
         self.recursive = recursive
         self.requests = 0
-        self._borrowed_index = index is not None
-        self._asked, self._asked_refs = ProducerIndex(), set[str]()
-        """The providers without slots that were asked by name, whose calls need no other module."""
-        self._indexes: dict[frozenset[str], ProducerIndex] = (
-            {} if index is None else {frozenset(): index})
 
     @property
     def templates(self) -> RequestTemplates:
@@ -74,57 +71,32 @@ class Kernel:
         added = tuple(modules)
         if not added:
             return
+        if self._borrowed:
+            # The caller's library stays as it is.
+            self._library, self._borrowed = ProducerIndex(self.modules), False
         self.modules += added
-        if self._borrowed_index:
-            # Detach from the caller's library snapshot before extending our own.
-            self._indexes.pop(frozenset(), None)
-            self._borrowed_index = False
-        for excluded, index in self._indexes.items():
-            for module in added:
-                if module.manifest.module_id not in excluded:
-                    index.append(module)
-        if self._providers is not None:
-            self._index_providers(added)
+        self._library.extend(added)
+        if self._names is not None:
+            self._name(added)
         if self._templates is not None:
             for module in added:
                 self._templates.add(module)
 
-    def _index_providers(self, modules: Sequence[Module]) -> None:
-        if self._providers is None:
-            self._providers = {}
-        for module in modules:
-            ref = module.manifest.ref
-            self._providers[ref] = None if ref in self._providers else module
-
-    def _planning_index(self, excluded: frozenset[str]) -> ProducerIndex:
-        if excluded not in self._indexes:
-            full = self._indexes.get(frozenset())
-            if full is None:
-                full = self._indexes[frozenset()] = ProducerIndex(self.modules)
-            if excluded:
-                self._indexes[excluded] = full.without(
-                    [p for p, m in enumerate(self.modules) if m.manifest.module_id in excluded])
-        return self._indexes[excluded]
+    def _name(self, modules: Sequence[Module]) -> None:
+        manifests = [module.manifest for module in modules]
+        self._library.planner.kernel.name_experts(
+            self._names, [manifest.module_id for manifest in manifests], [manifest.ref for manifest in manifests])
 
     def plan(self, request: Request, chain: tuple[str, ...] = ()) -> Plan | None:
         """Plan with installed manifests, without acquiring or running an expert."""
-        excluded = frozenset() if self.recursive else frozenset(chain)
-        if request.provider is not None:
-            if self._providers is None:
-                self._index_providers(self.modules)
-            selected = self._providers.get(request.provider)
-            if selected is None or selected.manifest.module_id in excluded:
-                return None
-            if selected.manifest.contract.slots:
-                index = self._planning_index(excluded)
-            else:
-                index = self._asked
-                if request.provider not in self._asked_refs:
-                    self._asked_refs.add(request.provider)
-                    index.append(selected)
-            return bound_route(selected, request.types, request.type_id, index, self.fuel)
-        return plan_stable_indexed(self._planning_index(excluded), request.types, request.type_id, self.fuel,
-                                   request.required)
+        planner = self._library.planner
+        if self._names is None:
+            self._names = planner.kernel.expert_names()
+            self._name(self.modules)
+        if self.fuel <= 0 or any(not 0 <= place < len(request.inputs) for place in request.required):
+            return None
+        return planner.resolved(self._names, request.types, request.type_id, self.fuel, request.required,
+                                () if self.recursive else chain, request.provider)
 
     def resolve(self, request: Request, chain: tuple[str, ...]) -> Plan | None:
         self.requests += 1

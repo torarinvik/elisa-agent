@@ -2,6 +2,7 @@ include "../../src/nca/native/planning.elisa.inc"
 include "../../src/nca/native/route_risk.elisa.inc"
 include "../../src/nca/native/inverse.elisa.inc"
 include "../../src/nca/native/choice.elisa.inc"
+include "../../src/nca/native/planner/resolving.elisa.inc"
 include "./planned.elisa.inc"
 
 # Repeated ordinary ports and the slot all charge the same primitive.
@@ -137,15 +138,76 @@ def planned_map() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
         try map_price(&planner) else return 3
     0 if price == 5.0 else 4
 
+# The second plan in a rule's slots runs only for the share `unsure` of the cases, those that the first leaves open.
+handler static SecondWhereUnsure(owner: i64, unsure: f64) for FillingJudge:
+    def share(rules: RuleTable&, search: RouteSearch&, rule: i64, fillings: view[PricedPlan]) -> SlotShare? error[PlannerError]:
+        return null if rule != owner
+        raise PlannerError.Stopped if fillings.len != 2
+        SlotShare{cost: fillings[0].cost + unsure * fillings[1].cost, risk: fillings[1].risk}
+
+# A rule with two slots for a conversion from a to b, which one dear and exact rule and one cheap and rough rule make.
+def slotted(planner: mutable RoutePlanner&) -> Goal error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    # Both slots are called once.
+    calls: f64[8] = [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]
+    costs: f64[3] = [8.0, 1.0, 0.0]
+    try RoutePlans::installed(&planner.state, "a -> b\na -> b\n(a -> b) (a -> b) a -> c"[:], costs[:], calls[:])
+    required: i64[1] = [0]
+    try RoutePlans::requested(&planner.state, "a -> c"[:], 3, required[0:0])
+
+# The plans that no other beats where the second slot runs for the share `unsure` of the cases.
+def weighed(planner: mutable RoutePlanner&, goal: Goal, unsure: f64) -> darray[PricedPlan] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+    rates: f64[3] = [0.0, 0.5, 0.0]
+    excluded: i64[1] = [0]
+    can FillingJudge with SecondWhereUnsure(2, unsure):
+        return try RoutePlans::judged(&planner.state, excluded[0:0], goal, Pricing{length: 1, expected: false, rates: rates[:]})
+
+def judged_slots() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    planner: mutable RoutePlanner = RoutePlans::created(10000, 100)
+    goal: Goal = try slotted(&planner) else return 170
+    _ =
+        # The cheap rule twice, and the cheap one first with the dear one where that is unsure.
+        found: darray[PricedPlan] = try weighed(&planner, goal, 0.25) else return 171
+        return 172 if found.count != 2 or found[0].cost != 1.25 or found[0].risk != 0.5
+        return 173 if found[1].cost != 3.0 or found[1].risk != 0.0
+    catch weighed(&planner, goal, 1.0 / 0.0):
+        endless: 174
+        error failure: 0 if failure == PlannerError.Price else 175
+
+# The plans of `slotted` while the rule called `waiting` waits itself: whoever makes the result, and by the last rule.
+def answers(planner: mutable RoutePlanner&, goal: Goal, waiting: view[u8]) -> i64[2] error[PlannerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    names: mutable ExpertNames = Resolving::unnamed()
+    Resolving::named(&names, "exact"[:], "exact@1"[:]) can Global{Read,Write}
+    Resolving::named(&names, "rough"[:], "rough@1"[:]) can Global{Read,Write}
+    Resolving::named(&names, "owner"[:], "owner@1"[:]) can Global{Read,Write}
+    members: darray[i64] = Resolving::members(&names, waiting)
+    anyone: FoundRoute = try Resolving::resolved(&planner.state, goal, Resolving::nobody(), members[:])
+    owner: FoundRoute = try Resolving::resolved(&planner.state, goal, Resolving::of(&names, "owner@1"[:]), members[:])
+    [anyone.plan, owner.plan]
+
+def resolved_requests() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
+    none: i64[2] =
+        planner: mutable RoutePlanner = RoutePlans::created(10000, 100)
+        goal: Goal = try slotted(&planner) else return 180
+        _ =
+            whole: i64[2] = try (answers(&planner, goal, "nobody"[:]) can Global{Read,Write}) else return 181
+            without: i64[2] = try (answers(&planner, goal, "exact"[:]) can Global{Read,Write}) else return 182
+            # A named expert is called on the inputs in their order, so its plan is one of its own.
+            return 183 if whole[0] < 0 or whole[1] < 0 or whole[0] == whole[1]
+            return 184 if without[0] < 0 or without[1] < 0 or without[0] == whole[0] or without[1] == whole[1]
+        try (answers(&planner, goal, "owner"[:]) can Global{Read,Write}) else return 185
+    0 if none[0] < 0 and none[1] < 0 else 186
+
 def and_then(status: i32, check: fn() -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, Abort.Panic]) -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, Abort.Panic]:
     check() if status == 0 else status
 
-def main() -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, Abort.Panic]:
-    (planned_map()
+def main() -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
+    status: i32 = (planned_map()
         .and_then(bucket_order)
         .and_then(assignment_order)
         .and_then(route_charges)
         .and_then(stochastic_fit)
         .and_then(rare_goal_evidence)
         .and_then(labeled_goal_evidence)
-        .and_then(believed_choice))
+        .and_then(believed_choice)
+        .and_then(judged_slots))
+    status if status != 0 else (resolved_requests() can Global{Read,Write})

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from nca.abi import Module
-from nca.index import ProducerIndex
+from nca.planner import ProducerIndex
 
 
 class Registry:

@@ -6,12 +6,16 @@ reads all plans back. Setup checks every request against the independent referen
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from nca.abi import Calls, Contract, Manifest, Module
-from nca.index import ProducerIndex
-from nca.planner import _shallow, plan_batch
+from nca.planner import plan_batch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from reference import planning_reference  # noqa: E402
 
 
 @dataclass
@@ -48,10 +52,8 @@ BATCH = 64
 def batched() -> Callable[[], int]:
     """Answer a batch of requests over changing givens in one call and read every plan."""
     modules = library()
-    index = ProducerIndex(modules)
     requests = [REQUESTS[item % len(REQUESTS)] for item in range(BATCH)]
-    expected = [_shallow(index, len(modules), available, goal, FUEL, frozenset())
-                for available, goal in requests]
+    expected = [planning_reference.plan(modules, available, goal, FUEL) for available, goal in requests]
     if list(plan_batch(modules, requests, fuel=FUEL)) != expected:
         raise RuntimeError("the batch disagrees with the reference search")
 

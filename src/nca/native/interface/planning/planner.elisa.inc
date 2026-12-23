@@ -84,6 +84,7 @@ module PlannerInterface:
                 PlannerError.Unknown: 103
                 PlannerError.Price: 104
                 PlannerError.Unsupported: 105
+                PlannerError.Stopped: 309
 
         def at(handle: uintptr) -> mutable RoutePlanner& can[Unsafe.PointerCast]:
             requires handle != 0

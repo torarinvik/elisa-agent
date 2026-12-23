@@ -46,7 +46,7 @@ module Witnesses:
         # Adds a plan to the rows.
         def add(state: PlannerState&, plan: i64, rows: mutable WordRows&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             wanted: i64[1] = [plan]
-            for place, node in RoutePlans::parts(&state.rules, &state.search.plans, wanted[:]).enumerate() |rows, places: NumberMap = NumberMaps::empty()|:
+            for place, node in PlanNodes::parts(&state.rules, &state.search.plans, wanted[:]).enumerate() |rows, places: NumberMap = NumberMaps::empty()|:
                 try write(state, WordTables::entry(&state.search.plans.nodes, node), &places, &rows.words)
                 NumberMaps::put(&places, node, place.i64())
 

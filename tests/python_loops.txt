@@ -35,8 +35,8 @@
 1 4 src/nca/exploring/wondering.py
 4 9 src/nca/exploring/worth.py
 11 19 src/nca/granularity.py
-81 295 src/nca/index.py
-6 44 src/nca/kernel.py
+3 8 src/nca/index.py
+6 37 src/nca/kernel.py
 23 159 src/nca/ladder/__init__.py
 7 19 src/nca/ladder/attestations.py
 7 78 src/nca/ladder/budgets.py
@@ -111,9 +111,9 @@
 20 91 src/nca/objects/__init__.py
 4 16 src/nca/objects/loaders.py
 25 122 src/nca/objects/store.py
-36 119 src/nca/optimize.py
+6 17 src/nca/optimize.py
 25 124 src/nca/packages.py
-57 286 src/nca/planner/__init__.py
+2 8 src/nca/planner/__init__.py
 2 19 src/nca/planner/agency.py
 10 50 src/nca/planner/branching.py
 10 60 src/nca/planner/foretelling.py
@@ -122,8 +122,8 @@
 14 50 src/nca/planner/horizon.py
 4 75 src/nca/planner/inverse.py
 6 13 src/nca/planner/looking.py
-16 80 src/nca/planner/requests.py
-25 95 src/nca/planner/route_planner.py
+5 15 src/nca/planner/requests.py
+26 100 src/nca/planner/route_planner.py
 15 72 src/nca/planner/terms.py
 6 40 src/nca/planner/wanting.py
 36 277 src/nca/prefix/__init__.py
@@ -166,4 +166,4 @@
 2 7 src/nca/shares.py
 2 23 src/nca/thinking.py
 2 14 src/nca/value_codec.py
-3 28 src/nca/workspace.py
+1 11 src/nca/workspace.py

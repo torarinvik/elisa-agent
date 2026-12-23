@@ -1,6 +1,4 @@
-import os
 import random
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import cast
 
@@ -8,9 +6,10 @@ import pytest
 
 from nca import native
 from nca.abi import Calls, Contract, Manifest, TypeId, elem_type, seq_type
-from nca.optimize import _reference_min, _reference_pareto, cheapest_within, Option, plan_min, plan_pareto, slot_calls
-from nca.planner import Apply, elem_candidates, Given, Map, plan, RoutePlanner, RouteRequests
+from nca.optimize import cheapest_within, Option, plan_min, plan_pareto, slot_calls
+from nca.planner import Apply, Given, Map, plan, RoutePlanner, RouteRequests, UnsupportedContract
 from nca.router import infer
+from reference import planning_reference, pricing_reference
 
 
 @dataclass
@@ -55,7 +54,7 @@ def all_plans(modules: list[Stub], avail: tuple[TypeId, ...], t: TypeId, n: int,
         combine(0, [])
     element_goal = elem_type(t)
     if element_goal is not None:
-        for a in elem_candidates(modules, avail):
+        for a in planning_reference.elem_candidates(modules, avail):
             for body in all_plans(modules, (a,), element_goal, n - 1, length, errors, expected):
                 for source in all_plans(modules, avail, seq_type(a), n - 1, length, errors,
                                         expected):
@@ -200,9 +199,7 @@ def test_equal_prices_deep_routes_and_rounding() -> None:
     modules = [cycle, constant, huge, join, direct]
     for fuel in range(7):
         for goal in ("a", "b", "c"):
-            assert plan_min(modules, (), goal, 0, fuel) == _reference_min(modules, (), goal, 0, fuel)
-    if os.getenv("NCA_NATIVE") == "0":
-        return
+            assert plan_min(modules, (), goal, 0, fuel) == pricing_reference.plan_min(modules, (), goal, 0, fuel)
     deep = plan_min(modules, (), "a", 0, fuel=1500)
     assert deep is not None
     node = deep[0]
@@ -231,7 +228,7 @@ def test_prices_with_required_positions_match_the_reference(monkeypatch: pytest.
         for request, ((_, goal), places) in enumerate(zip(requests, required)):
             for query, length in enumerate((0, 3)):
                 found = [option[:2] for option in prices.options(request, query)]
-                reference = _reference_min(modules, available, goal, length, 4, expected, places)
+                reference = pricing_reference.plan_min(modules, available, goal, length, 4, expected, places)
                 assert found == ([] if reference is None else [reference])
                 assert all(places <= terms.uses(route, available) for route, _ in found)
     terms._assignment_table.cache_clear()
@@ -268,20 +265,59 @@ def test_plans_worth_their_cost_keep_their_order_at_equal_prices() -> None:
         return rates.get(module.manifest.ref, 0.)
 
     for length in (2, 3):
-        options = _reference_pareto(modules, ("a", "a"), "c", length, rate, 3, required=frozenset({0, 1}))
+        options = pricing_reference.plan_pareto(modules, ("a", "a"), "c", length, rate, 3, required=frozenset({0, 1}))
         assert len(options) > 3
         assert plan_pareto(modules, ("a", "a"), "c", length, rate, 3, required=frozenset({0, 1})) == options
 
 
-def test_custom_assessment_is_never_silently_treated_as_additive() -> None:
-    class Custom(Stub):
-        def assess(self, fillings: tuple[Option, ...]) -> tuple[float, float]:
-            return 3., .5
+@dataclass
+class Judged(Stub):
+    """An expert that says itself what its slots come to: the second runs only where the first is unsure."""
 
-    module = Custom(Manifest("custom", "1", Contract((), "a"), cost=1.))
-    with (nullcontext() if os.getenv("NCA_NATIVE") == "0"
-          else pytest.warns(RuntimeWarning, match="Python search")):
-        assert plan_pareto([module], (), "a", 2, {}) == [Option(Apply(module, ()), 4., .5)]
+    share: float = 0.
+    asked: int = 0
+
+    def assess(self, fillings: tuple[Option, ...]) -> tuple[float, float]:
+        self.asked += 1
+        if not fillings:
+            return 3., self.share
+        first, *others = fillings
+        return (first.cost + self.share * sum(option.cost for option in others),
+                max([first.error * self.share, *(option.error for option in others)]))
+
+
+def test_an_expert_may_say_what_its_slots_come_to() -> None:
+    module = Judged(Manifest("custom", "1", Contract((), "a"), cost=1.), .5)
+    assert plan_pareto([module], (), "a", 2, {}) == [Option(Apply(module, ()), 4., .5)]
+    # The cheapest plan alone goes by the calls that a manifest declares.
+    assert plan_min([module], (), "a", 2) == (Apply(module, ()), 1.)
+    rng, through, asked = random.Random(29), 0, 0
+    for _ in range(1000):
+        modules = [Judged(m.manifest, rng.random()) if m.manifest.contract.slots and rng.random() < .8 else m
+                   for m in higher_order_library(rng)]
+        errors = {m.manifest.ref: rng.choice((0., .05, .1, .3)) for m in modules}
+        goal, length, expected = rng.choice("abcd"), rng.choice((1, 3)), rng.random() < .5
+        found = plan_pareto(modules, ("a",), goal, length, errors, 4, expected)
+        asked += sum(m.asked for m in modules if isinstance(m, Judged))
+        assert found == pricing_reference.plan_pareto(modules, ("a",), goal, length, errors, 4, expected)
+        through += sum(isinstance(option.plan, Apply) and isinstance(option.plan.module, Judged) for option in found)
+    assert through > 40 and asked > 150
+
+
+def test_what_goes_wrong_in_an_assessment_reaches_the_caller() -> None:
+    class Failing(Stub):
+        def assess(self, fillings: tuple[Option, ...]) -> tuple[float, float]:
+            raise LookupError("no calibration")
+
+    class Endless(Stub):
+        def assess(self, fillings: tuple[Option, ...]) -> tuple[float, float]:
+            return float("inf"), 0.
+
+    manifest = Manifest("custom", "1", Contract((), "a"))
+    with pytest.raises(LookupError, match="no calibration"):
+        plan_pareto([Failing(manifest)], (), "a", 2, {})
+    with pytest.raises(UnsupportedContract, match="a price"):
+        plan_pareto([Endless(manifest)], (), "a", 2, {})
 
 
 def test_prices_follow_a_slot_charge_that_changes() -> None:
