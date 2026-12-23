@@ -31,18 +31,19 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | **Learn** | | | |
 | Square-root ridge learner: train, predict, score, save, resume | Native | yes | `make test-library` |
 | Kalman filters, beliefs, particles, noise, calibration, change detection, least squares | Native; the Python classes keep their own state and call kernels | yes | `make test-library` |
-| Mixtures and teams of experts with a router | Native; the Python classes keep their own loop | yes | `make test-library`, `make test-native-experts` |
+| Mixtures and teams of experts with a router | Native; Python steps single experts and runs fits of your own layers | yes | `make test-library`, `make test-native-experts` |
 | Objectives, row training, matrices | Native for Elisa programs; kernels from Python | no | `make test-native-objectives`, `test-native-rows`, `test-native-matrices` |
 | Dense networks and populations of them on the CPU: train, fit in many passes with callbacks, scores and checkpoints, predict, score, save, resume | Native | yes | `make test-library` |
 | Learned feedback and time constants, plasticity, learning-rate scales on the CPU | Native | yes | `make test-library` |
 | Block and Gauss–Newton training on the CPU and Metal | Native; the loops of `MultilayerGLE` and `GLEPopulation` on a GPU are Python | yes | `make test-library` |
 | The same on CUDA and ROCm | Written, never run | yes | none |
-| Policies: actor and critic for many environments or one, critics of all outcomes, learning from whole rollouts | Native; on a GPU, Python runs the loop | yes | `make test-library` |
-| Predictions of what follows, contexts, corrections, goals, world models, plans and searches | Native; Python holds the loop of contingent plans and of the predictors on a GPU | yes | `make test-library` |
+| Policies: actor and critic for many environments or one, critics of all outcomes, learning from whole rollouts | Native, rollouts also on Metal | yes | `make test-library` |
+| Predictions of what follows, contexts, corrections, goals, world models, plans and searches | Native; Python runs predictors on a GPU and plans that score with a function of the caller | yes | `make test-library` |
 | Exploration: bandits, curiosity, progress | Native | yes | `make test-library` |
 | Learning-rate schedules | Native | yes | `make test-library` |
 | Metrics, held-out scores, choosing samples, drawing weights | Native | yes | `make test-library` |
-| Data sets, tables, fitting histories | Python | no | `make test` |
+| Tables from CSV files, labels, files | Native | yes | `make test-library` |
+| Data sets, fitting histories | Python | no | `make test` |
 | **Distributed** | | | |
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
 | Ridge fits on many processes: retry, cancel, resume, merge | Native | yes | `make test-native` |
@@ -65,12 +66,12 @@ Learn does not need Distributed. Distributed's ridge trainer compiles against Le
 | No Python needed at run time | Met by the *Native* rows only. |
 | No algorithm or lasting state held by Python | Open: every *Kernel* and *Python* row. |
 | Agent's event loop without Python in each turn | Met from C and Elisa, and for the conversation's reasoner, learner and driver. |
-| Learn trains, infers, scores, saves and resumes natively | Met for ridge models, dense networks, policies, predictors, exploration, estimation and experts on the CPU and, for networks trained in blocks, on Metal. Open for policies and predictors on a GPU, and for objectives, which have no C functions. |
+| Learn trains, infers, scores, saves and resumes natively | Met for ridge models, dense networks, policies, predictors, exploration, estimation and experts on the CPU and, for networks trained in blocks, on Metal. Open for predictors and single steps of policies on a GPU, and for objectives, which have no C functions. CUDA and ROCm are built and have never run. |
 | Distributed recovers from lost workers natively | Met for ridge models on one machine. A network's group stops when it loses a process, and resumes from a checkpoint. Tested with up to 8 containers that have an address each, and on Windows 11 in a virtual machine, not with separate computers. |
 | Versioned C interface with a generated header | Met for the rows marked *yes*. `elisa_agent_abi_version`, `elisa_learn_abi_version` and `elisa_distributed_abi_version` change when a caller would break. `tests/test_published_interface.py` in each project fails when a published function or struct is lost or changed. |
 | Ownership, borrowed buffers, cancelling, errors, threads and teardown are defined | Met: the comment that opens `src/nca/native/interface/elisa_agent.elisa`, Learn's `src/interface/elisa_learn.elisa` and Distributed's `src/native/group.elisa` is the contract. |
 | No memory is lost, or touched outside a caller's arrays | Met on macOS as far as it is watched: the C callers of all three end without a leak under `leaks --atExit`, and without a fault with `DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib`, which ends every array from `malloc` at unreadable memory, give or take 15 bytes. Most of the Agent's callers keep their arrays on the stack, where nothing watches. |
-| Thin bindings with type information | Met by the Agent, whose functions all state their types. Partly by Learn, where a stub types the package's own names. Open for Distributed. |
+| Thin bindings with type information | Met by the Agent and Distributed, whose functions all state their types. Partly by Learn, where a stub types the package's own names. |
 | Python programs keep working | Met: every public Python name of 11 December 2026, before the move to Elisa, can still be imported. See [below](#moving-a-program-off-python). |
 | The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, for dense networks, whose weights and losses agree bit for bit, and for reading a store written from C. |
 | Python at most 10% of CPU in each sustained workload | Met where one call carries much work, missed where it carries little; see [below](#pythons-share). |
