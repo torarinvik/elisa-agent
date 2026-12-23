@@ -1,0 +1,186 @@
+"""
+Results of experts without effects, kept to be used again (THEORY §28.5, §32.3). Such an expert is a function of its inputs, so
+what it gave for some bytes is what it gives for them again. An expert is known here by its content, for instance the digest of
+its library: two that answer differently must not share an identity.
+
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{bytes: 1000000})
+    match ResultCaches::find(&cache, identity, inputs[:]):
+        ResultFound.Kept(result): ResultCaches::bytes(&cache, result)
+        ...
+
+Whether an expert is a function is checked where a result is used again, at a rate of the program's choice: it asks the expert
+anew and says with `compared` whether the answers agree. An expert whose answers differ is refuted: its results are given up, and
+none of it is kept again.
+"""
+include "./internal/results.elisa"
+
+struct ResultTerms:
+    # The most results and the most bytes of them that are kept, the ones used last. Null is no limit.
+    entries: i64? = null
+    bytes: i64? = null
+    # The share of results used again that are checked, from 0 to 1.
+    check_rate: f64 = 0.0
+    seed: u64 = 0
+
+# A result that is kept, until the cache next keeps or refutes something.
+struct ResultNumber:
+    number: i64
+
+enum ResultFound:
+    None
+    Kept(result: ResultNumber)
+    # This one is to be compared with a fresh answer.
+    Check(result: ResultNumber)
+
+# What is known of an expert whose results were kept, checked or refuted.
+struct ResultChecks:
+    identity: darray[u8]
+    checked: i64
+    mismatches: i64
+    refuted: bool
+
+error ResultError:
+    # A limit below nought, or a rate that is not from 0 to 1.
+    Terms
+
+struct ResultCache:
+    memory: owned region
+    kept: mutable KeptResults @memory
+    shelf: mutable ResultShelf @memory
+    most: i64?
+
+module ResultCaches:
+    public:
+        def opened(terms: ResultTerms) -> ResultCache error[ResultError] can[Memory.Allocate]:
+            raise ResultError.Terms if (get terms.entries else 0) < 0 or (get terms.bytes else 0) < 0 or not (terms.check_rate >= 0.0 and terms.check_rate <= 1.0)
+            region memory(4096)
+            ResultCache{memory: move memory, kept: ResultKeeping::opened(get terms.entries else -1, terms.check_rate, terms.seed), shelf: ResultShelves::empty(), most: terms.bytes}
+
+        # What an expert gave for these inputs, which is then the result used last.
+        def find(cache: mutable ResultCache&, identity: view[u8], inputs: view[view[u8]]) -> ResultFound can[Memory.Allocate, Abort.Panic]:
+            place: i64 = |cache|
+                key: u8[32] = key_of(inputs)
+                ResultKeeping::looked_up(&cache.kept, identity, key[:])
+            if place < 0:
+                ResultFound.None
+            elif ResultKeeping::sampled(&cache.kept):
+                ResultFound.Check(ResultNumber{number: place})
+            else:
+                ResultFound.Kept(ResultNumber{number: place})
+
+        def bytes[@storage](cache: ResultCache& @storage, result: ResultNumber) -> view[u8] @storage can[Abort.Panic]:
+            ResultShelves::bytes(&cache.shelf, result.number)
+
+        # How sure the expert was of a result.
+        def confidence(cache: ResultCache&, result: ResultNumber) -> f64 can[Abort.Panic]:
+            ResultShelves::confidence(&cache.shelf, result.number)
+
+        # Keeps what an expert gave, unless it is refuted or the result alone takes more bytes than all may.
+        def keep(cache: mutable ResultCache&, identity: view[u8], inputs: view[view[u8]], bytes: view[u8], confidence: f64 = 1.0) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            key: u8[32] = key_of(inputs)
+            shelved(cache, identity, key[:], bytes, confidence) can Global{Read,Write}
+
+        # Says whether a fresh answer was the same as the one kept. If not, the expert is refuted.
+        def compared(cache: mutable ResultCache&, identity: view[u8], alike: bool) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            ResultKeeping::checked(&cache.kept, identity, alike) can Global{Read,Write}
+            let_go(cache)
+
+        # Gives up what is kept of an expert, and keeps nothing of it from now on.
+        def refute(cache: mutable ResultCache&, identity: view[u8]) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            ResultKeeping::refuted(&cache.kept, identity) can Global{Read,Write}
+            let_go(cache)
+
+        def refutes(cache: ResultCache&, identity: view[u8]) -> bool can[Abort.Panic]:
+            ResultKeeping::is_refuted(&cache.kept, identity)
+
+        # How many results are kept, and how many bytes they take.
+        def size(cache: ResultCache&) -> (results: i64, bytes: i64):
+            (ResultKeeping::count(&cache.kept), cache.shelf.kept)
+
+        # How often a result was found, was not, and was kept.
+        def counts(cache: ResultCache&) -> ResultCounts:
+            cache.kept.counts
+
+        def checks(cache: ResultCache&) -> darray[ResultChecks] can[Memory.Allocate, Abort.Panic]:
+            for place, known in cache.kept.checks.enumerate() |found: darray[ResultChecks] = []| -> found:
+                found.push(ResultChecks{identity: Places::name(&cache.kept.experts, place.i64()).clone(), checked: known.checked, mismatches: known.mismatches, refuted: known.refuted})
+
+        # The results and what is known of the experts, as bytes.
+        def saved(cache: ResultCache&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            experts: darray[u8] =
+                for known in checks(cache) |body: darray[u8] = LearnerBytes::with_number(LearnerBytes::with_number([], Version), cache.kept.checks.count.i64())| -> body:
+                    body <- LearnerBytes::with_flags(body, known.identity[:])
+                    body <- LearnerBytes::with_number(LearnerBytes::with_number(LearnerBytes::with_number(body, known.checked), known.mismatches), LearnerBytes::flag(known.refuted))
+            places: darray[i64] = UseOrders::listed(&cache.kept.uses)
+            for place in places |body: darray[u8] = LearnerBytes::with_number(experts, places.count.i64())| -> LearnerBytes::sealed(body):
+                body <- LearnerBytes::with_number(body, cache.kept.owners[place])
+                # The name of a result is its expert's place and then its key.
+                body <- LearnerBytes::with_flags(body, Places::name(&cache.kept.names, place)[8:])
+                body <- LearnerBytes::with_number(body, learner_number_bits(confidence(cache, ResultNumber{number: place})).i64())
+                body <- LearnerBytes::with_flags(body, bytes(cache, ResultNumber{number: place}))
+
+        # Takes in what such bytes hold, for a cache that has nothing yet. Where its terms leave less room than all results
+        # take, the ones used last stay.
+        def resumed(cache: mutable ResultCache&, image: view[u8]) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            requires ResultKeeping::count(&cache.kept) == 0 and cache.kept.checks.count == 0
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            _ = |cache|
+                body: view[u8] = LearnerBytes::body(image)
+                place: mutable usize = 0
+                raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(body, &place)) != Version
+                identities: darray[darray[u8]] = |cache, place|
+                    try (experts_resumed(cache, body, &place) can Global{Read,Write})
+                for _ in 0..<try LearnerBytes::number_at(body, &place) |cache, place|:
+                    try (result_resumed(cache, identities[:], body, &place) can Global{Read,Write})
+                raise SavedLearnerError.Damaged if place != body.len
+
+    private:
+        const Version: i64 = 1
+
+        # The digest of the inputs, each behind its length.
+        def key_of(inputs: view[view[u8]]) -> u8[32] can[Memory.Allocate, Abort.Panic]:
+            spelled: darray[u8] =
+                for input in inputs |spelled: darray[u8] = []| -> spelled:
+                    spelled <- LearnerBytes::with_flags(spelled, input)
+            Sha256::digest(spelled[:])
+
+        def shelved(cache: mutable ResultCache&, identity: view[u8], key: view[u8], bytes: view[u8], confidence: f64) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            return if (get cache.most else bytes.len.i64()) < bytes.len.i64()
+            place: i64 = ResultKeeping::stored(&cache.kept, identity, key) can Global{Read,Write}
+            gone: darray[i64] = left(cache)
+            return if place < 0 or (any given_up in gone where given_up == place)
+            if place < cache.shelf.results.count.i64():
+                ResultShelves::left(&cache.shelf, place)
+            ResultShelves::put(&cache.shelf, place, bytes, confidence)
+            while (get cache.most else cache.shelf.kept) < cache.shelf.kept |cache|:
+                ResultKeeping::oldest_left(&cache.kept) can Global{Read,Write}
+                let_go(cache)
+
+        # Lets go of the bytes of all results given up, and says which places those had.
+        def left(cache: mutable ResultCache&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            places: darray[i64] = ResultKeeping::let_go(&cache.kept)
+            for place in places |cache|:
+                if place < cache.shelf.results.count.i64():
+                    ResultShelves::left(&cache.shelf, place)
+            places
+
+        def let_go(cache: mutable ResultCache&) -> void can[Memory.Allocate, Abort.Panic]:
+            _ = left(cache)
+
+        def experts_resumed(cache: mutable ResultCache&, body: view[u8], place: mutable usize&) -> darray[darray[u8]] error[SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            for _ in 0..<try LearnerBytes::number_at(body, place) |cache, place, identities: darray[darray[u8]] = []| -> identities:
+                identity: darray[u8] = try LearnerBytes::flags_at(body, place)
+                checked: i64 = try LearnerBytes::number_at(body, place)
+                mismatches: i64 = try LearnerBytes::number_at(body, place)
+                refuted: bool = (try LearnerBytes::number_at(body, place)) != 0
+                raise SavedLearnerError.Damaged if checked < mismatches or mismatches < 0
+                ResultKeeping::known(&cache.kept, identity[:], ExpertChecks{checked: checked, mismatches: mismatches, refuted: refuted}) can Global{Read,Write}
+                identities.push(identity)
+
+        def result_resumed(cache: mutable ResultCache&, identities: view[darray[u8]], body: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            owner: i64 = try LearnerBytes::number_at(body, place)
+            key: darray[u8] = try LearnerBytes::flags_at(body, place)
+            confidence: f64 = learner_number((try LearnerBytes::number_at(body, place)).u64())
+            bytes: darray[u8] = try LearnerBytes::flags_at(body, place)
+            raise SavedLearnerError.Damaged if owner < 0 or owner >= identities.len.i64() or key.count != 32
+            shelved(cache, identities[owner][:], key[:], bytes[:], confidence) can Global{Read,Write}

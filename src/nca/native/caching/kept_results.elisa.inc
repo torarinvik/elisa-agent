@@ -131,6 +131,16 @@ module ResultKeeping:
             owner: i64 = Places::of(&kept.experts, expert)
             owner >= 0 and kept.checks[owner].refuted
 
+        # Gives up the result used longest ago, of which there is one.
+        def oldest_left(kept: mutable KeptResults&) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            requires count(kept) > 0
+            given_up(kept, kept.uses.oldest) can Global{Read,Write}
+
+        # Takes in what is known of an expert that was not met yet.
+        def known(kept: mutable KeptResults&, expert: view[u8], checks: ExpertChecks) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            place: i64 = expert_place(kept, expert) can Global{Read,Write}
+            kept.checks[place] <- checks
+
         # The places given up since the last call, whose results the host lets go.
         def let_go(kept: mutable KeptResults&) -> darray[i64] can[Memory.Allocate]:
             places: darray[i64] = kept.dropped.clone()

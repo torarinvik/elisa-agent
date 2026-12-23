@@ -1,0 +1,6 @@
+"""
+Not an interface: how a `ResultCache` keeps its results.
+"""
+include "../../learning/learner_bytes.elisa.inc"
+include "../../caching/kept_results.elisa.inc"
+include "../../caching/result_shelf.elisa.inc"
