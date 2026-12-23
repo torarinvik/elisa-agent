@@ -1,11 +1,14 @@
 """Differential evidence for explicitly declared product hypothesis families."""
 
-from itertools import product
+from array import array
+from itertools import accumulate, chain, product
+from math import prod
+from random import Random
 
 import pytest
 
 from nca.learning.product_version_space import ProductVersionSpace
-from nca.learning.version_space import VersionSpace
+from nca.learning.version_space import Families, VersionSpace
 from nca.runtime import BudgetExceeded, UnresolvedRequest
 
 
@@ -111,3 +114,23 @@ def test_lazy_joint_view_preserves_order_indexing_and_unbounded_count() -> None:
     assert sliced[0](values) == sliced[-1](values) == ('p',) * 32
     with pytest.raises(OverflowError):
         len(large.hypotheses)
+
+
+def test_products_of_parts_are_numbered_as_nested_loops_visit_them() -> None:
+    drawn = Random(5)
+    for _ in range(300):
+        factors = [[lambda _, part=(family, part): part for part in range(drawn.randint(1, 5))]
+                   for family in range(drawn.randint(0, 4))]
+        families = Families(tuple(chain.from_iterable(factors)), array("q", accumulate(map(len, factors))))
+        every = list(product(*factors))
+        assert families.products == len(every)
+        assert [families.product(number) for number in range(len(every))] == every
+    sizes = [drawn.randint(1, 300) for _ in range(40)]
+    wide = Families(tuple(range(sum(sizes))), array("q", accumulate(sizes)))
+    assert wide.products == prod(sizes) > 1 << 64
+    for number in (0, 255, 256, 1 << 64, prod(sizes) - 1, *(drawn.randrange(prod(sizes)) for _ in range(300))):
+        told, left = wide.product(number), number
+        for size, part, end in reversed(list(zip(sizes, told, wide.ends, strict=True))):
+            left, place = divmod(left, size)
+            assert part == end - size + place
+        assert left == 0

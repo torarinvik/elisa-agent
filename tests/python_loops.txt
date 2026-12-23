@@ -56,7 +56,7 @@
 1 6 src/nca/learning/numeric.py
 5 30 src/nca/learning/passing.py
 3 24 src/nca/learning/portfolio.py
-7 23 src/nca/learning/product_version_space.py
+4 17 src/nca/learning/product_version_space.py
 16 88 src/nca/learning/projections.py
 34 101 src/nca/learning/references/apprentice.py
 2 5 src/nca/learning/references/discovery.py
@@ -78,7 +78,7 @@
 11 45 src/nca/learning/retention/tree_objects.py
 2 25 src/nca/learning/rounds.py
 13 46 src/nca/learning/signs.py
-5 25 src/nca/learning/state_machine.py
+4 15 src/nca/learning/state_machine.py
 18 62 src/nca/learning/takeover.py
 3 22 src/nca/learning/version_space.py
 13 14 src/nca/learning/wholes.py
