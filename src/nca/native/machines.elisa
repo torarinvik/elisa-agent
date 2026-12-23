@@ -1,0 +1,13 @@
+include "./learning/machine_composition.elisa.inc"
+
+# A machine right on every sequence paid for and wrong on those refused (MachineComposition): 1, then the state, the
+# symbol and the target of each move, or 0 where none was found.
+def composed(symbols: view[i64], ends: view[i64], answers: view[i64], refused_symbols: view[i64], refused_ends: view[i64], refused_answers: view[i64], states: i64, budget: i64) -> darray[i64] error[MachineError] can[Memory.Allocate, Abort.Panic]:
+    moves: darray[MachineMove] = get (try MachineComposition::composed(AnsweredWords{symbols: symbols, ends: ends, answers: answers}, AnsweredWords{symbols: refused_symbols, ends: refused_ends, answers: refused_answers}, states, budget)) else return [0]
+    for move_made in moves |laid: darray[i64] = [1]| -> laid:
+        laid.push(move_made.state)
+        laid.push(move_made.symbol)
+        laid.push(move_made.target)
+
+export pymodule machines:
+    fn composed

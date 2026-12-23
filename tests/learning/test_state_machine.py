@@ -1,7 +1,9 @@
+from collections.abc import Hashable
 from itertools import product
 from random import Random
 
 import pytest
+from learner_references import reference_composed
 
 from nca.abi import Contract
 from nca.learning.state_machine import (DifferenceLearner, MachineExpert, MachineLearner, SummingExpert, Word,
@@ -163,3 +165,35 @@ def test_no_machine_is_composed_where_a_longer_sequence_takes_answers_apart() ->
     paid = [(word, side(word)) for length in (1, 2, 3) for word in product((1, -1), repeat=length)]
     assert composed(paid) is None
     assert composed([(("turn",), "odd"), (("keep",), "even"), (("turn", "turn"), "even")], budget=1) is None
+
+
+@pytest.mark.parametrize("seed", range(150))
+def test_composing_finds_the_machine_the_reference_finds(seed: int) -> None:
+    """Random targets, some answers wrong, some refused and small budgets: the same moves in the same order, or none."""
+    rng = Random(seed)
+    symbols: list[Hashable] = rng.choice([["a", "b"], [0, 1, 2], [None, ("a", 1), "b", 2.5]])
+    answers = "pqrst"[:rng.randrange(1, 6)]
+    move = {(state, symbol): rng.choice(answers) for state in ("", *answers) for symbol in symbols}
+
+    def answer(word: Word) -> str:
+        state = ""
+        for symbol in word:
+            state = move[state, symbol]
+        return state or "q"
+
+    def words(count: int, longest: int) -> list[Word]:
+        return [tuple(rng.choice(symbols) for _ in range(rng.randint(0, longest))) for _ in range(count)]
+
+    paid = [(word, answer(word) if rng.random() < 0.98 else "s") for word in words(rng.randrange(20), 6)]
+    refused = [(word, name) for word in words(rng.randrange(4), 4) for name in answers if name != answer(word)]
+    budget = rng.choice([0, 1, 7, 20000])
+    found, expected = composed(paid, refused, budget=budget), reference_composed(paid, refused, budget=budget)
+    assert found == expected
+    if found is not None and expected is not None:
+        assert list(found.transitions) == list(expected.transitions)
+
+
+def test_a_long_sequence_is_composed() -> None:
+    word = tuple(range(3000))
+    machine = composed([(word, "end"), (word[:-1], "before")], budget=10**6)
+    assert machine is not None and machine.run(word) == "end" and machine.run(word[:-1]) == "before"

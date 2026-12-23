@@ -22,9 +22,11 @@ sequences and must still pass independent fresh cases.
 
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import accumulate, batched, chain
 from random import Random
 from typing import Any
 
+from nca import native
 from nca.abi import Contract, Manifest, Module
 
 Word = tuple[Hashable, ...]
@@ -60,49 +62,21 @@ def composed(paid: Sequence[tuple[Word, Any]], refused: Sequence[tuple[Word, Any
     Returns nothing where no such machine fits, as for answers a longer sequence can take apart again
     (``NCA.side_of_a_sum_is_not_carried``), or where ``budget`` tables are tried without one fitting.
     """
-    answers = list(dict.fromkeys(answer for _, answer in paid))
-    state = {answer: index + 1 for index, answer in enumerate(answers)}
-    cases = sorted(((tuple(word), state[answer]) for word, answer in paid), key=lambda case: len(case[0]))
-    barred = [(tuple(word), state[answer]) for word, answer in refused if answer in state]
-    table: dict[tuple[int, Hashable], int] = {}
-    left = [budget]
+    kernel = native.load("machines")
+    if kernel is None:
+        raise RuntimeError("composing a machine requires the compiled machines extension")
+    codes: dict[Hashable, int] = {}
+    states = {answer: index for index, answer in enumerate(dict.fromkeys(answer for _, answer in paid), 1)}
 
-    def open_move() -> tuple[tuple[int, Hashable], list[int]] | bool:
-        for word, answer in cases:
-            current = 0
-            for place, symbol in enumerate(word):
-                if (current, symbol) not in table:
-                    last = place == len(word) - 1
-                    return (current, symbol), [answer] if last else sorted(state.values(), key=lambda s: s != current)
-                current = table[current, symbol]
-            if current != answer:
-                return False
-        for word, answer in barred:
-            current = 0
-            for symbol in word:
-                current = table.get((current, symbol), -1)
-                if current < 0:
-                    break
-            if current == answer:
-                return False
-        return True
+    def laid(cases: Sequence[tuple[Word, Any]]) -> tuple[list[int], list[int], list[int]]:
+        """The sequences end to end as numbers, where each ends and the state it ends in."""
+        words = [[codes.setdefault(symbol, len(codes)) for symbol in word] for word, _ in cases]
+        return list(chain.from_iterable(words)), list(accumulate(map(len, words))), [states[answer] for _, answer in cases]
 
-    def fits() -> bool:
-        left[0] -= 1
-        if left[0] < 0:
-            return False
-        met = open_move()
-        if isinstance(met, bool):
-            return met
-        key, moves = met
-        for move in moves:
-            table[key] = move
-            if fits():
-                return True
-            del table[key]
-        return False
-
-    return Machine(dict(table), (None, *answers)) if fits() else None
+    found, *moves = kernel.composed(*laid(paid), *laid([case for case in refused if case[1] in states]), len(states), budget)
+    symbols = list(codes)
+    return Machine({(state, symbols[symbol]): target for state, symbol, target in batched(moves, 3, strict=True)},
+                   (None, *states)) if found else None
 
 
 class _Exhausted(Exception):

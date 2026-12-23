@@ -72,7 +72,7 @@
 11 45 src/nca/learning/retention/tree_objects.py
 4 41 src/nca/learning/rounds.py
 99 310 src/nca/learning/signs.py
-36 175 src/nca/learning/state_machine.py
+34 146 src/nca/learning/state_machine.py
 35 187 src/nca/learning/takeover.py
 8 31 src/nca/learning/vector.py
 10 69 src/nca/learning/version_space.py

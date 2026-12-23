@@ -31,7 +31,7 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer packages learner inquiry programs agent plans follow goals planner)
+PROGRAMS := $(addprefix $(BUILD)/,consumer packages learner inquiry machine programs agent plans follow goals planner)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -61,6 +61,7 @@ test: library $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/packages" "$(BUILD)/installed"
 	"$(BUILD)/programs" "$(BUILD)/experts/ports.so"
 	"$(BUILD)/inquiry" "$(BUILD)/experts/inquiry_world.so"
+	"$(BUILD)/machine"
 	"$(BUILD)/learner" "$(BUILD)/experts"
 	"$(BUILD)/agent" "$(BUILD)/live" "$(BUILD)/store.agent"
 	"$(BUILD)/plans"
