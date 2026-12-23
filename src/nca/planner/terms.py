@@ -89,3 +89,8 @@ def output_type(node: Plan) -> TypeId:
     if isinstance(node, Apply):
         return node.contract.output
     return seq_type(output_type(node.body))
+
+
+def slot_goals(contract: Contract) -> list[tuple[tuple[TypeId, ...], TypeId, frozenset[int]]]:
+    """What the plan of each slot is given and makes, and which inputs it must read: none, so constants and projections count."""
+    return [(inputs, output, frozenset()) for inputs, output in contract.slots]
