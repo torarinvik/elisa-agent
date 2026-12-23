@@ -48,7 +48,6 @@ from nca.index import ProducerIndex
 from nca.planner import (Apply, Given, Map, Plan, _ground_slots_possible, assignments,
                          free_bindings, map_candidates, slot_goals)
 from nca.planner.ground import GroundPlanner as GroundPlanner
-from nca.planner.ground import supported as supported
 from nca.planner.route_planner import RoutePlanner
 from nca.planner.specialize import UnsupportedContract
 

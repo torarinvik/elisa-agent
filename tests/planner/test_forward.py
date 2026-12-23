@@ -257,7 +257,7 @@ def test_unique_source_remains_sufficient_until_another_can_map() -> None:
     assert planner.solve([4], fuel=3).result(0, goal) == _reference_min(modules, root, goal, 4, 3)
 
 
-def test_first_given_priority_certifies_hits_only() -> None:
+def test_competing_map_sources_keep_the_reference_order() -> None:
     root = ("seq[a]",)
     goal = "seq[c]"
     modules: list[Module] = [
@@ -265,45 +265,37 @@ def test_first_given_priority_certifies_hits_only() -> None:
         Declaration(Manifest("first", "1", Contract(("a",), "b"))),
         Declaration(Manifest("second", "1", Contract(("b",), "c"))),
     ]
-    expected = _shallow(ProducerIndex(modules), len(modules), root, goal, 4)
-    assert expected is not None
-    probe = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=4, _probe=True)
-    assert probe._priority_probe and probe.shallow(goal, fuel=4) == expected
-    # Without the probe, forward grounding supplies the map scopes.
-    grounded = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=4)
-    assert grounded.shallow(goal, fuel=4) == expected
 
+    def check(inputs: tuple[str, ...], fuel: int) -> None:
+        expected = _shallow(ProducerIndex(modules), len(modules), inputs, goal, fuel)
+        assert expected is not None
+        grounded = GroundPlanner(modules, inputs, goals=(goal,), specialization_fuel=fuel)
+        assert grounded.shallow(goal, fuel=fuel) == expected
+        assert plan(modules, inputs, goal, fuel) == expected
+
+    check(root, 4)
     # Declared outputs follow givens. Keep registration order when
     # several of their bodies succeed at the same depth.
     modules[1] = Declaration(Manifest("other", "1", Contract(("seq[a]",), "seq[b]")))
     modules.extend([Declaration(Manifest("third", "1", Contract(("seq[a]",), "seq[d]"))),
                     Declaration(Manifest("fourth", "1", Contract(("d",), "c")))])
     for _ in range(2):
-        later = _shallow(ProducerIndex(modules), len(modules), root, goal, 3)
-        assert later is not None
-        probe = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=3, _probe=True)
-        assert probe._priority_probe and probe.shallow(goal, fuel=3) == later
+        check(root, 3)
         modules[1], modules[3] = modules[3], modules[1]
 
-    # Only one polymorphic source can reach the goal. It must be
-    # seeded for backward expansion even though no output names it.
+    # Only one polymorphic source can reach the goal, and no output names it.
     modules = [modules[0], modules[2]]
-    other_root = ("seq[a]", "box[seq[b]]")
-    later = _shallow(ProducerIndex(modules), len(modules), other_root, goal, 3)
-    assert later is not None
-    probe = GroundPlanner(modules, other_root, goals=(goal,), specialization_fuel=3, _probe=True)
-    assert probe._priority_probe and probe.shallow(goal, fuel=3) == later
-
-    # Two viable polymorphic sources still need pattern search order.
+    check(("seq[a]", "box[seq[b]]"), 3)
+    # Of two that can, the first by name comes first.
     modules.append(Declaration(Manifest("also", "1", Contract(("d",), "c"))))
     for elements in [("b", "d"), ("d", "b")]:
         inputs = (*root, *(f"box[seq[{x}]]" for x in elements))
         winner = _shallow(ProducerIndex(modules), len(modules), inputs, goal, 3)
-        assert winner is not None
+        assert isinstance(winner, Map) and winner.element == "b"
         assert plan(modules, inputs, goal, 3) == winner
 
 
-def test_sole_source_probe_does_not_drop_a_nested_body_on_miss() -> None:
+def test_a_constant_body_fills_a_nested_map() -> None:
     modules: list[Module] = [
         Declaration(Manifest("unwrap", "1", Contract(("box[?x]",), "?x"))),
         Declaration(Manifest("constant", "1", Contract((), "b"))),
@@ -312,50 +304,9 @@ def test_sole_source_probe_does_not_drop_a_nested_body_on_miss() -> None:
     goal = "seq[seq[b]]"
     winner = _shallow(ProducerIndex(modules), len(modules), root, goal, 3)
     assert winner is not None
-    probe = GroundPlanner(modules, root, goals=(goal,), specialization_fuel=3, _probe=True)
-    assert probe._priority_probe and probe.shallow(goal, fuel=3) is None
     with catch_warnings():
         simplefilter("error", RuntimeWarning)
         assert plan(modules, root, goal, 3) == winner
-
-
-def test_map_search_decodes_only_the_winner(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca.planner import specialize
-
-    modules: list[Module] = [
-        Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
-        Declaration(Manifest("convert", "1", Contract(("?x",), "pair[?x,?x]"))),
-    ]
-    root = ("seq[a]", "box[seq[b]]")
-    goal = "seq[pair[b,b]]"
-    expected = _shallow(ProducerIndex(modules), len(modules), root, goal, 3)
-    assert expected is not None
-
-    def reject(*args: object) -> None:
-        pytest.fail("packed search must not unpack a catalog of instances")
-
-    monkeypatch.setattr(specialize, "Instance", reject)
-    assert plan(modules, root, goal, 3) == expected
-
-
-def test_map_witness_validates_scopes_and_resource_bounds() -> None:
-    kernel = native.load("planning")
-    assert kernel is not None
-    for source, goal, cells, error in [
-        ([0], [2, 1], 128, 1), ([2], [2, 1], 128, 1),
-        ([2, 0], [2, 1, 0], 128, 1), ([2, 0], [2, 1], 0, 4),
-        ([2, 0], [2, 1], -1, 2),
-    ]:
-        with pytest.raises(kernel.PlanningError) as failure:
-            kernel.map_witness([0, 0, 1], [1, 0, 2, -1, -1], [2, 5], [2, 0],
-                               goal, source, 3, cells, *(array("q", [0]) * 64 for _ in range(2)))
-        assert failure.value.code == error
-
-    # A repeated supplied input requires the position-aware graph.
-    with pytest.raises(kernel.PlanningError) as repeated:
-        kernel.map_witness([0, 0, 1], [1, 0, 0, 2, -1, -1], [3, 6], [2, 0],
-                           [2, 1], [2, 0], 3, 128, *(array("q", [0]) * 64 for _ in range(2)))
-    assert repeated.value.code == 5
 
 
 def test_coverage_batch_matches_independent_nested_searches() -> None:

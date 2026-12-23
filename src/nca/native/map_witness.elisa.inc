@@ -417,13 +417,6 @@ extend Specialize:
                     graph.origins[rule] if rule >= 0 else -1 - offsets[(-1 - rule) % offsets.count.i64()]
                 cursor += arity + 2
 
-    public:
-        # Goal and sources are packed ground terms. The last rule must
-        # project the singleton body goal from the unary constructor.
-        def map_witness(arities: view[i64], program: view[i64], ends: view[i64], available: view[i64], goal: view[i64], sources: view[i64], fuel: i64, cells: i64, pool: mutable view[i64], records: mutable view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
-            search_sources(arities, program, ends, available, goal, sources, fuel, cells, pool, records, false)
-
-    private:
         # Backward patterns number variables by output occurrence. The
         # forward join introduces them in argument order instead.
         def forward_rules(arities: view[i64], program: view[i64], ends: view[i64]) -> darray[i64] error[PlanningError] can[Abort.Panic, Memory.Allocate]:
@@ -506,7 +499,7 @@ extend Specialize:
                             search.map_depth + 1
                         else:
                             search.map_depth
-                    try map_witness(arities, program, ends, available, goal, sources[0:sources.count], depth, cells, pool, records)
+                    try search_sources(arities, program, ends, available, goal, sources[0:sources.count], depth, cells, pool, records, false)
                 if answer.count == 0 and search.source >= 0 and search.map_depth < fuel:
                     raise PlanningError.RequiresScope
                 else:

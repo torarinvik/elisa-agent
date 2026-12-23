@@ -5,16 +5,13 @@ from __future__ import annotations
 import operator
 import sys
 from array import array
-from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
-from itertools import islice
 from types import ModuleType
 
 from nca.abi import (
-    App, Binding, Calls, Contract, Manifest, Module, Term, TypeId, Var, VarName, canonical_type, elem_type, match_type,
-    parse_type, seq_type, type_variables, variables_of,
+    App, Binding, Calls, Contract, Manifest, Module, Term, TypeId, Var, canonical_type, elem_type, parse_type, seq_type, type_variables, variables_of,
 )
 
 from nca.planner.terms import Apply, Given, Map, Plan
@@ -72,7 +69,6 @@ class FirstMap:
 
     depth: int
     source: TypeId
-    priority_sources: tuple[TypeId, ...] | None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -247,14 +243,6 @@ def _register_rules(patterns: tuple[tuple[TypeId, ...], ...], forward: bool) -> 
 _cached_rules = lru_cache(maxsize=16)(_register_rules)
 
 
-def _registered_rules(contracts: Sequence[Contract], *, forward: bool = False,
-                      map_body: bool = False) -> _RegisteredRules:
-    # Flatten current declarations before computing the key. Costs, modules and
-    # ground scopes are separate, and request-only constructors never enter the cache.
-    patterns = tuple(_types(contract) for contract in contracts)
-    return _rules_for_patterns(patterns, forward=forward, map_body=map_body)
-
-
 def _rules_for_patterns(patterns: tuple[tuple[TypeId, ...], ...], *,
                         forward: bool, map_body: bool) -> _RegisteredRules:
     if map_body:
@@ -407,17 +395,7 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
                     used = kernel.forward(fuel, queries, identifiers, *columns, head, not free)
                     if used["source"] >= 0:
                         start = used["source"]
-                        source = _decode(catalog, pool, start + 1, pool[start])
-                        count = used["priority_outputs"]
-                        priority: tuple[TypeId, ...] | None = None
-                        final = used["final_source"]
-                        if final >= 0:
-                            candidate = _decode(catalog, inputs, final + 1, inputs[final])
-                            priority = (source,) if source == candidate else (source, candidate)
-                        elif count >= 0:
-                            declared = (contracts[i].output for i in origins[:count])
-                            priority = tuple(dict.fromkeys((source, *declared)))
-                        return FirstMap(used["map_depth"], source, priority)
+                        return FirstMap(used["map_depth"], _decode(catalog, pool, start + 1, pool[start]))
                 else:
                     used = kernel.install(*columns)
             else:
@@ -472,60 +450,6 @@ def specialize(kernel: ModuleType, modules: Sequence[Module],
         contract = Contract(arguments, output, slots, original.relevant) if binding else original
         grouped[index].append(Instance(module, contract, index + 1, binding))
     return [item for group in grouped for item in group]
-
-
-def map_witness(kernel: ModuleType, modules: Sequence[Module], available: Sequence[TypeId],
-                goal: TypeId, first: FirstMap, cells: int) -> Plan | None:
-    """Search a certified root-source list. Decode only the selected tree."""
-    rules = _registered_rules([module.manifest.contract for module in modules], map_body=True)
-    constructors = rules.constructors.copy()
-    root, target, sources = array("q"), array("q"), array("q")
-    rules.encode_scope_words(constructors, root, available)
-    rules.encode_scope_words(constructors, target, (goal,))
-    rules.encode_scope_words(constructors, sources, first.priority_sources or (first.source,))
-    depth = first.depth + int(first.priority_sources is not None)
-    catalog, arities = rules.catalog_for(constructors)
-    limit = DEFAULT_SPECIALIZATION_BYTES // 16
-    capacity = min(limit, max(128, 4 * (len(rules.tokens) + len(target) + len(sources))))
-    while True:
-        pool = array("q", [0]) * capacity
-        records = array("q", [0]) * capacity
-        try:
-            witness = kernel.map_witness(arities, rules.tokens, rules.ends, root, target,
-                                         sources, depth, cells, pool, records)
-        except kernel.PlanningError as error:
-            if error.code != 4:
-                raise
-            if capacity == limit:
-                raise MemoryError("map search exceeds workspace") from error
-            capacity = min(limit, 2 * capacity)
-        else:
-            break
-
-    built: list[Plan] = []
-    stream = iter(witness)
-    for origin in stream:
-        size = next(stream)
-        if size < 0:
-            return built[next(stream)]
-        args = tuple(map(built.__getitem__, islice(stream, size)))
-        if origin < 0:
-            offset = -1 - origin
-            if size:
-                element = _decode(catalog, pool, offset + 2, pool[offset])
-                built.append(Map(element, args[0], args[1]))
-            else:
-                built.append(Given(_decode(catalog, pool, offset + 1, pool[offset])))
-        else:
-            rule = records[origin]
-            names = rules.names[rule]
-            spans = iter(records[origin + 2:origin + 2 + 2 * len(names)])
-            binding = tuple(sorted((name, _decode(catalog, pool, next(spans), next(spans)))
-                                   for name in names))
-            built.append(Apply(modules[rule], args, binding=binding))
-    if built:
-        raise RuntimeError("missing map witness root")
-    return None
 
 
 def _requests(program: _Program, requests: Iterable[tuple[Sequence[TypeId], Sequence[TypeId], int]],
@@ -671,92 +595,6 @@ class _MapWitnessResults:
                 built.append(Apply(self._modules[origin], args, binding=binding))
             cursor += size
         return built[-1] if built else None
-
-
-def _needs_positions(contract: Contract, given: Term) -> bool:
-    """Can one output-determined instance demand this supplied type twice?"""
-    if contract.free or len(contract.inputs) < 2:
-        return False
-    matches: list[dict[VarName, Term]] = []
-    for pattern in contract.inputs:
-        binding: dict[VarName, Term] = {}
-        if match_type(parse_type(pattern), given, binding):
-            if any(all(previous.get(k, v) == v for k, v in binding.items()) for previous in matches):
-                return True
-            matches.append(binding)
-    return False
-
-
-class PatternSearch(_MapWitnessResults):
-    """A prepared open-argument query with reusable native search buffers.
-
-    First occurrences of givens precede producers. A query needing a new map scope
-    reports UnsupportedContract before returning a lower-priority witness.
-    """
-
-    _scratch_columns = 3
-
-    def __init__(self, kernel: ModuleType, modules: Sequence[Module], available: Sequence[TypeId],
-                 goal: TypeId, *, workspace_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
-                 decision_cells: int = DEFAULT_SPECIALIZATION_BYTES // 8) -> None:
-        if not 0 <= workspace_bytes <= sys.maxsize or not 0 <= decision_cells <= sys.maxsize:
-            raise ValueError("invalid pattern search budget")
-        if any(m.manifest.contract.slots for m in modules):
-            raise UnsupportedContract("open arguments cannot bind callable slots")
-        if any(variables_of(t) or canonical_type(t) != t for t in (*available, goal)):
-            raise UnsupportedContract("pattern search requires canonical ground requests")
-        if not hasattr(kernel, "pattern_plan"):
-            raise UnsupportedContract("rebuild native planning for open arguments")
-        # Without a position obligation, Given selects the first occurrence.
-        givens = Counter(available)
-        program = _Program()
-        for name, count in givens.items():
-            if count > 1 and any(_needs_positions(m.manifest.contract, parse_type(name))
-                                 for m in modules):
-                raise UnsupportedContract(f"repeated arguments may require distinct positions of {name}")
-            program.register((name,))
-        for module in modules:
-            program.register(_types(module.manifest.contract))
-        sequence = program.constructors.setdefault(("seq", 1), len(program.constructors))
-        target = array("q")
-        program.encode(target, parse_type(goal), {})
-        self._kernel = kernel
-        self._modules = tuple(modules)
-        self._names = program.names[len(givens):]
-        self._catalog = tuple(program.constructors)
-        self._count = 1
-        arities = array("q", (arity for _, arity in self._catalog))
-        self._columns = (arities, program.tokens, program.ends, len(givens), target, sequence)
-        self._cells = decision_cells
-        self._limit = workspace_bytes // 8
-        self._allocate(min(self._limit, max(512, 16 * len(program.tokens))))
-
-    def run(self, fuel: int) -> memoryview:
-        """Borrow a child-first witness until the next call, empty if unreachable."""
-        self._ready = False
-        if not 0 < fuel <= sys.maxsize:
-            raise ValueError("pattern search requires positive depth")
-        while True:
-            terms, links, trail = self._scratch
-            if len(trail) < 2:
-                raise MemoryError("pattern search needs a larger workspace")
-            try:
-                self._kernel.pattern_plan(*self._columns, fuel, self._cells,
-                                          memoryview(terms)[:-1], memoryview(links)[:-1],
-                                          trail, self._result)
-            except self._kernel.PlanningError as error:
-                if error.code == 7:
-                    raise MemoryError("pattern search exceeds decision budget") from error
-                if error.code == 5:
-                    raise UnsupportedContract("open arguments require scoped map expansion") from error
-                if error.code != 4:
-                    raise
-                if self._words >= self._limit:
-                    raise MemoryError("pattern search exceeds workspace") from error
-                self._allocate(min(self._limit, 2 * self._words))
-            else:
-                self._ready = True
-                return self.witness(0)
 
 
 class MapBatch(_MapWitnessResults):

@@ -58,11 +58,6 @@ def _packable(value: float) -> bool:
     return type(value) is float or _nonnegative(value)
 
 
-def priced(modules: Sequence[Module], expected: bool) -> bool:
-    """Whether every module has a nonnegative cost and one nonnegative charge per slot."""
-    return _complete_prices((module.manifest for module in modules), expected)
-
-
 def _complete_prices(manifests: Iterable[Manifest], expected: bool) -> bool:
     for m in manifests:
         calls = m.expected_calls if expected and m.expected_calls is not None else m.calls
@@ -71,19 +66,6 @@ def _complete_prices(manifests: Iterable[Manifest], expected: bool) -> bool:
                 or any(not _nonnegative(c.fixed) or not _nonnegative(c.per_element) for c in calls)):
             return False
     return True
-
-
-def supported(modules: Sequence[Module], expected: bool, available: Sequence[TypeId],
-              goals: Sequence[TypeId]) -> bool:
-    """Require native specialization and complete, nonnegative prices."""
-    return priced(modules, expected) and grounded(modules, available, goals)
-
-
-def grounded(modules: Sequence[Module], available: Sequence[TypeId],
-             goals: Sequence[TypeId]) -> bool:
-    """Require native specialization. Prices are needed only by priced queries."""
-    return (not any(m.manifest.contract.variables for m in modules)
-            or supported_instances(modules, available, goals))
 
 
 def _immutable_declaration(manifest: Manifest, expected: bool) -> bool:
@@ -177,9 +159,7 @@ class GroundPlanner:
                  required: frozenset[int] = frozenset(),
                  max_expansion_bytes: int = DEFAULT_EXPANSION_BYTES,
                  specialization_fuel: int | None = None,
-                 max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES,
-                 _probe: bool = False,
-                 _prepared: list[Instance] | JoinedGraph | FirstMap | ScopedGrounding | None = None) -> None:
+                 max_specialization_bytes: int = DEFAULT_SPECIALIZATION_BYTES) -> None:
         modules = tuple(modules)
         root, goals = tuple(available), tuple(goals)
         registration = _Registration(tuple(m.manifest for m in modules), root, goals, expected)
@@ -221,7 +201,6 @@ class GroundPlanner:
             raise ValueError("required position outside available inputs")
         if not 0 <= max_expansion_bytes <= sys.maxsize:
             raise ValueError("invalid expansion budget")
-        self._priority_probe = False
         self._depth_limit: int | None = None
         map_sources: tuple[TypeId, ...] | None = None
         if generic:
@@ -230,24 +209,17 @@ class GroundPlanner:
             if any(variables_of(t) for t in (*root, *goals)):
                 raise ValueError("expected ground goals and inputs")
             self._depth_limit = specialization_fuel
-            instances = _prepared if _prepared is not None else specialize(
-                kernel, modules, root, goals, specialization_fuel, max_specialization_bytes)
+            instances = specialize(kernel, modules, root, goals, specialization_fuel, max_specialization_bytes)
             if (isinstance(instances, FirstMap) and instances.depth < specialization_fuel
-                    and not _probe and scoped_fallback(modules)):
+                    and scoped_fallback(modules)):
                 # Forward grounding reaches every map scope the depth allows.
                 instances = ScopedGrounding()
             if isinstance(instances, FirstMap):
-                self._depth_limit = instances.depth
-                if instances.depth < specialization_fuel and not _probe:
+                if instances.depth < specialization_fuel:
                     raise UnsupportedContract("map source needs scopes beyond output-determined "
                                               f"depth {instances.depth}")
-                source = instances.source
-                if _probe and instances.priority_sources is not None:
-                    self._priority_probe = True
-                    map_sources = instances.priority_sources
-                else:
-                    map_sources = (source,)
-                self._depth_limit += int(self._priority_probe)
+                self._depth_limit = instances.depth
+                map_sources = (instances.source,)
                 instances = specialize(kernel, modules, root, goals, self._depth_limit,
                                        max_specialization_bytes, _sources=map_sources)
                 if not isinstance(instances, list):
