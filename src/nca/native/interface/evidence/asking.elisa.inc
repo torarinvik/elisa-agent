@@ -42,6 +42,7 @@ module AskingInterface:
             match reason:
                 AskingError.Shape: Shape
                 AskingError.Setting: 45
+                AskingError.Charge: 45
 
         def believing(reason: TrustError) -> i32:
             match reason:
