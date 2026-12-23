@@ -3,7 +3,9 @@
 import math
 from dataclasses import replace
 from random import Random
+from typing import Any
 
+import ladder_reference
 import pytest
 import torch
 
@@ -91,15 +93,15 @@ class Table:
         return self.outputs[value]
 
 
-def test_climbs_take_the_references_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_climbs_take_the_references_steps() -> None:
     random = Random(6)
 
     def rung() -> ladder.Rung:
-        found = ladder.Rung(Table(random.choice([0.0, 0.1, 1.0, 1 / 3, 1e-300]),
-                                  [[random.choice([0.0, 1.0, random.random()]) + 1e-3 for _ in range(3)] for _ in range(4)]))
-        if random.random() < 0.2:  # some decisions of this rung lack calibration
-            found.held_out = (torch.zeros((1, 3), dtype=torch.float64), torch.tensor([2]))
-        return found
+        expert = Table(random.choice([0.0, 0.1, 1.0, 1 / 3, 1e-300]),
+                       [[random.choice([0.0, 1.0, random.random()]) + 1e-3 for _ in range(3)] for _ in range(4)])
+        # Some decisions of some rungs lack calibration.
+        held_out = (torch.zeros((1, 3), dtype=torch.float64), torch.tensor([2])) if random.random() < 0.2 else None
+        return ladder.Rung(expert, held_out=held_out)
 
     pool = [[rung() for _ in range(count)] for count in (1, 2, 4, 4)]
     runs = []
@@ -111,12 +113,11 @@ def test_climbs_take_the_references_steps(monkeypatch: pytest.MonkeyPatch) -> No
             classes=[random.choice([None, ((0,), (1,)), ((0, 1), (2,))]) for _ in range(items)],
             additive_floor=random.random() < 0.5, priority=random.choice([None, ladder.charge_per_cost])))
 
-    def answers() -> list[tuple[object, ...]]:
-        refined = [ladder.refine(**run) for run in runs]
+    def answers(refine: Any) -> list[tuple[object, ...]]:
+        refined = [refine(**run) for run in runs]
         return [([reading.tolist() for reading in one.readings], one.cost, one.bound, one.abstained, one.available)
                 for one in refined]
 
-    found = answers()
+    found = answers(ladder.refine)
     assert {one[3:] for one in found} == {(False, True), (True, True), (True, False)}
-    monkeypatch.setattr(ladder, "_STATS", None)
-    assert found == answers()
+    assert found == answers(ladder_reference.refine)

@@ -322,12 +322,10 @@ def history_replay(*, warm: bool = False, batched: bool = False) -> Checked:
         history = AcquisitionHistory(channel, context="scope", type_id="entry", producer="host", entries=len(records))
         with expert_scope(frozenset({"read"})):
             refused = not all(history.refused_many(keys)) if batched else history.refused(b"missing")
-        if history._compatibility_reads:
-            raise RuntimeError("history replay used Python JSON decoding")
         return len(records)
 
     def check() -> None:
-        if refused or history._cursor != len(records) or list(history._index.items()) != expected:
+        if refused or history.position != len(records) or list(history.refusals.items()) != expected:
             raise RuntimeError(f"incorrect scoped history at {directory.name}")
 
     if not warm:
@@ -348,8 +346,6 @@ def history_replay(*, warm: bool = False, batched: bool = False) -> Checked:
                 for key in keys:
                     if not history.refused(key):
                         raise RuntimeError("retained refusal missing")
-        if history._compatibility_reads:
-            raise RuntimeError("history hit used Python JSON decoding")
         return len(expected)
 
     return hits, check

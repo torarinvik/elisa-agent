@@ -68,11 +68,15 @@ def calibration() -> Checked:
     expected = min(temperatures, key=loss)
     observations = torch.from_numpy(scores)
     targets = torch.from_numpy(labels)
-    selected = 0.0
+    # A held-out label is a class; any of its entry's will do.
+    rung, selected = Rung(None), 0.0
+    held_out = observations, targets * size
 
     def run() -> int:
         nonlocal selected
-        selected = Rung._fit(observations, targets, entries)
+        rung.temperatures = {}
+        rung.held_out = held_out
+        selected = rung.temperature(entries)
         return rows
 
     def check() -> None:

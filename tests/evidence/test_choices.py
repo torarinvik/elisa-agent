@@ -75,7 +75,7 @@ def test_the_first_of_equal_challengers_is_promoted() -> None:
 
 
 @pytest.mark.parametrize("seed", range(20))
-def test_charges_and_samples(seed: int) -> None:
+def test_charges(seed: int) -> None:
     random = Random(seed)
     experts: list[Module] = [Expert(f"e{place}") for place in range(5)]
     ledgers = []
@@ -87,13 +87,30 @@ def test_charges_and_samples(seed: int) -> None:
             ledger.invocations.append(Invocation(expert, (), None, report))
         ledgers.append(ledger)
     assert evidence.hotspots(ledgers) == reference.hotspots(ledgers)
-    for seeded in (seed, -seed, 2**70 + seed):
-        for select in (None, lambda expert: expert is not experts[0]):
-            rate = random.random()
-            found, expected = same(evidence.sample_invocations, ledgers, rate, seeded, select)
-            assert list(map(id, found)) == list(map(id, expected))
     for ledger in ledgers:
         assert evidence._most_charged(ledger) == [entry[:2] for entry in sorted(ledger.entries, key=lambda entry: -entry[2])]
+
+
+def test_samples_keep_each_invocation_with_the_chance_asked() -> None:
+    experts: list[Module] = [Expert("a"), Expert("b")]
+    ledgers = [RiskLedger(), RiskLedger()]
+    for place in range(20_000):
+        ledgers[place % 2].invocations.append(Invocation(experts[place % 3 == 0], (place,), None, 0.))
+    every = [one for ledger in ledgers for one in ledger.invocations]
+    for rate in (.02, .5, .9):
+        kept = [evidence.sample_invocations(ledgers, rate, seed) for seed in (0, 1, 2**64 - 1)]
+        for one in kept:
+            assert abs(len(one) - rate * len(every)) < 5 * (rate * (1 - rate) * len(every)) ** .5
+            places = [every.index(invocation) for invocation in one[:50]]
+            assert places == sorted(set(places))
+        assert [id(one) for one in kept[0]] != [id(one) for one in kept[1]]
+        assert [id(one) for one in kept[0]] == [id(one) for one in evidence.sample_invocations(ledgers, rate, 0)]
+    assert evidence.sample_invocations(ledgers, 0.) == [] and evidence.sample_invocations(ledgers, 1.) == every
+    assert {one.expert.manifest.module_id
+            for one in evidence.sample_invocations(ledgers, .5, 3, lambda expert: expert is experts[1])} == {"b"}
+    for rate in (-.1, 1.1, float("nan")):
+        with pytest.raises(ValueError):
+            evidence.sample_invocations(ledgers, rate)
 
 
 @pytest.mark.parametrize("seed", range(40))

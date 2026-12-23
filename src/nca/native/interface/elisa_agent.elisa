@@ -44,7 +44,8 @@ answer 21 and still tell its size.
 
 The `memory` calls keep an agent's working memory, in a store or without one, and are
 described in `memory.elisa.inc`. The `record` calls keep records with their sources in a store, and `store_check`
-and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says.
+and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says. The `history` calls write down in
+such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says.
 
 Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
 described in the files of those names beside this one, and statistics for
@@ -97,6 +98,7 @@ include "../evidence/decisions.elisa.inc"
 include "./store_statuses.elisa.inc"
 include "./storage/memory.elisa.inc"
 include "./storage/records.elisa.inc"
+include "./storage/histories.elisa.inc"
 include "./evidence/statistics.elisa.inc"
 include "./evidence/judgement.elisa.inc"
 include "./evidence/evaluations.elisa.inc"
@@ -272,6 +274,9 @@ module AgentInterface:
                 243: "an evaluation names a record twice"
                 244: "two evaluations differ about a record"
                 245: "there are more cases than allowed"
+                246: "a score is no number"
+                247: "the decision ranges over the right class of no observation"
+                248: "a record of the history is not written as its writers write"
                 280: "a state, a goal, a move, a weight or a number of steps is out of range, or the world leads nowhere"
                 281: "the world could not say where a move leads or what a state is worth"
                 282: "what a move is worth is not a finite number"

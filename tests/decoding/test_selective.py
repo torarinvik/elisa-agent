@@ -1,18 +1,18 @@
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from fractions import Fraction
 import math
 import random
 from typing import Any
 
+import ladder_reference
 import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
 
-from torch import nn
-
+from nca import ladder as ladder_module
 from nca.abi import NOTHING, Contract, Demand, Manifest, SequenceDemand
 from nca.ladder import Rung, SecondLook, allocate_risk, ladder, refine
 from nca.planner import plan_stable
@@ -33,6 +33,19 @@ class Constant:
 def constant(module_id: str, output: tuple[float, ...], cost: float,
              contract: Contract = Contract(("x",), "dist")) -> Constant:
     return Constant(Manifest(module_id, "1.0.0", contract, cost=cost), output)
+
+
+def fitted(logits: Any, labels: Any, entries: Any = None) -> float:
+    """The temperature for labels that name entries, which are all classes unless given."""
+    entries = tuple((i,) for i in range(logits.shape[1])) if entries is None else entries
+    spoken = torch.tensor([entries[label][0] for label in labels.tolist()])
+    return Rung(None, held_out=(logits, spoken)).temperature(entries)
+
+
+def held(rung: Any) -> Any:
+    """Everything that calibration left in a rung."""
+    logits, labels = rung.held_out
+    return dict(rung.temperatures), logits.tolist(), labels.tolist()
 
 
 def test_decision_key_reuses_immutable_tuples_but_copies_mutable_groups() -> None:
@@ -166,15 +179,8 @@ def test_calibration_fits_temperature() -> None:
     assert rung.reading(rung.observe(0))[1].item() == pytest.approx(0.7, abs=0.02)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype", [torch.uint8, torch.uint64, torch.int8, torch.int64])
-def test_batched_integer_readings_shift_each_row(native: bool, dtype: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "shifted_integer_rows_into", None) is None:
-        pytest.skip("native integer row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_batched_integer_readings_shift_each_row(dtype: Any) -> None:
     maximum = torch.iinfo(dtype).max
     logits = torch.tensor([[[maximum, maximum - 1], [0, 1]],
                            [[1, 0], [maximum - 1, maximum]]], dtype=dtype)
@@ -185,25 +191,16 @@ def test_batched_integer_readings_shift_each_row(native: bool, dtype: Any, monke
     assert torch.allclose(rung.log_distribution(logits), scores.log_softmax(dim=-1), atol=1e-7)
 
 
-@pytest.mark.parametrize("unsigned", [False, True])
-def test_native_integer_row_shifts_match_exact_differences(unsigned: bool) -> None:
-    from nca import ladder as ladder_module
+@pytest.mark.parametrize("dtype", [torch.int64, torch.uint64])
+def test_integer_logits_are_shifted_by_their_exact_differences(dtype: torch.dtype) -> None:
+    from nca.ladder import _logs
 
-    kernel = getattr(ladder_module._NATIVE, "shifted_integer_rows_into", None)
-    if kernel is None:
-        pytest.skip("native integer row kernel is not built")
     rng = np.random.default_rng(182)
-    if unsigned:
-        values = rng.integers(0, 2**64, size=(30, 13), dtype=np.uint64)
-    else:
-        values = rng.integers(-(2**63), 2**63, size=(30, 13), dtype=np.int64)
-    expected = np.array([[float(int(value) - max(map(int, row))) for value in row]
-                         for row in values])
-    output = np.empty(values.size, dtype=np.float64)
-    kernel(values.view(np.int64).reshape(-1), output, 13, unsigned)
-    assert np.allclose(output.reshape(values.shape), expected, rtol=3e-16, atol=0.0)
-    with pytest.raises(ladder_module._NATIVE.LogitRowError):
-        kernel(values.view(np.int64).reshape(-1), output, 14, unsigned)
+    low, high = (0, 2**64) if dtype == torch.uint64 else (-(2**63), 2**63)
+    values = rng.integers(low, high, size=(30, 13), dtype=np.uint64 if dtype == torch.uint64 else np.int64)
+    expected = np.array([[float(int(value) - max(map(int, row))) for value in row] for row in values])
+    found = _logs(torch.from_numpy(values), None)
+    assert np.allclose(found.reshape(values.shape), expected, rtol=3e-16, atol=0.0)
 
 
 def test_batched_float_readings_shift_each_row_and_validate_mass() -> None:
@@ -221,28 +218,12 @@ def test_batched_float_readings_shift_each_row_and_validate_mass() -> None:
         rung.reading(invalid)
 
 
-def test_native_batched_float_scaling_matches_individual_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-    from nca import ladder as ladder_module
-
-    kernel = getattr(ladder_module._NATIVE, "scaled_logit_rows_into", None)
-    if kernel is None:
-        pytest.skip("native float row kernel is not built")
-    calls = []
-    def measured(*args: Any) -> Any:
-        calls.append(True)
-        return kernel(*args)
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(
-        scaled_logit_rows_into=measured, LogitRowError=ladder_module._NATIVE.LogitRowError))
-    logits = torch.tensor([[1e308, -1e308], [-1e308, -1e308], [0.0, -math.inf]],
-                          dtype=torch.float64)
+def test_batched_float_scaling_matches_individual_rows() -> None:
+    logits = torch.tensor([[1e308, -1e308], [-1e308, -1e308], [0.0, -math.inf]], dtype=torch.float64)
     rung = Rung(None)
     rung.temperatures[None] = 1e308
     expected = torch.stack([rung.reading(row) for row in logits])
     assert torch.allclose(rung.reading(logits), expected)
-    assert len(calls) == 1
-    rung.reading(torch.zeros((2, 257), dtype=torch.float64))
-    assert len(calls) == 1  # Large batches retain the tensor path.
     for values in ([[0.0, math.nan], [1.0, 2.0]],
                    [[0.0, math.inf], [1.0, 2.0]],
                    [[0.0, 1.0], [-math.inf, -math.inf]]):
@@ -250,22 +231,13 @@ def test_native_batched_float_scaling_matches_individual_rows(monkeypatch: pytes
             rung.reading(torch.tensor(values, dtype=torch.float64))
 
 
-def test_native_batched_float_readings_match_tensor_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "scaled_logit_rows_into", None) is None:
-        pytest.skip("native float row kernel is not built")
+def test_batched_float_readings_match_the_reference() -> None:
     logits = torch.tensor(np.random.default_rng(19).normal(size=(8, 4, 7)), dtype=torch.float64)
-    rung = Rung(None)
-    results = []
+    rung, reference = Rung(None), ladder_reference.Rung(None)
     for temperature in (0.1, 1.0, 100.0):
-        rung.temperatures[None] = temperature
-        results.append((rung.reading(logits), rung.log_distribution(logits)))
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    for temperature, (reading, logs) in zip((0.1, 1.0, 100.0), results):
-        rung.temperatures[None] = temperature
-        assert torch.allclose(reading, rung.reading(logits), rtol=1e-13, atol=1e-15)
-        assert torch.allclose(logs, rung.log_distribution(logits), rtol=1e-13, atol=1e-15)
+        rung.temperatures[None] = reference.temperatures[None] = temperature
+        assert torch.allclose(rung.reading(logits), reference.reading(logits), rtol=1e-13, atol=1e-15)
+        assert torch.allclose(rung.log_distribution(logits), reference.log_distribution(logits), rtol=1e-13, atol=1e-15)
 
 
 def test_batched_readings_preserve_gradients() -> None:
@@ -278,14 +250,7 @@ def test_batched_readings_preserve_gradients() -> None:
     assert torch.allclose(logits.grad, expected.grad)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_decision_risk_rejects_batched_logits(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and ladder_module._NATIVE is None:
-        pytest.skip("native calibration kernels are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_decision_risk_rejects_batched_logits() -> None:
     logits = torch.zeros((2, 2), dtype=torch.float64)
     rung = Rung(None)
     assert rung.reading(logits).shape == (2, 2)
@@ -295,16 +260,8 @@ def test_decision_risk_rejects_batched_logits(native: bool, monkeypatch: pytest.
         rung.risk(logits)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64, torch.int64, torch.uint64])
-def test_batched_risk_matches_individual_calls(native: bool, dtype: torch.dtype,
-                                               monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None) is None:
-        pytest.skip("native risk row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_batched_risk_matches_individual_calls(dtype: torch.dtype) -> None:
     maximum = torch.iinfo(dtype).max if not dtype.is_floating_point else 10
     logits = torch.tensor([[[maximum, maximum - 1, 0, 1], [0, 1, 2, maximum]],
                            [[1, 0, 4, 3], [3, 4, 5, 0]]], dtype=dtype)
@@ -318,14 +275,7 @@ def test_batched_risk_matches_individual_calls(native: bool, dtype: torch.dtype,
         assert torch.allclose(actual, expected, atol=tolerance, rtol=tolerance)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_batched_risk_preserves_ties_underflow_and_zero_mass(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None) is None:
-        pytest.skip("native risk row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_batched_risk_preserves_ties_underflow_and_zero_mass() -> None:
     rung = Rung(None)
     decision = ((1,), (2,))
     logits = torch.tensor([[0.0, -1000.0, -1001.0], [0.0, 0.0, -math.inf]], dtype=torch.float64)
@@ -337,15 +287,8 @@ def test_batched_risk_preserves_ties_underflow_and_zero_mass(native: bool, monke
     assert rung.risk_batch(torch.empty((0, 2), dtype=torch.float64)).shape == (0,)
 
 
-@pytest.mark.parametrize("native", [False, True])
 def test_batched_risk_uses_reading_ties_with_restricted_temperature(
-        native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None) is None:
-        pytest.skip("native risk row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        ) -> None:
     logits = torch.tensor([[100.0, 0.0, 1.0], [100.0, 1.0, 0.0]], dtype=torch.float64)
     decision = ((1,), (2,))
     rung = Rung(None)
@@ -357,16 +300,9 @@ def test_batched_risk_uses_reading_ties_with_restricted_temperature(
     assert actual[0] > 0.5 and actual[1] < 0.5
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype,large", [(torch.int64, 2**60), (torch.uint64, 2**63)])
 def test_batched_integer_readings_preserve_selection_before_conversion(
-        native: bool, dtype: Any, large: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None) is None:
-        pytest.skip("native risk row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        dtype: Any, large: Any) -> None:
     logits = torch.zeros((2, 2, 3), dtype=torch.float64)
     reading = torch.tensor([[[large, large + 1, large // 2], [large + 1, large, large // 2]],
                             [[large, large, large // 2], [0, 0, 0]]], dtype=dtype)
@@ -380,14 +316,7 @@ def test_batched_integer_readings_preserve_selection_before_conversion(
     assert rung.risk_batch(logits[:0], reading=reading[:0]).shape == (0, 2)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_batched_integer_reading_checks_only_selected_values(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None) is None:
-        pytest.skip("native risk row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_batched_integer_reading_checks_only_selected_values() -> None:
     logits = torch.zeros((2, 3), dtype=torch.float64)
     reading = torch.tensor([[1, 0, -1], [0, 1, -1]], dtype=torch.int64)
     rung_risks = Rung(None).risk_batch(logits, ((0,), (1,)), reading=reading)
@@ -405,15 +334,8 @@ def test_batched_integer_reading_accepts_valid_one_hot_values(dtype: Any) -> Non
     assert torch.equal(rung.risk_batch(logits, reading=reading), rung.risk_batch(logits))
 
 
-@pytest.mark.parametrize("native", [False, True])
 def test_batched_risk_accepts_original_ordering_weights(
-        native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None) is None:
-        pytest.skip("native risk row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        ) -> None:
     low = 1e-300
     high = math.nextafter(low, math.inf)
     weights = ((1.0, low, high, 1e-301), (1.0, high, low, 1e-301))
@@ -439,14 +361,7 @@ def test_batched_risk_accepts_original_ordering_weights(
         rung.risk_batch(logits, decision, ordering=invalid)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_batched_risk_rejects_invalid_inputs(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None) is None:
-        pytest.skip("native risk row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_batched_risk_rejects_invalid_inputs() -> None:
     rung = Rung(None)
     with pytest.raises(ValueError, match="batch"):
         rung.risk_batch(torch.zeros(2))
@@ -461,15 +376,8 @@ def test_batched_risk_rejects_invalid_inputs(native: bool, monkeypatch: pytest.M
         rung.risk_batch(torch.tensor([[0.0, 1.0], [-math.inf, -math.inf]]))
 
 
-@pytest.mark.parametrize("native", [False, True])
 def test_batched_risk_ignores_unselected_reused_reading_values(
-        native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None) is None:
-        pytest.skip("native risk row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        ) -> None:
     logits = torch.tensor([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]], dtype=torch.float64)
     reading = torch.tensor([[0.5, 0.5, math.nan], [0.5, 0.5, math.inf]], dtype=torch.float64)
     decision = ((0,), (1,))
@@ -522,69 +430,6 @@ def test_batched_zero_risk_has_finite_gradients() -> None:
     risk.sum().backward()
     assert logits.grad is not None
     assert torch.isfinite(logits.grad).all() and torch.count_nonzero(logits.grad) == 0
-
-
-def test_native_batched_risk_kernel_validates_shape_and_metadata() -> None:
-    from nca import ladder as ladder_module
-
-    kernel = getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None)
-    if kernel is None:
-        pytest.skip("native risk row kernel is not built")
-    logits = np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float64)
-    reading = np.array([0.2, 0.8, 0.2, 0.8], dtype=np.float64)
-    groups = np.array([0, 1], dtype=np.int64)
-    output = np.empty(2, dtype=np.float64)
-    assert kernel(logits, reading, groups, output, 2, 2, 1.0) == 0
-    assert kernel(logits, reading, groups, np.empty(1), 2, 2, 1.0) == -1
-    assert kernel(logits, reading, np.array([0, 2], dtype=np.int64), output, 2, 2, 1.0) == -1
-    assert kernel(logits, reading, groups, output, 2, 2, math.nan) == -1
-    empty_groups = np.empty(0, dtype=np.int64)
-    assert kernel(logits, reading, empty_groups, output, 2, 2, 1.0) == 0
-    assert kernel(logits, reading, empty_groups, output, 2, 1, 1.0) == -1
-
-
-@pytest.mark.parametrize("unsigned", [False, True])
-def test_native_batched_integer_risk_preserves_order_and_validates(unsigned: bool) -> None:
-    from nca import ladder as ladder_module
-
-    kernel = getattr(ladder_module._NATIVE, "calibrated_integer_risk_rows_into", None)
-    if kernel is None:
-        pytest.skip("native integer risk row kernel is not built")
-    if unsigned:
-        reading = np.array([2**63 - 1, 2**63, 2**62, 2**64 - 1, 2**63, 2**62], dtype=np.uint64)
-    else:
-        large = 2**60
-        reading = np.array([large, large + 1, large // 2, large + 1, large, large // 2], dtype=np.int64)
-    raw = reading.view(np.int64)
-    logits = np.zeros(6, dtype=np.float64)
-    groups = np.array([0, 1, 0], dtype=np.int64)
-    output = np.empty(2, dtype=np.float64)
-    assert kernel(logits, raw, groups, output, 3, 2, 1.0, unsigned) == 0
-    assert output.tolist() == pytest.approx([2 / 3, 1 / 3])
-    assert kernel(logits, raw, groups, np.empty(1), 3, 2, 1.0, unsigned) == -1
-    assert kernel(logits, raw, np.array([0, 2, 0]), output, 3, 2, 1.0, unsigned) == -1
-    assert kernel(logits, raw, groups, output, 3, 2, math.nan, unsigned) == -1
-    if not unsigned:
-        assert kernel(logits, np.array([-1, 0, 1, 1, 0, 0]), groups,
-                      output, 3, 2, 1.0, False) == -1
-
-
-def test_batched_risk_routes_large_cpu_inputs_to_tensor(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-    from nca import ladder as ladder_module
-
-    kernel = getattr(ladder_module._NATIVE, "calibrated_risk_rows_into", None)
-    if kernel is None:
-        pytest.skip("native risk row kernel is not built")
-    calls = []
-    def measured(*args: Any) -> int:
-        calls.append(True)
-        return kernel(*args)
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(calibrated_risk_rows_into=measured))
-    rung = Rung(None)
-    assert rung.risk_batch(torch.zeros((2, 8), dtype=torch.float64)).shape == (2,)
-    assert rung.risk_batch(torch.zeros((8193, 8), dtype=torch.float64)).shape == (8193,)
-    assert calls == [True]
 
 
 @pytest.mark.parametrize("device", ["mps", "cuda"])
@@ -640,16 +485,9 @@ def test_mps_batched_risk_accepts_cpu_ordering_weights() -> None:
     assert torch.allclose(actual, expected, atol=1e-6, rtol=1e-6)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.float64, torch.int64, torch.uint64])
 def test_batched_grouped_distributions_match_individual_rows(
-        native: bool, dtype: torch.dtype, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_group_rows_into", None) is None:
-        pytest.skip("native grouped row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        dtype: torch.dtype) -> None:
     maximum = torch.iinfo(dtype).max if not dtype.is_floating_point else 10
     logits = torch.tensor([[[maximum, maximum - 1, 0, 1, 2, 3], [0, 1, 2, 3, 4, maximum]],
                            [[1, 0, 4, 3, 2, 5], [3, 4, 5, 0, 1, 2]]], dtype=dtype)
@@ -687,88 +525,28 @@ def test_batched_grouped_distributions_preserve_gradients() -> None:
     assert torch.allclose(logits.grad, expected.grad)
 
 
-@pytest.mark.parametrize("logarithmic,large_rows", [(False, 1025), (True, 2049)])
+@pytest.mark.parametrize("logarithmic", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_batched_grouped_cpu_keeps_large_inputs_native(
-        dtype: torch.dtype, logarithmic: bool, large_rows: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    entry = "calibrated_columns_f32_into" if dtype == torch.float32 else "calibrated_columns_into"
-    if dtype == torch.float32 and not logarithmic:
-        entry = "calibrated_probabilities_f32_into"
-    kernel = getattr(ladder_module._NATIVE, entry, None)
-    if kernel is None:
-        pytest.skip("native grouped column kernel is not built")
-    calls = []
-
-    def measured(*args: Any) -> int:
-        calls.append(args[0].size)
-        return kernel(*args)
-
-    monkeypatch.setattr(ladder_module._NATIVE, entry, measured)
+def test_grouped_rows_of_every_number_are_read_alike(dtype: torch.dtype, logarithmic: bool) -> None:
     decision = ((0, 2, 4, 6), (1, 3, 5, 7))
     rung = Rung(None)
     method = rung.log_distribution if logarithmic else rung.distribution
-    for rows in (2, large_rows):
+    for rows in (2, 1025, 2049):
         scores = torch.arange(rows * 8, dtype=dtype).reshape(rows, 8)
         expected = scores.double().softmax(dim=1).reshape(rows, 4, 2).sum(dim=1)
         torch.testing.assert_close(method(scores, decision), expected.log() if logarithmic else expected.to(dtype))
-    assert calls == [16, large_rows * 8]
 
 
-def test_native_probabilities_round_after_repeated_group_runs() -> None:
-    from nca import ladder as ladder_module
-
-    kernel = getattr(ladder_module._NATIVE, "calibrated_probabilities_f32_into", None)
-    if kernel is None:
-        pytest.skip("native FP32 prediction is not built")
+def test_probabilities_round_after_repeated_group_runs() -> None:
     # Each tiny contribution is below half an FP32 ulp of the first one.
     logits = np.array([0, -18, 0, -18, -18, -18], dtype=np.float32)
-    groups = np.array([0, 0, 1, 0, 0, 0], dtype=np.int64)
-    output = np.full(3, -1, dtype=np.float32)
-    assert kernel(logits, 6, np.empty(0, dtype=np.int64), groups, output, 3, 1.0) == 0
+    output = Rung(None).distribution(torch.from_numpy(logits), ((0, 1, 3, 4, 5), (2,)))
     weights = np.exp(logits.astype(np.float64))
-    expected = np.bincount(groups, weights / weights.sum(), minlength=3)
-    np.testing.assert_array_equal(output, expected.astype(np.float32))
+    expected = np.bincount([0, 0, 1, 0, 0, 0], weights / weights.sum())
+    np.testing.assert_array_equal(output.numpy(), expected.astype(np.float32))
 
 
-def test_native_column_selection_rejects_invalid_layout_before_writing() -> None:
-    from nca import ladder as ladder_module
-
-    kernel = getattr(ladder_module._NATIVE, "calibrated_columns_into", None)
-    if kernel is None:
-        pytest.skip("native column selection is not built")
-    logits = np.arange(8, dtype=np.float64)
-    groups = np.array([1, 0], dtype=np.int64)
-    output = np.full(4, -5.0)
-    for width, columns in ((0, [0, 1]), (4, [-1, 0]), (4, [4, 0]), (4, [1]), (3, [0, 2])):
-        assert kernel(logits, width, np.asarray(columns, dtype=np.int64), groups, output, 2, 1.0, False) == -1
-        assert np.all(output == -5.0)
-
-
-def test_native_grouped_row_kernel_validates_shapes_and_groups() -> None:
-    from nca import ladder as ladder_module
-
-    kernel = getattr(ladder_module._NATIVE, "calibrated_group_rows_into", None)
-    if kernel is None:
-        pytest.skip("native grouped row kernel is not built")
-    logits = np.array([0.0, 1.0, 2.0, 3.0], dtype=np.float64)
-    groups = np.array([0, 1], dtype=np.int64)
-    output = np.empty(4, dtype=np.float64)
-    assert kernel(logits, groups, output, 2, 1.0, False) == 0
-    assert kernel(logits, groups, np.empty(3), 2, 1.0, False) == -1
-    assert kernel(logits, np.array([0, 2], dtype=np.int64), output, 2, 1.0, False) == -1
-    assert kernel(logits, groups, output, 2, math.nan, False) == -1
-
-
-@pytest.mark.parametrize("native", [False, True])
-def test_batched_grouped_distributions_reject_invalid_rows(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_group_rows_into", None) is None:
-        pytest.skip("native grouped row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_batched_grouped_distributions_reject_invalid_rows() -> None:
     decision = ((0,), (1,))
     rung = Rung(None)
     for bad in (math.nan, math.inf):
@@ -782,15 +560,8 @@ def test_batched_grouped_distributions_reject_invalid_rows(native: bool, monkeyp
             call(logits, decision)
 
 
-@pytest.mark.parametrize("native", [False, True])
 def test_batched_grouped_distributions_ignore_unselected_logits(
-        native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_group_rows_into", None) is None:
-        pytest.skip("native grouped row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        ) -> None:
     logits = torch.tensor([[0.0, 1.0, math.nan], [1.0, 0.0, math.inf]], dtype=torch.float64)
     expected = torch.softmax(torch.tensor([[0.0, 1.0], [1.0, 0.0]], dtype=torch.float64), dim=-1)
     rung = Rung(None)
@@ -799,15 +570,8 @@ def test_batched_grouped_distributions_ignore_unselected_logits(
     assert torch.allclose(rung.log_distribution(logits, decision), expected.log())
 
 
-@pytest.mark.parametrize("native", [False, True])
 def test_batched_grouped_distributions_support_zero_mass_entries_and_empty_batches(
-        native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_group_rows_into", None) is None:
-        pytest.skip("native grouped row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        ) -> None:
     decision = ((0,), (1,), (2,))
     rung = Rung(None)
     logits = torch.tensor([[0.0, -math.inf, -1000.0], [-1.0, -math.inf, 0.0]], dtype=torch.float64)
@@ -820,15 +584,8 @@ def test_batched_grouped_distributions_support_zero_mass_entries_and_empty_batch
     assert rung.log_distribution(torch.empty((0, 3), dtype=torch.float64), decision).shape == (0, 3)
 
 
-@pytest.mark.parametrize("native", [False, True])
 def test_batched_grouped_distributions_handle_extreme_temperature(
-        native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_group_rows_into", None) is None:
-        pytest.skip("native grouped row kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        ) -> None:
     decision = ((0, 2), (1,))
     rung = Rung(None)
     rung.temperatures[decision] = 1e308
@@ -887,16 +644,9 @@ def test_accelerator_batched_readings_shift_each_row(device: str) -> None:
     assert torch.allclose(rung.reading(logits).cpu().double(), expected, atol=1e-7)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype", [torch.uint8, torch.uint16, torch.uint32, torch.uint64,
                                   torch.int8, torch.int16, torch.int32, torch.int64])
-def test_integer_logit_calibration_preserves_order_and_group_probabilities(native: bool, dtype: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_groups", None) is None:
-        pytest.skip("native calibration kernels are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_integer_logit_calibration_preserves_order_and_group_probabilities(dtype: Any) -> None:
     bounds = torch.iinfo(dtype)
     logits = torch.tensor([bounds.max, bounds.max - 1, bounds.min], dtype=dtype)
     scores = torch.tensor([0.0, -1.0, float(bounds.min - bounds.max)], dtype=torch.float64)
@@ -910,15 +660,8 @@ def test_integer_logit_calibration_preserves_order_and_group_probabilities(nativ
     assert rung.risk(logits, decision) == pytest.approx(expected[1].item(), abs=1e-7)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype", [torch.uint8, torch.uint64, torch.int8, torch.int64])
-def test_integer_logit_restriction_preserves_local_differences(native: bool, dtype: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_groups", None) is None:
-        pytest.skip("native calibration kernels are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_integer_logit_restriction_preserves_local_differences(dtype: Any) -> None:
     bounds = torch.iinfo(dtype)
     logits = torch.tensor([bounds.max, bounds.min, bounds.min + 1], dtype=dtype)
     expected = torch.softmax(torch.tensor([-1.0, 0.0], dtype=torch.float64), dim=0)
@@ -929,14 +672,7 @@ def test_integer_logit_restriction_preserves_local_differences(native: bool, dty
     assert rung.risk(logits, decision) == pytest.approx(expected[1].item(), abs=1e-7)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_unsigned_integer_logits_across_signed_boundary(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "shifted_integer_logits_into", None) is None:
-        pytest.skip("native integer shift kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_unsigned_integer_logits_across_signed_boundary() -> None:
     logits = torch.tensor([2**63 - 1, 2**63], dtype=torch.uint64)
     expected = torch.softmax(torch.tensor([-1.0, 0.0], dtype=torch.float64), dim=0)
     rung = Rung(None)
@@ -945,26 +681,15 @@ def test_unsigned_integer_logits_across_signed_boundary(native: bool, monkeypatc
     assert rung.risk(logits) == pytest.approx(expected[0].item(), abs=1e-7)
 
 
-@pytest.mark.parametrize("unsigned", [False, True])
-def test_native_integer_shift_matches_exact_integer_differences(unsigned: bool) -> None:
-    from nca import ladder as ladder_module
-
-    kernel = getattr(ladder_module._NATIVE, "shifted_integer_logits_into", None)
-    if kernel is None:
-        pytest.skip("native integer shift kernel is not built")
-    rng = np.random.default_rng(738)
-    for _ in range(100):
-        if unsigned:
-            values = rng.integers(0, 2**64, size=20, dtype=np.uint64)
-        else:
-            values = rng.integers(-(2**63), 2**63, size=20, dtype=np.int64)
-        integers = [int(value) for value in values]
-        expected = np.array([float(value - max(integers)) for value in integers])
-        actual = np.empty(len(values), dtype=np.float64)
-        kernel(values.view(np.int64), actual, unsigned)
-        assert np.allclose(actual, expected, rtol=3e-16, atol=0.0)
-    with pytest.raises(ladder_module._NATIVE.LogitRowError, match="InvalidShape"):
-        kernel(np.array([1, 2], dtype=np.int64), np.empty(1), unsigned)
+@pytest.mark.parametrize("dtype", [torch.int64, torch.uint64])
+def test_batched_integer_ordering_chooses_exactly(dtype: torch.dtype) -> None:
+    rows = ([[2**63 - 1, 2**63, 2**62], [2**64 - 1, 2**63, 2**62]] if dtype == torch.uint64 else
+            [[2**60, 2**60 + 1, 2**59], [2**60 + 1, 2**60, 2**59]])
+    logits, decision = torch.zeros((2, 3), dtype=torch.float64), ((0, 2), (1,))
+    reading = torch.tensor(rows, dtype=dtype)
+    assert Rung(None).risk_batch(logits, decision, reading=reading).tolist() == pytest.approx([2 / 3, 1 / 3])
+    with pytest.raises(ValueError, match="finite.*nonnegative"):
+        Rung(None).risk_batch(logits, decision, reading=torch.tensor([[-1, 0, 1], [1, 0, 0]]))
 
 
 @pytest.mark.parametrize("device", ["mps", "cuda"])
@@ -1070,164 +795,68 @@ def test_calibration_accepts_unsigned_integer_labels(dtype: Any) -> None:
 def test_calibration_rejects_unsigned_labels_outside_signed_range_atomically() -> None:
     rung = Rung(constant("large-unsigned-label", (0.4, 0.6), 1.0))
     rung.calibrate([0], torch.tensor([1], dtype=torch.uint64))
-    previous = rung.held_out
-    temperatures = dict(rung.temperatures)
+    before = held(rung)
     with pytest.raises(ValueError, match="valid class indices"):
         rung.calibrate([0], torch.tensor([2**64 - 1], dtype=torch.uint64))
-    assert rung.held_out is previous
-    assert rung.temperatures == temperatures
+    assert held(rung) == before
 
 
-def test_native_calibration_subset_matches_label_mapping() -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "calibration_subset", None)
-    if native is None:
-        pytest.skip("native calibration subset kernel is not built")
-    labels = np.array([3, 5, 4, 0, 2], dtype=np.int64)
-    classes = np.array([5, 0, 2, 3], dtype=np.int64)
-    groups = np.array([0, 0, 1, 1], dtype=np.int64)
-    assert native(labels, classes, groups, 6, 2) == [0, 1, 3, 4, 1, 0, 0, 1]
-    assert native(np.array([4], dtype=np.int64), classes, groups, 6, 2) == []
-    assert native(labels, np.array([7], dtype=np.int64), np.array([0], dtype=np.int64), 6, 2) == [-1]
-    assert native(labels, np.array([0, 0], dtype=np.int64), np.array([0, 1], dtype=np.int64), 6, 2) == [-1]
-    rng = np.random.default_rng(412)
-    for _ in range(30):
-        labels = rng.integers(-2, 34, size=100, dtype=np.int64)
-        classes = rng.choice(32, size=20, replace=False).astype(np.int64)
-        groups = rng.integers(0, 4, size=20, dtype=np.int64)
-        mapping = dict(zip(classes.tolist(), groups.tolist()))
-        rows = [i for i, label in enumerate(labels) if int(label) in mapping]
-        expected = rows + [mapping[int(labels[i])] for i in rows]
-        assert native(labels, classes, groups, 32, 4) == expected
-
-
-def test_native_sparse_calibration_subset_matches_dense_and_validates() -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "calibration_subset", None)
-    if native is None:
-        pytest.skip("native calibration subset kernel is not built")
-    rng = np.random.default_rng(732)
-    classes = np.array([3, 42, 1000, 17], dtype=np.int64)
-    groups = np.array([0, 1, 1, 0], dtype=np.int64)
-    labels = np.concatenate((rng.integers(-2, 1100, size=1000, dtype=np.int64), classes))
-    assert native(labels, classes, groups, 1_000_000, 2) == native(labels, classes, groups, 4096, 2)
-    assert native(labels, np.array([3, 3]), np.array([0, 1]), 1_000_000, 2) == [-1]
-    assert native(labels, np.array([1_000_000]), np.array([0]), 1_000_000, 2) == [-1]
-    assert native(labels, np.array([], dtype=np.int64), np.array([], dtype=np.int64), 1_000_000, 2) == []
-
-
-def test_restricted_calibration_subset_matches_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if ladder_module._STATS is None:
-        pytest.skip("Elisa statistics kernel is not built")
+def test_calibration_fits_the_entries_of_a_decision_as_the_reference_does() -> None:
     rng = np.random.default_rng(638)
-    logits = torch.tensor(rng.normal(size=(100, 8)), dtype=torch.float64)
-    labels = torch.tensor(rng.integers(0, 8, size=100), dtype=torch.int64)
-    decision = ((7, 0, 4), (2, 3))
-    first = Rung(None)
-    first.held_out = (logits, labels)
-    actual = first.temperature(decision)
-    monkeypatch.setattr(ladder_module, "_STATS", None)
-    second = Rung(None)
-    second.held_out = (logits, labels)
-    assert actual == second.temperature(decision)
+    tied = np.array([[2, 2, 2, -1, 0, -1, 2, 0], [3, -1, 3, 3, 0, -1, 3, 3], [-1, -1, 2, 2, 2, -1, -1, 2]])
+    cases = [(rng.normal(size=(100, 8)), rng.integers(0, 8, size=100)),
+             (np.tile(tied, (4, 1)), np.arange(12) % 8), (rng.uniform(-1, 1, size=(9, 8)) * 1e308, np.arange(9) % 8),
+             (rng.uniform(-744, 709, size=(12, 8)), rng.integers(0, 8, size=12))]
+    decisions = (None, ((7, 0, 4), (2, 3)), (5, (1, 2)), ((0, 1, 2, 3), 4, 5, 6, 7), (7, 6, 5, 4, 3, 2, 1, 0), (3,))
+    for logits, labels in cases:
+        for decision in decisions:
+            kept = torch.tensor(logits, dtype=torch.float64), torch.tensor(labels, dtype=torch.int64)
+            found, sought = Rung(None, held_out=kept), ladder_reference.Rung(None, held_out=kept)
+            sought.temperatures[None] = 1.0
+            found.temperatures[None] = 1.0
+            assert found.temperature(decision) == sought.temperature(decision)
 
 
-def test_restricted_calibration_subset_falls_back_for_out_of_range_classes(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if ladder_module._STATS is None:
-        pytest.skip("Elisa statistics kernel is not built")
-    rung = Rung(None)
-    rung.held_out = (torch.zeros((2, 3), dtype=torch.float64), torch.tensor([0, 1]))
-    with pytest.raises(IndexError):
-        rung.temperature(((0,), (7,)))
-    monkeypatch.setattr(ladder_module, "_STATS", None)
+def test_restricted_calibration_refuses_classes_that_were_not_observed() -> None:
+    rung = Rung(None, held_out=(torch.zeros((2, 3), dtype=torch.float64), torch.tensor([0, 1])))
     with pytest.raises(IndexError):
         rung.temperature(((0,), (7,)))
 
 
-def test_missing_restricted_calibration_is_cached_and_invalidated(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-    from nca import ladder as ladder_module
+def test_missing_restricted_calibration_goes_away_with_new_observations() -> None:
+    from nca.ladder import MissingCalibrationError
 
-    kernel = ladder_module._STATS
-    if kernel is None:
-        pytest.skip("Elisa statistics kernel is not built")
-    calls = []
-    def measured(*args: Any) -> Any:
-        if len(args[3]):  # a decision among some of the classes
-            calls.append(True)
-        return kernel.calibration_temperature(*args)
-    monkeypatch.setattr(ladder_module, "_STATS", SimpleNamespace(
-        calibration_temperature=measured, CalibrationError=kernel.CalibrationError))
     rung = Rung(constant("missing-cache", (0.5, 0.3, 0.2), 1.0))
     rung.calibrate([0, 0], torch.tensor([0, 0]))
     decision = ((1,), (2,))
     for _ in range(3):
-        with pytest.raises(ladder_module.MissingCalibrationError):
+        with pytest.raises(MissingCalibrationError):
             rung.temperature(decision)
-    assert len(calls) == 1
     with pytest.raises(ValueError):
         rung.calibrate([0], torch.tensor([3]))
-    with pytest.raises(ladder_module.MissingCalibrationError):
+    with pytest.raises(MissingCalibrationError):
         rung.temperature(decision)
-    assert len(calls) == 1
     rung.calibrate([0, 0], torch.tensor([1, 2]))
     assert rung.temperature(decision) > 0
-    assert len(calls) == 2
     rung.held_out = (torch.zeros((1, 3), dtype=torch.float64), torch.tensor([0]))
     rung.temperatures = {None: 1.0}
-    with pytest.raises(ladder_module.MissingCalibrationError):
+    with pytest.raises(MissingCalibrationError):
         rung.temperature(decision)
-    assert len(calls) == 3
 
 
-def test_single_entry_default_temperature_is_cached_and_invalidated() -> None:
+def test_single_entry_takes_the_plain_temperature_until_a_label_names_it() -> None:
     rung = Rung(constant("single-default-cache", (0.5, 0.5), 1.0))
     decision = ((1,),)
     rung.calibrate([0, 0], torch.tensor([0, 0]))
     assert rung.temperature(decision) == 1.0
-    assert decision in rung._missing_temperatures
+    assert decision not in rung.temperatures
     rung.held_out = (torch.zeros((1, 2), dtype=torch.float64), torch.tensor([1]))
     assert rung.temperature(decision) == pytest.approx(0.1)
     rung.calibrate([0, 0], torch.tensor([1, 1]))
-    assert decision not in rung._missing_temperatures
     assert rung.temperature(decision) == pytest.approx(0.1)
 
 
-def test_missing_calibration_cache_has_bounded_entries() -> None:
-    from nca.ladder import MissingCalibrationError
-
-    rung = Rung(None)
-    rung.held_out = (torch.zeros((1, 262), dtype=torch.float64), torch.tensor([0]))
-    for i in range(1, 131):
-        with pytest.raises(MissingCalibrationError):
-            rung.temperature(((i,), (i + 1,)))
-    assert len(rung._missing_temperatures) == 128
-
-
-def test_missing_calibration_cache_does_not_retain_old_labels() -> None:
-    import gc
-    import weakref
-    from nca.ladder import MissingCalibrationError
-
-    rung = Rung(None)
-    labels = torch.tensor([0])
-    old_labels = weakref.ref(labels)
-    rung.held_out = (torch.zeros((1, 3), dtype=torch.float64), labels)
-    with pytest.raises(MissingCalibrationError):
-        rung.temperature(((1,), (2,)))
-    rung.held_out = None
-    del labels
-    gc.collect()
-    assert old_labels() is None
-
-
-def test_missing_calibration_cache_does_not_break_serialization() -> None:
+def test_missing_calibration_does_not_break_serialization() -> None:
     import pickle
     from nca.ladder import MissingCalibrationError
 
@@ -1236,84 +865,37 @@ def test_missing_calibration_cache_does_not_break_serialization() -> None:
     with pytest.raises(MissingCalibrationError):
         rung.temperature(((1,), (2,)))
     restored = pickle.loads(pickle.dumps(rung))
-    assert not restored._missing_temperatures
+    assert held(restored) == held(rung)
     with pytest.raises(MissingCalibrationError):
         restored.temperature(((1,), (2,)))
 
 
-def test_pre_cache_serialized_rung_state_restores_missing_calibration() -> None:
+def test_older_serialized_rung_state_restores_missing_calibration() -> None:
     from nca.ladder import MissingCalibrationError
 
-    legacy_state = {
+    restored = Rung.__new__(Rung)
+    restored.__setstate__({
         "module": None,
         "temperatures": {},
         "held_out": (torch.zeros((1, 3), dtype=torch.float64), torch.tensor([0])),
-    }
-    restored = Rung.__new__(Rung)
-    restored.__setstate__(legacy_state)
+    })
     for _ in range(2):
         with pytest.raises(MissingCalibrationError):
             restored.temperature(((1,), (2,)))
-    assert len(restored._missing_temperatures) == 1
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_restricted_calibration_gathers_only_requested_columns(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibration_subset", None) is None:
-        pytest.skip("native calibration subset kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
-
-    class CaptureRung(Rung):
-        def _fit(self, log: Any, labels: Any, entries: Any=None) -> Any:
-            self.captured = (log, labels, entries)
-            return 1.0
-
+def test_restricted_calibration_reads_only_requested_columns() -> None:
     width = 100_000
-    logits = torch.arange(4 * width, dtype=torch.float64).reshape(4, width).requires_grad_()
+    logits = torch.arange(4 * width, dtype=torch.float64).reshape(4, width)
     labels = torch.tensor([width - 1, 7, 2, 17], dtype=torch.int64)
-    rung = CaptureRung(None)
-    rung.held_out = (logits, labels)
-    assert rung.temperature(((2, 17), (width - 1,))) == 1.0
-    selected, targets, entries = rung.captured
-    assert selected.shape == (3, 3)
-    assert targets.tolist() == [1, 0, 0]
-    assert entries == [[0, 1], [2]]
-    expected = torch.stack([logits[i, [2, 17, width - 1]] for i in (0, 2, 3)])
-    assert torch.equal(selected, expected)
-    selected.sum().backward()
-    assert logits.grad is not None and logits.grad.sum().item() == 9.0
-
-
-@pytest.mark.parametrize("device", ["mps", "cuda"])
-def test_accelerator_restricted_calibration_gather(device: str) -> None:
-    available = (torch.backends.mps.is_available() if device == "mps" else torch.cuda.is_available())
-    if not available:
-        pytest.skip(f"{device} is unavailable")
-
-    class CaptureRung(Rung):
-        def _fit(self, log: Any, labels: Any, entries: Any=None) -> Any:
-            self.captured = (log, labels)
-            return 1.0
-
-    logits = torch.arange(24, dtype=torch.float32, device=device).reshape(4, 6)
-    labels = torch.tensor([5, 1, 2, 3], dtype=torch.int64, device=device)
-    rung = CaptureRung(None)
-    rung.held_out = (logits, labels)
-    assert rung.temperature(((2, 3), (5,))) == 1.0
-    selected, targets = rung.captured
-    assert targets.tolist() == [1, 0, 0]
-    assert selected.cpu().tolist() == [[2.0, 3.0, 5.0], [14.0, 15.0, 17.0], [20.0, 21.0, 23.0]]
+    rung = Rung(None, held_out=(logits, labels))
+    kept = logits[[0, 2, 3]][:, [2, 17, width - 1]]
+    assert rung.temperature(((2, 17), (width - 1,))) == ladder_reference.Rung._fit(
+        kept, torch.tensor([1, 0, 0]), ((0, 1), (2,)))
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-def test_native_temperature_fit_matches_reference(grouped: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "calibration_loss_grid", None) is None:
-        pytest.skip("native calibration kernel is not built")
+def test_temperature_fit_matches_the_reference(grouped: bool) -> None:
     rng = np.random.default_rng(522)
     entries = ((0, 2), (1, 3, 4), (5, 6, 7)) if grouped else None
     cases = []
@@ -1333,286 +915,51 @@ def test_native_temperature_fit_matches_reference(grouped: bool, monkeypatch: py
         targets = (draws > probabilities.cumsum(axis=1)).sum(axis=1)
         cases.append((torch.tensor(raw, dtype=torch.float64),
                       torch.tensor(targets, dtype=torch.int64)))
-    native = [Rung._fit(logits, labels, entries) for logits, labels in cases]
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    monkeypatch.setattr(ladder_module, "_STATS", None)
-    assert native == [Rung._fit(logits, labels, entries) for logits, labels in cases]
+    for logits, labels in cases:
+        assert fitted(logits, labels, entries) == ladder_reference.Rung._fit(logits, labels, entries)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_temperature_fit_respects_permuted_singleton_entries(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibration_loss_grid", None) is None:
-        pytest.skip("native calibration kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
-        monkeypatch.setattr(ladder_module, "_STATS", None)
-    rung = Rung(constant("singleton-order", (0.99, 0.01), 1.0))
-    logits = rung.observe(None).unsqueeze(0)
+def test_temperature_fit_respects_permuted_singleton_entries() -> None:
+    logits = Rung(constant("singleton-order", (0.99, 0.01), 1.0)).observe(None).unsqueeze(0)
     labels = torch.tensor([0], dtype=torch.int64)
-    assert Rung._fit(logits, labels) == 0.1
-    assert Rung._fit(logits, labels, ((1,), (0,))) == 8.0
-    assert Rung._fit(logits, labels, ((1,), (0,))) == Rung._fit(logits[:, [1, 0]], labels)
-    assert Rung._fit(logits, labels, ((1,),)) == 8.0
+    assert fitted(logits, labels) == 0.1
+    assert fitted(logits, labels, ((1,), (0,))) == 8.0
+    assert fitted(logits, labels, ((1,), (0,))) == fitted(logits[:, [1, 0]], labels)
+    assert fitted(logits, labels, ((1,),)) == 0.1
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("grouped", [False, True])
 @pytest.mark.parametrize("rows", [1, 8, 100])
 @pytest.mark.parametrize("dtype,high,low", [
     (torch.float64, 1e308, -1e308),
     (torch.float32, 3e38, 2e38),
 ])
-def test_temperature_fit_stabilizes_large_finite_logits(native: bool, grouped: bool, rows: int, dtype: Any, high: float, low: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibration_loss_grid", None) is None:
-        pytest.skip("native calibration kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
-        monkeypatch.setattr(ladder_module, "_STATS", None)
+def test_temperature_fit_stabilizes_large_finite_logits(grouped: bool, rows: int, dtype: Any, high: float, low: Any) -> None:
     logits = torch.tensor([[high, low, low]] * rows, dtype=dtype)
     labels = torch.ones(rows, dtype=torch.int64)
     entries = ((0, 2), (1,)) if grouped else None
-    assert Rung._fit(logits, labels, entries) == 8.0
+    assert fitted(logits, labels, entries) == 8.0
     if grouped:
         rung = Rung(None)
         rung.held_out = (logits, labels)
         assert rung.temperature(((0, 2), (1,))) == 8.0
 
 
-def test_extreme_grouped_fit_allows_zero_mass_in_other_groups(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    logits = torch.tensor([[1e308, -1e308, -math.inf], [-math.inf, 1e308, -math.inf]],
-                          dtype=torch.float64)
-    assert Rung._fit(logits, torch.tensor([1, 1]), ((0, 2), (1,))) == 8.0
+def test_held_out_log_weights_must_be_finite() -> None:
+    for bad in (-math.inf, math.inf, math.nan):
+        with pytest.raises(ValueError, match="finite log weights"):
+            Rung(None, held_out=(torch.tensor([[1.0, bad]], dtype=torch.float64), torch.tensor([0])))
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_grouped_fit_handles_unused_empty_entry(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibration_loss_grid", None) is None:
-        pytest.skip("native calibration kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
-        monkeypatch.setattr(ladder_module, "_STATS", None)
-    logits = torch.tensor([[1e308, -1e308]], dtype=torch.float64)
-    assert Rung._fit(logits, torch.tensor([0]), ((1,), ())) == 8.0
-    with pytest.raises(ValueError, match="target entry"):
-        Rung._fit(logits, torch.tensor([1]), ((1,), ()))
-
-
-def test_extreme_grouped_fit_preserves_overlapping_entries(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    logits = torch.tensor([[1e308, -1e308, -1e308, -1e308]] * 8, dtype=torch.float64)
-    assert Rung._fit(logits, torch.ones(8, dtype=torch.int64), ((0, 1), (1, 2), (3,))) == 8.0
-
-
-@pytest.mark.parametrize("bad", [-100, -1, 2])
-def test_grouped_fit_rejects_invalid_labels(bad: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
+@pytest.mark.parametrize("bad", [-100, -1, 3])
+def test_held_out_labels_must_be_classes(bad: Any) -> None:
     logits = torch.tensor([[1e308, -1e308, -1e308]] * 2, dtype=torch.float64)
-    with pytest.raises(ValueError, match="labels must name"):
-        Rung._fit(logits, torch.tensor([bad, 1]), ((0, 2), (1,)))
-    with pytest.raises(ValueError, match="labels must name"):
-        Rung._fit(torch.zeros((2, 3)), torch.tensor([bad, 1]), ((0, 2), (1,)))
-
-
-def test_native_calibration_grid_stabilizes_overflowing_means(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "calibration_loss_grid_stable", None)
-    if native is None:
-        pytest.skip("stable native calibration kernel is not built")
-    logits = torch.tensor([[1e308, -1e308]] * 8, dtype=torch.float64)
-    labels = torch.ones(8, dtype=torch.int64)
-    groups = np.array([0, 1], dtype=np.int64)
-    temperatures = np.array([0.1, 1.0, 2.0, 8.0])
-    losses = native(logits.numpy().reshape(-1), labels.numpy(), groups, 2, temperatures)
-    assert math.isinf(losses[0]) and math.isinf(losses[1])
-    assert losses[2:] == pytest.approx([1e308, 2.5e307], rel=1e-14)
-    mixed = torch.zeros((100, 2), dtype=torch.float64)
-    mixed[0] = torch.tensor([1e308, -1e308], dtype=torch.float64)
-    mixed_losses = native(mixed.numpy().reshape(-1), torch.ones(100, dtype=torch.int64).numpy(),
-                          groups, 2, temperatures)
-    assert mixed_losses == pytest.approx([2e307, 2e306, 1e306, 2.5e305], rel=1e-14)
-    assert native(logits.numpy().reshape(-1), labels.numpy()[:1], groups, 2, temperatures) == []
-
-    def unexpected_fallback(*args: Any) -> Any:
-        raise AssertionError("stable native grid should handle this fit")
-
-    monkeypatch.setattr(ladder_module, "_temperature_scores", unexpected_fallback)
-    assert Rung._fit(logits, labels) == 8.0
-
-
-def test_native_stable_grid_matches_high_precision_extreme_gaps() -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "calibration_loss_grid_stable", None)
-    if native is None:
-        pytest.skip("stable native calibration kernel is not built")
-    rng = np.random.default_rng(901)
-    groups = np.array([0, 1, 0, 1], dtype=np.int64)
-    temperatures = np.array([0.1, 0.5, 1.0, 2.0, 8.0])
-    checked = 0
-    with localcontext() as context:
-        context.prec = 80
-        maximum = Decimal.from_float(float(np.finfo(np.float64).max))
-        for _ in range(30):
-            rows = int(rng.integers(1, 9))
-            logits = rng.uniform(-1, 1, size=(rows, 4)) * 1e308
-            labels = rng.integers(0, 2, size=rows, dtype=np.int64)
-            result = native(logits.reshape(-1), labels, groups, 2, temperatures)
-            gap = sum((Decimal.from_float(float(row.max())) -
-                       Decimal.from_float(float(row[groups == label].max()))
-                       for row, label in zip(logits, labels)), Decimal(0))
-            for actual, temperature in zip(result, temperatures):
-                expected = gap / (Decimal.from_float(float(temperature)) * Decimal(rows))
-                # Log-normalizer corrections are negligible at this scale.
-                if expected > maximum:
-                    assert actual == math.inf
-                elif expected > Decimal("1e300"):
-                    assert math.isclose(actual, float(expected), rel_tol=2e-14)
-                    checked += 1
-    assert checked > 0
-
-
-def test_native_singleton_calibration_matches_equivalent_permuted_groups() -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "calibration_loss_grid_stable", None)
-    if native is None:
-        pytest.skip("stable native calibration kernel is not built")
-    rng = np.random.default_rng(924)
-    width = 5
-    temperatures = np.geomspace(0.1, 8.0, 120)
-    cases = [rng.uniform(-744, 709, size=(12, width)),
-             np.array([[1e308, -1e308, -1e308, -1e308, -1e308]] * 8)]
-    labels = [rng.integers(0, width, size=12, dtype=np.int64), np.ones(8, dtype=np.int64)]
-    for logits, target in zip(cases, labels):
-        identity = native(logits.reshape(-1), target, np.arange(width, dtype=np.int64),
-                          width, temperatures)
-        reversed_groups = np.arange(width - 1, -1, -1, dtype=np.int64)
-        permuted = native(logits.reshape(-1), width - 1 - target, reversed_groups,
-                          width, temperatures)
-        assert identity == permuted
-
-
-def test_native_grouped_calibration_mixes_singleton_and_multi_class_targets() -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "calibration_loss_grid_stable", None)
-    if native is None:
-        pytest.skip("stable native calibration kernel is not built")
-    rng = np.random.default_rng(513)
-    logits = torch.tensor(rng.normal(0, 3, size=(25, 8)), dtype=torch.float64)
-    groups = np.array([0, 0, 0, 0, 1, 2, 3, 4], dtype=np.int64)
-    labels = torch.tensor(np.arange(25) % 5, dtype=torch.int64)
-    temperatures = np.array([0.1, 0.7, 1.0, 8.0])
-    actual = native(logits.numpy().reshape(-1), labels.numpy(), groups, 5, temperatures)
-    expected = []
-    for temperature in temperatures:
-        scores = torch.log_softmax(logits / temperature, dim=-1)
-        entries = torch.stack([scores[:, groups == group].logsumexp(dim=-1)
-                               for group in range(5)], dim=-1)
-        expected.append(nn.functional.nll_loss(entries, labels).item())
-    assert actual == pytest.approx(expected, rel=1e-13, abs=1e-13)
-
-
-def test_native_grouped_calibration_preserves_tied_target_maxima() -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "calibration_loss_grid_stable", None)
-    if native is None:
-        pytest.skip("stable native calibration kernel is not built")
-    groups = np.array([0, 0, 1, 1, 2, 2], dtype=np.int64)
-    labels = torch.tensor([0, 1, 2], dtype=torch.int64)
-    logits = torch.tensor([[0.5, 0.5, -1, 2, -1, -1],
-                           [-1, 3, 0.5, 0.5, 0, -1],
-                           [2, -1, -1, 3, 0.5, 0.5]], dtype=torch.float64)
-    temperatures = np.array([0.1, 1.0, 8.0])
-    actual = native(logits.numpy().reshape(-1), labels.numpy(), groups, 3, temperatures)
-    expected = []
-    for temperature in temperatures:
-        scores = torch.log_softmax(logits / temperature, dim=-1)
-        entries = torch.stack([scores[:, groups == group].logsumexp(dim=-1)
-                               for group in range(3)], dim=-1)
-        expected.append(nn.functional.nll_loss(entries, labels).item())
-    assert actual == pytest.approx(expected, rel=1e-13, abs=1e-13)
-    extreme = np.tile(np.array([1e308, 1e308, -1e308, -1e308, -1e308, -1e308]), 8)
-    result = native(extreme, np.ones(8, dtype=np.int64), groups, 3, np.array([2.0, 8.0]))
-    assert result == pytest.approx([1e308, 2.5e307], rel=1e-14)
-
-
-def test_native_calibration_preserves_tied_row_maxima() -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "calibration_loss_grid_stable", None)
-    if native is None:
-        pytest.skip("stable native calibration kernel is not built")
-    logits = torch.tensor([[2, 2, 2, -1, 0, -1], [3, -1, 3, 3, 0, -1],
-                           [-1, -1, 2, 2, 2, -1]], dtype=torch.float64)
-    temperatures = np.array([0.1, 1.0, 8.0])
-    for groups in (np.array([0, 0, 1, 1, 2, 2], dtype=np.int64), np.arange(6, dtype=np.int64)):
-        entries = int(groups.max()) + 1
-        labels = torch.tensor([0, 1, 2], dtype=torch.int64)
-        actual = native(logits.numpy().reshape(-1), labels.numpy(), groups, entries, temperatures)
-        expected = []
-        for temperature in temperatures:
-            scores = torch.log_softmax(logits / temperature, dim=-1)
-            grouped = torch.stack([scores[:, groups == group].logsumexp(dim=-1)
-                                   for group in range(entries)], dim=-1)
-            expected.append(nn.functional.nll_loss(grouped, labels).item())
-        assert actual == pytest.approx(expected, rel=1e-13, abs=1e-13)
-    extreme = np.tile(np.array([1e308, 1e308, -1e308, -1e308, -1e308, -1e308]), 8)
-    result = native(extreme, np.ones(8, dtype=np.int64), np.array([0, 0, 1, 1, 2, 2]),
-                    3, np.array([2.0, 8.0]))
-    assert result == pytest.approx([1e308, 2.5e307], rel=1e-14)
+    with pytest.raises(ValueError, match="valid class indices"):
+        Rung(None, held_out=(logits, torch.tensor([bad, 1])))
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-def test_native_calibration_grid_matches_reference_losses(grouped: bool) -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "calibration_loss_grid", None)
-    if native is None:
-        pytest.skip("native calibration kernel is not built")
-    rng = np.random.default_rng(71)
-    logits = torch.tensor(rng.normal(0, 7, size=(29, 8)), dtype=torch.float64)
-    groups = np.array([0, 1, 0, 1, 1, 2, 2, 2] if grouped else range(8), dtype=np.int64)
-    labels = torch.tensor(rng.integers(0, 3 if grouped else 8, size=29), dtype=torch.int64)
-    temperatures = np.geomspace(0.1, 8.0, 120)
-    actual = native(logits.numpy().reshape(-1), labels.numpy(), groups,
-                    3 if grouped else 8, temperatures)
-    stable = getattr(ladder_module._NATIVE, "calibration_loss_grid_stable", None)
-    if stable is not None:
-        assert stable(logits.numpy().reshape(-1), labels.numpy(), groups,
-                      3 if grouped else 8, temperatures) == actual
-    expected = []
-    for temperature in temperatures:
-        scaled = torch.log_softmax(logits / temperature, dim=-1)
-        if grouped:
-            scaled = torch.stack([scaled[:, groups == group].logsumexp(dim=-1)
-                                  for group in range(3)], dim=-1)
-        expected.append(nn.functional.nll_loss(scaled, labels).item())
-    assert np.allclose(actual, expected, rtol=1e-13, atol=1e-13)
-
-
-@pytest.mark.parametrize("grouped", [False, True])
-def test_native_temperature_fits_match_the_reference_at_every_size(grouped: bool,
-                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if ladder_module._STATS is None:
-        pytest.skip("Elisa statistics kernel is not built")
+def test_temperature_fits_match_the_reference_at_every_size(grouped: bool) -> None:
     rng = np.random.default_rng(86)
     entries = ((5, 1), (2, 3, 4, 0, 6, 7)) if grouped else None
     batches = [(torch.tensor(rng.normal(0, 3, size=(rows, 8)), dtype=torch.float64),
@@ -1620,11 +967,8 @@ def test_native_temperature_fits_match_the_reference_at_every_size(grouped: bool
                for rows in (1, 7, 100, 300, 2100)]
     # Labels the observations favour, so that the fit lies inside the grid.
     batches += [(log, log[:, [5, 2]].argmax(dim=1) if grouped else log.argmax(dim=1)) for log, _ in batches]
-    with monkeypatch.context() as patched:
-        patched.setattr(ladder_module, "_temperature_scores", None)  # the reference must not run
-        found = [Rung._fit(log, labels, entries) for log, labels in batches]
-    monkeypatch.setattr(ladder_module, "_STATS", None)
-    assert found == [Rung._fit(log, labels, entries) for log, labels in batches]
+    for log, labels in batches:
+        assert fitted(log, labels, entries) == ladder_reference.Rung._fit(log, labels, entries)
 
 
 def test_observation_preserves_small_positive_probabilities() -> None:
@@ -1637,15 +981,7 @@ def test_observation_preserves_small_positive_probabilities() -> None:
     assert zero.risk(zero.observe(None)) == math.nextafter(0.0, 1.0)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_ranked_observation_retains_original_restricted_order(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "observation_logs", None) is None:
-        pytest.skip("native observation preparation is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
-
+def test_ranked_observation_retains_original_restricted_order() -> None:
     class Expert:
         manifest = Manifest("ranked", "1", Contract(("x",), "dist"))
         calls = 0
@@ -1673,15 +1009,8 @@ def test_ranked_observation_retains_original_restricted_order(native: bool, monk
             observed.top(invalid)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf, -0.1])
-def test_ranked_selection_rejects_invalid_weights(native: bool, bad: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "ranked_argmax_checked", None) is None:
-        pytest.skip("native ranked selection kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_ranked_selection_rejects_invalid_weights(bad: Any) -> None:
     logits = torch.tensor([0.0, 0.0, 0.0], dtype=torch.float64)
     observation = ladder_module.RankedObservation(logits, (0.5, bad, 0.0))
     reading = ladder_module.RankedReading((0.5, 0.3, 0.2), observation.weights)
@@ -1693,37 +1022,13 @@ def test_ranked_selection_rejects_invalid_weights(native: bool, bad: Any, monkey
         Rung(None).risk(observation)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_ranked_selection_preserves_zero_weight_ties(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "ranked_argmax_checked", None) is None:
-        pytest.skip("native ranked selection kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_ranked_selection_preserves_zero_weight_ties() -> None:
     observation = ladder_module.RankedObservation(torch.zeros(3), (1.0, 0.0, 0.0))
     assert observation.top([2, 1]) == 2
     assert Rung(None).risk(observation, ((2,), (1,))) == pytest.approx(0.5)
 
 
-def test_ranked_selection_validates_with_legacy_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-    from nca import ladder as ladder_module
-
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(row_argmax=lambda *args: [0]))
-    observation = ladder_module.RankedObservation(torch.zeros(2), (0.5, math.nan))
-    with pytest.raises(ValueError, match="finite and nonnegative"):
-        observation.top()
-
-
-@pytest.mark.parametrize("native", [False, True])
-def test_large_restricted_ranked_selection_preserves_contract(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "ranked_argmax_indices_checked", None) is None:
-        pytest.skip("native indexed ranked selection kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_large_restricted_ranked_selection_preserves_contract() -> None:
     weights = [0.1] * 32
     weights[4] = weights[19] = 0.8
     observation = ladder_module.RankedObservation(torch.zeros(32), tuple(weights))
@@ -1740,66 +1045,39 @@ def test_large_restricted_ranked_selection_preserves_contract(native: bool, monk
     assert invalid.top(tuple(i for i in indices if i != 7)) == 19
 
 
-def test_native_restricted_ranked_selection_matches_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "ranked_argmax_indices_checked", None) is None:
-        pytest.skip("native indexed ranked selection kernel is not built")
+def test_restricted_ranked_selection_matches_the_reference() -> None:
     rng = np.random.default_rng(197)
-    cases = []
     for _ in range(50):
         weights = tuple(float(x) for x in rng.integers(0, 8, size=64))
         indices = tuple(int(i) for i in rng.integers(0, 64, size=40))
-        cases.append((weights, indices))
-    actual = [ladder_module._ranked_top(weights, indices) for weights, indices in cases]
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    assert actual == [ladder_module._ranked_top(weights, indices) for weights, indices in cases]
+        assert ladder_module._ranked_top(weights, indices) == ladder_reference._ranked_top(weights, indices)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("outside", [10**400, "not-a-weight"])
-def test_restricted_ranked_selection_ignores_unconvertible_outside_weights(native: bool, outside: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "ranked_argmax_indices_checked", None) is None:
-        pytest.skip("native indexed ranked selection kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_restricted_ranked_selection_ignores_unconvertible_outside_weights(outside: Any) -> None:
     weights = tuple([0.5] * 31 + [outside])
     observation = ladder_module.RankedObservation(torch.zeros(32), weights)
     assert observation.top(tuple(range(16))) == 0
 
 
-def test_ranked_index_cache_respects_identity_and_mutable_lists() -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "ranked_argmax_indices_checked", None) is None:
-        pytest.skip("native indexed ranked selection kernel is not built")
+def test_ranked_indices_follow_identity_and_mutable_lists() -> None:
     weights = tuple(float(i) for i in range(32))
     observation = ladder_module.RankedObservation(torch.zeros(32), weights)
     indices = tuple(range(32))
     assert observation.top(indices) == 31
-    native_indices = ladder_module._immutable_ranked_indices(id(indices), indices)
-    assert native_indices is not None and not native_indices.flags.writeable
-    assert ladder_module._immutable_ranked_indices(id(indices), indices) is native_indices
     bool_indices = (False, True) + indices[2:]
     assert bool_indices == indices
     with pytest.raises(ValueError, match="class indices"):
         observation.top(bool_indices)
+    with pytest.raises(ValueError, match="finite and nonnegative"):
+        ladder_module.RankedObservation(torch.zeros(2), (0.5, math.nan)).top()
     mutable = list(indices)
     assert observation.top(mutable) == 31
     mutable[-1] = 0
     assert observation.top(mutable) == 30
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_ranked_risk_uses_original_winner_group(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_at", None) is None:
-        pytest.skip("native ranked risk is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_ranked_risk_uses_original_winner_group() -> None:
     low = 1e-300
     high = math.nextafter(low, math.inf)
     rung = Rung(constant("ranked-risk", (1.0, low, high, 1e-301), 1.0))
@@ -1828,115 +1106,39 @@ def test_ranked_risk_uses_original_winner_group(native: bool, monkeypatch: pytes
                 ordinary.risk(ranked.logits, decision), abs=1e-14)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("weights", [(), (0.0, 0.0), (-0.1, 1.0),
                                       (float("nan"), 1.0), (float("inf"), 1.0),
                                       (float("-inf"), 1.0), ((0.1, 0.9),), 1.0])
-def test_observation_rejects_invalid_weights(weights: Any, native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "observation_logs", None) is None:
-        pytest.skip("native observation validation is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_observation_rejects_invalid_weights(weights: Any) -> None:
     with pytest.raises(ValueError, match="expert output"):
         Rung(constant("invalid", weights, 1.0)).observe(None)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_observation_accepts_unnormalized_positive_weights(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "observation_logs", None) is None:
-        pytest.skip("native observation validation is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_observation_accepts_unnormalized_positive_weights() -> None:
     rung = Rung(constant("weights", (2.0, 1.0), 1.0))
     assert rung.reading(rung.observe(None)).tolist() == pytest.approx([2 / 3, 1 / 3])
     large = Rung(constant("large-weights", (1e308, 1e308), 1.0))
     assert large.reading(large.observe(None)).tolist() == pytest.approx([0.5, 0.5])
 
 
-def test_native_observation_logs_match_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "observation_logs", None) is None:
-        pytest.skip("native observation preparation is not built")
+def test_observation_logs_match_the_reference() -> None:
     rng = np.random.default_rng(413)
     values = np.concatenate(([0.0, np.nextafter(0.0, 1.0), np.nextafter(1.0, 0.0), 1.0],
                              rng.random(1000), np.exp(rng.uniform(-740, 709, 1000))))
-    rung = Rung(constant("weights", tuple(values), 1.0))
-    actual = rung.observe(None).numpy()
-    noncontiguous = values[::2]
-    assert not noncontiguous.flags.c_contiguous
-    strided = Rung(constant("strided", noncontiguous, 1.0)).observe(None).numpy()
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    expected = rung.observe(None).numpy()
-    np.testing.assert_array_equal(actual, expected)
-    fallback = Rung(constant("strided", noncontiguous, 1.0)).observe(None).numpy()
-    np.testing.assert_array_equal(strided, fallback)
+    assert not values[::2].flags.c_contiguous
+    for weights in (tuple(values), values[::2], (1.0, 0.0, 1e-300)):
+        found = Rung(constant("weights", weights, 1.0)).observe(None).numpy()
+        sought = ladder_reference.Rung(constant("weights", weights, 1.0)).observe(None).numpy()
+        np.testing.assert_array_equal(found, sought)
 
 
-def test_native_observation_logs_into_matches_legacy_and_validates() -> None:
-    from nca import ladder as ladder_module
-
-    native = ladder_module._NATIVE
-    kernel = getattr(native, "observation_logs_into", None)
-    if kernel is None:
-        pytest.skip("native observation output buffer is not built")
-    values = np.array([0.0, np.nextafter(0.0, 1.0), 1e-300, 1.0, 1e300])
-    output = np.empty_like(values)
-    assert kernel(values, output) == 0
-    np.testing.assert_array_equal(output, native.observation_logs(values))
-    assert kernel(values, np.empty(1)) == -1
-    for invalid in ([], [0.0, 0.0], [1.0, -1.0], [1.0, math.nan], [1.0, math.inf]):
-        invalid = np.array(invalid, dtype=np.float64)
-        sentinel = np.full_like(invalid, -42.0)
-        assert kernel(invalid, sentinel) == -1
-        np.testing.assert_array_equal(sentinel, np.full_like(invalid, -42.0))
+def test_observation_keeps_adjacent_weights_in_order() -> None:
+    observed = Rung(constant("adjacent", (0.30888158696060686, 0.3088815869606069), 1.0)).observe_ranked(None)
+    assert observed.top() == 1
 
 
-def test_observation_supports_older_native_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    native = ladder_module._NATIVE
-    if getattr(native, "observation_logs", None) is None:
-        pytest.skip("native observation preparation is not built")
-    class LegacyNative:
-        def __getattr__(self, name: Any) -> Any:
-            if name == "observation_logs_into":
-                raise AttributeError(name)
-            return getattr(native, name)
-
-    monkeypatch.setattr(ladder_module, "_NATIVE", LegacyNative())
-    rung = Rung(constant("legacy-observation", (1.0, 0.0, 1e-300), 1.0))
-    np.testing.assert_array_equal(rung.observe(None).numpy(),
-                                  native.observation_logs(np.array([1.0, 0.0, 1e-300])))
-
-
-def test_observation_decisions_match_across_cpu_paths(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "observation_logs", None) is None:
-        pytest.skip("native observation preparation is not built")
-    weights = (0.30888158696060686, 0.3088815869606069)
-    rung = Rung(constant("adjacent", weights, 1.0))
-    native = rung.observe(None)
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    fallback = rung.observe(None)
-    assert torch.equal(native, fallback)
-    assert int(native.argmax()) == int(fallback.argmax())
-
-
-@pytest.mark.parametrize("native", [False, True])
-def test_observation_accepts_tensor_containing_sequence(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_observation_accepts_tensor_containing_sequence() -> None:
     import warnings
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "observation_logs", None) is None:
-        pytest.skip("native observation preparation is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
     values = (torch.tensor(0.4, requires_grad=True), torch.tensor(0.6))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
@@ -2098,20 +1300,15 @@ def test_refinement_rounds_non_binary64_charge_up(charge: Any, exact: Fraction) 
     assert Fraction.from_float(result.bound) >= exact
 
 
-@pytest.mark.parametrize("reference", [False, True])
+@pytest.mark.parametrize("package", [ladder_reference, ladder_module])
 @pytest.mark.parametrize("direction", ["upper", "lower"])
-def test_directed_sum_bounds_exact_binary64_sum(reference: bool, direction: str,
-                                               monkeypatch: pytest.MonkeyPatch) -> None:
-    import nca.ladder as ladder_module
-
-    if reference:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_directed_sum_bounds_exact_binary64_sum(package: Any, direction: str) -> None:
     rng = random.Random(321)
     samples = [[0.0, 0.0], [1.0, 1e-300], [float.fromhex("0x0.0000000000001p-1022")]]
     samples.extend([[math.ldexp(rng.random(), rng.randint(-1070, 200))
                      for _ in range(rng.randrange(30))] for _ in range(300)])
     for values in samples:
-        actual = getattr(ladder_module, f"_{direction}_sum")(values)
+        actual = getattr(package, f"_{direction}_sum")(values)
         exact = sum(map(Fraction.from_float, values), Fraction())
         assert math.isfinite(actual)
         assert (Fraction.from_float(actual) >= exact if direction == "upper"
@@ -2119,8 +1316,6 @@ def test_directed_sum_bounds_exact_binary64_sum(reference: bool, direction: str,
 
 
 def test_lower_sum_handles_overflow_conservatively() -> None:
-    import nca.ladder as ladder_module
-
     largest = float.fromhex("0x1.fffffffffffffp+1023")
     assert ladder_module._lower_sum([largest, largest]) == largest
 
@@ -2145,19 +1340,14 @@ def test_risk_is_measured_against_the_decision() -> None:
     assert risk(reading, range(3)) == pytest.approx(0.10)
 
 
-@pytest.mark.parametrize("reference", [False, True])
-def test_risk_preserves_tiny_alternative_mass(reference: bool,
-                                               monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if reference:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+@pytest.mark.parametrize("package", [ladder_reference, ladder_module])
+def test_risk_preserves_tiny_alternative_mass(package: Any) -> None:
     probabilities = torch.tensor([1.0, 1e-18, 2e-18], dtype=torch.float64)
-    rung = Rung(constant("tiny-risk", (1.0, 1e-18, 2e-18), 1.0))
+    rung = package.Rung(constant("tiny-risk", (1.0, 1e-18, 2e-18), 1.0))
     logits = probabilities.log()
     for classes, expected in ((None, 3e-18), (((0,), (1, 2)), 3e-18),
                               (((0, 1), (2,)), 2e-18)):
-        assert ladder_module.risk(probabilities, classes) == pytest.approx(expected, rel=1e-14, abs=0)
+        assert package.risk(probabilities, classes) == pytest.approx(expected, rel=1e-14, abs=0)
         assert rung.risk(logits, classes) == pytest.approx(expected, rel=1e-13, abs=0)
 
 
@@ -2322,14 +1512,7 @@ def test_risk_allocation_uses_current_bound(priorities: list[float]) -> None:
         assert len(charges) == len(priorities)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_risk_allocation_accepts_numpy_vectors(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "risk_shares_covering", None) is None:
-        pytest.skip("native risk allocation kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_risk_allocation_accepts_numpy_vectors() -> None:
     priorities = np.array([1.0, 2.0, 3.0], dtype=np.float32)
     assert allocate_risk(0.3, priorities) == pytest.approx([0.05, 0.10, 0.15])
     assert allocate_risk(0.3, np.zeros(2)) == pytest.approx([0.15, 0.15])
@@ -2345,12 +1528,8 @@ def test_risk_allocation_rejects_invalid_inputs(bound: float, priorities: list[f
         allocate_risk(bound, priorities)
 
 
-@pytest.mark.parametrize("reference", [False, True])
-def test_risk_allocation_covers_bound_as_exact_binary64_sum(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if reference:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+@pytest.mark.parametrize("package", [ladder_reference, ladder_module])
+def test_risk_allocation_covers_bound_as_exact_binary64_sum(package: Any) -> None:
     rng = np.random.default_rng(829)
     cases = [(0.1, [1.0, 1.0, 1.0]),
              (math.nextafter(0.0, 1.0), [1.0, 2.0, 1.0]),
@@ -2358,21 +1537,17 @@ def test_risk_allocation_covers_bound_as_exact_binary64_sum(reference: bool, mon
     cases.extend((float(rng.random()), rng.random(int(rng.integers(1, 40))).tolist())
                  for _ in range(300))
     for bound, priorities in cases:
-        shares = allocate_risk(bound, priorities)
+        shares = package.allocate_risk(bound, priorities)
         assert all(math.isfinite(share) and share >= 0 for share in shares)
         assert sum(map(Fraction.from_float, shares)) >= Fraction.from_float(bound)
 
 
-@pytest.mark.parametrize("reference", [False, True])
-def test_risk_allocation_rejects_priorities_lost_by_binary64_conversion(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if reference:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+@pytest.mark.parametrize("package", [ladder_reference, ladder_module])
+def test_risk_allocation_rejects_priorities_lost_by_binary64_conversion(package: Any) -> None:
     with pytest.raises(ValueError, match="finite and nonnegative"):
-        allocate_risk(0.1, [Decimal("-1e-1000")])
+        package.allocate_risk(0.1, [Decimal("-1e-1000")])
     with pytest.raises(ValueError, match="finite and nonnegative"):
-        allocate_risk(0.1, [1.0, float("nan")])
+        package.allocate_risk(0.1, [1.0, float("nan")])
 
 
 def test_distribution_revision_changes_even_for_identical_readings() -> None:
@@ -2396,36 +1571,24 @@ def test_distribution_revision_changes_even_for_identical_readings() -> None:
     assert torch.equal(*observations)
 
 
-def test_native_risk_shares_match_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "risk_shares", None) is None:
-        pytest.skip("native risk shares are not built")
+def test_risk_shares_match_the_reference() -> None:
     rng = np.random.default_rng(30)
-    cases = [rng.lognormal(0, 100, size=575).tolist() for _ in range(30)]
-    native = [allocate_risk(0.2, priorities) for priorities in cases]
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    for priorities, actual in zip(cases, native):
-        assert actual == pytest.approx(allocate_risk(0.2, priorities), abs=1e-15)
+    for _ in range(30):
+        priorities = rng.lognormal(0, 100, size=575).tolist()
+        actual = allocate_risk(0.2, priorities)
+        assert actual == pytest.approx(ladder_reference.allocate_risk(0.2, priorities), abs=1e-15)
         assert sum(actual) == pytest.approx(0.2, abs=1e-15)
 
 
 @pytest.mark.parametrize("temperature", [0.1, 1.0, 8.0])
-def test_native_calibrated_groups_match_torch(temperature: float,
-                                             monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "calibrated_groups", None) is None:
-        pytest.skip("native calibration groups are not built")
+def test_grouped_probabilities_match_the_reference(temperature: float) -> None:
     classes = ((0, 2), (1,), (3, 4))
-    rung = Rung(constant("groups", (0.2,) * 5, 1.0))
-    rung.temperatures[ladder_module.decision_key(classes)] = temperature
-    logits = [torch.tensor([0.0, -1000.0, -2.0, -3.0, -10.0]),
-              torch.zeros(5), torch.tensor([1000.0, 999.0, -1000.0, 998.0, -999.0])]
-    actual = [rung.distribution(row, classes) for row in logits]
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    for row, probabilities in zip(logits, actual):
-        assert torch.allclose(probabilities, rung.distribution(row, classes), atol=2e-6)
+    rung, reference = Rung(None), ladder_reference.Rung(None)
+    rung.temperatures[classes] = reference.temperatures[classes] = temperature
+    for row in (torch.tensor([0.0, -1000.0, -2.0, -3.0, -10.0]), torch.zeros(5),
+                torch.tensor([1000.0, 999.0, -1000.0, 998.0, -999.0])):
+        probabilities = rung.distribution(row, classes)
+        assert torch.allclose(probabilities, reference.distribution(row, classes), atol=2e-6)
         assert float(probabilities.sum()) == pytest.approx(1.0, abs=1e-7)
 
 
@@ -2439,31 +1602,16 @@ def test_grouped_distribution_preserves_gradients() -> None:
 
 
 @pytest.mark.parametrize("classes", [None, ((0,), (1, 2)), ((0, 2), (1,))])
-def test_native_calibrated_risk_uses_top_class_group(classes: Any,
-                                                   monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "calibrated_risk", None) is None:
-        pytest.skip("native calibrated risk is not built")
-    rung = Rung(constant("risk", (0.4, 0.3, 0.3), 1.0))
-    rows = [torch.tensor([0.4, 0.3, 0.3]).log(), torch.zeros(3),
-            torch.tensor([0.0, -1000.0, -2.0])]
-    actual = [rung.risk(row, classes) for row in rows]
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    assert actual == pytest.approx([rung.risk(row, classes) for row in rows], abs=1e-7)
+def test_calibrated_risk_uses_top_class_group(classes: Any) -> None:
+    rows = [torch.tensor([0.4, 0.3, 0.3]).log(), torch.zeros(3), torch.tensor([0.0, -1000.0, -2.0])]
+    actual = [Rung(None).risk(row, classes) for row in rows]
+    assert actual == pytest.approx([ladder_reference.Rung(None).risk(row, classes) for row in rows], abs=1e-7)
     if classes == ((0,), (1, 2)):
         assert actual[0] == pytest.approx(0.6, abs=1e-7)
 
 
-@pytest.mark.parametrize("native", [False, True])
 def test_calibrated_risk_preserves_tiny_finite_alternatives(
-        native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk", None) is None:
-        pytest.skip("native calibrated risk is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        ) -> None:
     rung = Rung(constant("tiny", (0.5, 0.5), 1.0))
     assert rung.risk(torch.tensor([0.0, -200.0])) == pytest.approx(math.exp(-200), rel=1e-12, abs=0)
     assert rung.risk(torch.tensor([0.0, -1000.0])) == math.nextafter(0.0, 1.0)
@@ -2738,14 +1886,7 @@ def test_ranked_fuser_and_legacy_fuser_match_their_risk_decisions() -> None:
     assert old.bound == pytest.approx(10 / 21, abs=1e-14)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_extreme_temperature_preserves_tied_calibrated_readings(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_groups", None) is None:
-        pytest.skip("native calibration kernels are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_extreme_temperature_preserves_tied_calibrated_readings() -> None:
     rung = Rung(constant("cold-equal", (0.5, 0.5), 1.0))
     decision = ((0,), (1,))
     rung.temperatures[None] = math.ulp(0.0)
@@ -2765,19 +1906,12 @@ def test_ranked_distribution_rejects_invalid_temperature(decision: Any, temperat
     rung = Rung(constant("bad-distribution-temperature", (0.4, 0.6), 1.0))
     observation = rung.observe_ranked(None)
     rung.temperatures[decision_key(decision)] = temperature
-    with pytest.raises(ValueError, match="ranked distribution requires a positive finite temperature"):
+    with pytest.raises(ValueError, match="requires a positive finite temperature"):
         rung.distribution(observation, decision)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("temperature", [0.0, -1.0, math.inf, math.nan])
-def test_calibration_paths_reject_invalid_temperature(native: bool, temperature: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and ladder_module._NATIVE is None:
-        pytest.skip("native calibration kernels are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_calibration_paths_reject_invalid_temperature(temperature: Any) -> None:
     rung = Rung(constant("invalid-temperature", (0.4, 0.6), 1.0))
     ranked = rung.observe_ranked(None)
     decision = ((0,), (1,))
@@ -2795,15 +1929,8 @@ def test_calibration_paths_reject_invalid_temperature(native: bool, temperature:
                 call()
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("case", ["empty_full", "empty_restricted", "nan", "positive_inf"])
-def test_calibration_rejects_undefined_decision_mass(native: bool, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and ladder_module._NATIVE is None:
-        pytest.skip("native calibration kernels are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_calibration_rejects_undefined_decision_mass(case: str) -> None:
     rung = Rung(constant("undefined-decision", (0.3, 0.3, 0.4), 1.0))
     decision = None if case == "empty_full" else ((1,), (2,))
     values = {
@@ -2825,14 +1952,7 @@ def test_calibration_rejects_undefined_decision_mass(native: bool, case: str, mo
                 rung.reading(observation)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_calibration_allows_zero_mass_entries_when_decision_has_mass(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and ladder_module._NATIVE is None:
-        pytest.skip("native calibration kernels are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_calibration_allows_zero_mass_entries_when_decision_has_mass() -> None:
     rung = Rung(constant("partly-empty-decision", (0.3, 0.3, 0.4), 1.0))
     logits = torch.tensor([0.0, -math.inf, -2.0], dtype=torch.float64)
     decision = ((1,), (2,))
@@ -2841,15 +1961,8 @@ def test_calibration_allows_zero_mass_entries_when_decision_has_mass(native: boo
     assert rung.log_distribution(logits, decision).tolist() == [-math.inf, 0.0]
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype,scale", [(torch.float32, 3e38), (torch.float64, 1e308)])
-def test_calibration_rescales_before_overflow(native: bool, dtype: Any, scale: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and ladder_module._NATIVE is None:
-        pytest.skip("native calibration kernels are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_calibration_rescales_before_overflow(dtype: Any, scale: float) -> None:
     rung = Rung(constant("extreme-scale", (0.5, 0.5), 1.0))
     rung.temperatures[None] = scale
     decision = ((0,), (1,))
@@ -2874,18 +1987,11 @@ def test_calibration_overflow_rescaling_preserves_gradients() -> None:
     assert logits.grad[1].item() == pytest.approx(-expected, rel=1e-12, abs=0)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype,scale,temperature", [
     (torch.float16, 60000.0, 200000.0),
     (torch.float32, 3e38, 1e39),
 ])
-def test_calibration_temperature_above_dtype_range(native: bool, dtype: Any, scale: float, temperature: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and ladder_module._NATIVE is None:
-        pytest.skip("native calibration kernels are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_calibration_temperature_above_dtype_range(dtype: Any, scale: float, temperature: float) -> None:
     rung = Rung(constant("large-temperature", (0.5, 0.5), 1.0))
     decision = ((0,), (1,))
     rung.temperatures[None] = temperature
@@ -2911,30 +2017,7 @@ def test_calibration_large_temperature_keeps_float32_gradients() -> None:
     assert logits.grad[1].item() == pytest.approx(-expected_gradient, rel=1e-5, abs=0)
 
 
-def test_calibration_rejects_nonfinite_legacy_kernel_results(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-    from nca import ladder as ladder_module
-
-    legacy = SimpleNamespace(
-        calibrated_groups=lambda *args: [math.nan, math.nan],
-        calibrated_log_groups=lambda *args: [-math.inf, math.nan],
-    )
-    monkeypatch.setattr(ladder_module, "_NATIVE", legacy)
-    rung = Rung(constant("legacy-invalid", (0.5, 0.5), 1.0))
-    logits = torch.tensor([0.0, -1.0], dtype=torch.float64)
-    for call in (rung.distribution, rung.log_distribution):
-        with pytest.raises(ValueError, match="positive mass"):
-            call(logits, ((0,), (1,)))
-
-
-@pytest.mark.parametrize("native", [False, True])
-def test_legacy_risk_follows_numerical_reading_when_temperature_merges_order(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_at", None) is None:
-        pytest.skip("native selected-risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_legacy_risk_follows_numerical_reading_when_temperature_merges_order() -> None:
     rung = Rung(constant("warm-tie", (1.0, 2.0, 1.0), 1.0))
     rung.temperatures[None] = 1e308
     observed = rung.observe(None)
@@ -2966,55 +2049,33 @@ def test_legacy_consumer_does_not_understate_risk_after_reading_tie() -> None:
     assert answer.abstained
 
 
-def test_native_risk_from_reading_matches_fallback_for_restricted_ties(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "calibrated_risk_for_reading", None) is None:
-        pytest.skip("native reading-risk kernel is not built")
+def test_risk_from_reading_matches_the_reference_for_restricted_ties() -> None:
     rng = np.random.default_rng(481)
-    cases = [(tuple(rng.uniform(0.01, 1.0, size=5)), temperature)
-             for temperature in (0.01, 1.0, 1e308) for _ in range(12)]
     decisions = (None, ((4, 2), (0,), (3, 1)), ((0,), (1, 2, 3, 4)))
-
-    def calculate() -> Any:
-        results = []
-        for weights, temperature in cases:
-            rung = Rung(constant("reading-risk", weights, 1.0))
-            rung.temperatures[None] = temperature
-            ordinary = rung.observe(None)
-            ranked = rung.observe_ranked(None)
+    for temperature in (0.01, 1.0, 1e308):
+        for _ in range(12):
+            expert = constant("reading-risk", tuple(rng.uniform(0.01, 1.0, size=5)), 1.0)
+            found, sought = Rung(expert), ladder_reference.Rung(expert)
+            found.temperatures[None] = sought.temperatures[None] = temperature
             for decision in decisions:
-                results.append((rung.risk(ordinary, decision), rung.risk(ranked, decision)))
-        return np.asarray(results)
-
-    native = calculate()
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    assert np.allclose(native, calculate(), rtol=1e-13, atol=1e-15)
+                assert found.risk(found.observe(None), decision) == pytest.approx(
+                    sought.risk(sought.observe(None), decision), rel=1e-13, abs=1e-15)
+                assert found.risk(found.observe_ranked(None), decision) == pytest.approx(
+                    sought.risk(sought.observe_ranked(None), decision), rel=1e-13, abs=1e-15)
 
 
-def test_native_unrestricted_risk_accepts_noncontiguous_readings(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "calibrated_risk_for_reading", None) is None:
-        pytest.skip("native reading-risk kernel is not built")
-    rung = Rung(constant("noncontiguous-risk", (0.2, 0.8), 1.0))
+def test_unrestricted_risk_accepts_noncontiguous_readings() -> None:
     logits = torch.tensor([-3.0, 9.0, -1.0, 9.0], dtype=torch.float64)[::2]
     reading = torch.tensor([0.4, 9.0, 0.6, 9.0], dtype=torch.float64)[::2]
     assert not logits.is_contiguous() and not reading.is_contiguous()
-    native = rung.risk(logits, reading=reading)
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    assert native == pytest.approx(rung.risk(logits, reading=reading))
+    assert Rung(None).risk(logits, reading=reading) == pytest.approx(
+        ladder_reference.Rung(None).risk(logits, reading=reading))
+    with pytest.raises(ValueError, match="finite.*nonnegative"):
+        Rung(None).risk(logits, reading=torch.tensor([0.5, math.nan]))
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("bad", [float('nan'), float('inf'), float('-inf'), -0.1])
-def test_reused_risk_reading_rejects_invalid_values(native: bool, bad: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_for_reading", None) is None:
-        pytest.skip("native reading-risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_reused_risk_reading_rejects_invalid_values(bad: Any) -> None:
     rung = Rung(constant("invalid-cached-reading", (0.3, 0.7), 1.0))
     logits = torch.tensor([0.0, 1.0], dtype=torch.float64)
     for reading in (torch.tensor([0.5, bad]), torch.tensor([bad, 0.5])):
@@ -3026,41 +2087,15 @@ def test_reused_risk_reading_rejects_invalid_values(native: bool, bad: Any, monk
         rung.risk(logits, reading=torch.tensor([0.5 + 1j, 0.5]))
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_reused_risk_reading_allows_zero_mass_restricted_ties(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_for_reading", None) is None:
-        pytest.skip("native reading-risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_reused_risk_reading_allows_zero_mass_restricted_ties() -> None:
     rung = Rung(constant("zero-cached-reading", (0.3, 0.3, 0.4), 1.0))
     logits = torch.tensor([0.0, -1000.0, -1001.0], dtype=torch.float64)
     reading = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64)
     assert rung.risk(logits, ((1,), (2,)), reading=reading) == pytest.approx(1 / (1 + math.e))
 
 
-def test_reused_risk_reading_is_checked_with_legacy_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-    from nca import ladder as ladder_module
-
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(
-        calibrated_risk_for_reading=lambda *args: 0.0))
-    rung = Rung(constant("legacy-reading", (0.3, 0.7), 1.0))
-    logits = torch.tensor([0.0, 1.0], dtype=torch.float64)
-    with pytest.raises(ValueError, match="finite.*nonnegative"):
-        rung.risk(logits, reading=torch.tensor([0.5, math.nan]))
-
-
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype", [torch.bool, torch.uint64, torch.int64])
-def test_reused_integer_reading_matches_floating_reading(native: bool, dtype: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_risk_at", None) is None:
-        pytest.skip("native risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_reused_integer_reading_matches_floating_reading(dtype: Any) -> None:
     logits = torch.tensor([0.0, -1000.0], dtype=torch.float64)
     rung = Rung(None)
     assert rung.reading(logits).tolist() == [1.0, 0.0]
@@ -3091,29 +2126,14 @@ def test_reused_risk_rejects_quantized_reading() -> None:
         InvalidReadingRung(None).risk(torch.tensor([0.0, -1000.0]))
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("scale", [1e-320, 1.0, 1e308])
-def test_decision_risk_is_invariant_to_weight_scale(native: bool, scale: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "weighted_decision_risk", None) is None:
-        pytest.skip("native weighted-risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_decision_risk_is_invariant_to_weight_scale(scale: float) -> None:
     weights = torch.tensor([scale, scale, 0.0], dtype=torch.float64)
     assert ladder_module.risk(weights) == pytest.approx(0.5)
     assert ladder_module.risk(weights, ((0, 2), (1,))) == pytest.approx(0.5)
-    assert ladder_module.risk(weights, ((0,), (1,)), _top=1) == pytest.approx(0.5)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_decision_risk_retains_small_summed_tail_when_total_overflows(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "weighted_decision_risk", None) is None:
-        pytest.skip("native weighted-risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_decision_risk_retains_small_summed_tail_when_total_overflows() -> None:
     weights = torch.tensor([1e308, 1e308] + [1e-16] * 100, dtype=torch.float64)
     decision = ((0, 1), tuple(range(2, 102)))
     value = ladder_module.risk(weights, decision)
@@ -3121,14 +2141,7 @@ def test_decision_risk_retains_small_summed_tail_when_total_overflows(native: bo
     assert value == pytest.approx(5e-323, abs=1e-323)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_decision_risk_preserves_positive_alternatives(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "weighted_decision_risk", None) is None:
-        pytest.skip("native weighted-risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_decision_risk_preserves_positive_alternatives() -> None:
     half = torch.tensor([60000.0, 0.001], dtype=torch.float16)
     expected = half[1].item() / (half[0].item() + half[1].item())
     assert ladder_module.risk(half) == pytest.approx(expected, rel=1e-12)
@@ -3149,43 +2162,23 @@ def test_accelerator_decision_risk_preserves_half_precision_tail(device: str) ->
     assert risk(weights) == pytest.approx(expected, rel=1e-6)
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("weights", [[0.0, 0.0], [-1.0, 2.0], [float('nan'), 1.0], [float('inf'), 1.0]])
-def test_decision_risk_rejects_invalid_weights(native: bool, weights: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "weighted_decision_risk", None) is None:
-        pytest.skip("native weighted-risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_decision_risk_rejects_invalid_weights(weights: Any) -> None:
     with pytest.raises(ValueError, match="positive mass"):
         ladder_module.risk(torch.tensor(weights, dtype=torch.float64))
 
 
-@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("dtype,large", [(torch.int64, 2**60), (torch.uint64, 2**63)])
 def test_decision_risk_selects_large_integers_before_float_conversion(
-        native: bool, dtype: Any, large: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "weighted_decision_risk", None) is None:
-        pytest.skip("native weighted-risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+        dtype: Any, large: Any) -> None:
     weights = torch.tensor([large, large + 1, large // 2], dtype=dtype)
     assert ladder_module.risk(weights, ((0, 2), (1,))) == pytest.approx(0.6)
     assert ladder_module.risk(weights, ((1,), (0, 2))) == pytest.approx(0.6)
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_decision_risk_rejects_complex_and_quantized_weights(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_decision_risk_rejects_complex_and_quantized_weights() -> None:
     import warnings
-    from nca import ladder as ladder_module
 
-    if native and getattr(ladder_module._NATIVE, "weighted_decision_risk", None) is None:
-        pytest.skip("native weighted-risk kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         quantized = torch.quantize_per_tensor(torch.tensor([0.5, 0.5]), 0.1, 0, torch.quint8)
@@ -3206,19 +2199,7 @@ def test_decision_accepts_nonbuiltin_integral_indices_without_cache_aliasing() -
             decision_key(invalid)
 
 
-def test_partition_layout_positions_follow_class_order() -> None:
-    from nca.ladder import _layout
-
-    union, positions = _layout(((8, 2, 5), 7, (0, 4)))
-    assert union == [8, 2, 5, 7, 0, 4]
-    assert positions == [[0, 1, 2], [3], [4, 5]]
-
-
-def test_native_restricted_risk_tracks_mutated_decisions() -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "calibrated_risk_for_reading", None) is None:
-        pytest.skip("native reading-risk kernel is not built")
+def test_restricted_risk_tracks_mutated_decisions() -> None:
     rung = Rung(constant("changing-decision", (0.6, 0.3, 0.1), 1.0))
     observation = rung.observe_ranked(None)
     decision = [[0], [1]]
@@ -3227,57 +2208,6 @@ def test_native_restricted_risk_tracks_mutated_decisions() -> None:
     second = rung.risk(observation, decision)
     assert first == pytest.approx(1 / 3)
     assert second == pytest.approx(0.4)
-    key = ladder_module.decision_key(decision)
-    indices = ladder_module._native_indices(key)
-    assert indices.tolist() == [0, 1, 2]
-    assert not indices.flags.writeable
-
-
-def test_decision_metadata_cache_eviction_preserves_results() -> None:
-    from nca.ladder import _group_ids, _layout, _native_indices
-
-    caches = (_layout, _group_ids, _native_indices)
-    for cache in caches:
-        cache.cache_clear()
-    first = (0, (1, 2))
-    expected_layout = _layout(first)
-    expected_groups = _group_ids(first).copy()
-    expected_indices = _native_indices(first).copy()
-    capacity = _layout.cache_info().maxsize
-    assert capacity is not None
-    for i in range(capacity + 1):
-        key = (i + 3, (i + 4, i + 5))
-        for cache in caches:
-            cache(key)
-    for cache in caches:
-        assert cache.cache_info().currsize <= cache.cache_info().maxsize
-    assert _layout(first) == expected_layout
-    assert np.array_equal(_group_ids(first), expected_groups)
-    assert np.array_equal(_native_indices(first), expected_indices)
-
-
-def test_native_partition_group_ids_match_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    native = getattr(ladder_module._NATIVE, "partition_group_ids", None)
-    if native is None:
-        pytest.skip("native partition kernel is not built")
-    assert native(np.array([2, 1, 3], dtype=np.int64), 6) == [0, 0, 1, 2, 2, 2]
-    assert native(np.array([2, 0], dtype=np.int64), 2) == []
-    assert native(np.array([2, 2], dtype=np.int64), 3) == []
-    assert native(np.array([1], dtype=np.int64), 10**12) == []
-    assert native(np.array([1, -1], dtype=np.int64), 2) == []
-    rng = np.random.default_rng(738)
-    for count in range(1, 32):
-        lengths = rng.integers(1, 12, size=count, dtype=np.int64)
-        expected = np.repeat(np.arange(count, dtype=np.int64), lengths).tolist()
-        assert native(lengths, int(lengths.sum())) == expected
-    key = ((7, 3), 2, (9, 5, 1))
-    actual = ladder_module._group_ids.__wrapped__(key)
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    expected = ladder_module._group_ids.__wrapped__(key)
-    assert np.array_equal(actual, expected)
-    assert not actual.flags.writeable
 
 
 def test_refinement_reuses_current_rung_account_and_refreshes_after_climb() -> None:
@@ -3317,53 +2247,29 @@ def test_refinement_reuses_current_rung_account_and_refreshes_after_climb() -> N
 @pytest.mark.parametrize("ranked", [False, True])
 @pytest.mark.parametrize("decision", [None, ((0, 2), (1, 3))])
 @pytest.mark.parametrize("heterogeneous", [False, True])
-def test_batched_default_account_matches_individual_refinement(monkeypatch: pytest.MonkeyPatch, ranked: bool, decision: Any,
-                                                               heterogeneous: bool) -> None:
-    import nca.ladder as ladder_module
+def test_refinement_matches_the_reference_on_many_items(ranked: bool, decision: Any, heterogeneous: bool) -> None:
+    def run(package: Any) -> Any:
+        low = package.Rung(constant("batch-low", (0.3, 0.1, 0.4, 0.2), 1.0))
+        high = package.Rung(constant("batch-high", (0.97, 0.01, 0.01, 0.01), 2.0))
+        other = package.Rung(constant("batch-other", (0.2, 0.2, 0.15, 0.45), 1.0))
+        ladders = [[low if i % 2 else package.Rung(other.module) if heterogeneous else other, high]
+                   for i in range(40)]
+        trace: list[Any] = []
+        snapshots: list[Any] = []
+        result = package.refine(list(range(40)), ladders, 8.0, classes=[decision] * 40,
+                                ranked=ranked, trace=trace, observe=snapshots.append)
+        return [(s.cost, pytest.approx(s.bound, rel=1e-13), s.abstained, s.available, [r.tolist() for r in s.readings])
+                for s in (*snapshots, result)], [(s.cost, pytest.approx(s.bound, rel=1e-13)) for s in trace]
 
-    native = ladder_module._NATIVE
-    if (getattr(native, "calibrated_risk_rows_into", None) is None or
-            getattr(native, "calibrated_risk_for_reading_checked", None) is None):
-        pytest.skip("native risk kernels unavailable")
+    def plain(run: Any) -> Any:
+        states, trace = run
+        return ([(cost, bound.expected, *rest) for cost, bound, *rest in states],
+                [(cost, bound.expected) for cost, bound in trace])
 
-    class NativeProxy:
-        def __init__(self, batch: Any) -> None:
-            self.batch = batch
-            self.calls = 0
-
-        def __getattr__(self, name: Any) -> Any:
-            if name == "calibrated_risk_rows_into":
-                if not self.batch:
-                    raise AttributeError(name)
-                def measured(*args: Any) -> Any:
-                    self.calls += 1
-                    return native.calibrated_risk_rows_into(*args)
-                return measured
-            return getattr(native, name)
-
-    low = Rung(constant("batch-low", (0.3, 0.1, 0.4, 0.2), 1.0))
-    high = Rung(constant("batch-high", (0.97, 0.01, 0.01, 0.01), 2.0))
-    other = Rung(constant("batch-other", (0.2, 0.2, 0.1, 0.5), 1.0))
-    ladders = []
-    for i in range(40):
-        bottom = low if i % 2 else (Rung(other.module) if heterogeneous else other)
-        ladders.append([bottom, high])
-
-    def run(batch: Any) -> Any:
-        proxy = NativeProxy(batch)
-        monkeypatch.setattr(ladder_module, "_NATIVE", proxy)
-        trace, snapshots = [], []
-        result = refine(list(range(40)), ladders, 8.0, classes=[decision] * 40,
-                        ranked=ranked, trace=trace, observe=snapshots.append)
-        states = [(s.cost, s.bound, s.abstained, s.available,
-                   [r.tolist() for r in s.readings]) for s in snapshots]
-        return (result.cost, result.bound, result.abstained, result.available,
-                states, trace), proxy.calls
-
-    baseline, _ = run(False)
-    actual, calls = run(True)
-    assert calls == (1 if heterogeneous else 2)
-    assert actual == baseline
+    expected, actual = run(ladder_reference), plain(run(ladder_module))
+    assert [s[:4] for s in actual[0]] == [s[:4] for s in expected[0]] and actual[1] == expected[1]
+    for found, sought in zip(actual[0], expected[0]):
+        np.testing.assert_allclose(found[4], sought[4], rtol=1e-13)
 
 
 def test_batched_default_account_preserves_custom_risk() -> None:
@@ -3376,25 +2282,7 @@ def test_batched_default_account_preserves_custom_risk() -> None:
     assert result.bound == 4.0
 
 
-def test_batched_refinement_preserves_ranked_selection_after_log_tie(monkeypatch: pytest.MonkeyPatch) -> None:
-    import nca.ladder as ladder_module
-
-    native = ladder_module._NATIVE
-    kernel = getattr(native, "calibrated_risk_rows_into", None)
-    if kernel is None or getattr(native, "calibrated_risk_for_reading_checked", None) is None:
-        pytest.skip("native risk kernels unavailable")
-
-    calls = []
-    class NativeProxy:
-        def __getattr__(self, name: Any) -> Any:
-            if name == "calibrated_risk_rows_into":
-                def measured(*args: Any) -> Any:
-                    calls.append(True)
-                    return kernel(*args)
-                return measured
-            return getattr(native, name)
-
-    monkeypatch.setattr(ladder_module, "_NATIVE", NativeProxy())
+def test_batched_refinement_preserves_ranked_selection_after_log_tie() -> None:
     low = 1e-300
     high = math.nextafter(low, math.inf)
     rung = Rung(constant("ranked-refinement-tie", (1.0, low, high, 1e-301), 1.0))
@@ -3406,7 +2294,6 @@ def test_batched_refinement_preserves_ranked_selection_after_log_tie(monkeypatch
     ladders = [[rung]] * len(values)
     ranked = refine(values, ladders, math.inf, classes=[decision] * 16, ranked=True)
     numerical = refine(values, ladders, math.inf, classes=[decision] * 16)
-    assert calls == [True, True]
     assert ranked.bound == ladder_module._upper_sum([risk] * len(values))
     assert ranked.bound != numerical.bound
     group_masses = rung.distribution(observation.logits, decision)
@@ -3527,31 +2414,20 @@ def test_restricted_temperature_requires_matching_held_out_labels() -> None:
     assert rung.distribution(rung.observe(None), ((1, 2),)).tolist() == [1.0]
 
 
-def test_failed_recalibration_preserves_state_and_snapshots_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_recalibration_preserves_state_and_snapshots_labels() -> None:
     rung = Rung(constant("calibration-state", (0.6, 0.4), 1.0))
     labels = torch.tensor([0, 1], dtype=torch.int32)
     rung.calibrate([0, 1], labels)
-    previous = rung.held_out
-    previous_temperatures = dict(rung.temperatures)
+    before = held(rung)
     labels[:] = 0
-    assert previous is not None and previous[1].tolist() == [0, 1]
+    assert rung.held_out is not None and rung.held_out[1].tolist() == [0, 1]
     for values, invalid in (([0, 1], torch.tensor([0, 2])),
                             ([0], torch.tensor([0, 1])),
                             ([0], torch.tensor([0.0])),
                             ([], torch.tensor([], dtype=torch.long))):
         with pytest.raises(ValueError, match="calibration"):
             rung.calibrate(values, invalid)
-        assert rung.held_out is previous
-        assert rung.temperatures == previous_temperatures
-
-    def fail_fit(*args: Any) -> Any:
-        raise RuntimeError("fit failed")
-
-    monkeypatch.setattr(rung, "_fit", fail_fit)
-    with pytest.raises(RuntimeError, match="fit failed"):
-        rung.calibrate([0, 1], torch.tensor([0, 1]))
-    assert rung.held_out is previous
-    assert rung.temperatures == previous_temperatures
+        assert held(rung) == before
 
 
 def test_calibration_snapshots_labels_before_invoking_expert() -> None:
@@ -3647,14 +2523,7 @@ def test_observation_accepts_numeric_object_weights() -> None:
     assert observation.weights == pytest.approx((0.6, 0.4))
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_observation_rejects_masked_weights(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "observation_logs", None) is None:
-        pytest.skip("native observation kernel is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_observation_rejects_masked_weights() -> None:
     masked = np.ma.array([0.99, 0.01], mask=[True, False])
     rung = Rung(constant("masked-weights", masked, 1.0))
     with pytest.raises(ValueError, match="masked weights"):
@@ -3756,10 +2625,13 @@ def test_missing_calibration_is_reused_until_item_changes(operation: str) -> Non
     class CountingRung(Rung):
         missing_checks = 0
 
-        def temperature(self, classes: Any=None) -> Any:
-            if classes == (1, 2):
-                self.missing_checks += 1
-            return super().temperature(classes)
+        def risk(self, log: Any, classes: Any=None, *, reading: Any=None) -> Any:
+            self.missing_checks += classes == (1, 2)
+            return super().risk(log, classes, reading=reading)
+
+        def distribution(self, log: Any, classes: Any=None) -> Any:
+            self.missing_checks += classes == (1, 2)
+            return super().distribution(log, classes)
 
     missing = CountingRung(constant("missing-count", (0.8, 0.15, 0.05), 1.0))
     missing.calibrate([0, 1], torch.tensor([0, 0]))
@@ -3811,14 +2683,7 @@ def test_missing_calibration_cache_is_scoped_to_query_type(missing_operation: st
     assert result.cost == 3.0
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_log_distribution_retains_underflowed_group_mass(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "calibrated_log_groups", None) is None:
-        pytest.skip("native calibrated log groups are not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_log_distribution_retains_underflowed_group_mass() -> None:
     rung = Rung(constant("log-groups", (1.0, 1.0, 1.0), 1.0))
     logits = torch.tensor([0.0, -1000.0, -1001.0], dtype=torch.float64)
     decision = ((0,), (1, 2))
@@ -3856,42 +2721,19 @@ def test_log_distribution_respects_custom_probability_override() -> None:
     assert captured[0][0].tolist() == pytest.approx([0.8, 0.2])
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_risk_allocation_preserves_smallest_positive_bound(native: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if native and getattr(ladder_module._NATIVE, "risk_shares", None) is None:
-        pytest.skip("native risk allocation is not built")
-    if not native:
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
+def test_risk_allocation_preserves_smallest_positive_bound() -> None:
     smallest = math.nextafter(0.0, 1.0)
     shares = allocate_risk(smallest, [1.0, 2.0, 1.0])
     assert shares == [0.0, smallest, 0.0]
 
 
-def test_risk_allocation_preserves_positive_bound_with_older_native_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-    from nca import ladder as ladder_module
-
-    monkeypatch.setattr(ladder_module, "_NATIVE", SimpleNamespace(risk_shares=lambda bound, p: [0.0] * len(p)))
-    smallest = math.nextafter(0.0, 1.0)
-    assert allocate_risk(smallest, [1.0, 2.0, 1.0]) == [0.0, smallest, 0.0]
-
-
-def test_native_log_groups_match_reference_across_extreme_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
-    if getattr(ladder_module._NATIVE, "calibrated_log_groups", None) is None:
-        pytest.skip("native calibrated log groups are not built")
+def test_log_groups_match_the_reference_across_extreme_rows() -> None:
     rng = np.random.default_rng(938)
-    rung = Rung(constant("extreme-log-groups", (1.0,) * 8, 1.0))
     decision = ((7, 3), (0,), (4, 1, 6), (5, 2))
-    rows = [torch.tensor(rng.uniform(-1500.0, 10.0, size=8), dtype=torch.float64)
-            for _ in range(20)]
+    rows = [torch.tensor(rng.uniform(-1500.0, 10.0, size=8), dtype=torch.float64) for _ in range(20)]
     rows.append(torch.tensor([0.0, -math.inf, -1000.0, -math.inf,
                               -2000.0, -1.0, -3.0, -math.inf], dtype=torch.float64))
-    actual = [rung.log_distribution(row, decision).numpy() for row in rows]
-    monkeypatch.setattr(ladder_module, "_NATIVE", None)
-    for row, expected in zip(rows, actual):
-        np.testing.assert_allclose(rung.log_distribution(row, decision).numpy(), expected,
+    for row in rows:
+        np.testing.assert_allclose(Rung(None).log_distribution(row, decision).numpy(),
+                                   ladder_reference.Rung(None).log_distribution(row, decision).numpy(),
                                    rtol=1e-12, atol=1e-12)

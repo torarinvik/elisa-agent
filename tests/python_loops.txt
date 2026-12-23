@@ -17,7 +17,7 @@
 5 28 src/nca/decoding/cursors.py
 1 8 src/nca/effects.py
 14 144 src/nca/episodes.py
-44 218 src/nca/evidence/__init__.py
+44 215 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 10 42 src/nca/evidence/attestations.py
 88 297 src/nca/evidence/causes.py
@@ -37,11 +37,11 @@
 11 19 src/nca/granularity.py
 81 295 src/nca/index.py
 6 44 src/nca/kernel.py
-23 159 src/nca/ladder/__init__.py
-7 19 src/nca/ladder/attestations.py
-7 78 src/nca/ladder/budgets.py
-27 228 src/nca/ladder/engine.py
-23 297 src/nca/ladder/rungs.py
+12 34 src/nca/ladder/__init__.py
+7 18 src/nca/ladder/attestations.py
+3 8 src/nca/ladder/budgets.py
+13 75 src/nca/ladder/engine.py
+9 43 src/nca/ladder/rungs.py
 5 15 src/nca/learning/affine.py
 4 25 src/nca/learning/amending.py
 14 46 src/nca/learning/anchors.py
@@ -142,7 +142,7 @@
 7 84 src/nca/retention/ensembles.py
 5 37 src/nca/retention/eviction.py
 13 95 src/nca/retention/graph.py
-2 17 src/nca/retention/history.py
+1 2 src/nca/retention/history.py
 12 77 src/nca/retention/native.py
 2 61 src/nca/retention/native_acquisition.py
 7 33 src/nca/retention/native_sampled.py
