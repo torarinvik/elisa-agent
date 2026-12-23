@@ -1,5 +1,5 @@
 include "./policy_versions.elisa.inc"
-include "./delayed_feedback.elisa.inc"
+include "../public/delayed_feedback.elisa"
 
 # The serialized owner keeps one publication history per decision stream.
 module PolicyFeedback:

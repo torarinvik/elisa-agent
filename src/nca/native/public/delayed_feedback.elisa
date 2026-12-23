@@ -1,5 +1,15 @@
-# One owner serializes arrivals. References name immutable records retained by
-# that owner until the consumer has processed or explicitly expired each turn.
+"""
+Decisions whose outcomes come later and in any order, consumed in the order in which they were made.
+
+A window belongs to one owner, who serializes what arrives. It holds at most as many open decisions as it has slots,
+and never drops one to make room: a full window refuses. The numbers in a decision name records that the owner keeps
+unchanged until each consumer has processed the decision or let it expire.
+
+Of a window made by `opened` and changed only by these functions, `valid` always holds, which each of them requires
+and leaves behind it: the open decisions are those from `first` to before `next`, no more than there are slots, and
+decision n lies in slot n modulo their number. A window that is not valid is refused with `InvalidWindow`. A refusal
+leaves the window as it was, except that a delivery keeps retired what its receiver had accepted before the error.
+"""
 error FeedbackError:
     InvalidWindow
     Full
@@ -39,6 +49,7 @@ module DelayedFeedback:
             slots: mutable darray[Entry?]
 
         def opened(stream: u64, capacity: usize) -> Window error[FeedbackError] can[Memory.Allocate, Abort.Panic]:
+            ensure valid(result) and outstanding(result) == 0
             raise FeedbackError.InvalidWindow if stream == 0 or capacity == 0
             slots: darray[Entry?] = [null for _ in 0..<capacity]
             Window{stream: stream, first: 0, next: 0, slots: slots}
@@ -46,17 +57,24 @@ module DelayedFeedback:
         def valid(window: Window&) -> bool:
             window.stream != 0 and window.slots.count > 0 and window.first <= window.next and window.next - window.first <= window.slots.count.u64()
 
+        # How many decisions were recorded and not yet retired, settled or not.
+        def outstanding(window: Window&) -> u64:
+            window.next - window.first
+
         # A rejected operation leaves the caller's window available for retry.
         def record(window: mutable Window&, decision: Decision) -> Ticket error[FeedbackError] can[Abort.Panic]:
+            ensure valid(window) and result.stream == window.stream and result.sequence + 1 == window.next
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.Exhausted if window.next == 0xffffffffffffffff
-            raise FeedbackError.Full if window.next - window.first >= window.slots.count.u64()
+            raise FeedbackError.Full if outstanding(window) >= window.slots.count.u64()
             ticket = Ticket{stream: window.stream, sequence: window.next}
             window.slots[(ticket.sequence % window.slots.count.u64()).usize()] <- Entry{ticket: ticket, decision: decision, outcome: null}
             window.next <- window.next + 1
             ticket
 
+        # Give a decision its outcome, once.
         def settle(window: mutable Window&, ticket: Ticket, outcome: u64) -> void error[FeedbackError] can[Abort.Panic]:
+            ensure valid(window)
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.UnknownDecision if:
                 ticket.stream != window.stream or ticket.sequence < window.first
@@ -72,6 +90,7 @@ module DelayedFeedback:
         # A missing head requires explicit expiry by its own ticket. Feedback
         # for later decisions stays queued until its predecessors are consumed.
         def peek(window: Window&, expire: Ticket? = null) -> Entry error[FeedbackError] can[Abort.Panic]:
+            ensure result.ticket.stream == window.stream and result.ticket.sequence == window.first
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.Pending if window.first == window.next
             head = try at_sequence(window.slots[:], window.stream, window.first) can Abort.Panic
@@ -82,7 +101,9 @@ module DelayedFeedback:
                 raise FeedbackError.Pending if head.outcome == null
             head
 
+        # The same decision, retired.
         def take(window: mutable Window&, expire: Ticket? = null) -> Entry error[FeedbackError] can[Abort.Panic]:
+            ensure valid(window) and result.ticket.sequence + 1 == window.first
             head = try peek(window, expire) can Abort.Panic
             # Retire by sequence. The slot holds only IDs and is overwritten on reuse.
             window.first <- window.first + 1
@@ -109,6 +130,7 @@ module DelayedFeedback:
         # Never probe a ticket beyond the budget. An empty window is known
         # from its cursors alone, even when the last acceptance hit the limit.
         def deliver_report(window: mutable Window&, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
+            ensure valid(window) and result.accepted <= limit and result.remaining == outstanding(window)
             raise FeedbackError.InvalidWindow if not valid(window)
             try dispatch(window.slots[:], window.stream, window.next, &window.first, limit) can[Delivery, Abort.Panic]
 
@@ -123,6 +145,7 @@ module DelayedFeedback:
 
         # Never offer an outcome from the next interval, even if settled.
         def read_range(window: Window&, reader: mutable Reader&, stop: u64, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
+            ensure result.accepted <= limit and reader.next <= window.next and result.remaining == window.next - reader.next
             raise FeedbackError.InvalidWindow if not valid(window)
             try check_reader(window, reader.stream, reader.next)
             budget = try range_budget(reader.next, stop, limit)
@@ -131,6 +154,7 @@ module DelayedFeedback:
         # Require the consumer's next ticket. A gap after expiry or a stale
         # retry must be resolved explicitly before offering another decision.
         def deliver_range(window: mutable Window&, expected: Ticket, stop: u64, limit: usize) -> DeliveryReport error[FeedbackError] can[Delivery, Abort.Panic]:
+            ensure valid(window) and result.accepted <= limit and result.remaining == outstanding(window)
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.UnknownDecision if expected.stream != window.stream or expected.sequence != window.first
             budget = try range_budget(expected.sequence, stop, limit)
@@ -146,6 +170,7 @@ module DelayedFeedback:
 
         # The result is valid only until the next change of owner state.
         def reader_frontier(window: Window&, readers: view[Reader]) -> u64 error[FeedbackError] can[Abort.Panic]:
+            ensure result >= window.first and result <= window.next
             raise FeedbackError.InvalidWindow if not valid(window)
             raise FeedbackError.InvalidRange if readers.len == 0
             for reader in readers |earliest: u64 = window.next| -> earliest:
