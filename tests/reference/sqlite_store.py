@@ -1,17 +1,11 @@
-"""The one durable store: every channel's entries on disk, under a single byte limit (§43, §64.10).
+"""The earlier store, an SQLite file, as the Python code that wrote it had it.
 
-A ``Store`` is a host-provisioned SQLite file. An entry has an address, its channel's name and a whole number,
-and is held as the bytes its writer encoded. All channels are charged against one limit of logical bytes, in
-one writer transaction, across independent handles. Nothing is removed on its own: a full store refuses.
-
-Two kinds of channel lie in it. A working memory writes the entries of its channels at the steps of its clock
-and reads them back by step, or by a key that the writer gave (``nca.memory.working``). ``Records`` is a channel
-of typed records with provenance, addressed by their digests and by the order they were appended in, read and
-written under effects the host names (§43.2). The host provisions and closes the store; this is not an OS
-isolation boundary. Capacity counts logical encoded bytes, not database pages, indexes or resident memory.
+Tests make old files with it and compare with it what an import reads. ``nca.memory`` reads such files only through
+``import_sqlite``.
 """
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -22,7 +16,7 @@ from nca.objects import Ref
 VERSION = 4
 
 
-class Store:
+class SqliteStore:
     """A SQLite file of channels under one limit of logical bytes.
 
     Opening an existing store requires the same capacity; provision a dedicated database path. A store written
@@ -37,9 +31,6 @@ class Store:
             raise ValueError("legacy_cursor must be a nonnegative integer")
         if isinstance(capacity_bytes, bool) or not isinstance(capacity_bytes, int) or capacity_bytes < 0:
             raise ValueError("capacity_bytes must be a nonnegative integer")
-        self._uri = Path(path).absolute().as_uri()
-        import sqlite3
-
         self._db = sqlite3.connect(path)
         try:
             mode = self._db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
@@ -123,14 +114,6 @@ class Store:
         for table in ("memory_records", "memory_parents", "memory_meta"):
             self._db.execute(f"DROP TABLE IF EXISTS {table}")
 
-    def _journal_uri(self) -> str:
-        # Accessing the connection also checks its thread and open state.
-        if self._db.in_transaction:
-            import sqlite3
-
-            raise sqlite3.ProgrammingError("cannot start a page journal inside a store transaction")
-        return self._uri
-
     def close(self) -> None:
         """Host lifecycle operation; close after outstanding calls finish."""
         self._db.close()
@@ -140,9 +123,9 @@ class Store:
         used, capacity = self._db.execute("SELECT used, capacity FROM store_meta").fetchone()
         return used, capacity
 
-    def records(self, *, read_effect: str, write_effect: str, channel: str = "records") -> Records:
+    def records(self, *, read_effect: str, write_effect: str, channel: str = "records") -> SqliteRecords:
         """A channel of typed records, read and appended under the effects named."""
-        return Records(self, channel, read_effect, write_effect)
+        return SqliteRecords(self, channel, read_effect, write_effect)
 
     def clock(self) -> int:
         """The step the working memory that writes here had come to when it last wrote."""
@@ -235,7 +218,7 @@ class Store:
             self._db.execute("UPDATE store_meta SET used=used-?", (used,))
 
 
-class Records:
+class SqliteRecords:
     """A channel of immutable typed records in a store (§43).
 
     Reads and appends require the configured effects, which are host policy and not saved, so reopening cannot
@@ -245,7 +228,7 @@ class Records:
     idempotent. The channel keeps an append high-water mark even after every record is removed (§43.12).
     """
 
-    def __init__(self, store: Store, channel: str, read_effect: str, write_effect: str) -> None:
+    def __init__(self, store: SqliteStore, channel: str, read_effect: str, write_effect: str) -> None:
         if not read_effect or not write_effect:
             raise ValueError("memory effect identifiers must be nonempty")
         self.store, self.channel, self.read_effect, self.write_effect = store, channel, read_effect, write_effect
@@ -350,3 +333,14 @@ class Records:
             self.store._count(self.channel, -charge, -1)
             self._db.execute("UPDATE store_meta SET used=used-?", (charge,))
         return charge
+
+
+def sqlite_records(path: str | Path, *, capacity_bytes: int, read_effect: str = "read", write_effect: str = "write",
+                   legacy_cursor: int | None = None) -> SqliteRecords:
+    """A store opened for its channel of records alone, which closes with it."""
+    store = SqliteStore(path, capacity_bytes=capacity_bytes, legacy_cursor=legacy_cursor)
+    try:
+        return SqliteRecords(store, "records", read_effect, write_effect)
+    except Exception:
+        store.close()
+        raise

@@ -132,9 +132,9 @@ runtime object and Elisa Learn's sources, and the kernels that this builds:
     export ELISA_STAGE1=path/to/elisac-stage1 ELISA_RUNTIME_OBJ=path/to/elisacore_runtime.o
     export ELISA_LEARN_SOURCES=path/to/elisa-learn/src
     uv run python -m nca.native
-    uv run python -m nca.native page_journal
+    uv run python -m nca.native old_stores
 
-The last kernel needs SQLite, whose headers and library are in the package
+The last kernel imports memory stores of the earlier format and needs SQLite, whose headers and library are in the package
 `libsqlite3-dev` on Debian and Ubuntu.
 
 To run several test processes side by side, name an empty folder in
@@ -191,6 +191,24 @@ program with a fresh state directory named by `ELISA_AGENT_STATE`.
 Host programs can call `nca.agents.instance_kernel()` to load the experts
 selected by the instance’s lock. `resume` runs the host with the existing
 numbered state directory, so the host can recover its checkpoint.
+
+Memory stores of the earlier format, SQLite files, are no longer opened. A
+store that is given one refuses it and changes nothing. Bring each into a file
+of its own once, with the kernel `old_stores` built as above and nothing
+writing to the old file:
+
+    from nca.memory.legacy import import_sqlite
+    import_sqlite("memory.sqlite", "memory")
+
+This reads all four versions of the format, checks every record and page, and
+leaves the old file as it is. The new file appears when it is whole. Until then
+the copy lies in `memory.importing`, and an import that was cut short goes on
+from there. The same import again finds the new store and changes nothing.
+Versions 1 and 2 held records alone, which come to the channel `records` or to
+the one that `channel` names. Version 1 did not keep how many positions it had
+given out, so pass the highest of them, removed records included, as
+`legacy_cursor`. Then open the new file with the capacity that the old store had.
+An Elisa program calls `OldStores::imported`.
 
 The proofs build with `cd lean && lake exe cache get && lake build`. Expert
 packages are separate repositories that register themselves through the

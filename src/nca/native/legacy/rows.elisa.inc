@@ -1,4 +1,4 @@
-include "../storage/sqlite.elisa.inc"
+include "./sqlite.elisa.inc"
 include "../storage/roots.elisa.inc"
 
 # A database that is only read. Whatever keeps it from being read as it should is damage.

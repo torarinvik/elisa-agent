@@ -440,23 +440,23 @@ class IndexedRecords:
         return released
 
 
-def record_store(path: str | Path, *, capacity_bytes: int, read_effect: str, write_effect: str,
-                 legacy_cursor: int | None = None) -> IndexedRecords:
+def record_store(path: str | Path, *, capacity_bytes: int, read_effect: str,
+                 write_effect: str) -> IndexedRecords:
     """Provision or reopen the native records channel with a fixed shared capacity.
 
-    Existing SQLite stores require explicit migration. Neither the filename
-    suffix nor a missing native extension selects a different backend.
+    A store of the earlier format, an SQLite file, is refused: bring it into a
+    present one with ``nca.memory.legacy.import_sqlite``.
     """
     return MemoryStore(path, capacity_bytes=capacity_bytes, read_effect=read_effect,
-                       write_effect=write_effect, legacy_cursor=legacy_cursor)
+                       write_effect=write_effect)
 
 
 class MemoryStore(IndexedRecords):
     """The default record channel in a native named store."""
 
     def __init__(self, path: str | Path, *, capacity_bytes: int, read_effect: str,
-                 write_effect: str, legacy_cursor: int | None = None) -> None:
+                 write_effect: str) -> None:
         if not read_effect or not write_effect:
             raise ValueError("memory effect identifiers must be nonempty")
-        store = provision(path, capacity_bytes, legacy_cursor)
+        store = provision(path, capacity_bytes)
         super().__init__(store, "records", read_effect, write_effect, 64 << 20)

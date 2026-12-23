@@ -1,6 +1,5 @@
 """Evidence-preserving eviction and record removal (§43.11)."""
 
-import sqlite3
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -97,24 +96,6 @@ def test_native_eviction_carries_remaining_target_across_pages(memory: Memory) -
     assert result.kept == pending
     assert result.removed == refs[:2]
     assert store.usage()[1] == len(refs) - 2
-
-
-def test_existing_stores_gain_a_parent_index_on_open(tmp_path: Path) -> None:
-    from nca.memory.sqlite import record_store as sqlite_records
-
-    path = tmp_path / "old.sqlite"
-    with effect_scope(SCOPE), expert_scope(SCOPE):
-        store = sqlite_records(path, capacity_bytes=100000, read_effect="read", write_effect="write")
-        parent = store.append(MemoryRecord("case", b"p", "src", 0.0))
-        store.append(MemoryRecord("case", b"c", "src", 1.0, parents=(parent,)))
-        store.close()
-        with sqlite3.connect(path) as db:
-            db.execute("DROP TABLE parents")
-        reopened = sqlite_records(path, capacity_bytes=100000, read_effect="read", write_effect="write")
-        with pytest.raises(ValueError, match="parent"):
-            reopened.remove(parent)
-        assert evict(reopened, [parent]).kept == (parent,)
-        reopened.close()
 
 
 def catalog_and_gate(refs: tuple[str, ...]) -> tuple[RouteCatalog, tuple[Attestation, ...]]:
