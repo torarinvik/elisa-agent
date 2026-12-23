@@ -4,6 +4,7 @@ A store's records as a program outside the core uses them (see test_record_store
     records STORE               make STORE, use it and refuse what has to be refused
     records STORE add LETTER    append a record to a channel of STORE, while other processes do the same
     records STORE has LETTERS   check that this channel has one record for each letter
+    records STORE copy CHANNEL  write the records of CHANNEL to the channel "copy", where each keeps its reference
 
 It exits with the number of the first check that fails.
 """
@@ -19,8 +20,8 @@ const Odd: sview = "\0\"x"
 const Unknown: sview = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
 # A record that rests on none.
-def plain(kind: sview, bytes: view[u8], observed_at: f64, producer: sview = Sensor, confidence: f64? = null, supersedes: sview? = null) -> Record:
-    Record{kind: kind, bytes: bytes, producer: producer, observed_at: observed_at, parents: [], confidence: confidence, supersedes: supersedes}
+def plain(kind: sview, bytes: view[u8], observed_at: f64, producer: sview = Sensor, confidence: RecordNumber? = null, supersedes: sview? = null) -> Record:
+    Record{kind: kind, bytes: bytes, producer: producer, observed_at: RecordNumber.Real(observed_at), parents: [], confidence: confidence, supersedes: supersedes}
 
 def one(store: RecordStore&, record: Record) -> RecordPlace error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     places: darray[RecordPlace] =
@@ -58,13 +59,13 @@ def same_again(store: RecordStore&, reference: sview) -> bool error[RecordError]
     found: KeptRecord =
         place: RecordPlace = try one(store, plain(Observation, Odd, 0.1))
         get (try RecordStores::record(store, reference if place.place == 1 else "")) else return false
-    found.kind[:].sview() == Observation and found.bytes[:].sview() == Odd and found.producer[:].sview() == Sensor and found.observed_at == 0.1 and found.confidence == null and found.supersedes == null
+    found.kind[:].sview() == Observation and found.bytes[:].sview() == Odd and found.producer[:].sview() == Sensor and RecordNumbers::real(found.observed_at) == 0.1 and found.confidence == null and found.supersedes == null
 
 def superseded(store: RecordStore&, reference: sview) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     found: KeptRecord =
-        place: RecordPlace = try one(store, Record{kind: Observation, bytes: ""[:], producer: "sensor", observed_at: -2e30, parents: [reference], confidence: 0.25, supersedes: reference})
+        place: RecordPlace = try one(store, Record{kind: Observation, bytes: ""[:], producer: "sensor", observed_at: RecordNumber.Real(-2e30), parents: [reference], confidence: RecordNumber.Real(0.25), supersedes: reference})
         get (try RecordStores::record(store, name(&place))) else return false
-    return false if found.bytes.count != 0 or found.observed_at != -2e30 or (get found.confidence else 9.0) != 0.25
+    return false if found.bytes.count != 0 or RecordNumbers::real(found.observed_at) != -2e30 or found.confidence == null
     found.parents.count == 1 and found.parents[0][:].sview() == reference and found.supersedes != null
 
 def refused(store: RecordStore&) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -80,16 +81,20 @@ def refused(store: RecordStore&) -> i32 error[RecordError] can[Abort.Panic, Memo
         0 if other_kind(store, known) and kept_parent(store, known) else 23
 
 def orphaned(store: RecordStore&) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-    record: Record = Record{kind: Note, bytes: ""[:], producer: "a", observed_at: 1.0, parents: [Unknown], confidence: null, supersedes: null}
+    record: Record = Record{kind: Note, bytes: ""[:], producer: "a", observed_at: RecordNumber.Whole(1), parents: [Unknown], confidence: null, supersedes: null}
     refused_as(store, record, RecordError.MissingParent)
 
 def malformed(known: sview) -> bool can[Abort.Panic, Memory.Allocate]:
     nothing: view[u8] = ""[:]
     return false if RecordStores::well_formed(plain("not a type", nothing, 1.0)) or RecordStores::well_formed(plain(Note, nothing, 1e308 * 10.0))
-    return false if RecordStores::well_formed(plain(Note, nothing, 1.0, "")) or RecordStores::well_formed(plain(Note, nothing, 1.0, confidence: 1.5))
+    return false if RecordStores::well_formed(plain(Note, nothing, 1.0, "")) or RecordStores::well_formed(plain(Note, nothing, 1.0, confidence: RecordNumber.Real(1.5)))
     return false if RecordStores::well_formed(plain(Note, nothing, 1.0, supersedes: known)) or not RecordStores::well_formed(plain(Note, nothing, 1.0))
-    odd: Record = Record{kind: Note, bytes: nothing, producer: "a", observed_at: 1.0, parents: ["parent"], confidence: null, supersedes: null}
-    not RecordStores::well_formed(odd)
+    odd: Record = Record{kind: Note, bytes: nothing, producer: "a", observed_at: RecordNumber.Whole(1), parents: ["parent"], confidence: null, supersedes: null}
+    not RecordStores::well_formed(odd) and not RecordStores::well_formed(told("1.5")) and not RecordStores::well_formed(told("true")) and not RecordStores::well_formed(told("-0")) and RecordStores::well_formed(told("-9223372036854775809"))
+
+# A record made at a time that 64 bits do not hold, or that is no whole number.
+def told(digits: sview) -> Record can[Abort.Panic, Memory.Allocate]:
+    Record{kind: Note, bytes: ""[:], producer: "a", observed_at: RecordNumber.Long(digits[:].clone()), parents: [], confidence: null, supersedes: null}
 
 # None of the records is written if one of them is malformed.
 def nothing_of_a_broken_call(store: RecordStore&) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -101,7 +106,7 @@ def nothing_of_a_broken_call(store: RecordStore&) -> bool error[RecordError] can
     second and (try RecordStores::usage(store)).records == 2
 
 def other_kind(store: RecordStore&, known: sview) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-    record: Record = Record{kind: Note, bytes: ""[:], producer: "a", observed_at: 1.0, parents: [known], confidence: null, supersedes: known}
+    record: Record = Record{kind: Note, bytes: ""[:], producer: "a", observed_at: RecordNumber.Whole(1), parents: [known], confidence: null, supersedes: known}
     refused_as(store, record, RecordError.OtherKind)
 
 def kept_parent(store: RecordStore&, known: sview) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -219,7 +224,7 @@ def checked(path: cstr) -> i32 error[RecordError] can[Abort.Panic, Memory.Alloca
     if failed != 0:
         failed
     else:
-        later: i32 = try many(path)
+        later: i32 = (try many(path)) if (try numbered(path)) else 30
         later if later != 0 else try fewer(path)
 
 def single(path: cstr) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
@@ -262,8 +267,31 @@ def added(path: cstr, text: view[u8]) -> bool error[RecordError] can[Abort.Panic
         try one(&store, plain(Note, text, 1.0))
     place.place > 0
 
+# Numbers of every kind, each in a record of its own, whose bytes say how the store spells it.
+def numbered(path: cstr) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    given: darray[Record] =
+        numbers: RecordNumber[9] = [
+            RecordNumber.Truth(true), RecordNumber.Truth(false), RecordNumber.Whole(1), RecordNumber.Whole(-9223372036854775807 - 1),
+            RecordNumber.Whole(9007199254740993), RecordNumber.Long("9223372036854775808"[:].clone()), RecordNumber.Real(1.0),
+            RecordNumber.Real(-0.0), RecordNumber.Real(5e-324)]
+        spellings: darray[darray[u8]] = [RecordNumbers::spelled(number) for number in numbers[:]]
+        [Record{kind: Note, bytes: spellings[place][:], producer: "a", observed_at: number, parents: [], confidence: RecordNumber.Truth(true), supersedes: null} for place, number in numbers[:].enumerate()]
+    store: RecordStore = try RecordStores::opened(path, "numbers")
+    (try RecordStores::appended(&store, given[:])).count == 9
+
+# Whether every record of a channel keeps its reference when it is read and written to another one.
+def copied(path: cstr, source: sview) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    rows: darray[PlacedRecord] =
+        store: RecordStore = try RecordStores::opened(path, source)
+        try RecordStores::replayed(&store, 0, 100000)
+    places: darray[RecordPlace] =
+        given: darray[Record] = [RecordStores::lent(&row.record) for row in rows]
+        copy: RecordStore = try RecordStores::opened(path, "copy")
+        try RecordStores::appended(&copy, given[:])
+    places.count == rows.count and all index, place in places.enumerate() where name(&place) == rows[index].reference[:].sview()
+
 def shared(path: cstr, letters: view[u8], action: sview) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
-    catch (added(path, letters) if action == "add" else counted(path, letters.sview())):
+    catch (added(path, letters) if action == "add" else (counted(path, letters.sview()) if action == "has" else copied(path, letters.sview()))):
         done: 0 if done else 91
         error _: 92
 

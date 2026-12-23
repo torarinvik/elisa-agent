@@ -44,6 +44,16 @@ error RecordError:
     # The file is a memory store of the earlier format, an SQLite database, which is to be imported.
     EarlierFormat
 
+# A number as the record spells it. Its kind is part of the record: 1, 1.0 and true give three references. So a record that
+# was read and is written again keeps its reference.
+enum RecordNumber:
+    Truth(held: bool)
+    Whole(number: i64)
+    # A whole number that 64 bits do not hold: its decimal digits, after a minus where it is negative. A record takes those
+    # that an f64 can come near to, up to 309 digits.
+    Long(digits: darray[u8])
+    Real(number: f64)
+
 # A record as a program gives it, lent for the call.
 struct Record:
     # A canonical name of a type.
@@ -52,23 +62,22 @@ struct Record:
     # Who made it, which is not empty.
     producer: sview
     # When, by the program's own clock.
-    observed_at: f64
+    observed_at: RecordNumber
     # References of records in the same channel.
     parents: darray[sview]
     # From 0 to 1, or null where the maker gave none.
-    confidence: f64?
+    confidence: RecordNumber?
     # One of the parents.
     supersedes: sview?
 
-# A record as the store gives it. It goes by the reference that it was read with: a program with other kinds of numbers may
-# have written 1 where this one writes 1.0, and the digests of the two differ.
+# A record as the store gives it. `RecordStores::lent` makes of it what can be written again.
 struct KeptRecord:
     kind: darray[u8]
     bytes: darray[u8]
     producer: darray[u8]
-    observed_at: f64
+    observed_at: RecordNumber
     parents: darray[darray[u8]]
-    confidence: f64?
+    confidence: RecordNumber?
     supersedes: darray[u8]?
 
 struct RecordPlace:
@@ -129,6 +138,55 @@ struct RecordStore:
     # The most memory for the file's directory, and for the bodies of the records of one call.
     budget: usize
     room: usize
+
+module RecordNumbers:
+    public:
+        # The number as an f64, the nearest one where it is a whole number that none is equal to. A truth is 1 or 0.
+        def real(number: RecordNumber) -> f64 can[Abort.Panic, Memory.Allocate]:
+            match number:
+                RecordNumber.Real(value): value
+                _:
+                    spelling: darray[u8] = spelled(number)
+                    nearest(spelling[:].sview())
+
+        # The spelling that the store has of it.
+        def spelled(number: RecordNumber) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            match number:
+                RecordNumber.Truth(held): ("true"[:] if held else "false"[:]).clone()
+                RecordNumber.Whole(value): digits_of(value)
+                RecordNumber.Long(digits): digits.clone()
+                RecordNumber.Real(value): RecordCodec::decimal(value)
+
+        # What a spelling of the store says.
+        def read(spelling: view[u8]) -> RecordNumber can[Abort.Panic, Memory.Allocate]:
+            return RecordNumber.Truth(spelling.sview() == "true") if spelling.sview() == "true" or spelling.sview() == "false"
+            return RecordNumber.Real(nearest(spelling.sview())) if any byte in spelling where not (digit(byte) or byte == '-')
+            if CanonicalJson::small(spelling.sview()) is small:
+                RecordNumber.Whole(small)
+            else:
+                RecordNumber.Long(spelling.clone())
+
+        # Whether it is finite, and spelled in digits where it says so. The codec looks at the rest.
+        def sound(number: RecordNumber) -> bool can[Abort.Panic]:
+            match number:
+                RecordNumber.Long(digits): digits.count > 0 and all place, byte in digits.enumerate() where digit(byte) or (place == 0 and byte == '-' and digits.count > 1)
+                RecordNumber.Real(value): value - value == 0.0
+                _: true
+
+    private:
+        def digit(byte: u8) -> bool:
+            byte >= '0' and byte <= '9'
+
+        def digits_of(number: i64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            digits: mutable darray[u8] = []
+            CanonicalJson::add_whole(number, &digits)
+            digits
+
+        def nearest(spelling: sview) -> f64 can[Abort.Panic]:
+            return 1.0 if spelling == "true"
+            return 0.0 if spelling == "false"
+            parsed: F64Parse = f64_parse(spelling)
+            parsed.value
 
 module RecordStores:
     public:
@@ -196,6 +254,11 @@ module RecordStores:
                 batch: RecordPage[KeptRecord]{values: [kept(&value) for value in batch.values], window: RecordWindow{next: window.next + batch.values.count, width: batch.next_window}, missing: batch.missing}
                 error reason: raise RecordRefusals::of(reason)
 
+        # A record that was read, lent to be written again, in this channel or another. Its reference stays the same.
+        def lent(record: KeptRecord&) -> Record can[Abort.Panic, Memory.Allocate]:
+            parents: darray[sview] = [parent[:].sview() for parent in record.parents]
+            Record{kind: record.kind[:].sview(), bytes: record.bytes[:], producer: record.producer[:].sview(), observed_at: record.observed_at, parents: parents, confidence: record.confidence, supersedes: replaced[:].sview() if record.supersedes is replaced else null}
+
         # The same for their bytes alone.
         def bytes(store: RecordStore&, references: view[sview], window: RecordWindow) -> RecordPage[darray[u8]] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires window.next <= references.len
@@ -204,7 +267,7 @@ module RecordStores:
                 batch: RecordPage[darray[u8]]{values: batch.values, window: RecordWindow{next: window.next + batch.values.count, width: batch.next_window}, missing: batch.missing}
                 error reason: raise RecordRefusals::of(reason)
 
-        # Whether this is a record: its numbers are finite and its confidence lies from 0 to 1, its kind is a canonical name
+        # Whether this is a record: its numbers are finite, spelled as they should be, and its confidence lies from 0 to 1, its kind is a canonical name
         # of a type, its producer is a text that is not empty, and what it supersedes is one of its parents.
         def well_formed(record: Record) -> bool can[Abort.Panic, Memory.Allocate]:
             catch body(record, 0, 0x7fffffffffffffff):
@@ -310,17 +373,18 @@ module RecordStores:
                 error reason: raise RecordRefusals::of(reason)
 
         def input(record: Record) -> RecordInput can[Abort.Panic, Memory.Allocate]:
-            observed: darray[u8] = RecordCodec::decimal(record.observed_at)
-            confidence: darray[u8] = RecordCodec::decimal(certainty) if record.confidence is certainty else "null"[:].clone()
+            observed: darray[u8] = RecordNumbers::spelled(record.observed_at)
+            confidence: darray[u8] = RecordNumbers::spelled(certainty) if record.confidence is certainty else "null"[:].clone()
             parents: darray[darray[u8]] = [parent[:].clone() for parent in record.parents]
             RecordInput{type_id: record.kind, payload: record.bytes, producer: record.producer, observed_at: observed.as_sview(), parents: parents, confidence: confidence.as_sview(), supersedes: get record.supersedes else ""}
 
-        def finite(value: f64) -> bool:
-            value - value == 0.0
+        def numbered(record: Record&) -> bool can[Abort.Panic]:
+            return false if not RecordNumbers::sound(record.observed_at)
+            RecordNumbers::sound(certainty) if record.confidence is certainty else true
 
         # The canonical JSON, or a refusal of the record at `place`.
         def body(record: Record, place: usize, room: usize) -> darray[u8] error[RecordError] can[Abort.Panic, Memory.Allocate]:
-            raise RecordError.Malformed(place) if not finite(record.observed_at) or not finite(get record.confidence else 0.0)
+            raise RecordError.Malformed(place) if not numbered(&record)
             catch checked(record, room):
                 encoded: encoded
                 error reason:
@@ -339,17 +403,11 @@ module RecordStores:
                 reference: reference
                 error reason: raise RecordRefusals::of(reason)
 
-        def number(token: view[u8]) -> f64 can[Abort.Panic]:
-            return 1.0 if token.sview() == "true"
-            return 0.0 if token.sview() == "false"
-            parsed: F64Parse = f64_parse(token.sview())
-            parsed.value
-
         def kept(value: RecordValue&) -> KeptRecord can[Abort.Panic, Memory.Allocate]:
             KeptRecord{
                 kind: value.type_id, bytes: value.payload, producer: value.producer,
-                observed_at: number(value.observed_at[:]), parents: value.parents,
-                confidence: null if value.confidence[:].sview() == "null" else number(value.confidence[:]),
+                observed_at: RecordNumbers::read(value.observed_at[:]), parents: value.parents,
+                confidence: null if value.confidence[:].sview() == "null" else RecordNumbers::read(value.confidence[:]),
                 supersedes: null if value.supersedes.count == 0 else value.supersedes}
 
 # For the modules here: what an error of the storage is called.

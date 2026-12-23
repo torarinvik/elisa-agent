@@ -76,7 +76,7 @@ module RecordInterface:
         def append(path: cstr, name: view[u8], kind: view[u8], payload: view[u8], producer: view[u8], observed: f64, parents: view[u8], confidence: f64, supersedes: view[u8], place: mutable view[u64], reference: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if place.len != 1 or reference.len != ReferenceBytes or parents.len % ReferenceBytes != 0 or not finite(observed) or not (confidence <= 1.0)
             sources: darray[sview] = [parents[ReferenceBytes * index:ReferenceBytes * (index + 1)].sview() for index in 0..<(parents.len / ReferenceBytes)]
-            records: Record[1] = [Record{kind: kind.sview(), bytes: payload, producer: producer.sview(), observed_at: observed, parents: sources, confidence: null if confidence < 0.0 else confidence, supersedes: null if supersedes.len == 0 else supersedes.sview()}]
+            records: Record[1] = [Record{kind: kind.sview(), bytes: payload, producer: producer.sview(), observed_at: RecordNumber.Real(observed), parents: sources, confidence: null if confidence < 0.0 else RecordNumber.Real(confidence), supersedes: null if supersedes.len == 0 else supersedes.sview()}]
             store: RecordStore = store_of(path, name)
             catch RecordStores::appended(&store, records[:]):
                 added:
