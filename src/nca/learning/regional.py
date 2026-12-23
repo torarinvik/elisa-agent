@@ -2,11 +2,12 @@
 
 import math
 from collections import Counter
-from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
-from heapq import heappop, heappush
+from itertools import islice
 from typing import Any
 
+from nca import native
 from nca.abi import Module
 from nca.effects import invoke_scoped
 from nca.learning.discovery import Proposal, _total_calls
@@ -16,6 +17,11 @@ from nca.learning.numeric import SplitTieBreak, fit_partition_encoder, fit_regio
 MeasurementProposer = Callable[
     [Sequence[tuple[Any, ...]], Sequence[Hashable], int], Sequence[Proposal]]
 RegionalRefiner = Callable[[Module, Sequence[tuple[Any, ...]], Sequence[Any]], Sequence[Proposal]]
+_MOST = 1 << 62
+"""More than any count, for limits beyond the kernel's numbers."""
+_REFUSALS = {"Foreign": "regional expert must preserve the external contract",
+             "Costly": "regional costs must be finite and nonnegative"}
+"""What the kernel's refusals mean."""
 
 
 class RegionalPolicy:
@@ -43,9 +49,10 @@ class RegionalPolicy:
             expected_calls=None, effects=effects)
 
     def invoke(self, *inputs: Any) -> Any:
-        specialist = self.specialists.get(invoke_scoped(self.feature, *inputs))
-        return (invoke_scoped(self.incumbent, *inputs) if specialist is None
-                else invoke_scoped(specialist, *inputs))
+        answers: list[Any] = []
+        native.kernel("regions").answer_by_region(
+            (invoke_scoped, self.incumbent, self.feature, self.specialists), inputs, answers)
+        return answers[0]
 
 
 class RegionalExpert(RegionalPolicy):
@@ -59,34 +66,10 @@ class RegionalExpert(RegionalPolicy):
             module_id=f"{incumbent.manifest.module_id}/regional/{specialist.manifest.module_id}")
 
 
-def _ranked_combinations(families: Sequence[Sequence[tuple[int, Proposal | None]]],
-                         limit: int) -> Iterator[tuple[Proposal | None, ...]]:
-    """Best-first product; None is fallback with zero incremental wiring cost."""
-    if not families or any(not family for family in families):
-        return
-
-    def priority(indices: tuple[int, ...]) -> tuple[int, float, tuple[int, ...]]:
-        chosen = [family[index] for family, index in zip(families, indices, strict=True)]
-        return (-sum(score for score, _ in chosen),
-                sum(0.0 if candidate is None else candidate.expert.manifest.cost
-                    for _, candidate in chosen), indices)
-
-    initial = (0,) * len(families)
-    pending, seen = [priority(initial)], {initial}
-    for step in range(limit):
-        if not pending:
-            break
-        _, _, indices = heappop(pending)
-        yield tuple(family[index][1] for family, index in zip(families, indices, strict=True))
-        if step + 1 == limit:
-            return
-        for axis, family in enumerate(families):
-            if indices[axis] + 1 >= len(family):
-                continue
-            neighbor = indices[:axis] + (indices[axis] + 1,) + indices[axis + 1:]
-            if neighbor not in seen:
-                seen.add(neighbor)
-                heappush(pending, priority(neighbor))
+def _specialized(incumbent: Module, feature: Module, parts: Sequence[tuple[Hashable, Module]], cost: float) -> RegionalPolicy:
+    """The incumbent with one or several experts for regions."""
+    return RegionalExpert(incumbent, feature, *parts[0], cost) if len(parts) == 1 else RegionalPolicy(
+        incumbent, feature, dict(parts), cost)
 
 
 def propose_regional_experts(incumbent: Module, feature: Module,
@@ -130,69 +113,22 @@ def propose_regional_experts(incumbent: Module, feature: Module,
         raise ValueError("routing feature must preserve inputs, slots and relevance")
     if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
         raise ValueError("rows must supply slot fillings followed by inputs")
-    groups: dict[Hashable, list[int]] = {}
-    errors: dict[Hashable, int] = {}
-    for index, (row, target) in enumerate(zip(rows, labels, strict=True)):
-        key = invoke_scoped(feature, *row)
-        groups.setdefault(key, []).append(index)
-        errors[key] = errors.get(key, 0) + int(not correct(invoke_scoped(incumbent, *row), target))
-    selected = sorted((key for key in groups if errors[key]), key=lambda key: -errors[key])
-    proposals = []
-    alternatives = []
-    refinement_calls = 0
-    for key in selected[:max_regions]:
-        indices = groups[key]
-        subset, targets = tuple(rows[i] for i in indices), tuple(labels[i] for i in indices)
-        local = tuple(propose(subset, targets))
-        for candidate in local:
-            expert = RegionalExpert(incumbent, feature, key, candidate.expert, overhead_cost)
-            proposals.append(Proposal(expert, candidate.constructors))
-        if refine is not None and refinement_calls < max_refinements:
-            seeds = [(len(indices) - errors[key], Proposal(incumbent))]
-            seeds.extend((sum(bool(correct(invoke_scoped(candidate.expert, *row), target))
-                              for row, target in zip(subset, targets, strict=True)), candidate)
-                         for candidate in local if candidate.expert is not incumbent)
-            successes, seed = min(seeds, key=lambda item: (-item[0], item[1].expert.manifest.cost))
-            if successes < len(indices):
-                refinement_calls += 1
-                extra = tuple(Proposal(p.expert, seed.constructors + p.constructors, p.package)
-                              for p in refine(seed.expert, subset, targets))
-                for candidate in extra:
-                    expert = RegionalExpert(incumbent, feature, key, candidate.expert, overhead_cost)
-                    proposals.append(Proposal(expert, candidate.constructors))
-                local += extra
-        if local:
-            alternatives.append((key, local))
-    if len(alternatives) > 1 and max_combinations:
-        keys = tuple(key for key, _ in alternatives)
-        ranked = []
-        for key, family in alternatives:
-            scores: list[tuple[int, Proposal | None]] = [
-                (sum(bool(correct(invoke_scoped(candidate.expert, *rows[i]), labels[i]))
-                     for i in groups[key]), candidate) for candidate in family
-                if candidate.expert is not incumbent]
-            scores.append((len(groups[key]) - errors[key], None))
-            scores.sort(key=lambda item: (-item[0],
-                0.0 if item[1] is None else item[1].expert.manifest.cost, item[1] is not None))
-            ranked.append(scores)
-        # Empty/single-specialist assignments are already offered separately.
-        skipped_bound = 1 + sum(len(family) - 1 for family in ranked)
-        emitted = 0
-        for choice in _ranked_combinations(ranked, max_combinations + skipped_bound):
-            active = [(key, candidate) for key, candidate in zip(keys, choice, strict=True)
-                      if candidate is not None]
-            if len(active) < 2:
-                continue
-            policy = RegionalPolicy(incumbent, feature,
-                                     {key: candidate.expert for key, candidate in active},
-                                     overhead_cost)
-            constructors = tuple(constructor for _, candidate in active
-                                 for constructor in candidate.constructors)
-            proposals.append(Proposal(policy, constructors))
-            emitted += 1
-            if emitted == max_combinations:
-                break
-    return proposals
+    kernel = native.kernel("regions")
+    numbers: dict[Hashable, int] = {}
+    experts, proposals = [incumbent], [Proposal(incumbent)]
+    # In the order in which the kernel reads it (`RegionHeld`).
+    caller = (invoke_scoped, correct, feature, numbers, tuple(map(tuple, rows)), tuple(rows), tuple(labels), propose, refine,
+              experts, proposals, ("expert", "manifest", "cost", "contract"), contract)
+    try:
+        told = iter(kernel.propose_experts(len(rows), min(max_regions, _MOST), min(max_combinations, _MOST),
+                                           min(max_refinements, _MOST), caller))
+    except kernel.RegionError as error:
+        raise ValueError(_REFUSALS.get(error.variant, str(error))) from None
+    seeds, regions = list(islice(told, next(told))), list(numbers)
+    offers = ([(regions[region], number) for region, number in zip(*[islice(told, size)] * 2, strict=True)] for size in told)
+    return [Proposal(_specialized(incumbent, feature, [(region, experts[number]) for region, number in offer], overhead_cost),
+                     sum((proposals[seeds[number]].constructors + proposals[number].constructors for _, number in offer), ()))
+            for offer in offers]
 
 
 def propose_failure_partitions(incumbent: Module, measurements: Sequence[Module],
