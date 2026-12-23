@@ -3,6 +3,7 @@
 struct PartitionCursor:
     automaton: OwnedAutomaton
     # What was summed last: the rows, the chosen sequence and the answer, or null where nothing may be reused.
+    length: mutable usize
     weights: mutable darray[f64]
     selected: mutable darray[i64]
     summed: mutable PartitionWeights?
@@ -19,9 +20,28 @@ struct PartitionRows:
 
 module PartitionCursors:
     private:
-        def begun(automaton: Automaton, length: usize) -> PartitionRows can[Memory.Allocate, Abort.Panic]:
-            states: i64 = automaton.final.len.i64()
-            PartitionRows{others: [UNREACHABLE for _ in 0..<((length.i64() + 1) * states)], bounds: [states if place % 2 == 0 else -1 for place in 0..<(2 * (length + 1))], states: [automaton.start for _ in 0..<(length + 1)], weights: [0.0 if place == 0 else UNREACHABLE for place in 0..<(length + 1)]}
+        # Makes room for some numbers. What was kept for a longer reading stays as room, so that readings of changing
+        # length hold no more than the longest.
+        def fitted[T](kept: mutable darray[T]&, count: usize, empty: T) -> void can[Memory.Allocate, Abort.Panic]:
+            while kept.count < count |kept|:
+                kept.push(empty)
+            for place in 0..<count |kept|:
+                kept[place] <- empty
+
+        # Lets go what was summed, and begins the tables for a reading of LENGTH positions.
+        def begun(state: mutable PartitionCursor&, length: usize) -> void can[Memory.Allocate, Abort.Panic]:
+            states: usize = state.automaton.final.count
+            state.summed <- null
+            state.length <- length
+            fitted(state.weights, length * state.automaton.alphabet.count, 0.0)
+            fitted(state.selected, length, 0)
+            fitted(state.tables.others, (length + 1) * states, UNREACHABLE)
+            fitted(state.tables.states, length + 1, state.automaton.start)
+            fitted(state.tables.weights, length + 1, UNREACHABLE)
+            state.tables.weights[0] <- 0.0
+            fitted(state.tables.bounds, 2 * (length + 1), -1)
+            for k in 0..<(length + 1) |state|:
+                state.tables.bounds[2 * k] <- states.i64()
 
         def tables_of(state: mutable PartitionCursor&) -> PartitionTables:
             PartitionTables{others: state.tables.others[:], bounds: state.tables.bounds[:], states: state.tables.states[:], weights: state.tables.weights[:]}
@@ -31,8 +51,8 @@ module PartitionCursors:
             # A sum that fails leaves tables that may not be used again.
             state.summed <- null
             found: PartitionWeights = get IncrementalPartition::updated(rows, PriorShapes::automaton(&state.automaton), selected, tables_of(state), start) else raise DecodingError.Partition
-            Rows::copied(rows.weights, state.weights[:])
-            Rows::copied(selected, state.selected[:])
+            Rows::copied(rows.weights, state.weights[:rows.weights.len])
+            Rows::copied(selected, state.selected[:selected.len])
             state.start <- start
             state.summed <- found
             found
@@ -40,25 +60,22 @@ module PartitionCursors:
     public:
         # The caller has checked the automaton.
         def opened(automaton: Automaton) -> PartitionCursor can[Memory.Allocate, Abort.Panic]:
-            PartitionCursor{automaton: PriorShapes::owned(automaton), weights: [], selected: [], summed: null, start: 0, tables: begun(automaton, 0)}
+            PartitionCursor{automaton: PriorShapes::owned(automaton), length: 0, weights: [], selected: [], summed: null, start: 0, tables: PartitionRows{others: [], bounds: [], states: [], weights: []}}
 
         # Both weights for these rows and this choice. A symbol outside the alphabet has no weight, whatever the others
         # weigh, and leaves what is kept as it is.
         def partition(state: mutable PartitionCursor&, weights: view[f64], selected: view[i64]) -> PartitionWeights error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Shape if weights.len != selected.len * state.automaton.alphabet.count
             raise DecodingError.Malformed if not LogWeights::valid(weights)
-            rows: ReadRows = ReadRows{weights: weights, alphabet: state.automaton.alphabet[:]}
-            return try SequenceRisk::partition(rows, PriorShapes::automaton(&state.automaton), selected) if not SelectedSequence::in_alphabet(rows.alphabet, selected)
-            if state.selected.count != selected.len or state.summed == null:
-                state.tables <- begun(PriorShapes::automaton(&state.automaton), selected.len)
-                state.weights <- weights.clone()
-                state.selected <- selected.clone()
-                return try renewed(state, rows, selected, 0)
-            start: i64 = IncrementalPartition::first_change(weights, state.weights[:], selected, state.selected[:], Rows::width(rows))
+            return try SequenceRisk::partition(ReadRows{weights: weights, alphabet: state.automaton.alphabet[:]}, PriorShapes::automaton(&state.automaton), selected) if not SelectedSequence::in_alphabet(state.automaton.alphabet[:], selected)
+            if state.length != selected.len or state.summed == null:
+                begun(state, selected.len)
+                return try renewed(state, ReadRows{weights: weights, alphabet: state.automaton.alphabet[:]}, selected, 0)
+            start: i64 = IncrementalPartition::first_change(weights, state.weights[:weights.len], selected, state.selected[:selected.len], state.automaton.alphabet.count.i64())
             if start == selected.len.i64():
                 state.start <- start
                 return get state.summed else raise DecodingError.Partition
-            try renewed(state, rows, selected, start)
+            try renewed(state, ReadRows{weights: weights, alphabet: state.automaton.alphabet[:]}, selected, start)
 
         def risk(state: mutable PartitionCursor&, weights: view[f64], selected: view[i64]) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             found: PartitionWeights = try partition(state, weights, selected)

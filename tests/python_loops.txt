@@ -113,7 +113,6 @@
 25 122 src/nca/objects/store.py
 36 119 src/nca/optimize.py
 25 124 src/nca/packages.py
-2 75 src/nca/partition.py
 57 286 src/nca/planner/__init__.py
 2 19 src/nca/planner/agency.py
 10 50 src/nca/planner/branching.py
