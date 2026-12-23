@@ -6,7 +6,18 @@ from functools import lru_cache
 
 import numpy as np
 
+from nca import priors as _priors
 from nca.priors import ArityPrior
+
+
+def _native_shape(kernel: str, size: int) -> ArityPrior | None:
+    """The unit-weight automaton that a kernel makes for SIZE, if it makes one."""
+    made = getattr(_priors._NATIVE, kernel, None)
+    shape = made(size) if made is not None else None
+    if shape is None:
+        return None
+    transitions = np.array(shape["transitions"], dtype=np.int64)
+    return ArityPrior((0, 1, 2), transitions, np.zeros(transitions.shape), np.array(shape["final"]), shape["start"])
 
 
 @lru_cache(maxsize=32)
@@ -14,6 +25,9 @@ def format_prior(length: int) -> ArityPrior:
     """Unit-weight prefix counter as a prior automaton for a fixed length."""
     if not isinstance(length, int) or length < 1:
         raise ValueError("length must be a positive integer")
+    native = _native_shape("counter_shape", length)
+    if native is not None:
+        return native
     states = length + 2
     transitions = np.full((states, 3), -1, dtype=np.int64)
     for state in range(1, states):
@@ -37,6 +51,9 @@ def complete_prior(length: int) -> ArityPrior | None:
     depth = (length + 1).bit_length() - 2
     if length + 1 > 3 * 2 ** depth:
         return None
+    native = _native_shape("complete_shape", length)
+    if native is not None:
+        return native
     pending = [(depth,)]
     indices = {pending[0]: 0}
     transitions: list[list[int]] = []
@@ -67,6 +84,9 @@ def height_prior(height: int) -> ArityPrior:
     """
     if not isinstance(height, int) or height < 0:
         raise ValueError("height must be a nonnegative integer")
+    native = _native_shape("bounded_shape", height)
+    if native is not None:
+        return native
     pending = [(height,)]
     indices = {pending[0]: 0}
     transitions: list[list[int]] = []

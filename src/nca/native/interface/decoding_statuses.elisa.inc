@@ -20,6 +20,8 @@ module DecodingStatus:
                 DecodingError.Rejected: 126
                 DecodingError.Weight: 127
                 DecodingError.Uncertified: 128
+                DecodingError.Incomparable: 130
+                DecodingError.Uncentred: 131
 
         # Write one number where the caller lent room for one.
         def told(value: f64, number: mutable view[f64]) -> i32 can[Abort.Panic]:

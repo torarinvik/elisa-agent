@@ -19,5 +19,9 @@ error DecodingError:
     Rejected
     # The chosen sequence's own weight is not finite or lost precision.
     Weight
+    # Two sums are too large for their difference to mean anything.
+    Incomparable
+    # Weights too large to be summed as they are could not be centred without losing precision.
+    Uncentred
     # Nothing certified the sum of all weights since the rows last changed.
     Uncertified

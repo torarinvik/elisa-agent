@@ -25,6 +25,7 @@ from nca.priors.arithmetic import (
     _PartitionArithmeticError as _PartitionArithmeticError,
     _WeightArithmeticError as _WeightArithmeticError,
     _MarginalPrecisionError as _MarginalPrecisionError,
+    _native_refusal as _native_refusal,
     _partition_log_add as _partition_log_add,
     _partition_log_product as _partition_log_product,
     _add_evidence as _add_evidence,
@@ -77,6 +78,15 @@ def _evidence_prior(base_rows: np.ndarray, prior: ArityPrior) -> ArityPrior:
     if prior.log_normalizer(base_rows) == -math.inf:
         raise ValueError("candidate prior has zero mass under the base")
     raise ValueError("prior normalizer rescaling is not finite or loses precision")
+
+
+def _check_evidence_rows(posterior: np.ndarray, base: np.ndarray) -> None:
+    for rows in (posterior, base):
+        if (np.any(np.isnan(rows)) or np.any(rows > 0)
+                or not np.allclose(np.exp(rows).sum(axis=1), 1.0, rtol=0, atol=1e-12)):
+            raise ValueError("evidence rows must be normalized log probabilities")
+    if np.any(np.isneginf(base) & np.isfinite(posterior)):
+        raise ValueError("posterior support must lie within base support")
 
 
 def _base_normalizer(prior: ArityPrior, base_rows: np.ndarray) -> float:
@@ -149,6 +159,11 @@ class ArityPrior:
             object.__setattr__(self, name, value)
         self.__post_init__()
 
+    def _tables(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
+        """The automaton as native calls take it."""
+        return (_native_alphabet(self.alphabet), self.transitions.reshape(-1), self.log_weights.reshape(-1),
+                self.log_final, int(self.start))
+
     def log_weight(self, arities: Sequence[int]) -> float:
         """Log prior weight, or -inf for a forbidden sequence."""
         if not _integer_symbols(arities):
@@ -158,7 +173,7 @@ class ArityPrior:
             alphabet, selected = _native_symbol_pair(self.alphabet, arities)
             result = float(native(alphabet,
                                   self.transitions.reshape(-1), self.log_weights.reshape(-1),
-                                  self.log_final, self.start, selected))
+                                  self.log_final, int(self.start), selected))
             if math.isnan(result) or result == math.inf:
                 raise _WeightArithmeticError("prior log weight arithmetic is not finite or loses precision")
             return result
@@ -201,12 +216,16 @@ class ArityPrior:
         if (posterior.ndim != 2 or posterior.shape != base.shape
                 or posterior.shape[1] != len(self.alphabet)):
             raise ValueError("requires matching posterior and base rows")
-        for rows in (posterior, base):
-            if (np.any(np.isnan(rows)) or np.any(rows > 0)
-                    or not np.allclose(np.exp(rows).sum(axis=1), 1.0, rtol=0, atol=1e-12)):
-                raise ValueError("evidence rows must be normalized log probabilities")
-        if np.any(np.isneginf(base) & np.isfinite(posterior)):
-            raise ValueError("posterior support must lie within base support")
+        native = getattr(_NATIVE, "weighed_evidence", None)
+        if native is not None:
+            try:
+                return native(np.ascontiguousarray(posterior).reshape(-1), np.ascontiguousarray(base).reshape(-1),
+                              *self._tables())
+            except _NATIVE.DecodingError as error:
+                _check_evidence_rows(posterior, base)
+                raise _native_refusal(error, "prior normalizer",
+                                      NoMass="candidate prior has zero mass under the base") from None
+        _check_evidence_rows(posterior, base)
         evidence_prior = _evidence_prior(base, self)
         if np.array_equal(posterior, base):
             # Z(base) / Z(base) = 1 at any normalizer magnitude; only positive
@@ -234,6 +253,9 @@ class ArityPrior:
         """Whether some accepted sequence has positive weight under the rows,
         decided by reachability alone, without adding or multiplying weights."""
         rows = self._rows(log_probs)
+        native = getattr(_NATIVE, "weighed_supports", None)
+        if native is not None:
+            return native(np.ascontiguousarray(rows).reshape(-1), *self._tables())
         allowed = (self.transitions >= 0) & (self.log_weights > -math.inf)
         reached = np.zeros(len(self.log_final), dtype=bool)
         reached[self.start] = True
@@ -250,25 +272,27 @@ class ArityPrior:
             return float(self.log_final[self.start])
         native = getattr(_NATIVE, "prior_normalizer", None)
         if native is not None:
-            result = float(native(np.ascontiguousarray(rows).reshape(-1),
-                                  _native_alphabet(self.alphabet),
-                                  self.transitions.reshape(-1), self.log_weights.reshape(-1),
-                                  self.log_final, self.start))
+            result = float(native(np.ascontiguousarray(rows).reshape(-1), *self._tables()))
             if math.isnan(result) or result == math.inf:
                 raise ValueError("prior normalizer arithmetic is not finite")
             return result
         result = self.decode(rows)
         return -math.inf if result is None else result.log_z
 
-    def partition(self, log_probs: np.ndarray, selected: Sequence[int]) -> tuple[float, float]:
-        """Log weights of the selected sequence and all other sequences."""
-        rows = self._rows(log_probs)
-        selected = tuple(selected)
+    def _chosen(self, log_probs: np.ndarray,
+                selected: Sequence[int]) -> tuple[np.ndarray, tuple[int, ...], np.ndarray]:
+        """The rows and the chosen sequence, as given and as an array, once they fit each other."""
+        rows, selected = self._rows(log_probs), tuple(selected)
         if len(selected) != len(rows):
             raise ValueError("selected sequence must match the number of rows")
-        selected_values = np.asarray(selected)
-        if not _integer_symbols(selected, values=selected_values):
+        values = np.asarray(selected)
+        if not _integer_symbols(selected, values=values):
             raise ValueError("selected symbols must be integers")
+        return rows, selected, values
+
+    def partition(self, log_probs: np.ndarray, selected: Sequence[int]) -> tuple[float, float]:
+        """Log weights of the selected sequence and all other sequences."""
+        rows, selected, selected_values = self._chosen(log_probs, selected)
         membership = getattr(_NATIVE, "symbols_in_alphabet", None)
         encoded = alphabet = None
         if membership is not None:
@@ -330,6 +354,15 @@ class ArityPrior:
 
     def sequence_risk(self, log_probs: np.ndarray, selected: Sequence[int]) -> float:
         """Selected-sequence risk, with a checked common-weight rescaling retry."""
+        native = getattr(_NATIVE, "weighed_risk", None)
+        if native is not None:
+            rows, selected, values = self._chosen(log_probs, selected)
+            alphabet, encoded = _native_symbol_pair(self.alphabet, selected, values=values)
+            try:
+                return native(np.ascontiguousarray(rows).reshape(-1), alphabet, *self._tables()[1:], encoded)
+            except _NATIVE.DecodingError as error:
+                raise _native_refusal(error, "prior", Overflow="prior normalizer arithmetic is not finite",
+                                      NoMass="sequence risk requires positive total mass") from None
         selected = tuple(selected)
         try:
             return risk_from_partition(*self.partition(log_probs, selected))
@@ -346,38 +379,34 @@ class ArityPrior:
     def best(self, log_probs: np.ndarray) -> tuple[int, ...] | None:
         """Maximum-weight sequence without computing sums or marginals (§27.2–3)."""
         rows = self._rows(log_probs)
+        native = getattr(_NATIVE, "best_weighed", None)
+        if native is not None:
+            selected = np.empty(len(rows), dtype=np.int64)
+            try:
+                found = native(np.ascontiguousarray(rows).reshape(-1), *self._tables(), selected)
+            except _NATIVE.DecodingError as error:
+                raise _native_refusal(error, "prior maximum",
+                                      Overflow="prior normalizer arithmetic is not finite") from None
+            return _native_decoded_symbols(self.alphabet, selected.tolist()) if found else None
         if not len(rows):
             return () if self.log_final[self.start] != -math.inf else None
-        native = getattr(_NATIVE, "prior_best", None)
-        if native is not None:
-            selected = native(np.ascontiguousarray(rows).reshape(-1),
-                              _native_alphabet(self.alphabet),
-                              self.transitions.reshape(-1), self.log_weights.reshape(-1),
-                              self.log_final, self.start)
-            if selected:
-                return _native_decoded_symbols(self.alphabet, selected)
-            if (getattr(_NATIVE, "prior_normalizer", None) is not None
-                    and self.log_normalizer(rows) != -math.inf):
-                shifted = _center_prior(rows, self)
-                if shifted is not None:
-                    centered, centered_prior, edge_offset, final_offset = shifted
-                    if (not np.array_equal(centered, rows) or edge_offset != 0.0
-                            or final_offset != 0.0):
-                        retried = native(np.ascontiguousarray(centered).reshape(-1),
-                                         _native_alphabet(centered_prior.alphabet),
-                                         centered_prior.transitions.reshape(-1),
-                                         centered_prior.log_weights.reshape(-1),
-                                         centered_prior.log_final, centered_prior.start)
-                        if retried:
-                            return _native_decoded_symbols(self.alphabet, retried)
-                raise ValueError("prior maximum unavailable despite nonzero mass")
-            return None
         result = self.decode(rows)
         return None if result is None else result.arities
 
     def decode(self, log_probs: np.ndarray) -> Decoded | None:
         """Sum, maximize and marginalize reading weight times prior weight."""
         rows = self._rows(log_probs)
+        native = getattr(_NATIVE, "decode_weighed", None)
+        if native is not None:
+            symbols, marginals = np.empty(len(rows), dtype=np.int64), np.empty(rows.shape)
+            try:
+                log_z = native(np.ascontiguousarray(rows).reshape(-1), *self._tables(), symbols,
+                               marginals.reshape(-1))
+            except _NATIVE.DecodingError as error:
+                raise _native_refusal(error, "prior decoding",
+                                      Overflow="prior normalizer arithmetic is not finite") from None
+            return (None if log_z is None else
+                    Decoded(_native_decoded_symbols(self.alphabet, symbols.tolist()), log_z, marginals, self))
         try:
             return self._decode_rows(rows)
         except _MarginalPrecisionError as failure:
@@ -395,25 +424,11 @@ class ArityPrior:
                 raise failure from None
 
     def _decode_rows(self, rows: np.ndarray) -> Decoded | None:
+        """``decode`` in Python, without its retry."""
         m, width = rows.shape
         if not m:
             log_z = float(self.log_final[self.start])
             return None if log_z == -math.inf else Decoded((), log_z, np.empty((0, width)), self)
-        native = getattr(_NATIVE, "decode_prior", None)
-        if native is not None:
-            out = native(np.ascontiguousarray(rows).reshape(-1),
-                         _native_alphabet(self.alphabet),
-                         self.transitions.reshape(-1), self.log_weights.reshape(-1),
-                         self.log_final, self.start)
-            if out is None:
-                if (getattr(_NATIVE, "prior_normalizer", None) is not None
-                        and self.log_normalizer(rows) != -math.inf):
-                    raise _MarginalPrecisionError("prior decoding unavailable despite nonzero mass")
-                return None
-            if not math.isfinite(out["log_z"]):
-                raise ValueError("prior decoder normalizer is not finite")
-            return Decoded(_native_decoded_symbols(self.alphabet, out["arities"]), out["log_z"],
-                           np.asarray(out["marginals"], dtype=np.float64), self)
         states = len(self.log_final)
         forward = np.full((m + 1, states), -np.inf)
         backward = np.full_like(forward, -np.inf)

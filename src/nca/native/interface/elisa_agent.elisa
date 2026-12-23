@@ -212,6 +212,8 @@ module AgentInterface:
                 127: "the sequence's own weight is not finite or lost precision"
                 128: "no result or bound was asked for since the last new row"
                 129: "no sequence of this length has any weight"
+                130: "the sums are too large to be compared"
+                131: "the weights are too large, and what they share cannot be taken off exactly"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

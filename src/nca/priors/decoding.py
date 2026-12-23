@@ -10,7 +10,7 @@ from nca import priors as _priors
 from nca.priors import ArityPrior, format_prior
 from nca.priors.arithmetic import (
     _MarginalPrecisionError, _PartitionArithmeticError, _WeightArithmeticError,
-    _center_log_rows, _partition_log_add, _partition_log_product,
+    _center_log_rows, _native_refusal, _partition_log_add, _partition_log_product,
     risk_from_log_weight, risk_from_partition,
 )
 from nca.priors.symbols import _integer_symbols, _native_symbol_pair
@@ -146,6 +146,17 @@ def format_sequence_risk(log_probs: np.ndarray, alphabet: Sequence[int],
         raise ValueError("format risk requires nonempty rows over the alphabet")
     if not _integer_symbols(selected):
         raise ValueError("selected symbols must be integers")
+    native = getattr(_priors._NATIVE, "terms_risk", None)
+    if native is not None:
+        # An arity no term of this length can hold may be cut, but not to one of the automaton's own 0, 1 and 2.
+        limit = max(len(rows), 3)
+        context = "format" if any(a > 2 for a in alphabet) else "prior"
+        try:
+            return native(np.ascontiguousarray(rows).reshape(-1), _native_format_symbols(alphabet, limit),
+                          _native_format_symbols(selected, limit))
+        except _priors._NATIVE.DecodingError as error:
+            raise _native_refusal(error, context, Overflow="prior normalizer arithmetic is not finite",
+                                  NoMass="sequence risk requires positive total mass") from None
     if any(a > 2 for a in alphabet):
         return _generic_format_sequence_risk(rows, alphabet, selected)
     if alphabet != (0, 1, 2):

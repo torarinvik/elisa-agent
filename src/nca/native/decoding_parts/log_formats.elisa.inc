@@ -142,18 +142,18 @@ module FormatPartition:
 
     public:
         # The log weight of CHOSEN and that of the others.
-        def summed(rows: ReadRows, chosen: view[i64]) -> (chosen: f64, others: f64) error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+        def summed(rows: ReadRows, chosen: view[i64]) -> PartitionWeights error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Shape if not matrix_shape(rows.weights.len.i64(), chosen.len.i64(), Rows::width(rows))
             raise DecodingError.Malformed if any arity in rows.alphabet where arity < 0
             others, state, weight =
                 for index, arity in chosen.enumerate() |others: RollingStates = Rolling::empty(chosen.len.i64() + 2), state: i64 = 1, weight: f64 = 0.0, active: mutable darray[i64] = [0 for _ in rows.alphabet]| -> (others, state, weight):
                     k: i64 = index.i64()
                     remaining: i64 = chosen.len.i64() - k - 1
-                    return (UNREACHABLE, UNREACHABLE) if weight == UNREACHABLE and Rolling::first(&others, k) > Rolling::last(&others, k)
+                    return PartitionWeights{chosen: UNREACHABLE, others: UNREACHABLE} if weight == UNREACHABLE and Rolling::first(&others, k) > Rolling::last(&others, k)
                     _ = |others, active|
                         count: usize = usable_classes(rows, k, remaining, active[:])
-                        return (UNREACHABLE, UNREACHABLE) if count == 0
+                        return PartitionWeights{chosen: UNREACHABLE, others: UNREACHABLE} if count == 0
                         Rolling::clear(&others, k + 1)
                         try moved(rows, &others, k, arity, remaining, state if weight != UNREACHABLE else -1, weight, active[0:count])
                     state, weight <- try followed(rows, k, arity, remaining, state, weight)
-            (weight if state == 0 else UNREACHABLE, Rolling::mass(&others, chosen.len.i64(), 0))
+            PartitionWeights{chosen: weight if state == 0 else UNREACHABLE, others: Rolling::mass(&others, chosen.len.i64(), 0)}

@@ -67,7 +67,7 @@ module Packed:
             Automata::normalizer(ReadRows{weights: log_probs, alphabet: alphabet}, Automaton{alphabet: alphabet, transitions: transitions, weights: prior, final: final, start: start})
 
         def prior_partition(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], prior: view[f64], final: view[f64], start: i64, selected: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-            weights: (chosen: f64, others: f64) = get PriorPartition::summed(ReadRows{weights: log_probs, alphabet: alphabet}, Automaton{alphabet: alphabet, transitions: transitions, weights: prior, final: final, start: start}, selected) else return []
+            weights: PartitionWeights = get PriorPartition::summed(ReadRows{weights: log_probs, alphabet: alphabet}, Automaton{alphabet: alphabet, transitions: transitions, weights: prior, final: final, start: start}, selected) else return []
             [weights.chosen, weights.others]
 
         def prior_best(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], prior: view[f64], final: view[f64], start: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

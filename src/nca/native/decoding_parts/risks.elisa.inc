@@ -16,19 +16,19 @@ module SequenceRisk:
             try of_automaton(canonical[:], PriorShapes::automaton(&shape), selected)
 
         def by_counter(rows: ReadRows, selected: view[i64]) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            weights: (chosen: f64, others: f64) = try FormatPartition::summed(rows, selected)
+            weights: PartitionWeights = try FormatPartition::summed(rows, selected)
             try from_partition(weights.chosen, weights.others)
 
     public:
         # As `PriorPartition` sums them. A symbol outside the alphabet has no weight, whatever the others weigh.
-        def partition(rows: ReadRows, automaton: Automaton, selected: view[i64]) -> (chosen: f64, others: f64) error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+        def partition(rows: ReadRows, automaton: Automaton, selected: view[i64]) -> PartitionWeights error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             others: f64 =
                 if SelectedSequence::in_alphabet(automaton.alphabet, selected):
-                    summed: (chosen: f64, others: f64) = get PriorPartition::summed(rows, automaton, selected) else raise DecodingError.Partition
+                    summed: PartitionWeights = get PriorPartition::summed(rows, automaton, selected) else raise DecodingError.Partition
                     return summed
                 Automata::normalizer(rows, automaton)
             raise DecodingError.Overflow if others != others or others == -UNREACHABLE
-            (UNREACHABLE, others)
+            PartitionWeights{chosen: UNREACHABLE, others: others}
 
         # Complement of a normalized log weight, stable near probability one.
         def from_log_weight(weight: f64, log_z: f64) -> f64 error[DecodingError]:
@@ -53,7 +53,7 @@ module SequenceRisk:
                 found: try from_partition(found.chosen, found.others)
                 error reason:
                     raise reason if reason != DecodingError.Partition
-                    again: (chosen: f64, others: f64) =
+                    again: PartitionWeights =
                         rows: CentredRows = get Centring::of_rows(weights, automaton.alphabet.len.i64()) else raise reason
                         centred: CentredAutomaton = get AutomatonCentring::of(automaton) else raise reason
                         try partition(ReadRows{weights: rows.weights[:], alphabet: automaton.alphabet}, AutomatonCentring::view_of(automaton, &centred), selected)

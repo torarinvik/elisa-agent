@@ -11,10 +11,6 @@ automaton it has for that length, or with 0 where it has none, which rules it ou
 An automaton is read when a length is met first, and must be the same for the same length later. `selection_finish`
 writes the chosen candidate and the number of readings to `counts`, each candidate's summed score, and the error that was allowed.
 """
-struct KeptSelection:
-    memory: owned region
-    state: mutable EvidenceSelection @memory
-
 module SelectionInterface:
     private:
         const Success: i32 = DecodingStatus::Success
@@ -37,17 +33,6 @@ module SelectionInterface:
         def dropped(value: KeptSelection) -> void can[Memory.Release]:
             destroy value
 
-        def kept(base: view[f64], alphabet: view[i64], candidates: i64, rule: SelectionRule) -> KeptSelection error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            region memory(4096)
-            KeptSelection{memory: move memory, state: try EvidenceSelections::opened(base, alphabet, candidates, rule)}
-
-        # What is kept lives in the memory of the whole kept value, which these therefore take.
-        def observed(kept: mutable KeptSelection&, reading: view[f64]) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try EvidenceSelections::observe(&kept.state, reading)
-
-        def scored(kept: mutable KeptSelection&, candidate: i64, automaton: Automaton?) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try EvidenceSelections::score(&kept.state, candidate, automaton)
-
         def reported(state: EvidenceSelection&, found: SelectedCandidate, counts: mutable view[i64], scores: mutable view[f64], tolerance: mutable view[f64]) -> i32 can[Abort.Panic]:
             counts[0] <- found.index
             counts[1] <- found.count
@@ -57,19 +42,19 @@ module SelectionInterface:
     public:
         def open(base: view[f64], alphabet: view[i64], candidates: i64, tolerance: f64, clip: f64, alpha: f64, selection: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if selection.len != 1
-            catch kept(base, alphabet, candidates, SelectionRule{tolerance: tolerance, clip: clip if clip != 0.0 else null, alpha: alpha}):
+            catch KeptSelections::opened(base, alphabet, candidates, SelectionRule{tolerance: tolerance, clip: clip if clip != 0.0 else null, alpha: alpha}):
                 state: settled(move state, selection)
                 error reason: DecodingStatus::refused(reason)
 
         def observe(selection: uintptr, reading: view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if selection == 0
-            catch (observed(kept_at(selection), reading)):
+            catch (KeptSelections::observe(kept_at(selection), reading)):
                 _: Success
                 error reason: DecodingStatus::refused(reason)
 
         def score(selection: uintptr, candidate: i64, automaton: uintptr, total: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if selection == 0 or total.len != 1
-            catch (scored(kept_at(selection), candidate, AutomatonInterface::at(automaton) if automaton != 0 else null)):
+            catch (KeptSelections::score(kept_at(selection), candidate, AutomatonInterface::at(automaton) if automaton != 0 else null)):
                 value: DecodingStatus::told(value, total)
                 error reason: DecodingStatus::refused(reason)
 

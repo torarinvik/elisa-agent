@@ -11,7 +11,7 @@ include "./decoding_parts/partitions.elisa.inc"
 # Mutates rows after `start`; the caller must supply a valid prefix at `start`.
 # Empty output signals arithmetic failure; otherwise returns selected and other log mass.
 def update(log_probs: view[f64], alphabet: view[i64], transitions: view[i64], prior: view[f64], final: view[f64], selected: view[i64], alternatives: mutable view[f64], bounds: mutable view[i64], matched_states: mutable view[i64], matched_weights: mutable view[f64], start: i64) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-    summed: (chosen: f64, others: f64) =
+    summed: PartitionWeights =
         automaton = Automaton{alphabet: alphabet, transitions: transitions, weights: prior, final: final, start: 0}
         tables = PartitionTables{others: alternatives, bounds: bounds, states: matched_states, weights: matched_weights}
         get IncrementalPartition::updated(ReadRows{weights: log_probs, alphabet: alphabet}, automaton, selected, tables, start) else return []

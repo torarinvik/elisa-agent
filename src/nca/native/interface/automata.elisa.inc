@@ -25,10 +25,6 @@ struct KeptAutomaton:
     memory: owned region
     tables: OwnedAutomaton @memory
 
-struct KeptPartition:
-    memory: owned region
-    state: mutable PartitionCursor @memory
-
 module AutomatonInterface:
     private:
         const Success: i32 = DecodingStatus::Success
@@ -72,10 +68,6 @@ module AutomatonInterface:
             try AutomatonDecoder::check(ReadRows{weights: automaton.weights[0:0], alphabet: automaton.alphabet}, automaton)
             region memory(4096)
             KeptAutomaton{memory: move memory, tables: PriorShapes::owned(automaton)}
-
-        def partition_of(automaton: Automaton) -> KeptPartition can[Memory.Allocate, Abort.Panic]:
-            region memory(4096)
-            KeptPartition{memory: move memory, state: PartitionCursors::opened(automaton)}
 
         # The shape of a kind, or null where there is none of this size.
         def shaped(kind: i64, size: i64) -> OwnedAutomaton? can[Memory.Allocate, Abort.Panic]:
@@ -130,11 +122,7 @@ module AutomatonInterface:
             Rows::copied(found[:], sequence)
             Success
 
-        # The sums live in the memory of the whole kept value, which this therefore takes.
-        def partition_from(kept: mutable KeptPartition&, log_weights: view[f64], selected: view[i64]) -> (chosen: f64, others: f64) error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try PartitionCursors::partition(&kept.state, log_weights, selected)
-
-        def parted(state: PartitionCursor&, weights: (chosen: f64, others: f64), numbers: mutable view[f64], start: mutable view[i64]) -> i32 can[Abort.Panic]:
+        def parted(state: PartitionCursor&, weights: PartitionWeights, numbers: mutable view[f64], start: mutable view[i64]) -> i32 can[Abort.Panic]:
             start[0] <- state.start
             numbers[1] <- weights.chosen
             numbers[2] <- weights.others
@@ -217,11 +205,11 @@ module AutomatonInterface:
 
         def open_partition(automaton: uintptr, partition: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if automaton == 0 or partition.len != 1
-            settled_partition(partition_of(at(automaton)), partition)
+            settled_partition(KeptPartitions::opened(at(automaton)), partition)
 
         def partition_risk(partition: uintptr, log_weights: view[f64], selected: view[i64], numbers: mutable view[f64], start: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if partition == 0 or numbers.len != 3 or start.len != 1
-            catch (partition_from(partition_at(partition), log_weights, selected)):
+            catch (KeptPartitions::weights(partition_at(partition), log_weights, selected)):
                 weights: parted(&partition_at(partition).state, weights, numbers, start)
                 error reason: DecodingStatus::refused(reason)
 

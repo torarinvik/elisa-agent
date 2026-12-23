@@ -60,7 +60,7 @@ module LogEvidence:
         def difference(numerator: f64, denominator: f64) -> f64 error[DecodingError]:
             return UNREACHABLE if numerator == UNREACHABLE
             raise DecodingError.Overflow if not finite(numerator)
-            raise DecodingError.Partition if magnitude(numerator) >= LargestNormalizer or magnitude(denominator) >= LargestNormalizer
+            raise DecodingError.Incomparable if magnitude(numerator) >= LargestNormalizer or magnitude(denominator) >= LargestNormalizer
             numerator - denominator
 
         # The log normalizer, which must be finite and have some mass.
@@ -124,7 +124,7 @@ module LogEvidence:
         # Why weights that cannot be centred are refused.
         def refused(base: ReadRows, automaton: Automaton) -> OwnedAutomaton error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.NoMass if Automata::normalizer(base, automaton) == UNREACHABLE
-            raise DecodingError.Overflow
+            raise DecodingError.Uncentred
 
 module EvidenceSelections:
     private:
@@ -236,6 +236,15 @@ module EvidenceSelections:
             return UNREACHABLE if state.scores[candidate] == UNREACHABLE
             try added(state, candidate, clipped(try evidence(state, try met(state, candidate, automaton)), state.rule.clip))
             state.scores[candidate]
+
+        # Score the candidates from FIRST on, up to the first whose automaton for this length was not yet given. How
+        # many of all were scored.
+        def advance(state: mutable EvidenceSelection&, first: i64) -> i64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            for candidate in first..<state.scores.count.i64() |state|:
+                if state.scores[candidate] != UNREACHABLE:
+                    return candidate if model_of(state, candidate) == null
+                    _: f64 = try score(state, candidate, null)
+            state.scores.count.i64()
 
         # The first candidate that is as good as the best, once all readings are scored. The scores then hold what
         # rounding had dropped.

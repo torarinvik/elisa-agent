@@ -1,3 +1,8 @@
+# The log weight of one chosen sequence, and that of all others together.
+struct PartitionWeights:
+    chosen: f64
+    others: f64
+
 # Finds the first class that stands for a symbol, in the cheapest way the alphabet allows.
 struct SymbolColumns:
     alphabet: view[i64]

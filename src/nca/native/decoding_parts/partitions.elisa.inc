@@ -66,7 +66,7 @@ module PriorPartition:
             SplitWeight{state: path.state, weight: path.weight, others: others}
 
         # The log weights of the chosen sequence and of the others, once every position is read.
-        def finished(automaton: Automaton, split: SplitWeight, table: view[f64], here: i64) -> (chosen: f64, others: f64)? can[Abort.Panic]:
+        def finished(automaton: Automaton, split: SplitWeight, table: view[f64], here: i64) -> PartitionWeights? can[Abort.Panic]:
             matched: f64 = UNREACHABLE if split.weight == UNREACHABLE or automaton.final[split.state] == UNREACHABLE else partition_log_product(split.weight, automaton.final[split.state])
             others: f64 =
                 for state in split.others.first..<(split.others.last + 1) |total: f64 = UNREACHABLE| -> total:
@@ -74,15 +74,15 @@ module PriorPartition:
                     total <- partition_log_add(total, partition_log_product(table[here + state], automaton.final[state]))
                     return null if total != total
             return null if matched != matched
-            (matched, others)
+            PartitionWeights{chosen: matched, others: others}
 
         # Both weights, keeping two rows of states. Null where a sum loses precision.
-        def summed(rows: ReadRows, automaton: Automaton, selected: view[i64]) -> (chosen: f64, others: f64)? can[Memory.Allocate, Abort.Panic]:
+        def summed(rows: ReadRows, automaton: Automaton, selected: view[i64]) -> PartitionWeights? can[Memory.Allocate, Abort.Panic]:
             states: i64 = automaton.final.len.i64()
             split, table =
                 columns: SymbolColumns = Columns::prepared(automaton.alphabet, selected.len)
                 for index, symbol in selected.enumerate() |split: SplitWeight = begun(automaton), table: mutable darray[f64] = [UNREACHABLE for _ in 0..<(2 * states)], before: StateRun = StateRun{first: states, last: -1}, active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> (split, table):
-                    return (UNREACHABLE, UNREACHABLE) if ended(split)
+                    return PartitionWeights{chosen: UNREACHABLE, others: UNREACHABLE} if ended(split)
                     k: i64 = index.i64()
                     # The row to fill still holds what lay before the previous position.
                     for state in before.first..<(before.last + 1) |table|:
@@ -125,7 +125,7 @@ module IncrementalPartition:
 
         # Sum anew from position START, before which the tables must be current. Null where a sum loses precision,
         # after which the tables may not be used until they are begun anew.
-        def updated(rows: ReadRows, automaton: Automaton, selected: view[i64], tables: PartitionTables, start: i64) -> (chosen: f64, others: f64)? can[Memory.Allocate, Abort.Panic]:
+        def updated(rows: ReadRows, automaton: Automaton, selected: view[i64], tables: PartitionTables, start: i64) -> PartitionWeights? can[Memory.Allocate, Abort.Panic]:
             states: i64 = automaton.final.len.i64()
             split: SplitWeight =
                 columns: SymbolColumns = Columns::prepared(automaton.alphabet, selected.len - start.usize())

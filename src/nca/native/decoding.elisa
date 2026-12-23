@@ -5,8 +5,41 @@
 include "./decoding_parts/library.elisa.inc"
 include "./decoding_parts/calibration.elisa.inc"
 include "./decoding_parts/packed.elisa.inc"
+include "./decoding_parts/whole.elisa.inc"
 
 export pymodule decoding:
+    class FormatCursor = KeptCursor
+    class CertifiedBand = KeptBand
+    class PriorPartitions = KeptPartition
+    class PriorEvidence = KeptSelection
+    fn decode_terms = Whole::terms
+    fn decode_terms_banded = Whole::banded
+    fn terms_risk = Whole::risk
+    fn decode_weighed = Whole::weighed
+    fn best_weighed = Whole::best_weighed
+    fn weighed_risk = Whole::weighed_risk
+    fn weighed_evidence = Whole::evidence
+    fn weighed_supports = Whole::supports
+    fn counter_shape = Whole::counter
+    fn complete_shape = Whole::complete
+    fn bounded_shape = Whole::bounded
+    fn open_cursor = Whole::cursor
+    fn cursor_scores = Whole::cursor_scores
+    fn cursor_climb = Whole::cursor_climb
+    fn cursor_best = Whole::cursor_best
+    fn open_band = Whole::band
+    fn band_result = Whole::band_result
+    fn band_bound = KeptBands::bound
+    fn band_risk = KeptBands::risk
+    fn band_changes = Whole::band_changes
+    fn open_partition = Whole::partition
+    fn partition_weights = Whole::partition_weights
+    fn open_selection = Whole::selection
+    fn selection_observe = KeptSelections::observe
+    fn selection_advance = KeptSelections::advance
+    fn selection_score = Whole::selection_score
+    fn selection_without = Whole::selection_without
+    fn selection_finish = Whole::selection_finish
     fn posterior_rows_valid = NormalizedRows::posterior
     fn normalized_rows_fast = NormalizedRows::fast
     fn calibrated_risk_rows_into = CalibratedRisk::rows_into

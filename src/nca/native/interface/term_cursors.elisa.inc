@@ -14,14 +14,6 @@ after giving position k a new row of log probabilities. `term_band_bound` writes
 terms' weight, first giving position k the row where it is not empty. `term_band_risk` bounds the risk of any term, also
 outside the band, and answers 128 where no result or bound was asked for since the last new row.
 """
-struct KeptCursor:
-    memory: owned region
-    state: mutable CursorState @memory
-
-struct KeptBand:
-    memory: owned region
-    state: mutable CertifiedCursor @memory
-
 module TermCursorInterface:
     private:
         const Success: i32 = DecodingStatus::Success
@@ -34,29 +26,6 @@ module TermCursorInterface:
         def band_at(handle: uintptr) -> mutable KeptBand& can[Unsafe.PointerCast]:
             requires handle != 0
             handle.cast[mutable KeptBand&] can Unsafe.PointerCast
-
-        # The largest arity. One longer than the sequence can take part in no term, and is cut to the first such.
-        def reach_of(rows: ReadRows) -> i64 can[Abort.Panic]:
-            most: i64 = Rows::length(rows) + 1
-            (reach if arity <= reach else (arity if arity <= most else most) for arity in rows.alphabet with reach: i64 = 0)
-
-        def limits_of(rows: ReadRows, centre: view[i64], half: i64) -> BandLimits error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            if centre.len == 0:
-                middle: darray[i64] = [0 for _ in 0..<(Rows::length(rows) + 1)]
-                return BandShapes::limits(middle[:], middle.count.i64(), reach_of(rows))
-            raise DecodingError.Shape if centre.len.i64() != Rows::length(rows) + 1
-            raise DecodingError.Malformed if half < 0 or half > BandShapes::Widest or any value in centre where value < -BandShapes::Widest or value > BandShapes::Widest
-            BandShapes::limits(centre, half, reach_of(rows))
-
-        def kept_cursor(rows: ReadRows, centre: view[i64], half: i64) -> KeptCursor error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try FormatDecoder::check(rows, Rows::length(rows))
-            raise DecodingError.Shape if rows.weights.len == 0
-            region memory(4096)
-            KeptCursor{memory: move memory, state: try FormatCursors::opened(rows, try limits_of(rows, centre, half))}
-
-        def kept_band(rows: ReadRows, slack: f64) -> KeptBand error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            region memory(4096)
-            KeptBand{memory: move memory, state: try BandCursors::opened(rows, slack)}
 
         def settled_cursor(value: KeptCursor, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             handle[0] <-
@@ -107,27 +76,10 @@ module TermCursorInterface:
             value: f64 = get result else return DecodingStatus::Empty
             DecodingStatus::told(value, log_bound)
 
-        # A band may outgrow its arrays, whose place is the memory of the whole kept value. These therefore take that
-        # value, and not its state alone.
-        def result_of(kept: mutable KeptBand&, k: i64) -> BandAnswer? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try BandCursors::result(&kept.state, k)
-
-        def climbed(kept: mutable KeptBand&, k: i64, log_row: view[f64]) -> BandAnswer? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try BandCursors::climb(&kept.state, k, log_row)
-
-        def bound_of(kept: mutable KeptBand&, k: i64, log_row: view[f64]) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            if log_row.len == 0:
-                try BandCursors::normalizer(&kept.state, k)
-            else:
-                try BandCursors::climb_normalizer(&kept.state, k, log_row)
-
-        def risk_of(kept: mutable KeptBand&, selected: view[i64]) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            try BandCursors::sequence_risk(&kept.state, selected)
-
     public:
         def open(log_weights: view[f64], alphabet: view[i64], centre: view[i64], half: i64, cursor: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if cursor.len != 1
-            catch kept_cursor(ReadRows{weights: log_weights, alphabet: alphabet}, centre, half):
+            catch KeptCursors::opened(ReadRows{weights: log_weights, alphabet: alphabet}, centre, half):
                 kept: settled_cursor(move kept, cursor)
                 error reason: DecodingStatus::refused(reason)
 
@@ -158,31 +110,31 @@ module TermCursorInterface:
 
         def open_band(log_weights: view[f64], alphabet: view[i64], slack: f64, band: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if band.len != 1
-            catch kept_band(ReadRows{weights: log_weights, alphabet: alphabet}, slack):
+            catch KeptBands::opened(ReadRows{weights: log_weights, alphabet: alphabet}, slack):
                 kept: settled_band(move kept, band)
                 error reason: DecodingStatus::refused(reason)
 
         def result(band: uintptr, k: i64, arities: mutable view[i64], numbers: mutable view[f64], counts: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if band == 0 or numbers.len != 1 or counts.len != 3
-            catch (result_of(band_at(band), k)):
+            catch (KeptBands::result(band_at(band), k, numbers[:0])):
                 found: certified(found, arities, numbers, counts)
                 error reason: DecodingStatus::refused(reason)
 
         def climb_band(band: uintptr, k: i64, log_row: view[f64], arities: mutable view[i64], numbers: mutable view[f64], counts: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return Shape if band == 0 or numbers.len != 1 or counts.len != 3
-            catch (climbed(band_at(band), k, log_row)):
+            return Shape if band == 0 or log_row.len == 0 or numbers.len != 1 or counts.len != 3
+            catch (KeptBands::result(band_at(band), k, log_row)):
                 found: certified(found, arities, numbers, counts)
                 error reason: DecodingStatus::refused(reason)
 
         def bound(band: uintptr, k: i64, log_row: view[f64], log_bound: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if band == 0 or log_bound.len != 1
-            catch (bound_of(band_at(band), k, log_row)):
+            catch (KeptBands::bound(band_at(band), k, log_row)):
                 found: bounded(found, log_bound)
                 error reason: DecodingStatus::refused(reason)
 
         def risk(band: uintptr, selected: view[i64], chance: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if band == 0 or chance.len != 1
-            catch (risk_of(band_at(band), selected)):
+            catch (KeptBands::risk(band_at(band), selected)):
                 value: DecodingStatus::told(value, chance)
                 error reason: DecodingStatus::refused(reason)
 
