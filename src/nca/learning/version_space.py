@@ -31,6 +31,16 @@ class Families:
         """In the order in which the kernel reads it (``AgreeingHeld``)."""
         return self.parts, tuple(cases), joint, UnresolvedRequest, [], []
 
+    @property
+    def products(self) -> int:
+        """How many choices of one part from each family there are."""
+        return int.from_bytes(self._kernel.hypothesis_products(self.ends), "little")
+
+    def product(self, number: int) -> tuple[Callable[[Any], Any], ...]:
+        """The parts of one such choice. The next number takes the next part of the last family."""
+        digits = number.to_bytes((number.bit_length() + 7) // 8, "little")
+        return tuple(map(self.parts.__getitem__, self._kernel.hypothesis_product(self.ends, digits)))
+
     def fitted(self, observations: Sequence[tuple[Any, Any]], *, joint: bool) -> tuple["Families", int]:
         """The parts that answer as was observed, with how many answers were asked for."""
         ends, spent = array("q", self.ends), array("q", [0])

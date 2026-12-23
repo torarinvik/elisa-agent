@@ -17,7 +17,7 @@ The parts, their marks and what joins them are the caller's.
 """
 
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Sequence
-from itertools import accumulate, chain, pairwise, product
+from itertools import accumulate, chain, pairwise
 from types import ModuleType
 from typing import Any
 
@@ -82,16 +82,14 @@ def alike(first: Structure, second: Structure) -> bool:
     return renaming(first, second) is not None
 
 
-def _joins(joins: Collection[tuple[int, int]]) -> set[tuple[int, int]]:
-    return {(min(join), max(join)) for join in joins}
-
-
 def readings(structure: Structure, doubts: Sequence[Doubt]) -> Iterator[Structure]:
     """The structures a structure read with doubts may be: the joins no doubt names with one way of each doubt."""
+    kernel = native.required("correspondence")
     marks, joins = structure
-    sure = _joins(joins) - {join for doubt in doubts for way in doubt for join in _joins(way)}
-    for chosen in product(*doubts):
-        yield marks, sorted(sure.union(*map(_joins, chosen)))
+    given = (*_coded(marks), _flat(joins), *_laid(doubts))
+    for number in range(_refusing(kernel, kernel.readings, *given)):
+        read = iter(kernel.reading(*given, number))
+        yield marks, list(zip(read, read, strict=True))
 
 
 def may_be_alike(first: Structure, second: Structure, mine: Sequence[Doubt] = (), theirs: Sequence[Doubt] = (),

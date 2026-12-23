@@ -11,7 +11,15 @@ def renaming(marks: view[i64], joins: view[i64], other_marks: view[i64], other_j
 def may_be_alike(marks: view[i64], joins: view[i64], other_marks: view[i64], other_joins: view[i64], doubted: view[i64], ways: view[i64], doubts: view[i64], other_doubted: view[i64], other_ways: view[i64], other_doubts: view[i64], most: i64) -> bool error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
     try Correspondence::may_be_alike(GivenStructure{marks: marks, joins: joins}, GivenStructure{marks: other_marks, joins: other_joins}, StructureDoubts{joins: doubted, ways: ways, doubts: doubts}, StructureDoubts{joins: other_doubted, ways: other_ways, doubts: other_doubts}, most)
 
+def readings(marks: view[i64], joins: view[i64], doubted: view[i64], ways: view[i64], doubts: view[i64]) -> i64 error[StructureError] can[Abort.Panic]:
+    try Correspondence::readings(GivenStructure{marks: marks, joins: joins}, StructureDoubts{joins: doubted, ways: ways, doubts: doubts})
+
+def reading(marks: view[i64], joins: view[i64], doubted: view[i64], ways: view[i64], doubts: view[i64], number: i64) -> darray[i64] error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+    try Correspondence::reading(GivenStructure{marks: marks, joins: joins}, StructureDoubts{joins: doubted, ways: ways, doubts: doubts}, number)
+
 export pymodule correspondence:
+    fn readings
+    fn reading
     fn described
     fn renaming
     fn may_be_alike

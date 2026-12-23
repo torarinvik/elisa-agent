@@ -122,6 +122,56 @@ def test_learners_ask_and_conclude_what_the_references_do(seeds: int) -> None:
         assert changed(state_machine, seed) == changed(reference, seed), seed
 
 
+def bought(module: Any, seed: int) -> Any:
+    """What the two learners of one task conclude, ask for, keep and pay, called again and again with one account."""
+    target = Target(seed)
+    source = target.source
+    undefined = source.choice((None, "nothing"))
+
+    def label(word: Word) -> Any:
+        if not word and undefined is not None and seed % 3 == 0:
+            return undefined
+        told = target.label(word)
+        return sum(target.steps[at % len(target.steps)] or 0 for at in range(len(word))) if target.counts else told
+
+    def query(word: Word) -> Any:
+        target.asked.append(word)
+        if len(target.asked) == target.fails:
+            raise source.choice((LookupError("asked too often"), Exhausted()))
+        return label(word)
+
+    def add(total: Any, change: Any) -> Any:
+        if total == 9:
+            raise ValueError("no more than nine")
+        return total + change
+
+    def subtract(answer: Any, before: Any) -> Any:
+        if answer == 2.5:
+            raise ValueError("cannot be taken apart")
+        return answer - before
+
+    answers: dict[Word, Any] = {target.word(): 0} if source.random() < .2 else {}
+    limits = [(source.choice((0, 3, 20, 1000)), source.choice((2, 20))) for _ in range(2)]
+    learners = (module.MachineLearner(query, *limits[0], undefined, str(seed), answers),
+                module.DifferenceLearner(query, *limits[1], undefined, str(seed), answers, add=add, subtract=subtract))
+    told = []
+    for learner in (*learners, *learners[::-1]):
+        words = [target.word() for _ in range(source.randint(0, 6))]
+        labels = [label(word) for word in words]
+        if labels and source.random() < .1:
+            words.append(words[0])
+            labels.append(7)
+        expert = outcome(lambda learner=learner, words=words, labels=labels: learner(CONTRACT, words, labels))
+        told.append(((type(expert), expert.machine) if hasattr(expert, "machine") else expert, learner.paid, dict(answers)))
+    return told, target.asked
+
+
+@pytest.mark.parametrize("seeds", range(8))
+def test_learners_buy_answers_as_the_references_do(seeds: int) -> None:
+    for seed in range(1000 * seeds, 1000 * seeds + 150):
+        assert bought(state_machine, seed) == bought(reference, seed), seed
+
+
 @pytest.mark.parametrize("seeds", range(8))
 def test_a_composed_machine_and_its_moves_are_those_of_the_reference(seeds: int) -> None:
     for seed in range(1000 * seeds, 1000 * seeds + 300):
