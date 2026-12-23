@@ -68,6 +68,14 @@ extend Native:
                 values.bytes.resize(max((first + length).usize(), 2 * values.bytes.count))
             first
 
+        def message_kept(values: mutable ByteValues&, bytes: view[u8]) -> ValueNumber can[Memory.Allocate, Abort.Panic]:
+            _ = |values|
+                first: i64 = room_for(values, bytes.len.i64())
+                for place, byte in bytes.enumerate() |values|:
+                    values.bytes[first + place.i64()] <- byte
+                values.bounds.push(first + bytes.len.i64())
+            ValueNumber{number: value_count(values) - 1}
+
         # Lets a library write its answer to one case behind the values.
         def port_reply(step: BoundStep, capacity: i64, given: view[ValueNumber], values: mutable ByteValues&, room: mutable PortRoom&) -> Reply can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             first: i64 = room_for(values, capacity)
@@ -202,12 +210,7 @@ extend Native:
 
         # Keeps a value of the caller's among those of the run.
         def value_kept(run: mutable PortRun&, bytes: view[u8]) -> ValueNumber can[Memory.Allocate, Abort.Panic]:
-            _ = |run|
-                first: i64 = room_for(&run.values, bytes.len.i64())
-                for place, byte in bytes.enumerate() |run|:
-                    run.values.bytes[first + place.i64()] <- byte
-                run.values.bounds.push(first + bytes.len.i64())
-            ValueNumber{number: value_count(&run.values) - 1}
+            message_kept(&run.values, bytes)
 
         # Runs an expert of its own on each case, or the only one on all of them.
         def dispatched(dispatcher: ExpertDispatcher&, revision: i64, experts: view[ExpertNumber], granted: DeclaredEffects, allowed: Allowance, run: mutable PortRun&, value_ends: view[i64], answers: mutable view[ValueNumber], ends: mutable view[CaseEnd]) -> DispatchReport error[DispatchError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

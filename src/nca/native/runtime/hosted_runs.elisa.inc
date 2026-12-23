@@ -16,6 +16,11 @@ error HostedError:
     # A message that the plan maps over is no sequence.
     Sequence(message: ValueNumber)
 
+# How far a run has come: what it wants next, and the host's number of each message that it has counted.
+struct Following:
+    action: mutable i64
+    numbers: mutable darray[ValueNumber]
+
 module HostedRuns:
     private:
         def refused(reason: RunError) -> HostedError:
@@ -71,15 +76,49 @@ module HostedRuns:
             return -1 if message == null
             run.told[4] if action == PlanRuns::Next else 0
 
+        # Tells the run what came of a step.
+        def went_on(run: mutable PlanRun&, following: mutable Following&, message: ValueNumber?) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
+            came: i64 = outcome(run, following.action, message)
+            if message is new:
+                following.numbers.push(new)
+            following.action <- try told(run, came, 0)
+
     public:
-        # The message that a run opened with `PlanRuns` ends with. The experts are the plan's, by their places in it, and the
-        # host has these messages for its inputs. The run counts messages as they come; `numbers` has the host's of each.
-        def followed(run: mutable PlanRun&, experts: view[ExpertNumber], given: view[ValueNumber]) -> ValueNumber error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
-            while action != PlanRuns::Done |run, action: i64 = try told(run, 0, 0), numbers: darray[ValueNumber] = given.clone()| -> numbers[run.told[1]]:
-                action <- |run, numbers|
-                    came: i64 = |numbers|
-                        message: ValueNumber? = try done(run, experts, numbers[:], action)
-                        if message is new:
-                            numbers.push(new)
-                        outcome(run, action, message)
-                    try told(run, came, 0)
+        # Begins to follow a run opened with `PlanRuns`, for whose inputs the host has these messages.
+        def begun(run: mutable PlanRun&, given: view[ValueNumber]) -> Following error[HostedError] can[Memory.Allocate, Abort.Panic]:
+            action: i64 = try told(run, 0, 0)
+            Following{action: action, numbers: given.clone()}
+
+        def has_ended(following: Following&) -> bool:
+            following.action == PlanRuns::Done
+
+        # The message that a run has ended with.
+        def last(run: PlanRun&, following: Following&) -> ValueNumber can[Abort.Panic]:
+            following.numbers[run.told[1]]
+
+        # The place among the plan's experts of the one that the run wants asked, or null where it wants something else.
+        def wanted(run: PlanRun&, following: Following&) -> i64? can[Abort.Panic]:
+            run.told[1] if following.action == PlanRuns::Invoke else null
+
+        # What the expert that the run wants asked is given.
+        def inputs(run: PlanRun&, following: Following&) -> darray[ValueNumber] can[Memory.Allocate, Abort.Panic]:
+            messages(run, 6, following.numbers[:])
+
+        # Goes on with what an expert answered that was asked outside of `followed`.
+        def answered(run: mutable PlanRun&, following: mutable Following&, message: ValueNumber) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
+            try went_on(run, following, message)
+
+        # Follows a run to its end, or until it wants an expert asked that stands `outside`, by its place among the plan's.
+        def followed(run: mutable PlanRun&, experts: view[ExpertNumber], outside: view[bool], following: mutable Following&) -> void error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+            while not has_ended(following) |run, following|:
+                if wanted(run, following) is place:
+                    return if outside[place]
+                try went_on(run, following, try done(run, experts, following.numbers[:], following.action))
+
+        # The message that a run ends with, whose experts all answer to the host.
+        def message(run: mutable PlanRun&, experts: view[ExpertNumber], given: view[ValueNumber]) -> ValueNumber error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
+            following: mutable Following = try begun(run, given)
+            _ = |run, following|
+                nobody: darray[bool] = [false for _ in experts]
+                try followed(run, experts, nobody[:], &following)
+            last(run, &following)

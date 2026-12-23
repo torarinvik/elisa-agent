@@ -4,13 +4,15 @@ The messages of a run as bytes, for experts in libraries. A sequence is a count 
 """
 include "./hosted_runs.elisa.inc"
 include "./port_host.elisa.inc"
+include "../public/own_experts.elisa"
 include "../sequence_execution.elisa.inc"
 
 struct ByteMessages:
     values: mutable ByteValues
     room: mutable PortRoom
-    # The open library of each of the plan's experts, the most bytes of its answers, and where an expert stands among them.
-    steps: darray[BoundStep]
+    # The open library of each of the plan's experts, or null where the program is the expert; the most bytes of its answers;
+    # and where an expert stands among them.
+    steps: darray[BoundStep?]
     capacities: darray[i64]
     places: NumberMap
     # Where the next element of each sequence begins that is being mapped over.
@@ -36,7 +38,7 @@ extend Native:
                 store.room.stops.push(0)
             reply: Reply = |store|
                 place: i64 = NumberMaps::found(&store.places, expert.number, -1)
-                port_reply(store.steps[place], store.capacities[place], inputs, &store.values, &store.room)
+                port_reply(get store.steps[place] else return Asked.Failed, store.capacities[place], inputs, &store.values, &store.room)
             return Asked.Abstained if reply.length == 0
             message: ValueNumber = get port_answer(reply, &store.values) else return Asked.Failed
             store.confidence <- min(store.confidence, reply.confidence)
@@ -45,10 +47,36 @@ extend Native:
         def newest(values: ByteValues&) -> ValueNumber:
             ValueNumber{number: value_count(values) - 1}
 
-        def last_message(run: mutable PlanRun&, experts: view[ExpertNumber], store: mutable ByteMessages&) -> ValueNumber error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            given: darray[ValueNumber] = [ValueNumber{number: number} for number in 0..<value_count(&store.values)]
+        # Follows a run as far as libraries go.
+        def followed_in_libraries(run: mutable PlanRun&, experts: view[ExpertNumber], outside: view[bool], following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             can MessageHost with ByteHost(store):
-                return try HostedRuns::followed(run, experts, given[:])
+                return try HostedRuns::followed(run, experts, outside, following)
+
+        # Keeps what an expert of the program's own answers to these messages.
+        def own_answer(store: mutable ByteMessages&, expert: ExpertNumber, inputs: view[ValueNumber]) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic]:
+            answer: OwnAnswer =
+                given: darray[view[u8]] = [store.values.bytes[store.values.bounds[input.number]:store.values.bounds[input.number + 1]] for input in inputs]
+                OwnExperts.invoke(expert, given[:])
+            match answer:
+                OwnAnswer.Value(bytes, confidence):
+                    raise HostedError.Failed(expert) if bytes.count == 0 or not (confidence >= 0.0 and confidence <= 1.0)
+                    store.confidence <- min(store.confidence, confidence)
+                    message_kept(&store.values, bytes[:])
+                OwnAnswer.Abstained: raise HostedError.Abstained(expert)
+                OwnAnswer.Failed: raise HostedError.Failed(expert)
+
+        def last_message(run: mutable PlanRun&, experts: view[ExpertNumber], store: mutable ByteMessages&) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            outside: darray[bool] = [step == null for step in store.steps]
+            following: mutable Following =
+                given: darray[ValueNumber] = [ValueNumber{number: number} for number in 0..<value_count(&store.values)]
+                try HostedRuns::begun(run, given[:])
+            while not HostedRuns::has_ended(&following) |run, store, following| -> HostedRuns::last(run, &following):
+                try followed_in_libraries(run, experts, outside[:], &following, store)
+                if HostedRuns::wanted(run, &following) is place:
+                    message: ValueNumber = |store|
+                        inputs: darray[ValueNumber] = HostedRuns::inputs(run, &following)
+                        try own_answer(store, experts[place], inputs[:])
+                    try HostedRuns::answered(run, &following, message)
 
         def kept_copy(values: mutable ByteValues&, start: i64, stop: i64) -> void can[Memory.Allocate, Abort.Panic]:
             first: i64 = room_for(values, stop - start)
@@ -105,13 +133,13 @@ extend Native:
         def byte_messages(ports: PortTable&, experts: view[ExpertNumber], payload: view[u8], ends: view[i64]) -> ByteMessages error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
             values: ByteValues = try byte_values(payload, ends)
             steps, places =
-                for place, expert in experts.enumerate() |steps: darray[BoundStep] = [], places: NumberMap = NumberMaps::empty()| -> (steps, places):
-                    steps.push(try (library_step(ports, expert) can Global{Read,Write}))
+                for place, expert in experts.enumerate() |steps: darray[BoundStep?] = [], places: NumberMap = NumberMaps::empty()| -> (steps, places):
+                    steps.push((try (library_step(ports, expert) can Global{Read,Write})) if ports.versions[expert.number] > 0 else null)
                     NumberMaps::put(&places, expert.number, place.i64())
             ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: steps, capacities: [ports.capacities[expert.number] for expert in experts], places: places, cursors: NumberMaps::empty(), confidence: 1.0}
 
         # The bytes that a run ends with.
-        def ended_with(run: mutable PlanRun&, experts: view[ExpertNumber], store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def ended_with(run: mutable PlanRun&, experts: view[ExpertNumber], store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             last: ValueNumber = |run, store|
                 try last_message(run, experts, store)
             store.values.bytes[store.values.bounds[last.number]:store.values.bounds[last.number + 1]].clone()

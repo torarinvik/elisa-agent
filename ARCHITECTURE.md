@@ -529,7 +529,8 @@ it installs the libraries of a folder, finds the plan for a goal among types, an
 columns of a run. [`runtime/hosted_runs.elisa.inc`](src/nca/native/runtime/hosted_runs.elisa.inc) follows a run for a host
 that keeps the messages, which handles the effect `MessageHost`, and
 [`runtime/byte_messages.elisa.inc`](src/nca/native/runtime/byte_messages.elisa.inc) is the host that keeps bytes.
-Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
+`Kernels::run_with` also asks experts that are part of the program, which handles `OwnExperts`
+([`public/own_experts.elisa`](src/nca/native/public/own_experts.elisa)); one plan may use both. Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
 they are installed. `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
 `HostedKernels` in [`public/hosted_kernel.elisa`](src/nca/native/public/hosted_kernel.elisa) runs the same plans for a program
@@ -778,6 +779,7 @@ are internal: they move and change without notice, and no package includes them.
   many cases,
   `expert_routes.elisa`, which expert answers for a signature, changed only where that does no harm to retained cases,
   `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
+  `own_experts.elisa`, what it asks of experts that are part of the program,
   `hosted_kernel.elisa` and `message_host.elisa`, the same for a program that keeps the values itself,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives support,

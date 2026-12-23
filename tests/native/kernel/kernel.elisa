@@ -52,6 +52,54 @@ def effects_hold(kernel: mutable Kernel&) -> bool can[Memory.Allocate, Abort.Pan
     for row in tried |kernel, held: bool = true| -> held:
         held <- held and (refusal(kernel, "example.value", row.output, Allowance{}, Kernels::Granted.Only(effects[0:row.count])) can Global{Read,Write}) == row.expected
 
+# What the program's own expert answers: twice the byte, half as sure, and nothing for 26 or for more than 100.
+def doubled(byte: u8) -> OwnAnswer can[Memory.Allocate]:
+    return OwnAnswer.Abstained if byte == 26
+    return OwnAnswer.Value([], 1.0) if byte > 100
+    OwnAnswer.Value([2 * byte], 0.5)
+
+handler static Doubling(own: ExpertNumber) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        doubled(inputs[0][0]) if expert.number == own.number else OwnAnswer.Failed
+
+# A library first, then the program: the value, or below nought why there is none.
+def mixed(kernel: mutable Kernel&, own: ExpertNumber, first: u8) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[3] = [first, 8, 9]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.value", bytes: bytes[:]}]
+    can OwnExperts with Doubling(own):
+        return mixed_answer(kernel, given[:]) can Global{Read,Write}
+
+def mixed_answer(kernel: mutable Kernel&, given: view[Kernels::Value]) -> i64 can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (Kernels::answer_with(kernel, given, "example.twice", Allowance{calls: 2, funds: 5.0}) can Global{Read,Write}):
+        answer: answer.bytes[0].i64() if answer.calls == 2 and answer.cost == 5.0 and answer.confidence == 0.5 else -9
+        error reason: match reason:
+            KernelError.Abstained(expert): -100 - expert.number
+            KernelError.Failed(expert): -200 - expert.number
+            _: -1
+
+# A plan that maps both over two values, each a sequence's element behind its length.
+def mapped(kernel: mutable Kernel&, own: ExpertNumber) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[30] = [2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 7, 8, 9, 3, 0, 0, 0, 0, 0, 0, 0, 50, 8, 9]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "seq[example.value]", bytes: bytes[:]}]
+    can OwnExperts with Doubling(own):
+        return mapped_right(kernel, given[:]) can Global{Read,Write}
+
+def mapped_right(kernel: mutable Kernel&, given: view[Kernels::Value]) -> bool can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    expected: u8[26] = [2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0, 0, 0, 0, 100]
+    catch (Kernels::answer_with(kernel, given, "seq[example.twice]", Allowance{calls: 4}) can Global{Read,Write}):
+        answer: answer.calls == 4 and answer.bytes.count == expected.len and (all place in 0..<expected.len where answer.bytes[place] == expected[place])
+        error _: false
+
+def own_expert_joins(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    own: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.doubled", version: "1.0", inputs: ["example.byte"], output: "example.twice", cost: 3.0, effects: []}) can Global{Read,Write})
+    return 70 if not (mapped(kernel, own) can Global{Read,Write})
+    tried: (first: u8, expected: i64)[4] = [(7, 14), (26, -100 - own.number), (101, -200 - own.number), (50, 100)]
+    for row in tried |kernel, status: i32 = 0, place: i32 = 60| -> status:
+        if (mixed(kernel, own, row.first) can Global{Read,Write}) != row.expected:
+            status <- place
+            break
+        place <- place + 1
+
 def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     _ = |kernel|
         installed: Kernels::Installed = try (Kernels::install_folder(kernel, "./experts") can Global{Read,Write})
@@ -61,7 +109,8 @@ def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory{Alloca
     _ = |kernel|
         known: ExpertNumber = get Kernels::expert(kernel, "example.first@1.0") else return 4
         return 5 if Kernels::manifest(kernel, known).contract.output != "example.byte" or Kernels::expert(kernel, "example.first@2.0") != null
-    refusals(kernel) can Global{Read,Write}
+    joined: i32 = try (own_expert_joins(kernel) can Global{Read,Write})
+    joined if joined != 0 else (refusals(kernel) can Global{Read,Write})
 
 def main() -> i32 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
