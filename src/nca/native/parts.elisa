@@ -1,0 +1,130 @@
+"""Learning answers by their parts and passing these between learners (THEORY §82), for a Python caller that fits the rules."""
+include "./parts/python.elisa.inc"
+
+module PartsBinding:
+    public:
+        # Holds more whole answers, a list of what was met and the answer. `fit` is to follow.
+        def hold(learner: mutable PartLearner&, held: py::Object, answers: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            region rows_scope:
+                rows: mutable PlacedCases = PlacedCases{places: [], cases: []}
+                for at in 0..<PyList_Size(answers).i64() |rows, learner|:
+                    try PartsObjects::add_answer(&rows, learner, held, (try PartsObjects::listed(answers, at)))
+                catch PartLearning::hold(learner, PyList_Size(answers).i64(), rows.places[:], rows.cases[:]):
+                    _: pass
+                    error _: raise NumberingError.Malformed
+
+        def fit(learner: mutable PartLearner&, kept: KeptRules&, learners: py::Object, nothing: py::Object) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            can PartsCaller with PythonParts(learners, nothing):
+                try PartLearning::fit(learner, kept)
+
+        # The numbers of a list of cases, which they get when they are new.
+        def case_numbers(held: py::Object, cases: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            for at in 0..<PyList_Size(cases).i64() |numbers: darray[i64] = []| -> numbers:
+                numbers.push(try PartsObjects::case_number(held, (try PartsObjects::listed(cases, at))))
+
+        def challenge(learner: mutable PartLearner&, kept: KeptRules&, place: i64, cases: view[i64], learners: py::Object, nothing: py::Object) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            can PartsCaller with PythonParts(learners, nothing):
+                try PartLearning::challenge(learner, kept, place, cases)
+
+        def offer(learner: mutable PartLearner&, place: i64, cases: i64, asked: i64, peer: i64, most: i64, learners: py::Object, nothing: py::Object) -> bool error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            raise PartsError.Malformed if most < 1
+            can PartsCaller with PythonParts(learners, nothing):
+                return try PartLearning::offer(learner, place, OfferedPart{learner: learner.name, rule: PartRules::Offered, cases: cases, asked: asked, peer: peer}, most.usize())
+
+        # The cases that the part offered last was wrong on.
+        def wrong_cases(learner: PartLearner&) -> darray[i64] can[Memory.Allocate]:
+            learner.wrong.clone()
+
+        def held_cases(learner: PartLearner&, place: i64) -> darray[i64] error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            raise PartsError.Malformed if place < 0 or place >= learner.order.count.i64()
+            PartLearning::held(learner, place).clone()
+
+        # The parts that the learner fitted or took, three numbers each: the place, the cases behind it and its questions.
+        def part_rows(learner: PartLearner&, taken: bool) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            rules: PlacedRules& = &learner.taken if taken else &learner.own
+            [number for place in (learner.taken_order[:] if taken else learner.order[:]) if rules.cases[place] >= 0 for number in [place, rules.cases[place], rules.asked[place]]]
+
+        # The cases that stand over parts taken, two numbers each: the place and the case.
+        def standing_rows(learner: PartLearner&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [number for at in 0..<learner.amended.met.count for number in [learner.amended.rows.places[at], learner.amended.rows.cases[at]]]
+
+        def sent_places(learner: PartLearner&) -> darray[i64] can[Memory.Allocate]:
+            learner.sent_order.clone()
+
+        # The cases sent back to the learner, two numbers each: the place and the case.
+        def sent_rows(learner: PartLearner&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [number for at in 0..<learner.sent.cases.count for number in [learner.sent.places[at], learner.sent.cases[at]]]
+
+        # For each peer how many of the parts it offered were right, and how many were not.
+        def records(learner: PartLearner&) -> darray[i64] can[Memory.Allocate]:
+            learner.records.clone()
+
+        # Puts what each part answers where this was met into a dictionary from places to values.
+        def answer_parts(learner: PartLearner&, held: py::Object, met: py::Object, answers: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            number: i64 = try PythonValues::number_held((try PartsObjects::held(held, PartsHeld.MetNumbers)), met)
+            rows: darray[i64] = PartLearning::used(learner, number)
+            for at in 0..<rows.count / 3:
+                try PartsObjects::put_answer(held, met, rows[3 * at], rows[3 * at + 1], rows[3 * at + 2], answers)
+
+        def keep(kept: mutable KeptRules&, rule: i64, asked: i64) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            try KeptParts::keep(kept, rule, asked)
+
+        def times(kept: KeptRules&) -> darray[i64] can[Memory.Allocate]:
+            kept.times.clone()
+
+        # Whether a kept rule is right on the first `count` cases of the only learner in a tuple, at its only place. It is
+        # then the learner's rule 0.
+        def tried(kept: KeptRules&, count: i64, learners: py::Object, nothing: py::Object) -> bool error[PartsError] can[Memory.Allocate, Abort.Panic]:
+            cases: darray[i64] = [case for case in 0..<count]
+            can PartsCaller with PythonParts(learners, nothing):
+                return try KeptParts::tried(kept, 0, 0, 0, cases[:])
+
+        def address(learner: PartLearner&) -> uintptr can[Unsafe.PointerCast]:
+            learner.cast[uintptr] can Unsafe.PointerCast
+
+        def kept_address(kept: KeptRules&) -> uintptr can[Unsafe.PointerCast]:
+            kept.cast[uintptr] can Unsafe.PointerCast
+
+        def rename(learner: mutable PartLearner&, name: i64) -> void:
+            learner.name <- name
+
+        # Lets the learners at these addresses, which the caller keeps, show each other their parts. Writes how many parts were
+        # shown and how many cases were sent back.
+        def exchange(learners: view[uintptr], kept: view[uintptr], peers: view[i64], most: i64, rounds: i64, recording: bool, leading: bool, counts: mutable view[i64], held: py::Object, nothing: py::Object) -> void error[PartsError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            raise PartsError.Malformed if counts.len != 2
+            team: PartTeam = PartTeam{learners: learners, kept: kept, peers: peers}
+            rule: ExchangeRule = ExchangeRule{most: most, rounds: rounds, recording: recording, leading: leading}
+            can PartsCaller with PythonParts(held, nothing):
+                told: ExchangeCounts = try PartExchange::exchanged(&team, &rule)
+                counts[0] <- told.parts
+                counts[1] <- told.cases
+
+export pymodule parts:
+    class PartLearner = PartLearner
+    class KeptRules = KeptRules
+    fn part_learner = PartLearning::opened
+    fn kept_rules = KeptParts::opened
+    fn hold = PartsBinding::hold
+    fn fit = PartsBinding::fit
+    fn case_numbers = PartsBinding::case_numbers
+    fn place_number = PartsObjects::place_number
+    fn challenge = PartsBinding::challenge
+    fn offer = PartsBinding::offer
+    fn wrong_cases = PartsBinding::wrong_cases
+    fn held_cases = PartsBinding::held_cases
+    fn part_rows = PartsBinding::part_rows
+    fn standing_rows = PartsBinding::standing_rows
+    fn sent_places = PartsBinding::sent_places
+    fn sent_rows = PartsBinding::sent_rows
+    fn records = PartsBinding::records
+    fn believed = PartLearning::believed
+    fn by_parts = PartLearning::by_parts
+    fn answer_parts = PartsBinding::answer_parts
+    fn failing_cases = PartsObjects::failing
+    fn keep = PartsBinding::keep
+    fn times = PartsBinding::times
+    fn tried = PartsBinding::tried
+    fn address = PartsBinding::address
+    fn kept_address = PartsBinding::kept_address
+    fn rename = PartsBinding::rename
+    fn exchange = PartsBinding::exchange

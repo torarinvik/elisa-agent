@@ -54,12 +54,12 @@ class Part(Generic[X]):
 
     def failed(self, held: Cases, most: int | None = None) -> list[tuple[X, Hashable]]:
         """The held cases this part answers wrongly, ``most`` of them at most."""
-        wrong: list[tuple[X, Hashable]] = []
-        for met, answer in held:
-            if not self.right(self.says(met), answer):
-                wrong.append((met, answer))
-                if most is not None and len(wrong) >= most:
-                    break
+        kernel = native.load("parts")
+        if kernel is None:
+            from nca.learning.references.exchange import failed as reference
+            return reference(self, held, most)
+        cases, wrong = list(held), []  # type: tuple[list[tuple[X, Hashable]], list[tuple[X, Hashable]]]
+        kernel.failing_cases(self.says, _same(self.right), cases, len(cases) + 1 if most is None else most, wrong)
         return wrong
 
 
@@ -81,25 +81,44 @@ class Kept(Generic[X]):
     and of those kept as often the one that asks more questions.
     """
 
+    def __new__(cls, *_arguments: Any, **_options: Any) -> Any:
+        if native.load("parts") is None:
+            from nca.learning.references.exchange import Kept as Reference
+            return Reference(*_arguments, **_options)
+        return super().__new__(cls)
+
     def __init__(self, bound: Callable[[Rule, Hashable], Rule], same: Callable[[Rule], Hashable],
                  asked: Callable[[Rule], int]) -> None:
+        self._native = native.load("parts")
         self._bound, self._same, self._asked = bound, same, asked
-        self.rules: dict[Hashable, Rule] = {}
-        self.times: dict[Hashable, int] = {}
+        self._numbers: dict[Hashable, int] = {}
+        self._kept: list[Rule] = []
+        self._order = self._native.kept_rules()
+
+    @property
+    def rules(self) -> dict[Hashable, Rule]:
+        """The rules kept, by what makes two of them one."""
+        return dict(zip(self._numbers, self._kept, strict=True))
+
+    @property
+    def times(self) -> dict[Hashable, int]:
+        """How often each was kept."""
+        return dict(zip(self._numbers, self._native.times(self._order), strict=True))
 
     def keep(self, rule: Rule) -> None:
         """Keep a rule, or count once more a rule already kept."""
         name = self._same(rule)
-        self.rules.setdefault(name, rule)
-        self.times[name] = self.times.get(name, 0) + 1
+        fresh = name not in self._numbers
+        self._native.keep(self._order, self._numbers.get(name, len(self._kept)), self._asked(rule) if fresh else 0)
+        if fresh:
+            self._numbers[name] = len(self._kept)
+            self._kept.append(rule)
 
     def tried(self, place: Hashable, cases: Cases, right: Callable[[Hashable, Hashable], bool] = eq) -> Rule | None:
         """The first kept rule that, as the rule of this place, is right on every case; ``None`` if none is."""
-        for name in sorted(self.rules, key=lambda name: (-self.times[name], -self._asked(self.rules[name]))):
-            rule = self._bound(self.rules[name], place)
-            if all(right(rule(met), answer) for met, answer in cases):
-                return rule
-        return None
+        rules: list[Any] = [None]
+        held = (rules, list(cases), {}, [], {}, [place], {}, [], [], self._kept, None, self._asked, None, _same(right), self._bound)
+        return rules[0][0] if self._native.tried(self._order, len(held[1]), (held,), None) else None
 
 
 class ByParts(Generic[X, Y]):
@@ -112,110 +131,137 @@ class ByParts(Generic[X, Y]):
     ``right`` says whether what a rule gives is right for what a case holds, where a case
     may hold more than one way of being right; it is equality otherwise. With ``kept``, a
     kept rule that is right on a place's cases is that place's rule, and none is fitted.
+
+    Cases and rules are kept here and the learning is native. ``apart`` is asked once for each case, and what is met
+    must be hashable.
     """
+
+    def __new__(cls, *_arguments: Any, **_options: Any) -> Any:
+        if native.load("parts") is None:
+            from nca.learning.references.exchange import ByParts as Reference
+            return Reference(*_arguments, **_options)
+        return super().__new__(cls)
 
     def __init__(self, fit: Callable[[Hashable, Cases], Rule], asked: Callable[[Rule], int],
                  apart: Callable[[X, Y], Mapping[Hashable, Hashable] | None],
                  together: Callable[[X, Mapping[Hashable, Hashable]], Y | None],
                  cases: Iterable[tuple[X, Y]] = (), right: Callable[[Hashable, Hashable], bool] = eq,
                  kept: Kept[X] | None = None) -> None:
-        self._fit, self._asked, self._apart, self._together, self._right = fit, asked, apart, together, right
-        self._kept = kept
+        self._native = native.load("parts")
+        self._together, self._right = together, right
         self.cases: list[tuple[X, Y]] = []
-        self.sent: dict[Hashable, list[tuple[X, Hashable]]] = {}
-        self.taken: dict[Hashable, Part[X]] = {}
-        self.record: dict[Hashable, list[int]] = {}
-        self._whole: Rule | None = None
-        self._own: dict[Hashable, Part[X]] = {}
-        self._plainer = self._recalled = False
+        self._learner = self._native.part_learner(0)
+        self._kept = self._native.kept_rules() if kept is None else kept._order
+        self._rules: list[Any] = [None, None]
+        self._cases: list[tuple[X, Hashable]] = []
+        self._places: list[Hashable] = []
+        self._place_numbers: dict[Hashable, int] = {}
+        self._peers: dict[Hashable, int] = {}
+        # In the order that the kernel reads them in (`PartsHeld`).
+        self._held = (self._rules, self._cases, {}, [], {}, self._places, self._place_numbers, [], self.cases,
+                      [] if kept is None else kept._kept, fit, asked, apart, _same(right), None if kept is None else kept._bound)
         self.learn(cases)
 
     def learn(self, cases: Iterable[tuple[X, Y]]) -> None:
         """Hold more cases and fit again; a taken part that is wrong on a new case is amended by it."""
-        self.cases.extend(cases)
-        self._refit()
-        self._amend()
+        fresh = list(map(tuple, cases))
+        self._native.hold(self._learner, self._held, fresh)
+        self.cases.extend(fresh)
+        self._native.fit(self._learner, self._kept, (self._held,), None)
 
-    def _amend(self) -> None:
-        """Put over each taken part the held cases it is wrong on (``NCA.amended_right_on_held``): its maker's
-        cases are not held here, so it cannot be fitted again, and elsewhere it answers as it did."""
-        for place, part in list(self.taken.items()):
-            wrong = part.failed(self.held(place))
-            if wrong:
-                self.taken[place] = Part(place, Amended(part.says, wrong), part.cases + len(wrong), part.asked + len(wrong), part.right)
-
-    def _split(self) -> dict[Hashable, list[tuple[X, Hashable]]]:
-        places: dict[Hashable, list[tuple[X, Hashable]]] = {}
-        for met, answer in self.cases:
-            for place, value in (self._apart(met, answer) or {}).items():
-                places.setdefault(place, []).append((met, value))
-        return places
-
-    def _refit(self) -> None:
-        self._whole = self._fit(None, self.cases) if self.cases else None
-        self._own, self._recalled = {}, False
-        split = self._split()
-        for place in sorted(set(split) | set(self.sent), key=repr):
-            cases = split.get(place, []) + self.sent.get(place, [])
-            rule = self._kept.tried(place, cases, self._right) if self._kept is not None else None
-            self._recalled = self._recalled or rule is not None
-            rule = rule or self._fit(place, cases)
-            self._own[place] = Part(place, rule, len(cases), self._asked(rule), self._right)
-        questions = sum(part.asked for part in self._own.values())
-        self._plainer = bool(self._own) and self._whole is not None and questions <= self._asked(self._whole)
+    def _place(self, place: Hashable) -> int:
+        return self._native.place_number(self._learner, self._held, place)
 
     def held(self, place: Hashable) -> list[tuple[X, Hashable]]:
         """The cases held for one place: the learner's own, taken apart, and those sent back to it."""
-        return self._split().get(place, []) + self.sent.get(place, [])
+        number = self._place_numbers.get(place)
+        return [] if number is None else [self._cases[case] for case in self._native.held_cases(self._learner, number)]
+
+    @property
+    def sent(self) -> dict[Hashable, list[tuple[X, Hashable]]]:
+        """The cases that peers sent back, by place."""
+        rows = _rows(self._native.sent_rows(self._learner), 2)
+        return {self._places[place]: [self._cases[case] for at, case in rows if at == place]
+                for place in self._native.sent_places(self._learner)}
+
+    @property
+    def taken(self) -> dict[Hashable, Part[X]]:
+        """The parts taken from peers, with the cases that stand over them."""
+        standing = _rows(self._native.standing_rows(self._learner), 2)
+        return {self._places[place]: self._taken(place, cases, asked, [self._cases[case] for at, case in standing if at == place])
+                for place, cases, asked in _rows(self._native.part_rows(self._learner, True), 3)}
+
+    def _taken(self, place: int, cases: int, asked: int, over: Cases) -> Part[X]:
+        says, same, *offered = self._rules[3 + 2 * place]
+        if offered and not over:
+            return offered[0]
+        return Part(self._places[place], Amended(says, over) if over else says, cases, asked, eq if same is None else same)
+
+    @property
+    def record(self) -> dict[Hashable, list[int]]:
+        """How many of the parts that each peer offered were right on all that was held, and how many were not."""
+        rows = _rows(self._native.records(self._learner), 2)
+        return {peer: list(rows[number]) for peer, number in self._peers.items() if number < len(rows) and any(rows[number])}
 
     @property
     def by_parts(self) -> bool:
         """Whether the parts are the plainer account, or hold more than the learner's own cases: a part taken, a
         case sent back, or a kept rule."""
-        return self._plainer or self._recalled or bool(self.taken) or bool(self.sent)
+        return self._native.by_parts(self._learner)
 
     def own(self) -> dict[Hashable, Part[X]]:
         """The parts the learner fitted itself, which are what it offers."""
-        return dict(self._own)
+        return {self._places[place]: Part(self._places[place], self._rules[2 + 2 * place][0], cases, asked, self._right)
+                for place, cases, asked in _rows(self._native.part_rows(self._learner, False), 3)}
 
     def parts(self) -> dict[Hashable, Part[X]]:
         """The part used at each place: one taken from a peer where there is one, else the learner's own."""
-        return {**self._own, **self.taken}
+        return {**self.own(), **self.taken}
 
     def says(self, met: X) -> Y | None:
         """The answer, by parts where they are used and by the whole rule otherwise."""
-        if self.by_parts:
-            answer = self._together(met, {place: part.says(met) for place, part in self.parts().items()})
+        if self._native.by_parts(self._learner):
+            parts: dict[Hashable, Hashable] = {}
+            self._native.answer_parts(self._learner, self._held, met, parts)
+            answer = self._together(met, parts)
             if answer is not None:
                 return answer
-        return self._whole(met) if self._whole is not None else None  # type: ignore[return-value]
+        return self._rules[0][0](met) if self._rules[0] is not None else None
 
     def believed(self, peer: Hashable) -> float:
         """How far a peer's parts are believed: the share of those it offered that were right on all that was
         held, one right and one wrong counted before any is seen. A peer never named is believed wholly."""
-        right, wrong = self.record.get(peer, (0, 0))
-        return 1.0 if peer is None else (right + 1) / (right + wrong + 2)
+        return self._native.believed(self._learner, -1 if peer is None else self._peers.get(peer, len(self._peers)))
+
+    def _peer(self, peer: Hashable) -> int:
+        return -1 if peer is None else self._peers.setdefault(peer, len(self._peers))
 
     def offer(self, part: Part[X], most: int = 2, by: Hashable = None) -> list[tuple[X, Hashable]]:
         """Take a peer's part if it is right on all that is held and has more behind it than the part now used:
         it was made from more cases, or from as many and asks fewer questions. The cases it failed on otherwise
         (none where it was right but had no more behind it). With ``by``, the peer's record is kept, and the
         cases behind its part count at the share the peer is believed (``believed``)."""
-        wrong = part.failed(self.held(part.place), most)
-        if by is not None:
-            self.record.setdefault(by, [0, 0])[bool(wrong)] += 1
-        if not wrong:
-            now = self.parts().get(part.place)
-            if now is None or (-part.cases * self.believed(by), part.asked) < (-now.cases, now.asked):
-                self.taken[part.place] = part
-        return wrong
+        place = self._place(part.place)
+        self._rules[1] = (part.says, _same(part.right), part)
+        try:
+            self._native.offer(self._learner, place, part.cases, part.asked, self._peer(by), max(most, 1), (self._held,), None)
+        finally:
+            self._rules[1] = None
+        return [self._cases[case] for case in self._native.wrong_cases(self._learner)]
 
     def challenged(self, place: Hashable, cases: Cases) -> None:
         """Add cases a peer sent back for one place and fit again; a part taken at that place is amended."""
-        known = self.held(place)
-        self.sent.setdefault(place, []).extend(case for case in cases if case not in known)
-        self._refit()
-        self._amend()
+        numbers = self._native.case_numbers(self._held, list(map(tuple, cases)))
+        self._native.challenge(self._learner, self._kept, self._place(place), numbers, (self._held,), None)
+
+
+def _same(right: Callable[[Hashable, Hashable], bool]) -> Callable[[Hashable, Hashable], bool] | None:
+    """What the kernel judges values by: ``None`` stands for equality."""
+    return None if right is eq else right
+
+
+def _rows(numbers: Sequence[int], width: int) -> list[tuple[int, ...]]:
+    return list(zip(*[iter(numbers)] * width, strict=True))
 
 
 Seen = Mapping[Hashable, float]
@@ -438,41 +484,28 @@ def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | Non
     learner with most cases there, and the others take it: the cases sent are then those
     that mend one rule a place and not one rule a learner (§82.4).
     """
-    parts = cases = done = 0
-    quiet = False
-    leaders: dict[Hashable, ByParts[X, Y]] = {}
-    if leading:
+    kernel = native.load("parts")
+    if kernel is None:
+        from nca.learning.references.exchange import exchange as reference
+        return reference(learners, most, rounds, record, leading)
+    if most < 0:
+        raise ValueError("the cases sent back with a part may not be fewer than none")
+    places = dict.fromkeys(place for learner in learners for place in learner._places)
+    for number, learner in enumerate(learners):
+        kernel.rename(learner._learner, number)
+        for place in places:
+            learner._place(place)
+    counts = array("q", [0, 0])
+    try:
+        kernel.exchange(array("Q", [kernel.address(learner._learner) for learner in learners]),
+                        array("Q", [kernel.kept_address(learner._kept) for learner in learners]),
+                        array("q", [learner._peer(maker) for learner in learners for maker in range(len(learners))] if record else []),
+                        most, -1 if rounds is None else max(rounds, 0), record, leading, counts,
+                        tuple([learner._held for learner in learners]), None)
+    finally:
         for learner in learners:
-            for place, part in learner.own().items():
-                if place not in leaders or part.cases > leaders[place].own()[place].cases:
-                    leaders[place] = learner
-    while not quiet and (rounds is None or done < rounds):
-        quiet, done = True, done + 1
-        for maker in learners:
-            for receiver in learners:
-                if receiver is maker:
-                    continue
-                for place in maker.own():
-                    if leading and leaders[place] is not maker:
-                        continue
-                    part = maker.own()[place]
-                    parts += 1
-                    known = maker.held(place)
-                    wrong = [case for case in part.failed(receiver.held(place)) if case not in known][:most]
-                    if wrong:
-                        maker.challenged(place, wrong)
-                        cases += len(wrong)
-                        quiet = False
-    for receiver in learners:
-        receiver.taken.clear()
-        for name, maker in enumerate(learners):
-            if maker is not receiver:
-                for place, part in maker.own().items():
-                    if not leading:
-                        receiver.offer(part, most, by=name if record else None)
-                    elif leaders[place] is maker and not part.failed(receiver.held(place), 1):
-                        receiver.taken[place] = part
-    return parts, cases
+            kernel.rename(learner._learner, 0)
+    return counts[0], counts[1]
 
 
 def tell_apart(one: Callable[[X], Hashable], other: Callable[[X], Hashable], pool: Iterable[X]) -> X | None:
