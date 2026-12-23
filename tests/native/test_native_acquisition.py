@@ -3,12 +3,13 @@ decision with a native learner (§20.9, §20.22)."""
 
 import os
 import random
+import subprocess
+import sys
 from collections.abc import Hashable, Sequence
 from pathlib import Path
-from typing import Any
-from unittest.mock import patch
 
 import pytest
+from test_episodes import compile_object
 from test_native_replay import KINDS, libraries
 
 from nca.abi import Contract, Manifest, Module
@@ -225,7 +226,7 @@ def test_first_decisions_in_one_call_are_each_streams_own(libraries: dict[str, P
     acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1, validation_cases=200,
                               capacity=2)
 
-    batch = acquirer.first_decisions(libraries["source"], [bytes([key]) for key in keys], room=1)
+    batch = acquirer.first_decisions(libraries["source"], [bytes([key]) for key in keys])
     assert len(batch) == len(keys) and acquirer.decisions == 0
     for stream, key in enumerate(keys):
         alone = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1, validation_cases=200,
@@ -235,23 +236,20 @@ def test_first_decisions_in_one_call_are_each_streams_own(libraries: dict[str, P
         assert batch.acquired(stream).parameters == bytes([key])
 
 
-@pytest.mark.parametrize("cases, room, drawn", [(8, 1, 0), (200, 0, 2)])
-def test_shared_first_decision_rule_preserves_inconclusive_counts(
-        libraries: dict[str, Path], cases: int, room: int, drawn: int) -> None:
+def test_first_decisions_that_can_certify_nothing_draw_nothing(libraries: dict[str, Path]) -> None:
     acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1,
-                              validation_cases=cases, capacity=2)
+                              validation_cases=8, capacity=2)
     source = libraries["source"]
-    assert len(acquirer.first_decisions(source, [], room=room)) == 0
+    assert len(acquirer.first_decisions(source, [])) == 0
     streams = [b"a", b"b", b"c"]
-    batch = acquirer.first_decisions(source, streams, room=room)
+    batch = acquirer.first_decisions(source, streams)
     assert len(batch) == len(streams)
     assert acquirer.decisions == acquirer.labels == 0
     for index in range(len(streams)):
         decision = batch.acquired(index)
-        assert decision.admitted is None and decision.labels == drawn
+        assert decision.admitted is None and decision.labels == 0
         assert decision.parameters is None and decision.calls == 0
         assert batch.levels[index] == batch.levels[0] > 0
-        assert batch.counters[7 * index + 6] == batch.counters[6]
 
 
 def test_prefix_and_later_fits_use_only_their_own_packed_window(libraries: dict[str, Path]) -> None:
@@ -268,8 +266,7 @@ def test_prefix_and_later_fits_use_only_their_own_packed_window(libraries: dict[
 
 
 @pytest.mark.parametrize("sourced", [True, False])
-@pytest.mark.parametrize("room", [0, 1, 8])
-def test_consecutive_acquisition_matches_scalar_draws(libraries: dict[str, Path], sourced: bool, room: int) -> None:
+def test_consecutive_acquisition_matches_scalar_draws(libraries: dict[str, Path], sourced: bool) -> None:
     def stream() -> CaseSource | FreshCases:
         if sourced:
             return CaseSource(libraries["source"], b"Z", 23)
@@ -283,7 +280,7 @@ def test_consecutive_acquisition_matches_scalar_draws(libraries: dict[str, Path]
     first, second = stream(), stream()
     assert one(first) == many(second)
     for count in (0, 1, 16, 7):
-        batch = many.decide_many(second, count, room=room)
+        batch = many.decide_many(second, count)
         assert len(batch) == count
         for index in range(count):
             assert batch.acquired(index) == one(first)
@@ -292,66 +289,12 @@ def test_consecutive_acquisition_matches_scalar_draws(libraries: dict[str, Path]
         assert first.position == second.position
 
 
-def test_parameter_growth_checks_geometry_before_copying_completed_rows() -> None:
-    from nca import native
-
-    kernel = native.load("episodes")
-    if kernel is None:
-        pytest.skip("native episodes unavailable")
-    previous = b"abcdef"
-    for count, completed, size in ((0, 0, 12), (3, 4, 12), (4, 1, 12), (3, 2, 11), (3, 1, 6), (3, 1, 3)):
-        target = bytearray(b"!" * size)
-        with pytest.raises(kernel.EpisodeError):
-            kernel.widen_acquisition_parameters(previous, target, count, completed)
-        assert target == b"!" * size
-    target = bytearray(b"!" * 12)
-    kernel.widen_acquisition_parameters(previous, target, 3, 2)
-    assert target == b"ab!!cd!!!!!!"
-    generator = random.Random(19)
-    for width, count, done in ((0, 5, 4), (1, 4096, 4095), (64, 128, 127), (4096, 16, 16)):
-        source = generator.randbytes(width * count)
-        stride = width + 3
-        target = bytearray(stride * count)
-        kernel.widen_acquisition_parameters(source, target, count, done)
-        assert target == b"".join(source[i * width:(i + 1) * width] + bytes(3)
-                                  for i in range(done)) + bytes(stride * (count - done))
-
-
-def test_growth_after_a_completed_fit_retries_only_the_suffix(libraries: dict[str, Path]) -> None:
-    learner = NativeAcquirer(libraries["learner"], train=3, tolerance=0.1, confidence=0.1,
-                             validation_cases=200, capacity=2)
-    keys = (17, 231, 55)
-    stream = FreshCases((bytes([i]), bytes([i ^ key])) for key in keys for i in range(203))
-    run = learner._packed_series
-    starts: list[tuple[int, int]] = []
-
-    def wider_second_fit(examining: Any, series: dict[str, int], drawing: dict[str, int], cases: Any,
-                         parameters: bytearray | memoryview, counters: Any, levels: Any, progress: Any) -> None:
-        starts.append((series["index"], drawing["first"]))
-        if series["room"] == 1:
-            # Run one real decision, then simulate a larger fit request at row two.
-            run(examining, series, drawing, cases, memoryview(parameters)[:1], memoryview(counters)[:7],
-                memoryview(levels)[:1], progress)
-            counters[7], counters[12] = -4, 4
-        else:
-            run(examining, series, drawing, cases, parameters, counters, levels, progress)
-
-    with patch.object(learner, "_packed_series", wider_second_fit):
-        batch = learner.decide_many(stream, 3, room=1)
-    assert starts == [(0, 0), (1, 203)]
-    assert batch.room == 4
-    assert [batch.acquired(i).parameters for i in range(3)] == [bytes([key]) for key in keys]
-    assert learner.decisions == 3
-    assert learner.labels == stream.position == 609
-
-
-def test_series_grows_parameter_room_and_keeps_results(libraries: dict[str, Path]) -> None:
+def test_a_series_keeps_what_each_decision_fitted(libraries: dict[str, Path]) -> None:
     acquirer = NativeAcquirer(libraries["learner"], train=3, tolerance=0.1, confidence=0.1,
                               validation_cases=200, capacity=2)
     keys = (17, 231, 55)
     cases = FreshCases((bytes([i]), bytes([i ^ key])) for key in keys for i in range(203))
     batch = acquirer.decide_many(cases, 3)
-    assert batch.room == 1
     assert [batch.acquired(i).parameters for i in range(3)] == [bytes([key]) for key in keys]
     assert acquirer.labels == cases.position == 609
     with pytest.raises(IndexError):
@@ -360,68 +303,69 @@ def test_series_grows_parameter_room_and_keeps_results(libraries: dict[str, Path
         batch.acquired(3)
 
 
-@pytest.mark.parametrize("sourced", [True, False])
-def test_series_reuses_discovered_width_without_retaining_requested_room(libraries: dict[str, Path], sourced: bool) -> None:
-    acquirer = NativeAcquirer(libraries["learner"], train=3, tolerance=0.1, confidence=0.1,
-                              validation_cases=200, capacity=2)
-    stream = (CaseSource(libraries["source"], b"K") if sourced else
-              FreshCases((bytes([i]), bytes([i ^ 75])) for _ in range(6) for i in range(203)))
-    first = acquirer.decide_many(stream, 2)
-    assert acquirer.decide_many(stream, 2, room=64).room == 64
-    entry = "_source_series" if sourced else "_packed_series"
-    with patch.object(acquirer, entry, wraps=getattr(acquirer, entry)) as kernel:
-        last = acquirer.decide_many(stream, 2)
-        kernel.assert_called_once()
-    assert first.room == last.room == 1
-    assert first.acquired(0).parameters == last.acquired(1).parameters == b"K"
-    assert stream.position == acquirer.labels == 6 * 203
-
-
 def test_series_charges_only_completed_decisions_on_position_overflow(libraries: dict[str, Path]) -> None:
     from nca import native
-    kernel = native.load("episodes")
-    assert kernel is not None
+    kernel = native.required("episodes")
     acquirer = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1,
                               validation_cases=200, capacity=2)
     stream = CaseSource(libraries["source"], b"K", 2**63 - 1 - 202)
-    with pytest.raises(kernel.EpisodeError):
-        acquirer.decide_many(stream, 2, room=1)
+    with pytest.raises(kernel.LibraryAcquiringError):
+        acquirer.decide_many(stream, 2)
     assert acquirer.decisions == 1 and acquirer.labels == 202
     assert stream.position == 2**63 - 1 and acquirer.level > 0
-
-
-def test_source_rows_match_packed_settings_and_prevalidate_offsets(libraries: dict[str, Path]) -> None:
-    from array import array
-
-    from nca import native
-
-    acquire = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1,
-                             validation_cases=200, capacity=2)
-    settings = [b"A", b"B00", b"C"]
-    batch = acquire.first_decisions(libraries["source"], settings, room=1)
-    kernel = native.load("episodes")
-    assert kernel is not None
-    counters, levels, parameters = array("q", [-1] * 21), array("d", [-1.] * 3), bytearray(b"???")
-
-    def packed(last: int) -> None:
-        kernel.acquire_sourced_many(acquire._examining, dict(acquire._plan, decisions=2), acquire._drawing,
-                                    native.library_path(libraries["source"]), b"".join(settings),
-                                    array("q", [1, 4, last]), 1, parameters, counters, levels)
-
-    for invalid in (-1, 2, 6):
-        with pytest.raises(RuntimeError, match="error code 1"):
-            packed(invalid)
-        assert parameters == b"???" and list(counters) == [-1] * 21 and list(levels) == [-1.] * 3
-    packed(5)
-    assert parameters == batch.parameters == b"ABC"
-    assert counters == batch.counters and levels == batch.levels
 
 
 def test_source_position_overflow_preserves_decision_state(libraries: dict[str, Path]) -> None:
     acquire = NativeAcquirer(libraries["learner"], train=2, tolerance=0.1, confidence=0.1,
                              validation_cases=200, capacity=2)
     source = CaseSource(libraries["source"], b"A", 2**63 - 202)
-    with pytest.raises(RuntimeError, match="error code 1"):
+    with pytest.raises(RuntimeError, match="Exhausted"):
         acquire(source)
     assert source.position == 2**63 - 202
     assert acquire.decisions == acquire.labels == 0
+
+
+def test_parameters_may_need_more_room_than_those_before(libraries: dict[str, Path]) -> None:
+    acquirer = NativeAcquirer(libraries["wide_learner"], train=3, tolerance=0.1, confidence=0.1,
+                              validation_cases=200, capacity=2)
+    keys = (17, 0, 231, 34)
+    stream = FreshCases((bytes([i]), bytes([i ^ key])) for key in keys for i in range(203))
+    batch = acquirer.decide_many(stream, 4)
+    assert [batch.acquired(i).parameters for i in range(4)] == [bytes([key]) * (1 + key) for key in keys]
+    assert acquirer.decisions == 4 and acquirer.labels == stream.position == 812
+
+
+def test_a_learner_that_always_asks_for_more_room_is_refused(libraries: dict[str, Path]) -> None:
+    acquirer = NativeAcquirer(libraries["wide_learner"], train=3, tolerance=0.1, confidence=0.1,
+                              validation_cases=200, capacity=2)
+    stream = FreshCases((bytes([i]), bytes([i ^ key])) for key in (17, 255) for i in range(203))
+    with pytest.raises(RuntimeError, match="Library"):
+        acquirer.decide_many(stream, 2)
+    assert (acquirer.decisions, acquirer.labels, stream.position) == (1, 203, 203) and acquirer.level > 0
+
+
+def test_an_elisa_program_acquires_from_libraries(libraries: dict[str, Path], tmp_path: Path) -> None:
+    program = tmp_path / "library_acquiring"
+    subprocess.run(["cc", compile_object("library_acquiring", tmp_path), os.environ["ELISA_RUNTIME_OBJ"], "-lm",
+                    "-o", program], check=True, timeout=10)
+    subprocess.run([program, libraries["learner"], libraries["source"]], check=True, timeout=5)
+
+
+def test_a_series_needs_the_memory_of_one_decision(libraries: dict[str, Path]) -> None:
+    # What a source makes for a decision is some eight megabytes here.
+    program = """
+import resource, sys
+from pathlib import Path
+from nca.retention.native_acquisition import CaseSource, NativeAcquirer
+acquirer = NativeAcquirer(Path(sys.argv[1]), train=4, tolerance=.01, confidence=.05, validation_cases=16_384, capacity=2)
+stream = CaseSource(Path(sys.argv[2]), b"I")
+taken = []
+for count in (1, 1, 16):
+    acquirer.decide_many(stream, count)
+    acquirer.first_decisions(stream.path, [b"I"] * count)
+    taken.append(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+print((taken[2] - taken[1]) // (1 << 20 if sys.platform == "darwin" else 1 << 10))
+"""
+    done = subprocess.run([sys.executable, "-c", program, libraries["learner"], libraries["source"]],
+                          check=True, timeout=60, capture_output=True, text=True)
+    assert int(done.stdout) < 16

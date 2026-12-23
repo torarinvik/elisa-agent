@@ -10,9 +10,7 @@ include "./retention/recording.elisa.inc"
 include "./retention/fitting.elisa.inc"
 include "./retention/sampling.elisa.inc"
 include "./retention/testing.elisa.inc"
-include "./retention/acquiring.elisa.inc"
-include "./retention/sourcing.elisa.inc"
-include "./retention/series.elisa.inc"
+include "./public/learned/library_acquiring.elisa"
 include "./learning/float_rows_binding.elisa.inc"
 include "./learning/polynomial_fit.elisa.inc"
 include "./learning/observations.elisa.inc"
@@ -152,32 +150,57 @@ def withdraw_cases(route: i64, owners: view[i64], membership: mutable view[u8], 
     Native::withdraw_cases(route, owners, membership, cases, positions, removed, retire)
 
 # A fresh loss test of one frozen expert and its score on labelled cases (§20.22); see Native::loss_test.
-def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def loss_test(examining: Examining, test: LibraryTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::loss_test(examining, test, cases, counters) can Global{Read,Write}
 
-def loss_tests(examining: Examining, test: LossTest, cases: LabelledCases, firsts: view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def loss_tests(examining: Examining, test: LibraryTest, cases: LabelledCases, firsts: view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::loss_tests(examining, test, cases, firsts, counters) can Global{Read,Write}
 
-def acquire_fitted(examining: Examining, plan: DecisionPlan, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try Native::acquire_fitted(examining, plan, drawing, cases, parameters, counters, level) can Global{Read,Write}
+struct KeptAcquirer:
+    memory: owned region
+    state: mutable LibraryAcquirer @memory
 
-def acquire_sourced(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: view[u8], parameters: mutable view[u8], counters: mutable view[i64], level: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try Native::acquire_sourced(examining, plan, drawing, source, settings, parameters, counters, level) can Global{Read,Write}
+struct KeptDecisions:
+    memory: owned region
+    state: LibraryDecisions @memory
 
-def widen_acquisition_parameters(previous: view[u8], expanded: mutable view[u8], count: usize, completed: usize) -> void error[EpisodeError] can[Abort.Panic]:
-    try Native::widen_parameters(previous, expanded, count, completed)
+# An empty path for the judge stands for none.
+def open_acquirer(learner: view[u8], judge: view[u8], terms: AcquiringTerms) -> KeptAcquirer error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptAcquirer{memory: move memory, state: try LibraryAcquirers::opened(learner, judge if judge.len > 0 else null, terms)}
 
-def acquire_packed_series(examining: Examining, series: AcquisitionSeries, drawing: Drawing, cases: LabelledCases, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64], progress: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try Native::acquire_packed_series(examining, series, drawing, cases, parameters, counters, levels, progress) can Global{Read,Write}
+# How many decisions there were, and the labels that they drew.
+def acquirer_spent(kept: KeptAcquirer&) -> darray[i64] can[Memory.Allocate]:
+    [kept.state.decisions, kept.state.labels]
 
-def acquire_source_series(examining: Examining, series: AcquisitionSeries, drawing: Drawing, source: view[u8], settings: view[u8], parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64], progress: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try Native::acquire_source_series(examining, series, drawing, source, settings, parameters, counters, levels, progress) can Global{Read,Write}
+def acquirer_level(kept: KeptAcquirer&) -> f64:
+    kept.state.level
 
-def acquire_sourced_many(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: view[u8], settings_ends: view[i64], room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try Native::acquire_sourced_many(examining, plan, drawing, source, settings, settings_ends, room, parameters, counters, levels) can Global{Read,Write}
+# For each decision its verdict, labels, errors and calls, one after another.
+def decision_counts(kept: KeptDecisions&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for row in kept.state.rows |counts: darray[i64] = []| -> counts:
+        counts.extend([row.verdict.i64(), row.labels, row.errors, row.calls])
 
-def acquire_source_rows(examining: Examining, plan: DecisionPlan, drawing: Drawing, source: view[u8], settings: darray[view[u8]], room: i64, parameters: mutable view[u8], counters: mutable view[i64], levels: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    try Native::acquire_source_rows(examining, plan, drawing, source, settings[:], room, parameters, counters, levels) can Global{Read,Write}
+def decision_levels(kept: KeptDecisions&) -> darray[f64] can[Memory.Allocate]:
+    [row.level for row in kept.state.rows]
+
+def decision_parameters(kept: KeptDecisions&, index: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    requires index < kept.state.ends.count
+    LibraryAcquirers::parameters_of(&kept.state, index).clone()
+
+def acquire_packed(kept: mutable KeptAcquirer&, cases: PackedCases, position: i64, count: usize) -> KeptDecisions error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    stream: mutable FreshStream = FreshStream{origin: CaseOrigin.Packed(cases), position: position}
+    region memory(4096)
+    KeptDecisions{memory: move memory, state: try LibraryAcquirers::decided(&kept.state, &stream, count) can Global{Read,Write}}
+
+def acquire_from_library(kept: mutable KeptAcquirer&, path: view[u8], settings: view[u8], position: i64, count: usize) -> KeptDecisions error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    stream: mutable FreshStream = FreshStream{origin: CaseOrigin.Library(path, settings), position: position}
+    region memory(4096)
+    KeptDecisions{memory: move memory, state: try LibraryAcquirers::decided(&kept.state, &stream, count) can Global{Read,Write}}
+
+def acquire_first(kept: KeptAcquirer&, path: view[u8], settings: darray[view[u8]]) -> KeptDecisions error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    region memory(4096)
+    KeptDecisions{memory: move memory, state: try LibraryAcquirers::first_decided(&kept.state, path, settings[:]) can Global{Read,Write}}
 
 def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::score(examining, cases, outcomes, counters) can Global{Read,Write}
@@ -265,13 +288,17 @@ export pymodule episodes:
     fn withdraw_cases
     fn loss_test
     fn loss_tests
-    fn acquire_fitted
-    fn acquire_sourced
-    fn widen_acquisition_parameters
-    fn acquire_packed_series
-    fn acquire_source_series
-    fn acquire_sourced_many
-    fn acquire_source_rows
+    class NativeAcquirer = KeptAcquirer
+    class NativeDecisions = KeptDecisions
+    fn open_acquirer
+    fn acquirer_spent
+    fn acquirer_level
+    fn acquire_packed
+    fn acquire_from_library
+    fn acquire_first
+    fn decision_counts
+    fn decision_levels
+    fn decision_parameters
     fn score
     fn score_windows
     fn prepare_graph_maps

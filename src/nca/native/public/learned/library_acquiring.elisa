@@ -1,0 +1,210 @@
+"""
+Acquiring experts with a learner that a shared library brings, and testing each on fresh cases (THEORY §20.9, §20.22).
+
+A decision draws training cases from a stream, has the learner fit them, and tests what it fitted on the fresh cases after
+them, which the learner never saw. The test is fixed before the first case is drawn. Decision k is tested at the share
+`confidence / ((k + 1)(k + 2))`, so all decisions together admit something that goes wrong more often than the tolerance with
+at most the chance `confidence`. A decision that ends in an error is not counted, and its cases are not drawn.
+
+The learner exports `nca_fit_v1` and `nca_fitted_step_v1`, a judge `nca_judge_v1` and a source of cases `nca_cases_v1`. For
+learners and cases of the program's own, and for more than one stage, there is `certified_acquiring.elisa`.
+"""
+include "../internal/acquiring.elisa"
+
+error LibraryAcquiringError:
+    # A setting lies outside its range.
+    Setting
+    # Cases have no input or no label each, or the program's stream ends before its place.
+    Cases
+    # A library can't be opened, or it broke its contract.
+    Library
+    # More decisions than can be planned, or a place in the stream past the last number.
+    Exhausted
+
+struct AcquiringTerms:
+    train: i64
+    validation_cases: i64
+    tolerance: f64
+    confidence: f64
+    # The most bytes of an answer, and the least chance it needs to stand.
+    capacity: i64
+    answer_confidence: f64 = 0.0
+    # The most cases that a test draws at once, or nought for no limit.
+    batch_limit: i64 = 0
+
+# Input i ends at `input_ends[i]` and its label at `label_ends[i]`.
+struct PackedCases:
+    inputs: view[u8]
+    input_ends: view[i64]
+    labels: view[u8]
+    label_ends: view[i64]
+
+enum CaseOrigin:
+    Packed(cases: PackedCases)
+    # A library that makes each case from these settings and the case's place.
+    Library(path: view[u8], settings: view[u8])
+
+struct FreshStream:
+    origin: CaseOrigin
+    # The next case that nothing has drawn.
+    position: mutable i64
+
+enum LibraryVerdict:
+    Admitted
+    Rejected
+    # The stream ended before the test could decide.
+    CasesRanOut
+    # Not even a test without errors would certify at this level, so nothing was drawn.
+    Uncertifiable
+    # The learner could not fit the training cases.
+    Unfitted
+
+struct LibraryDecision:
+    verdict: LibraryVerdict
+    labels: i64
+    errors: i64
+    # The calls of the expert and the judge.
+    calls: i64
+    level: f64
+
+# Decisions in their order. The parameters of what was admitted stand one after another, and those of decision i end at `ends[i]`.
+struct LibraryDecisions:
+    rows: mutable darray[LibraryDecision]
+    ends: mutable darray[usize]
+    parameters: mutable darray[u8]
+
+struct LibraryAcquirer:
+    learner: darray[u8]
+    judge: darray[u8]
+    terms: AcquiringTerms
+    decisions: mutable i64
+    labels: mutable i64
+    # The level of the last decision, nought before the first.
+    level: mutable f64
+    # The most bytes that what was fitted took so far, so that the learner is not first given too little room.
+    width: mutable usize
+
+module LibraryAcquirers:
+    public:
+        const MostDecisions: i64 = 67108864
+
+        # The learner and the judge are paths, as the bytes of the file system's names. Without a judge an answer is right if its
+        # bytes are the label's. `decisions` and `labels` are what an earlier process had come to with the same confidence.
+        def opened(learner: view[u8], judge: view[u8]?, terms: AcquiringTerms, decisions: i64 = 0, labels: i64 = 0) -> LibraryAcquirer error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic]:
+            raise LibraryAcquiringError.Setting if:
+                learner.len == 0 or terms.train < 1 or terms.validation_cases < 1 or terms.batch_limit < 0 or terms.capacity < 1
+                terms.train > MostCases or terms.validation_cases > MostCases - terms.train
+                not (terms.tolerance > 0.0 and terms.tolerance < 1.0 and terms.confidence >= 1.0e-280 and terms.confidence < 1.0)
+                not (terms.answer_confidence >= 0.0 and terms.answer_confidence <= 1.0)
+                decisions < 0 or decisions > MostDecisions or labels < 0
+            judging: darray[u8] = path_of(named) if judge is named else []
+            LibraryAcquirer{learner: path_of(learner), judge: judging, terms: terms, decisions: decisions, labels: labels, level: 0.0, width: 0}
+
+        # Takes so many decisions, one after another, and moves the stream's place past what each drew. Where an error ends them,
+        # those before it stay counted and drawn.
+        def decided(acquirer: mutable LibraryAcquirer&, stream: mutable FreshStream&, count: usize) -> LibraryDecisions error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            raise LibraryAcquiringError.Exhausted if count.i64() > MostDecisions - acquirer.decisions
+            raise LibraryAcquiringError.Cases if stream.position < 0
+            try checked(stream.origin)
+            levels, cutoffs = try planned(acquirer.terms, acquirer.decisions, count)
+            for index in 0..<count |acquirer, stream, made: mutable LibraryDecisions = none(), room: mutable darray[u8] = [0.u8() for _ in 0..<acquirer.width]| -> made:
+                fit: FitDecision = try decision(acquirer, stream.origin, stream.position, ruled(acquirer, levels[index], cutoffs[index]), &room) can Global{Read,Write}
+                acquirer.width <- room.count
+                acquirer.decisions <- acquirer.decisions + 1
+                acquirer.labels <- acquirer.labels + fit.labels
+                acquirer.level <- levels[index]
+                stream.position <- stream.position + fit.labels
+                noted(&made, fit, levels[index], room[:])
+
+        # The first decision of an acquirer with these terms on each of several streams of one library, which `settings` tell
+        # apart. The acquirer stays as it is, so the confidence holds for each stream by itself.
+        def first_decided(acquirer: LibraryAcquirer&, path: view[u8], settings: view[view[u8]]) -> LibraryDecisions error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            levels, cutoffs = try planned(acquirer.terms, 0, 1)
+            for named in settings |made: mutable LibraryDecisions = none(), room: mutable darray[u8] = [0.u8() for _ in 0..<acquirer.width]| -> made:
+                fit: FitDecision = try decision(acquirer, CaseOrigin.Library(path, named), 0, ruled(acquirer, levels[0], cutoffs[0]), &room) can Global{Read,Write}
+                noted(&made, fit, levels[0], room[:])
+
+        # The parameters that a decision admitted, or nothing.
+        def parameters_of(made: LibraryDecisions&, index: usize) -> view[u8] can[Abort.Panic]:
+            made.parameters[(made.ends[index - 1] if index > 0 else 0):made.ends[index]]
+
+    private:
+        const MostCases: i64 = 9007199254740991
+
+        def none() -> LibraryDecisions can[Memory.Allocate]:
+            LibraryDecisions{rows: [], ends: [], parameters: []}
+
+        # A path as the loader reads it, ended by a zero byte.
+        def path_of(path: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            [path[place] if place < path.len else 0.u8() for place in 0..<path.len + 1]
+
+        # What the loader and the libraries said, in this module's words.
+        def told(failure: EpisodeError) -> LibraryAcquiringError:
+            match failure:
+                EpisodeError.InvalidObservation: LibraryAcquiringError.Cases
+                EpisodeError.ResourceLimit: LibraryAcquiringError.Exhausted
+                EpisodeError.InvalidContract: LibraryAcquiringError.Setting
+                _: LibraryAcquiringError.Library
+
+        def checked(origin: CaseOrigin) -> void error[LibraryAcquiringError] can[Abort.Panic]:
+            match origin:
+                CaseOrigin.Packed(cases):
+                    catch Native::check_labelled(labelled(cases)):
+                        _: pass
+                        error _: raise LibraryAcquiringError.Cases
+                CaseOrigin.Library(_, _): pass
+
+        def labelled(cases: PackedCases) -> LabelledCases:
+            LabelledCases{inputs: cases.inputs, input_ends: cases.input_ends, labels: cases.labels, label_ends: cases.label_ends}
+
+        # The level of each decision from one on, and the most errors that its test allows.
+        def planned(terms: AcquiringTerms, first: i64, count: usize) -> (levels: darray[f64], cutoffs: darray[i64]) error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic]:
+            levels: mutable darray[f64] = [0.0 for _ in 0..<count]
+            cutoffs: mutable darray[i64] = [0 for _ in 0..<count]
+            decision_cutoffs(terms.confidence, first, 1, terms.validation_cases, terms.tolerance, levels[:], cutoffs[:])
+            # -2 stands for a share so small that only exact arithmetic could settle it.
+            raise LibraryAcquiringError.Exhausted if any cutoff in cutoffs where cutoff == -2 or cutoff >= terms.validation_cases
+            (levels, cutoffs)
+
+        def ruled(acquirer: LibraryAcquirer&, level: f64, cutoff: i64) -> AcquisitionRule:
+            AcquisitionRule{cases: acquirer.terms.validation_cases, cutoff: cutoff, level: level}
+
+        # Takes a decision, and once again where the learner needs more room. It sizes its parameters by the cases alone, so one
+        # that then asks for more breaks its contract. Only `room` is memory of the caller's here: what a decision needs for
+        # itself, such as the cases that a library makes, has to be free again before the next one.
+        def decision(acquirer: LibraryAcquirer&, origin: CaseOrigin, position: i64, rule: AcquisitionRule, room: mutable darray[u8]&) -> FitDecision error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            _ = |room|
+                first: FitDecision = try decided_in(acquirer, origin, position, rule, room[:]) can Global{Read,Write}
+                return first if first.status != Acquisition::NeedsRoom
+                room <- [0.u8() for _ in 0..<first.bytes]
+            again: FitDecision = try decided_in(acquirer, origin, position, rule, room[:]) can Global{Read,Write}
+            raise LibraryAcquiringError.Library if again.status == Acquisition::NeedsRoom
+            again
+
+        def decided_in(acquirer: LibraryAcquirer&, origin: CaseOrigin, position: i64, rule: AcquisitionRule, room: mutable view[u8]) -> FitDecision error[LibraryAcquiringError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global.Read, Global.Write]:
+            terms: AcquiringTerms = acquirer.terms
+            raise LibraryAcquiringError.Exhausted if position > 9223372036854775807 - terms.train - terms.validation_cases
+            examining = Examining{expert: acquirer.learner[:], judge: acquirer.judge[:], capacity: terms.capacity, confidence: terms.answer_confidence}
+            drawing = Drawing{train: terms.train, batch_limit: terms.batch_limit, first: position}
+            match origin:
+                CaseOrigin.Packed(cases):
+                    catch Native::decided(examining, rule, drawing, labelled(cases), room) can Global{Read,Write}:
+                        fit: fit
+                        error failure: raise told(failure)
+                CaseOrigin.Library(path, settings):
+                    library: darray[u8] = path_of(path)
+                    catch Native::decided_on_source(examining, rule, drawing, library[:], settings, room) can Global{Read,Write}:
+                        fit: fit
+                        error failure: raise told(failure)
+
+        def verdict_of(status: i64) -> LibraryVerdict:
+            if status == Testing::Admitted: LibraryVerdict.Admitted
+            elif status == Testing::Rejected: LibraryVerdict.Rejected
+            elif status == Acquisition::Unplanned: LibraryVerdict.Uncertifiable
+            elif status == Acquisition::Declined: LibraryVerdict.Unfitted
+            else: LibraryVerdict.CasesRanOut
+
+        def noted(made: mutable LibraryDecisions&, fit: FitDecision, level: f64, room: view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
+            made.rows.push(LibraryDecision{verdict: verdict_of(fit.status), labels: fit.labels, errors: fit.errors, calls: fit.calls, level: level})
+            made.parameters.extend(room[0:fit.bytes]) if fit.status == Testing::Admitted
+            made.ends.push(made.parameters.count)

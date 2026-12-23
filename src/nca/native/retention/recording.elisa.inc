@@ -14,6 +14,18 @@ struct Recording:
 
 extend Native:
     private:
+        # The length of an expert's answer to a case: nought where it abstains, -1 where
+        # the answer breaks its contract.
+        def answer_length(expert: ExpertStep, input: view[u8], answer: mutable view[u8], confidence: f64) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            requires input.len > 0 and answer.len > 0
+            reply: Reply = invoke(expert, input[0:0], input, answer, 0, answer.len, 0, 0)
+            if reply.length < 0 or reply.length.usize() > answer.len:
+                -1
+            elif reply.confidence >= confidence:
+                reply.length
+            else:
+                0
+
         def check_recording(libraries: usize, routes: view[i64], owners: view[i64], retained: RetainedCases, cases: view[i64], route: i64, capacity: i64, confidence: f64, answer_ends: usize) -> void error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if:
                 capacity <= 0 or not (confidence >= 0.0 and confidence <= 1.0) or routes.len % ReplayColumns != 0 or answer_ends != cases.len

@@ -808,6 +808,7 @@ are internal: they move and change without notice, and no package includes them.
   learned experts as values (`values.elisa`), the learners that make them (`fitting.elisa`, `vectors.elisa`),
   adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
   `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
+  `library_acquiring.elisa` has a learner from a shared library fit an expert and tests it on fresh cases.
   A program includes one as `learned/experts.elisa`.
   [`public/memory`](src/nca/native/public/memory) has how the pages of a memory were used (`uses.elisa`) and what a
   rule for keeping them should have foretold (`lessons.elisa`). `eviction.elisa` chooses which records leave a full
@@ -2287,8 +2288,10 @@ Measure it with `--kernel episodes --entry loss_test`, which times the test
 alone. The native learner control below measures a different interface.
 
 `retention.native_acquisition.NativeAcquirer` takes a whole decision with
-a native learner (the learner ABI of `consolidate_fitted`) in one Elisa call
-(`acquire_fitted`, `src/nca/native/retention/acquiring.elisa.inc`): it plans
+a native learner (the learner ABI of `consolidate_fitted`) in one Elisa call.
+It is a handle of `LibraryAcquirer`
+(`src/nca/native/public/learned/library_acquiring.elisa`), which counts the
+decisions and labels, and which an Elisa program uses without Python. It plans
 the cutoff as `decision_cutoff` does before drawing anything, draws the
 training cases from the stream, has the learner fit them, and tests the
 fitted version on the fresh cases after them with the loss test's own loop.
@@ -2325,26 +2328,22 @@ call and borrows the output buffers for each attempt.
 A source that names the room it needs is
 called once more with it and is unavailable if it asks again
 (`sourceCalls_length`, `sourceFill_made`, `sourceFill_honest`, which model the
-loop in `filled`). `acquire_sourced` makes the training
-cases and every case the plan's test may draw, then decides as
-`acquire_fitted` does on them, so no case passes through Python, and
+loop in `filled`). For each decision Elisa makes the training
+cases and every case the plan's test may draw, then decides as it does on
+packed ones, so no case passes through Python, and
 `NativeAcquirer.decide_many` takes consecutive decisions on one stream.
-Elisa plans the decreasing confidence shares together. Static handlers
-either borrow a packed stream validated once per call or generate fresh
-cases from the current cursor. Each decision advances by its actual draws,
-including those spent on failed fits. Python records completed decisions
-even on error and retries only the unfinished suffix when the parameter
-buffer grows. When a later fit requires wider rows, Python allocates a
-fresh zero-filled buffer. Elisa checks both row layouts before copying
-the completed parameter rows, leaving padding and the unfinished suffix
-untouched. The batch exposes individual results on demand.
+Elisa plans the decreasing confidence shares together. A packed stream is
+validated once per call. Each decision advances by its actual draws,
+including those spent on failed fits. Completed decisions stay counted
+even on error. The parameters that decisions admitted stand one after
+another. Where a fit needs more room than any before it, its decision is
+taken once more, and a learner that asks again is refused. What a decision
+needs for itself is free before the next one begins. The batch exposes
+individual results on demand.
 
 `NativeAcquirer.first_decisions` takes the first decision of many streams of
 one source in one call, each at decision 0's share of the confidence.
-`acquire_source_rows` borrows the individual settings buffers. The native
-`acquire_sourced_many` entry accepts packed settings and validates all
-offsets before visiting any stream. Static `StreamSettings` handlers
-supply both layouts to the same decision loop. The native batch computes this common level and cutoff
+It borrows the individual settings buffers and computes the common level and cutoff
 once before visiting the streams. Cases, fitting, validation and evidence
 remain independent per stream. `tests/native/test_native_acquisition.py` checks that a
 sourced decision equals one on the same cases packed in Python and that a

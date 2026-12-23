@@ -49,18 +49,6 @@ extend Native:
             refused: bool
             sound: bool
 
-        # The length of a hypothesis's answer to a case: nought where it abstains, -1 where
-        # the answer breaks its contract.
-        def answer_length(expert: ExpertStep, input: view[u8], answer: mutable view[u8], confidence: f64) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires input.len > 0 and answer.len > 0
-            reply: Reply = invoke(expert, input[0:0], input, answer, 0, answer.len, 0, 0)
-            if reply.length < 0 or reply.length.usize() > answer.len:
-                -1
-            elif reply.confidence >= confidence:
-                reply.length
-            else:
-                0
-
         def check_hypotheses(hypotheses: Hypotheses, kept: view[u8], counters: usize) -> void error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if:
                 hypotheses.capacity <= 0 or not (hypotheses.confidence >= 0.0 and hypotheses.confidence <= 1.0)
