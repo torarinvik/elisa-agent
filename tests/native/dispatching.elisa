@@ -58,6 +58,20 @@ def random_steps(seed: mutable i64&, experts: i64, count: i64, operands: mutable
         else:
             steps.push(Step.Give(operands[first]))
 
+# The first composite asks a cheap expert or a dear one, so its cases cost something else for as many calls. The second asks the
+# first twice. All others are random.
+def steps_of(round: i64, seed: mutable i64&, experts: i64, operands: mutable darray[i64]&, targets: mutable darray[i64]&) -> darray[Step] can[Memory.Allocate, Abort.Panic]:
+    return random_steps(seed, experts, 2 + drawn(seed, 8), operands, targets) if round > 1
+    for place in 0..<2 |operands|:
+        operands.push(place)
+        operands.push(place + 1)
+    if round == 0:
+        targets.push(1)
+        targets.push(3)
+        [Step.Branch(OperationNumber{number: 0}, 0, 2, 0, 2), Step.Call(ExpertNumber{number: 0}, 0, 2), Step.Give(3), Step.Call(ExpertNumber{number: 4}, 0, 2), Step.Give(5)]
+    else:
+        [Step.Call(ExpertNumber{number: 5}, 0, 2), Step.Call(ExpertNumber{number: 5}, 2, 2), Step.Give(3)]
+
 struct TwoCatalogs:
     pure: ExpertCatalog
     effectful: ExpertCatalog
@@ -75,12 +89,12 @@ def random_catalogs(seed: mutable i64&) -> TwoCatalogs error[CatalogError] can[M
         _ = try Catalogs::add(&pure.state, 2, nothing, cost)
         _ = try Catalogs::add(&effectful.state, 2, something, cost)
     accepted: i64 =
-        for _ in 0..<200 |seed, pure, effectful, accepted: i64 = 0| -> accepted:
+        for round in 0..<200 |seed, pure, effectful, accepted: i64 = 0| -> accepted:
             operands: mutable darray[i64] = []
             targets: mutable darray[i64] = []
-            steps: darray[Step] = random_steps(seed, pure.state.experts.count.i64(), 2 + drawn(seed, 8), &operands, &targets)
+            steps: darray[Step] = steps_of(round, seed, pure.state.experts.count.i64(), &operands, &targets)
             accepted <- |seed, pure, effectful|
-                price: Price = Price.Whole(0.7) if drawn(seed, 4) == 0 else Price.Parts
+                price: Price = Price.Whole(0.7) if round > 1 and drawn(seed, 4) == 0 else Price.Parts
                 made: bool = |pure|
                     catch Catalogs::compose(&pure.state, 2, steps[:], operands[:], targets[:], nothing, price):
                         whole: whole.number >= 0
