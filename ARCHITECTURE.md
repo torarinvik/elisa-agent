@@ -4258,6 +4258,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `polynomial.elisa` | `learning.polynomial`: supplied polynomial feature evaluation |
 | `prototypes.elisa` | `learning.projections`: Learn prototype fitting, nearest selection and interval certification |
 | `records.elisa` | `learning.features`, `learning.categorical`: record lookup and empirical category scores |
+| `results.elisa` | `cache.ResultCache`: which results of pure experts are kept within a limit, how often one is checked and which experts are refuted (§28.5, §32.3) |
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
 | `wayfinding.elisa` | `planner.dynamics`, `planner.waypoints`: shortest ways over predictions, ways through learned waypoints, and what is kept of the way followed |
