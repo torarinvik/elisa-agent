@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from nca.abi import Manifest
-from nca.ladder import Decision, Distribution
+from nca.ladder import Decision, Distribution, RankedReading
 from nca.prefix import CorrectionState, PrefixEvaluator, RankedVocabulary
 from nca.priors import ArityPrior, height_prior
 
@@ -54,9 +54,9 @@ class Reading:
         self.library.elisa_agent_reader_close(self.reader)
         self.library.elisa_agent_correction_close(self.correction)
 
-    def read(self, scores: np.ndarray) -> tuple[bool, list[str]]:
+    def read(self, scores: np.ndarray, ranks: np.ndarray) -> tuple[bool, list[str]]:
         classes = np.empty(len(scores), dtype=np.int64)
-        status = self.library.elisa_agent_reader_read(self.reader, *view(scores), *view(classes))
+        status = self.library.elisa_agent_reader_read(self.reader, *view(scores), *view(ranks), *view(classes))
         assert status in (0, EMPTY)
         return status == 0, [self.vocabulary.symbols[c] for c in classes]
 
@@ -89,7 +89,7 @@ def test_reads_and_accounts_as_the_evaluator_does(library: ctypes.CDLL, slack: f
                                 decode=True, band_slack=slack, prior=None if prior is None else lambda _: prior)
     state = CorrectionState()
     scores = generator.dirichlet(np.full(5, 0.3), size=length)
-    masses = generator.dirichlet(np.full(3, 0.3), size=length)
+    ranks, masses = generator.uniform(size=(length, 5)), generator.dirichlet(np.full(3, 0.3), size=length)
     within, versions = generator.uniform(0, 1e-3, size=length), [0] * length
     distribution = Distribution(lambda k, _: torch.tensor(masses[k]), versions.__getitem__)
     reading = Reading(library, vocabulary, slack or 0.0, prior)
@@ -102,9 +102,10 @@ def test_reads_and_accounts_as_the_evaluator_does(library: ctypes.CDLL, slack: f
             scores[k] = generator.dirichlet(np.full(5, 0.3))
             masses[k] = generator.dirichlet(np.full(3, 0.3))
             versions[k] += 1
-        decoded, symbols = reading.read(scores)
-        assert symbols == evaluator.symbols(scores, state) and decoded
-        expected = evaluator.certificate(scores, risk, distribution, state)
+        ranked = [RankedReading(tuple(row), tuple(ranks[k])) for k, row in enumerate(scores.tolist())]
+        decoded, symbols = reading.read(scores, ranks)
+        assert symbols == evaluator.symbols(ranked, state) and decoded
+        expected = evaluator.certificate(ranked, risk, distribution, state)
         with np.errstate(divide="ignore"):
             found = reading.account(np.log(masses), [vocabulary.arity(symbol) for symbol in symbols], within)
         assert (found is None) == (expected is None)

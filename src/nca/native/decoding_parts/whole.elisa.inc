@@ -56,15 +56,16 @@ module Whole:
             raise DecodingError.Malformed if not LogWeights::valid(log_weights)
             written(try FormatDecoder::decoded(log_weights, alphabet, arities.len.i64()), arities, shares)
 
-        # Read the best class of the likeliest arity at each position, from what each class scores. False where no term
+        # Read the best class of the likeliest arity at each position, from what each class scores, and among classes of
+        # one arity by their ranks where there are any. False where no term
         # has any weight.
-        def read_terms(scores: view[f64], class_arities: view[i64], classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+        def read_terms(scores: view[f64], ranks: view[f64], class_arities: view[i64], classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             rule: ReadingRule = try Readings::rule(class_arities, 0.0)
-            try Readings::once(&rule, scores, null, classes)
+            try Readings::once(&rule, scores, ranks, null, classes)
 
-        def read_weighed(scores: view[f64], class_arities: view[i64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+        def read_weighed(scores: view[f64], ranks: view[f64], class_arities: view[i64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             rule: ReadingRule = try Readings::rule(class_arities, 0.0)
-            try Readings::once(&rule, scores, automaton_of(alphabet, transitions, edges, final, start), classes)
+            try Readings::once(&rule, scores, ranks, automaton_of(alphabet, transitions, edges, final, start), classes)
 
         # The chance that ARITIES are wrong, and each position's share of it. Null where no sequence has any weight.
         def account_terms(log_weights: view[f64], alphabet: view[i64], arities: view[i64], shares: mutable view[f64]) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:

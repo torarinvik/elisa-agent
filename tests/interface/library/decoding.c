@@ -290,7 +290,7 @@ static void best_classes(const double *scores, const int64_t *arities, int64_t *
 }
 
 static void read_as_terms(void) {
-    double scores[SCORES], rows[CELLS], shares[LENGTH], risk;
+    double scores[SCORES], ranks[SCORES], rows[CELLS], shares[LENGTH], risk;
     int64_t classes[LENGTH], wanted[LENGTH];
     uintptr_t low, readers[3], corrections[3];
     ANSWERS(0, elisa_agent_automaton_shape(2, 2, &low, 1));
@@ -302,7 +302,7 @@ static void read_as_terms(void) {
     ANSWERS(0, elisa_agent_correction_open(ALL(alphabet), 1e-6, 0, &corrections[2], 1));
     /* Readers and corrections keep an automaton of their own. */
     elisa_agent_automaton_close(low);
-    for (int place = 0; place < SCORES; place++) scores[place] = uniform();
+    for (int place = 0; place < SCORES; place++) scores[place] = uniform(), ranks[place] = uniform();
     for (int step = 0; step < 200; step++) {
         const int k = (int)(uniform() * LENGTH);
         for (int c = 0; c < CLASSES; c++) scores[k * CLASSES + c] = uniform() * uniform();
@@ -310,7 +310,11 @@ static void read_as_terms(void) {
         for (int which = 0; which < 3; which++) {
             const struct truth truth = counted(rows, which == 1 ? is_low : is_term);
             best_classes(scores, truth.arities, wanted);
-            ANSWERS(0, elisa_agent_reader_read(readers[which], ALL(scores), ALL(classes)));
+            ANSWERS(0, elisa_agent_reader_read(readers[which], ALL(scores), NULL, 0, ALL(classes)));
+            REQUIRE(memcmp(classes, wanted, sizeof wanted) == 0);
+            /* Ranks of the caller's own decide among the classes of an arity, not which arity it is. */
+            best_classes(ranks, truth.arities, wanted);
+            ANSWERS(0, elisa_agent_reader_read(readers[which], ALL(scores), ALL(ranks), ALL(classes)));
             REQUIRE(memcmp(classes, wanted, sizeof wanted) == 0);
             ANSWERS(0, elisa_agent_correction_account(corrections[which], ALL(rows), truth.arities, LENGTH, ALL(shares), &risk, 1));
             const double chance = 1 - truth.best / truth.total;
@@ -324,10 +328,10 @@ static void read_as_terms(void) {
     for (int place = 0; place < SCORES; place++) scores[place] = class_arities[place % CLASSES] == 1;
     gathered(scores, rows);
     for (int which = 0; which < 3; which++) {
-        ANSWERS(EMPTY, elisa_agent_reader_read(readers[which], ALL(scores), ALL(classes)));
+        ANSWERS(EMPTY, elisa_agent_reader_read(readers[which], ALL(scores), NULL, 0, ALL(classes)));
         for (int k = 0; k < LENGTH; k++) REQUIRE(classes[k] == 0);
         ANSWERS(EMPTY, elisa_agent_correction_account(corrections[which], ALL(rows), ALL(classes), ALL(shares), &risk, 1));
-        ANSWERS(SHAPE, elisa_agent_reader_read(readers[which], scores, SCORES - 1, ALL(classes)));
+        ANSWERS(SHAPE, elisa_agent_reader_read(readers[which], scores, SCORES - 1, NULL, 0, ALL(classes)));
         elisa_agent_reader_close(readers[which]);
         elisa_agent_correction_close(corrections[which]);
     }

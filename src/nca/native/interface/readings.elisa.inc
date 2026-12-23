@@ -3,7 +3,7 @@ Reading the classes of positions as a term (THEORY §21-23, §27). `class_aritie
 scores say how much each class weighs, and need not sum to one.
 
 `reader_read` decides which arities are likeliest together among all that form a term, and then reads the best class of
-its arity at each position into `classes`. Where no term has any weight, it reads each position's best class alone and answers 129.
+its arity at each position into `classes`: the highest in `ranks`, or without ranks in `scores`. Where no term has any weight, it reads each position's best class alone and answers 129.
 A reader remembers its last scores, so that the next reading of the same length costs the more the more positions changed. `slack`
 above 0 lets it follow a band that may leave out that share of the weight. With an `automaton` over the distinct
 arities from the least to the largest, it reads among the sequences that one accepts instead.
@@ -67,9 +67,9 @@ module ReadingInterface:
                 kept: settled_reader(move kept, reader)
                 error reason: DecodingStatus::refused(reason)
 
-        def read(reader: uintptr, scores: view[f64], classes: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def read(reader: uintptr, scores: view[f64], ranks: view[f64], classes: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if reader == 0
-            catch (KeptReaders::read(reader_at(reader), scores, classes)):
+            catch (KeptReaders::read(reader_at(reader), scores, ranks, classes)):
                 decoded: Success if decoded else DecodingStatus::Empty
                 error reason: DecodingStatus::refused(reason)
 
@@ -106,7 +106,7 @@ module ReadingInterface:
             Success
 
 export fn elisa_agent_reader_open(class_arities: view[i64], slack: f64, automaton: uintptr, reader: mutable view[uintptr]) -> i32 = ReadingInterface::open
-export fn elisa_agent_reader_read(reader: uintptr, scores: view[f64], classes: mutable view[i64]) -> i32 = ReadingInterface::read
+export fn elisa_agent_reader_read(reader: uintptr, scores: view[f64], ranks: view[f64], classes: mutable view[i64]) -> i32 = ReadingInterface::read
 export fn elisa_agent_reader_close(reader: uintptr) -> void = ReadingInterface::close
 export fn elisa_agent_correction_open(order: view[i64], slack: f64, automaton: uintptr, correction: mutable view[uintptr]) -> i32 = ReadingInterface::open_correction
 export fn elisa_agent_correction_account(correction: uintptr, log_rows: view[f64], arities: view[i64], shares: mutable view[f64], risk: mutable view[f64]) -> i32 = ReadingInterface::account

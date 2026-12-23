@@ -26,7 +26,7 @@ import torch
 from nca import decoding as _decoding, priors as _priors
 from nca.abi import Manifest
 from nca.decoding import Banded, CertifiedSplit, Split, decode, parse
-from nca.ladder import Decision, RankedReading, _lower_sum, allocate_risk
+from nca.ladder import Decision, _lower_sum, allocate_risk
 from nca.native import load
 from nca.partition import PartitionCursor
 from nca.priors import ArityPrior, format_prior, format_sequence_risk, risk_from_partition
@@ -70,13 +70,14 @@ def _read_at_once(readings: Sequence[Sequence[float]], vocabulary: RankedVocabul
     native = getattr(kernel, "read_terms" if prior is None else "read_weighed", None)
     if native is None or not len(readings):
         return None
-    scores = np.asarray([row.weights if isinstance(row, RankedReading) else row for row in readings],
-                        dtype=np.float64)
-    if scores.shape != (len(readings), len(vocabulary.symbols)):
+    scores = np.asarray(readings, dtype=np.float64)
+    ranks = _ranks(readings)
+    if scores.shape != (len(readings), len(vocabulary.symbols)) or (ranks is not None and ranks.shape != scores.shape):
         return None
     classes = np.empty(len(scores), dtype=np.int64)
     try:
-        found = native(scores.reshape(-1), vocabulary.class_arities, *(() if prior is None else prior._tables()), classes)
+        found = native(scores.reshape(-1), np.empty(0) if ranks is None else ranks.reshape(-1), vocabulary.class_arities,
+                       *(() if prior is None else prior._tables()), classes)
     except kernel.DecodingError:
         return None
     return classes.tolist() if found else None
@@ -327,21 +328,15 @@ class PrefixEvaluator:
             arities = state.answer_arities
         symbols = vocabulary.symbols
         native = getattr(_NATIVE, "grouped_argmax", None)
-        if len(readings) and all(isinstance(row, RankedReading) for row in readings):
-            if native is not None:
-                scores = np.asarray([row.weights for row in readings], dtype=np.float64)
-                chosen = native(scores.reshape(-1), vocabulary.class_arities,
-                                np.asarray(arities, dtype=np.int64))
-                return [symbols[c] for c in chosen]
-            return [symbols[row.top(vocabulary.group(a))] for row, a in zip(readings, arities)]
+        ranks = _ranks(readings)
         if native is not None:
-            scores = (state.answer_readings if state is not None else
+            scores = (ranks if ranks is not None else state.answer_readings if state is not None else
                       np.asarray(readings, dtype=np.float64))
             assert scores is not None
             chosen = native(scores.reshape(-1), vocabulary.class_arities,
                             np.asarray(arities, dtype=np.int64))
             return [symbols[c] for c in chosen]
-        return [symbols[max(vocabulary.group(a), key=r.__getitem__)]
+        return [symbols[max(vocabulary.group(a), key=(r if ranks is None else r.weights).__getitem__)]
                 for r, a in zip(readings, arities)]
 
     def _banded_arities(self, readings: Sequence[Sequence[float]],
@@ -610,6 +605,7 @@ class PrefixEvaluator:
 
 from nca.prefix.vocabulary import (
     RankedVocabulary as RankedVocabulary,
+    _ranks as _ranks,
     most_likely as most_likely,
     arity_masses as arity_masses,
 )

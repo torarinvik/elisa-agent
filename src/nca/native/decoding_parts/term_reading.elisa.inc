@@ -1,6 +1,7 @@
 # Reading symbols as a prefix term (THEORY §21-23, §27). Each position has a score for every class. A class has an arity,
 # and an arity weighs what its classes score together. The likeliest sequence of arities that forms a term, or that an
-# automaton accepts, decides the arities. Each position then reads the best class of its arity.
+# automaton accepts, decides the arities. Each position then reads the best class of its arity: the one that scores most,
+# or where the caller ranks the classes apart from their scores, the one of the highest rank.
 struct ReadingRule:
     class_arities: darray[i64]
     # Each class's place in `order`, the distinct arities from the least to the largest.
@@ -86,8 +87,8 @@ module Readings:
             named(try BandCursors::climb(&state.bands[0], k, row[:]))
 
         # Each position's best class of its arity, or without arities its best class of all. Whether there were arities.
-        def choose(rule: ReadingRule&, scores: view[f64], arities: view[i64], classes: mutable view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
-            chosen: darray[i64] = Decisions::row_argmax(scores, width_of(rule)) if arities.len == 0 else Decisions::grouped_argmax(scores, rule.class_arities[:], arities)
+        def choose(rule: ReadingRule&, ranks: view[f64], arities: view[i64], classes: mutable view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            chosen: darray[i64] = Decisions::row_argmax(ranks, width_of(rule)) if arities.len == 0 else Decisions::grouped_argmax(ranks, rule.class_arities[:], arities)
             Rows::copied(chosen[:], classes)
             arities.len > 0
 
@@ -163,19 +164,23 @@ module Readings:
             raise DecodingError.Malformed if automata.count > 0 and (rule.slack > 0.0 or not equal(automata[0].alphabet[:], rule.order[:]))
             TermReader{rule: rule, automata: automata, scores: [], cursors: [], bands: [], arities: []}
 
+        # Whether RANKS are fit to rank the classes that SCORES weigh. Empty ranks leave that to the scores.
+        def ranked(ranks: view[f64], scores: view[f64]) -> bool:
+            ranks.len == 0 or ranks.len == scores.len
+
         # Read the scores once, keeping nothing. Whether the classes form a term, as `read` answers it.
-        def once(rule: ReadingRule&, scores: view[f64], automaton: Automaton?, classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Shape if classes.len == 0 or scores.len != classes.len * rule.class_arities.count
+        def once(rule: ReadingRule&, scores: view[f64], ranks: view[f64], automaton: Automaton?, classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if classes.len == 0 or scores.len != classes.len * rule.class_arities.count or not ranked(ranks, scores)
             arities: darray[i64] =
                 weights: darray[f64] = weighed(rule, scores)
                 raise DecodingError.Malformed if not LogWeights::valid(weights[:])
                 try likeliest(ReadRows{weights: weights[:], alphabet: rule.order[:]}, automaton)
-            choose(rule, scores, arities[:], classes)
+            choose(rule, ranks if ranks.len > 0 else scores, arities[:], classes)
 
         # Read each position's class into CLASSES. Whether they form a term: where none has any weight, each position
         # reads its best class alone.
-        def read(state: mutable TermReader&, scores: view[f64], classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Shape if classes.len == 0 or scores.len != classes.len * state.rule.class_arities.count
+        def read(state: mutable TermReader&, scores: view[f64], ranks: view[f64], classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if classes.len == 0 or scores.len != classes.len * state.rule.class_arities.count or not ranked(ranks, scores)
             if state.automata.count > 0:
                 state.arities <- try accepted(state, scores)
             elif not kept(state, scores):
@@ -185,4 +190,4 @@ module Readings:
             else:
                 try followed(state, scores)
             state.scores <- scores.clone()
-            choose(&state.rule, scores, state.arities[:], classes)
+            choose(&state.rule, ranks if ranks.len > 0 else scores, state.arities[:], classes)
