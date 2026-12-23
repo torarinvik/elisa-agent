@@ -385,6 +385,13 @@ module Dispatch:
             one_by_one(state, CaseList{experts: experts[:], values: cases.values, ends: nothing[0:0], arity: cases.arity, count: cases.count}, allowed, outcomes)
 
     public:
+        # Whether these experts may run with this scope and allowance, as each run checks for itself. For hosts that have
+        # something to get ready before.
+        def permitted(state: CatalogState&, revision: i64, experts: view[ExpertNumber], granted: DeclaredEffects, allowed: Allowance) -> void error[DispatchError] can[Abort.Panic]:
+            try checked(state, revision, allowed)
+            for expert in experts:
+                try admitted(state, expert, granted)
+
         # Runs one expert on every case. `revision` is that of the catalog when the caller got the expert's number.
         def run(state: CatalogState&, revision: i64, expert: ExpertNumber, granted: DeclaredEffects, allowed: Allowance, cases: CaseTable, answers: mutable view[ValueNumber], ends: mutable view[CaseEnd]) -> DispatchReport error[DispatchError] can[ExpertHost, Memory.Allocate, Abort.Panic]:
             requires answers.len == ends.len
@@ -395,6 +402,14 @@ module Dispatch:
             ran(state, expert, allowed, cases, outcomes[:])
             written(outcomes[:], answers, ends)
             reported(outcomes[:])
+
+        # Runs the only expert on every case where `value_ends` is empty, and otherwise an expert of its own on each.
+        def run_cases(state: CatalogState&, revision: i64, experts: view[ExpertNumber], granted: DeclaredEffects, allowed: Allowance, values: view[ValueNumber], value_ends: view[i64], answers: mutable view[ValueNumber], ends: mutable view[CaseEnd]) -> DispatchReport error[DispatchError] can[ExpertHost, Memory.Allocate, Abort.Panic]:
+            if value_ends.len > 0 or experts.len != 1:
+                try run_each(state, revision, experts, granted, allowed, values, value_ends, answers, ends)
+            else:
+                raise DispatchError.Unknown(experts[0]) if not Catalogs::has(state, experts[0])
+                try run(state, revision, experts[0], granted, allowed, CaseTable{values: values, arity: state.experts[experts[0].number].arity, count: answers.len.i64()}, answers, ends)
 
         # Runs an expert of its own on each case. The values of case `c` end before `value_ends[c]`.
         def run_each(state: CatalogState&, revision: i64, experts: view[ExpertNumber], granted: DeclaredEffects, allowed: Allowance, values: view[ValueNumber], value_ends: view[i64], answers: mutable view[ValueNumber], ends: mutable view[CaseEnd]) -> DispatchReport error[DispatchError] can[ExpertHost, Memory.Allocate, Abort.Panic]:

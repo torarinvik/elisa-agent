@@ -318,6 +318,16 @@ module AgentInterface:
                 307: "the expert has another contract than the one asked for"
                 308: "nothing was asked that this answers"
                 309: "what the planner asked its host got no answer"
+                310: "there is no expert of this number"
+                311: "a step takes operands or ways that there are not, or gives an expert another number of inputs than it takes"
+                312: "a step leads back, to itself or past the end"
+                313: "no way leads to a step"
+                314: "a value is not there on every way to the step that uses it"
+                315: "an expert that a composite calls may do what the composite does not declare"
+                316: "a composite calls the expert, so it stays as it is"
+                317: "the expert may have an effect that is not granted"
+                318: "the experts were chosen under another revision"
+                319: "an allowance is no number from nought on"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

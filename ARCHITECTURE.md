@@ -502,6 +502,22 @@ retains formatter references alongside its embedded arena. The test links
 a shared library built from `ELISA_RUNTIME_OBJ` to supply these symbols.
 At `-O2` it needs only `runtime/profile_hooks.c` from `ELISA_STAGE0_SOURCE_ROOT`.
 
+**Running experts over many cases.** `Dispatch` in
+[`runtime/dispatching.elisa.inc`](src/nca/native/runtime/dispatching.elisa.inc) runs one expert, or a composite of
+experts, on every case of a set (`run`), or an expert of its own on each (`run_each`). It checks the catalog's
+revision, the effects and the allowance before anything runs. Experts whose effects are all declared empty are asked
+once for all cases that need them, if the allowance covers the dearest way through every case; otherwise one case ends
+before the next begins. Should an expert stop in the first order, the cases from the first unanswered one on run again
+one by one, so the answers, what was spent and where a run stopped are the same in both orders.
+`tests/native/dispatching.elisa` compares them on random nested composites with failures and tight allowances.
+
+`Catalogs` in [`runtime/expert_catalog.elisa.inc`](src/nca/native/runtime/expert_catalog.elisa.inc) holds the experts. A
+composite is a list of steps that ask an expert, do work of the composite's own, decide where to go on, or end the case.
+Steps lead only forward, so no composite runs forever, and `compose` refuses a value that some way to its use has not
+made. An Elisa program handles the effect `ExpertHost` to say how its experts run.
+[`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native libraries, and C
+programs pass a function (`elisa_agent_dispatch.elisa`).
+
 An expert whose contract has slots (§20.2) implements ABI version 3:
 version 2 with a `SlotCalls` table, declared with `Slots::call` in
 [`native/abi/expert_abi.elisa`](src/nca/native/abi/expert_abi.elisa),
