@@ -10,11 +10,12 @@ leave candidates level (§60.5).
 """
 
 from collections.abc import Callable, Hashable, Mapping, Sequence
+from operator import attrgetter
 from random import Random
 from typing import Any, Protocol
 
-SLACK = 1e-9
-"""Two grounds within this share of one another are taken as equal."""
+from nca import native
+
 Parts = Mapping[Hashable, tuple[Hashable, Any]]
 """What is seen of each named part of a situation, with the part's sort."""
 
@@ -34,17 +35,19 @@ class Whole:
         """``together`` is how many readings at once may mark a part as showing what no good part has."""
         self.parts, self.learners, self.together = parts, learners, together
 
+    @property
+    def _held(self) -> tuple[Any, ...]:
+        """What the kernel asks, in the order in which it reads it (`WholeHeld`)."""
+        return self.parts, self.learners, self.together, "votes", "judge", "unmet"
+
     def against(self, situation: Any, action: Hashable) -> tuple[int, float]:
         """The parts judged bad, and how far the votes against all the parts outweigh those for them."""
-        count, weight = 0, 0.0
-        for sort, seen in self.parts(situation).values():
-            good, bad = self.learners[sort].votes(seen, action)
-            count, weight = count + (bad > good), weight + bad - good
-        return count, weight
+        count, weight = native.required("wholes").against(self._held, situation, action, [])
+        return int(count), weight
 
     def choose(self, pairs: Sequence[tuple[Any, Hashable]], guesses: Random) -> int:
-        scores = [self.against(situation, action) for situation, action in pairs]
-        return guesses.choice([index for index, score in enumerate(scores) if score == min(scores)])
+        """The place of a pair that least is held against, one of those held level at random."""
+        return guesses.choice(native.required("wholes").least(self._held, tuple(map(tuple, pairs)), []))
 
     def correct(self, proposed: Any, right: Any, action: Hashable) -> None:
         """Record a takeover: every part of ``right`` is good, and of the parts ``proposed`` has otherwise, the
@@ -55,20 +58,7 @@ class Whole:
         the lowest are judged bad. Where nothing tells the differing parts apart, all of them are.
         A part that only one of the two has is not judged: what differs there is that the part is present.
         """
-        mine, theirs = self.parts(proposed), self.parts(right)
-        for sort, seen in theirs.values():
-            self.learners[sort].judge(seen, action, True)
-        differing = [part for name, part in mine.items() if name in theirs and theirs[name] != part]
-        grounds = []
-        for sort, seen in differing:
-            good, bad = self.learners[sort].votes(seen, action)
-            grounds.append(good - bad)
-        least = min(grounds, default=0.0) + SLACK * max(1.0, abs(min(grounds, default=0.0)))
-        lowest = [part for part, ground in zip(differing, grounds, strict=True) if ground <= least]
-        unmet = [self.learners[sort].unmet(seen, action, self.together) for sort, seen in lowest]
-        for (sort, seen), count in zip(lowest, unmet, strict=True):
-            if count == max(unmet):
-                self.learners[sort].judge(seen, action, False)
+        native.required("wholes").correct(self._held, (proposed, right), action, [], {})
 
     def study(self, wholes: Sequence[Any], right: int, action: Hashable) -> None:
         """Record what every whole offered tells once the right one is known (§57.5).
@@ -77,20 +67,7 @@ class Whole:
         part any other whole has otherwise is bad. Only what the votes do not already give is recorded. A
         part that only one of the two has is not judged.
         """
-        theirs = self.parts(wholes[right])
-        for sort, seen in theirs.values():
-            good, bad = self.learners[sort].votes(seen, action)
-            if not good > bad:
-                self.learners[sort].judge(seen, action, True)
-        told: list[tuple[Hashable, Any]] = []
-        for place, whole in enumerate(wholes):
-            for name, (sort, seen) in self.parts(whole).items() if place != right else ():
-                if name not in theirs or theirs[name][1] == seen or (name, seen) in told:
-                    continue
-                told.append((name, seen))
-                good, bad = self.learners[sort].votes(seen, action)
-                if not bad > good:
-                    self.learners[sort].judge(seen, action, False)
+        native.required("wholes").study(self._held, tuple(wholes), action, range(len(wholes))[right], [], {})
 
 
 class Chooser(Protocol):
@@ -104,10 +81,17 @@ class InTurn:
     def __init__(self, *choosers: Chooser) -> None:
         self.choosers = choosers
 
+    @property
+    def _heard(self) -> tuple[Callable[..., tuple[float, ...]], ...]:
+        return tuple(map(attrgetter("against"), self.choosers))
+
     def against(self, situation: Any, action: Hashable) -> tuple[float, ...]:
         """What each chooser holds against the candidate, the earlier chooser's first."""
-        return tuple(held for chooser in self.choosers for held in chooser.against(situation, action))
+        held: list[float] = []
+        native.required("wholes").heard(self._heard, (situation, action), held)
+        return tuple(held)
 
     def choose(self, pairs: Sequence[tuple[Any, Hashable]], guesses: Random) -> int:
-        scores = [self.against(situation, action) for situation, action in pairs]
-        return guesses.choice([index for index, score in enumerate(scores) if score == min(scores)])
+        """The place of a pair that the choosers leave, one of those left level at random. A later chooser is asked only
+        about the pairs that the earlier ones hold level."""
+        return guesses.choice(native.required("wholes").level(self._heard, tuple(map(tuple, pairs))))

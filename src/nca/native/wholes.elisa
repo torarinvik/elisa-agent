@@ -1,0 +1,46 @@
+"""Wholes judged by their parts, and choosers heard in turn (THEORY §57, §60.5), for a Python caller."""
+include "./wholes/python_wholes.elisa.inc"
+
+# `caller` is as `WholeHeld` says. `wholes` is a tuple of them, and `parts` and `numbers` are an empty list and an empty
+# dictionary that hold what is met.
+def named_parts(asked: AskedParts, wholes: py::Object, numbers: py::Object) -> (names: darray[i64], ends: darray[i64]) error[WholeError] can[Memory.Allocate]:
+    catch PythonWholes::named(asked, wholes, numbers):
+        found: found
+        error _: raise WholeError.Stopped
+
+# How many parts of a whole are judged bad, and by how much the votes against all of them outweigh those for them.
+def against(caller: py::Object, whole: py::Object, action: py::Object, parts: py::Object) -> darray[f64] error[WholeError] can[Memory.Allocate, Abort.Panic]:
+    held: mutable darray[f64] = []
+    _ = |held|
+        try hold_against(AskedParts{caller: caller, action: action, parts: parts}, whole, &held)
+    held
+
+# The places of the pairs of a whole and an action that least is held against.
+def least(caller: py::Object, pairs: py::Object, parts: py::Object) -> darray[i64] error[TurnError] can[Memory.Allocate, Abort.Panic]:
+    can ChooserCaller with WholesPython(caller, pairs, parts):
+        return try ChooserTurns::level(1, PyTuple_Size(pairs).i64())
+
+def correct(caller: py::Object, wholes: py::Object, action: py::Object, parts: py::Object, numbers: py::Object) -> void error[WholeError] can[Memory.Allocate, Abort.Panic]:
+    asked: AskedParts = AskedParts{caller: caller, action: action, parts: parts}
+    names, ends = try named_parts(asked, wholes, numbers)
+    can PartCaller with PartsPython(asked):
+        try Wholes::correct(NamedParts{names: names[:], ends: ends[:]})
+
+def study(caller: py::Object, wholes: py::Object, action: py::Object, right: i64, parts: py::Object, numbers: py::Object) -> void error[WholeError] can[Memory.Allocate, Abort.Panic]:
+    asked: AskedParts = AskedParts{caller: caller, action: action, parts: parts}
+    names, ends = try named_parts(asked, wholes, numbers)
+    can PartCaller with PartsPython(asked):
+        try Wholes::study(NamedParts{names: names[:], ends: ends[:]}, right)
+
+# The places of the pairs of a situation and an action that the choosers, functions of both, leave level.
+def level(choosers: py::Object, pairs: py::Object) -> darray[i64] error[TurnError] can[Memory.Allocate, Abort.Panic]:
+    can ChooserCaller with ChoosersPython(choosers, pairs):
+        return try ChooserTurns::level(PyTuple_Size(choosers).i64(), PyTuple_Size(pairs).i64())
+
+export pymodule wholes:
+    fn against
+    fn least
+    fn correct
+    fn study
+    fn level
+    fn heard = PythonTurns::heard
