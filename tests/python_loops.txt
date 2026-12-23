@@ -49,7 +49,7 @@
 26 63 src/nca/learning/correspondence.py
 72 263 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
-63 234 src/nca/learning/exchange.py
+43 149 src/nca/learning/exchange.py
 30 141 src/nca/learning/features.py
 2 18 src/nca/learning/foresight.py
 28 116 src/nca/learning/gaze.py
@@ -64,6 +64,7 @@
 16 70 src/nca/learning/product_version_space.py
 60 332 src/nca/learning/projections.py
 34 101 src/nca/learning/references/apprentice.py
+37 130 src/nca/learning/references/exchange.py
 5 24 src/nca/learning/references/questions.py
 4 39 src/nca/learning/references/rounds.py
 7 18 src/nca/learning/references/subjects.py

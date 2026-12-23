@@ -6,6 +6,7 @@ table on its own cases, and one whose label matches no class lies outside of it.
 kept from them they answer rightly. The caller has the hypotheses, the learners and the cases, and answers with numbers.
 """
 include "../planning_parts/word_table.elisa.inc"
+include "../credit/sums.elisa.inc"
 
 extern sqrt(x: f64) -> f64
 
@@ -38,13 +39,6 @@ module Subjects:
             raise SubjectError.Stopped if answer < 0
             answer
 
-        # The sum with what rounding lost added back at the end, as Python adds floating-point numbers.
-        def compensated(values: view[f64]) -> f64:
-            for value in values |total: f64 = 0.0, lost: f64 = 0.0| -> total + lost:
-                next: f64 = total + value
-                lost <- lost + ((total - next) + value if (total if total >= 0.0 else -total) >= (value if value >= 0.0 else -value) else (value - next) + total)
-                total <- next
-
         # Keeps the hypotheses that answer as the label does.
         def keep_agreeing(remaining: mutable darray[i64]&, case: i64, label: i64) -> void error[SubjectError] can[SubjectCaller, Memory.Allocate, Abort.Panic]:
             kept: usize =
@@ -66,7 +60,7 @@ module Subjects:
             raise SubjectError.Malformed if budget < 1 or goals.len == 0 or any count in goals where count < 1
             shares: darray[i64] =
                 roots: darray[f64] = [sqrt(count.f64()) for count in goals]
-                total: f64 = compensated(roots[:])
+                total: f64 = Sums::compensated(roots[:])
                 [(budget.f64() * root / total).i64() for root in roots]
             [share if share > 1 else 1 for share in shares]
 
