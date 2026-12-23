@@ -48,7 +48,7 @@ extend Kernels:
                     end
 
         # Adds an expert that is part of the program, under the next number. Plans use it like any other, and a run asks the
-        # program for it (`hosted_kernel.elisa`).
+        # program for it: `run_with` with bytes, and `HostedKernels::run` (`hosted_kernel.elisa`) with values of its own types.
         def install_own(kernel: mutable Kernel&, own: OwnExpert) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             try (KernelLibrary::own_installed(&kernel.held, own) can Global{Read,Write})
 
@@ -71,7 +71,17 @@ extend Kernels:
 
         # Plans and runs.
         def answer(kernel: mutable Kernel&, given: view[Value], output: sview, allowed: Allowance, granted: Granted = Granted.Everything) -> Answer error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            try (run(kernel, try (plan_for(kernel, given, output) can Global{Read,Write}), given, allowed, granted) can Global{Read,Write})
+
+        # The same as `run` and `answer` where some experts are the program's own, which handles `OwnExperts`.
+        def run_with(kernel: Kernel&, plan: PlanNumber, given: view[Value], allowed: Allowance, granted: Granted = Granted.Everything) -> Answer error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            try (KernelLibrary::ran_with(&kernel.held, plan, given, allowed, granted) can Global{Read,Write})
+
+        def answer_with(kernel: mutable Kernel&, given: view[Value], output: sview, allowed: Allowance, granted: Granted = Granted.Everything) -> Answer error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            try (run_with(kernel, try (plan_for(kernel, given, output) can Global{Read,Write}), given, allowed, granted) can Global{Read,Write})
+
+    private:
+        def plan_for(kernel: mutable Kernel&, given: view[Value], output: sview) -> PlanNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             inputs: darray[sview] = [value.type_name for value in given]
             nothing: i64[1] = [0]
-            found: PlanNumber = get (try (plan(kernel, Goal{inputs: inputs[:], output: output, required: nothing[0:0]}) can Global{Read,Write})) else raise KernelError.Unreachable(output)
-            try (run(kernel, found, given, allowed, granted) can Global{Read,Write})
+            get (try (plan(kernel, Goal{inputs: inputs[:], output: output, required: nothing[0:0]}) can Global{Read,Write})) else raise KernelError.Unreachable(output)
