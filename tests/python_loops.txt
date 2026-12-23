@@ -7,7 +7,7 @@
 2 19 src/nca/asking/unsure.py
 3 15 src/nca/cache.py
 1 8 src/nca/catalog.py
-15 100 src/nca/choosing/__init__.py
+9 56 src/nca/choosing/__init__.py
 1 13 src/nca/choosing/native.py
 32 119 src/nca/compile.py
 2 15 src/nca/cost.py

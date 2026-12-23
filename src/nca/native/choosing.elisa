@@ -4,7 +4,7 @@ remembered of each. Experts, actions and things are numbers here, whose names Py
 """
 include "./choosing/keys.elisa.inc"
 include "./choosing/python_offers.elisa.inc"
-include "./choosing/waiting.elisa.inc"
+include "./choosing/python_choices.elisa.inc"
 
 struct KeptKeys:
     memory: owned region
@@ -13,10 +13,6 @@ struct KeptKeys:
 struct KeptAllowance:
     memory: owned region
     state: mutable AllowanceBook @memory
-
-struct KeptLine:
-    memory: owned region
-    state: mutable WaitingLine @memory
 
 struct KeptPay:
     memory: owned region
@@ -132,35 +128,70 @@ def pay_signals(kept: mutable KeptAllowance&, gap: f64, estimate: f64, shares: v
     raise ChoosingError.Shape if shares.len != kept.state.trust.count
     Allowances::paid(&kept.state, gap, estimate, shares, payment)
 
-def open_line() -> KeptLine can[Memory.Allocate, Abort.Panic]:
-    region memory(4096)
-    KeptLine{memory: move memory, state: WaitingLines::empty()}
-
 # The places of experts in the order of asking.
 def ranked(chances: view[f64], costs: view[f64]) -> darray[i64] error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
     raise ChoosingError.Shape if chances.len != costs.len
     WaitingLines::ranked(chances, costs)
 
-# For experts in the order of asking, what each is worth asked first instead, as rows of offers, and the costs it saves.
-def out_of_turn(chances: view[f64], costs: view[f64], rows: mutable view[f64], saved: mutable view[f64]) -> void error[ChoosingError] can[Abort.Panic]:
-    raise ChoosingError.Shape if chances.len != costs.len or saved.len != chances.len or rows.len != ChoosingRows::Columns * chances.len
-    WaitingLines::out_of_turn(chances, costs, rows, saved)
+def open_step() -> KeptStep can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptStep{memory: move memory, state: ChoiceSteps::empty()}
 
-def clear_line(kept: mutable KeptLine&) -> void can[Memory.Allocate]:
-    WaitingLines::cleared(&kept.state)
+# Goes through the experts again.
+def restart_step(kept: mutable KeptStep&) -> void can[Abort.Panic]:
+    ChoiceSteps::restarted(&kept.state)
 
-def lead(kept: mutable KeptLine&, chance: f64, situation: i64, names: view[i64], chances: view[f64], costs: view[f64], proposed: bool) -> i64 error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
-    raise ChoosingError.Shape if chances.len != names.len or costs.len != names.len
-    offers: darray[WaitingOffer] = [WaitingOffer{name: name, chance: chances[place], cost: costs[place]} for place, name in names.enumerate()]
-    WaitingLines::led(&kept.state, chance, situation, offers[:], proposed)
+def said_offers(caller: py::Object, chooser: py::Object, situation: py::Object) -> darray[WaitingOffer] error[ChoiceError] can[Memory.Allocate]:
+    catch PythonChoices::offers(caller, chooser, situation):
+        offers: offers
+        error _: raise ChoiceError.Stopped
 
-# Whose turn it is.
-def next_turn(kept: mutable KeptLine&) -> darray[OfferTurn] can[Memory.Allocate, Abort.Panic]:
-    [WaitingLines::following(&kept.state)]
+def step_place(caller: py::Object, chooser: py::Object, situation: py::Object) -> (chooser: i64, situation: i64) error[ChoiceError]:
+    catch PythonChoices::place(caller, chooser, situation):
+        place: place
+        error _: raise ChoiceError.Stopped
 
-# Ask the offer that a branch proposed out of turn. Gives whether its expert was not asked in this situation yet.
-def take_turn(kept: mutable KeptLine&, branch: i64) -> bool can[Memory.Allocate, Abort.Panic]:
-    WaitingLines::taken(&kept.state, branch)
+# Lets the experts of a chooser wait in a situation, at most `limit` of them, or all for -1. `router` is the asking of the expert
+# that leads to them, or -1. `caller` is as `ChoiceHeld` says.
+def lead(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, chooser: py::Object, situation: py::Object, limit: i64, router: i64) -> void error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
+    offers: darray[WaitingOffer] = try said_offers(caller, chooser, situation)
+    place: (chooser: i64, situation: i64) = try step_place(caller, chooser, situation)
+    can Promotions with PromotedInPython(caller, &pay.state):
+        try ChoiceSteps::led(&kept.state, place.chooser, place.situation, offers[:], offers.count if limit < 0 else limit.usize(), null if router < 0 else router)
+
+# The expert to ask next, whose branch is -1 where none waits.
+def next_turn(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&) -> ChoiceTurn error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
+    can Promotions with PromotedInPython(caller, &pay.state):
+        return get (try ChoiceSteps::following(&kept.state)) else ChoiceTurn{branch: -1, offer: -1, expert: -1, chance: 0.0, promoted: false}
+
+def asked(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, turn: ChoiceTurn) -> i64 error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
+    can Promotions with PromotedInPython(caller, &pay.state):
+        return try ChoiceSteps::asked(&kept.state, turn)
+
+# Asks the expert that was next. Gives the number of the asking, which is its place in the caller's list.
+def ask(kept: mutable KeptStep&, caller: py::Object, pay: KeptPay&, turn: ChoiceTurn) -> i64 error[ChoiceError] can[Memory.Allocate, Abort.Panic]:
+    asking: i64 = try asked(kept, caller, pay, turn)
+    catch PythonChoices::note(caller, kept.state.askings[asking].router, turn.expert):
+        _: asking
+        error _: raise ChoiceError.Stopped
+
+def situation_of(kept: KeptStep&, branch: i64) -> i64 can[Abort.Panic]:
+    kept.state.branches[branch].situation
+
+def chooser_of(kept: KeptStep&, branch: i64) -> i64 can[Abort.Panic]:
+    kept.state.branches[branch].chooser
+
+def hold(kept: mutable KeptStep&, asking: i64) -> void:
+    ChoiceSteps::answered(&kept.state, asking)
+
+# The askings out of turn.
+def promoted_askings(kept: KeptStep&) -> darray[i64] can[Memory.Allocate]:
+    [promoted.asking for promoted in kept.state.promoted]
+
+# Tells the explorings what their proposals were found worth.
+def judge_choice(kept: KeptStep&, caller: py::Object, pay: KeptPay&, paid: f64, used: bool) -> void error[ChoiceError] can[Abort.Panic]:
+    can Promotions with PromotedInPython(caller, &pay.state):
+        try ChoiceSteps::judged(&kept.state, paid, used)
 
 def open_pay() -> KeptPay can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
@@ -174,9 +205,6 @@ def belief(kept: KeptPay&, number: i64) -> f64 can[Abort.Panic]:
 
 def judge_step(kept: mutable KeptPay&, paid: f64) -> void:
     PayBooks::judged(&kept.state, paid)
-
-def found_worth(kept: KeptPay&, share: f64, saved: f64, cost: f64, opportunities: f64) -> f64:
-    PayBooks::found_worth(&kept.state, share, saved, cost, opportunities)
 
 def open_looks() -> KeptLooks can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
@@ -244,7 +272,7 @@ def practise_scored(kept: mutable KeptPractice&, back: i64, caller: py::Object, 
 export pymodule choosing:
     class Keys = KeptKeys
     class Allowance = KeptAllowance
-    class Line = KeptLine
+    class Step = KeptStep
     class Pay = KeptPay
     class Looks = KeptLooks
     class Scores = KeptScores
@@ -264,18 +292,21 @@ export pymodule choosing:
     fn covers
     fn commit
     fn pay_signals
-    fn open_line
+    fn open_step
+    fn restart_step
     fn ranked
-    fn out_of_turn
-    fn clear_line
     fn lead
     fn next_turn
-    fn take_turn
+    fn ask
+    fn situation_of
+    fn chooser_of
+    fn hold
+    fn promoted_askings
+    fn judge_choice
     fn open_pay
     fn note_paid
     fn belief
     fn judge_step
-    fn found_worth
     fn open_looks
     fn note_look
     fn look_step
