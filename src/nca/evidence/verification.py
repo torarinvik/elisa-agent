@@ -18,26 +18,17 @@ from nca.abi import Module, TypeId
 from nca.evidence.alternatives import Choice, _charge
 from nca.cache import ResultCache
 from nca.compile import compile_route
-from nca.native import load, required
+from nca.native import required
 from nca.planner import Plan
 from nca.router import outcome_flags
 from nca.runtime import RiskLedger
-from nca.stats import clopper_pearson_upper
-
-_STATS = load("stats")
 
 
 def verified_bound(charge: float, miss: float, false_reject: float) -> float:
     """Theorem 41.1's bound on an accepted answer's error given the route's
     charge; 0 for an exact verifier (``miss == 0``), 1 when ``charge`` is
     not below 1."""
-    if _STATS is not None:
-        return float(_STATS.evidence_verified_risk(charge, miss, false_reject))
-    if miss == 0.0:
-        return 0.0
-    if charge >= 1.0 or false_reject >= 1.0:
-        return 1.0
-    return min(1.0, miss * charge / ((1.0 - charge) * (1.0 - false_reject)))
+    return float(required("stats").evidence_verified_risk(charge, miss, false_reject))
 
 
 def verifier_rates(accepted: Sequence[bool], correct: Sequence[bool],
@@ -47,15 +38,10 @@ def verifier_rates(accepted: Sequence[bool], correct: Sequence[bool],
     holding together with probability at least ``1 − beta`` (§41.2)."""
     if len(accepted) != len(correct):
         raise ValueError("rates need one correctness flag per verdict")
-    if _STATS is not None and 0.0 < beta / 2 < 1.0:
-        found = _STATS.evidence_verifier_rates(outcome_flags(accepted), outcome_flags(correct), beta)
-        return found["miss"], found["false_reject"]
-    wrong = [a for a, c in zip(accepted, correct) if not c]
-    right = [a for a, c in zip(accepted, correct) if c]
-    miss = clopper_pearson_upper(sum(wrong), len(wrong), beta / 2) if wrong else 1.0
-    false_reject = (clopper_pearson_upper(len(right) - sum(right), len(right), beta / 2)
-                    if right else 1.0)
-    return miss, false_reject
+    if not 0.0 < beta / 2 < 1.0:
+        raise ValueError("the chance that a rate is above its bound lies strictly between 0 and 2")
+    found = required("stats").evidence_verifier_rates(outcome_flags(accepted), outcome_flags(correct), beta)
+    return found["miss"], found["false_reject"]
 
 
 def answer_verified(plan: Plan, available: Sequence[TypeId], rows: Sequence[tuple[Any, ...]],

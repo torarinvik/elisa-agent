@@ -5,11 +5,13 @@ import random
 import sys
 from array import array
 from collections import Counter
-from collections.abc import Hashable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from typing import Any
 
 import pytest
 from reference import amending as reference
+from reference.learning import apprentice as apprentice_reference
+from reference.learning import takeover as takeover_reference
 from repeated import growth
 from without_kernel import without_kernel
 
@@ -111,9 +113,9 @@ def moves_of(machine: Machine) -> tuple[object, ...]:
     return list(machine.transitions.items()), machine.outputs
 
 
-def outcome(school: School) -> object:
+def outcome(school: School, teaching: Callable[..., Taught]) -> object:
     try:
-        taught = teach(school.start, school.teacher, **school.limits)
+        taught = teaching(school.start, school.teacher, **school.limits)
     except (LookupError, TypeError) as error:
         return type(error), str(error)
     return moves_of(taught.machine), taught
@@ -124,9 +126,7 @@ def test_teaching_asks_and_learns_what_the_reference_does(mode: str) -> None:
     found: Counter[str] = Counter()
     for seed in range(250):
         ours, theirs = School(seed, mode), School(seed, mode)
-        mine = outcome(ours)
-        with without_kernel("teaching"):
-            assert outcome(theirs) == mine, seed
+        assert outcome(ours, teach) == outcome(theirs, takeover_reference.teach), seed
         assert ours.log == theirs.log, seed
         found["broken" if len(ours.log) == ours.breaks_at else "whole"] += 1
     assert found["broken"] and found["whole"]
@@ -251,9 +251,7 @@ def episodes(source: random.Random) -> list[tuple[Word, tuple[Any, ...]]]:
 def test_merged_machines_match() -> None:
     for seed in range(1500):
         shown = episodes(random.Random(seed))
-        mine = moves_of(merge_states(shown))
-        with without_kernel("teaching"):
-            assert moves_of(merge_states(shown)) == mine, seed
+        assert moves_of(merge_states(shown)) == moves_of(takeover_reference.merge_states(shown)), seed
     with pytest.raises(ValueError, match="as many actions"):
         merge_states([((0, 1), ("left",))])
 
@@ -276,7 +274,7 @@ def trained(seed: int, times: int, learner: Apprentice | None = None) -> tuple[A
 def test_an_apprentice_judges_marks_as_the_reference_does() -> None:
     for seed in range(300):
         _, mine = trained(seed, 8)
-        with without_kernel("teaching"):
+        with without_kernel("teaching", apprentice_reference):
             assert trained(seed, 8)[1] == mine, seed
 
 
@@ -285,7 +283,7 @@ def test_a_saved_apprentice_goes_on_as_it_was() -> None:
         learner, _ = trained(seed, 5)
         restored = pickle.loads(pickle.dumps(learner))
         assert moves_of(restored.machine) == moves_of(learner.machine)
-        with without_kernel("teaching"):
+        with without_kernel("teaching", apprentice_reference):
             other = pickle.loads(pickle.dumps(learner))
         assert trained(seed + 1, 4, learner)[1] == trained(seed + 1, 4, restored)[1] == trained(seed + 1, 4, other)[1]
 
@@ -315,14 +313,13 @@ def test_none_is_bad_where_a_judging_teacher_refuses_it() -> None:
     def good(history: Word) -> Any:
         return None if len(history) % 2 else "go"
 
-    def taught() -> Taught:
+    def taught(teaching: Callable[..., Taught]) -> Taught:
         school = School(0, "judging")
         school.breaks_at = None
-        return teach(school.start, good, clean=20, max_episodes=200, accepts=lambda history, action: action == good(history))
-    result = taught()
+        return teaching(school.start, good, clean=20, max_episodes=200, accepts=lambda history, action: action == good(history))
+    result = taught(teach)
     assert result.passed and set(result.machine.outputs) >= {None, "go"}
-    with without_kernel("teaching"):
-        assert moves_of(taught().machine) == moves_of(result.machine)
+    assert moves_of(taught(takeover_reference.teach).machine) == moves_of(result.machine)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="reads the process's memory")

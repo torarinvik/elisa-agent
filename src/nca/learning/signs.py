@@ -79,12 +79,6 @@ class Signed(Generic[X]):
     part does, and an expert is one way with the values it is offered for.
     """
 
-    def __new__(cls, *arguments: Any, **options: Any) -> Any:
-        if native.load("signs") is None:
-            from nca.learning.references.signs import Signed as Reference
-            return Reference(*arguments, **options)
-        return super().__new__(cls)
-
     def __init__(self, propose: Callable[[X], Iterable[tuple[Way, Hashable]]], signs: Callable[[X], Iterable[Hashable]],
                  made: Callable[[Part], Iterable[Hashable]] | None = None,
                  first: Callable[[Hashable], float] = lambda piece: 0.5,
@@ -95,7 +89,7 @@ class Signed(Generic[X]):
         self.propose, self.signs, self.made, self.first, self.under, self.lead = propose, signs, made, first, under, lead
         self.holds = (float(hold),) if isinstance(hold, int | float) else tuple(hold)
         self.rounds, self.unseen, self.sample, self.settled, self.most = rounds, unseen, sample, settled, most
-        self._native = native.load("signs")
+        self._native = native.required("signs")
         try:
             self._learner = self._native.sign_learner(rounds, most, settled, unseen, 0.5 if prior is None else prior, prior is None,
                                                       sample, under is not None, array("d", self.holds))

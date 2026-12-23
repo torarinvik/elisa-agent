@@ -48,6 +48,8 @@ and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` 
 such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says,
 under keys that `history_key` makes, as `attempt_keys.elisa.inc` says.
 
+The `signer` calls sign with a key that the library keeps, as `signers.elisa.inc` says.
+
 Learners, inquiries, relevance, scenes, wholes of parts, sameness of structures and programs (`learner`,
 `inquiry`, `relevance`, `scene`, `wholes`, `structures` and `programs` calls) are described in `learner`,
 `inquiry`, `relevance`, `scene`, `wholes`, `correspondence` and `programs` in the folder `learning`, and statistics for
@@ -66,7 +68,8 @@ and choosing among them.
 
 Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
 learner, until it is closed, and for expert libraries it has loaded,
-as many as `experts_keep` allows. It keeps no other open file. A store
+as many as `experts_keep` allows, 64 at first. A library whose file is replaced goes on running as it was until it
+closes: `experts_keep` with 0 closes all, and the next call opens the new file. No other file is kept open. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in
 elements, borrowed for the call only. A written array must not overlap another
@@ -104,6 +107,7 @@ include "./storage/histories.elisa.inc"
 include "./storage/attempt_keys.elisa.inc"
 include "./evidence/statistics.elisa.inc"
 include "./evidence/judgement.elisa.inc"
+include "./evidence/signers.elisa.inc"
 include "./evidence/evaluations.elisa.inc"
 include "./evidence/ladder.elisa.inc"
 include "./evidence/asking.elisa.inc"
@@ -281,6 +285,9 @@ module AgentInterface:
                 225: "there are more prototypes, or more products of numbers, than allowed"
                 226: "no finite solution of least squares was found"
                 227: "a name is that of another hypothesis, or a test showed another outcome before"
+                228: "a learned part is made of itself, or a node of a tree has two parents or leads back"
+                229: "a table of a tree has no nodes or asks a feature that there is not"
+                230: "a number of the rule by which signs are learned, a hold or a first belief is out of range"
                 240: "no invocation is left to the run"
                 241: "what is left to the run does not pay for the expert"
                 242: "the plan reads an input that is not there"
@@ -290,6 +297,8 @@ module AgentInterface:
                 246: "a score is no number"
                 247: "the decision ranges over the right class of no observation"
                 248: "a record of the history is not written as its writers write"
+                249: "the file is a memory store of the earlier format, an SQLite database, and has to be imported"
+                250: "the old store does not say how many positions it has given out"
                 280: "a state, a goal, a move, a weight or a number of steps is out of range, or the world leads nowhere"
                 281: "the world could not say where a move leads or what a state is worth"
                 282: "what a move is worth is not a finite number"
@@ -333,6 +342,7 @@ module AgentInterface:
                 320: "an expert gives way only once, and to another that takes as many values"
                 321: "a step names an operation that was not given out"
                 322: "composites stand within one another too deep"
+                340: "the system has no random bytes to give"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

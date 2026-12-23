@@ -3,6 +3,7 @@
 from typing import Any
 
 from nca.abi import Module
+from nca.learning.retention.graphs import chosen_exports
 from nca.objects import Composite, Primitive, Ref, object_from
 from nca.packages import Export
 
@@ -15,13 +16,7 @@ def load_export(composite: dict[str, Any], export_index: int, indices: list[int]
         raise ValueError("retained export needs a composite with explicit exports")
     if type(export_index) is not int or not 0 <= export_index < len(obj.exports):
         raise ValueError("invalid retained export position")
-    if len(indices) != len(dependencies):
-        raise ValueError("retained export needs aligned member bindings")
-    members = []
-    for scope, index in zip(dependencies, indices, strict=True):
-        if type(index) is not int or not 0 <= index < len(scope):
-            raise ValueError("invalid retained member position")
-        members.append(scope[index])
+    members = chosen_exports("retained member", dependencies, indices)
     return Export(obj, export_index, members, budget=budget, length=length, fuel=fuel)
 
 

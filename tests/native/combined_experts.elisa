@@ -1,0 +1,30 @@
+include "../../src/nca/native/public/combined_experts.elisa"
+
+def expert(cost: f64, slots: usize, calls: darray[ManifestCalls], expected: darray[ManifestCalls]?, effects: darray[sview]?) -> ExpertManifest can[Memory.Allocate, Abort.Panic]:
+    contract: ManifestContract = ManifestContract{inputs: ["given"], output: "answer", slots: [ManifestSlot{inputs: ["given"], output: "answer"} for _ in 0..<slots]}
+    ExpertManifest{identity: "part", version: "1", contract: contract, costs: ManifestCosts{cost: cost, calls: calls, expected: expected}, effects: effects, entries: []}
+
+def costs_checked(parts: view[ExpertManifest]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    whole: ManifestCosts = CombinedExperts::costs(parts, 1, 0.5)
+    return 1 if whole.cost != 8.0 or whole.calls.count != 1 or whole.calls[0].fixed != 4.0 or whole.calls[0].per_element != 2.0
+    expected: darray[ManifestCalls] = get whole.expected else return 2
+    0 if expected[0].fixed == 1.5 and expected[0].per_element == 2.25 else 3
+
+def effects_checked(parts: view[ExpertManifest]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    names: darray[sview] = get CombinedExperts::effects(parts) else return 4
+    0 if names.count == 3 and names[0] == "b" and names[1] == "a" and names[2] == "c" else 5
+
+# A part that leaves out its calls or its effects leaves them open for the whole.
+def undeclared_checked(parts: view[ExpertManifest]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 6 if CombinedExperts::effects(parts) is not null
+    whole: ManifestCosts = CombinedExperts::costs(parts, 1, 0.0)
+    0 if whole.calls.count == 0 and whole.expected is null else 7
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    declared: i32 =
+        parts: darray[ExpertManifest] = [expert(1.5, 1, [ManifestCalls{fixed: 1.0, per_element: 2.0}], null, ["b", "a"]), expert(2.0, 1, [ManifestCalls{fixed: 3.0, per_element: 0.0}], [ManifestCalls{fixed: 0.5, per_element: 0.25}], ["a", "c"]), expert(4.0, 0, [], null, [])]
+        costs: i32 = costs_checked(parts[:])
+        costs if costs != 0 else effects_checked(parts[:])
+    return declared if declared != 0
+    silent: darray[ExpertManifest] = [expert(1.0, 1, [], null, null)]
+    undeclared_checked(silent[:])

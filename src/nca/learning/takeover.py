@@ -126,9 +126,7 @@ def merge_states(episodes: Iterable[Episode]) -> Machine:
     actions never contradict its own on anything seen. A state with no action
     seen answers ``UNLABELLED``; a history leaving what was seen has no transition.
     """
-    kernel = native.load("teaching")
-    if kernel is None:
-        return merge_choices((seen, [(action,) for action in actions]) for seen, actions in episodes)
+    kernel = native.required("teaching")
     numbers = Numbers()
     try:
         merged = kernel.merge_episodes(episodes, numbers.symbol_numbers, numbers.action_numbers, numbers.symbol,
@@ -143,11 +141,7 @@ def merge_choices(episodes: Iterable[tuple[Word, Sequence[Choices | None]]]) -> 
 
     Histories share a state while some choice explains all of it.
     """
-    kernel = native.load("teaching")
-    if kernel is None:
-        from nca.learning.references import takeover as reference
-        return reference.merge((seen, tuple([None if choices is None else reference.Evidence(frozenset(choices))
-                                             for choices in steps])) for seen, steps in episodes)
+    kernel = native.required("teaching")
     numbers = Numbers()
     seen_numbers, ends, rows = array("q"), array("q"), []
     for seen, steps in episodes:
@@ -277,12 +271,7 @@ def teach(start: Start, teacher: Teacher, *, clean: int, max_episodes: int, ask:
         raise ValueError("unjudged actions are a count that applies to a late teacher")
     if accepts is not None and (ask is not None or delay is not None):
         raise ValueError("a judging teacher applies to immediate teaching by demonstration only")
-    kernel = native.load("teaching")
-    if kernel is None:
-        from nca.learning.references import takeover as reference
-        return reference.teach(start, teacher, clean=clean, max_episodes=max_episodes, ask=ask, max_states=max_states,
-                               helpers=helpers, delay=delay, unjudged=unjudged, max_takeovers=max_takeovers,
-                               accepts=accepts)
+    kernel = native.required("teaching")
     caller, counts = _Classroom(start, teacher, ask, helpers, delay, accepts), array("q", bytes(48))
     limits = [min(limit, UNBOUNDED) for limit in (clean, max_episodes, max_takeovers, max_states)]
     taught = kernel.teach(*limits, len(helpers), min(unjudged, UNBOUNDED), ask is not None, delay is not None,
@@ -307,10 +296,7 @@ class Practice:
 def practise(start: Start, teacher: Teacher, machine: Machine, helpers: Sequence[Helper], *, clean: int,
              max_episodes: int) -> Practice:
     """Let a machine act until the teacher corrects it once, or for ``clean`` episodes, or ``max_episodes`` if fewer."""
-    kernel = native.load("teaching")
-    if kernel is None:
-        from nca.learning.references import takeover as reference
-        return reference.practise(start, teacher, machine, helpers, clean=clean, max_episodes=max_episodes)
+    kernel = native.required("teaching")
     caller, counts = _Classroom(start, teacher, None, helpers, None, None), array("q", bytes(48))
     moves = [number for (state, symbol), following in machine.transitions.items()
              for number in (state, caller.numbers.symbol(symbol), following)]

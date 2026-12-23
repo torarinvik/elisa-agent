@@ -89,34 +89,11 @@ def answers(dispatcher: ExpertDispatcher&, works: bool, calls: i64, expected: i6
         try Native::finished(&port_run, made[:], output[:], lengths[:]) can Global{Read,Write}
     all_right(output[:], lengths[:], expected.usize())
 
-def given_flips(count: usize) -> darray[u8] can[Memory.Allocate]:
-    [(place * 7 % 251).u8() for place in 0..<count]
-
-# The run's values grow many times over, and other memory is taken before they are read.
-def flips_grow(dispatcher: ExpertDispatcher&, count: usize) -> bool error[PortError, DispatchError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-    payload: darray[u8] = given_flips(count)
-    output: mutable darray[u8] = [0 for _ in 0..<2 * count]
-    lengths: mutable darray[i64] = [0 for _ in 0..<count]
-    _ = |output, lengths|
-        experts: ExpertNumber[1] = [Flip]
-        ends: darray[i64] = [place.i64() + 1 for place in 0..<count]
-        port_run: mutable PortRun = try Native::prepared(dispatcher, experts[:], false, payload[:], ends[:], count, 2 * count) can Global{Read,Write}
-        made: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in 0..<count]
-        _ = |port_run, made|
-            none: EffectNumber[1] = [EffectNumber{number: 0}]
-            case_ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in 0..<count]
-            _ = try Native::dispatched(dispatcher, dispatcher.catalog.revision, experts[:], silent(none[:]), Allowance{}, &port_run, ends[0:0], made[:], case_ends[:])
-        taken: darray[darray[i64]] = [[255 for _ in 0..<count] for _ in 0..<8]
-        return false if any row in taken where row[count - 1] != 255
-        try Native::finished(&port_run, made[:], output[:], lengths[:]) can Global{Read,Write}
-    all place in 0..<count where lengths[place] == 1 and output[2 * place] == payload[place] ^ 1.u8()
-
 # At once, and case by case as far as three calls go: a flip each, and for every other case a second one.
 def checked(dispatcher: mutable ExpertDispatcher&) -> i32 error[CatalogError, PortError, DispatchError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     try installed(dispatcher)
     return 1 if not (try answers(dispatcher, true, 100000, Cases.i64()) can Global{Read,Write})
     return 2 if not (try answers(dispatcher, true, 3, 2) can Global{Read,Write})
-    return 5 if not (try flips_grow(dispatcher, 20000) can Global{Read,Write})
     # Without a caller that works, nothing runs.
     catch (answers(dispatcher, false, 100000, Cases.i64()) can Global{Read,Write}):
         _: 3

@@ -35,7 +35,7 @@ from nca.optimize import slot_calls
 from nca.planner import Apply, Given, Map, Plan, output_type
 from nca.router import outcome_flags
 from nca.runtime import Invocation, Resolver, RiskLedger, execute
-from nca.stats import clopper_pearson_upper, poisson_binomial_upper_bound
+from nca.stats import clopper_pearson_upper
 from nca.workspace import Workspace
 from nca.evidence.risk import RiskProgram as RiskProgram, audit_levels
 from nca.evidence.attestations import (
@@ -52,9 +52,6 @@ from nca.evidence.attestations import (
     exact as exact,
     _attested_exact as _attested_exact,
 )
-
-
-_STATS = native.load("stats")
 
 
 @dataclass(frozen=True)
@@ -391,16 +388,8 @@ def audit(reports: Sequence[float], failures: Sequence[bool], independent: bool 
         raise ValueError("an audit needs one failure flag per report")
     if any(not 0.0 <= r <= 1.0 for r in reports):
         raise ValueError("reports must be probabilities")
-    if _STATS is not None:
-        found = _STATS.evidence_audit(array("d", reports), outcome_flags(failures), independent)
-        return Audit(len(reports), found["reported"], found["failures"], found["chance"])
-    failed = sum(bool(f) for f in failures)
-    reported = float(sum(reports))
-    if independent:
-        p_value = poisson_binomial_upper_bound(failed, list(reports))
-    else:
-        p_value = 1.0 if failed == 0 else min(1.0, reported / failed)
-    return Audit(len(reports), reported, failed, p_value)
+    found = native.required("stats").evidence_audit(array("d", reports), outcome_flags(failures), independent)
+    return Audit(len(reports), found["reported"], found["failures"], found["chance"])
 
 
 def recalibrate(rung: Any, values: Sequence[Any], labels: Sequence[int], subject: Ref,

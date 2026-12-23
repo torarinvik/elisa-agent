@@ -38,8 +38,8 @@ def compile_object(source: str, directory: Path) -> Path:
 
 PLANNERS = ("branching", "horizon", "adaptive", "rolling_prefix", "goal_model")
 # Stage0 cannot parse the sources that these include, or prove the invariants they state.
-STAGE1_PLANNERS = ("causal", "delayed_feedback", "dispatching", "planning", "policy_versions", "repairs", "routes",
-                   "selective")
+STAGE1_PLANNERS = ("causal", "combined_experts", "delayed_feedback", "dispatching", "planning", "policy_versions",
+                   "repairs", "routes", "selective")
 
 
 @pytest.mark.parametrize(("stage", "source"), [*((stage, source) for stage in (0, 1) for source in PLANNERS),
@@ -520,13 +520,14 @@ def port_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return target
 
 
-def test_program_works_beside_library(port_library: Path) -> None:
+@pytest.mark.parametrize("source", ["library_work", "dispatched_values"])
+def test_program_runs_experts_of_a_library(source: str, port_library: Path) -> None:
     runtime = os.environ.get("ELISA_RUNTIME_OBJ")
     if not runtime:
         pytest.skip("set ELISA_RUNTIME_OBJ to link the standalone test")
     directory = port_library.parent
-    program = directory / "library_work"
-    subprocess.run(["cc", compile_object("library_work", directory), runtime, "-ldl", "-lm", "-o", program],
+    program = directory / source
+    subprocess.run(["cc", compile_object(source, directory), runtime, "-ldl", "-lm", "-o", program],
                    check=True, timeout=10)
     subprocess.run([program], cwd=directory, check=True, timeout=5)
 

@@ -115,12 +115,20 @@ def checked(path: cstr) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocat
         try ChannelStores::advanced(&store, channels[:], kept[:], entries[:])
     0 if ChannelStores::steps(&after) == ChannelStores::steps(&store) + 1 else 34
 
+# An old store is refused as what it is, and not as a damaged file.
+def refused(path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    catch ChannelStores::opened(path, Identity):
+        _: 41
+        error reason: 0 if reason == StoreError.EarlierFormat else 42
+
 def started(arguments: mutable cstr&&, count: i64) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     path: cstr = arguments[1].cast[cstr]
     return try used(path) can Global{Read,Write} if count == 2
     if arguments[2].cast[cstr][0] == 'w':
         try written(path)
         0
+    elif arguments[2].cast[cstr][0] == 'e':
+        refused(path)
     else:
         try checked(path) can Global{Read,Write}
 

@@ -3,11 +3,12 @@
 # A library opens on its first use and stays open, so a sustained workload pays for
 # opening it once rather than in every call. A call may use any number of libraries.
 # When it ends, the least recently used close until at most `limit` stay open, so no
-# library closes while a call still holds it. The limit starts at nought, which closes
-# every library at the end of the call that opened it. The table lives as long as the
-# process and keeps its own copy of each path, so a caller may free a path once its call
-# returns. Calls reach it only while they hold the interpreter lock: no entry that opens
-# libraries releases the lock.
+# library closes while a call still holds it. A limit of nought closes every library at the
+# end of the call that opened it. Each opening leaves some memory with the system's loader,
+# so a program that runs for long keeps at least the libraries that its calls use. The table
+# lives as long as the process and keeps its own copy of each path, so a caller may free a
+# path once its call returns. Calls reach it only while they hold the interpreter lock: no
+# entry that opens libraries releases the lock.
 module ResidentLibraries:
     private:
         struct Table:
@@ -17,11 +18,12 @@ module ResidentLibraries:
             handles: mutable darray[u64]
             # The call each library was last used in, so the least recently used close first.
             used: mutable darray[i64]
-            # The calls ended so far, and the most libraries kept open after a call.
+            # The calls ended so far.
             calls: mutable i64
-            limit: mutable i64
 
         global mutable table: Table = zeroed
+        # The most libraries kept open after a call.
+        global mutable limit: i64 = 64
 
         # Where the path of the library in `slot` starts in `table.names`.
         def start_of(slot: usize) -> i64 can[Abort.Panic, Global.Read]:
@@ -57,7 +59,7 @@ module ResidentLibraries:
                     end: i64 = table.ends[slot]
                     assert 0 <= start and start <= end and end.usize() <= table.names.count
                     slot_removed(slot, path_removed(start, end))
-                close_library(handle.usize().cast[void&] can Unsafe.PointerCast) == 0
+                close_library(handle.usize().cast[void&] can Unsafe.PointerCast)
 
         # Remove the bytes from `start` to `end` from the paths, moving the later ones down, and
         # give how many were removed.
@@ -92,7 +94,7 @@ module ResidentLibraries:
                 if slot >= 0:
                     table.used[slot] <- table.calls
                     table.handles[slot].usize().cast[void&] can Unsafe.PointerCast
-                elif open_library(path, 2) is handle:
+                elif open_library(path) is handle:
                     table.names.extend(name[:])
                     table.ends.push(table.names.count.i64())
                     table.handles.push((handle.cast[usize] can Unsafe.PointerCast).u64())
@@ -106,16 +108,16 @@ module ResidentLibraries:
         def settled() -> bool can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
             can Global{Read,Write}:
                 closed: bool = for _ in 0..<table.handles.count |closed: mutable bool = true| -> closed:
-                    break if table.handles.count.i64() <= table.limit
+                    break if table.handles.count.i64() <= limit
                     closed <- evicted(least_recent()) and closed
                 table.calls <- table.calls + 1
                 closed
 
-        # Keep at most `limit` libraries open between calls, closing the least recently used now.
-        def kept(limit: i64) -> bool can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
-            requires limit >= 0
+        # Keep at most `most` libraries open between calls, closing the least recently used now.
+        def kept(most: i64) -> bool can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
+            requires most >= 0
             can Global{Read,Write}:
-                table.limit <- limit
+                limit <- most
                 settled()
 
         # How many libraries are open now.

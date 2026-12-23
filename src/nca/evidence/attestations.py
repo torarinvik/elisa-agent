@@ -5,7 +5,7 @@ from collections.abc import Collection, Sequence
 from typing import Any, TypeGuard
 
 from nca.cache import Checks, value_digest
-from nca.native import load
+from nca.native import required
 from nca.objects import Attestation, Json, Ref, Store
 from nca.evidence.trust import Trust
 
@@ -47,19 +47,16 @@ def valid_record_evidence(records: tuple[object, ...], bits: str, expected: obje
         return False
     if not isinstance(expected, str) or not bits.isascii() or not expected.isascii():
         return False
-    kernel = load("indexed_pages")
-    if kernel is not None:
-        if all(type(ref) is str for ref in records):
-            return bool(kernel.valid_text_evidence(records, bits.encode("ascii"), expected.encode("ascii")))
-        # Match value_digest, including custom encodings on str subclasses.
-        encoded = []
-        for ref in records:
-            if not isinstance(ref, str):
-                return False
-            encoded.append(ref.encode())
-        return bool(kernel.valid_text_evidence(encoded, bits.encode("ascii"), expected.encode("ascii")))
-    return (all(isinstance(ref, str) for ref in records)
-            and all(bit in "01" for bit in bits) and benchmark(records) == expected)
+    kernel = required("indexed_pages")
+    if all(type(ref) is str for ref in records):
+        return bool(kernel.valid_text_evidence(records, bits.encode("ascii"), expected.encode("ascii")))
+    # Match value_digest, including custom encodings on str subclasses.
+    encoded = []
+    for ref in records:
+        if not isinstance(ref, str):
+            return False
+        encoded.append(ref.encode())
+    return bool(kernel.valid_text_evidence(encoded, bits.encode("ascii"), expected.encode("ascii")))
 
 
 def evaluation(identity: str, bench: Ref, outcomes: Sequence[bool],

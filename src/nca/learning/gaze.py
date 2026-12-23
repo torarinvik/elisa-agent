@@ -47,7 +47,6 @@ from functools import cached_property
 from itertools import product
 from math import prod
 from random import Random
-from typing import Any
 
 from nca import native
 
@@ -100,18 +99,12 @@ class Gaze:
     was before the frame.
     """
 
-    def __new__(cls, *arguments: Any, **options: Any) -> Any:
-        if native.load("gaze") is None:
-            from nca.learning.references.gaze import Gaze as Reference
-            return Reference(*arguments, **options)
-        return super().__new__(cls)
-
     def __init__(self, shape: Sequence[int], budget: int, *, reach: int, idle: float = 0.1,
                  seed: int | str = 0) -> None:
         if budget < 0 or reach < 1 or not shape or any(side < 1 for side in shape) or not 0 <= idle <= 1:
             raise ValueError("a budget is non-negative, a reach and the sides of a scene positive, a share within one")
         self.shape, self.budget, self.reach, self.idle = tuple(shape), budget, reach, idle
-        self._native = native.load("gaze")
+        self._native = native.required("gaze")
         order = list(range(prod(shape)))
         Random(f"gaze:{seed}").shuffle(order)
         positions = list(product(*map(range, shape)))

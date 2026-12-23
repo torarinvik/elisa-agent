@@ -83,6 +83,7 @@ extend Native:
             values.bounds.push(used(values) + reply.length)
             ValueNumber{number: value_count(values) - 1}
 
+        # Takes the whole run: what grows behind a part of it would belong to whoever installs the handler, and end with that.
         handler static PortHost(ports: PortTable&, port_run: mutable PortRun&) for ExpertHost:
             def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
                 asked_library(ports, port_run, expert, cases, answers)

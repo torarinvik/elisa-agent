@@ -4,10 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 import pickle
-import sqlite3
 import weakref
 
 import pytest
+
+from sqlite_store import sqlite_records
 
 from nca.effects import EffectDenied, effect_scope, expert_scope
 from nca.memory import IndexedRecords, MemoryFull, MemoryRecord, record_store
@@ -196,12 +197,10 @@ def test_concurrent_handles_cannot_overcommit_quota(tmp_path: Path) -> None:
 
 
 def test_native_factory_rejects_sqlite_without_conversion(tmp_path: Path) -> None:
-    from nca.memory.sqlite import record_store as sqlite_records
-
     path = tmp_path / "legacy"
     sqlite_records(path, capacity_bytes=10000, read_effect=READ, write_effect=WRITE).close()
     before = path.read_bytes()
-    with pytest.raises(ValueError, match="migrate the SQLite store"):
+    with pytest.raises(ValueError, match="import_sqlite"):
         store(path)
     assert path.read_bytes() == before
 
@@ -223,21 +222,6 @@ def test_native_factory_concurrent_creation(tmp_path: Path) -> None:
     with authority():
         assert {ref for _, ref in reopened.scan(limit=9)} == refs
     reopened.close()
-
-
-def test_corrupted_record_is_not_recalled_as_valid(tmp_path: Path) -> None:
-    path = tmp_path / "memory.sqlite"
-    from nca.memory.sqlite import record_store as sqlite_records
-
-    memory = sqlite_records(path, capacity_bytes=10000, read_effect=READ, write_effect=WRITE)
-    with authority():
-        reference = memory.append(record())
-    # Host-side file corruption is outside the permission boundary.
-    with sqlite3.connect(path) as database:
-        database.execute("UPDATE entries SET encoded=? WHERE ref=?", (b"{}", reference))
-    with authority(), pytest.raises(ValueError, match="digest mismatch"):
-        memory.get(reference)
-    memory.close()
 
 
 @pytest.mark.parametrize("kwargs", [

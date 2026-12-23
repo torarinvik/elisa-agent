@@ -28,6 +28,7 @@ def test_store_error_translation_covers_native_variants(store: IndexedStore) -> 
         "Storage": OSError, "Uncertain": UncertainCommit, "Exhausted": BufferError,
         "Capacity": MemoryFull, "RetainedParent": ValueError, "MissingParent": ValueError,
         "DigestMismatch": ValueError, "SupersessionType": ValueError, "Refused": ValueError, "Unreadable": ValueError,
+        "EarlierFormat": ValueError, "NeedsCursor": ValueError,
     }
     assert set(store._kernel.RootError.variants) == set(expected)
     for variant, exception in expected.items():
@@ -901,7 +902,7 @@ def test_indexed_memory_without_sqlite_modules(store: IndexedStore, tmp_path: Pa
     store.create_channels(1, 1, capacity_bytes=4096)
     subprocess.run([sys.executable, "-c", """
 import sys
-sys.modules["sqlite3"] = sys.modules["_sqlite3"] = sys.modules["nca.native.page_journal"] = None
+sys.modules["sqlite3"] = sys.modules["_sqlite3"] = sys.modules["nca.native.old_stores"] = None
 
 from nca.effects import expert_scope
 from nca.memory import Codec, IndexedStore, MemoryRecord, MemoryStore, Store, WorkingMemory, record_store

@@ -1,0 +1,32 @@
+"""Keeping and reading graphs of learned parts (THEORY §36.11, §36.34, §36.55), for a Python caller."""
+include "./learning/python_graphs.elisa.inc"
+
+# Keeps what some roots are made of and they themselves, and adds what the roots were kept as to `given`. `caller` is as
+# `GraphHeld` says. `nodes`, `numbers` and `kept` are a list and two dictionaries, empty, that hold what was met.
+def keep_graph(caller: py::Object, roots: py::Object, nodes: py::Object, numbers: py::Object, kept: py::Object, given: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    found: darray[i64] = try PythonGraphs::all_numbers(roots, nodes, numbers)
+    can GraphLinks with AskedLinks(caller, nodes, numbers):
+        can GraphKeeper with AskedKeeper(caller, nodes, numbers, kept):
+            catch GraphWalks::keep(found[:]):
+                _: try PythonGraphs::add_kept(kept, found[:], given)
+                error reason:
+                    raise NumberingError.Raised if reason == GraphError.Stopped
+                    try PythonRefusals::refuse(try PythonValues::item(caller, GraphHeld.Cycle.i64().isize()))
+                    raise NumberingError.Raised
+
+# Adds the nodes of a tree to `rows` as they are stored. `caller` is as `TreeHeld` says.
+def write_tree(caller: py::Object, root: py::Object, nodes: py::Object, numbers: py::Object, rows: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    raise NumberingError.Raised if PyList_Append(nodes, root) != 0
+    can GraphLinks with TreeLinks(nodes, numbers):
+        catch TreeTables::of(0):
+            table: try PythonTrees::write(caller, &table, nodes, rows)
+            error reason:
+                raise NumberingError.Raised if reason == GraphError.Stopped
+                try PythonRefusals::refuse(try PythonValues::item(caller, TreeHeld.Shared.i64().isize()))
+                raise NumberingError.Raised
+
+export pymodule graphs:
+    fn keep_graph
+    fn write_tree
+    fn read_tree = PythonTrees::read
+    fn chosen_exports = PythonGraphs::exports

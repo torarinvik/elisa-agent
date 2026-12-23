@@ -8,11 +8,10 @@ from functools import partial
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Literal, NamedTuple
 
-from nca.memory import Codec, PageFrame, PageJournal, WorkingMemory, replay_reads
+from nca.memory import Codec, WorkingMemory, replay_reads
 from nca.memory import Store as SharedStore
-from nca.memory.store import Store
 
 CHANNELS = ("events", "notes", "observations")
 WINDOW = 65
@@ -21,6 +20,14 @@ HISTORY_STEPS = 32_768
 # Enough fresh batches for the CPU gate's warmup, checks and default samples.
 BATCHES = 320
 CAPACITY = len(CHANNELS) * WINDOW * 130
+
+
+class PageFrame(NamedTuple):
+    """One step's pages (channel, address, bytes, key) and how far back each channel keeps its own."""
+
+    clock: int
+    rows: list[tuple[str, int, bytes, bytes]]
+    expire: dict[str, int]
 
 
 def fixture(start: int) -> list[PageFrame]:
@@ -48,99 +55,19 @@ def pack(frames: list[PageFrame]) -> tuple[array[int], array[int], array[int], b
     return clocks, changes, pages, bytes(payload)
 
 
-def encoded() -> Callable[[], int]:
-    """Write batches supplied as packed channel, frame, page and payload buffers."""
-    directory = TemporaryDirectory()
-    path = Path(directory.name) / "memory.sqlite"
-    Store(path, capacity_bytes=CAPACITY).close()
-    journal = PageJournal(path)
-    inputs = iter([pack(fixture(1 + batch * BATCH)) for batch in range(BATCHES)])
-
-    def run() -> int:
-        # Keep the store alive for all samples in the same process.
-        frames, changes, pages, payload = next(inputs)
-        if journal.write_encoded(CHANNELS, frames, changes, pages, payload) != frames[-2]:
-            raise RuntimeError(f"wrong committed clock in {directory.name}")
-        return BATCH
-
-    return run
-
-
-def labeled() -> Callable[[], int]:
-    """Write the same history, including recurring conversion from Python frames."""
-    directory = TemporaryDirectory()
-    path = Path(directory.name) / "memory.sqlite"
-    Store(path, capacity_bytes=CAPACITY).close()
-    journal = PageJournal(path)
-    inputs = iter([fixture(1 + batch * BATCH) for batch in range(BATCHES)])
-
-    def run() -> int:
-        frames = next(inputs)
-        if journal.write(frames) != frames[-1].clock:
-            raise RuntimeError(f"wrong committed clock in {directory.name}")
-        return BATCH
-
-    return run
-
-
-def encoded_reads() -> Callable[[], int]:
-    """Read mixed point and range requests from a single durable snapshot."""
-    directory = TemporaryDirectory()
-    path = Path(directory.name) / "memory.sqlite"
-    store = Store(path, capacity_bytes=2_000_000)
-    try:
-        store.write([(name, address, bytes([address % 256]) * 128, None)
-                     for name in CHANNELS for address in range(3072)], 3072)
-        rng = Random(1904)
-        requests = [(rng.randrange(len(CHANNELS)), first, first + rng.choice((0, 0, 1, 3, 8)))
-                    for first in rng.choices(range(-10, 3090), k=8192)]
-        expected_rows = array("q")
-        expected_bytes = bytearray()
-        for index, (name, first, last) in enumerate(requests):
-            for address, encoded in store.read(CHANNELS[name], first, last):
-                expected_bytes.extend(encoded)
-                expected_rows.extend((index, address, len(expected_bytes)))
-    finally:
-        store.close()
-    journal = PageJournal(path)
-    ranges = array("q", (cell for request in requests for cell in request))
-    rows = array("q", [-1]) * len(expected_rows)
-    payload = bytearray(len(expected_bytes))
-    expected = {"clock": 3072, "rows": len(rows) // 3, "bytes": len(payload)}
-    assert journal.read_into(CHANNELS, ranges, rows, payload) == expected
-    assert rows == expected_rows and payload == expected_bytes
-    count = len(requests)
-
-    def run() -> int:
-        if journal.read_into(CHANNELS, ranges, rows, payload) != expected:
-            raise RuntimeError(f"snapshot counts changed in {directory.name}")
-        return count
-
-    return run
-
-
 def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
-                working: bool = False, indexed: bool = False, shared: bool = False,
+                working: bool = False, shared: bool = False,
                 replay: Literal["separate", "fused"] | None = None) -> Callable[[], int]:
     directory = TemporaryDirectory()
-    path = Path(directory.name) / "memory.sqlite"
     pages = [bytes([address % 256]) * (32 + address % 5 * 24) for address in range(768)]
-    if indexed:
-        from nca.memory import ChannelState, IndexedStore
+    from nca.memory import ChannelState, IndexedStore
 
-        client = IndexedStore(Path(directory.name) / "points")
-        initial = client.create_channels(1, 1, capacity_bytes=1_000_000)
-        receipt = client.write_frame(initial, 2, 767, [
-            dict(name=name.encode(), writes=[dict(address=i, bytes=data, key=b"") for i, data in enumerate(pages)])
-            for name in CHANNELS])
-        states: list[ChannelState] = [dict(retention=768, pending=False, encoded=b"") for _ in CHANNELS]
-    else:
-        store = Store(path, capacity_bytes=1_000_000)
-        try:
-            store.write([(name, address, page, None) for name in CHANNELS
-                         for address, page in enumerate(pages)], 767)
-        finally:
-            store.close()
+    client = IndexedStore(Path(directory.name) / "points")
+    initial = client.create_channels(1, 1, capacity_bytes=1_000_000)
+    receipt = client.write_frame(initial, 2, 767, [
+        dict(name=name.encode(), writes=[dict(address=i, bytes=data, key=b"") for i, data in enumerate(pages)])
+        for name in CHANNELS])
+    states: list[ChannelState] = [dict(retention=768, pending=False, encoded=b"") for _ in CHANNELS]
     rng = Random(1904)
     count = 24_576
     requests = [(rng.randrange(len(CHANNELS)), rng.randrange(32) if rng.random() < .88 else rng.randrange(768))
@@ -153,15 +80,13 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
     rows = array("q", [0]) * len(expected_rows)
     payload = bytearray(len(expected_payload))
     expected = {"clock": 767, "rows": count, "bytes": len(payload), "hits": count - fetches, "fetches": fetches}
-    if not indexed:
-        journal = PageJournal(path)
     memory = None
     if working:
-        backend: IndexedStore | SharedStore | Store
+        backend: IndexedStore | SharedStore
         if shared:
             backend = SharedStore(Path(directory.name) / "points", capacity_bytes=1_000_000)
         else:
-            backend = client if indexed else Store(path, capacity_bytes=1_000_000)
+            backend = client
         memory = WorkingMemory(dict.fromkeys(CHANNELS, 768),
                                store=backend, resident_bytes=resident_bytes,
                                codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
@@ -174,11 +99,8 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
             result, report = client.read_and_replay_into(
                 receipt, CHANNELS, states, points, rows, payload, (resident_bytes, 0),
                 resident_bytes=resident_bytes, resident_entries=resident_entries)
-        elif indexed and memory is None:
-            result = client.read_working_into(receipt, CHANNELS, states, points, rows, payload,
-                                              resident_bytes=resident_bytes, resident_entries=resident_entries)
         elif memory is None:
-            result = journal.read_cached_into(CHANNELS, points, rows, payload,
+            result = client.read_working_into(receipt, CHANNELS, states, points, rows, payload,
                                               resident_bytes=resident_bytes, resident_entries=resident_entries)
         else:
             result = memory.read_encoded_into(points, rows, payload, resident_entries=resident_entries)
@@ -199,40 +121,25 @@ def point_reads(resident_bytes: int, resident_entries: int, fetches: int, *,
 
 def channel_points() -> Callable[[], int]:
     """Replay the working-memory trace through the indexed snapshot reader."""
-    return point_reads(16_384, 768, 2_837, indexed=True)
+    return point_reads(16_384, 768, 2_837)
 
 
 def replayed_points() -> Callable[[], int]:
     """Read one indexed snapshot and immediately compare two residency budgets."""
-    return point_reads(16_384, 768, 2_837, indexed=True, replay="separate")
+    return point_reads(16_384, 768, 2_837, replay="separate")
 
 
 def fused_points() -> Callable[[], int]:
     """Compare the same two policies inside the receipt-checked read."""
-    return point_reads(16_384, 768, 2_837, indexed=True, replay="fused")
+    return point_reads(16_384, 768, 2_837, replay="fused")
 
 
 def indexed_working_replay() -> Callable[[], int]:
-    return point_reads(16_384, 768, 2_837, indexed=True, working=True, replay="fused")
+    return point_reads(16_384, 768, 2_837, working=True, replay="fused")
 
 
 def shared_working_replay() -> Callable[[], int]:
-    return point_reads(16_384, 768, 2_837, indexed=True, working=True, shared=True, replay="fused")
-
-
-def cached_points() -> Callable[[], int]:
-    """Replay hot and cold addresses at the reference LRU's 16 KiB budget."""
-    return point_reads(16_384, 768, 2_837)
-
-
-def uncached_points() -> Callable[[], int]:
-    """Replay the same native point trace while bypassing residency."""
-    return point_reads(0, 0, 24_576)
-
-
-def working_points() -> Callable[[], int]:
-    """Read through the live memory's retention policy and snapshot clock."""
-    return point_reads(16_384, 768, 2_837, working=True)
+    return point_reads(16_384, 768, 2_837, working=True, shared=True, replay="fused")
 
 
 def encode(value: object) -> bytes:
@@ -241,34 +148,32 @@ def encode(value: object) -> bytes:
 
 
 def indexed_working_points() -> Callable[[], int]:
-    return point_reads(16_384, 768, 2_837, indexed=True, working=True)
+    return point_reads(16_384, 768, 2_837, working=True)
 
 
 def indexed_working_steps() -> tuple[Callable[[], int], Callable[[], None]]:
-    return working_steps(indexed=True)
+    return working_steps()
 
 
 def shared_working_points() -> Callable[[], int]:
-    return point_reads(16_384, 768, 2_837, indexed=True, working=True, shared=True)
+    return point_reads(16_384, 768, 2_837, working=True, shared=True)
 
 
 def shared_working_steps() -> tuple[Callable[[], int], Callable[[], None]]:
     return working_steps(shared=True)
 
 
-def working_steps(*, indexed: bool = False, shared: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
+def working_steps(*, shared: bool = False) -> tuple[Callable[[], int], Callable[[], None]]:
     """Advance live working memory with three encoded channels per step."""
     directory = TemporaryDirectory()
     from nca.memory import IndexedStore
 
-    store: IndexedStore | Store | SharedStore
+    store: IndexedStore | SharedStore
     if shared:
         store = SharedStore(Path(directory.name) / "steps", capacity_bytes=CAPACITY)
-    elif indexed:
+    else:
         store = IndexedStore(Path(directory.name) / "steps")
         store.create_channels(1, 1, capacity_bytes=CAPACITY)
-    else:
-        store = Store(Path(directory.name) / "memory.sqlite", capacity_bytes=CAPACITY)
     memory = WorkingMemory(dict.fromkeys(CHANNELS, WINDOW), store=store, resident_bytes=0,
                            codecs=dict.fromkeys(CHANNELS, Codec(encode, bytes)))
     sizes = array("q", [128, 2]) * (BATCH * len(CHANNELS))
@@ -341,28 +246,6 @@ def shared_long_history() -> tuple[Callable[[], int], Callable[[], None]]:
             reader.close()
 
     return run, check
-
-
-def long_history() -> Callable[[], int]:
-    """Measure one long packed sequence with a fixed 3 KiB retained history."""
-    directory = TemporaryDirectory()
-    path = Path(directory.name) / "memory.sqlite"
-    store = Store(path, capacity_bytes=4096)
-    journal = PageJournal(path)
-    count = HISTORY_STEPS
-    limits = array("q", [WINDOW]) * len(CHANNELS)
-    sizes, payload = _history_inputs()
-    clock = 0
-
-    def run() -> int:
-        nonlocal clock
-        result = journal.advance_encoded(clock, CHANNELS, limits, sizes, payload)
-        if result != clock + count or store.usage() != (3072, 4096):
-            raise RuntimeError(f"unexpected retained history in {directory.name}")
-        clock = result
-        return count
-
-    return run
 
 
 def indexed_points() -> tuple[Callable[[], int], Callable[[], None]]:

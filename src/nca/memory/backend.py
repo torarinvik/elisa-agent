@@ -59,7 +59,7 @@ class MemoryBackend(Protocol):
         Positions start above zero. Later commits receive higher positions;
         deleting records never permits their positions to be reused, including
         after reopening an empty store. Duplicate appends do not move a cursor.
-        Nonnegative after/limit arguments follow the SQLite backend contract.
+        after and limit are nonnegative integers.
         """
         ...
 
