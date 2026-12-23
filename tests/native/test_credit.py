@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import gc
 import random
+import sys
 from collections.abc import Callable, Hashable, Iterable
 from typing import Any
 
 import pytest
+from repeated import growth
 
 from nca import native
 from nca.learning.exchange import Proposed
@@ -121,6 +123,22 @@ def test_a_failing_proposal_teaches_nothing_and_settings_that_leave_no_belief_ar
     for wrong in ({"weight": 0.0}, {"trust": 0.0}, {"trust": (1.0, -1.0)}, {"rounds": -1}, {"hold": 0.0, "parts": lambda way: ()}):
         with pytest.raises(ValueError, match="must be positive"):
             Proposed(propose, lambda way: .5, **wrong)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="reads the process's memory")
+def test_learning_and_taking_again_and_again_keep_no_memory() -> None:
+    peers = """
+from nca.learning.exchange import Proposed
+def peer():
+    learner = Proposed(lambda place, met: [(("way", way), met * way % 7, way % 3) for way in range(20)], lambda way: .5,
+                       wider=lambda place: [place[:1]] if len(place) > 1 else [], trust=(3., .1, 100.))
+    learner.learn([((case % 3, case % 20), case, 2 * case % 7) for case in range(200)])
+    return learner
+one, other = peer(), peer()
+table = other.table()
+"""
+    assert growth(peers, "one.take(*table)", 100, 1500) < .1
+    assert growth(peers, "one.learn([])", 100, 1500) < .1
 
 
 def test_the_values_met_are_released() -> None:

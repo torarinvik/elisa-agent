@@ -1,9 +1,7 @@
 """Native teaching by takeover against its Python reference, with everything it asks its caller compared."""
 
-import gc
 import pickle
 import random
-import resource
 import sys
 from collections import Counter
 from collections.abc import Hashable, Iterator, Sequence
@@ -11,6 +9,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
+from repeated import growth
 
 from nca import native
 from nca.learning.apprentice import Apprentice
@@ -222,16 +221,21 @@ def test_none_is_bad_where_a_judging_teacher_refuses_it() -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="reads the process's memory")
 def test_teaching_again_and_again_keeps_no_memory() -> None:
-    def used() -> int:
-        gc.collect()
-        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-
-    def lessons(times: int) -> None:
-        for seed in range(times):
-            shown = [(tuple([(seed + step) % 3 for step in range(200)]), tuple(["left", "right"] * 100))]
-            merge_states(shown)
-        trained(times, times)
-    lessons(300)
-    before = used()
-    lessons(600)
-    assert used() - before < (32 << 20 if sys.platform == "darwin" else 32 << 10)
+    merging = """
+from nca.learning.takeover import merge_states
+shown = [(tuple([(seed + step) % 3 for step in range(200)]), ("left", "right") * 100) for seed in range(3)]
+"""
+    assert growth(merging, "merge_states(shown)", 100, 1000) < .1
+    teaching = """
+from nca.learning.takeover import teach
+class Steps:
+    left = 12
+    def observation(self):
+        self.left -= 1
+        return self.left % 3 if self.left else None
+    def act(self, action):
+        pass
+def lesson():
+    teach(Steps, lambda seen: "go" if len(seen) % 3 else "stay", clean=20, max_episodes=40)
+"""
+    assert growth(teaching, "lesson()", 50, 500) < .1

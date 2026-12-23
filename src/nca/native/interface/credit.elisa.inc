@@ -69,11 +69,11 @@ module CreditInterface:
                 try read_cases(&cases, places, values, proposals, ends)
             try CreditLearning::learn(learner, &cases)
 
-        def taken(learner: mutable CreditLearner&, offered: OfferedCredit, values: view[i64], proposals: view[i64], ends: view[i64]) -> darray[i64] error[CreditError] can[Memory.Allocate, Abort.Panic]:
+        def taken(learner: mutable CreditLearner&, offered: OfferedCredit, values: view[i64], proposals: view[i64], ends: view[i64], refused: mutable view[i64]) -> i64 error[CreditError] can[Memory.Allocate, Abort.Panic]:
             cases: mutable CaseTable = Cases::empty()
             _ = |cases|
                 try read_cases(&cases, learner.cases.places[:], values, proposals, ends)
-            try Taking::take(learner, offered, &cases)
+            try Taking::take(learner, offered, &cases, refused)
 
         def written(learner: CreditLearner&, place: i64, proposals: view[i64]) -> i64 error[CreditError] can[Memory.Allocate, Abort.Panic]:
             raise CreditError.Malformed if proposals.len % 3 != 0
@@ -158,10 +158,10 @@ module CreditInterface:
 
         def take(handle: uintptr, seen: view[i64], counts: view[f64], places: view[i64], ways: view[i64], shares: view[f64], values: view[i64], proposals: view[i64], ends: view[i64], refused: mutable view[i64], count: mutable view[usize]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or refused.len != seen.len or count.len != 1
-            catch taken(learner_at(handle), OfferedCredit{places: seen, counts: counts, row_places: places, row_ways: ways, shares: shares}, values, proposals, ends):
+            catch taken(learner_at(handle), OfferedCredit{places: seen, counts: counts, row_places: places, row_ways: ways, shares: shares}, values, proposals, ends, refused):
                 left:
-                    count[0] <- left.count
-                    copied(left[:], refused)
+                    count[0] <- left.usize()
+                    Success
                 error _: Malformed
 
 export fn elisa_agent_credit_open(rule: ElisaAgentCreditRule&, trusts: view[f64], learner: mutable view[uintptr]) -> i32 = CreditInterface::open

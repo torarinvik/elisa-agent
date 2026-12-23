@@ -151,22 +151,31 @@ module Taking:
                 return false if NumberMaps::holds(&met, place)
                 NumberMaps::put(&met, place, 0)
 
+        # Whether more of the places with cases held failed standing alone than stood, on at least two different cases.
+        def fails(taking: TakingState&) -> bool:
+            2 * taking.failed > taking.judged and (count broke in taking.broken where broke) >= 2
+
+        def take_places(learner: mutable CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, cases: CaseTable&) -> void can[Memory.Allocate, Abort.Panic]:
+            begun(learner, taking, offered, cases)
+            for at, place in offered.places.enumerate() |learner, taking|:
+                taking.refused.push(place) if not try_place(learner, taking, offered, cases, at)
+
     public:
-        # Takes a peer's table in the order of its places and gives those left out. `cases` are the cases held, each with
-        # the ways proposed for it now.
-        def take(learner: mutable CreditLearner&, offered: OfferedCredit, cases: CaseTable&) -> darray[i64] error[CreditError] can[Memory.Allocate, Abort.Panic]:
-            raise CreditError.Malformed if Cases::count(cases) != Cases::count(&learner.cases) or not Cases::named(cases, &learner.names) or not fits(learner, &offered)
-            taking: mutable TakingState = TakingState{rows: Chains::empty(), refused: [], guessed: [], right: [], broken: [], alone: Believing::unmet(learner.beliefs.trust), written: Writing::empty(), journal: CreditJournal{entries: [], shares: [], counted: [], counts: []}, judged: 0, failed: 0}
-            _ = |learner, taking|
-                start: CreditMark = marked(learner, &taking.journal)
-                _ = |taking|
-                    begun(learner, &taking, &offered, cases)
-                for at, place in offered.places.enumerate() |learner, taking|:
-                    taking.refused.push(place) if not try_place(learner, &taking, &offered, cases, at)
-                if 2 * taking.failed > taking.judged and (count broke in taking.broken where broke) >= 2:
-                    undo(learner, &taking.journal, start)
-                    return offered.places.clone()
-            taking.refused[:].clone()
+        # Takes a peer's table in the order of its places, writes those left out to `refused` and gives how many they are.
+        # `cases` are the cases held, each with the ways proposed for it now.
+        def take(learner: mutable CreditLearner&, offered: OfferedCredit, cases: CaseTable&, refused: mutable view[i64]) -> i64 error[CreditError] can[Memory.Allocate, Abort.Panic]:
+            raise CreditError.Malformed if refused.len != offered.places.len or Cases::count(cases) != Cases::count(&learner.cases) or not Cases::named(cases, &learner.names) or not fits(learner, &offered)
+            # What is only needed for this table goes when it was taken, and not with the learner.
+            region taking_scope:
+                taking: mutable TakingState = TakingState{rows: Chains::empty(), refused: [], guessed: [], right: [], broken: [], alone: Believing::unmet(learner.beliefs.trust), written: Writing::empty(), journal: CreditJournal{entries: [], shares: [], counted: [], counts: []}, judged: 0, failed: 0}
+                _ = |learner, taking|
+                    start: CreditMark = marked(learner, &taking.journal)
+                    take_places(learner, &taking, &offered, cases)
+                    undo(learner, &taking.journal, start) if fails(&taking)
+                left: view[i64] = offered.places if fails(&taking) else taking.refused[:]
+                for at, place in left.enumerate() |refused|:
+                    refused[at] <- place
+                return left.len.i64()
 
         # What the learner believes, its own and what it was given, for a peer to take.
         def add_table(table: mutable CreditTable&, learner: CreditLearner&, own: bool, given: bool) -> void can[Memory.Allocate, Abort.Panic]:

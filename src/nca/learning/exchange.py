@@ -411,13 +411,14 @@ class Proposed(Generic[X]):
         for place in places:
             self._place(place)
         self._name(rows, 1)
-        refused = self._native.take_credit(
+        refused = array("q", bytes(8 * len(places)))
+        left = self._native.take_credit(
             self._learner, array("q", [self._places[place] for place in places]), array("d", [seen[place] for place in places]),
             array("q", [self._places[place] for place, _ in rows]), array("q", [self._ways[way] for _, way in rows]),
-            array("d", [credit[key] for key in rows]), proposed)
+            array("d", [credit[key] for key in rows]), proposed, refused)
         self._keep_names()
         names = list(self._places)
-        return tuple([names[place] for place in refused])
+        return tuple([names[place] for place in refused[:left]])
 
 
 def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | None = None,

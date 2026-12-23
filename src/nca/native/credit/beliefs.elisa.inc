@@ -81,8 +81,8 @@ module Votes:
             add_vote(&beliefs.votes, way, NumberMaps::found(&beliefs.votes.groups, Places::group(names, place), 0), share(beliefs, place, way) / cases)
 
         def vote_all(beliefs: mutable Beliefs&, names: CreditNames&, inner: view[bool]) -> void can[Memory.Allocate, Abort.Panic]:
-            has_voted: mutable darray[bool] = [false for _ in beliefs.votes.votes]
-            _ = |beliefs, has_voted|
+            region vote_scope:
+                has_voted: mutable darray[bool] = [false for _ in beliefs.votes.votes]
                 for at in 0..<beliefs.own.shares.count |beliefs, has_voted|:
                     vote(beliefs, names, beliefs.own.places[at], beliefs.own.ways[at], has_voted[:]) if inner[beliefs.own.places[at]]
                 for at in 0..<beliefs.given.shares.count |beliefs, has_voted|:
@@ -136,7 +136,7 @@ module Votes:
         def tally(beliefs: mutable Beliefs&, names: CreditNames&, parted: bool) -> void can[Memory.Allocate, Abort.Panic]:
             return if not beliefs.voting and not parted
             cleared(&beliefs.votes, names)
-            _ = |beliefs|
+            region tally_scope:
                 inner: darray[bool] =
                     met: mutable darray[bool] = [false for _ in names.wider.ends]
                     outer: mutable darray[bool] = [false for _ in names.wider.ends]

@@ -25,8 +25,8 @@ def proposed_cases(given: py::Object, propose: py::Object, places: py::Object, w
 def learn_cases(learner: mutable CreditLearner&, cases: ProposedCases&) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
     try CreditLearning::learn(learner, &cases.table)
 
-def take_credit(learner: mutable CreditLearner&, places: view[i64], counts: view[f64], row_places: view[i64], row_ways: view[i64], shares: view[f64], cases: ProposedCases&) -> darray[i64] error[CreditError] can[Memory.Allocate, Abort.Panic]:
-    try Taking::take(learner, OfferedCredit{places: places, counts: counts, row_places: row_places, row_ways: row_ways, shares: shares}, &cases.table)
+def take_credit(learner: mutable CreditLearner&, places: view[i64], counts: view[f64], row_places: view[i64], row_ways: view[i64], shares: view[f64], cases: ProposedCases&, refused: mutable view[i64]) -> i64 error[CreditError] can[Memory.Allocate, Abort.Panic]:
+    try Taking::take(learner, OfferedCredit{places: places, counts: counts, row_places: row_places, row_ways: row_ways, shares: shares}, &cases.table, refused)
 
 def credit_rows() -> CreditRows can[Memory.Allocate]:
     region memory(4096)
