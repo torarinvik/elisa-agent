@@ -81,7 +81,7 @@ def file_digest(path: Path) -> Ref:
     try:
         return "sha256:" + kernel.file_digest(library_path(path)).decode("ascii")
     except kernel.PackageError as error:
-        raise OSError(f"{path}: cannot be read") from error
+        raise (OSError if path.exists() else FileNotFoundError)(f"{path}: cannot be read") from error
 
 
 def _slots_data(slots: Sequence[Slot]) -> list[Json]:
