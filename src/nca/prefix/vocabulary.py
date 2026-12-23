@@ -66,15 +66,21 @@ class RankedVocabulary:
         return values
 
 
+def _ranks(readings: Sequence[Sequence[float]]) -> np.ndarray | None:
+    """The weights that order each reading's classes, if every reading keeps some apart from its probabilities."""
+    if not len(readings) or not all(isinstance(row, RankedReading) for row in readings):
+        return None
+    return np.asarray([row.weights for row in readings], dtype=np.float64)
+
+
 def most_likely(readings: Sequence[Sequence[float]], vocabulary: RankedVocabulary) -> list[str]:
     """Each reading's most probable symbol."""
     symbols = vocabulary.symbols
     native = getattr(_api._NATIVE, "row_argmax", None)
-    if len(readings) and all(isinstance(row, RankedReading) for row in readings):
-        if native is not None:
-            scores = np.asarray([row.weights for row in readings], dtype=np.float64)
-            return [symbols[i] for i in native(scores.reshape(-1), scores.shape[1])]
-        return [symbols[row.top()] for row in readings]
+    ranks = _ranks(readings)
+    if ranks is not None:
+        chosen = np.argmax(ranks, axis=1) if native is None else native(ranks.reshape(-1), ranks.shape[1])
+        return [symbols[i] for i in chosen]
     # A shared NumPy dtype must not round one row merely because another row
     # has a different dtype. Python float tuples and binary float arrays are
     # safe to convert together; other inputs retain per-row NumPy semantics.

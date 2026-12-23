@@ -7,10 +7,10 @@ from dataclasses import dataclass
 import math
 import numpy as np
 from nca import priors as _priors
-from nca.priors import ArityPrior, _base_normalizer, _evidence_prior
+from nca.priors import ArityPrior, _base_normalizer, _evidence_prior, _native_alphabet
 from nca.priors.arithmetic import (
     _PartitionArithmeticError, _add_evidence, _evidence_difference,
-    _partition_log_product, _within_score_error,
+    _native_refusal, _partition_log_product, _within_score_error,
 )
 
 
@@ -63,6 +63,8 @@ def select_prior(candidates: Sequence[Callable[[int], ArityPrior | None]],
             or np.any(np.isnan(base)) or np.any(base > 0)
             or not np.isclose(np.exp(base).sum(), 1.0, rtol=0, atol=1e-12)):
         raise ValueError("requires candidates and a normalized shared base vector")
+    if getattr(_priors._NATIVE, "open_selection", None) is not None:
+        return _select_natively(candidates, readings, base, alphabet, score_error, score_clip, alpha)
     scores = [0.0] * len(candidates)
     corrections = [0.0] * len(candidates)
     models: dict[tuple[int, int], tuple[ArityPrior, float | None] | None] = {}
@@ -73,12 +75,9 @@ def select_prior(candidates: Sequence[Callable[[int], ArityPrior | None]],
         if rows.ndim != 2 or rows.shape[1] != len(alphabet):
             raise ValueError("readings must be matrices over the shared alphabet")
         # Validate every observation even after some candidates become unavailable.
-        fast_validate = getattr(_priors._NATIVE, "normalized_rows_fast", None)
-        fast_valid = (fast_validate is not None
-                      and fast_validate(rows.reshape(-1), base))
-        if (not fast_valid and (np.any(np.isnan(rows)) or np.any(rows > 0)
+        if (np.any(np.isnan(rows)) or np.any(rows > 0)
                 or not np.allclose(np.exp(rows).sum(axis=1), 1.0, rtol=0, atol=1e-12)
-                or np.any(np.isneginf(base) & np.isfinite(rows)))):
+                or np.any(np.isneginf(base) & np.isfinite(rows))):
             raise ValueError("readings must be normalized and supported by the shared base")
         for i, provider in enumerate(candidates):
             if scores[i] == -math.inf:
@@ -151,3 +150,65 @@ def select_prior(candidates: Sequence[Callable[[int], ArityPrior | None]],
         i for i, score in enumerate(scores) if math.isfinite(score)
         and _within_score_error(scores[best], score, score_error)))
     return PriorSelection(chosen, tuple(scores), count, score_error, score_clip, alpha)
+
+
+def _select_natively(candidates: tuple[Callable[[int], ArityPrior | None], ...], readings: Iterable[np.ndarray],
+                     base: np.ndarray, alphabet: tuple[int, ...], score_error: float,
+                     score_clip: float | None, alpha: float | None) -> PriorSelection:
+    """``select_prior`` in one kernel, which asks for a candidate's prior once for each length of reading."""
+    native, count = _priors._NATIVE, len(candidates)
+    symbols = _native_alphabet(alphabet)
+    try:
+        selection = native.open_selection(base, symbols, count, score_error, score_clip or 0.0, alpha or 0.0)
+    except native.DecodingError as error:
+        raise _native_refusal(error, "selection") from None
+    for observation in readings:
+        # The kernel keeps its own copy of each reading, which providers cannot change.
+        rows = np.ascontiguousarray(observation, dtype=np.float64)
+        if rows.ndim != 2 or rows.shape[1] != len(alphabet):
+            raise ValueError("readings must be matrices over the shared alphabet")
+        length = len(rows)
+        try:
+            native.selection_observe(selection, rows.reshape(-1))
+        except native.DecodingError:
+            raise ValueError("readings must be normalized and supported by the shared base") from None
+        place = _advanced(selection, 0)
+        while place < count:
+            prior = candidates[place](length)
+            if prior is not None and prior.alphabet != alphabet:
+                raise ValueError("candidate alphabet must match the shared base")
+            _scored(selection, place, prior)
+            place = _advanced(selection, place + 1)
+    try:
+        found = native.selection_finish(selection)
+    except native.DecodingError as error:
+        raise _native_refusal(error, "selection", Overflow="derived score error overflow",
+                              Partition="summed evidence overflow or loses precision",
+                              NoMass="requires observations and at least one finite-evidence candidate") from None
+    return PriorSelection(found["index"], tuple(found["scores"]), found["count"], found["tolerance"], score_clip, alpha)
+
+
+def _advanced(selection: object, place: int) -> int:
+    """Score from candidate PLACE on, up to the first whose prior the kernel lacks."""
+    native = _priors._NATIVE
+    try:
+        return native.selection_advance(selection, place)
+    except native.DecodingError as error:
+        raise _score_refusal(error) from None
+
+
+def _scored(selection: object, place: int, prior: ArityPrior | None) -> None:
+    native = _priors._NATIVE
+    try:
+        if prior is None:
+            native.selection_without(selection, place)
+        else:
+            native.selection_score(selection, place, *prior._tables())
+    except native.DecodingError as error:
+        raise _score_refusal(error) from None
+
+
+def _score_refusal(error: RuntimeError) -> ValueError:
+    return _native_refusal(error, "summed evidence", Overflow="candidate evidence must be finite or negative infinity",
+                           Partition="summed evidence overflow or loses precision",
+                           NoMass="candidate prior has zero mass under the base")

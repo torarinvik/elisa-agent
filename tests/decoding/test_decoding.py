@@ -637,47 +637,6 @@ def test_banded_pass_matches_enumeration_with_arbitrary_bands(
                 assert (path, log_x) in accepted
 
 
-@pytest.mark.parametrize("alphabet", [(0, 1, 2), (0, 1, 3), (0, 3, 2**63 - 1)])
-def test_native_banded_pass_matches_reference(alphabet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(decoding._NATIVE, "banded_format", None) is None:
-        pytest.skip("native banded decoder is not built")
-    rng = np.random.default_rng(255)
-    for m in range(1, 13):
-        for _ in range(10):
-            rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=m))
-            centre = rng.integers(-m, m * 2 + 1, size=m + 1).tolist()
-            half = int(rng.integers(0, m * 2 + 1))
-            actual = decoding._banded_passes(rows, alphabet, centre, half)
-            with monkeypatch.context() as patch:
-                patch.setattr(decoding, "_NATIVE", None)
-                expected = decoding._banded_passes(rows, alphabet, centre, half)
-            assert (actual is None) == (expected is None)
-            if actual is not None and expected is not None:
-                assert actual[0] == pytest.approx(expected[0], abs=1e-12)
-                assert actual[1] == pytest.approx(expected[1], abs=1e-12)
-                assert actual[2] == expected[2]
-
-
-@pytest.mark.parametrize("alphabet", [(0, 1, 2), (2, 0, 1), (0, 1, 3)])
-def test_native_banded_pass_matches_sparse_ties(alphabet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(decoding._NATIVE, "banded_format", None) is None:
-        pytest.skip("native banded decoder is not built")
-    rng = np.random.default_rng(258)
-    for m in range(1, 10):
-        for _ in range(30):
-            rows = rng.choice([-np.inf, -1000.0, -3.0, -1.0, 0.0], size=(m, len(alphabet)))
-            centre = [1] * m + [0]
-            half = int(rng.integers(0, m + 2))
-            actual = decoding._banded_passes(rows, alphabet, centre, half)
-            with monkeypatch.context() as patch:
-                patch.setattr(decoding, "_NATIVE", None)
-                expected = decoding._banded_passes(rows, alphabet, centre, half)
-            assert (actual is None) == (expected is None)
-            if actual is not None and expected is not None:
-                np.testing.assert_allclose(actual[:2], expected[:2], rtol=0, atol=1e-10)
-                assert actual[2] == expected[2]
-
-
 def test_finite_band_tail_overflow_is_not_treated_as_absent_mass() -> None:
     with pytest.raises(ValueError, match="band tail arithmetic is not finite"):
         decoding._band_log_tail(-1e308, 2)
@@ -705,13 +664,9 @@ def test_band_tail_for_empty_input_is_zero() -> None:
     assert decoding.band_changes(np.empty((0, 3)), [], 1e-4) == (1, 0.0)
 
 
-@pytest.mark.parametrize("reference_only", [False, True])
-def test_full_band_cursor_does_not_rescan_tail(
-        reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+def test_full_band_cursor_does_not_rescan_tail(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = np.log(np.full((3, 3), 1 / 3))
-    cursor = decoding.CertifiedSplit(rows)
+    cursor = decoding.CertifiedSplitReference(rows)
     assert cursor.arity_bound * (cursor.changes - 1) >= cursor.cover_half
     expected = decoding.decode_reference(rows)
     assert expected is not None
@@ -728,11 +683,7 @@ def test_full_band_cursor_does_not_rescan_tail(
     assert cursor.climb_normalizer(1, updated) == pytest.approx(expected.log_z)
 
 
-@pytest.mark.parametrize("reference_only", [False, True])
-def test_banded_cursor_reuses_tail_summary_until_row_update(
-        reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    if reference_only:
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+def test_banded_cursor_reuses_tail_summary_until_row_update(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = np.log(np.tile([0.00001, 0.99998, 0.00001], (15, 1)))
     rows[-1] = np.log([0.99998, 0.00001, 0.00001])
     original = decoding._tail_mass_summary
@@ -744,22 +695,20 @@ def test_banded_cursor_reuses_tail_summary_until_row_update(
         return original(log_probs, reference)
 
     monkeypatch.setattr(decoding, "_tail_mass_summary", counted_summary)
-    cursor = decoding.CertifiedSplit(rows)
+    cursor = decoding.CertifiedSplitReference(rows)
     assert cursor.arity_bound * (cursor.changes - 1) < cursor.cover_half
-    initial_calls = 1 if cursor._tail_blocks is None else 0
-    assert calls == initial_calls
+    assert calls == 1
     assert cursor.normalizer() is not None
     assert cursor.normalizer() is not None
-    assert calls == initial_calls
+    assert calls == 1
     updated = np.log(np.array([0.00002, 0.99996, 0.00002]))
     rows[2] = updated
     upper = cursor.climb_normalizer(2, updated)
-    expected_calls = initial_calls + (1 if cursor._tail_blocks is None else 0)
-    assert upper is not None and calls == expected_calls
+    assert upper is not None and calls == 2
     exact = decoding.decode_reference(rows)
     assert exact is not None and upper >= exact.log_z - 1e-12
     assert cursor.normalizer() == pytest.approx(upper)
-    assert calls == expected_calls
+    assert calls == 2
 
 
 @pytest.mark.parametrize("reference_only", [False, True])
@@ -810,29 +759,6 @@ def test_band_changes_accepts_strided_reference_indices(
         decoding.band_changes(rows, reference.copy(), 0.01))
 
 
-def test_banded_cursor_recovers_if_block_update_fails() -> None:
-    if getattr(decoding._NATIVE, "tail_block_summary", None) is None:
-        pytest.skip("native tail block kernel is not built")
-    rows = np.log(np.tile([0.00001, 0.99998, 0.00001], (15, 1)))
-    rows[-1] = np.log([0.99998, 0.00001, 0.00001])
-    cursor = decoding.CertifiedSplit(rows)
-    assert cursor._tail_blocks is not None
-    assert cursor.normalizer() is not None
-
-    def failed_update(*args: object) -> list[float]:
-        raise RuntimeError("block update failed")
-
-    cursor._tail_block_kernel = failed_update
-    rows[2] = np.log([0.00002, 0.99996, 0.00002])
-    with pytest.raises(RuntimeError, match="block update failed"):
-        cursor.climb_normalizer(2, rows[2])
-    assert cursor._tail_blocks is None and cursor.log_upper is None
-    upper = cursor.normalizer()
-    exact = decoding.decode_reference(rows)
-    assert upper is not None and exact is not None
-    assert upper >= exact.log_z - 1e-12
-
-
 @pytest.mark.parametrize("reference_only", [False, True])
 def test_certified_cursor_validates_before_committing_row(
         reference_only: bool, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -848,7 +774,6 @@ def test_certified_cursor_validates_before_committing_row(
         with pytest.raises(ValueError):
             cursor.climb_normalizer(2, row)
         np.testing.assert_array_equal(cursor.log_probs, rows)
-        np.testing.assert_array_equal(cursor.split.log_probs, rows)
         assert cursor.log_upper == original
     for index in (-1, len(rows), 1.5):
         with pytest.raises(IndexError):
@@ -857,20 +782,15 @@ def test_certified_cursor_validates_before_committing_row(
         assert cursor.log_upper == original
 
 
-def test_banded_cursor_releases_blocks_after_widening_to_full_band() -> None:
-    if getattr(decoding._NATIVE, "tail_block_summary", None) is None:
-        pytest.skip("native tail block kernel is not built")
+def test_banded_cursor_is_exact_after_widening_to_full_band() -> None:
     rows = np.log(np.tile([0.00001, 0.99998, 0.00001], (7, 1)))
     rows[-1] = np.log([0.99998, 0.00001, 0.00001])
     cursor = decoding.CertifiedSplit(rows)
-    assert cursor._tail_blocks is not None
     assert cursor.normalizer() is not None
     rows[3] = np.log([0.99998, 0.00001, 0.00001])
     upper = cursor.climb_normalizer(3, rows[3])
     exact = decoding.decode_reference(rows)
     assert cursor.rebuilds > 0
-    assert cursor.arity_bound * (cursor.changes - 1) >= cursor.cover_half
-    assert cursor._tail_blocks is None and cursor._tail_summary is None
     assert upper is not None and exact is not None
     assert upper == pytest.approx(exact.log_z, abs=1e-12)
 
@@ -879,7 +799,6 @@ def test_banded_cursor_releases_blocks_after_widening_to_full_band() -> None:
     exact = decoding.decode_reference(rows)
     assert upper is not None and exact is not None
     assert upper == pytest.approx(exact.log_z, abs=1e-12)
-    assert cursor._tail_blocks is None and cursor._tail_summary is None
 
 
 @pytest.mark.parametrize("reference_only", [False, True])
@@ -931,12 +850,13 @@ def test_band_tail_accounts_for_excess_after_cursor_update(
     if reference_only:
         monkeypatch.setattr(decoding, "_NATIVE", None)
     rows = np.log(np.array([[0.2, 0.8], [0.8, 0.2], [0.8, 0.2]]))
+    reference = np.argmax(rows, axis=1)
     cursor = decoding.CertifiedSplit(rows, (0, 1))
     assert cursor.normalizer() is not None
     update = np.array([0.0, np.log(5e-13)])
     assert cursor.climb_normalizer(0, update) is not None
     rows[0] = update
-    log_off, log_factor = decoding._tail_mass_summary(rows, cursor.reference)
+    log_off, log_factor = decoding._tail_mass_summary(rows, reference)
     assert log_factor > 0
     assert cursor.sequence_risk((1, 1, 0)) >= decoding.decode_reference(rows, (0, 1)).risk(
         rows, (0, 1), (1, 1, 0)) - 1e-12
@@ -1236,7 +1156,7 @@ def test_split_handles_out_of_range_band_centres(
 
 
 def test_native_split_scores_sparse_extreme_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(decoding._NATIVE, "advance_ragged_log", None) is None:
+    if decoding._NATIVE is None:
         pytest.skip("native log cursor is not built")
     rng = np.random.default_rng(245)
     for m in range(1, 9):
@@ -1322,8 +1242,9 @@ def test_banded_split_limits_storage_to_largest_row_interval(
     rows = np.log(np.tile([0.1, 0.8, 0.1], (m, 1)))
     centre = [1] * m + [0]
     split = decoding.Split(rows, (0, 1, 2), centre, 2)
-    assert split.width == max(1, int((split.high - split.low + 1).max())) == 4
-    assert split.forward.size == int(np.maximum(0, split.high - split.low + 1).sum())
+    stored = decoding.SplitReference(rows, (0, 1, 2), centre, 2)
+    assert stored.width == max(1, int((split.high - split.low + 1).max())) == 4
+    assert stored.forward.size == int(np.maximum(0, split.high - split.low + 1).sum())
     expected = decoding._banded_passes(rows, (0, 1, 2), centre, 2)
     assert expected is not None
     for k in (0, m // 2, m - 1):
@@ -1423,7 +1344,8 @@ def test_ragged_split_scores_with_holes_in_support(
     alphabet = (0, 2)
     rows = np.log(np.tile([0.55, 0.45], (9, 1)))
     cursor = decoding.Split(rows, alphabet)
-    middle = cursor._row(cursor.forward, 4)
+    stored = decoding.SplitReference(rows, alphabet)
+    middle = stored._row(stored.forward, 4)
     finite = np.flatnonzero(np.isfinite(middle))
     assert len(finite) > 1 and np.any(~np.isfinite(middle[finite[0]:finite[-1] + 1]))
     for k, row in ((4, np.array([-1000.0, -0.1])),
@@ -1497,8 +1419,7 @@ def test_banded_split_packs_rows_around_nonzero_states(
     for arity in path:
         centre.append(centre[-1] - 1 + arity)
     split = decoding.Split(rows, (0, 1, 2), centre, 1)
-    assert split.width == 2
-    assert int(split.high.max()) > split.width
+    assert decoding.SplitReference(rows, (0, 1, 2), centre, 1).width == 2 < int(split.high.max())
     for k in (0, 5, 10, 15, 20):
         rows[k] = np.log(rng.dirichlet(np.ones(3)))
         actual = split.climb(k, rows[k])
@@ -1560,8 +1481,9 @@ def test_packed_split_matches_independently_enumerated_bands(
             half = int(rng.integers(0, 4))
             split = decoding.Split(rows, alphabet, centre, half)
             lengths = np.maximum(0, split.high - split.low + 1)
-            np.testing.assert_array_equal(np.diff(split.offsets), lengths)
-            assert split.forward.size == int(lengths.sum())
+            stored = decoding.SplitReference(rows, alphabet, centre, half)
+            np.testing.assert_array_equal(np.diff(stored.offsets), lengths)
+            assert stored.forward.size == int(lengths.sum())
             k = int(rng.integers(m))
             rows[k] = np.log(rng.dirichlet(np.ones(len(alphabet))))
             actual_z, actual_best = split.climb(k, rows[k])
@@ -1597,48 +1519,35 @@ def test_banded_split_falls_back_with_older_native_kernel(monkeypatch: pytest.Mo
     expected = decoding._banded_passes(rows, (0, 1, 2), [1] * 5 + [0], 1)
     monkeypatch.setattr(decoding, "_NATIVE", object())
     split = decoding.Split(rows, (0, 1, 2), [1] * 5 + [0], 1)
-    assert split._native is None
+    assert isinstance(split, decoding.SplitReference)
     assert expected is not None
     assert split.scores(2, rows[2]) == pytest.approx(expected[:2])
 
 
 @pytest.mark.parametrize("alphabet", [(0, 1, 3, 10**100), (10**100, 3, 0, 1)])
-def test_split_cached_order_matches_legacy_native_kernels(alphabet: tuple[int, ...]) -> None:
-    native = decoding._NATIVE
-    if (getattr(native, "scores_ragged_with_order", None) is None
-            or getattr(native, "trace_ragged_with_order", None) is None):
-        pytest.skip("native cached-order kernels are not built")
-
-    class OlderNative:
-        def __getattr__(self, name: str) -> Any:
-            if name in ("scores_ragged_with_order", "trace_ragged_with_order", "trace_ragged_indexed"):
-                raise AttributeError(name)
-            return getattr(native, name)
-
+def test_split_kernels_match_the_reference_on_huge_arities(alphabet: tuple[int, ...]) -> None:
+    if decoding._NATIVE is None:
+        pytest.skip("native decoding kernel is not built")
     rng = np.random.default_rng(291)
     rows = np.log(rng.dirichlet(np.ones(len(alphabet)), size=13))
-    cursor = decoding.Split(rows, alphabet)
+    cursor, reference = decoding.Split(rows, alphabet), decoding.SplitReference(rows, alphabet)
     assert not cursor.arities.flags.writeable
-    assert cursor._arities_ordered == (alphabet[0] == 0)
     with pytest.raises(ValueError):
         cursor.arities[0] = 0
     for k in (0, 6, 12):
         rows[k] = np.log(rng.dirichlet(np.ones(len(alphabet))))
         cursor.climb(k, rows[k])
-        actual = cursor.scores(k, rows[k])
-        actual_best = cursor.best(k)
-        cursor._native = OlderNative()
-        expected = cursor.scores(k, rows[k])
-        expected_best = cursor.best(k)
-        cursor._native = native
+        reference.climb(k, rows[k])
+        actual, expected = cursor.scores(k, rows[k]), reference.scores(k, rows[k])
+        actual_best, expected_best = cursor.best(k), reference.best(k)
         assert actual == pytest.approx(expected)
-        assert actual_best == expected_best
+        assert actual_best[0] == pytest.approx(expected_best[0])
+        assert actual_best[1] == expected_best[1]
 
 
-def test_indexed_trace_preserves_full_legacy_path_on_ties() -> None:
-    native = decoding._NATIVE
-    if getattr(native, "trace_ragged_indexed", None) is None:
-        pytest.skip("native indexed traceback is not built")
+def test_split_traces_the_reference_path_on_ties() -> None:
+    if decoding._NATIVE is None:
+        pytest.skip("native traceback is not built")
     rng = np.random.default_rng(294)
     for alphabet in itertools.permutations((0, 1, 2, 3)):
         if list(alphabet) == sorted(alphabet):
@@ -1646,37 +1555,12 @@ def test_indexed_trace_preserves_full_legacy_path_on_ties() -> None:
         for m in range(1, 9):
             for _ in range(3):
                 rows = rng.choice([-np.inf, -1000.0, -2.0, 0.0], size=(m, len(alphabet)))
-                cursor = decoding.Split(rows, alphabet)
+                cursor, stored = decoding.Split(rows, alphabet), decoding.SplitReference(rows, alphabet)
                 for k in {0, m // 2, m - 1}:
-                    actual = cursor.best(k)
-                    expected = native.trace_ragged_with_order(
-                        cursor.forward_max, cursor.backward_max, cursor.log_probs.reshape(-1),
-                        cursor.arities, cursor.low, cursor.high, cursor.offsets, k, False)
-                    assert actual == (float(expected[0]), tuple(int(a) for a in expected[1:]))
+                    assert cursor.best(k) == stored.best(k)
 
 
-def test_indexed_trace_builds_order_lazily_and_reuses_it_after_updates() -> None:
-    if getattr(decoding._NATIVE, "trace_ragged_indexed", None) is None:
-        pytest.skip("native indexed traceback is not built")
-    alphabet = (10**100, 2, 0, 1, 10**99)
-    rows = np.log(np.full((7, len(alphabet)), 1 / len(alphabet)))
-    cursor = decoding.Split(rows, alphabet)
-    assert cursor._trace_indices is None
-    cursor.scores(3, rows[3])
-    assert cursor._trace_indices is None
-    cursor.best(3)
-    order = cursor._trace_indices
-    assert order is not None and not order.flags.writeable
-    assert np.all(cursor.arities[order][:-1] <= cursor.arities[order][1:])
-    updated = np.log(np.array([0.1, 0.3, 0.1, 0.4, 0.1]))
-    cursor.climb(3, updated)
-    cursor.best(3)
-    assert cursor._trace_indices is order
-
-
-def test_certified_cursor_reuses_trace_order_after_band_rebuild() -> None:
-    if getattr(decoding._NATIVE, "trace_ragged_indexed", None) is None:
-        pytest.skip("native indexed traceback is not built")
+def test_certified_cursor_traces_after_band_rebuild() -> None:
     m, width = 15, 32
     alphabet = tuple(reversed(range(width)))
     probabilities = np.full((m, width), 1e-8)
@@ -1687,9 +1571,6 @@ def test_certified_cursor_reuses_trace_order_after_band_rebuild() -> None:
     cursor = decoding.CertifiedSplit(rows, alphabet)
     assert cursor.changes == 1
     assert cursor.result() is not None
-    previous_split = cursor.split
-    order = previous_split._trace_indices
-    assert order is not None
 
     replacement = np.full(width, 1e-8)
     replacement[alphabet.index(1)] = 0.2
@@ -1698,8 +1579,6 @@ def test_certified_cursor_reuses_trace_order_after_band_rebuild() -> None:
     actual = cursor.climb(5, rows[5])
     expected = decoding.decode_reference(rows, alphabet)
     assert actual is not None and expected is not None and cursor.rebuilds > 0
-    assert cursor.split is not previous_split
-    assert cursor.split._trace_indices is order
     assert expected.log_weight(rows, alphabet, actual.arities) == pytest.approx(
         expected.log_weight(rows, alphabet, expected.arities))
 
@@ -1714,7 +1593,7 @@ def test_cursors_copy_fortran_input_to_contiguous_private_rows(
     assert rows.flags.f_contiguous and not rows.flags.c_contiguous
     split = decoding.Split(rows)
     cursor = decoding.CertifiedSplit(rows)
-    for owned in (split.log_probs, cursor.log_probs, cursor.split.log_probs):
+    for owned in (split.log_probs, cursor.log_probs):
         assert owned.flags.c_contiguous
         assert np.shares_memory(owned, owned.reshape(-1))
         assert not np.shares_memory(owned, rows)
@@ -1949,7 +1828,7 @@ def test_certified_sequence_risk_scores_answer_outside_band() -> None:
     result = cursor.result()
     assert result is not None and result.width == 1
     alternate = (2, 2, 2, 2, 0, 0, 0, 0, 0)
-    assert 1 + alternate[0] - 1 > cursor.split.high[1]
+    assert 1 + alternate[0] - 1 > decoding.CertifiedSplitReference(np.log(weights)).split.high[1]
     exact = decode(np.log(weights))
     assert exact is not None
     risk = exact.risk(np.log(weights), (0, 1, 2), alternate)
@@ -2099,17 +1978,14 @@ def test_native_accepted_log_weight_wide_alphabet_lookup() -> None:
 def test_native_decoding_kernels_reject_inconsistent_matrix_shapes() -> None:
     native = decoding._NATIVE
     if any(getattr(native, name, None) is None
-           for name in ("accepted_log_weight", "format_partition", "banded_format")):
+           for name in ("accepted_log_weight", "format_partition")):
         pytest.skip("native decoding kernels are not built")
     alphabet = np.arange(3, dtype=np.int64)
     selected = np.array([2, 0, 0], dtype=np.int64)
-    low = np.array([1, 1, 1, 0], dtype=np.int64)
-    high = np.array([1, 2, 1, 0], dtype=np.int64)
     for size in (0, 8, 9, 10, 12):
         rows = np.zeros(size)
         results = (native.accepted_log_weight(rows, alphabet, selected),
-                   native.format_partition(rows, alphabet, selected),
-                   native.banded_format(rows, alphabet, low, high))
+                   native.format_partition(rows, alphabet, selected))
         assert all(bool(result) == (size == 9) for result in results)
 
 

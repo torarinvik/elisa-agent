@@ -43,11 +43,14 @@ scheme only if you have verified its signature yourself. Where a text is too sma
 answer 21 and still tell its size.
 
 Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
-described in the files of those names beside this one.
+described in the files of those names beside this one, and statistics for
+reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
 
 The `loop` calls run an agent and the `route` calls find and follow routes, as
 `loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
-the library's forecasts, plans and inference of goals.
+the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
+its decoding of sequences and priors over them, and `elisa_agent_causes.h` its
+causal models.
 
 Ownership. The library keeps memory between calls only for an opened learner or
 space of programs, until it is closed, and for expert libraries it has loaded,
@@ -82,6 +85,7 @@ include "../storage/channel_writes.elisa.inc"
 include "../storage/channel_points.elisa.inc"
 include "../abi/working_channel.elisa"
 include "../evidence/decisions.elisa.inc"
+include "./statistics.elisa.inc"
 include "./judgement.elisa.inc"
 include "./ladder.elisa.inc"
 include "./asking.elisa.inc"
@@ -207,6 +211,18 @@ module AgentInterface:
                 102: "the request took more steps, or nested deeper, than the planner may"
                 103: "no input, expert or type has this number"
                 104: "a price is not a number, or prices do not match the experts, or a length is negative"
+                120: "a weight, an alphabet, an automaton or a rule is malformed"
+                121: "finite weights have no finite sum"
+                122: "the shares or the best sequence lost precision"
+                123: "the weights of the chosen sequence and the others lost precision"
+                124: "the chosen sequence weighs more than all together"
+                125: "nothing has any weight"
+                126: "the sequence is not one of those decoded among"
+                127: "the sequence's own weight is not finite or lost precision"
+                128: "no result or bound was asked for since the last new row"
+                129: "no sequence of this length has any weight"
+                130: "the sums are too large to be compared"
+                131: "the weights are too large, and what they share cannot be taken off exactly"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
