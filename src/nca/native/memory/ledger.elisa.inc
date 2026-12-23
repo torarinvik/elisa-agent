@@ -84,6 +84,16 @@ module PageLedgers:
         def empty() -> PageLedger can[Memory.Allocate]:
             PageLedger{rows: [], heads: [], vacant: -1, held: RowOrder{first: -1, last: -1, count: 0}, gone: RowOrder{first: -1, last: -1, count: 0}, bytes: 0}
 
+        # Forget every page. The arrays keep their room.
+        def cleared(ledger: mutable PageLedger&) -> void can[Abort.Panic]:
+            ledger.rows.clear()
+            for slot in 0..<ledger.heads.count |ledger|:
+                ledger.heads[slot] <- -1
+            ledger.vacant <- -1
+            ledger.held <- RowOrder{first: -1, last: -1, count: 0}
+            ledger.gone <- RowOrder{first: -1, last: -1, count: 0}
+            ledger.bytes <- 0
+
         # The row of a held page, or -1.
         def held_row(ledger: PageLedger&, channel: i64, address: i64) -> i64 can[Abort.Panic]:
             row: i64 = found(ledger, channel, address)

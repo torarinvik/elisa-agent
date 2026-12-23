@@ -63,11 +63,19 @@ def capacity(kept: KeptSession&) -> u64:
 
 @python_release_gil
 def read_range(kept: mutable KeptSession&, name: view[u8], first: u64, last: u64, room: usize) -> darray[ChannelRow] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::session_range(&kept.state, null, name, first, last, room)
+    stream: mutable heap void& = get fopen((&kept.state.path[0]).cast[u8&], "rb") else raise RootError.Storage
+    defer block:
+        _ = fclose(stream)
+    try IndexedPages::current(&kept.state, stream, null)
+    try IndexedPages::range_of(stream, &kept.state, name, first, last, room)
 
 @python_release_gil
 def read_selection(kept: mutable KeptSession&, name: view[u8], addresses: view[u64], room: usize) -> darray[ChannelRow] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::session_selection(&kept.state, null, name, addresses, room)
+    stream: mutable heap void& = get fopen((&kept.state.path[0]).cast[u8&], "rb") else raise RootError.Storage
+    defer block:
+        _ = fclose(stream)
+    try IndexedPages::current(&kept.state, stream, null)
+    try IndexedPages::selection_of(stream, &kept.state, name, addresses, room)
 
 @python_release_gil
 def newest(kept: mutable KeptSession&, name: view[u8], key: view[u8]) -> u64? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

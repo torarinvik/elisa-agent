@@ -141,8 +141,11 @@ def write_page(kept: mutable KeptMemory&, channel: i64, data: view[u8], keyed: b
 # Gives the page, or nothing.
 @python_release_gil
 def page_at(kept: mutable KeptMemory&, channel: i64, written: i64, more: view[i64]) -> darray[StepPage] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    page: darray[u8] = get (try WorkingMemories::page_at(&kept.state, channel, written, more)) else return []
-    [StepPage{step: written, bytes: page}]
+    pages: darray[StepPage] = |kept|
+        row: i64 = try WorkingMemories::page_row(&kept.state, channel, written, more)
+        [StepPage{step: written, bytes: WorkingMemories::page(&kept.state, row).clone()}] if row >= 0 else []
+    WorkingMemories::settled(&kept.state)
+    pages
 
 @python_release_gil
 def absent(kept: mutable KeptMemory&, channel: i64, written: i64) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -150,7 +153,10 @@ def absent(kept: mutable KeptMemory&, channel: i64, written: i64) -> bool error[
 
 @python_release_gil
 def recent_pages(kept: mutable KeptMemory&, channel: i64, first: i64) -> darray[StepPage] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try WorkingMemories::recent_pages(&kept.state, channel, first)
+    try WorkingMemories::read_stretch(&kept.state, channel, first)
+    pages: darray[StepPage] = WorkingMemories::stretch(&kept.state, channel, first)
+    WorkingMemories::settled(&kept.state)
+    pages
 
 @python_release_gil
 def newest_page(kept: mutable KeptMemory&, channel: i64, key: view[u8]) -> i64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -171,6 +177,7 @@ def flush(kept: mutable KeptMemory&) -> void error[RootError] can[Blocking.IO, M
 @python_release_gil
 def advance(kept: mutable KeptMemory&) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try WorkingMemories::advanced(&kept.state)
+    kept.state.released[:].clone()
 
 def pending(kept: KeptMemory&) -> i64:
     kept.state.pending.rows.count.i64()
@@ -178,6 +185,7 @@ def pending(kept: KeptMemory&) -> i64:
 @python_release_gil
 def advance_encoded(kept: mutable KeptMemory&, sizes: view[i64], payload: view[u8]) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try WorkingMemories::advanced_encoded(&kept.state, sizes, payload)
+    kept.state.released[:].clone()
 
 # Which cache the host has to score the pages of: twice its number plus the number of the rule to ask, or -1.
 def owed(kept: mutable KeptMemory&) -> i64 can[Memory.Allocate, Abort.Panic]:
@@ -195,8 +203,11 @@ def scored(kept: mutable KeptMemory&, cache: i64, scores: view[f64]) -> void err
 
 # The channel and address of each page that was read since this was last asked.
 def step_reads(kept: mutable KeptMemory&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    for page in WorkingMemories::step_reads(&kept.state) |columns: darray[i64] = []| -> columns:
-        columns.extend([page.channel, page.address])
+    columns: darray[i64] =
+        for page in WorkingMemories::step_reads(&kept.state) |columns: darray[i64] = []| -> columns:
+            columns.extend([page.channel, page.address])
+    WorkingMemories::reads_told(&kept.state)
+    columns
 
 # Gives the clock, how many pages and bytes were read, and how many came from memory and from the store.
 @python_release_gil
@@ -248,7 +259,9 @@ def set_note_step(kept: mutable KeptNotes&, step: i64) -> void:
 
 # Gives the numbers of the notes that are dropped.
 def advance_notes(kept: mutable KeptNotes&, step: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    Notes::advanced(&kept.state, step)
+    ended: darray[i64] = Notes::ending(&kept.state, step)
+    Notes::advanced(&kept.state, step, ended[:])
+    ended
 
 export pymodule working_memory:
     class WorkingMemory = KeptMemory

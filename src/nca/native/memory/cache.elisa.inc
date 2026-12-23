@@ -98,17 +98,26 @@ module PageCaches:
             cache.starts[row] <- BytePools::stored(&cache.pool, data)
             row
 
-        def leave(cache: mutable PageCache&, row: i64, history: i64) -> void can[Memory.Allocate, Abort.Panic]:
+        def leave(cache: mutable PageCache&, row: i64, history: i64) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
             BytePools::dropped(&cache.pool, cache.ledger.rows[row].size.usize())
             PageLedgers::leave(&cache.ledger, row, history)
             if BytePools::sparse(&cache.pool):
-                for held in PageLedgers::in_order(&cache.ledger) |cache|:
-                    cache.starts[held] <- BytePools::moved(&cache.pool, cache.starts[held], cache.ledger.rows[held].size.usize())
+                region scratch(4096):
+                    for held in PageLedgers::in_order(&cache.ledger) |cache|:
+                        cache.starts[held] <- BytePools::moved(&cache.pool, cache.starts[held], cache.ledger.rows[held].size.usize())
                 BytePools::settled(&cache.pool)
 
-        def let_go(cache: mutable PageCache&, order: view[i64], limits: CacheLimits) -> void can[Memory.Allocate, Abort.Panic]:
-            for row in PageOrders::leaving(&cache.ledger, order, limits) |cache|:
-                leave(cache, row, limits.history)
+        # Let pages go by a rule known here until the rest is within the limits.
+        def let_go_by(cache: mutable PageCache&, rule: KeepingRule, limits: CacheLimits) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            region scratch(4096):
+                for row in PageOrders::leaving(&cache.ledger, PageOrders::known(&cache.ledger, rule)[:], limits) |cache|:
+                    leave(cache, row, limits.history)
+
+        # The same by the host's scores, one for each page held.
+        def let_go_scored(cache: mutable PageCache&, scores: view[f64], limits: CacheLimits) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            region scratch(4096):
+                for row in PageOrders::leaving(&cache.ledger, PageOrders::by_scores(&cache.ledger, scores)[:], limits) |cache|:
+                    leave(cache, row, limits.history)
 
 module CacheGuards:
     public:
@@ -138,9 +147,15 @@ module CacheGuards:
                 if row >= 0:
                     PageLedgers::leave(&guard.shadows[place].ledger, row, history)
 
-        def let_go(shadow: mutable ShadowCache&, order: view[i64], limits: CacheLimits) -> void can[Memory.Allocate, Abort.Panic]:
-            for row in PageOrders::leaving(&shadow.ledger, order, limits) |shadow|:
-                PageLedgers::leave(&shadow.ledger, row, limits.history)
+        def let_go_by(shadow: mutable ShadowCache&, rule: KeepingRule, limits: CacheLimits) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            region scratch(4096):
+                for row in PageOrders::leaving(&shadow.ledger, PageOrders::known(&shadow.ledger, rule)[:], limits) |shadow|:
+                    PageLedgers::leave(&shadow.ledger, row, limits.history)
+
+        def let_go_scored(shadow: mutable ShadowCache&, scores: view[f64], limits: CacheLimits) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            region scratch(4096):
+                for row in PageOrders::leaving(&shadow.ledger, PageOrders::by_scores(&shadow.ledger, scores)[:], limits) |shadow|:
+                    PageLedgers::leave(&shadow.ledger, row, limits.history)
 
         # ELAPSED steps are over. The misses of the first count with those before it, and all fade with each step.
         def advanced(guard: mutable CacheGuard&, elapsed: i64) -> void can[Abort.Panic]:

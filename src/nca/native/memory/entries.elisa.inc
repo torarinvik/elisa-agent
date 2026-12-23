@@ -124,6 +124,7 @@ module Entries:
             BytePools::dropped(&table.pool, table.ledger.rows[row].size.usize())
             PageLedgers::leave(&table.ledger, row, 0)
             if BytePools::sparse(&table.pool):
-                for held in PageLedgers::in_order(&table.ledger) |table|:
-                    table.details[held].first <- BytePools::moved(&table.pool, table.details[held].first, table.ledger.rows[held].size.usize())
+                region scratch(4096):
+                    for held in PageLedgers::in_order(&table.ledger) |table|:
+                        table.details[held].first <- BytePools::moved(&table.pool, table.details[held].first, table.ledger.rows[held].size.usize())
                 BytePools::settled(&table.pool)

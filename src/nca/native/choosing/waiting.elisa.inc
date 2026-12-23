@@ -120,8 +120,13 @@ module WaitingLines:
                 chance_ahead += chance
                 cost_ahead += costs[place]
 
-        def cleared(line: mutable WaitingLine&) -> void can[Memory.Allocate]:
-            line <- empty()
+        # Nothing waits, and nothing was asked. The arrays keep their room for the next step.
+        def cleared(line: mutable WaitingLine&) -> void can[Abort.Panic]:
+            line.offers.clear()
+            line.branches.clear()
+            line.turns.clear()
+            PageLedgers::cleared(&line.met)
+            line.count <- 0
 
         # Let offers wait, given in their order of asking. Gives the branch's number.
         def led(line: mutable WaitingLine&, chance: f64, situation: i64, offers: view[WaitingOffer], proposed: bool) -> i64 can[Memory.Allocate, Abort.Panic]:

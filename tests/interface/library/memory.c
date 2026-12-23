@@ -253,10 +253,49 @@ static void crowded(const char *path) {
     elisa_agent_memory_close(memory);
 }
 
+static int64_t most_held(void) {
+    struct rusage usage;
+    REQUIRE(getrusage(RUSAGE_SELF, &usage) == 0);
+#ifdef __APPLE__
+    return usage.ru_maxrss;
+#else
+    return 1024 * (int64_t)usage.ru_maxrss;
+#endif
+}
+
+/* However long a memory lives, its calls leave nothing behind. */
+static void lasting(const char *path, uint32_t paged) {
+    static uint8_t page[4096], data[4 * sizeof page];
+    uintptr_t memory = opened(path, 2, 4);
+    int64_t kept = channel(memory, "kept", 8, paged), held = 0, size, age, written[4], ends[4], counts[2];
+    ANSWERS(0, elisa_agent_memory_ahead(memory, 2, 0.1, 1, 16, 8));
+    for (int turn = 0; turn < 700; turn++) {
+        ANSWERS(0, elisa_agent_memory_write(memory, kept, page, sizeof page, 1, BYTES("key")));
+        ANSWERS(0, elisa_agent_memory_note(memory, BYTES("note"), page, sizeof page, turn % 3 + 1));
+        int64_t step = advanced(memory);
+        if (step > 6) {
+            ANSWERS(0, elisa_agent_memory_at(memory, kept, step - 6, &size, 1, data, sizeof data));
+            ANSWERS(0, elisa_agent_memory_recent(memory, kept, 4, written, 4, ends, 4, data, sizeof data, counts, 2));
+        }
+        int32_t recalled = elisa_agent_memory_recall(memory, BYTES("note"), &age, 1, &size, 1, data, sizeof data);
+        REQUIRE(recalled == 0 || recalled == ABSENT);
+        if (turn == 100)
+            held = most_held();
+    }
+    /* A page left behind by each turn would come to three times this. */
+    REQUIRE(most_held() - held < 800000);
+    elisa_agent_memory_close(memory);
+}
+
 int main(int count, char **words) {
     char path[1024];
     uintptr_t memory;
     REQUIRE(count == 2);
+    /* First, since a process never forgets the most memory it held. */
+    lasting("", 0);
+    REQUIRE(snprintf(path, sizeof path, "%s.lasting", words[1]) < (int)sizeof path);
+    created(path);
+    lasting(path, 1);
     ANSWERS(SHAPE, elisa_agent_memory_open("", -2, -1, 0, -1, &memory, 1));
     REQUIRE(snprintf(path, sizeof path, "%s.none", words[1]) < (int)sizeof path);
     ANSWERS(STORAGE, elisa_agent_memory_open(path, -1, -1, 0, -1, &memory, 1));

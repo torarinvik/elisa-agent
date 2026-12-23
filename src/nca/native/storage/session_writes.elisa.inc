@@ -32,14 +32,15 @@ extend IndexedPages:
         # Add pages to channels, let go of old ones and set the store's clock. Where a batch names a channel of records,
         # or an address that has a page, a shared session raises `Refused`.
         def session_pages(session: mutable StoreSession&, clock: u64, following: u64, batches: darray[ChannelBatch]&) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            steps: darray[ChannelStep] = [ChannelStep{clock: following, batches: [batch for batch in batches]}]
-            _ = |session|
-                catch session_written(session, clock, &steps, Unlimited):
-                    _:
-                        true
-                    error failure:
-                        raise RootError.Refused if failure == RootError.Conflict and not session.exact and session.clock == clock and refused(session, batches)
-                        raise failure
+            region scratch(4096):
+                steps: darray[ChannelStep] = [ChannelStep{clock: following, batches: [batch for batch in batches]}]
+                _ = |session|
+                    catch session_written(session, clock, &steps, Unlimited):
+                        _:
+                            true
+                        error failure:
+                            raise RootError.Refused if failure == RootError.Conflict and not session.exact and session.clock == clock and refused(session, batches)
+                            raise failure
 
         # Pin the page at ADDRESS or let go of its pin, then let go of the unpinned pages before BEFORE.
         def session_pin(session: mutable StoreSession&, clock: u64, name: view[u8], address: u64, pinned: bool, before: i64) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -67,8 +68,9 @@ extend IndexedPages:
             item.address == address
 
         def retained(session: mutable StoreSession&, clock: u64, batch: ChannelBatch) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            steps: darray[ChannelStep] = [ChannelStep{clock: clock, batches: [batch]}]
-            try session_written(session, clock, &steps, Unlimited)
+            region scratch(4096):
+                steps: darray[ChannelStep] = [ChannelStep{clock: clock, batches: [batch]}]
+                try session_written(session, clock, &steps, Unlimited)
 
         # Whether another writer of a shared store was first, so that the steps are not written yet.
         def overtaken(session: mutable StoreSession&, clock: u64, steps: darray[ChannelStep]&, staging: usize) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -81,16 +83,44 @@ extend IndexedPages:
 
         # One try at writing the steps on the newest snapshot.
         def attempted(session: mutable StoreSession&, clock: u64, steps: darray[ChannelStep]&, staging: usize) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            region scratch(65536):
-                published: PageDirectory = |session|
-                    draft: ChannelTransaction = try drafted(session, clock, steps, staging)
+            region scratch(4096):
+                published: mutable SnapshotRoom = StoreSessions::room()
+                try locked_write(session, clock, steps, staging, &published)
+                return if published.entries.count == 0
+                try held(session, StoreSessions::snapshot(&published))
+
+        # Bring the session up to date and write the steps after it. The file is closed before they are published, which
+        # takes the other lock.
+        def locked_write(session: mutable StoreSession&, clock: u64, steps: darray[ChannelStep]&, staging: usize, published: mutable SnapshotRoom&) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            stream: mutable heap void& = get fopen((&session.path[0]).cast[u8&], "rb") else raise RootError.Storage
+            catch current(session, stream, clock):
+                _:
+                    try next_snapshot(stream, session, steps, staging, published)
+                error failure:
+                    _ = fclose(stream)
+                    raise failure
+
+        # Write the steps after the snapshot the session holds and give the one they make, which stays
+        # empty where they change nothing.
+        # This only reads the session and has a region of its own for what is staged: a function that may change the
+        # session would leave all of it in the session's memory.
+        def next_snapshot(stream: mutable heap void&, session: StoreSession&, steps: darray[ChannelStep]&, staging: usize, published: mutable SnapshotRoom&) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            region staged(65536):
+                made: PageDirectory = |stream|
+                    draft: ChannelTransaction = try drafted(stream, copied(session), steps, session.budget, staging)
                     return if draft.data.count == 0
                     request: Publication = Publication{store: session.root.store, previous: session.root.generation, transaction: try Transactions::drawn(session.root.transaction)}
                     try publish((&session.path[0]).cast[cstr], request, draft.clock, draft.original.end_offset, draft.original.entries, draft.original.blocks, draft.entries, draft.data[0:draft.data.count])
-                try held(session, &published)
+                StoreSessions::filled(published, &made)
+
+        # What the steps change in a snapshot. Closes the file.
+        def drafted(stream: mutable heap void&, original: PageDirectory, steps: darray[ChannelStep]&, budget: usize, staging: usize) -> ChannelTransaction error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            defer block:
+                _ = fclose(stream)
+            try staged_steps(stream, original, steps, budget, staging)
 
         # Hold what was just published. It is on disk, so a failure to read its channels back leaves the outcome open.
-        def held(session: mutable StoreSession&, published: PageDirectory&) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def held(session: mutable StoreSession&, published: PageDirectory) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             stream: mutable heap void& = get fopen((&session.path[0]).cast[u8&], "rb") else raise RootError.Uncertain
             defer block:
                 _ = fclose(stream)
@@ -100,10 +130,3 @@ extend IndexedPages:
                         true
                     error failure:
                         raise RootError.Uncertain
-
-        def drafted(session: mutable StoreSession&, clock: u64, steps: darray[ChannelStep]&, staging: usize) -> ChannelTransaction error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            stream: mutable heap void& = get fopen((&session.path[0]).cast[u8&], "rb") else raise RootError.Storage
-            defer block:
-                _ = fclose(stream)
-            try current(session, stream, clock)
-            try staged_steps(stream, lent(session), steps, session.budget, staging)

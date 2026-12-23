@@ -44,7 +44,7 @@ module Together:
                 best.push(counts[chosen])
 
         # Count one item's use beside the others.
-        def used(table: mutable TogetherTable&, item: PartnerCount, items: view[PartnerCount], limits: TogetherLimits) -> void can[Memory.Allocate, Abort.Panic]:
+        def used(table: mutable TogetherTable&, item: PartnerCount, items: view[PartnerCount], limits: TogetherLimits) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
             row: i64 =
                 known: i64 = PageLedgers::held_row(&table.ledger, item.channel, item.address)
                 known if known >= 0 else PageLedgers::hold(&table.ledger, item.channel, item.address, 0)
@@ -59,21 +59,25 @@ module Together:
                     else:
                         table.partners[row].push(PartnerCount{channel: other.channel, address: other.address, count: 1})
             if table.partners[row].count.i64() > 4 * limits.partners:
-                kept: usize = |table|
-                    best: darray[PartnerCount] = leading(table.partners[row][:], 2 * limits.partners)
-                    for place, partner in best.enumerate() |table|:
-                        table.partners[row][place] <- partner
-                    best.count
+                kept: usize = shortened(table, row, 2 * limits.partners)
                 while table.partners[row].count > kept |table|:
                     _ = table.partners[row].pop()
+
+        # Put a row's most frequent LIMIT partners first, and say how many there are.
+        def shortened(table: mutable TogetherTable&, row: i64, limit: i64) -> usize can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            region scratch(4096):
+                best: darray[PartnerCount] = leading(table.partners[row][:], limit)
+                for place, partner in best.enumerate() |table|:
+                    table.partners[row][place] <- partner
+                return best.count
 
     public:
         def empty() -> TogetherTable can[Memory.Allocate]:
             TogetherTable{ledger: PageLedgers::empty(), partners: []}
 
         # Count items that were used together, given in the order of their use.
-        def counted(table: mutable TogetherTable&, items: view[ReadPage], limits: TogetherLimits) -> void can[Memory.Allocate, Abort.Panic]:
-            _ = |table|
+        def counted(table: mutable TogetherTable&, items: view[ReadPage], limits: TogetherLimits) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            region scratch(4096):
                 distinct: darray[PartnerCount] =
                     for item in items |distinct: darray[PartnerCount] = []| -> distinct:
                         break if distinct.count.i64() >= limits.most

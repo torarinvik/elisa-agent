@@ -52,15 +52,18 @@ module Notes:
         def dropped(notes: mutable NoteTable&, row: i64) -> void can[Memory.Allocate, Abort.Panic]:
             KeyTables::removed(&notes.names, row)
 
-        # Go to a step and give the numbers of the notes that are as old as their lives, which are dropped.
-        def advanced(notes: mutable NoteTable&, step: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            notes.step <- step
+        # The numbers of the notes that are as old as their lives at a step.
+        def ending(notes: NoteTable&, step: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             return [] if step < notes.soonest
-            ended: darray[i64] = [row.i64() for row, times in notes.times.enumerate() if notes.names.rows[row].held and times.ends >= 0 and times.ends <= step]
+            [row.i64() for row, times in notes.times.enumerate() if notes.names.rows[row].held and times.ends >= 0 and times.ends <= step]
+
+        # Go to a step, at which the notes at ENDED are dropped.
+        def advanced(notes: mutable NoteTable&, step: i64, ended: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            notes.step <- step
+            return if step < notes.soonest
             for row in ended |notes|:
                 KeyTables::removed(&notes.names, row)
             notes.soonest <- (times.ends if notes.names.rows[row].held and times.ends >= 0 and times.ends < soonest else soonest for row, times in notes.times.enumerate() with soonest: i64 = Never)
-            ended
 
     private:
         const Never: i64 = 0x7fffffffffffffff

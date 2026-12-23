@@ -37,13 +37,15 @@ module MemoryBatches:
         # the place of its point, its step and where its bytes end to ROWS, and its bytes to PAYLOAD. At most ENTRIES
         # pages are held on the way, in what the memory's own budget leaves.
         def read_into(state: mutable WorkingState&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], entries: i64) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
-            target: BatchTarget = target_of(state, payload.len.i64(), entries)
-            try IndexedPages::session_points(&state.session, state.step, &target, points, rows, payload) can Global{Read,Write}
+            region scratch(4096):
+                target: BatchTarget = target_of(state, payload.len.i64(), entries)
+                return try IndexedPages::session_points(&state.session, state.step, &target, points, rows, payload) can Global{Read,Write}
 
         # The same, and how many of the pages read a cold cache of each of the BUDGETS would have missed.
         def replayed_into(state: mutable WorkingState&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], entries: i64, budgets: view[i64], misses: mutable view[i64]) -> CachedPageReadResult error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
-            target: BatchTarget = target_of(state, payload.len.i64(), entries)
-            try IndexedPages::session_points_replayed(&state.session, state.step, &target, points, rows, payload, budgets, misses) can Global{Read,Write}
+            region scratch(4096):
+                target: BatchTarget = target_of(state, payload.len.i64(), entries)
+                return try IndexedPages::session_points_replayed(&state.session, state.step, &target, points, rows, payload, budgets, misses) can Global{Read,Write}
 
     private:
         # What a limit leaves of what is asked for, once USED of it is taken.

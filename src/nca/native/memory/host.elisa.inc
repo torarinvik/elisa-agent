@@ -66,21 +66,23 @@ module HostMemories:
         def entries_of(state: WorkingState&, channel: i64, first: i64) -> darray[StepPage] can[Memory.Allocate, Abort.Panic]:
             [StepPage{step: state.entries.ledger.rows[row].address, bytes: Entries::item(&state.entries, row).clone()} for row in Entries::between(&state.entries, channel, first, state.step)]
 
-        # Read a page, and where it is missed also those of its channel that it was read together with.
-        def read_with_others(memory: mutable HostMemory&, channel: i64, written: i64) -> darray[u8]? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        # Read a page, and where it is missed also those of its channel that it was read together with. Gives its row.
+        def read_with_others(memory: mutable HostMemory&, channel: i64, written: i64) -> i64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             others: darray[i64] =
                 if memory.ahead.partners > 0 and (try WorkingMemories::absent(&memory.state, channel, written)):
                     [page.address for page in Together::partners_of(&memory.together, channel, written, memory.ahead) if page.channel == channel]
                 else:
                     []
-            try WorkingMemories::page_at(&memory.state, channel, written, others[:])
+            try WorkingMemories::page_row(&memory.state, channel, written, others[:])
 
         # The steps are over: count what the last one read, and let go of the notes that are as old as their lives.
-        def stepped(memory: mutable HostMemory&, output: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+        def stepped(memory: mutable HostMemory&, output: mutable view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
             if memory.ahead.partners > 0:
                 Together::counted(&memory.together, WorkingMemories::step_reads(&memory.state)[:], memory.ahead)
-            for number in Notes::advanced(&memory.notes, memory.state.step) |memory|:
+                WorkingMemories::reads_told(&memory.state)
+            for number in Notes::ending(&memory.notes, memory.state.step) |memory|:
                 unsaid(memory, number)
+            Notes::advanced(&memory.notes, memory.state.step, Notes::ending(&memory.notes, memory.state.step)[:])
             noted(output, memory.state.step)
 
         # Keep what a note says, if there was room for the note.
@@ -143,10 +145,12 @@ module HostMemories:
                 row: i64 = Entries::number(&memory.state.entries, channel, written)
                 return copied(Entries::item(&memory.state.entries, row), size, data) if row >= 0 else Absent
             catch read_with_others(memory, channel, written):
-                found:
-                    page: darray[u8] = get found else return Absent
-                    copied(page[:], size, data)
-                error reason: StoreStatuses::of(reason)
+                row:
+                    status: i32 = copied(WorkingMemories::page(&memory.state, row), size, data) if row >= 0 else Absent
+                    WorkingMemories::settled(&memory.state)
+                    status
+                error reason:
+                    StoreStatuses::of(reason)
 
         def recent(memory: mutable HostMemory&, channel: i64, steps: i64, written: mutable view[i64], ends: mutable view[i64], data: mutable view[u8], counts: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if not channel_there(memory, channel) or steps < 1 or written.len != ends.len or counts.len != 2
@@ -155,9 +159,15 @@ module HostMemories:
             if not memory.state.shapes[channel].paged:
                 pages: darray[StepPage] = entries_of(&memory.state, channel, first)
                 return pages_given(&pages, written, ends, data, counts)
-            catch WorkingMemories::recent_pages(&memory.state, channel, first):
-                pages: pages_given(&pages, written, ends, data, counts)
-                error reason: StoreStatuses::of(reason)
+            catch WorkingMemories::read_stretch(&memory.state, channel, first):
+                _:
+                    status: i32 =
+                        pages: darray[StepPage] = WorkingMemories::stretch(&memory.state, channel, first)
+                        pages_given(&pages, written, ends, data, counts)
+                    WorkingMemories::settled(&memory.state)
+                    status
+                error reason:
+                    StoreStatuses::of(reason)
 
         def newest(memory: mutable HostMemory&, channel: i64, key: view[u8], written: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if not channel_there(memory, channel) or written.len != 1
@@ -224,7 +234,7 @@ module HostMemories:
                     pages[9 * place + column] <- columns[column]
             Success
 
-        def score(memory: mutable HostMemory&, scores: view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+        def score(memory: mutable HostMemory&, scores: view[f64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
             catch WorkingMemories::scored(&memory.state, 0, scores):
                 _: Success
                 error reason: Shape
