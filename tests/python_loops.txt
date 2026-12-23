@@ -130,5 +130,5 @@
 9 121 src/nca/runtime/slots.py
 28 135 src/nca/selective.py
 1 5 src/nca/shares.py
-2 23 src/nca/thinking.py
+2 21 src/nca/thinking.py
 1 11 src/nca/workspace.py

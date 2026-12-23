@@ -4,13 +4,30 @@ include "./acting/python_thinking.elisa.inc"
 # Thinks a step through and appends the thought to the list of what is held.
 def think(asked: py::Object, seen: py::Object, held: py::Object, wait: f64, budget: f64, rounds: i64, passes: i64) -> void error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
     caller: ThinkingObjects =
-        catch ThinkingLabels::of(asked, seen, held):
+        catch ThinkingLabels::of(asked, seen, held, false):
             found: found
             error _: raise ThinkingError.Stopped
     can Concepts with ThinkingPython(caller):
         state: ThinkingState = try Thinking::think(ThinkingRule{wait: wait, budget: budget, rounds: rounds, passes: passes})
         catch ThinkingLabels::finish(caller, &state):
             _: return
+            error _: raise ThinkingError.Stopped
+
+# The turns of a step whose askings the caller serves between them.
+def open_turns(wait: f64, budget: f64, rounds: i64, passes: i64) -> ThinkingTurns error[ThinkingError]:
+    try Thinking::turns(ThinkingRule{wait: wait, budget: budget, rounds: rounds, passes: passes})
+
+# Takes a turn and appends the thought to the list of what is held. True where that puts out an asking, which is to be served
+# before the next turn.
+def take_turn(turns: mutable ThinkingTurns&, asked: py::Object, seen: py::Object, held: py::Object) -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+    caller: ThinkingObjects =
+        catch ThinkingLabels::of(asked, seen, held, true):
+            found: found
+            error _: raise ThinkingError.Stopped
+    can Concepts with ThinkingPython(caller):
+        turn: ThinkingTurn = try Thinking::turn(turns)
+        catch ThinkingLabels::finish(caller, &turn.state):
+            _: return turn.asking != null
             error _: raise ThinkingError.Stopped
 
 def meets(chance: f64, wait: f64, act: f64, least: f64, ratio: f64, greatest: bool) -> bool error[ThinkingError]:
@@ -20,3 +37,6 @@ def meets(chance: f64, wait: f64, act: f64, least: f64, ratio: f64, greatest: bo
 export pymodule thinking:
     fn think
     fn meets
+    class ThinkingTurns = ThinkingTurns
+    fn open_turns
+    fn take_turn

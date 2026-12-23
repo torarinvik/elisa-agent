@@ -64,6 +64,20 @@ struct ThinkingState:
     taken: mutable bool
     given: mutable bool
 
+# A step whose askings the program serves between two turns, because it can't do so within one: an expert that a runner is
+# running has to give the asking back to it.
+struct ThinkingTurns:
+    rule: ThinkingRule
+    # What all turns took so far, as in `ThinkingState`.
+    asked: mutable i64
+    cost: mutable f64
+    asks: mutable i64
+
+# How a turn ended: with an asking to be served before the next, or for good.
+struct ThinkingTurn:
+    state: ThinkingState
+    asking: Hypothesis?
+
 # The least chance, and a bound on the risk of going on as a multiple of that of putting out now.
 struct ThinkingBounds:
     chance: f64 = 0.0
@@ -179,6 +193,25 @@ module Thinking:
             fresh(state)
             true
 
+        def begun(rule: ThinkingRule) -> ThinkingState error[ThinkingError]:
+            raise ThinkingError.Rule if rule.rounds < 0 or rule.passes < 1 or not (rule.budget >= 0.0)
+            raise ThinkingError.Risk if not between(rule.wait)
+            ThinkingState{best: null, chance: 0.0, wait: rule.wait, act: 1.0, asked: 0, cost: 0.0, asks: 0, taken: false, given: false}
+
+        # Adds what a turn took to that of the turns before, which its state then tells too.
+        def add_up(turns: mutable ThinkingTurns&, state: mutable ThinkingState&) -> void:
+            turns.asked <- turns.asked + state.asked
+            turns.cost <- turns.cost + state.cost
+            state.asked <- turns.asked
+            state.cost <- turns.cost
+            state.asks <- turns.asks
+
+        # Takes a turn, and gives the asking that it ended with.
+        def asked_in(turns: mutable ThinkingTurns&, state: mutable ThinkingState&) -> Hypothesis? error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
+            _ = try traverse_all(state, turns.rule.budget - turns.cost, turns.rule.passes)
+            add_up(turns, state)
+            try asking(state)
+
         def think_on(state: mutable ThinkingState&, rule: ThinkingRule) -> ThinkingState error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
             left: i64 = try traverse_all(state, rule.budget, rule.passes)
             while try served(state, rule) |state, passes: i64 = left| -> state[0]:
@@ -201,7 +234,22 @@ module Thinking:
         # Thinks a step through. A hypothesis taken that is an asking is served, and the concepts are asked again from the
         # first; past the rounds allowed it is not, and nothing is put out.
         def think(rule: ThinkingRule) -> ThinkingState error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
-            raise ThinkingError.Rule if rule.rounds < 0 or rule.passes < 1 or not (rule.budget >= 0.0)
-            raise ThinkingError.Risk if not between(rule.wait)
-            state: mutable ThinkingState = ThinkingState{best: null, chance: 0.0, wait: rule.wait, act: 1.0, asked: 0, cost: 0.0, asks: 0, taken: false, given: false}
+            state: mutable ThinkingState = try begun(rule)
             try think_on(&state, rule)
+
+        # The turns of a step, none of which was taken yet.
+        def turns(rule: ThinkingRule) -> ThinkingTurns error[ThinkingError]:
+            _ = try begun(rule)
+            ThinkingTurns{rule: rule, asked: 0, cost: 0.0, asks: 0}
+
+        # Thinks until an asking is to be served or the step is over. Each turn begins anew with all its passes and what is left
+        # of the budget, which what the askings cost is no part of. Past the rounds allowed no asking is given, and nothing is
+        # put out. `Concepts.serve` is not asked.
+        def turn(turns: mutable ThinkingTurns&) -> ThinkingTurn error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
+            state: mutable ThinkingState = try begun(turns.rule)
+            request: Hypothesis? = try asked_in(turns, &state)
+            return ThinkingTurn{state: state, asking: null} if request == null
+            state.taken <- turns.asks < turns.rule.rounds
+            return ThinkingTurn{state: state, asking: null} if not state.taken
+            turns.asks <- turns.asks + 1
+            ThinkingTurn{state: state, asking: request}

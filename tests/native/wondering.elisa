@@ -129,8 +129,52 @@ def answers_at_once() -> i32 can[Memory.Allocate, Abort.Panic]:
     chance: f64 = get right_with(&world, &wondering) else return 12
     0 if world.served == 0 and chance == 3.0 / 5.0 else 13
 
+# The chance of the right answer where the program serves the askings between turns, or null.
+def right_in_turns(world: mutable World&, wondering: mutable Wondering&, rounds: i64) -> f64? can[Memory.Allocate, Abort.Panic]:
+    turns: mutable ThinkingTurns =
+        catch Thinking::turns(ThinkingRule{budget: 100.0, rounds: rounds}):
+            turns: turns
+            error _: return null
+    while true |world, wondering, turns| -> null:
+        turn: ThinkingTurn = get turn_of(world, wondering, &turns) else return null
+        if turn.asking is Hypothesis.Asking(test):
+            world.answer <- Worlds::shows(world.begins, test)
+            world.served <- world.served + 1
+        else:
+            right: bool = turn.state.taken and answered(turn.state.best) == Worlds::shows(world.begins, world.wanted)
+            return turn.state.chance if right and turn.state.asks == world.served else null
+
+def turn_of(world: mutable World&, wondering: mutable Wondering&, turns: mutable ThinkingTurns&) -> ThinkingTurn? can[Memory.Allocate, Abort.Panic]:
+    can Concepts with Minds(world, wondering):
+        catch Thinking::turn(turns):
+            turn: return turn
+            error _: return null
+
+# A step in turns comes to the same as one that serves its askings itself.
+def takes_turns() -> i32 can[Memory.Allocate, Abort.Panic]:
+    whole: mutable World = Worlds::new(4, 3, 0.001)
+    parted: mutable World = Worlds::new(4, 3, 0.001)
+    first: mutable Wondering =
+        catch Wonderings::opened(WonderingRule{}):
+            wondering: wondering
+            error _: return 21
+    second: mutable Wondering =
+        catch Wonderings::opened(WonderingRule{}):
+            wondering: wondering
+            error _: return 22
+    chance: f64 = get right_with(&whole, &first) else return 23
+    other: f64 = get right_in_turns(&parted, &second, 20) else return 24
+    return 25 if chance != other or whole.served != parted.served
+    third: mutable Wondering =
+        catch Wonderings::opened(WonderingRule{}):
+            wondering: wondering
+            error _: return 26
+    # Without a round left the asking is not given.
+    fresh: mutable World = Worlds::new(4, 3, 0.001)
+    0 if right_in_turns(&fresh, &third, 0) == null and fresh.served == 0 else 27
+
 def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
-    asks_until_certain().and_then(answers_at_once)
+    asks_until_certain().and_then(answers_at_once).and_then(takes_turns)
