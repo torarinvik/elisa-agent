@@ -10,7 +10,7 @@ include "../sequence_execution.elisa.inc"
 struct ByteMessages:
     values: mutable ByteValues
     room: mutable PortRoom
-    # The open library of each of the plan's experts, or null where the program is the expert; the most bytes of its answers;
+    # The open library of each of the plan's experts, or null for one that has none; the most bytes of its answers;
     # and where an expert stands among them.
     steps: darray[BoundStep?]
     capacities: darray[i64]
@@ -48,9 +48,9 @@ extend Native:
             ValueNumber{number: value_count(values) - 1}
 
         # Follows a run as far as libraries go.
-        def followed_in_libraries(run: mutable PlanRun&, experts: view[ExpertNumber], outside: view[bool], following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def followed_in_libraries(run: mutable PlanRun&, experts: view[ExpertNumber], by: view[Answers], following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             can MessageHost with ByteHost(store):
-                return try HostedRuns::followed(run, experts, outside, following)
+                return try HostedRuns::followed(run, experts, by, following)
 
         # Keeps what an expert of the program's own answers to these messages.
         def own_answer(store: mutable ByteMessages&, expert: ExpertNumber, inputs: view[ValueNumber]) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic]:
@@ -65,13 +65,12 @@ extend Native:
                 OwnAnswer.Abstained: raise HostedError.Abstained(expert)
                 OwnAnswer.Failed: raise HostedError.Failed(expert)
 
-        def last_message(run: mutable PlanRun&, experts: view[ExpertNumber], store: mutable ByteMessages&) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            outside: darray[bool] = [step == null for step in store.steps]
+        def last_message(run: mutable PlanRun&, experts: view[ExpertNumber], by: view[Answers], store: mutable ByteMessages&) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             following: mutable Following =
                 given: darray[ValueNumber] = [ValueNumber{number: number} for number in 0..<value_count(&store.values)]
                 try HostedRuns::begun(run, given[:])
             while not HostedRuns::has_ended(&following) |run, store, following| -> HostedRuns::last(run, &following):
-                try followed_in_libraries(run, experts, outside[:], &following, store)
+                try followed_in_libraries(run, experts, by, &following, store)
                 if HostedRuns::wanted(run, &following) is place:
                     message: ValueNumber = |store|
                         inputs: darray[ValueNumber] = HostedRuns::inputs(run, &following)
@@ -139,7 +138,7 @@ extend Native:
             ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: steps, capacities: [ports.capacities[expert.number] for expert in experts], places: places, cursors: NumberMaps::empty(), confidence: 1.0}
 
         # The bytes that a run ends with.
-        def ended_with(run: mutable PlanRun&, experts: view[ExpertNumber], store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def ended_with(run: mutable PlanRun&, experts: view[ExpertNumber], by: view[Answers], store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             last: ValueNumber = |run, store|
-                try last_message(run, experts, store)
+                try last_message(run, experts, by, store)
             store.values.bytes[store.values.bounds[last.number]:store.values.bounds[last.number + 1]].clone()

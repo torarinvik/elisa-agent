@@ -5,13 +5,19 @@ own and finds only the experts that were entered into it, in the order in which 
 include "./plan_programs.elisa.inc"
 include "./byte_messages.elisa.inc"
 
+const enum ExpertKind of u8:
+    Library
+    # Part of the program.
+    Own
+    # Gives back what it is given, under a wider type.
+    Refinement
+
 struct KernelExpert:
+    kind: ExpertKind
     cost: f64
-    inputs: i64
-    # Where its description begins and ends among all, and the version of its step: 0 where it is the program's own.
+    # Where its description begins and ends among all.
     first: i64
     stop: i64
-    version: i32
 
 struct KernelScope:
     planner: mutable PlannerState
@@ -48,10 +54,17 @@ module KernelLibrary:
         def empty_scope() -> KernelScope can[Memory.Allocate, Abort.Panic]:
             KernelScope{planner: RoutePlans::nothing_installed(MostSteps, MostNested), names: Resolving::unnamed(), members: [], places: NumberMaps::empty()}
 
+        # The version of a library's step.
         def version_of(manifest: ExpertManifest&) -> i32 error[KernelError] can[Abort.Panic]:
-            return 0 if manifest.entries.count == 0
             raise KernelError.Unsupported if manifest.contract.slots.count > 0 or (any entry in manifest.entries where entry == "nca_request_begin_v1")
             1 if (any entry in manifest.entries where entry == "nca_step_v1") else 2
+
+        def library_version(encoded: view[u8]) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            described: ExpertManifest =
+                catch Manifests::read(encoded):
+                    manifest: manifest
+                    error reason: raise KernelError.Manifest(reason)
+            try version_of(&described)
 
         def refused(reason: PlannerError) -> KernelError:
             KernelError.Search if reason == PlannerError.Exceeded else KernelError.Input
@@ -91,7 +104,7 @@ module KernelLibrary:
         def in_libraries(state: KernelState&, plan: Kernels::PlanNumber) -> void error[KernelError] can[Abort.Panic]:
             raise KernelError.Unknown if plan.number < 0 or plan.number >= state.plans.count.i64()
             for expert in state.plans[plan.number].experts:
-                raise KernelError.Own(expert) if state.experts[expert.number].version == 0
+                raise KernelError.Own(expert) if state.experts[expert.number].kind == ExpertKind.Own
 
         # A description that holds together, as bytes.
         def encoded(manifest: ExpertManifest) -> darray[u8] error[ManifestError] can[Memory.Allocate, Abort.Panic]:
@@ -130,6 +143,16 @@ module KernelLibrary:
                 store: store
                 error reason: raise store_refused(reason)
 
+        # Who answers for each of a plan's experts, where the program answers for its own.
+        def answering(state: KernelState&, experts: view[ExpertNumber], own: Answers) -> darray[Answers] can[Memory.Allocate, Abort.Panic]:
+            [answers(state.experts[expert.number].kind, own) for expert in experts]
+
+        def answers(kind: ExpertKind, own: Answers) -> Answers:
+            match kind:
+                ExpertKind.Library: Answers.Host
+                ExpertKind.Own: own
+                ExpertKind.Refinement: Answers.Input
+
         def unopened(allowed: Allowance) -> PlanRun error[KernelError] can[Memory.Allocate]:
             catch PlanRuns::empty(allowed, false):
                 run: run
@@ -156,18 +179,30 @@ module KernelLibrary:
                 reference.push(At) if reference.count > 0
                 reference.extend(text[:])
 
-        def described_installed(state: mutable KernelState&, scope: i64, encoded: view[u8]) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+        def described_installed(state: mutable KernelState&, scope: i64, kind: ExpertKind, encoded: view[u8]) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             described: ExpertManifest =
                 catch Manifests::read(encoded):
                     manifest: manifest
                     error reason: raise KernelError.Manifest(reason)
             expert: ExpertNumber = ExpertNumber{number: state.experts.count.i64()}
             _ = |state|
-                version: i32 = try version_of(&described)
                 try (entered(state, scope, &described, expert) can Global{Read,Write})
                 first: i64 = state.manifests.count.i64()
                 state.manifests.extend(encoded)
-                state.experts.push(KernelExpert{cost: described.costs.cost, inputs: described.contract.inputs.count.i64(), first: first, stop: first + encoded.len.i64(), version: version})
+                state.experts.push(KernelExpert{kind: kind, cost: described.costs.cost, first: first, stop: first + encoded.len.i64()})
+            expert
+
+        def manifest_of(identity: sview, version: sview, inputs: darray[sview], output: sview, cost: f64, effects: darray[sview]?) -> ExpertManifest can[Memory.Allocate]:
+            ExpertManifest{identity: identity, version: version, contract: ManifestContract{inputs: inputs, output: output, slots: []}, costs: ManifestCosts{cost: cost, calls: [], expected: null}, effects: effects, entries: []}
+
+        def without_library(state: mutable KernelState&, scope: i64, kind: ExpertKind, described: ExpertManifest) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            bytes: darray[u8] =
+                catch encoded(described):
+                    bytes: bytes
+                    error reason: raise KernelError.Manifest(reason)
+            expert: ExpertNumber = |state|
+                try (described_installed(state, scope, kind, bytes[:]) can Global{Read,Write})
+            Native::unlibraried(&state.ports, 0)
             expert
 
         # Has a scope plan with an expert.
@@ -186,7 +221,8 @@ module KernelLibrary:
                 try run_begun(state, plan, names[:], allowed)
             store: mutable ByteMessages = try (store_of(state, plan.experts[:], given) can Global{Read,Write})
             most: i64 = run.spending.calls
-            catch Native::ended_with(&run, plan.experts[:], &store):
+            by: darray[Answers] = answering(state, plan.experts[:], Answers.Follower)
+            catch Native::ended_with(&run, plan.experts[:], by[:], &store):
                 bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: store.confidence, calls: most - run.spending.calls, cost: run.spending.paid})
                 error reason: Kernels::Attempt.Stopped(failed_at(reason), most - run.spending.calls, run.spending.paid)
 
@@ -197,7 +233,8 @@ module KernelLibrary:
                 try run_begun(state, plan, names[:], allowed)
             most: i64 = run.spending.calls
             messages: darray[ValueNumber] = [each.message for each in given]
-            catch HostedRuns::message(&run, plan.experts[:], messages[:]):
+            by: darray[Answers] = answering(state, plan.experts[:], Answers.Host)
+            catch HostedRuns::message(&run, plan.experts[:], by[:], messages[:]):
                 message: Kernels::HostedAttempt.Answered(Kernels::HostedAnswer{message: message, calls: most - run.spending.calls, cost: run.spending.paid})
                 error reason: Kernels::HostedAttempt.Stopped(failed_at(reason), most - run.spending.calls, run.spending.paid)
 
@@ -260,21 +297,20 @@ module KernelLibrary:
                 catch (ExpertRegistry::manifest(path) can Global{Read,Write}):
                     bytes: bytes
                     error reason: raise KernelError.Manifest(reason)
-            expert: ExpertNumber = |state|
-                try (described_installed(state, scope, encoded[:]) can Global{Read,Write})
-            Native::library_added(&state.ports, path[:][:], state.experts[expert.number].version, state.terms.answer_bytes)
+            expert, version = |state|
+                version: i32 = try library_version(encoded[:])
+                (try (described_installed(state, scope, ExpertKind.Library, encoded[:]) can Global{Read,Write}), version)
+            Native::library_added(&state.ports, path[:][:], version, state.terms.answer_bytes)
             expert
 
         # Adds an expert that no library runs, under the next number, and enters it into a scope.
         def own_installed(state: mutable KernelState&, scope: i64, own: Kernels::OwnExpert) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            expert: ExpertNumber = |state|
-                bytes: darray[u8] =
-                    catch encoded(ExpertManifest{identity: own.identity, version: own.version, contract: ManifestContract{inputs: own.inputs, output: own.output, slots: []}, costs: ManifestCosts{cost: own.cost, calls: [], expected: null}, effects: own.effects, entries: []}):
-                        bytes: bytes
-                        error reason: raise KernelError.Manifest(reason)
-                try (described_installed(state, scope, bytes[:]) can Global{Read,Write})
-            Native::unlibraried(&state.ports, 0)
-            expert
+            effects: darray[sview]? = own.effects
+            try (without_library(state, scope, ExpertKind.Own, manifest_of(own.identity, own.version, own.inputs, own.output, own.cost, effects)) can Global{Read,Write})
+
+        # Adds an expert that passes a value on under a wider type.
+        def refinement_installed(state: mutable KernelState&, scope: i64, refinement: Kernels::Refinement) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try (without_library(state, scope, ExpertKind.Refinement, manifest_of(refinement.identity, refinement.version, [refinement.input], refinement.output, 0.0, [])) can Global{Read,Write})
 
         # The plan for a goal, or null where the experts lead to none.
         def planned(state: mutable KernelState&, scope: i64, wanted: Kernels::Goal) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:

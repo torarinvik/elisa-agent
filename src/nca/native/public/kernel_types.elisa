@@ -106,6 +106,13 @@ module Kernels:
             cost: f64 = 1.0
             effects: darray[sview]?
 
+        # That a value of one type is also one of another.
+        struct Refinement:
+            identity: sview
+            version: sview
+            input: sview
+            output: sview
+
         # A library of a folder that was not installed, and why.
         struct RefusedLibrary:
             path: sview

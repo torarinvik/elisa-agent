@@ -71,6 +71,12 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::own_installed(&kernel.held, scope.number, own) can Global{Read,Write})
 
+        # Adds an expert that gives back what it is given under a wider type. Its types may have variables, it costs nothing, and
+        # asking it is one of a run's calls.
+        def install_refinement(kernel: mutable Kernel&, refinement: Refinement, scope: ScopeNumber = shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try known(kernel, scope)
+            try (KernelLibrary::refinement_installed(&kernel.held, scope.number, refinement) can Global{Read,Write})
+
         # The expert that a reference `identity@version` names.
         def expert(kernel: Kernel&, reference: sview, scope: ScopeNumber = shared()) -> ExpertNumber? can[Abort.Panic]:
             KernelLibrary::of_reference(&kernel.held, scope.number, reference) if KernelLibrary::has_scope(&kernel.held, scope.number) else null
