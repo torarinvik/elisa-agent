@@ -3,14 +3,14 @@ An Elisa program that learns which of two variables is made from the other by se
 goes on from them, without Python. It exits with the number of the first check that fails.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "../../src/nca/native/public/causal_structures.elisa"
+include "../../src/nca/native/public/beliefs/causal_structures.elisa"
 
 # Two variables of two values each: the second is made from the first, or the first from the second, or neither.
 def opened() -> CausalStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:
     domains: i64[2] = [2, 2]
     graphs: i64[8] = [0, 1, 0, 1, 1, 0, 0, 0]
     logs: f64[3] = [0.0, 0.0, 0.0]
-    try StructureBooks::among(domains[:], graphs[:], logs[:], StructureLimits{graphs: 3, cells: 18}, 1.0)
+    try StructureBooks::among(domains[:], graphs[:], logs[:], 18, 1.0)
 
 # Watching both agree tells that they belong together and not which is made from which. Setting the first does.
 def learned(held: mutable CausalStructures&) -> i32 error[CausalError] can[Memory.Allocate, Abort.Panic]:
@@ -58,7 +58,7 @@ def refused(length: usize) -> bool can[Memory.Allocate, Abort.Panic]:
     domains: i64[2] = [2, 2]
     graphs: i64[4] = [1, 1, 1, 0]
     logs: f64[1] = [0.0]
-    catch StructureBooks::among(domains[:], graphs[0:length], logs[:], StructureLimits{graphs: 3, cells: 18}, 1.0):
+    catch StructureBooks::among(domains[:], graphs[0:length], logs[:], 18, 1.0):
         _: false
         error _: true
 

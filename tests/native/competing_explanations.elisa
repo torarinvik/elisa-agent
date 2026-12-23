@@ -3,7 +3,7 @@ An Elisa program that weighs explanations of its own, lets a newcomer in, keeps 
 without Python. It exits with the number of the first check that fails.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "../../src/nca/native/public/competing_explanations.elisa"
+include "../../src/nca/native/public/beliefs/competing_explanations.elisa"
 
 # A coin showed heads. Explanation one says that it does so nine times in ten, two that it does so once in ten, and those
 # who come later that it always does. The open one finds everything a little unlikely.

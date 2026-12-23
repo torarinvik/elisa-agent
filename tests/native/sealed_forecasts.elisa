@@ -3,7 +3,7 @@ An Elisa program that seals what two models foretell, scores them by what came, 
 without Python. It exits with the number of the first check that fails.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "../../src/nca/native/public/sealed_forecasts.elisa"
+include "../../src/nca/native/public/beliefs/sealed_forecasts.elisa"
 
 def near(value: f64, wanted: f64) -> bool:
     value - wanted < 1e-12 and wanted - value < 1e-12

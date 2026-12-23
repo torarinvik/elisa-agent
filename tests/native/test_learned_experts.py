@@ -13,13 +13,16 @@ import pytest
 
 from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
+from nca.learning.affine import AffineAdapter
 from nca.learning.discovery import Corrected, Decoded, Decoder, FeatureTree, JointFeature, TreeStateEncoder, _Decision, combined
+from nca.learning.features import AppliedFeature
 from nca.learning.numeric import RegionsEncoder
 from nca.learning.polynomial import PolynomialEncoder
 from nca.learning.projections import ProjectionEncoder, PrototypeEncoder
 from nca.learning.regional import RegionalPolicy
 from nca.learning.retention.acquisition_objects import store_acquired_model, store_acquired_models
 from nca.learning.retention.tree_objects import tree_object
+from nca.learning.vector import VectorAffineAdapter
 from nca.objects import Constructor, Primitive, Ref, Store, canonical, contract_data, digest, manifest_data
 from nca.packages import install
 from nca.value_codec import encode_value
@@ -83,6 +86,8 @@ class Graph:
         # Heads for what the host's experts say.
         for width in (0, 2, 3):
             self.host((f"v{width}",), source.choice((0, 2)))
+        for inputs in (("v0", "v2"), ("v2", "v0", "v2")):
+            self.host(inputs, source.choice((0, 2)))
         self.count = len(self.experts)
 
     def host(self, inputs: tuple[str, ...], width: int) -> None:
@@ -172,6 +177,35 @@ class Graph:
         self.learned.numbers += [1, place, 4, dimension]
         self.learned.vector(centers)
         return PrototypeEncoder(measurement, centers, self.overhead)
+
+    def fitted(self, adapter: Any, place: int) -> Module:
+        """A fitted map on what an expert says."""
+        feature = self.experts[place]
+        return Decoded(feature, adapter, replace(feature.manifest.contract, output=adapter.manifest.contract.output))
+
+    def line(self) -> Module:
+        projections = [place for place, expert in enumerate(self.experts) if isinstance(expert, ProjectionEncoder)]
+        place = self.random.choice([*projections, self.measured(("v0",))[1]])
+        slope, offset = self.random.gauss(0.0, 1.0), float(self.random.randint(-2, 2))
+        self.learned.numbers += [1, place, 5]
+        self.learned.vector((slope, offset))
+        return self.fitted(AffineAdapter(Contract((self.experts[place].manifest.contract.output,), "v0"), slope, offset, self.overhead), place)
+
+    def mapped(self) -> Module:
+        measurement, place = self.measured(("v2", "v3"))
+        width, made = int(measurement.manifest.contract.output[1:]), self.random.choice((2, 3))
+        weights = [self.label(made) for _ in range(width + 1)]
+        self.learned.numbers += [1, place, 6, width]
+        self.learned.vector(tuple(weights))
+        return self.fitted(VectorAffineAdapter(Contract((f"v{width}",), f"v{made}"), weights, self.overhead), place)
+
+    def combined(self) -> Module:
+        head = self.random.choice([place for place, expert in enumerate(self.experts) if expert.manifest.contract.inputs[0] == "v2"
+                                   or expert.manifest.contract.inputs[:2] == ("v0", "v2")])
+        parts = [self.whole(lambda contract, wanted=wanted: contract.output == wanted)  # type: ignore[misc]
+                 for wanted in self.experts[head].manifest.contract.inputs]
+        self.learned.numbers += [6, head, len(parts), *parts]
+        return AppliedFeature(self.experts[head], [self.experts[place] for place in parts])
 
     def joint(self) -> Module:
         left, right = self.whole(), self.whole()
@@ -272,7 +306,7 @@ def dearest(features: Sequence[Module], node: _Decision) -> float:
     return features[node.feature].manifest.cost + max((dearest(features, child) for child in node.children.values()), default=0.0)
 
 
-KINDS = ("decoded", "labelled", "products", "projection", "cuts", "nearest", "joint", "corrected", "regional", "tree")
+KINDS = ("decoded", "labelled", "products", "projection", "cuts", "nearest", "line", "mapped", "combined", "joint", "corrected", "regional", "tree")
 
 
 @pytest.fixture(scope="module")

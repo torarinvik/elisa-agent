@@ -155,6 +155,14 @@ include "plain.elisa"
     assert native_includes(source) == expected
 
 
+def test_folders_of_the_public_interface_stay_small() -> None:
+    from nca.native import PUBLIC
+
+    for folder in (PUBLIC, *(path for path in PUBLIC.rglob("*") if path.is_dir())):
+        files = sorted(path.name for path in folder.iterdir() if path.is_file())
+        assert len(files) <= 35, (folder, len(files), "group files that belong together in a folder")
+
+
 def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:
     from nca.native import ABI, LEARN_INTERFACES, PUBLIC
 

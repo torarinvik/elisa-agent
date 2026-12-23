@@ -1,4 +1,4 @@
-include "./public/sealed_forecasts.elisa"
+include "./public/beliefs/sealed_forecasts.elisa"
 
 struct KeptForecasts:
     memory: owned region

@@ -1,6 +1,7 @@
 """
 The C interface of one budget shared among attempts that can each go on where they stopped (THEORY §49.2–49.3,
-`searches/attempts.elisa.inc`), of tables of behaviours and of the ranking of learners (`searches/subjects.elisa.inc`).
+`searches/attempts.elisa.inc`), of tables of behaviours (`searches/subjects.elisa.inc`) and of the ranking
+of learners (`public/learned/portfolio.elisa`).
 
 `attempts_open` shares `budget` among attempts, numbered from 0. With `doubling`, rounds double what each may have spent
 in all; otherwise what is left is divided equally, and `attempts_allow` starts each call with a new budget, which counts
@@ -22,6 +23,7 @@ stops the call, which then answers 202.
 """
 include "../../searches/attempts.elisa.inc"
 include "../../searches/subjects.elisa.inc"
+include "../../public/learned/portfolio.elisa"
 
 module AttemptInterface:
     private:
@@ -34,6 +36,19 @@ module AttemptInterface:
         handler static CalledSubjects(entry: void&, context: uintptr) for SubjectCaller:
             def ask(subject: i64, case: i64) -> i64:
                 entry.call_as[fn(uintptr, i64, i64) -> i64](context, subject, case) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+
+        # Whether a caller says yes. An answer below nought stops the call.
+        def affirmed(answer: i64) -> bool error[PortfolioError]:
+            raise PortfolioError.Stopped if answer < 0
+            answer != 0
+
+        # The caller knows itself which cases are kept from its learners, and case -1 asks for learning from the others.
+        handler static CalledLearners(entry: void&, context: uintptr) for OfferedLearners:
+            def learn(learner: usize, cases: view[usize]) -> bool error[PortfolioError]:
+                try affirmed(entry.call_as[fn(uintptr, i64, i64) -> i64](context, learner.i64(), -1) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
+
+            def right(learner: usize, case: usize) -> bool error[PortfolioError]:
+                try affirmed(entry.call_as[fn(uintptr, i64, i64) -> i64](context, learner.i64(), case.i64()) can[Unsafe.PointerCast, Unsafe.PointerArithmetic])
 
         def shared_at(handle: uintptr) -> mutable SharedBudget& can[Unsafe.PointerCast]:
             requires handle != 0
@@ -80,9 +95,9 @@ module AttemptInterface:
             can SubjectCaller with CalledSubjects(ask, context):
                 return try Subjects::narrowed(hypotheses, cases)
 
-        def ranked(learners: i64, cases: i64, every: i64, ask: void&, context: uintptr, scores: mutable view[i64]) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can SubjectCaller with CalledSubjects(ask, context):
-                return try Subjects::ranked(learners, cases, every, scores)
+        def ranked(standings: mutable LearnerStandings&, offer: LearnerOffer, ask: void&, context: uintptr) -> void error[PortfolioError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can OfferedLearners with CalledLearners(ask, context):
+                try LearnerPortfolios::rank(standings, offer)
 
         def copied(words: view[i64], output: mutable view[i64]) -> i32 can[Abort.Panic]:
             for place, word in words.enumerate() |output| -> Success:
@@ -155,11 +170,18 @@ module AttemptInterface:
 
         def rank(learners: i64, cases: i64, every: i64, ask: uintptr, context: uintptr, scores: mutable view[i64], order: mutable view[i64], count: mutable view[usize]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if ask == 0 or scores.len.i64() != learners or order.len.i64() != learners or count.len != 1
-            catch ranked(learners, cases, every, (ask.cast[void&] can Unsafe.PointerCast), context, scores):
-                best:
-                    count[0] <- best.count
-                    copied(best[:], order)
-                error reason: refusal(reason)
+            return Malformed if learners < 0 or cases < 0 or every < 1
+            standings: mutable LearnerStandings = LearnerPortfolios::unranked()
+            defer block:
+                for learner, score in standings.scores.enumerate() |scores|:
+                    scores[learner] <- (known.i64() if score is known else -1)
+            offer: LearnerOffer = LearnerOffer{learners: learners.usize(), cases: cases.usize(), every: every.usize()}
+            catch ranked(&standings, offer, (ask.cast[void&] can Unsafe.PointerCast), context):
+                _:
+                    count[0] <- standings.order.count
+                    for place, learner in standings.order.enumerate() |order| -> Success:
+                        order[place] <- learner.i64()
+                error _: Stopped
 
         def shares(goals: view[i64], budget: i64, shares: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if shares.len != goals.len

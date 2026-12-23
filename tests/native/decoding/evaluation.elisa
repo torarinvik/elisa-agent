@@ -6,7 +6,7 @@ The classes are `one`, `two`, `negated` and `sum`. Three positions read `sum one
 """
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../../src/nca/native/public/term_evaluation.elisa"
+include "../../../src/nca/native/public/decoding/term_evaluation.elisa"
 
 const Arities: i64[4] = [0, 0, 1, 2]
 const Scores: f64[12] = [0.05, 0.05, 0.2, 0.7, 0.6, 0.3, 0.05, 0.05, 0.2, 0.7, 0.05, 0.05]

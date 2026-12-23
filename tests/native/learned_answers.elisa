@@ -195,9 +195,15 @@ module Descriptions:
                 LearnedWork.Projection(vector(description, at))
             elif kind == 3:
                 LearnedWork.Cuts(vector(description, at))
-            else:
+            elif kind == 4:
                 dimension: usize = count(description, at)
                 LearnedWork.Nearest(dimension, vector(description, at))
+            elif kind == 5:
+                line: darray[f64] = vector(description, at)
+                LearnedWork.Line(line[0], line[1])
+            else:
+                width: usize = count(description, at)
+                LearnedWork.Map(width, vector(description, at))
 
         def answer(description: Description, at: mutable Reading&, state: mutable HostState&) -> NodeAnswer can[Memory.Allocate, Abort.Panic]:
             if number(description, at) == 0:
@@ -249,6 +255,7 @@ module Descriptions:
                         nodes.push(node(description, at, state))
                 return Learned.Tree(features, nodes)
             first: ExpertNumber = expert(description, at)
+            return Learned.Combined(first, experts(description, at)) if kind == 6
             return Learned.Measured(first, work(description, at, state)) if kind == 1
             second: ExpertNumber = expert(description, at)
             if kind == 0:

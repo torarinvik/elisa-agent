@@ -7,7 +7,7 @@ models and of the open explanation, "none of these", which gives every outcome o
 keeps them as bytes. `Forecasting` does the same on tables that the caller holds.
 """
 include "estimation/log_mixture.elisa"
-include "./internal/keeping.elisa"
+include "../internal/keeping.elisa"
 
 extern log(x: f64) -> f64
 extern exp(x: f64) -> f64

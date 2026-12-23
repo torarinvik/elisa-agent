@@ -227,6 +227,7 @@ extend Native:
                     break if not valid
             try concluded(valid) can Global{Read,Write}
 
+    private:
         def score_counted(counters: mutable view[i64], answers: Answers) -> void can[Abort.Panic]:
             row: i64[4] = [answers.right, answers.wrong, answers.abstained, answers.calls]
             counted(counters, row[0:4])

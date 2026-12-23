@@ -14,7 +14,7 @@ what each position is charged, so that the program knows which one to read again
 What an evaluation keeps saves time and decides no total: one that is opened anew charges as much in all. So it has no saved
 form.
 """
-include "./internal/decoding.elisa"
+include "../internal/decoding.elisa"
 
 module TermEvaluator:
     public:

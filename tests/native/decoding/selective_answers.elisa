@@ -1,6 +1,6 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../../src/nca/native/public/selective_answering.elisa"
+include "../../../src/nca/native/public/decoding/selective_answering.elisa"
 
 """
 Selective answering over a small world. An answer reads nothing of candidate 0, and elements 0 and 2 of candidate 1: element 0

@@ -17,7 +17,7 @@ floor, stop early or score what to read next.
 
 What the answer is, the program computes from the `chances` that it rests on.
 """
-include "./internal/refinement.elisa"
+include "../internal/refinement.elisa"
 
 module SelectiveAnswers:
     public:
