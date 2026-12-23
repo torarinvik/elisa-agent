@@ -8,6 +8,8 @@ include "../credit/calls.elisa.inc"
 extern PyMapping_Items(value: py::Object) -> py::Object?
 extern PyDict_Next(value: py::Object, place: mutable isize&, key: mutable py::Object&, item: mutable py::Object&) -> i32
 extern PyObject_Type(value: py::Object) -> py::Object?
+extern PyObject_GetIter(value: py::Object) -> py::Object?
+extern PyIter_Next(iterator: py::Object) -> py::Object?
 extern PyList_GetSlice(value: py::Object, low: isize, high: isize) -> py::Object?
 
 # What the tuple of a learner holds.
@@ -253,6 +255,32 @@ module PartsObjects:
                 continue if try says_right(says, same, (try PythonCalls::listed(cases, at)))
                 raise NumberingError.Raised if PyList_Append(wrong, (try PythonCalls::listed(cases, at))) != 0
                 return if PyList_Size(wrong).i64() >= most
+
+        # Whether two functions give answers to an input that Python calls unequal.
+        def differ(one: py::Object, other: py::Object, met: py::Object) -> bool error[NumberingError]:
+            first: py::Object = get PyObject_CallOneArg(one, met) else raise NumberingError.Raised
+            defer block:
+                Py_DecRef(first)
+            second: py::Object = get PyObject_CallOneArg(other, met) else raise NumberingError.Raised
+            defer block:
+                Py_DecRef(second)
+            unequal: py::Object = get PyObject_RichCompare(first, second, 3) else raise NumberingError.Raised
+            defer block:
+                Py_DecRef(unequal)
+            try PythonCalls::truth(unequal)
+
+        # Adds to a list the first input on which two functions differ, if there is one. No input after it is taken.
+        def tell_apart(one: py::Object, other: py::Object, inputs: py::Object, told: py::Object) -> void error[NumberingError]:
+            source: py::Object = get PyObject_GetIter(inputs) else raise NumberingError.Raised
+            defer block:
+                Py_DecRef(source)
+            while PyIter_Next(source) is met:
+                defer block:
+                    Py_DecRef(met)
+                continue if not try differ(one, other, met)
+                raise NumberingError.Raised if PyList_Append(told, met) != 0
+                return
+            raise NumberingError.Raised if PyErr_Occurred() is not null
 
         # The same where the learners are named by their places in a tuple.
         def answered_to(learners: py::Object, question: i64, learner: i64, rule: i64, other: i64, cases: view[i64], nothing: py::Object) -> i64 error[NumberingError] can[Abort.Panic]:
