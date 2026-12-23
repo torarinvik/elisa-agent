@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+from without_kernel import without_kernel
 
 from nca import native
 from nca.abi import Contract, Manifest
@@ -154,17 +155,16 @@ def _shape(plan: object) -> object:
     return plan
 
 
-def _both(monkeypatch: pytest.MonkeyPatch, run: Callable[[], Any]) -> tuple[Any, Any]:
+def _both(run: Callable[[], Any]) -> tuple[Any, Any]:
     natively = run()
-    with monkeypatch.context() as patched:
-        patched.setattr(native, "load", lambda name: None)
+    with without_kernel("searches"):
         return natively, run()
 
 
 def test_a_search_asks_and_finds_what_the_reference_does(monkeypatch: pytest.MonkeyPatch) -> None:
     found = 0
     for seed in range(800):
-        natively, referred = _both(monkeypatch, lambda seed=seed: Case(seed).run(monkeypatch))
+        natively, referred = _both(lambda seed=seed: Case(seed).run(monkeypatch))
         assert repr(natively) == repr(referred), seed
         found += isinstance(natively[0], (tuple, Given))
     assert found > 100

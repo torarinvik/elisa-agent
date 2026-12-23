@@ -6,7 +6,6 @@ import struct
 import subprocess
 from array import array
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -239,12 +238,15 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
             if with_host and done == 1:
                 imported = tmp_path / "imported"
                 workspace = tmp_path / "import-work"
-                with patch("nca.memory.legacy._verify", side_effect=InterruptedError):
-                    with pytest.raises(InterruptedError):
-                        import_sqlite_runner(path, imported, workspace=workspace, upgrade=upgrade, batch_pages=1)
-                assert not imported.exists()
-                assert IndexedStore(workspace / "runner").inspect()["entries"] == 1
+                whole = import_sqlite_runner(path, tmp_path / "whole", workspace=tmp_path / "whole-work", upgrade=upgrade)
+                # An attempt that ended after its first page.
+                workspace.mkdir(mode=0o700)
+                stage = IndexedStore(workspace / "runner")
+                stage.update(stage.create(whole["store"], 1, [], clock=whole["clock"]), 2,
+                             [dict(channel=1, address=0, bytes=configuration)])
+                assert stage.inspect()["entries"] == 1
                 receipt = import_sqlite_runner(path, imported, workspace=workspace, upgrade=upgrade, batch_pages=2)
+                assert receipt["store"] == whole["store"] and receipt["entries"] == whole["entries"]
                 assert receipt == import_sqlite_runner(path, imported, workspace=workspace, upgrade=upgrade)
                 subprocess.run([runner, imported, "1"], check=True, timeout=5)
                 old_db = tmp_path / "version-one.db"
