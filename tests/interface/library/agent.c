@@ -244,6 +244,11 @@ int main(int count, char **arguments) {
         measured(arguments[1], arguments[2], turns / 100);
         measured(arguments[1], "", turns);
     }
+    /* The name it was first published under. */
+    int64_t resident = -1;
+    ANSWERS(SHAPE, elisa_agent_keep_libraries(-1, &resident, 1));
+    ANSWERS(0, elisa_agent_keep_libraries(0, &resident, 1));
+    REQUIRE(resident == 0);
     ANSWERS(0, elisa_agent_experts_keep(0, &open, 1));
     REQUIRE(open == 0);
     return 0;

@@ -127,7 +127,9 @@ Measurements, including negative results, are in the dated research diary.
     uv run pytest
 
 `tests/python_loops.txt` lists the Python that still loops, and a test fails
-when it grows: recurring work belongs in Elisa. The C library is built and
+when it grows: recurring work belongs in Elisa. `tests/published_interface.txt`
+lists the C functions that were published, and a test fails when one is lost or
+changed. The C library is built and
 tested where Python can neither start nor load by
 
     make -C src/nca/native/interface test-without-python \

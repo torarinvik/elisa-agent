@@ -119,6 +119,14 @@ module LoopInterface:
                 LibraryTurns::ended()
                 Success if closed else Closing
 
+        # `keep` by the name and with the numbers it was first published with.
+        def keep_signed(limit: i64, resident: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate]:
+            return Shape if limit < 0 or resident.len != 1
+            open: mutable u64[1] = []
+            status: i32 = keep(limit.u64(), open[0:1]) can Global{Read,Write}
+            resident[0] <- open[0].i64()
+            status
+
         # `size` receives the numbers and bytes the loop takes, its routes and the bytes of its answers.
         def open(folder: cstr, inputs: view[ElisaAgentInput], outputs: view[ElisaAgentOutput], budget: i64, confidence: f64, memory: cstr, stream_bytes: u64, numbers: mutable view[u64], bytes: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if size.len != 4
@@ -174,6 +182,7 @@ module LoopInterface:
 export type ElisaAgentInput
 export type ElisaAgentOutput
 export fn elisa_agent_experts_keep(limit: u64, open: mutable view[u64]) -> i32 = LoopInterface::keep
+export fn elisa_agent_keep_libraries(limit: i64, resident: mutable view[i64]) -> i32 = LoopInterface::keep_signed
 export fn elisa_agent_loop_open(folder: cstr, inputs: view[ElisaAgentInput], outputs: view[ElisaAgentOutput], budget: i64, confidence: f64, memory: cstr, stream_bytes: u64, numbers: mutable view[u64], bytes: mutable view[u8], size: mutable view[u64]) -> i32 = LoopInterface::open
 export fn elisa_agent_loop_routes(numbers: view[u64], bytes: view[u8], places: mutable view[u64]) -> i32 = LoopInterface::routes
 export fn elisa_agent_loop_step(numbers: mutable view[u64], bytes: mutable view[u8], sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 = LoopInterface::step
