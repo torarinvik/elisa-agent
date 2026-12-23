@@ -28,19 +28,18 @@ Nothing here says what a situation, an expert or a description is.
 """
 from __future__ import annotations
 
-import heapq
-import itertools
 import math
+from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Protocol, runtime_checkable
+from typing import Final, NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 
 from nca.abi import Message, Request
 from nca.choosing.native import NativeChooser as NativeChooser
 from nca.exploring.allowance import Exploring, Taken
-from nca.exploring.worth import Offer
+from nca.exploring.worth import Offer, kernel
 from nca.memory.working import WorkingMemory
 from nca.planner.requests import RequestTemplates
 from nca.thinking import Concept, Opinion, Thought
@@ -73,92 +72,61 @@ class Keys:
     def __init__(self, describe: Callable[[WorkingMemory], np.ndarray], *, sharpness: float = 14.0) -> None:
         if not (math.isfinite(sharpness) and sharpness > 0):
             raise ValueError("the sharpness of keys must be positive")
-        self.describe, self.sharpness = describe, sharpness
+        self.describe = describe
+        self.sharpness: Final = sharpness
         self._experts: dict[str, int] = {}
-        self._keys, self._owners = np.empty((0, 0), np.float32), np.empty(0, np.intp)
-        self._used = 0
+        self._kernel = kernel()
+        self._keys = self._kernel.open_keys(sharpness)
 
     def __len__(self) -> int:
-        return self._used
+        return self._kernel.key_count(self._keys)
 
     def __contains__(self, name: object) -> bool:
         return name in self._experts
 
     def add(self, name: str, key: np.ndarray) -> None:
         """Give an expert a key, which it keeps."""
-        key = _unit(key)
-        if self._used and len(key) != self._keys.shape[1]:
-            raise ValueError("every key must have the same width")
-        if self._used == len(self._keys):
-            room = max(8, 2 * self._used)
-            keys, owners = np.empty((room, len(key)), np.float32), np.empty(room, np.intp)
-            if self._used:
-                keys[:self._used], owners[:self._used] = self._keys, self._owners
-            self._keys, self._owners = keys, owners
-        self._keys[self._used] = key
-        self._owners[self._used] = self._experts.setdefault(name, len(self._experts))
-        self._used += 1
+        number = self._experts.get(name, len(self._experts))
+        try:
+            self._kernel.add_key(self._keys, number, _vector(key))
+        except self._kernel.ChoosingError:
+            raise ValueError("every key must have the same width") from None
+        self._experts[name] = number
 
     def chances(self, memory: WorkingMemory, names: Sequence[str]) -> Sequence[float]:
-        places = np.full(len(self._experts), -1)
-        without = np.zeros(len(names), bool)
-        for place, name in enumerate(names):
-            expert = self._experts.get(name)
-            if expert is None:
-                without[place] = True
-            else:
-                places[expert] = place
-        if without.all():
-            return [1.0 / len(names)] * len(names) if len(names) else []
-        at = places[self._owners[:self._used]]
-        eligible = at >= 0
-        cosines = self._keys[:self._used][eligible] @ _unit(self.describe(memory))
-        scores = np.clip(cosines.astype(float), -1.0, 1.0)
-        shift = float(scores.max()) if self.sharpness > 350.0 else 1.0
-        # Differences are nonpositive. Overflow to -inf gives zero weight.
-        with np.errstate(over="ignore", under="ignore"):
-            weights = np.exp(self.sharpness * (scores - shift))
-        chances = np.where(without, math.exp(self.sharpness * (-1.0 - shift)), 0.0)
-        chances += np.bincount(at[eligible], weights, len(names))
-        whole = chances.sum()
-        return (chances / whole).tolist() if whole > 0 else chances.tolist()
+        numbers = array("q", [self._experts.get(name, -1) for name in names])
+        if max(numbers, default=-1) < 0:
+            return [1.0 / len(names)] * len(names) if names else []
+        try:
+            return self._kernel.chances(self._keys, numbers, _vector(self.describe(memory)))
+        except self._kernel.ChoosingError:
+            raise ValueError("a description must be as wide as the keys") from None
 
 
-def _unit(vector: np.ndarray) -> np.ndarray:
-    vector = np.asarray(vector, np.float64)
-    if vector.ndim != 1 or not len(vector) or not np.isfinite(vector).all():
+def _vector(values: np.ndarray) -> np.ndarray:
+    vector = np.ascontiguousarray(values, np.float64)
+    if np.ndim(values) != 1 or not len(vector) or not np.isfinite(vector).all():
         raise ValueError("a key or a description must be a vector of finite numbers")
-    # Preserve ordinary single-precision normalization. Rescale before
-    # narrowing if the squared length could underflow or overflow.
-    scale = np.max(np.abs(vector))
-    if scale == 0:
-        return vector.astype(np.float32)
-    with np.errstate(under="ignore"):
-        limits = np.finfo(np.float32)
-        upper = math.sqrt(float(limits.max) / len(vector)) / 2
-        if scale < math.sqrt(limits.tiny) or scale >= upper:
-            vector = vector / scale
-        values = vector.astype(np.float32)
-        return values / float(np.linalg.norm(values))
+    return vector
 
 
 class Records:
     """How often each expert confirmed, and how often it was then paid (§83.6)."""
 
     def __init__(self) -> None:
-        self._confirmed: dict[str, int] = {}
-        self._paid: dict[str, float] = {}
+        self._numbers: dict[str, int] = {}
+        self._kernel = kernel()
+        self._pay = self._kernel.open_pay()
 
     def note(self, name: str, paid: float) -> None:
         """An expert confirmed and was paid this much, from nought to one."""
         if not 0.0 <= paid <= 1.0:
             raise ValueError("what an expert is paid must lie between nought and one")
-        self._confirmed[name] = self._confirmed.get(name, 0) + 1
-        self._paid[name] = self._paid.get(name, 0.0) + paid
+        self._kernel.note_paid(self._pay, self._numbers.setdefault(name, len(self._numbers)), paid)
 
     def belief(self, name: str) -> float:
         """How far an expert that confirms is believed: one until it has failed."""
-        return (self._paid.get(name, 0.0) + 1.0) / (self._confirmed.get(name, 0) + 1.0)
+        return self._kernel.belief(self._pay, self._numbers.get(name, -1))
 
 
 @runtime_checkable
@@ -200,7 +168,8 @@ class Chooser:
             raise ValueError("the number of experts offered must be positive or None")
         self.experts, self.ordering = experts, Plain() if ordering is None else ordering
         self.fits, self.count, self.records, self.exploring = fits, count, records, exploring
-        self._usual, self._judged = 0.0, 0  # what a step that put something out was paid, of late
+        self._kernel = kernel()
+        self._pay = self._kernel.open_pay()  # what a step that put something out was paid, of late
 
     def install(self, name: str, expert: Concept | Router, key: np.ndarray | None = None) -> None:
         """Give a new expert its place among these (§86.4): it is offered from now on and, where the ordering
@@ -219,34 +188,34 @@ class Chooser:
 
     def offers(self, memory: WorkingMemory) -> list[tuple[str, float]]:
         """The names of the experts offered in a situation and the chance of each, the likeliest for its cost first."""
-        return self._ranked(memory)[:self.count]
+        ranked = self._ranked(memory)
+        return list(zip(ranked.names, ranked.chances))[:self.count]
 
-    def _ranked(self, memory: WorkingMemory) -> list[tuple[str, float]]:
+    def _ranked(self, memory: WorkingMemory) -> _Offers:
         fits = self.experts if self.fits is None else self.fits(memory)
         names = [name for name in fits if name in self.experts]
         chances = self.ordering.chances(memory, names)
-        return sorted(zip(names, chances, strict=True),
-                      key=lambda offer: _urgency(offer[1], self.experts[offer[0]].cost), reverse=True)
+        costs = [self.experts[name].cost for name in names]
+        order = self._kernel.ranked(array("d", chances), array("d", costs))
+        return _Offers([names[place] for place in order], array("d", [chances[place] for place in order]),
+                       array("d", [costs[place] for place in order]))
 
-    def _explored(self, memory: WorkingMemory) -> tuple[list[tuple[str, float]], _Proposal | None]:
+    def _explored(self, memory: WorkingMemory) -> tuple[_Offers, _Proposal | None]:
         """The experts offered, with any proposed promotion pending budget admission."""
         ranked = self._ranked(memory)
-        if self.exploring is None or len(ranked) < 2:
-            return ranked[:self.count], None
-        offers, saved = [], []
-        chance_ahead = cost_ahead = 0.0
-        for name, chance in ranked:
-            cost = self.experts[name].cost
-            offers.append(Offer(name, usefulness=min(chance * cost_ahead - cost * chance_ahead, 0.0)))
-            saved.append(cost_ahead)
-            chance_ahead, cost_ahead = chance_ahead + chance, cost_ahead + cost
-        taken = self.exploring.propose(offers)
+        names, chances, costs = ranked
+        if self.exploring is None or len(names) < 2:
+            return ranked.first(self.count), None
+        terms, saved = array("d", bytes(40 * len(names))), array("d", bytes(8 * len(names)))
+        self._kernel.out_of_turn(chances, costs, terms, saved)
+        taken = self.exploring.weigh(names, terms, lambda place: Offer(names[place], usefulness=terms[5 * place]))
         if taken is None:
-            return ranked[:self.count], None
-        place = next(place for place, (name, _) in enumerate(ranked) if name == taken.offer.name)
-        ranked.insert(0, ranked.pop(place))
-        name = ranked[0][0]
-        return ranked[:self.count], _Proposal(self.exploring, taken, saved[place], self.experts[name].cost, place > 0)
+            return ranked.first(self.count), None
+        place = names.index(taken.offer.name)
+        proposal = _Proposal(self.exploring, taken, saved[place], costs[place], place > 0)
+        for column in ranked:
+            column.insert(0, column.pop(place))
+        return ranked.first(self.count), proposal
 
     def judge(self, choice: Choice, thought: Thought, paid: float) -> tuple[str, ...] | None:
         """Take in what the step's output was paid, and say which expert it came from, if any did, after the
@@ -258,11 +227,10 @@ class Chooser:
         for index, (_, out_of_turn) in enumerate(choice.explored):
             share = paid if thought.out is not None and index in choice._credit else 0.0
             weighing = out_of_turn.exploring.weighing
-            out_of_turn.exploring.paid(out_of_turn.taken, share * out_of_turn.saved - (1.0 - share) * out_of_turn.cost
-                                       + weighing.opportunities * max(share - self._usual, 0.0))
+            out_of_turn.exploring.paid(out_of_turn.taken, self._kernel.found_worth(
+                self._pay, share, out_of_turn.saved, out_of_turn.cost, weighing.opportunities))
         if self.exploring is not None and thought.out is not None:
-            self._judged += 1
-            self._usual += (paid - self._usual) / min(self._judged, 100)
+            self._kernel.judge_step(self._pay, paid)
         if thought.out is None or choice.held is None:
             return None
         if choice._records is not None:
@@ -281,8 +249,15 @@ class _Proposal:
     promoted: bool
 
 
-def _urgency(chance: float, cost: float) -> float:
-    return chance / cost if cost > 0 else math.inf
+class _Offers(NamedTuple):
+    """The experts offered, in the order of asking, the chance of each and what it costs."""
+
+    names: list[str]
+    chances: array[float]
+    costs: array[float]
+
+    def first(self, count: int | None) -> _Offers:
+        return _Offers(*(column[:count] for column in self))
 
 
 class Choice:
@@ -300,50 +275,49 @@ class Choice:
         self._credit: tuple[int, ...] = ()
         self._records: Records | None = None
         self._chooser, self._memory = chooser, memory
-        self._waiting: list[tuple[float, int, _Branch]] = []
         self._branches: list[_Branch] = []
-        self._turn = itertools.count()
+        self._numbers: dict[int | str, int] = {}
+        self._kernel = kernel()
+        self._line = self._kernel.open_line()
 
     def __iter__(self) -> Iterator[Concept]:
-        self._waiting, self._branches, met = [], [], set[tuple[int, str]]()
+        self._kernel.clear_line(self._line)
+        self._branches, self._numbers = [], {}
         self.lead(self._chooser, self._memory, (), 1.0)
-        while self._waiting:
-            *_, branch = heapq.heappop(self._waiting)
-            proposal = branch.proposal
-            if proposal is not None and not proposal.exploring.covers(proposal.taken):
-                # Another branch spent a shared allowance while this one waited.
-                self.lead(branch.chooser, branch.memory, branch.path, branch.chance, branch.credit)
-                continue
-            name, chance = branch.offers.pop()
-            branch.proposal = None
-            self._wait(branch)
-            if (id(branch.memory), name) not in met:
-                met.add((id(branch.memory), name))
-                yield _Asked(self, branch, name, branch.chance * chance, proposal)
+        while (turn := self._kernel.next_turn(self._line)[0])["branch"] >= 0:
+            branch, proposal = self._branches[turn["branch"]], None
+            if turn["check"]:
+                proposal = branch.proposal
+                if proposal is not None and not proposal.exploring.covers(proposal.taken):
+                    # Another branch spent a shared allowance while this one waited.
+                    self.lead(branch.chooser, branch.memory, branch.path, branch.chance, branch.credit)
+                    continue
+                if not self._kernel.take_turn(self._line, turn["branch"]):
+                    continue
+            yield _Asked(self, branch, branch.names[turn["place"]], turn["chance"], proposal)
 
     def lead(self, chooser: Chooser, memory: WorkingMemory, path: tuple[str, ...], chance: float,
              credit: tuple[int, ...] = ()) -> None:
         """Let the experts a chooser offers in a situation wait to be asked."""
         offers, proposal = chooser._explored(memory)
-        self._branches.append(branch := _Branch(chooser, memory, path, chance, offers[::-1], proposal, credit))
-        self._wait(branch)
+        self._branches.append(_Branch(chooser, memory, path, chance, offers.names, proposal, credit))
+        # The branches keep their memories, so that no two of them have one identity.
+        self._kernel.lead(self._line, chance, self._number(id(memory)), array("q", map(self._number, offers.names)),
+                          offers.chances, offers.costs, proposal is not None)
 
-    def _wait(self, branch: _Branch) -> None:
-        if branch.offers:
-            name, chance = branch.offers[-1]
-            urgency = _urgency(branch.chance * chance, branch.chooser.experts[name].cost)
-            heapq.heappush(self._waiting, (-urgency, next(self._turn), branch))
+    def _number(self, label: int | str) -> int:
+        return self._numbers.setdefault(label, len(self._numbers))
 
 
 @dataclass
 class _Branch:
-    """What a router led to, or the first choice: the experts still to be asked there, the next of them last."""
+    """What a router led to, or the first choice: the names of the experts offered there, in the order of asking."""
 
     chooser: Chooser
     memory: WorkingMemory
     path: tuple[str, ...]
     chance: float
-    offers: list[tuple[str, float]]
+    names: list[str]
     proposal: _Proposal | None
     credit: tuple[int, ...]
 

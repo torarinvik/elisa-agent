@@ -53,11 +53,11 @@ reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
 The `loop` calls run an agent and the `route` calls find and follow routes, as
 `loop.elisa.inc` and `routes.elisa.inc` say. `elisa_agent_planning.h` declares
 the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
-its decoding of sequences and priors over them, and `elisa_agent_causes.h` its
-causal models.
+its decoding of sequences and priors over them, `elisa_agent_causes.h` its
+causal models, and `elisa_agent_choosing.h` which experts to ask in what order.
 
-Ownership. The library keeps memory between calls only for an opened memory, learner or
-space of programs, until it is closed, and for expert libraries it has loaded,
+Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
+learner, until it is closed, and for expert libraries it has loaded,
 as many as `experts_keep` allows. It keeps no other open file. A store
 is named by its path and by a receipt of 5 numbers: store, generation,
 transaction, clock and entries. Every array is a pointer and a length in

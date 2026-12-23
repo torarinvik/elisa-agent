@@ -8,7 +8,7 @@
 9 84 src/nca/asking/unsure.py
 6 57 src/nca/cache.py
 14 117 src/nca/catalog.py
-11 115 src/nca/choosing/__init__.py
+15 100 src/nca/choosing/__init__.py
 14 105 src/nca/choosing/native.py
 32 119 src/nca/compile.py
 2 15 src/nca/cost.py
@@ -27,11 +27,12 @@
 12 60 src/nca/evidence/redundancy.py
 13 103 src/nca/evidence/risk.py
 4 23 src/nca/evidence/verification.py
-6 37 src/nca/exploring/allowance.py
+5 24 src/nca/exploring/allowance.py
 8 34 src/nca/exploring/hypotheses.py
-3 20 src/nca/exploring/practice.py
+5 20 src/nca/exploring/practice.py
+18 57 src/nca/exploring/reference.py
 11 48 src/nca/exploring/wondering.py
-2 7 src/nca/exploring/worth.py
+4 9 src/nca/exploring/worth.py
 11 19 src/nca/granularity.py
 81 295 src/nca/index.py
 6 44 src/nca/kernel.py
@@ -92,7 +93,7 @@
 6 57 src/nca/memory/replay.py
 13 92 src/nca/memory/store.py
 17 100 src/nca/memory/working.py
-33 224 src/nca/memory/working_reference.py
+37 241 src/nca/memory/working_reference.py
 13 97 src/nca/native/__init__.py
 5 36 src/nca/native/manifests.py
 20 91 src/nca/objects/__init__.py

@@ -1,0 +1,220 @@
+"""
+The C interface of choosing: which experts to ask at a step and in what order, and what to practise, from which the
+compiler also generates `elisa_agent_choosing.h`. Statuses are those that `elisa_agent.h` describes.
+
+A chooser gives, at each step, the experts to ask in the order to ask them. An expert is any number from nought that the
+caller gives it, and a situation any number. `chooser_open` takes seven terms: how sharply a key's nearness counts (14 is
+usual); how long a look lasts, in askings (50); what the allowance for asking out of turn grows by at a step, the most it
+holds, and what it starts with (0, 0 and 0 for no such asking); how far the signs of doubt are trusted at first (1); and
+the steps to come that a find counts for (1). `chooser_key` gives an expert a key, a vector of finite numbers, all of one
+width, and an expert may have several.
+
+`chooser_begin` starts a step and `chooser_offer` lets experts wait to be asked, each with what asking it costs. Their
+chances come from their keys and the description, a vector as wide as a key; with a description of no numbers they come in
+the order given. At most `limit` of them are offered. Then `chooser_next` gives the expert to ask now, or -1 when none is
+left: stop earlier where an answer is good enough. An expert that leads to others is followed by a `chooser_offer` of
+those, before the next `chooser_next`, about the situation it leads to; no expert is asked twice about one situation. For
+an expert that gives an answer call `chooser_answered`, which says how far it is believed: multiply its chances by that.
+`chooser_judge` ends the step: `paid` is what its output was worth, from nought to one, and `out` whether there was one.
+It gives the expert the output came from, or -1.
+
+What a chooser has learned is kept in memory only, until `chooser_close`.
+
+`practice_open` gives what says which thing to practise next: every `back`-th turn the one longest unpractised, else one
+that has too few scores, else the one whose scores move fastest for what a turn costs, by the mean of its latest `width`
+scores against that of as many before. `practice_next` takes the things to choose among and the costs, and `practice_note`
+the score of a turn. Things are numbers from nought, and best near one another, since a place is kept for each.
+"""
+include "../choosing/chooser.elisa.inc"
+
+extern calloc(count: usize, size: usize) -> uintptr
+extern free(pointer: heap void&) -> void
+
+struct HostChooser:
+    memory: owned region
+    state: mutable StepChooser @memory
+
+struct Practising:
+    back: i64
+    practice: mutable PracticeBook
+    scores: mutable ScoreBook
+
+struct HostPractice:
+    memory: owned region
+    state: mutable Practising @memory
+
+module HostChoosers:
+    private:
+        const Shape: i32 = 20
+
+        def at_least_nought(values: view[f64]) -> bool:
+            not (any value in values where not (value >= 0.0) or value - value != 0.0)
+
+    public:
+        const Terms: usize = 7
+
+        def opened(terms: view[f64]) -> HostChooser can[Memory.Allocate, Abort.Panic]:
+            requires terms.len == Terms
+            region memory(4096)
+            HostChooser{memory: move memory, state: StepChoosers::empty(ChooserTerms{lasting: terms[1], opportunities: terms[6], explores: terms[2] > 0.0 or terms[4] > 0.0}, terms[0], AllowanceTerms{rate: terms[2], cap: terms[3], floor: 0.05, pace: 0.02}, terms[4], terms[5])}
+
+        def terms_fit(terms: view[f64]) -> bool can[Abort.Panic]:
+            terms.len == Terms and at_least_nought(terms) and terms[0] > 0.0 and terms[1] > 0.0
+
+        def add_key(chooser: mutable HostChooser&, expert: i64, key: view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if expert < 0 or not KeyBooks::fits(&chooser.state.keys, key)
+            KeyBooks::added(&chooser.state.keys, expert, key)
+            0
+
+        def begin(chooser: mutable HostChooser&) -> void can[Memory.Allocate]:
+            StepChoosers::begun(&chooser.state)
+
+        def offer(chooser: mutable HostChooser&, situation: i64, experts: view[i64], costs: view[f64], description: view[f64], limit: usize) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if costs.len != experts.len or not at_least_nought(costs) or (any expert in experts where expert < 0)
+            return Shape if description.len > 0 and not KeyBooks::fits(&chooser.state.keys, description)
+            chances: darray[f64] = StepChoosers::chances(&chooser.state, experts, description)
+            StepChoosers::offered(&chooser.state, situation, experts, chances[:], costs, limit)
+            0
+
+        def ask(chooser: mutable HostChooser&, expert: mutable view[i64], chance: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if expert.len != 1 or chance.len != 1
+            asked: AskedTurn = StepChoosers::following(&chooser.state)
+            expert[0] <- asked.expert
+            chance[0] <- asked.chance if asked.expert >= 0 else 0.0
+            0
+
+        def answered(chooser: mutable HostChooser&) -> f64 can[Abort.Panic]:
+            StepChoosers::answered(&chooser.state)
+
+        def judge(chooser: mutable HostChooser&, paid: f64, out: bool, expert: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if expert.len != 1 or not (paid >= 0.0 and paid <= 1.0)
+            expert[0] <- StepChoosers::judged(&chooser.state, paid, out)
+            0
+
+module HostPractices:
+    private:
+        const Shape: i32 = 20
+
+    public:
+        def opened(width: usize, back: i64) -> HostPractice can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            HostPractice{memory: move memory, state: Practising{back: back, practice: PracticeBooks::empty(), scores: ScoreBooks::empty(width)}}
+
+        def next(practice: mutable HostPractice&, things: view[i64], costs: view[f64], chosen: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if chosen.len != 1 or things.len == 0 or costs.len != things.len
+            return Shape if (any thing in things where thing < 0) or (any cost in costs where not (cost > 0.0))
+            chosen[0] <- things[turned(practice, things, costs)]
+            PracticeBooks::practised(&practice.state.practice, chosen[0])
+            0
+
+        def note(practice: mutable HostPractice&, thing: i64, score: f64) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if thing < 0 or score - score != 0.0
+            ScoreBooks::noted(&practice.state.scores, thing, score)
+            0
+
+    private:
+        def turned(practice: mutable HostPractice&, things: view[i64], costs: view[f64]) -> usize can[Memory.Allocate, Abort.Panic]:
+            return PracticeBooks::neglected(&practice.state.practice, things) if PracticeBooks::begun(&practice.state.practice, practice.state.back)
+            speeds: darray[f64] = [ScoreBooks::progress(&practice.state.scores, thing) for thing in things]
+            PracticeBooks::fastest(speeds[:], costs)
+
+module ChoosingInterface:
+    private:
+        const Shape: i32 = 20
+
+        def at(handle: uintptr) -> mutable HostChooser& can[Unsafe.PointerCast]:
+            handle.cast[mutable HostChooser&] can Unsafe.PointerCast
+
+        def practising(handle: uintptr) -> mutable HostPractice& can[Unsafe.PointerCast]:
+            handle.cast[mutable HostPractice&] can Unsafe.PointerCast
+
+        # An opened chooser lives in the host's hands, as an address, until it is closed.
+        def settled(chooser: HostChooser, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            handle[0] <-
+                address = calloc(1, size_of(HostChooser))
+                assert address != 0
+                _ =
+                    place: mutable HostChooser& = at(address)
+                    place[0] <- move chooser
+                address
+            0
+
+        def placed(practice: HostPractice, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            handle[0] <-
+                address = calloc(1, size_of(HostPractice))
+                assert address != 0
+                _ =
+                    place: mutable HostPractice& = practising(address)
+                    place[0] <- move practice
+                address
+            0
+
+        def dropped(chooser: HostChooser) -> void can[Memory.Release]:
+            destroy chooser
+
+        def left(practice: HostPractice) -> void can[Memory.Release]:
+            destroy practice
+
+    public:
+        def open(terms: view[f64], handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or not HostChoosers::terms_fit(terms)
+            settled(HostChoosers::opened(terms), handle)
+
+        def close(handle: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            return if handle == 0
+            region place_scope:
+                place: mutable HostChooser& = at(handle)
+                dropped(move place[0])
+            free(handle.cast[heap void&] can Unsafe.PointerCast)
+
+        def key(handle: uintptr, expert: i64, key: view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if handle == 0 else HostChoosers::add_key(at(handle), expert, key)
+
+        def begin(handle: uintptr) -> i32 can[Memory.Allocate, Unsafe.PointerCast]:
+            return Shape if handle == 0
+            HostChoosers::begin(at(handle))
+            0
+
+        def offer(handle: uintptr, situation: i64, experts: view[i64], costs: view[f64], description: view[f64], limit: u64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if handle == 0 else HostChoosers::offer(at(handle), situation, experts, costs, description, limit.usize())
+
+        def ask(handle: uintptr, expert: mutable view[i64], chance: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if handle == 0 else HostChoosers::ask(at(handle), expert, chance)
+
+        def answered(handle: uintptr, belief: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle == 0 or belief.len != 1
+            belief[0] <- HostChoosers::answered(at(handle))
+            0
+
+        def judge(handle: uintptr, paid: f64, out: u32, expert: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if handle == 0 else HostChoosers::judge(at(handle), paid, out != 0, expert)
+
+        def practise(width: u64, back: i64, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if handle.len != 1 or width == 0 or back < 1
+            placed(HostPractices::opened(width.usize(), back), handle)
+
+        def next(handle: uintptr, things: view[i64], costs: view[f64], chosen: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if handle == 0 else HostPractices::next(practising(handle), things, costs, chosen)
+
+        def note(handle: uintptr, thing: i64, score: f64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if handle == 0 else HostPractices::note(practising(handle), thing, score)
+
+        def leave(handle: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            return if handle == 0
+            region place_scope:
+                place: mutable HostPractice& = practising(handle)
+                left(move place[0])
+            free(handle.cast[heap void&] can Unsafe.PointerCast)
+
+export fn elisa_agent_chooser_open(terms: view[f64], chooser: mutable view[uintptr]) -> i32 = ChoosingInterface::open
+export fn elisa_agent_chooser_close(chooser: uintptr) -> void = ChoosingInterface::close
+export fn elisa_agent_chooser_key(chooser: uintptr, expert: i64, key: view[f64]) -> i32 = ChoosingInterface::key
+export fn elisa_agent_chooser_begin(chooser: uintptr) -> i32 = ChoosingInterface::begin
+export fn elisa_agent_chooser_offer(chooser: uintptr, situation: i64, experts: view[i64], costs: view[f64], description: view[f64], limit: u64) -> i32 = ChoosingInterface::offer
+export fn elisa_agent_chooser_next(chooser: uintptr, expert: mutable view[i64], chance: mutable view[f64]) -> i32 = ChoosingInterface::ask
+export fn elisa_agent_chooser_answered(chooser: uintptr, belief: mutable view[f64]) -> i32 = ChoosingInterface::answered
+export fn elisa_agent_chooser_judge(chooser: uintptr, paid: f64, out: u32, expert: mutable view[i64]) -> i32 = ChoosingInterface::judge
+export fn elisa_agent_practice_open(width: u64, back: i64, practice: mutable view[uintptr]) -> i32 = ChoosingInterface::practise
+export fn elisa_agent_practice_close(practice: uintptr) -> void = ChoosingInterface::leave
+export fn elisa_agent_practice_next(practice: uintptr, things: view[i64], costs: view[f64], chosen: mutable view[i64]) -> i32 = ChoosingInterface::next
+export fn elisa_agent_practice_note(practice: uintptr, thing: i64, score: f64) -> i32 = ChoosingInterface::note
