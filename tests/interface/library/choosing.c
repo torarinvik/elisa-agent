@@ -96,7 +96,30 @@ static void practised(void) {
     elisa_agent_practice_close(practice);
 }
 
+/* However long a chooser lives, its steps leave nothing behind. */
+static void lasting(void) {
+    const double terms[7] = {14, 20, 0.2, 1, 0, 1, 1}, costs[4] = {1, 1, 1, 1};
+    const int64_t experts[4] = {0, 1, 2, 3};
+    uintptr_t chooser;
+    double chance, belief;
+    int64_t held = 0;
+    ANSWERS(0, elisa_agent_chooser_open(ALL(terms), &chooser, 1));
+    for (int step = 0; step < 20000; step++) {
+        ANSWERS(0, elisa_agent_chooser_begin(chooser));
+        ANSWERS(0, elisa_agent_chooser_offer(chooser, 0, ALL(experts), ALL(costs), NULL, 0, 4));
+        int64_t expert = following(chooser, &chance);
+        ANSWERS(0, elisa_agent_chooser_answered(chooser, &belief, 1));
+        REQUIRE(judged(chooser, expert == 3, 1) == expert);
+        if (step == 1000)
+            held = most_held();
+    }
+    /* A hundred bytes left behind by each step would come to twice this. */
+    REQUIRE(most_held() - held < 800000);
+    elisa_agent_chooser_close(chooser);
+}
+
 int main(void) {
+    lasting();
     routed();
     explored();
     practised();

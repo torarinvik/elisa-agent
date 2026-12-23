@@ -253,16 +253,6 @@ static void crowded(const char *path) {
     elisa_agent_memory_close(memory);
 }
 
-static int64_t most_held(void) {
-    struct rusage usage;
-    REQUIRE(getrusage(RUSAGE_SELF, &usage) == 0);
-#ifdef __APPLE__
-    return usage.ru_maxrss;
-#else
-    return 1024 * (int64_t)usage.ru_maxrss;
-#endif
-}
-
 /* However long a memory lives, its calls leave nothing behind. */
 static void lasting(const char *path, uint32_t paged) {
     static uint8_t page[4096], data[4 * sizeof page];

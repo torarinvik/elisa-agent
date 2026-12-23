@@ -64,17 +64,16 @@ module HostChoosers:
             KeyBooks::added(&chooser.state.keys, expert, key)
             0
 
-        def begin(chooser: mutable HostChooser&) -> void can[Memory.Allocate]:
+        def begin(chooser: mutable HostChooser&) -> void can[Abort.Panic]:
             StepChoosers::begun(&chooser.state)
 
-        def offer(chooser: mutable HostChooser&, situation: i64, experts: view[i64], costs: view[f64], description: view[f64], limit: usize) -> i32 can[Memory.Allocate, Abort.Panic]:
+        def offer(chooser: mutable HostChooser&, situation: i64, experts: view[i64], costs: view[f64], description: view[f64], limit: usize) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
             return Shape if costs.len != experts.len or not at_least_nought(costs) or (any expert in experts where expert < 0)
             return Shape if description.len > 0 and not KeyBooks::fits(&chooser.state.keys, description)
-            chances: darray[f64] = StepChoosers::chances(&chooser.state, experts, description)
-            StepChoosers::offered(&chooser.state, situation, experts, chances[:], costs, limit)
+            StepChoosers::offered(&chooser.state, situation, experts, costs, description, limit)
             0
 
-        def ask(chooser: mutable HostChooser&, expert: mutable view[i64], chance: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+        def ask(chooser: mutable HostChooser&, expert: mutable view[i64], chance: mutable view[f64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
             return Shape if expert.len != 1 or chance.len != 1
             asked: AskedTurn = StepChoosers::following(&chooser.state)
             expert[0] <- asked.expert
@@ -131,15 +130,15 @@ module ChoosingInterface:
         def key(handle: uintptr, expert: i64, key: view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Shape if handle == 0 else HostChoosers::add_key(Handles::at[HostChooser](handle), expert, key)
 
-        def begin(handle: uintptr) -> i32 can[Memory.Allocate, Unsafe.PointerCast]:
+        def begin(handle: uintptr) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0
             HostChoosers::begin(Handles::at[HostChooser](handle))
             0
 
-        def offer(handle: uintptr, situation: i64, experts: view[i64], costs: view[f64], description: view[f64], limit: u64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def offer(handle: uintptr, situation: i64, experts: view[i64], costs: view[f64], description: view[f64], limit: u64) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             Shape if handle == 0 else HostChoosers::offer(Handles::at[HostChooser](handle), situation, experts, costs, description, limit.usize())
 
-        def ask(handle: uintptr, expert: mutable view[i64], chance: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def ask(handle: uintptr, expert: mutable view[i64], chance: mutable view[f64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             Shape if handle == 0 else HostChoosers::ask(Handles::at[HostChooser](handle), expert, chance)
 
         def answered(handle: uintptr, belief: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
