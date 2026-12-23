@@ -1,0 +1,35 @@
+"""Policies of refining: when to stop, what to refine next and which policies to declare safe (THEORY §17.6, §22.4)."""
+include "./policies/certifying.elisa.inc"
+
+# States as three numbers each.
+def states_of(numbers: view[f64]) -> darray[RefiningState] can[Memory.Allocate, Abort.Panic]:
+    [RefiningState{bound: numbers[3 * state], open_charge: numbers[3 * state + 1], cost: numbers[3 * state + 2]} for state in 0..<numbers.len / 3]
+
+def fit_stopping(states: view[f64], ends: view[i64], answered: view[f64], costs: view[f64], target: f64, weight: f64, width: f64, by_charge: bool) -> StoppingRule error[PolicyError] can[Memory.Allocate, Abort.Panic]:
+    raise PolicyError.Malformed if states.len % 3 != 0
+    try Stopping::fitted(StoppingWay{target: target, weight: weight, width: width, by_charge: by_charge}, states_of(states)[:], ends, answered, costs)
+
+def stops(rule: StoppingRule&, bound: f64, open_charge: f64, cost: f64) -> bool can[Abort.Panic]:
+    Stopping::stops(rule, RefiningState{bound: bound, open_charge: open_charge, cost: cost})
+
+# Audits as two numbers each: how many cases were answered and how many wrong.
+def audits_of(numbers: view[i64]) -> darray[Audit] error[PolicyError] can[Memory.Allocate, Abort.Panic]:
+    raise PolicyError.Malformed if numbers.len % 2 != 0
+    [Audit{answered: numbers[2 * audit], wrong: numbers[2 * audit + 1]} for audit in 0..<numbers.len / 2]
+
+def declare_safe(audits: view[i64], order: view[i64], level: f64, tolerance: f64) -> i64 error[PolicyError] can[Memory.Allocate, Abort.Panic]:
+    held: darray[Audit] = try audits_of(audits)
+    try Certifying::declared(held[:], order, level, tolerance)
+
+def order_audits(audits: view[i64], level: f64) -> darray[i64] error[PolicyError] can[Memory.Allocate, Abort.Panic]:
+    held: darray[Audit] = try audits_of(audits)
+    try Certifying::ordered(held[:], level)
+
+export pymodule policies:
+    class StoppingRule = StoppingRule
+    fn fit_stopping
+    fn stops
+    fn ratio_above = RefiningOrder::ratio_above
+    fn choose_item = RefiningOrder::chosen
+    fn declare_safe
+    fn order_audits
