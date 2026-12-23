@@ -20,6 +20,8 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Finding typed routes in a growing library: shallowest, stable, cheapest, with error bounds, calls of a named module, and what the library lacks | Native; Python installs contracts as text and builds the plans it reads | yes | `make -C src/nca/native/interface test`, `tests/planner` |
 | Batches of routes, and of prices over many lengths, error rates and subsets of the inputs | Native; Python writes the requests as text once and builds the plans it reads | yes | `make -C src/nca/native/interface test`, `tests/planner`, `tests/native/planning.elisa` |
 | Following typed routes, contingent and adaptive plans, forecasts, causal queries, inferring goals | Native | yes | `make -C src/nca/native/interface test`, `tests/planner`, `standalone`, `planning`, `branching`, `horizon`, `adaptive`, `forecasting` and `causal` in `tests/native` |
+| Watching what others want, measuring choices under floors, where to look, plans that branch on what is seen, ways through waypoints, thinking until it no longer pays | Native; Python passes on the functions of the caller's world and concepts | yes | `make -C src/nca/native/interface test`, `tests/planner`, `tests/runtime/test_thinking_kernel.py` |
+| Digests of values for the result cache, and which experts stay in memory | Native; the result cache itself is Python | no | `tests/runtime/test_cache.py`, `tests/runtime/test_residents_kernel.py` |
 | Installing Python models for goal inference and inverse planning | Kernel; Python packs what the model's callables answer | no | `tests/planner` |
 | Choosing which experts to ask | Native; Python holds the arrays that a chooser learned | yes | `make -C src/nca/native/interface test`, `tests/native/choosing` |
 | Sampling, replaying recorded graphs | Native | no | `sampling` and `graph_replay` in `tests/native` |
@@ -134,6 +136,7 @@ calls:
 | `nca.memory.IndexedStore` | `elisa_agent_store_create`, `_inspect`, `_read`, `_write`, `_compact` | `elisa_agent.h` |
 | Working memory and its records | `elisa_agent_memory_*`, `elisa_agent_record_*` | `elisa_agent.h` |
 | `nca.planner.RoutePlanner` | `elisa_agent_planner_open`, `_add`, `_route`, `_routes`, `_close` | `elisa_agent_planning.h` |
+| `nca.planner.agency`, `wanting`, `looking`, `branching` and `waypoints`, `nca.thinking` | `elisa_agent_prospects_*`, `_watching_*`, `_choice_parts`, `_floors_weigh`, `_look_*`, `_branches_*`, `_way_*`, `_waypoints_*`, `_think` | `elisa_agent_acting.h` |
 | `nca.agents` | `elisa_agent_homes_create`, `_install`, `_lock`, `_run`, `_admit`, or the program `elisa-agent` | `elisa_agent_homes.h` |
 | `nca.decoding` | `elisa_agent_reader_open`, `_read`, `elisa_agent_automaton_decode` and others | `elisa_agent_decoding.h` |
 | Experts stepped in a loop of your own | `elisa_agent_loop_open`, `_step`, `_run`, `_reset` | `elisa_agent.h` |
