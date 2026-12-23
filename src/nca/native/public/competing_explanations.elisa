@@ -9,7 +9,7 @@ as bytes. The explanations themselves are the program's to keep.
 """
 include "std:elisacore_math.elisa"
 include "estimation/exact_sum.elisa"
-include "./internal_keeping.elisa"
+include "./internal/keeping.elisa"
 
 error ExplanationError:
     # A share, a room or weights outside their bounds, or not one number for each explanation.

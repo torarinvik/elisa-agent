@@ -9,7 +9,7 @@ functions that name something answer its number. The numbers of values matter wi
 A learner may take what another believes, place by place, where this writes no case wrong that it wrote right. It can be
 saved as bytes at any time, and the one that is opened from them writes and learns on as it would have.
 """
-include "./internal_learners.elisa"
+include "./internal/learners.elisa"
 
 # A way that is proposed for a case.
 struct ProposedWay:
