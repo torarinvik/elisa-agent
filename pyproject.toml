@@ -7,9 +7,6 @@ license = "0BSD"
 license-files = ["LICENSE"]
 dependencies = ["numpy>=1.24", "torch>=2.4"]
 
-[project.optional-dependencies]
-trust = ["cryptography>=42"]
-
 [project.scripts]
 elisa-agent = "nca.agents:main"
 

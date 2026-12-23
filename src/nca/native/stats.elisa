@@ -44,6 +44,12 @@ export pymodule stats:
     fn explanations_lightest
     fn explanations_drop
     fn trust_verifies
+    fn signer_open
+    fn signer_draw
+    fn signer_key = KeptSigners::write_key
+    fn signer_sign = KeptSigners::write_signature
+    fn signer_seed = KeptSigners::write_seed
+    fn signer_close = KeptSigners::closed
     fn calibration_temperature
     fn ladder_sizes
     fn ladder_begin

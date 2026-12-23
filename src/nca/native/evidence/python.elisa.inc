@@ -1,6 +1,7 @@
 # Judgements of evidence as Python calls them: flat records, and -1 for no challenger.
 include "./decisions.elisa.inc"
 include "./signatures.elisa.inc"
+include "./signing.elisa.inc"
 include "./calibration.elisa.inc"
 include "./explanations.elisa.inc"
 include "./voting.elisa.inc"
@@ -64,12 +65,23 @@ def vote_risk_dependent(risks: view[f64]) -> f64 error[EvidenceError] can[Memory
     raise EvidenceError.Setting if not VoteRisks::fit(risks)
     VoteRisks::dependent(risks)
 
+error SignerError:
+    Length
+
 struct FittedReading:
     matched: i64
     temperature: f64
 
 def trust_verifies(key: view[u8], message: view[u8], signature: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
     Ed25519::verified(key, message, signature)
+
+# A signer is an address that Python holds and gives to `signer_close` once.
+def signer_open(seed: view[u8]) -> uintptr error[SignerError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    raise SignerError.Length if seed.len != 32
+    KeptSigners::from_seed(seed)
+
+def signer_draw() -> uintptr error[RandomnessError] can[Randomness.Draw, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try KeptSigners::fresh()
 
 def calibration_temperature(logits: view[f64], width: i64, labels: view[i64], columns: view[i64], groups: view[i64], entries: i64) -> FittedReading error[CalibrationError] can[Memory.Allocate, Abort.Panic]:
     raise CalibrationError.Shape if width <= 0 or entries < 0
