@@ -74,7 +74,7 @@ def test_slots_are_cut_in_the_order_of_the_reference() -> None:
                 assert (list(islice(relations.cuts(slots, last, long), 3000))
                         == list(islice(reference.cuts(slots, last, long), 3000))), (count, long, last)
     with pytest.raises(ValueError):
-        next(relations.cuts("abc", "a", 0))
+        relations.cuts("abc", "a", 0)
 
 
 def test_many_cuts_are_given_one_after_another_without_keeping_them() -> None:

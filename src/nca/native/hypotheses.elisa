@@ -1,6 +1,7 @@
 """Keeping hypotheses and weighing tests of them (THEORY §87.4 to §87.6), for a Python caller."""
 include "./hypotheses/keeping.elisa.inc"
 include "./credit/calls.elisa.inc"
+include "./packages/python_values.elisa.inc"
 
 def number_value(value: py::Object, numbers: py::Object, held_values: py::Object, adding: bool) -> i64 error[NumberingError]:
     return try PythonCalls::numbered(value, numbers, held_values) if adding
@@ -26,10 +27,52 @@ def rule_of(book: HypothesisBook&, rule: i64) -> darray[i64] error[HypothesisErr
     for number in Rows::row(&book.foretold, rule) |numbers: darray[i64] = Rows::row(&book.spoken, rule).clone()| -> numbers:
         numbers.push(number)
 
+# The entries of a store that keep hypotheses and what tests showed, as canonical JSON.
+module HypothesisEntries:
+    private:
+        def add_shown(test: py::Object, outcome: py::Object, kinds: view[py::Object], text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            text.extend("{\"kind\":\"shown\",\"outcome\":"[:])
+            try ValueTexts::add(outcome, kinds, text)
+            text.extend(",\"test\":"[:])
+            try ValueTexts::add(test, kinds, text)
+            text.push(125)
+
+        def add_pair(test: py::Object, outcome: py::Object, kinds: view[py::Object], text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            text.push(91)
+            try ValueTexts::add(test, kinds, text)
+            text.push(44)
+            try ValueTexts::add(outcome, kinds, text)
+            text.push(93)
+
+        def add_proposed(name: py::Object, tests: py::Object, outcomes: py::Object, kinds: view[py::Object], text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            text.extend("{\"kind\":\"proposed\",\"name\":"[:])
+            try ValueTexts::add_text(name, text)
+            text.extend(",\"rule\":["[:])
+            for at in 0..<PyList_Size(tests) |text|:
+                text.push(44) if at > 0
+                try add_pair((get PyList_GetItem(tests, at) else raise ValueTextError.Raised), (get PyList_GetItem(outcomes, at) else raise ValueTextError.Raised), kinds, text)
+            text.extend("]}"[:])
+
+    public:
+        def shown(test: py::Object, outcome: py::Object, kinds: view[py::Object]) -> darray[u8] error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            text: mutable darray[u8] = []
+            _ = |text|
+                try add_shown(test, outcome, kinds, &text)
+            text
+
+        # A hypothesis by lists of the tests that it speaks of and of their outcomes.
+        def proposed(name: py::Object, tests: py::Object, outcomes: py::Object, kinds: view[py::Object]) -> darray[u8] error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            text: mutable darray[u8] = []
+            _ = |text|
+                try add_proposed(name, tests, outcomes, kinds, &text)
+            text
+
 export pymodule hypotheses:
     class HypothesisBook = HypothesisBook
     fn open_book = Hypotheses::opened
     fn number_values
+    fn shown_entry = HypothesisEntries::shown
+    fn proposed_entry = HypothesisEntries::proposed
     fn shown
     fn rule_of
     fn count_rules

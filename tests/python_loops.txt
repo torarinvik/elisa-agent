@@ -29,7 +29,7 @@
 13 105 src/nca/evidence/risk.py
 5 17 src/nca/evidence/verification.py
 5 24 src/nca/exploring/allowance.py
-4 24 src/nca/exploring/hypotheses.py
+3 14 src/nca/exploring/hypotheses.py
 5 20 src/nca/exploring/practice.py
 18 57 src/nca/exploring/reference.py
 1 4 src/nca/exploring/wondering.py
@@ -76,7 +76,7 @@
 33 185 src/nca/learning/references/takeover.py
 18 142 src/nca/learning/references/witness.py
 18 84 src/nca/learning/regional.py
-73 151 src/nca/learning/relations.py
+72 151 src/nca/learning/relations.py
 33 215 src/nca/learning/relevance.py
 19 134 src/nca/learning/retention/acquisition_objects.py
 3 16 src/nca/learning/retention/export_objects.py
@@ -135,7 +135,6 @@
 20 79 src/nca/priors/reference.py
 7 112 src/nca/priors/selection.py
 6 29 src/nca/priors/symbols.py
-1 6 src/nca/refinement/policies.py
 5 31 src/nca/registration.py
 14 47 src/nca/retention/__init__.py
 6 97 src/nca/retention/acquisition.py

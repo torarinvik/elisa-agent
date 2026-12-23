@@ -27,7 +27,8 @@ written beforehand, and ``moved`` offers a relation at every place that stands a
 
 from array import array
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
-from itertools import combinations, islice, pairwise, permutations
+from functools import partial
+from itertools import chain, combinations, islice, pairwise, permutations
 from math import log2
 from typing import Any
 
@@ -38,8 +39,6 @@ from nca import native
 Probe = tuple[Hashable, ...]
 _MOST = 1 << 62
 """More than any count, for limits beyond the kernel's numbers."""
-_AT_ONCE = 64
-"""How many cuts are taken from the kernel in one call."""
 
 
 def value(slot: Hashable) -> Probe:
@@ -261,8 +260,9 @@ def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple
     kernel = native.required("relations")
     rest = tuple([slot for slot in slots if slot != last])
     cutting = kernel.cutting(len(rest), long)
-    while kernel.next_cuts(cutting, rest, _AT_ONCE, found := []):
-        yield from found
+    # In the order in which the kernel reads them (`CutsHeld`).
+    held = [None] * kernel.kept_lines(cutting), [None] * kernel.line_count(cutting), [None, None], [None]
+    return chain.from_iterable(iter(partial(kernel.next_cuts, cutting, rest, None, held), []))
 
 
 def melds(lines: Iterable[tuple[Hashable, Hashable, Hashable]]) -> tuple[Probe, ...]:
