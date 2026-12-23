@@ -307,6 +307,16 @@ def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe
     return 18 if not dearest_so(&catalog, Learned.Regional(expert(0), expert(1), [Keyed[ExpertNumber]{key: key(4), target: expert(3)}]), 10.5)
     return 19 if not dearest_so(&catalog, Learned.Tree([expert(0), expert(1)], [DecisionNode.Asks(0, NodeAnswer.Code(0), [Keyed[usize]{key: key(1), target: 1}]), DecisionNode.Asks(1, NodeAnswer.Code(1), [])]), 3.5)
     return 20 if not dearest_so(&catalog, Learned.Joint(expert(0), expert(3)), 9.5)
+    line: f64[3] = [1.0, 5.0, 9.0]
+    return 60 if not answers_so(&learned, &catalog, Learned.Measured(expert(0), LearnedWork.Line(2.0, -1.0)), line[:], 3.0)
+    mapped: f64[3] = [11.0, 13.0, 15.0]
+    return 61 if not answers_so(&learned, &catalog, Learned.Measured(expert(3), LearnedWork.Map(2, [1.0, 0.0, 10.0])), mapped[:], 24.0)
+    # The head takes what the features say in their order.
+    combined: f64[3] = [2.0, 4.0, 0.0]
+    return 62 if not answers_so(&learned, &catalog, Learned.Combined(expert(3), [expert(1), expert(0)]), combined[:], 33.0)
+    return 63 if not refused_so(&learned, &catalog, Learned.Combined(expert(3), [expert(1)]))
+    return 64 if not refused_so(&learned, &catalog, Learned.Combined(expert(3), []))
+    return 65 if not refused_so(&learned, &catalog, Learned.Measured(expert(3), LearnedWork.Map(2, [1.0, 0.0])))
     # A learned expert is a part like any other: expert 4 is the decoded one.
     nested: f64[3] = [10.0, 30.0, 60.0]
     return 17 if not answers_so(&learned, &catalog, Learned.Corrected(expert(4), expert(0), [Keyed[ValueKey]{key: key(5), target: key(60)}]), nested[:], 13.0)

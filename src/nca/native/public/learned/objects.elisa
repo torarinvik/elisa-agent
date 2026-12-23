@@ -1,6 +1,6 @@
 """
 What a program says when learned experts are kept in a store and loaded from it, and what is refused (THEORY §36.11, §36.16,
-§36.34). The objects are those of the entries `nca/decoder@1`, `composition`, `joint`, `correction`, `regional`, `regional-policy`,
+§36.34). The objects are those of the entries `nca/decoder@1`, `affine`, `vector-affine`, `composition`, `application`, `joint`, `correction`, `regional`, `regional-policy`,
 `tree`, `regions`, `partition`, `projection`, `polynomial` and `prototypes`, so whoever reads these entries reads what is kept
 here. An object names the experts that it is made of by their references, and they are kept before it.
 """

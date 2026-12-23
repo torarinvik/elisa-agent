@@ -11,6 +11,7 @@ import pytest
 
 from nca import native
 from nca.abi import Contract, Manifest, Module
+from nca.learning.affine import fit_affine
 from nca.learning.discovery import Corrected, Decoder, FeatureTree, _Decision, fit_decoder, joint_features, propose_corrections, train_tree
 from nca.learning.numeric import midpoint_boundary, propose_regions
 from nca.learning.projections import (
@@ -24,6 +25,7 @@ from nca.learning.projections import (
     propose_polynomial_partitions,
     propose_projections,
 )
+from nca.learning.vector import fit_vector_affine
 
 HERE = Path(__file__).parent
 FIRST_CODE = 1000
@@ -216,8 +218,22 @@ def key_number(key: Hashable) -> int:
     return key
 
 
+def line(lesson: Lesson) -> list[float]:
+    lesson.vectors, lesson.width = [vector[:1] for vector in lesson.vectors], 1
+    fitted = fit_affine(Contract(("number",), "number"), [vector[0] for vector in lesson.vectors], targets(lesson), cost=0.0)
+    return [5, fitted.slope, fitted.offset]
+
+
+def affine_map(lesson: Lesson) -> list[float]:
+    made = lesson.number(0, 1, 3)
+    others = [tuple(float(lesson.random.randint(-3, 3)) for _ in range(made)) for _ in lesson.rows]
+    lesson.others += [number for vector in others for number in vector]
+    fitted = fit_vector_affine(Contract(("vector",), "vector"), lesson.vectors, others, cost=0.0)
+    return work(6, [number for row in fitted.rows() for number in row], lesson.width)
+
+
 LEARNERS = (directions, cut_directions, cut_products, slope, product_slopes, prototypes, grown_prototypes, corrections, sets,
-            labels_of_keys, intervals, tree)
+            labels_of_keys, intervals, tree, line, affine_map)
 
 
 @pytest.fixture(scope="module")

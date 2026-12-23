@@ -56,6 +56,17 @@ module LearnedLoading:
             else:
                 DecisionNode.Asks(try Spellings::count(&feature), answer, children)
 
+        # The affine map whose weights stand in rows, of which the last has the offsets.
+        def map(rows: view[CanonicalValue]) -> LearnedWork error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            raise LearnedObjectError.Malformed if rows.len == 0
+            weights: darray[f64] =
+                first: darray[f64] = try Spellings::numbers(&rows[0])
+                for row in rows |weights: darray[f64] = []| -> weights:
+                    numbers: darray[f64] = try Spellings::numbers(&row)
+                    raise LearnedObjectError.Malformed if numbers.count != first.count
+                    weights.extend(numbers[:])
+            LearnedWork.Map(rows.len - 1, weights)
+
         def needing(parts: view[ExpertNumber], count: usize) -> void error[LearnedObjectError]:
             raise LearnedObjectError.Malformed if parts.len != count
 
@@ -65,6 +76,17 @@ module LearnedLoading:
                 LearnedEntry.Decoder:
                     try needing(parts, 0)
                     Learned.Applied(LearnedWork.Table(try labels((try Spellings::items(arguments, "table"))[:]), try keyed(try Spellings::field(arguments, "fallback"))))
+                LearnedEntry.Line:
+                    try needing(parts, 0)
+                    slope: CanonicalValue = try Spellings::field(arguments, "slope")
+                    offset: CanonicalValue = try Spellings::field(arguments, "offset")
+                    Learned.Applied(LearnedWork.Line(try Spellings::number(&slope), try Spellings::number(&offset)))
+                LearnedEntry.Map:
+                    try needing(parts, 0)
+                    Learned.Applied(try map((try Spellings::items(arguments, "weights"))[:]))
+                LearnedEntry.Application:
+                    raise LearnedObjectError.Malformed if parts.len < 2
+                    Learned.Combined(parts[0], parts[1:].clone())
                 LearnedEntry.Composition:
                     try needing(parts, 2)
                     Learned.Decoded(parts[0], parts[1])

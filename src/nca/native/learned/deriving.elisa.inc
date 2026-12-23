@@ -18,6 +18,9 @@ const enum LearnedEntry of i8:
     Projection = 9
     Polynomial = 10
     Prototypes = 11
+    Line = 12
+    Map = 13
+    Application = 14
 
 module LearnedEntries:
     public:
@@ -35,12 +38,20 @@ module LearnedEntries:
                 LearnedEntry.Projection: "nca/projection@1"
                 LearnedEntry.Polynomial: "nca/polynomial@1"
                 LearnedEntry.Prototypes: "nca/prototypes@1"
+                LearnedEntry.Line: "nca/affine@1"
+                LearnedEntry.Map: "nca/vector-affine@1"
+                LearnedEntry.Application: "nca/application@1"
+
+        # Whether an entry makes an expert that stands alone, whose arguments have its contract and its cost.
+        def stands_alone(entry: LearnedEntry) -> bool:
+            entry is LearnedEntry.Decoder or entry is LearnedEntry.Line or entry is LearnedEntry.Map
 
         # What an entry makes, or null for one that makes no learned expert.
         def of(name: sview) -> LearnedEntry?:
-            entries: LearnedEntry[12] = [
+            entries: LearnedEntry[15] = [
                 LearnedEntry.Decoder, LearnedEntry.Composition, LearnedEntry.Joint, LearnedEntry.Correction, LearnedEntry.Regional, LearnedEntry.Policy,
-                LearnedEntry.Tree, LearnedEntry.Partition, LearnedEntry.Regions, LearnedEntry.Projection, LearnedEntry.Polynomial, LearnedEntry.Prototypes
+                LearnedEntry.Tree, LearnedEntry.Partition, LearnedEntry.Regions, LearnedEntry.Projection, LearnedEntry.Polynomial, LearnedEntry.Prototypes,
+                LearnedEntry.Line, LearnedEntry.Map, LearnedEntry.Application
             ]
             for entry in entries[:] |found: LearnedEntry? = null| -> found:
                 if LearnedEntries::name(entry) == name:
@@ -168,6 +179,13 @@ module DerivedManifests:
                     contract: CanonicalValue = try contract_of(&manifests[1])
                     wanted: CanonicalValue = try Declarations::for_one(try Declarations::output(&manifests[0]), try Declarations::output(&manifests[1]))
                     contract.spelling[:].sview() == wanted.spelling[:].sview()
+                LearnedEntry.Application:
+                    raise LearnedObjectError.Malformed if manifests.len < 2
+                    contract: CanonicalValue = try contract_of(&manifests[0])
+                    wanted: CanonicalValue =
+                        given: darray[CanonicalValue] = [try Declarations::output(&feature) for feature in manifests[1:]]
+                        try Declarations::for_all(given[:], try Declarations::output(&manifests[0]))
+                    contract.spelling[:].sview() == wanted.spelling[:].sview() and (try alike(manifests[1:], false))
                 LearnedEntry.Regional: (try alike(manifests, false)) and (try same_experts(manifests))
                 LearnedEntry.Policy: (try alike(manifests, false)) and (try same_experts(manifests))
                 _: manifests.len < 2 or (try alike(manifests, false))
@@ -203,6 +221,13 @@ module DerivedManifests:
         def derived(entry: LearnedEntry, arguments: CanonicalValue&, manifests: view[CanonicalValue]) -> darray[CanonicalField] error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             match entry:
                 LearnedEntry.Decoder: try of_head(arguments)
+                LearnedEntry.Line: try of_head(arguments)
+                LearnedEntry.Map: try of_head(arguments)
+                # The head is asked last, though it stands first among the parts.
+                LearnedEntry.Application:
+                    contract: CanonicalValue = try Declarations::giving(&manifests[1], try Declarations::output(&manifests[0]))
+                    asked: darray[CanonicalValue] = [manifests[(place + 1) % manifests.len] for place in 0..<manifests.len]
+                    with_contract(contract, try Declarations::combined(asked[:], 0.0, true))
                 LearnedEntry.Composition:
                     contract: CanonicalValue = try Declarations::giving(&manifests[0], try Declarations::output(&manifests[1]))
                     with_contract(contract, try Declarations::combined(manifests, 0.0, true))
@@ -220,7 +245,7 @@ module DerivedManifests:
         def agrees(value: CanonicalValue&, entry: LearnedEntry, arguments: CanonicalValue&, manifests: view[CanonicalValue], expert: Learned) -> bool error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             return false if not (try fitting(entry, manifests))
             manifest: CanonicalValue = try Spellings::field(value, "manifest")
-            return false if entry is not LearnedEntry.Decoder and not same(manifest, try Spellings::field(arguments, "manifest"))
+            return false if not LearnedEntries::stands_alone(entry) and not same(manifest, try Spellings::field(arguments, "manifest"))
             expected: darray[CanonicalField] =
                 if expert is Learned.Tree(features, nodes):
                     raise LearnedObjectError.Malformed if not DecisionTrees::sound(nodes[:], features.count)

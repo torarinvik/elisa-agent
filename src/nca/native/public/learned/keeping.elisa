@@ -99,20 +99,34 @@ module LearnedKeeping:
             known: CanonicalValue = try named(&manifest, try Spellings::identity(name, &identity))
             try put_expert(store, known, LearnedEntries::name(entry), try with_manifest(arguments, known), size, parts)
 
-        # A table that stands alone. Its input is of the type that `contract` says.
-        def decoder(store: mutable PackageStore&, contract: CanonicalValue, declaration: LearnedDeclaration, labels: view[Keyed[ValueKey]], otherwise: ValueKey) -> usize error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
-            arguments: CanonicalValue =
-                fields: darray[CanonicalField] = [
-                    CanonicalField{name: "contract", value: contract}, CanonicalField{name: "table", value: try table(labels)},
-                    CanonicalField{name: "fallback", value: try spelled(otherwise)}, CanonicalField{name: "cost", value: declaration.overhead}
-                ]
-                try Spellings::object(fields[:])
-            identity: CanonicalValue = try Spellings::identity("learned-decoder", &arguments)
-            manifest: CanonicalValue =
-                none: darray[CanonicalValue] = []
-                try new_manifest("learned-decoder", try DerivedManifests::derived(LearnedEntry.Decoder, &arguments, none[:]))
+        # An expert that stands alone, by the fields that say what it does. Its input is of the type that `contract` says.
+        def alone(store: mutable PackageStore&, entry: LearnedEntry, name: sview, own: view[CanonicalField], contract: CanonicalValue, declaration: LearnedDeclaration) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            manifest, known =
+                arguments: CanonicalValue =
+                    fields: darray[CanonicalField] = [CanonicalField{name: "contract", value: contract}, CanonicalField{name: "cost", value: declaration.overhead}]
+                    try Spellings::joined(own, fields[:])
+                identity: CanonicalValue = try Spellings::identity(name, &arguments)
+                manifest: CanonicalValue =
+                    none: darray[CanonicalValue] = []
+                    try new_manifest(name, try DerivedManifests::derived(entry, &arguments, none[:]))
+                # The arguments of a table have its name too.
+                (try named(&manifest, identity)), ((try named(&arguments, identity)) if entry is LearnedEntry.Decoder else arguments)
             parts: darray[NamedObject] = []
-            try put_expert(store, try named(&manifest, identity), LearnedEntries::name(LearnedEntry.Decoder), try named(&arguments, identity), declaration.size, parts[:])
+            try put_expert(store, manifest, LearnedEntries::name(entry), known, declaration.size, parts[:])
+
+        # Work that stands alone as a head for others, or null for other work.
+        def head(store: mutable PackageStore&, work: LearnedWork, contract: CanonicalValue, declaration: LearnedDeclaration) -> usize? error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
+            match work:
+                LearnedWork.Table(labels, otherwise):
+                    fields: darray[CanonicalField] = [CanonicalField{name: "table", value: try table(labels[:])}, CanonicalField{name: "fallback", value: try spelled(otherwise)}]
+                    try alone(store, LearnedEntry.Decoder, "learned-decoder", fields[:], contract, declaration)
+                LearnedWork.Line(slope, offset):
+                    fields: darray[CanonicalField] = [CanonicalField{name: "slope", value: try Spellings::real(slope)}, CanonicalField{name: "offset", value: try Spellings::real(offset)}]
+                    try alone(store, LearnedEntry.Line, "learned-affine", fields[:], contract, declaration)
+                LearnedWork.Map(width, weights):
+                    fields: darray[CanonicalField] = [CanonicalField{name: "weights", value: try rows(weights[:], width + 1)}]
+                    try alone(store, LearnedEntry.Map, "learned-vector-affine", fields[:], contract, declaration)
+                _: null
 
         # A head on what a feature says.
         def composition(store: mutable PackageStore&, parts: view[NamedObject], size: i64) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
@@ -150,8 +164,12 @@ module LearnedKeeping:
             entry: LearnedEntry
             parameters: darray[CanonicalField]
 
-        def rows(numbers: view[f64], width: usize) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            items: darray[CanonicalValue] = [try Spellings::reals(numbers[row * width:(row + 1) * width]) for row in 0..<numbers.len / width]
+        # Numbers as so many rows, which are as long as one another.
+        def rows(numbers: view[f64], count: usize) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            requires count > 0 and numbers.len % count == 0
+            items: darray[CanonicalValue] =
+                width: usize = numbers.len / count
+                [try Spellings::reals(numbers[row * width:(row + 1) * width]) for row in 0..<count]
             CanonicalValues::list(items[:])
 
         def product_count(dimension: usize, degree: usize, most: usize) -> i64 error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
@@ -161,7 +179,6 @@ module LearnedKeeping:
 
         def encoder_form(expert: ExpertNumber, work: LearnedWork) -> EncoderForm error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             match work:
-                LearnedWork.Table(labels, otherwise): raise LearnedObjectError.Formless(expert)
                 LearnedWork.Cuts(cuts):
                     fields: darray[CanonicalField] = [CanonicalField{name: "boundaries", value: try Spellings::reals(cuts[:])}]
                     EncoderForm{entry: LearnedEntry.Regions, parameters: fields}
@@ -169,7 +186,7 @@ module LearnedKeeping:
                     fields: darray[CanonicalField] = [CanonicalField{name: "direction", value: try Spellings::reals(direction[:])}]
                     EncoderForm{entry: LearnedEntry.Projection, parameters: fields}
                 LearnedWork.Nearest(dimension, centers):
-                    fields: darray[CanonicalField] = [CanonicalField{name: "centers", value: try rows(centers[:], dimension)}]
+                    fields: darray[CanonicalField] = [CanonicalField{name: "centers", value: try rows(centers[:], centers.count / dimension)}]
                     EncoderForm{entry: LearnedEntry.Prototypes, parameters: fields}
                 LearnedWork.Products(dimension, degree, most):
                     fields: darray[CanonicalField] = [
@@ -177,6 +194,7 @@ module LearnedKeeping:
                         CanonicalField{name: "max_terms", value: CanonicalValues::whole(max(1, try product_count(dimension, degree, most)))}
                     ]
                     EncoderForm{entry: LearnedEntry.Polynomial, parameters: fields}
+                _: raise LearnedObjectError.Formless(expert)
 
         # An encoder on a measurement, after the type of what it gives.
         def encoder(store: mutable PackageStore&, measurement: view[NamedObject], form: EncoderForm, declaration: LearnedDeclaration) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
@@ -235,16 +253,21 @@ module LearnedKeeping:
             try put_named(store, LearnedEntry.Tree, "learned-tree", try identified("model", arguments, features), manifest, arguments, declaration.size, features)
 
         def measured(store: mutable PackageStore&, expert: ExpertNumber, measurement: NamedObject, work: LearnedWork, declaration: LearnedDeclaration) -> usize error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
-            if work is LearnedWork.Table(labels, otherwise):
-                both: darray[NamedObject] = |store|
-                    head: usize = |store|
-                        contract: CanonicalValue = try Declarations::for_one(try Declarations::output(&measurement.manifest), try Spellings::field(&declaration.contract, "output"))
-                        try decoder(store, contract, declaration, labels[:], otherwise)
-                    [measurement, try object_named(store, expert, head)]
+            contract: CanonicalValue = try Declarations::for_one(try Declarations::output(&measurement.manifest), try Spellings::field(&declaration.contract, "output"))
+            if (try head(store, work, contract, declaration)) is made:
+                both: darray[NamedObject] = [measurement, try object_named(store, expert, made)]
                 try composition(store, both[:], declaration.size)
             else:
                 only: darray[NamedObject] = [measurement]
                 try encoder(store, only[:], try encoder_form(expert, work), declaration)
+
+        # What an expert says of what several others say. The first of the parts is the head.
+        def application(store: mutable PackageStore&, parts: view[NamedObject], size: i64) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            arguments: CanonicalValue =
+                own: darray[CanonicalField] = [CanonicalField{name: "indices", value: indices(parts)}]
+                try Spellings::object(own[:])
+            manifest: CanonicalValue = try taken_over(LearnedEntry.Application, &arguments, parts)
+            try put_named(store, LearnedEntry.Application, "learned-application", try identified("parameters", arguments, parts), manifest, arguments, size, parts)
 
         def kept_parts(kept: mutable KeptExperts&, learned: LearnedParts&, store: mutable PackageStore&, experts: view[ExpertNumber]) -> darray[NamedObject] error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
             for expert in experts |parts: darray[NamedObject] = [], kept, store| -> parts:
@@ -257,11 +280,8 @@ module LearnedKeeping:
             match made:
                 Learned.Decoded(feature, head): try composition(store, parts[:], declaration.size)
                 Learned.Measured(measurement, work): try measured(store, expert, parts[0], work, declaration)
-                Learned.Applied(work):
-                    if work is LearnedWork.Table(labels, otherwise):
-                        try decoder(store, declaration.contract, declaration, labels[:], otherwise)
-                    else:
-                        raise LearnedObjectError.Formless(expert)
+                Learned.Applied(work): get (try head(store, work, declaration.contract, declaration)) else raise LearnedObjectError.Formless(expert)
+                Learned.Combined(head, features): try application(store, parts[:], declaration.size)
                 Learned.Joint(left, right): try joint(store, parts[:], declaration)
                 Learned.Corrected(incumbent, feature, labels):
                     try delegating(store, parts[:], declaration, "learned-correction", LearnedEntry.Correction, CanonicalField{name: "table", value: try table(labels[:])})
