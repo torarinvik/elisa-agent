@@ -6,10 +6,9 @@ way to it has made: these are its dominators, which is checked once, when the co
 experts that were installed before it and that do no more than it declares, so whoever may run it may run all of it.
 """
 
-# Numbers that the host gives a meaning, each of a type of its own so that they are not mixed up.
-struct ExpertNumber:
-    number: i64
+include "../public/expert_number.elisa"
 
+# Numbers that the host gives a meaning, each of a type of its own so that they are not mixed up.
 struct EffectNumber:
     number: i64
 
@@ -32,6 +31,12 @@ struct DeclaredEffects:
     known: bool
     effects: view[EffectNumber]
 
+enum EffectGrant:
+    Granted
+    # The expert does not say what it does.
+    Unknown
+    Refused(effect: EffectNumber)
+
 enum Price:
     # One call at this cost, whatever happens inside.
     Whole(cost: f64)
@@ -49,8 +54,13 @@ error CatalogError:
     Unreached(step: i64)
     # The operand is not there on every way to the step.
     Missing(step: i64, operand: i64)
-    # The called expert may do what the composite does not declare; the effect is below nought where the expert does not say.
+    # The called expert may have an effect that the composite does not declare, or does not say what it does.
     Undeclared(expert: ExpertNumber, needed: EffectNumber)
+    Undescribed(expert: ExpertNumber)
+    # The step names an operation that the catalog did not give out.
+    Operation(step: i64)
+    # Composites stand within one another deeper than a run can follow.
+    Depth
     # A cost is no finite number from nought on.
     Cost
     # A composite calls the expert, so it stays as it is.
@@ -86,6 +96,8 @@ struct InstalledExpert:
     steps: i64
     # How many values a case has room for.
     width: i64
+    # How many composites stand within one another here: nought for an expert that the host runs.
+    depth: i64
     whole: bool
     cost: f64
     # What the dearest way through it costs.
@@ -100,6 +112,8 @@ struct CatalogState:
     targets: mutable darray[i64]
     # Which experts a composite calls.
     called: mutable darray[bool]
+    # How many operations were given out.
+    operations: mutable i64
     revision: mutable i64
 
 struct ExpertCatalog:
@@ -127,6 +141,10 @@ module Catalogs:
     private:
         # Prices of composites within one another can double with each level, so they stop growing here.
         const MostCalls: i64 = 1000000000000000000
+
+        # A run follows composites within one another by calls of its own. So many levels take about 60 KB of stack, and about
+        # 300 KB in a program that was not optimized, which a thread of 512 KB still has. Calls one after another need none.
+        const MostNested: i64 = 64
 
         const Unreached: StepWay = StepWay{reached: false, dominator: -1, before: 0}
 
@@ -190,7 +208,7 @@ module Catalogs:
         def attenuated(state: CatalogState&, inner: ExpertNumber, declared: DeclaredEffects) -> void error[CatalogError] can[Abort.Panic]:
             return if not declared.known
             entry: InstalledExpert = state.experts[inner.number]
-            raise CatalogError.Undeclared(inner, EffectNumber{number: -1}) if not entry.known
+            raise CatalogError.Undescribed(inner) if not entry.known
             for needed in state.effects[entry.first_effect:entry.first_effect + entry.effects]:
                 raise CatalogError.Undeclared(inner, needed) if not (any own in declared.effects where own.number == needed.number)
 
@@ -206,6 +224,9 @@ module Catalogs:
             raise CatalogError.Operands(step) if state.experts[expert.number].arity != count
             try attenuated(state, expert, declared)
 
+        def checked_operation(state: CatalogState&, step: i64, operation: OperationNumber) -> void error[CatalogError]:
+            raise CatalogError.Operation(step) if operation.number < 0 or operation.number >= state.operations
+
         # The places of all operands, step by step.
         def placed_operands(state: CatalogState&, arity: i64, steps: view[Step], operands: view[i64], ways: view[StepWay], declared: DeclaredEffects) -> darray[i64] error[CatalogError] can[Memory.Allocate, Abort.Panic]:
             for step, entry in steps.enumerate() |places: darray[i64] = []| -> places:
@@ -214,10 +235,18 @@ module Catalogs:
                 else:
                     first, count = operand_range(entry)
                     raise CatalogError.Operands(step.i64()) if first < 0 or count < 0 or first > operands.len.i64() - count
-                    if entry is Step.Call(expert, called_first, called_count):
-                        try checked_call(state, step.i64(), expert, count, declared)
+                    match entry:
+                        Step.Call(expert, called_first, called_count): try checked_call(state, step.i64(), expert, count, declared)
+                        Step.Own(operation, own_first, own_count): try checked_operation(state, step.i64(), operation)
+                        Step.Branch(operation, own_first, own_count, ways, many): try checked_operation(state, step.i64(), operation)
+                        Step.Give(operand): pass
                     for operand in operands[first:first + count] |places|:
                         places.push(try placed(ways, steps, arity, step.i64(), operand))
+
+        def called_by(steps: view[Step]) -> darray[ExpertNumber] can[Memory.Allocate]:
+            for step in steps |called: darray[ExpertNumber] = []| -> called:
+                if step is Step.Call(expert, first, count):
+                    called.push(expert)
 
         def placed_step(entry: Step, first: i64, ways: i64, place: i64) -> PlacedStep:
             match entry:
@@ -226,8 +255,14 @@ module Catalogs:
                 Step.Branch(operation, from, count, first_way, many): PlacedStep{kind: StepKind.Branch, number: operation.number, first: first, count: count, ways: ways + first_way, many: many, place: place}
                 Step.Give(operand): PlacedStep{kind: StepKind.Give, number: 0, first: first, count: 1, ways: 0, many: 0, place: place}
 
+        # How deep composites stand within one that calls these.
+        def nested(state: CatalogState&, called: darray[ExpertNumber]) -> i64 error[CatalogError] can[Abort.Panic]:
+            depth: i64 = 1 + (max(deepest, state.experts[expert.number].depth) for expert in called with deepest: i64 = 0)
+            raise CatalogError.Depth if depth > MostNested
+            depth
+
         # What the dearest way from the first step on costs. Every way ends, since steps only lead forward.
-        def dearest(state: CatalogState&, first_step: i64) -> (calls: i64, funds: f64) can[Memory.Allocate, Abort.Panic]:
+        def dearest_from(state: CatalogState&, first_step: i64) -> (calls: i64, funds: f64) can[Memory.Allocate, Abort.Panic]:
             calls: mutable darray[i64] = [0 for _ in first_step.usize()..<state.steps.count + 1]
             funds: mutable darray[f64] = [0.0 for _ in calls]
             for back in first_step.usize()..<state.steps.count |calls, funds|:
@@ -293,6 +328,7 @@ module Catalogs:
             _ = |state|
                 entry: InstalledExpert = state.experts[expert]
                 try fitting(state, entry, standing)
+                depth: i64 = try nested(state, [standing[number] for number in calls_of(state, expert)])
                 first_step: i64 = state.steps.count.i64()
                 for step in state.steps[entry.first_step:entry.first_step + entry.steps].clone() |state|:
                     if step.kind == StepKind.Call:
@@ -300,8 +336,8 @@ module Catalogs:
                         state.steps.push(PlacedStep{..step, number: standing[step.number].number})
                     else:
                         state.steps.push(step)
-                most_calls, most_funds = (entry.most_calls, entry.most_funds) if entry.whole else dearest(state, first_step)
-                state.experts.push(InstalledExpert{..entry, first_step: first_step, most_calls: most_calls, most_funds: most_funds})
+                most_calls, most_funds = (entry.most_calls, entry.most_funds) if entry.whole else dearest_from(state, first_step)
+                state.experts.push(InstalledExpert{..entry, first_step: first_step, depth: depth, most_calls: most_calls, most_funds: most_funds})
             state.called.push(false)
             ExpertNumber{number: state.experts.count.i64() - 1}
 
@@ -311,7 +347,7 @@ module Catalogs:
             ExpertCatalog{memory: move memory, state: no_experts()}
 
         def no_experts() -> CatalogState can[Memory.Allocate]:
-            CatalogState{experts: [], effects: [], steps: [], operands: [], targets: [], called: [], revision: 0}
+            CatalogState{experts: [], effects: [], steps: [], operands: [], targets: [], called: [], operations: 0, revision: 0}
 
         def has(state: CatalogState&, expert: ExpertNumber) -> bool:
             expert.number >= 0 and expert.number < state.experts.count.i64()
@@ -322,7 +358,7 @@ module Catalogs:
             _ = |state|
                 paid: f64 = try finite_cost(cost)
                 first: i64 = kept_effects(state, declared)
-                state.experts.push(InstalledExpert{arity: arity, known: declared.known, first_effect: first, effects: declared.effects.len.i64(), first_step: 0, steps: 0, width: arity, whole: true, cost: paid, most_calls: 1, most_funds: paid})
+                state.experts.push(InstalledExpert{arity: arity, known: declared.known, first_effect: first, effects: declared.effects.len.i64(), first_step: 0, steps: 0, width: arity, depth: 0, whole: true, cost: paid, most_calls: 1, most_funds: paid})
             state.called.push(false)
             ExpertNumber{number: state.experts.count.i64() - 1}
 
@@ -335,13 +371,14 @@ module Catalogs:
                     Price.Whole(asked): (true, try finite_cost(asked))
                     Price.Parts: (false, 0.0)
             _ = |state|
-                first_step, width = |state|
+                first_step, width, depth = |state|
                     ways: darray[StepWay] = try walked(steps, targets)
                     places: darray[i64] = try placed_operands(state, arity, steps, operands, ways[:], declared)
-                    (kept_steps(state, arity, steps, ways[:], places[:], targets), arity + (max(most, way.before + 1) for way in ways with most: i64 = 0))
-                most_calls, most_funds = (1, cost) if whole else dearest(state, first_step)
+                    deep: i64 = try nested(state, called_by(steps))
+                    (kept_steps(state, arity, steps, ways[:], places[:], targets), arity + (max(most, way.before + 1) for way in ways with most: i64 = 0), deep)
+                most_calls, most_funds = (1, cost) if whole else dearest_from(state, first_step)
                 first_effect: i64 = kept_effects(state, declared)
-                state.experts.push(InstalledExpert{arity: arity, known: declared.known, first_effect: first_effect, effects: declared.effects.len.i64(), first_step: first_step, steps: steps.len.i64(), width: width, whole: whole, cost: cost, most_calls: most_calls, most_funds: most_funds})
+                state.experts.push(InstalledExpert{arity: arity, known: declared.known, first_effect: first_effect, effects: declared.effects.len.i64(), first_step: first_step, steps: steps.len.i64(), width: width, depth: depth, whole: whole, cost: cost, most_calls: most_calls, most_funds: most_funds})
             state.called.push(false)
             ExpertNumber{number: state.experts.count.i64() - 1}
 
@@ -354,25 +391,43 @@ module Catalogs:
                 paid: f64 = try finite_cost(cost)
                 first: i64 = kept_effects(state, declared)
                 arity: i64 = state.experts[expert.number].arity
-                state.experts[expert.number] <- InstalledExpert{arity: arity, known: declared.known, first_effect: first, effects: declared.effects.len.i64(), first_step: 0, steps: 0, width: arity, whole: true, cost: paid, most_calls: 1, most_funds: paid}
+                state.experts[expert.number] <- InstalledExpert{arity: arity, known: declared.known, first_effect: first, effects: declared.effects.len.i64(), first_step: 0, steps: 0, width: arity, depth: 0, whole: true, cost: paid, most_calls: 1, most_funds: paid}
             state.revision <- state.revision + 1
+
+        # A number for work or a decision of a composite's own, which nobody else has.
+        def operation(state: mutable CatalogState&) -> OperationNumber:
+            state.operations <- state.operations + 1
+            OperationNumber{number: state.operations - 1}
+
+        # How many values an expert takes.
+        def arity(state: CatalogState&, expert: ExpertNumber) -> i64 can[Abort.Panic]:
+            requires has(state, expert)
+            state.experts[expert.number].arity
+
+        # What an expert declares that it may do.
+        def effects[@storage](state: CatalogState& @storage, expert: ExpertNumber) -> DeclaredEffects @storage can[Abort.Panic]:
+            requires has(state, expert)
+            entry: InstalledExpert = state.experts[expert.number]
+            DeclaredEffects{known: entry.known, effects: state.effects[entry.first_effect:entry.first_effect + entry.effects]}
+
+        # What the dearest way through an expert costs.
+        def dearest(state: CatalogState&, expert: ExpertNumber) -> (calls: i64, funds: f64) can[Abort.Panic]:
+            requires has(state, expert)
+            (state.experts[expert.number].most_calls, state.experts[expert.number].most_funds)
 
         # Whether an expert, and all that it calls, declares that it has no effect.
         def is_pure(state: CatalogState&, expert: ExpertNumber) -> bool can[Abort.Panic]:
             requires has(state, expert)
             state.experts[expert.number].known and state.experts[expert.number].effects == 0
 
-        # The first effect of an expert's that is not granted, below nought where the expert does not say what it does; or
-        # null where all are. Without a policy everything is.
-        def refused_effect(state: CatalogState&, expert: ExpertNumber, granted: DeclaredEffects) -> EffectNumber? can[Abort.Panic]:
+        # Whether an expert is granted all that it may do, or what it is not. Without a policy everything is granted.
+        def grant(state: CatalogState&, expert: ExpertNumber, granted: DeclaredEffects) -> EffectGrant can[Abort.Panic]:
             requires has(state, expert)
-            return null if not granted.known
-            entry: InstalledExpert = state.experts[expert.number]
-            return EffectNumber{number: -1} if not entry.known
-            for needed in state.effects[entry.first_effect:entry.first_effect + entry.effects] |refused: EffectNumber? = null| -> refused:
-                if not (any allowed in granted.effects where allowed.number == needed.number):
-                    refused <- needed
-                    break
+            return EffectGrant.Granted if not granted.known
+            return EffectGrant.Unknown if not state.experts[expert.number].known
+            for needed in effects(state, expert).effects:
+                return EffectGrant.Refused(needed) if not (any allowed in granted.effects where allowed.number == needed.number)
+            EffectGrant.Granted
 
         # The experts that stand for these once some give way to others: composites that call one of them, however deep, are
         # installed anew, and the earlier ones stay as they are. An error leaves some of the new ones, for `forgotten`.

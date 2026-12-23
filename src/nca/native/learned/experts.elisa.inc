@@ -25,9 +25,12 @@ module LearnedExperts:
                 _ = state.bases.pop()
             state.numbers.resize(before.numbers)
 
-        def operation(state: mutable LearnedState&, work: LearnedOperation) -> OperationNumber can[Memory.Allocate]:
+        # Keeps an operation under a number that the catalog gives out. Should the expert be refused, nobody has the number.
+        def operation(state: mutable LearnedState&, catalog: mutable CatalogState&, work: LearnedOperation) -> OperationNumber can[Memory.Allocate, Abort.Panic]:
+            number: OperationNumber = Catalogs::operation(catalog)
+            NumberMaps::put(&state.places_of_operations, number.number, state.operations.count.i64())
             state.operations.push(work)
-            OperationNumber{number: state.operations.count.i64() - 1}
+            number
 
         # Keeps where keys lead, and gives the place of the table.
         def table(state: mutable LearnedState&, keys: view[ValueKey], targets: view[usize]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
@@ -90,54 +93,49 @@ module LearnedExperts:
                         raise LearnedError.Node(place) if child.target <= place or child.target >= nodes.len or led[child.target]
                         led[child.target] <- true
 
-        def node_steps(state: mutable LearnedState&, node: DecisionNode) -> TreeSteps error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+        def node_steps(state: mutable LearnedState&, catalog: mutable CatalogState&, node: DecisionNode) -> TreeSteps error[LearnedError] can[Memory.Allocate, Abort.Panic]:
             match node:
                 DecisionNode.Asks(feature, answer, children):
-                    choice: OperationNumber = |state|
+                    choice: OperationNumber = |state, catalog|
                         keys: darray[ValueKey] = [child.key for child in children]
-                        operation(state, LearnedOperation.Way(try way_table(state, keys[:])))
+                        operation(state, catalog, LearnedOperation.Way(try way_table(state, keys[:])))
                     places: darray[usize] = [child.target for child in children]
-                    TreeSteps.Asks(feature, choice, operation(state, LearnedOperation.Answer(answer)), places)
-                DecisionNode.Gives(answer): TreeSteps.Gives(operation(state, LearnedOperation.Answer(answer)))
+                    TreeSteps.Asks(feature, choice, operation(state, catalog, LearnedOperation.Answer(answer)), places)
+                DecisionNode.Gives(answer): TreeSteps.Gives(operation(state, catalog, LearnedOperation.Answer(answer)))
 
         # The steps of an expert, whose tables and numbers are kept.
-        def written(state: mutable LearnedState&, arity: i64, expert: Learned) -> WrittenSteps error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+        def written(state: mutable LearnedState&, catalog: mutable CatalogState&, arity: i64, expert: Learned) -> WrittenSteps error[LearnedError] can[Memory.Allocate, Abort.Panic]:
             match expert:
                 Learned.Decoded(feature, head): LearnedSteps::decoded(arity, feature, head)
-                Learned.Measured(measurement, work): LearnedSteps::measured(arity, measurement, operation(state, (try kept_work(state, work))))
-                Learned.Applied(work): LearnedSteps::applied(operation(state, (try kept_work(state, work))))
-                Learned.Joint(left, right): LearnedSteps::joint(arity, left, right, operation(state, LearnedOperation.Pair))
+                Learned.Measured(measurement, work): LearnedSteps::measured(arity, measurement, operation(state, catalog, (try kept_work(state, work))))
+                Learned.Applied(work): LearnedSteps::applied(operation(state, catalog, (try kept_work(state, work))))
+                Learned.Joint(left, right): LearnedSteps::joint(arity, left, right, operation(state, catalog, LearnedOperation.Pair))
                 Learned.Corrected(incumbent, feature, labels):
                     labelled: usize = try label_table(state, labels[:])
-                    known: OperationNumber = operation(state, LearnedOperation.Known(labelled))
-                    LearnedSteps::corrected(arity, incumbent, feature, known, operation(state, LearnedOperation.Found(labelled)))
+                    known: OperationNumber = operation(state, catalog, LearnedOperation.Known(labelled))
+                    LearnedSteps::corrected(arity, incumbent, feature, known, operation(state, catalog, LearnedOperation.Found(labelled)))
                 Learned.Regional(incumbent, feature, regions):
                     keys: darray[ValueKey] = [region.key for region in regions]
                     specialists: darray[ExpertNumber] = [region.target for region in regions]
-                    LearnedSteps::regional(arity, incumbent, feature, specialists[:], operation(state, LearnedOperation.Way(try way_table(state, keys[:]))))
+                    LearnedSteps::regional(arity, incumbent, feature, specialists[:], operation(state, catalog, LearnedOperation.Way(try way_table(state, keys[:]))))
                 Learned.Tree(features, nodes):
                     try checked_nodes(nodes[:], features.count)
-                    steps: darray[TreeSteps] = [try node_steps(state, node) for node in nodes]
+                    steps: darray[TreeSteps] = [try node_steps(state, catalog, node) for node in nodes]
                     LearnedSteps::tree(arity, features[:], steps[:])
-
-        # How many values an expert takes. A tree without features takes none.
-        def arity_of(catalog: CatalogState&, experts: view[ExpertNumber]) -> i64 can[Abort.Panic]:
-            catalog.experts[experts[0].number].arity if experts.len > 0 else 0
 
         # Whether all of these say what they do.
         def all_known(catalog: CatalogState&, experts: view[ExpertNumber]) -> bool can[Abort.Panic]:
-            all expert in experts where catalog.experts[expert.number].known
+            all expert in experts where Catalogs::effects(catalog, expert).known
 
         # What any of these may do, each effect once.
         def effects_of(catalog: CatalogState&, experts: view[ExpertNumber]) -> darray[EffectNumber] can[Memory.Allocate, Abort.Panic]:
             for expert in experts |effects: darray[EffectNumber] = []| -> effects:
-                entry: InstalledExpert = catalog.experts[expert.number]
-                for effect_number in catalog.effects[entry.first_effect:entry.first_effect + entry.effects] |effects|:
+                for effect_number in Catalogs::effects(catalog, expert).effects |effects|:
                     effects.push(effect_number) if not (any kept in effects where kept.number == effect_number.number)
 
         # What the dearest way through an expert costs.
         def cost_of(catalog: CatalogState&, expert: ExpertNumber) -> f64 can[Abort.Panic]:
-            catalog.experts[expert.number].most_funds
+            Catalogs::dearest(catalog, expert).funds
 
         def known(catalog: CatalogState&, experts: view[ExpertNumber]) -> void error[LearnedError] can[Abort.Panic]:
             for expert in experts:
@@ -170,8 +168,9 @@ module LearnedExperts:
         def composed(state: mutable LearnedState&, catalog: mutable CatalogState&, made: Learned, price: Price) -> ExpertNumber error[LearnedError] can[Memory.Allocate, Abort.Panic]:
             experts: darray[ExpertNumber] = parts(made)
             try known(catalog, experts[:])
-            arity: i64 = 1 if made is Learned.Applied(work) else arity_of(catalog, experts[:])
-            steps: WrittenSteps = try written(state, arity, made)
+            # What stands alone takes one value, and a tree without features takes none.
+            arity: i64 = Catalogs::arity(catalog, experts[0]) if experts.count > 0 else (1 if made is Learned.Applied(work) else 0)
+            steps: WrittenSteps = try written(state, catalog, arity, made)
             effects: darray[EffectNumber] = effects_of(catalog, experts[:])
             declared: DeclaredEffects = DeclaredEffects{known: all_known(catalog, experts[:]), effects: effects[:]}
             catch Catalogs::compose(catalog, arity, steps.steps[:], steps.operands[:], steps.targets[:], declared, price):
@@ -210,7 +209,7 @@ module LearnedExperts:
 
         def none() -> LearnedParts can[Memory.Allocate]:
             region memory(4096)
-            LearnedParts{memory: move memory, state: LearnedState{made: [], places: NumberMaps::empty(), operations: [], tables: [], numbers: [], bases: []}}
+            LearnedParts{memory: move memory, state: LearnedState{made: [], places: NumberMaps::empty(), operations: [], places_of_operations: NumberMaps::empty(), tables: [], numbers: [], bases: []}}
 
         # Adds an expert made of others that the catalog has, or changes nothing where it is refused. It takes what its parts
         # take and may do what any of them may; where one does not say what it does, neither does it.

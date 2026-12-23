@@ -11,7 +11,7 @@
 #include "elisa_agent_dispatch.h"
 #include "require.h"
 
-enum { SHAPE = 20, UNOPENED = 84, SMALL = 87, COST = 216, UNKNOWN = 310, OPERANDS, FORWARD, UNREACHED, MISSING, UNDECLARED, IN_USE, DENIED, STALE, ALLOWED };
+enum { SHAPE = 20, UNOPENED = 84, SMALL = 87, COST = 216, UNKNOWN = 310, OPERANDS, FORWARD, UNREACHED, MISSING, UNDECLARED, IN_USE, DENIED, STALE, ALLOWED, CHANGE, OPERATION };
 enum { CALL, WORK, BRANCH, GIVE };
 enum { WAITING, ANSWERED, ASKS, UNPAID, STOPPED };
 enum { EXPERT, OWN, DECISION };
@@ -60,6 +60,7 @@ static void own_experts(void) {
     int64_t found[2], mixed;
     struct ran ran;
     ANSWERS(0, elisa_agent_experts_open(&experts, 1));
+    ANSWERS(0, elisa_agent_experts_operation(experts, found, 1));
     ANSWERS(0, elisa_agent_experts_add(experts, 2, 1, NULL, 0, 1, ALL(found)));
     ANSWERS(0, elisa_agent_experts_add(experts, 1, 1, NULL, 0, 2, ALL(found)));
     ANSWERS(0, elisa_agent_experts_add(experts, 1, 1, NULL, 0, 4, ALL(found)));
@@ -94,6 +95,9 @@ static void own_experts(void) {
     const int64_t meeting[] = {BRANCH, 0, 0, 1, 0, 2, CALL, HALVE, 0, 1, 0, 0, GIVE, 3, 0, 0, 0, 0}, apart[] = {1, 2}, back[] = {0, 1}, writes[] = {WRITES};
     ANSWERS(MISSING, elisa_agent_experts_compose(experts, 2, ALL(meeting), ALL(operands), ALL(apart), 1, NULL, 0, 0, 0, ALL(found)));
     REQUIRE(found[0] == 2 && found[1] == 3);
+    const int64_t ungiven[] = {WORK, 1, 0, 1, 0, 0, GIVE, 2, 0, 0, 0, 0};
+    ANSWERS(OPERATION, elisa_agent_experts_compose(experts, 2, ALL(ungiven), ALL(operands), NULL, 0, 1, NULL, 0, 0, 0, ALL(found)));
+    REQUIRE(found[0] == 0);
     ANSWERS(FORWARD, elisa_agent_experts_compose(experts, 2, ALL(meeting), ALL(operands), ALL(back), 1, NULL, 0, 0, 0, ALL(found)));
     ANSWERS(OPERANDS, elisa_agent_experts_compose(experts, 2, meeting + 6, 12, NULL, 0, NULL, 0, 1, NULL, 0, 0, 0, ALL(found)));
     ANSWERS(UNREACHED, elisa_agent_experts_compose(experts, 0, NULL, 0, NULL, 0, NULL, 0, 1, NULL, 0, 0, 0, ALL(found)));
@@ -133,6 +137,7 @@ static void libraries(const char *path) {
     uint8_t payload[2 * CASES], output[2 * CASES];
     double cost;
     ANSWERS(0, elisa_agent_experts_open(&experts, 1));
+    ANSWERS(0, elisa_agent_experts_operation(experts, found, 1));
     ANSWERS(0, elisa_agent_experts_add_library(experts, 1, 1, NULL, 0, 1, (const uint8_t *)path, strlen(path), 2, 1, ALL(found)));
     ANSWERS(0, elisa_agent_experts_add_library(experts, 2, 1, NULL, 0, 1, (const uint8_t *)path, strlen(path), 2, 2, ALL(found)));
     const int64_t pair[] = {CALL, 0, 0, 1, 0, 0, CALL, 1, 1, 2, 0, 0, GIVE, 3, 0, 0, 0, 0}, places[] = {0, 1, 2};

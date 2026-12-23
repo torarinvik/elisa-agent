@@ -388,7 +388,6 @@ def test_decoding_is_independent_for_current_and_candidate(
 def test_signed_retained_metadata_survives_catalog_snapshot(
     memory: tuple[MemoryBackend, tuple[str, ...]],
 ) -> None:
-    pytest.importorskip("cryptography")
     from nca.evidence.trust import Ed25519Signer, Trust
 
     store, refs = memory

@@ -348,7 +348,7 @@ module Answers:
         # Adds the host's experts again.
         def hosted_again(described: DescribedExperts&, catalog: mutable CatalogState&, hosted: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             for number in 0..<hosted |catalog|:
-                return false if not Descriptions::installed(catalog, described.catalog.experts[number].arity)
+                return false if not Descriptions::installed(catalog, Catalogs::arity(&described.catalog, ExpertNumber{number: number}))
             true
 
         # Adds the learned experts again as they are read back, and gives the last.
@@ -371,7 +371,7 @@ module Answers:
         def ran(learned: LearnedParts&, catalog: CatalogState&, state: mutable HostState&, given: view[ValueNumber], expert: ExpertNumber, arity: i64, made: mutable view[ValueNumber], ends: mutable view[CaseEnd]) -> i64 can[Memory.Allocate, Abort.Panic]:
             nothing: EffectNumber[1] = [EffectNumber{number: 0}]
             can ExpertHost with PartsAndWork(&learned.state, state):
-                catch Dispatch::run(catalog, catalog.revision, expert, DeclaredEffects{known: true, effects: nothing[0:0]}, Allowance{calls: 1000000000, funds: 0.0, limited: false}, CaseTable{values: given, arity: arity, count: made.len.i64()}, made, ends):
+                catch Dispatch::run(catalog, catalog.revision, expert, DeclaredEffects{known: true, effects: nothing[0:0]}, Allowance{}, CaseTable{values: given, arity: arity, count: made.len.i64()}, made, ends):
                     report: return report.calls
                     error _: return -3
 
@@ -431,7 +431,7 @@ module Answers:
             calls[0] <- described.state.calls
             # A loaded expert is one call for each case, and one that is read back is as many as its parts.
             return -4 if charged != (calls[0] if source.len == 0 else lengths.len.i64())
-            answers[answers.len - 1] <- catalog.experts[expert.number].cost
+            answers[answers.len - 1] <- Catalogs::dearest(&catalog, expert).funds
             written(&described.state, made[:], case_ends[:], answers, lengths)
 
 export fn learned_answers(numbers: view[i64], reals: view[f64], texts: view[u8], ends: view[i64], source: view[u8], target: view[u8], answers: mutable view[f64], lengths: mutable view[i64], calls: mutable i64&) -> i64 = Answers::told

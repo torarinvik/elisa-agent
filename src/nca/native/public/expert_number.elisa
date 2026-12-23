@@ -1,0 +1,3 @@
+# An expert by its place among those that are installed, a number that never changes.
+struct ExpertNumber:
+    number: i64

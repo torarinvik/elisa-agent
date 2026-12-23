@@ -514,9 +514,12 @@ one by one, so the answers, what was spent and where a run stopped are the same 
 `Catalogs` in [`runtime/expert_catalog.elisa.inc`](src/nca/native/runtime/expert_catalog.elisa.inc) holds the experts. A
 composite is a list of steps that ask an expert, do work of the composite's own, decide where to go on, or end the case.
 Steps lead only forward, so no composite runs forever, and `compose` refuses a value that some way to its use has not
-made. An Elisa program handles the effect `ExpertHost` to say how its experts run.
-[`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native libraries, and C
-programs pass a function (`elisa_agent_dispatch.elisa`).
+made. It also refuses composites more than 64 deep within one another, since a run follows them by calls of its own, and
+work under a number that `Catalogs::operation` did not give out. An Elisa program handles the effect `ExpertHost` to say
+how its experts run. [`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native
+libraries. A program that does composites' own work beside libraries handles the effect itself and calls `Native::asked` for
+the libraries, as `tests/native/library_work.elisa` does. C programs pass a function (`elisa_agent_dispatch.elisa`).
+Public modules reach all of this through `public/internal_dispatching.elisa`.
 
 **Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
@@ -891,8 +894,8 @@ promotions, audits and bounds, from
 [`evidence/decisions.elisa.inc`](src/nca/native/evidence/decisions.elisa.inc),
 which Python calls as well. The *loop* calls step an open set of experts over a
 store, turn after turn; the *route*, *plan*, *forecast*, *causal* and *goals*
-calls find routes, follow them and plan. Signatures are checked with the
-standard library's Ed25519.
+calls find routes, follow them and plan. Signatures are made and
+checked with the standard library's Ed25519, and the *signer* calls keep the key.
 
 ```sh
 make -C src/nca/native/interface library ELISAC=/path/to/elisac-stage1 \
@@ -3368,7 +3371,7 @@ result applies only to the named workload and its input preparation.
 
 ## Development and optional packages
 
-Install and test the independent core with `uv sync --extra trust`,
+Install and test the independent core with `uv sync`,
 `.venv/bin/python -m pytest -q`, and
 `NCA_NATIVE=0 .venv/bin/python -m pytest -q`. Build core kernels with
 `uv run python -m nca.native`. For the full comparison suite, also run

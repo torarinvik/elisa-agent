@@ -68,7 +68,7 @@ def answers_so(learned: mutable LearnedParts&, catalog: mutable CatalogState&, m
     ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in 0..<3]
     no_effects: EffectNumber[1] = [EffectNumber{number: 0}]
     can ExpertHost with Host(learned, &values):
-        catch Dispatch::run(catalog, catalog.revision, expert, DeclaredEffects{known: true, effects: no_effects[0:0]}, Allowance{calls: 1000, funds: 0.0, limited: false}, CaseTable{values: given[:], arity: 2, count: 3}, answers[:], ends[:]):
+        catch Dispatch::run(catalog, catalog.revision, expert, DeclaredEffects{known: true, effects: no_effects[0:0]}, Allowance{calls: 1000}, CaseTable{values: given[:], arity: 2, count: 3}, answers[:], ends[:]):
             report: return report.answered == 3 and report.cost == cost and (all case in 0..<3 where values.kept[answers[case].number][0] == expected[case])
             error _: return false
 
@@ -102,7 +102,7 @@ def asked(learned: LearnedParts&, catalog: CatalogState&, values: mutable Values
     ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in answers]
     nothing: EffectNumber[1] = [EffectNumber{number: 0}]
     can ExpertHost with Host(learned, values):
-        catch Dispatch::run(catalog, catalog.revision, expert, DeclaredEffects{known: true, effects: nothing[0:0]}, Allowance{calls: 1000, funds: 0.0, limited: false}, CaseTable{values: given, arity: 2, count: answers.count.i64()}, answers[:], ends[:]):
+        catch Dispatch::run(catalog, catalog.revision, expert, DeclaredEffects{known: true, effects: nothing[0:0]}, Allowance{calls: 1000}, CaseTable{values: given, arity: 2, count: answers.count.i64()}, answers[:], ends[:]):
             report: return answers
             error _: return []
 

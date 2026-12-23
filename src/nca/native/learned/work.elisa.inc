@@ -25,7 +25,9 @@ struct LearnedState:
     # How each expert is made that was added, and its place here by its number.
     made: mutable darray[Learned]
     places: mutable NumberMap
+    # What was learned to do, and its place by the number that the catalog gave out for it.
     operations: mutable darray[LearnedOperation]
+    places_of_operations: mutable NumberMap
     tables: mutable darray[NumberMap]
     numbers: mutable darray[f64]
     bases: mutable darray[Monomials]
@@ -100,19 +102,29 @@ module LearnedWorks:
                 LearnedOperation.Way(table): get target(state, table, value) else 0
                 _: null
 
+        def known_as(state: LearnedState&, operation: OperationNumber) -> LearnedOperation? can[Abort.Panic]:
+            place: i64 = NumberMaps::found(&state.places_of_operations, operation.number, -1)
+            state.operations[place] if place >= 0 else null
+
     public:
+        # Whether an operation is one of these, and not of a composite that the caller wrote. Others stop at once.
+        def does(learned: LearnedParts&, operation: OperationNumber) -> bool can[Abort.Panic]:
+            NumberMaps::holds(&learned.state.places_of_operations, operation.number)
+
         # What `work` does, for a handler that holds what was learned.
         def done(state: LearnedState&, operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[LearnedHost, Memory.Allocate, Abort.Panic]:
             requires answers.len.i64() == cases.count
-            for case in 0..<cases.count |numbers: darray[f64] = []|:
-                answers[case] <- get made(state, state.operations[operation.number], cases.values[case * cases.arity:(case + 1) * cases.arity], &numbers) else return case
-            cases.count
+            known: LearnedOperation = get known_as(state, operation) else return 0
+            for case in 0..<cases.count |answers, done: i64 = 0, numbers: darray[f64] = []| -> done:
+                answers[case] <- get made(state, known, cases.values[case * cases.arity:(case + 1) * cases.arity], &numbers) else break
+                done <- case + 1
 
         def chosen(state: LearnedState&, operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64 can[LearnedHost, Abort.Panic]:
             requires choices.len.i64() == cases.count and cases.arity == 1
-            for case in 0..<cases.count:
-                choices[case] <- get way(state, state.operations[operation.number], cases.values[case]) else return case
-            cases.count
+            known: LearnedOperation = get known_as(state, operation) else return 0
+            for case in 0..<cases.count |choices, done: i64 = 0| -> done:
+                choices[case] <- get way(state, known, cases.values[case]) else break
+                done <- case + 1
 
         # For `ExpertHost.work`: writes what the operation makes of each case, and says how many cases it has done.
         def work(learned: LearnedParts&, operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[LearnedHost, Memory.Allocate, Abort.Panic]:

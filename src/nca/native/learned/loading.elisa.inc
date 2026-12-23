@@ -137,9 +137,10 @@ module LearnedLoading:
 
         # The expert, if the manifest of its object says what follows from the experts that it is made of.
         def following(store: PackageStore&, object: usize, value: CanonicalValue&, entry: LearnedEntry, arguments: CanonicalValue&, parts: view[usize], expert: Learned) -> Learned error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            manifests: darray[CanonicalValue] = [try manifest_of(store, part) for part in parts]
-            raise LearnedObjectError.Declared(object) if not (try DerivedManifests::agrees(value, entry, arguments, manifests[:], expert))
-            expert
+            agrees: bool =
+                manifests: darray[CanonicalValue] = [try manifest_of(store, part) for part in parts]
+                try DerivedManifests::agrees(value, entry, arguments, manifests[:], expert)
+            expert if agrees else raise LearnedObjectError.Declared(object)
 
         def manifest_of(store: PackageStore&, object: usize) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             value: CanonicalValue = CanonicalValue{spelling: PackageStores::encoding(store, object).clone()}

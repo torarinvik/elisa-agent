@@ -129,7 +129,11 @@ module RoutePlans:
 
         def created(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
             region memory(65536)
-            RoutePlanner{memory: move memory, state: PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}}
+            RoutePlanner{memory: move memory, state: nothing_installed(most_steps, most_nested)}
+
+        # The same for whoever keeps it among other things.
+        def nothing_installed(most_steps: i64, most_nested: i64) -> PlannerState can[Memory.Allocate, Abort.Panic]:
+            PlannerState{rules: Rules::empty(), search: Planner::empty(most_steps, most_nested), kept: nothing_kept(), graph: WayGraphs::empty(), room: NodePricing::no_room(), spelled: Spellings::none()}
 
         # Before a request: lets go of what was worked out on the way to earlier answers, once that has grown large. The
         # rules, the types, the plans and the stable routes stay as they are, with their numbers.

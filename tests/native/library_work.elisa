@@ -1,0 +1,106 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../src/nca/native/experts.elisa.inc"
+include "../../src/nca/native/runtime/port_host.elisa.inc"
+
+"""
+A composite of experts in the library `ports.so` of this folder, with work and a decision that this program does itself: it
+flips the lowest bit of a byte, doubles an even result, and flips an odd one back.
+"""
+
+const Flip: ExpertNumber = ExpertNumber{number: 0}
+const Mixed: ExpertNumber = ExpertNumber{number: 1}
+const Cases: usize = 200
+
+def doubled(port_run: mutable PortRun&, value: ValueNumber) -> ValueNumber can[Memory.Allocate, Abort.Panic]:
+    twice: u8[2] = [Native::value_bytes(port_run, value)[0] for _ in 0..<2]
+    Native::value_kept(port_run, twice[:])
+
+handler static Working(dispatcher: ExpertDispatcher&, port_run: mutable PortRun&) for ExpertHost:
+    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
+        Native::asked(dispatcher, port_run, expert, cases, answers)
+
+    def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64:
+        for value, case in cases.values.enumerate() |answers|:
+            answers[value] <- doubled(port_run, case)
+        cases.count
+
+    def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64:
+        for value, case in cases.values.enumerate() |choices|:
+            choices[value] <- (Native::value_bytes(port_run, case)[0] % 2).i64()
+        cases.count
+
+def silent(effects: view[EffectNumber]) -> DeclaredEffects can[Abort.Panic]:
+    DeclaredEffects{known: true, effects: effects[0:0]}
+
+# Installs the expert of the library.
+def flip_added(dispatcher: mutable ExpertDispatcher&) -> void error[CatalogError] can[Memory.Allocate, Abort.Panic]:
+    none: EffectNumber[1] = [EffectNumber{number: 0}]
+    # ./ports.so
+    path: u8[10] = [46, 47, 112, 111, 114, 116, 115, 46, 115, 111]
+    _ = try Catalogs::add(&dispatcher.catalog, 1, silent(none[:]), 1.0)
+    Native::library_added(&dispatcher.ports, path[:], 2, 1)
+
+def mixed_added(dispatcher: mutable ExpertDispatcher&, doubling: OperationNumber, parity: OperationNumber) -> void error[CatalogError] can[Memory.Allocate, Abort.Panic]:
+    steps: Step[6] = [Step.Call(Flip, 0, 1), Step.Branch(parity, 1, 1, 0, 2), Step.Own(doubling, 1, 1), Step.Give(3), Step.Call(Flip, 1, 1), Step.Give(5)]
+    operands: i64[2] = [0, 1]
+    ways: i64[2] = [2, 4]
+    none: EffectNumber[1] = [EffectNumber{number: 0}]
+    _ = try Catalogs::compose(&dispatcher.catalog, 1, steps[:], operands[:], ways[:], silent(none[:]), Price.Parts)
+    Native::unlibraried(&dispatcher.ports, 2)
+
+def installed(dispatcher: mutable ExpertDispatcher&) -> void error[CatalogError] can[Memory.Allocate, Abort.Panic]:
+    try flip_added(dispatcher)
+    try mixed_added(dispatcher, Catalogs::operation(&dispatcher.catalog), Catalogs::operation(&dispatcher.catalog))
+
+def is_right(case: usize, output: view[u8], length: i64) -> bool can[Abort.Panic]:
+    flipped: u8 = case.u8() ^ 1.u8()
+    if flipped % 2 == 0:
+        length == 2 and output[2 * case] == flipped and output[2 * case + 1] == flipped
+    else:
+        length == 1 and output[2 * case] == case.u8()
+
+# Gets ready to run the composite on the bytes from nought on.
+def prepared(dispatcher: ExpertDispatcher&, works: bool) -> PortRun error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+    payload: darray[u8] = [case.u8() for case in 0..<Cases]
+    ends: darray[i64] = [case.i64() + 1 for case in 0..<Cases]
+    experts: ExpertNumber[1] = [Mixed]
+    try Native::prepared(dispatcher, experts[:], works, payload[:], ends[:], Cases, 2 * Cases) can Global{Read,Write}
+
+# Runs it on as many cases as so many calls allow, and says how many that were.
+def ran(dispatcher: ExpertDispatcher&, port_run: mutable PortRun&, calls: i64, answers: mutable view[ValueNumber]) -> i64 error[DispatchError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+    values: darray[ValueNumber] = Native::given_values(port_run)
+    ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in answers]
+    none: EffectNumber[1] = [EffectNumber{number: 0}]
+    can ExpertHost with Working(dispatcher, port_run):
+        return (try Dispatch::run(&dispatcher.catalog, 0, Mixed, silent(none[:]), Allowance{calls: calls}, CaseTable{values: values[:], arity: 1, count: Cases.i64()}, answers, ends[:])).answered
+
+def all_right(output: view[u8], lengths: view[i64], count: usize) -> bool can[Abort.Panic]:
+    all case in 0..<count where is_right(case, output, lengths[case])
+
+# Whether so many cases are answered, and rightly, with so many calls.
+def answers(dispatcher: ExpertDispatcher&, works: bool, calls: i64, expected: i64) -> bool error[PortError, DispatchError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    output: mutable darray[u8] = [0 for _ in 0..<2 * Cases]
+    lengths: mutable darray[i64] = [0 for _ in 0..<Cases]
+    _ = |output, lengths|
+        port_run: mutable PortRun = try prepared(dispatcher, works) can Global{Read,Write}
+        made: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in 0..<Cases]
+        return false if (try ran(dispatcher, &port_run, calls, made[:])) != expected
+        try Native::finished(&port_run, made[:], output[:], lengths[:]) can Global{Read,Write}
+    all_right(output[:], lengths[:], expected.usize())
+
+# At once, and case by case as far as three calls go: a flip each, and for every other case a second one.
+def checked(dispatcher: mutable ExpertDispatcher&) -> i32 error[CatalogError, PortError, DispatchError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    try installed(dispatcher)
+    return 1 if not (try answers(dispatcher, true, 100000, Cases.i64()) can Global{Read,Write})
+    return 2 if not (try answers(dispatcher, true, 3, 2) can Global{Read,Write})
+    # Without a caller that works, nothing runs.
+    catch (answers(dispatcher, false, 100000, Cases.i64()) can Global{Read,Write}):
+        _: 3
+        error _: 0
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    dispatcher: mutable ExpertDispatcher = Native::dispatcher()
+    catch (checked(&dispatcher) can Global{Read,Write}):
+        status: status
+        error _: 4
