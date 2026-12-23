@@ -12,20 +12,25 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | **Agent** | | | |
 | Stores of named channels, retention, stale receipts | Native | yes | `make -C src/nca/native/interface test` |
 | Expiring notes (`WorkingChannel`) | Native | yes | the same |
-| Storage roots, records and recovery | Native | no | `tests/native/storage_roots.elisa`, `tests/memory/recovery.elisa` |
+| Working memory: reading, writing and stepping channels, paging to disk, logs of records, recovery | Native; Python packs the parts of indexed records | yes | `make -C src/nca/native/interface test`, `tests/memory` |
+| Libraries of blocks and keys in folders | Native | yes | `make -C src/nca/native/interface test`, `tests/memory` |
+| Storage roots | Native | no | `tests/native/storage_roots.elisa` |
 | Stepping an open set of experts over a store, turn after turn | Native | yes | `make -C src/nca/native/interface test`, `tests/native/live` |
-| Routed batches from a store | Native | no | `tests/interface/test_runner.py` |
+| Routed batches from a store | Native | yes | `make -C src/nca/native/interface test`, `tests/interface/test_runner.py` |
 | Finding typed routes in a growing library: shallowest, stable, cheapest, with error bounds, calls of a named module, and what the library lacks | Native; Python installs contracts as text and builds the plans it reads | yes | `make -C src/nca/native/interface test`, `tests/planner` |
 | Batches of routes, and of prices over many lengths, error rates and subsets of the inputs | Native; Python writes the requests as text once and builds the plans it reads | yes | `make -C src/nca/native/interface test`, `tests/planner`, `tests/native/planning.elisa` |
 | Following typed routes, contingent and adaptive plans, forecasts, causal queries, inferring goals | Native | yes | `make -C src/nca/native/interface test`, `tests/planner`, `standalone`, `planning`, `branching`, `horizon`, `adaptive`, `forecasting` and `causal` in `tests/native` |
 | Installing Python models for goal inference and inverse planning | Kernel; Python packs what the model's callables answer | no | `tests/planner` |
-| Choosing among routes, sampling, replaying recorded graphs | Native | no | `choosing`, `sampling` and `graph_replay` in `tests/native` |
+| Choosing which experts to ask | Native; Python holds the arrays that a chooser learned | yes | `make -C src/nca/native/interface test`, `tests/native/choosing` |
+| Sampling, replaying recorded graphs | Native | no | `sampling` and `graph_replay` in `tests/native` |
 | Learning by inquiry against a world | Native | yes | `make -C src/nca/native/interface test`, `tests/learning/inquiry` |
 | Learning programs from examples | Native; the Python calls still hold their own loop | yes | `make -C src/nca/native/interface test`, `tests/learning` |
+| Teaching and taking over a task, searches that ask their caller, credit for proposals, where to look, fitting decoders | Native; Python weighs the two readings of a takeover and runs exchanges between agents | yes | `make -C src/nca/native/interface test`, `tests/learning` |
+| Learning signs, composing learned parts | Native; Python calls it, C cannot yet | no | `tests/learning` |
 | Learning value models from examples | Kernel or Python | no | `tests/learning` |
-| Retained cases, gates and consolidation of a learner | Native from C; the Python classes still hold their own state | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
-| Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; reading trusted evaluations from a store is Python | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
-| Calibration, trust in signed claims, ladders and asking | Native; Python keeps the evaluations it reads from its store | yes | `make -C src/nca/native/interface test`, `tests/evidence` |
+| Retained cases, gates, readiness and surprises | Native; Python holds the routes, the graph and the loops of consolidation | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
+| Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; Python holds the loops of promotion and of walks over risks | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
+| Calibration, trust in signed claims, ladders and asking | Native, reading trusted evaluations from a store too | yes | `make -C src/nca/native/interface test`, `tests/evidence` |
 | Decoding symbols from readings, partitions, prefixes, priors, exact limits and tails of counts | Native; Python keeps sessions whose risk, meaning or evaluation is a function of the caller | yes | `make -C src/nca/native/interface test`, `tests/decoding` |
 | Finding, checking and opening installed packages | Native; Python calls it too, and writes packages itself | yes | `make -C src/nca/native/interface test`, `tests/objects` |
 | **Learn** | | | |
@@ -95,6 +100,13 @@ Shares of the CPU time that Python takes, from calls that carry little work to c
 | Learning feedback signals | 43–53%: one small block | 0.2–3%: 50 blocks |
 | Fitting rows | 9% | 1.4% |
 | Measures | 20–76%: a few rows | 0.4–7%: 10,000 rows |
+| Steps of the working memory | 1.3–1.7%: shared or indexed channels | 1.0–1.3%: plain channels |
+| Reads of the working memory, long histories | | under 1% |
+| Credit for proposals | 22%: small | 1.3%: large |
+| Learning signs | 3.9%: small | 0.7%: large |
+| Where to look, one frame | 20%: small | under 1%: large |
+| Fitting decoders | 38%: small | 2%: a million rows |
+| Teaching a learner | 16%: small | 0.5%: large |
 | Stable route in a library | 15%: 60 experts | 4%: 300 experts |
 | Cheapest route, all best routes, a new library | 40–52%: 60 experts | |
 | What a library lacks for a request | 21%: 60 experts | |
@@ -118,6 +130,7 @@ calls:
 | In Python | In C | Header |
 |---|---|---|
 | `nca.memory.IndexedStore` | `elisa_agent_store_create`, `_inspect`, `_read`, `_write`, `_compact` | `elisa_agent.h` |
+| Working memory and its records | `elisa_agent_memory_*`, `elisa_agent_record_*` | `elisa_agent.h` |
 | `nca.planner.RoutePlanner` | `elisa_agent_planner_open`, `_add`, `_route`, `_routes`, `_close` | `elisa_agent_planning.h` |
 | `nca.decoding` | `elisa_agent_reader_open`, `_read`, `elisa_agent_automaton_decode` and others | `elisa_agent_decoding.h` |
 | Experts stepped in a loop of your own | `elisa_agent_loop_open`, `_step`, `_run`, `_reset` | `elisa_agent.h` |
