@@ -72,18 +72,22 @@ module RegionProposals:
         def more_errors(left: ErrorRegion, right: ErrorRegion) -> bool:
             left.errors > right.errors or (left.errors == right.errors and left.place < right.place)
 
-        # Asks for the region of each case and whether the expert in use is wrong there, and counts by region.
-        def counted(regions: mutable view[i64]) -> darray[ErrorRegion] error[RegionError] can[RegionCaller, Memory.Allocate, Abort.Panic]:
-            for row in 0..<regions.len |regions, met: darray[ErrorRegion] = [], places: darray[i64] = [-1 for _ in regions]| -> met:
-                number: i64 = try told(RegionCaller.region(row.i64()))
-                raise RegionError.Malformed if number >= regions.len.i64()
+        # Asks for the region of each case and whether the expert in use is wrong there.
+        def ask(regions: mutable view[i64], wrong: mutable view[bool]) -> void error[RegionError] can[RegionCaller, Abort.Panic]:
+            for row in 0..<regions.len |regions, wrong|:
+                regions[row] <- try told(RegionCaller.region(row.i64()))
+                raise RegionError.Malformed if regions[row] >= regions.len.i64()
                 right: i64 = try told(RegionCaller.right(0, row.i64()))
-                regions[row] <- number
+                wrong[row] <- right == 0
+
+        # The regions of the cases, and how many errors each has.
+        def counted(regions: view[i64], wrong: view[bool]) -> darray[ErrorRegion] can[Memory.Allocate, Abort.Panic]:
+            for row, number in regions.enumerate() |met: darray[ErrorRegion] = [], places: darray[i64] = [-1 for _ in regions]| -> met:
                 if places[number] < 0:
                     places[number] <- met.count.i64()
                     met.push(ErrorRegion{number: number, errors: 0, place: met.count.i64(), size: 0, first: 0, last: 0})
                 met[places[number]].size <- met[places[number]].size + 1
-                met[places[number]].errors <- met[places[number]].errors + (0 if right != 0 else 1)
+                met[places[number]].errors <- met[places[number]].errors + (1 if wrong[row] else 0)
 
         # Those with errors, the most first.
         def by_errors(met: view[ErrorRegion]) -> darray[ErrorRegion] can[Memory.Allocate, Abort.Panic]:
@@ -187,28 +191,37 @@ module RegionProposals:
         def rows_of(cases: view[i64], region: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             [row.i64() for row, number in cases.enumerate() if number == region]
 
-        def serve(state: mutable RegionOffers&, cases: i64, limits: RegionLimits&) -> void error[RegionError] can[RegionCaller, Memory.Allocate, Abort.Panic]:
-            numbers: mutable darray[i64] = [0 for _ in 0..<cases]
-            served: darray[ErrorRegion] = |state|
-                wrong: darray[ErrorRegion] =
-                    met: darray[ErrorRegion] = try counted(numbers[:])
-                    by_errors(met[:])
-                if limits.refinements > 0 and wrong.count > 0:
-                    state.experts[0] <- try described(0, 0)
-                for region in wrong[0:(limits.regions if limits.regions < wrong.count.i64() else wrong.count.i64())] |state, served: darray[ErrorRegion] = []| -> served:
-                    after: ErrorRegion = try trained(state, region, rows_of(numbers[:], region.number)[:], limits.refinements)
-                    served.push(after) if after.last > after.first
-            if served.count > 1 and limits.combinations > 0:
-                try combine(state, served[:], numbers[:], limits.combinations)
-
         def offered(state: mutable RegionOffers, cases: i64, limits: RegionLimits&) -> RegionOffers error[RegionError] can[RegionCaller, Memory.Allocate, Abort.Panic]:
             _ = |state|
-                try serve(&state, cases, limits)
+                regions: mutable darray[i64] = [0 for _ in 0..<cases]
+                wrong: mutable darray[bool] = [false for _ in 0..<cases]
+                try ask(regions[:], wrong[:])
+                try serve(&state, regions[:], wrong[:], limits)
             state
 
     public:
+        def nothing() -> RegionOffers can[Memory.Allocate]:
+            RegionOffers{offers: Rows::empty(), experts: [RegionExpert{cost: 0.0, other: false, seed: 0, served: 0}], refinements: 0}
+
+        # Whether limits can be kept.
+        def sensible(limits: RegionLimits&) -> bool:
+            limits.regions > 0 and limits.combinations >= 0 and limits.refinements >= 0
+
+        # Adds the offers for cases whose regions are known, and whether the expert in use is wrong there.
+        def serve(state: mutable RegionOffers&, regions: view[i64], wrong: view[bool], limits: RegionLimits&) -> void error[RegionError] can[RegionCaller, Memory.Allocate, Abort.Panic]:
+            requires regions.len == wrong.len
+            state.refinements <- 0
+            served: darray[ErrorRegion] = |state|
+                worst: darray[ErrorRegion] = by_errors(counted(regions, wrong)[:])
+                if limits.refinements > 0 and worst.count > 0:
+                    state.experts[0] <- try described(0, 0)
+                for region in worst[0:(limits.regions if limits.regions < worst.count.i64() else worst.count.i64())] |state, served: darray[ErrorRegion] = []| -> served:
+                    after: ErrorRegion = try trained(state, region, rows_of(regions, region.number)[:], limits.refinements)
+                    served.push(after) if after.last > after.first
+            if served.count > 1 and limits.combinations > 0:
+                try combine(state, served[:], regions, limits.combinations)
+
         # The offers for so many cases.
         def proposed(cases: i64, limits: RegionLimits&) -> RegionOffers error[RegionError] can[RegionCaller, Memory.Allocate, Abort.Panic]:
-            raise RegionError.Malformed if cases < 1 or limits.regions < 1 or limits.combinations < 0 or limits.refinements < 0
-            nothing: RegionOffers = RegionOffers{offers: Rows::empty(), experts: [RegionExpert{cost: 0.0, other: false, seed: 0, served: 0}], refinements: 0}
-            try offered(nothing, cases, limits)
+            raise RegionError.Malformed if cases < 1 or not sensible(limits)
+            try offered(nothing(), cases, limits)

@@ -47,6 +47,7 @@ module IntervalInterface:
                 IntervalError.Unranked: Unranked
                 IntervalError.Misplaced: Misplaced
 
+    public:
         # Asks the caller about no cut, with two numbers of which it changes the first.
         def asked(entry: void&, context: uintptr, question: i64, row: i64, numbers: mutable view[f64]) -> i64 can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             nothing: i64 = 0
@@ -71,6 +72,7 @@ module IntervalInterface:
                 boundary <- numbers[0]
                 answer
 
+    private:
         def fitted(values: mutable view[f64], labels: view[i64], classes: i64, options: ElisaAgentIntervalOptions&, whole: bool, ask: void&, context: uintptr, boundaries: mutable view[f64], rows: mutable view[i64]) -> i64 error[IntervalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             way: FittingWay = try Intervals::way(options.ranking, options.placing)
             can IntervalCaller with CalledIntervals(ask, context):

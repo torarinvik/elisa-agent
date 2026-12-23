@@ -1,31 +1,5 @@
-"""Proposing experts for the regions of an expert's errors (THEORY §36.26), for a Python caller that has the experts."""
-include "./regions/proposing.elisa.inc"
-include "./credit/calls.elisa.inc"
-
-extern PyFloat_AsDouble(value: py::Object) -> f64
-extern PyObject_GetAttr(value: py::Object, name: py::Object) -> py::Object?
-extern Py_Is(first: py::Object, second: py::Object) -> i32
-
-# What the tuple of a caller holds who has experts proposed.
-const enum RegionHeld of i64:
-    # A function of an expert and the inputs of a case, and one of an answer and a target.
-    Invoke = 0
-    Correct = 1
-    # The feature, a dictionary of the numbers of what it says, and the cases as tuples of inputs.
-    Feature = 2
-    Regions = 3
-    Inputs = 4
-    # The cases and their targets as they are given to those who propose, tuples.
-    Rows = 5
-    Targets = 6
-    Propose = 7
-    Refine = 8
-    # The experts by their numbers and the proposals they came with, lists.
-    Experts = 9
-    Proposals = 10
-    # The names of attributes that are read, and the contract of the expert in use.
-    Names = 11
-    Contract = 12
+"""Proposing experts for the regions of an expert's errors (THEORY §36.26 to §36.39), for a Python caller that has the experts."""
+include "./regions/python_routing.elisa.inc"
 
 # What the tuple of a policy holds that leaves some regions to others.
 const enum PolicyHeld of i64:
@@ -34,153 +8,65 @@ const enum PolicyHeld of i64:
     Feature = 2
     Specialists = 3
 
-module PythonRegions:
-    private:
-        def held(caller: py::Object, place: RegionHeld) -> py::Object error[NumberingError]:
-            try PythonValues::item(caller, place.i64().isize())
+# The experts of offers with the one in use: how many there are, and which one each goes on from.
+def experts_listed(made: RegionOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for expert in made.experts |numbers: darray[i64] = [made.experts.count.i64()]| -> numbers:
+        numbers.push(expert.seed)
 
-        # An attribute by the place of its name, which is the caller's to let go.
-        def attribute(caller: py::Object, value: py::Object, place: isize) -> py::Object error[NumberingError]:
-            names: py::Object = try held(caller, RegionHeld.Names)
-            get PyObject_GetAttr(value, (try PythonValues::item(names, place))) else raise NumberingError.Raised
-
-        # What an expert says of a case.
-        def answer(caller: py::Object, expert: py::Object, row: i64) -> py::Object error[NumberingError]:
-            invoke: py::Object = try held(caller, RegionHeld.Invoke)
-            inputs: py::Object = try held(caller, RegionHeld.Inputs)
-            case: py::Object = try PythonValues::item(inputs, row.isize())
-            try PythonCalls::said(invoke, expert, case)
-
-        # A tuple of some of a tuple's values.
-        def chosen(values: py::Object, places: view[i64]) -> py::Object error[NumberingError]:
-            made: py::Object = get PyTuple_New(places.len.isize()) else raise NumberingError.Raised
-            for at, place in places.enumerate():
-                value: py::Object = try PythonValues::item(values, place.isize())
-                Py_IncRef(value)
-                raise NumberingError.Raised if PyTuple_SetItem(made, at.isize(), value) != 0
-            made
-
-        # Keeps what was proposed, and says how many experts there are beside the one in use.
-        def kept(caller: py::Object, given: py::Object) -> i64 error[NumberingError]:
-            proposals: py::Object = get PySequence_Tuple(given) else raise NumberingError.Raised
-            defer block:
-                Py_DecRef(proposals)
-            experts: py::Object = try held(caller, RegionHeld.Experts)
-            for at in 0..<PyTuple_Size(proposals):
-                proposal: py::Object = try PythonValues::item(proposals, at)
-                raise NumberingError.Raised if PyList_Append((try held(caller, RegionHeld.Proposals)), proposal) != 0
-                try PythonCalls::append_new(experts, (try attribute(caller, proposal, 0)))
-            PyList_Size(experts).i64() - 1
-
-        def cost(caller: py::Object, manifest: py::Object) -> f64 error[NumberingError]:
-            value: py::Object = try attribute(caller, manifest, 2)
-            defer block:
-                Py_DecRef(value)
-            number: f64 = PyFloat_AsDouble(value)
-            raise NumberingError.Raised if PyErr_Occurred() != null
-            number
-
-        def fits(caller: py::Object, manifest: py::Object) -> bool error[NumberingError]:
-            contract: py::Object = try attribute(caller, manifest, 3)
-            defer block:
-                Py_DecRef(contract)
-            told: py::Object = try PythonCalls::equality(contract, (try held(caller, RegionHeld.Contract)))
-            defer block:
-                Py_DecRef(told)
-            try PythonCalls::truth(told)
-
-    public:
-        def region(caller: py::Object, row: i64) -> i64 error[NumberingError]:
-            given: py::Object = try answer(caller, (try held(caller, RegionHeld.Feature)), row)
-            defer block:
-                Py_DecRef(given)
-            numbers: py::Object = try held(caller, RegionHeld.Regions)
-            try PythonValues::value_number(given, numbers, PyDict_Size(numbers).i64())
-
-        def right(caller: py::Object, expert: i64, row: i64) -> i64 error[NumberingError]:
-            experts: py::Object = try held(caller, RegionHeld.Experts)
-            given: py::Object = try answer(caller, (try PythonCalls::listed(experts, expert)), row)
-            defer block:
-                Py_DecRef(given)
-            targets: py::Object = try held(caller, RegionHeld.Targets)
-            target: py::Object = try PythonValues::item(targets, row.isize())
-            told: py::Object = try PythonCalls::called((try held(caller, RegionHeld.Correct)), given, target)
-            defer block:
-                Py_DecRef(told)
-            1 if (try PythonCalls::truth(told)) else 0
-
-        # Has experts proposed for some cases, or an expert refined on them where it is not negative.
-        def propose(caller: py::Object, expert: i64, rows: view[i64]) -> i64 error[NumberingError]:
-            cases: py::Object = try chosen((try held(caller, RegionHeld.Rows)), rows)
-            defer block:
-                Py_DecRef(cases)
-            targets: py::Object = try chosen((try held(caller, RegionHeld.Targets)), rows)
-            defer block:
-                Py_DecRef(targets)
-            given: py::Object =
-                if expert < 0:
-                    try PythonCalls::called((try held(caller, RegionHeld.Propose)), cases, targets)
-                else:
-                    pair: py::Object = try PythonCalls::pair(cases, targets)
-                    defer block:
-                        Py_DecRef(pair)
-                    experts: py::Object = try held(caller, RegionHeld.Experts)
-                    try PythonCalls::said((try held(caller, RegionHeld.Refine)), (try PythonCalls::listed(experts, expert)), pair)
-            defer block:
-                Py_DecRef(given)
-            try kept(caller, given)
-
-        def describe(caller: py::Object, expert: i64, output: mutable f64&) -> i64 error[NumberingError]:
-            experts: py::Object = try held(caller, RegionHeld.Experts)
-            described: py::Object = try PythonCalls::listed(experts, expert)
-            manifest: py::Object = try attribute(caller, described, 1)
-            defer block:
-                Py_DecRef(manifest)
-            return 2 if not try fits(caller, manifest)
-            output <- try cost(caller, manifest)
-            1 if Py_Is(described, (try PythonCalls::listed(experts, 0))) == 0 else 0
-
-handler static AskedRegions(caller: py::Object) for RegionCaller:
-    def region(row: i64) -> i64:
-        catch PythonRegions::region(caller, row):
-            number: number
-            error _: -1
-
-    def right(expert: i64, row: i64) -> i64:
-        catch PythonRegions::right(caller, expert, row):
-            told: told
-            error _: -1
-
-    def propose(rows: view[i64]) -> i64:
-        catch PythonRegions::propose(caller, -1, rows):
-            count: count
-            error _: -1
-
-    def refine(expert: i64, rows: view[i64]) -> i64:
-        catch PythonRegions::propose(caller, expert, rows):
-            count: count
-            error _: -1
-
-    def describe(expert: i64, cost: mutable f64&) -> i64:
-        catch PythonRegions::describe(caller, expert, cost):
-            answer: answer
-            error _: -1
-
-def listed(made: RegionOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    seeds: darray[i64] =
-        for expert in made.experts |numbers: darray[i64] = [made.experts.count.i64()]| -> numbers:
-            numbers.push(expert.seed)
-    for offer in 0..<made.offers.ends.count.i64() |numbers: darray[i64] = seeds| -> numbers:
+# Adds how many offers there are from one to another, and each as its length and its pairs of a region and an expert.
+def add_offers(numbers: mutable darray[i64]&, made: RegionOffers&, first: i64, last: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    numbers.push(last - first)
+    for offer in first..<last |numbers|:
         numbers.push(Rows::size(&made.offers, offer))
         numbers.extend(Rows::row(&made.offers, offer))
 
-# How many experts there are with the one in use, which each goes on from, and each offer as its length and its pairs of a
-# region and an expert.
+def listed(made: RegionOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    numbers: mutable darray[i64] = experts_listed(made)
+    _ = |numbers|
+        add_offers(&numbers, made, 0, made.offers.ends.count.i64())
+    numbers
+
+# The experts and the offers.
 def propose_experts(cases: i64, regions: i64, combinations: i64, refinements: i64, caller: py::Object) -> darray[i64] error[RegionError] can[Memory.Allocate, Abort.Panic]:
     limits: RegionLimits = RegionLimits{regions: regions, combinations: combinations, refinements: refinements}
     can RegionCaller with AskedRegions(caller):
         made: RegionOffers = try RegionProposals::proposed(cases, &limits)
         return listed(&made)
+
+# The offers of routers: the experts, and for each router its measurement, how many boundaries it has and its offers.
+def routes_listed(made: RoutedOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for place in 0..<made.ends.count |numbers: darray[i64] = experts_listed(&made.offered)| -> numbers:
+        numbers.push(made.routers[place].measurement)
+        numbers.push(made.routers[place].last - made.routers[place].first)
+        add_offers(&numbers, &made.offered, (made.ends[place - 1] if place > 0 else 0), made.ends[place])
+
+# Adds the boundaries of the routers used to a list.
+def add_boundaries(made: RoutedOffers&, boundaries: py::Object) -> void error[NumberingError] can[Abort.Panic]:
+    for place in 0..<made.ends.count:
+        for at in made.routers[place].first..<made.routers[place].last:
+            boundary: py::Object = get PyFloat_FromDouble(made.boundaries[at]) else raise NumberingError.Raised
+            try PythonCalls::append_new(boundaries, boundary)
+
+# The limits of learning routers, in the order of `RoutingLimits` and `RegionLimits`.
+def routing_limits(limits: view[i64]) -> RoutingLimits error[RoutingError] can[Abort.Panic]:
+    raise RoutingError.Malformed if limits.len != 9
+    way: FittingWay = catch Intervals::way(limits[4], limits[5]):
+        way: way
+        error _: raise RoutingError.Malformed
+    RoutingLimits{
+        measurements: limits[0], routers: limits[1], screening: limits[2] != 0, intervals: limits[3], way: way,
+        regions: RegionLimits{regions: limits[6], combinations: limits[7], refinements: limits[8]}
+    }
+
+def route_experts(cases: i64, given: i64, limits: view[i64], routing: py::Object, fitting: py::Object, proposing: py::Object, boundaries: py::Object) -> darray[i64] error[RoutingError] can[Memory.Allocate, Abort.Panic]:
+    wanted: RoutingLimits = try routing_limits(limits)
+    can RoutingCaller with AskedRouting(routing):
+        can IntervalCaller with AskedIntervals(fitting):
+            can RegionCaller with AskedRegions(proposing):
+                made: RoutedOffers = try Routing::offered(cases, given, &wanted)
+                catch add_boundaries(&made, boundaries):
+                    _: return routes_listed(&made)
+                    error _: raise RoutingError.Stopped
 
 # The best choices of one entry of each family, each as its places, no more than `most`.
 def rank_choices(served: view[i64], costs: view[f64], ends: view[i64], most: i64) -> darray[i64] error[RegionError] can[Memory.Allocate, Abort.Panic]:
@@ -210,5 +96,6 @@ def answer_by_region(policy: py::Object, inputs: py::Object, answers: py::Object
 
 export pymodule regions:
     fn propose_experts
+    fn route_experts
     fn rank_choices
     fn answer_by_region

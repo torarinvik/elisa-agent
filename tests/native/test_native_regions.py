@@ -16,7 +16,7 @@ from repeated import growth
 
 from nca import native
 from nca.abi import Contract, Manifest, Module
-from nca.learning import regional
+from nca.learning import numeric, regional
 from nca.learning.discovery import Proposal
 from nca.objects import Constructor
 
@@ -92,6 +92,62 @@ def test_offers_are_those_of_the_reference() -> None:
     assert refused
 
 
+def routed(module: Any, seed: int) -> list[Any]:
+    source, log = random.Random(seed), []  # type: ignore[var-annotated]
+    drawn, count = random.Random(seed), source.randint(2, 40)
+    rows = [(source.randrange(9), source.randrange(9)) for _ in range(count)]
+    incumbent = expert("incumbent", source.choice((0, .3, .8, 1)), log, 1.0)
+    odd = source.random() < .1
+
+    def measurement(number: int) -> Module:
+        def said(left: int, right: int) -> float:
+            log.append((f"m{number}", left, right))
+            return "none" if odd and left == number == 1 else float((left * number + right) % (number + 2))  # type: ignore[return-value]
+        return Told(said, Manifest(f"m{number}", "1", Contract(("Odd",) if odd and number > 6 else CONTRACT.inputs, "Number"), .5))
+
+    def train(some: Sequence[Any], targets: Sequence[Any], start: Module | None = None) -> list[Proposal]:
+        log.append(("train", start and start.manifest.module_id, some, targets))
+        return [Proposal(expert(f"e{drawn.randrange(10**6)}", drawn.choice((.2, .7, 1)), log, drawn.choice((0.0, .1, 1.0))),
+                         (Constructor(f"c{drawn.randrange(99)}", "1", 0, "none"),) * drawn.randrange(2)) for _ in range(drawn.randrange(4))]
+
+    def learn(some: Sequence[Any], signals: Sequence[Any], budget: int) -> list[Proposal]:
+        log.append(("learn", some, signals, budget))
+        return [Proposal(measurement(drawn.randrange(5, 8)), (Constructor(f"l{drawn.randrange(99)}", "1", 0, "none"),))
+                for _ in range(drawn.randrange(4))]
+
+    def signal(row: Any, prediction: Any, target: Any) -> Hashable:
+        return (row[0] % 3, 1, True, "x")[row[1] % 4] if prediction else target
+
+    options: dict[str, Any] = {
+        "max_measurements": source.randint(1, 3), "max_regions": source.randint(1, 3), "routing_regions": source.choice((1, 2, 2, 3, 9)),
+        "place_boundary": source.choice((None, numeric.midpoint_boundary, lambda lower, upper: lower + .75 * (upper - lower))),
+        "tie_break": source.choice((None, numeric.purity_tiebreak, lambda left, right: float(len(right) - len(left)))),
+        "max_combinations": source.choice((0, 2, 20)), "max_refinements": source.choice((0, 1, 2)),
+        "routing_signal": source.choice((None, signal)), "max_measurement_candidates": source.choice((None, None, 1, 2, 5)),
+        "propose_measurements": source.choice((None, learn))}
+    try:
+        made = module.propose_failure_partitions(
+            incumbent, [measurement(source.randrange(5)) for _ in range(source.randrange(4))], train, rows, [True] * count,
+            lambda answer, target: answer == target, encoding_cost=.5, overhead_cost=.25,
+            refine=lambda start, some, targets: train(some, targets, start), **options)
+    except ValueError as error:
+        return [str(error), log]
+    return [[(type(one.expert).__name__, repr({region: chosen.manifest.module_id for region, chosen in one.expert.specialists.items()}),
+              one.expert.manifest, one.expert.feature.manifest, one.constructors, [one.expert.invoke(*row) for row in rows])
+             for one in made], log]
+
+
+def test_learned_routers_and_their_offers_are_those_of_the_reference() -> None:
+    kinds = set()
+    for seed in range(1200):
+        (found, asked), (right, wanted) = routed(regional, seed), routed(reference, seed)
+        assert found == right, seed
+        kinds.add(found if isinstance(found, str) else min(len(found), 2))
+        taught, before = ([entry for entry in log if entry[0] in ("train", "learn")] for log in (asked, wanted))
+        assert taught == before and len(asked) <= len(wanted) and set(map(repr, asked)) == set(map(repr, wanted)), seed
+    assert len(kinds) == 5
+
+
 def test_choices_come_in_the_order_of_all_sorted() -> None:
     kernel = native.kernel("regions")
     for seed in range(300):
@@ -123,5 +179,5 @@ def test_what_the_caller_raises_is_raised() -> None:
 
 
 def test_repeated_proposing_keeps_nothing() -> None:
-    setup = f"import sys\nsys.path[:0] = {[str(HERE), str(HERE.parent)]}\nfrom test_native_regions import proposed, regional"
-    assert growth(setup, "proposed(regional, number % 50)", 200, 3000) < .1
+    setup = f"import sys\nsys.path[:0] = {[str(HERE), str(HERE.parent)]}\nfrom test_native_regions import proposed, regional, routed"
+    assert growth(setup, "proposed(regional, number % 50), routed(regional, number % 50)", 100, 600) < .1

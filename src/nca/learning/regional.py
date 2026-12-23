@@ -1,17 +1,22 @@
 """Acquire arbitrary local experts where incumbent training failures concentrate."""
 
 import math
+from array import array
 from collections import Counter
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from itertools import islice
 from typing import Any
 
 from nca import native
-from nca.abi import Module
+from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
 from nca.learning.discovery import Proposal, _total_calls
-from nca.learning.numeric import SplitTieBreak, fit_partition_encoder, fit_regions_encoder
+from nca.learning import numeric
+from nca.learning.numeric import (
+    PartitionEncoder, RegionsEncoder, SplitTieBreak, midpoint_boundary, purity_tiebreak,
+)
+from nca.objects import Constructor
 
 
 MeasurementProposer = Callable[
@@ -19,9 +24,12 @@ MeasurementProposer = Callable[
 RegionalRefiner = Callable[[Module, Sequence[tuple[Any, ...]], Sequence[Any]], Sequence[Proposal]]
 _MOST = 1 << 62
 """More than any count, for limits beyond the kernel's numbers."""
-_REFUSALS = {"Foreign": "regional expert must preserve the external contract",
+_REFUSALS = {**numeric.REFUSALS, "Unfitting": "learned measurements must preserve inputs, slots and relevance",
+             "Foreign": "regional expert must preserve the external contract",
              "Costly": "regional costs must be finite and nonnegative"}
 """What the kernel's refusals mean."""
+_NAMES = ("expert", "manifest", "cost", "contract")
+"""The attributes that the kernel reads of proposals and experts."""
 
 
 class RegionalPolicy:
@@ -72,6 +80,21 @@ def _specialized(incumbent: Module, feature: Module, parts: Sequence[tuple[Hasha
         incumbent, feature, dict(parts), cost)
 
 
+def _offered(told: Iterator[int], incumbent: Module, feature: Module, regions: Sequence[Hashable], experts: Sequence[Module],
+             proposals: Sequence[Proposal], seeds: Sequence[int], cost: float, before: tuple[Constructor, ...]) -> list[Proposal]:
+    """The proposals of the next offers that the kernel told, each a length and pairs of a region and an expert."""
+    offers = [[(regions[region], number) for region, number in zip(*[islice(told, next(told))] * 2, strict=True)]
+              for _ in range(next(told))]
+    return [Proposal(_specialized(incumbent, feature, [(region, experts[number]) for region, number in offer], cost),
+                     sum((proposals[seeds[number]].constructors + proposals[number].constructors for _, number in offer), before))
+            for offer in offers]
+
+
+def _preserves(contract: Contract, measurement: Module) -> bool:
+    """Whether an expert takes what a contract does."""
+    return replace(measurement.manifest.contract, output=contract.output) == contract
+
+
 def propose_regional_experts(incumbent: Module, feature: Module,
         propose: Callable[[Sequence[tuple[Any, ...]], Sequence[Any]], Sequence[Proposal]],
         rows: Sequence[tuple[Any, ...]], labels: Sequence[Any],
@@ -118,17 +141,14 @@ def propose_regional_experts(incumbent: Module, feature: Module,
     experts, proposals = [incumbent], [Proposal(incumbent)]
     # In the order in which the kernel reads it (`RegionHeld`).
     caller = (invoke_scoped, correct, feature, numbers, tuple(map(tuple, rows)), tuple(rows), tuple(labels), propose, refine,
-              experts, proposals, ("expert", "manifest", "cost", "contract"), contract)
+              experts, proposals, _NAMES, contract)
     try:
         told = iter(kernel.propose_experts(len(rows), min(max_regions, _MOST), min(max_combinations, _MOST),
                                            min(max_refinements, _MOST), caller))
     except kernel.RegionError as error:
         raise ValueError(_REFUSALS.get(error.variant, str(error))) from None
-    seeds, regions = list(islice(told, next(told))), list(numbers)
-    offers = ([(regions[region], number) for region, number in zip(*[islice(told, size)] * 2, strict=True)] for size in told)
-    return [Proposal(_specialized(incumbent, feature, [(region, experts[number]) for region, number in offer], overhead_cost),
-                     sum((proposals[seeds[number]].constructors + proposals[number].constructors for _, number in offer), ()))
-            for offer in offers]
+    seeds = list(islice(told, next(told)))
+    return _offered(told, incumbent, feature, list(numbers), experts, proposals, seeds, overhead_cost, ())
 
 
 def propose_failure_partitions(incumbent: Module, measurements: Sequence[Module],
@@ -190,57 +210,33 @@ def propose_failure_partitions(incumbent: Module, measurements: Sequence[Module]
     contract = incumbent.manifest.contract
     if any(len(row) != len(contract.inputs) + len(contract.slots) for row in rows):
         raise ValueError("rows must supply slot fillings followed by inputs")
-    measurement_budget = (max_measurements if max_measurement_candidates is None
-                          else max_measurement_candidates)
-    measurements = tuple(measurements[:measurement_budget])
-    if any(replace(m.manifest.contract, output=contract.output) != contract for m in measurements):
+    budget = max_measurements if max_measurement_candidates is None else max_measurement_candidates
+    tried = list(measurements[:budget])
+    if not all(_preserves(contract, measurement) for measurement in tried):
         raise ValueError("measurements must preserve inputs, slots and relevance")
-    failures = []
-    signals = []
-    for row, target in zip(rows, labels, strict=True):
-        prediction = invoke_scoped(incumbent, *row)
-        failure = not correct(prediction, target)
-        failures.append(failure)
-        signals.append(failure if routing_signal is None
-                       else routing_signal(row, prediction, target))
-    if not any(failures) or len(set(signals)) < 2:
-        return []
-    measurement_proposals = [Proposal(m) for m in measurements]
-    remaining = measurement_budget - len(measurement_proposals)
-    if propose_measurements is not None and remaining:
-        learned = tuple(propose_measurements(tuple(rows), tuple(signals), remaining)[:remaining])
-        if any(replace(p.expert.manifest.contract, output=contract.output) != contract
-               for p in learned):
-            raise ValueError("learned measurements must preserve inputs, slots and relevance")
-        measurement_proposals.extend(learned)
-    routers = []
-    for measurement_proposal in measurement_proposals:
-        measurement = measurement_proposal.expert
-        if routing_regions == 2:
-            encoder = fit_partition_encoder(measurement, rows, signals,
-                        encoding_cost=encoding_cost, place_boundary=place_boundary,
-                        tie_break=tie_break)
-        else:
-            encoder = fit_regions_encoder(measurement, rows, signals, max_regions=routing_regions,
-                        encoding_cost=encoding_cost, place_boundary=place_boundary,
-                        tie_break=tie_break)
-        if encoder is not None:
-            routers.append((encoder, measurement_proposal.constructors))
-    if max_measurement_candidates is not None:
-        def score(encoder: Module) -> int:
-            counts: dict[Hashable, Counter[Hashable]] = {}
-            for row, signal in zip(rows, signals, strict=True):
-                counts.setdefault(invoke_scoped(encoder, *row), Counter())[signal] += 1
-            return sum(max(histogram.values()) for histogram in counts.values())
-
-        routers.sort(key=lambda item: score(item[0]), reverse=True)
-    proposals = []
-    for encoder, measurement_constructors in routers[:max_measurements]:
-        local = propose_regional_experts(incumbent, encoder, propose, rows, labels, correct,
-                                         max_regions=max_regions, overhead_cost=overhead_cost,
-                                         max_combinations=max_combinations, refine=refine,
-                                         max_refinements=max_refinements)
-        proposals.extend(Proposal(candidate.expert, measurement_constructors +
-                                 (encoder.constructor,) + candidate.constructors)
-                         for candidate in local)
-    return proposals
+    kernel, inputs = native.kernel("regions"), tuple(map(tuple, rows))
+    learned, names, boundaries = [Proposal(measurement) for measurement in tried], [], []  # type: ignore[var-annotated]
+    ranking = 0 if tie_break is None else 1 if tie_break is purity_tiebreak else 2
+    placing = 0 if place_boundary is None else 1 if place_boundary is midpoint_boundary else 2
+    limits = array("q", [min(budget, _MOST), min(max_measurements, _MOST), max_measurement_candidates is not None,
+                         min(routing_regions, _MOST), ranking, placing, min(max_regions, _MOST), min(max_combinations, _MOST),
+                         min(max_refinements, _MOST)])
+    experts, proposals = [incumbent], [Proposal(incumbent)]
+    # In the orders in which the kernel reads them (`RoutingHeld`, `FittingHeld`, `RegionHeld`).
+    routing = (invoke_scoped, correct, incumbent, inputs, tuple(rows), tuple(labels), routing_signal, [], {}, names,
+               propose_measurements, tried, learned, _preserves, contract, float, "expert")
+    fitting = (None, None, None, float, names, Counter, tie_break, place_boundary)
+    proposing = (invoke_scoped, correct, None, None, inputs, tuple(rows), tuple(labels), propose, refine, experts, proposals,
+                 _NAMES, contract)
+    try:
+        told = iter(kernel.route_experts(len(rows), len(tried), limits, routing, fitting, proposing, boundaries))
+    except kernel.RoutingError as error:
+        raise ValueError(_REFUSALS.get(error.variant, str(error))) from None
+    seeds, placed, offered = list(islice(told, next(told))), iter(boundaries), []  # type: ignore[var-annotated]
+    for number in told:
+        cuts = tuple(islice(placed, next(told)))
+        encoder = (PartitionEncoder(tried[number], cuts[0], encoding_cost) if routing_regions == 2
+                   else RegionsEncoder(tried[number], cuts, encoding_cost))
+        offered.extend(_offered(told, incumbent, encoder, range(len(cuts) + 1), experts, proposals, seeds, overhead_cost,
+                                (*learned[number].constructors, encoder.constructor)))
+    return offered

@@ -86,7 +86,7 @@ def midpoint_boundary(lower: float, upper: float) -> float:
 
 
 # What the kernel's refusals mean.
-_REFUSALS = {"Unmeasured": "numeric observations must be finite floats", "Unranked": "split tie score must be finite",
+REFUSALS = {"Unmeasured": "numeric observations must be finite floats", "Unranked": "split tie score must be finite",
              "Misplaced": "placed boundary must stay inside the observed gap (lower, upper]"}
 
 
@@ -101,7 +101,7 @@ def _measured(measurement: Module, rows: Sequence[tuple[Any, ...]], labels: Sequ
     try:
         kernel.measure_cases(values, (invoke_scoped, measurement, inputs, float))
     except kernel.IntervalError as error:
-        raise ValueError(_REFUSALS.get(error.variant, str(error))) from None
+        raise ValueError(REFUSALS.get(error.variant, str(error))) from None
     return values
 
 
@@ -121,7 +121,7 @@ def _fitted(values: array[float], labels: Sequence[Hashable], most: int | None,
             values, places, len(numbers), ranking, placing, boundaries, rows,
             (None, None, None, float, list(numbers), Counter, tie_break, place))
     except kernel.IntervalError as error:
-        raise ValueError(_REFUSALS.get(error.variant, str(error))) from None
+        raise ValueError(REFUSALS.get(error.variant, str(error))) from None
     return tuple(boundaries[:count - 1]), list(map(labels.__getitem__, rows[:count]))
 
 
