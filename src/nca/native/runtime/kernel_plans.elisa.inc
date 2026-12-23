@@ -6,6 +6,8 @@ include "./plan_programs.elisa.inc"
 
 enum ExpertKind:
     Library
+    # A library that asks others in its course: the first of the kernel's questions that are its own, and how many.
+    Asker(first: i64, count: i64)
     # Part of the program.
     Own
     # Gives back what it is given, under a wider type.
@@ -26,6 +28,9 @@ struct RunTable:
     links: mutable darray[i64]
     experts: mutable darray[ExpertNumber]
     inside: mutable darray[i64]
+    # Where the questions of each expert begin, and of each question the node that ends the plan which answers it, or -1.
+    questions: mutable darray[i64]
+    answers: mutable darray[i64]
 
 # How much of a table one plan takes.
 struct PlanSize:
@@ -39,16 +44,38 @@ struct KernelPlan:
     own: PlanSize
     root: i64
     within: darray[i64]
+    # The plan for each question of its own experts, in their order, or -1 where there is none.
+    answers: darray[i64]
+    # Every expert that a run may ask by the plan's own account: its own, and those that answer their questions.
+    open: darray[ExpertNumber]
 
 module KernelPlans:
     private:
-        # What the plans that some experts are come to, each once.
-        def reached(kinds: view[ExpertKind], plans: view[KernelPlan]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for kind in kinds |found: darray[i64] = []| -> found:
-                if kind is ExpertKind.Plan(plan, _):
-                    found <- with_number(found, plan)
-                    for inner in plans[plan].within |found|:
+        # The plans with these numbers and all that they come to, each once.
+        def reached(numbers: view[i64], plans: view[KernelPlan]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for number in numbers |found: darray[i64] = []| -> found:
+                if number >= 0:
+                    found <- with_number(found, number)
+                    for inner in plans[number].within |found|:
                         found <- with_number(found, inner)
+
+        # The plan that an expert is, or -1.
+        def plan_of(kind: ExpertKind) -> i64:
+            match kind:
+                ExpertKind.Plan(plan, _): plan
+                _: -1
+
+        def questions_of(kind: ExpertKind) -> i64:
+            match kind:
+                ExpertKind.Asker(_, count): count
+                _: 0
+
+        # These experts, and those that answer their questions.
+        def opened(numbers: view[ExpertNumber], answers: view[i64], plans: view[KernelPlan]) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            for answer in answers |found: darray[ExpertNumber] = numbers.clone()| -> found:
+                if answer >= 0:
+                    for expert in plans[answer].open |found|:
+                        found.push(expert) if not (any kept in found where kept.number == expert.number)
 
         def with_number(numbers: mutable darray[i64], number: i64) -> darray[i64] can[Memory.Allocate]:
             return numbers if any kept in numbers where kept == number
@@ -66,15 +93,19 @@ module KernelPlans:
                 table.links.push(child + node)
             table.experts.extend(part.experts[0:size.experts])
 
-        # The node that ends the plan with this number, given where each plan's nodes begin.
-        def end_of(kind: ExpertKind, plans: view[KernelPlan], within: view[i64], starts: view[i64]) -> i64 can[Abort.Panic]:
-            if kind is ExpertKind.Plan(plan, _):
-                for place, inner in within.enumerate() |found: i64 = -1| -> found:
-                    if inner == plan:
-                        found <- starts[place] + plans[plan].root
-                        break
-            else:
-                -1
+        # The node that ends the plan with this number, given where each plan's nodes begin, or -1 for none.
+        def end_of(number: i64, plans: view[KernelPlan], within: view[i64], starts: view[i64]) -> i64 can[Abort.Panic]:
+            for place, inner in within.enumerate() |found: i64 = -1| -> found:
+                if inner == number:
+                    found <- starts[place] + plans[number].root
+                    break
+
+        # Puts the questions of a plan's own experts behind those that are there.
+        def with_questions(table: mutable RunTable&, counts: darray[i64], ends: darray[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            for count in counts |table, next: i64 = table.answers.count.i64()|:
+                table.questions.push(next)
+                next <- next + count
+            table.answers.extend(ends[:])
 
         # Which of the plan's own nodes read its inputs. The body of a map reads the element alone.
         def outside_maps(plan: KernelPlan&) -> darray[bool] can[Memory.Allocate, Abort.Panic]:
@@ -87,25 +118,28 @@ module KernelPlans:
                         read[part] <- true
 
     public:
-        # A plan of these experts, whose program names them by their places.
-        def of(program: PlanProgram, numbers: darray[ExpertNumber], experts: view[KernelExpert], plans: view[KernelPlan]) -> KernelPlan can[Memory.Allocate, Abort.Panic]:
+        # A plan of these experts, whose program names them by their places, with the plans that answer their questions.
+        def of(program: PlanProgram, numbers: darray[ExpertNumber], answers: darray[i64], experts: view[KernelExpert], plans: view[KernelPlan]) -> KernelPlan can[Memory.Allocate, Abort.Panic]:
             own: PlanSize = PlanSize{nodes: program.nodes.count / 6, links: program.links.count, experts: numbers.count}
+            open: darray[ExpertNumber] = opened(numbers[:], answers[:], plans)
             within: darray[i64] =
-                kinds: darray[ExpertKind] = [experts[expert.number].kind for expert in numbers]
-                reached(kinds[:], plans)
-            table: mutable RunTable = RunTable{nodes: program.nodes, links: program.links, experts: numbers, inside: []}
+                needed: mutable darray[i64] = [plan_of(experts[expert.number].kind) for expert in numbers]
+                needed.extend(answers[:])
+                reached(needed[:], plans)
+            table: mutable RunTable = RunTable{nodes: program.nodes, links: program.links, experts: numbers, inside: [], questions: [], answers: []}
             _ = |table|
                 starts: darray[i64] =
                     for plan in within |table, starts: darray[i64] = []| -> starts:
                         starts.push(table.nodes.count.i64() / 6)
                         appended(&table, &plans[plan].table, plans[plan].own)
                 for expert in table.experts |table|:
-                    table.inside.push(end_of(experts[expert.number].kind, plans, within[:], starts[:]))
-            KernelPlan{table: table, own: own, root: program.root, within: within}
-
-        # The experts that the plan itself asks, each once.
-        def asked[@storage](plan: KernelPlan& @storage) -> view[ExpertNumber] @storage:
-            plan.table.experts[0:plan.own.experts]
+                    table.inside.push(end_of(plan_of(experts[expert.number].kind), plans, within[:], starts[:]))
+                for place in 0..<within.count + 1 |table, first: usize = 0|:
+                    first <- |table|
+                        size, answered = (own.experts, answers[:]) if place == 0 else (plans[within[place - 1]].own.experts, plans[within[place - 1]].answers[:])
+                        with_questions(&table, [questions_of(experts[expert.number].kind) for expert in table.experts[first:first + size]], [end_of(answer, plans, within[:], starts[:]) for answer in answered])
+                        first + size
+            KernelPlan{table: table, own: own, root: program.root, within: within, answers: answers, open: open}
 
         # Whether the plan runs on inputs of these types, by the kernel's numbers, and ends with this one.
         def takes(plan: KernelPlan&, inputs: view[i64], output: i64) -> bool can[Memory.Allocate, Abort.Panic]:

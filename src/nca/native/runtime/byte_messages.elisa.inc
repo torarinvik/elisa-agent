@@ -65,18 +65,6 @@ extend Native:
                 OwnAnswer.Abstained: raise HostedError.Abstained(responsible)
                 OwnAnswer.Failed: raise HostedError.Failed(responsible)
 
-        def last_message(run: mutable PlanRun&, experts: view[ExpertNumber], by: view[Answers], store: mutable ByteMessages&) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            following: mutable Following =
-                given: darray[ValueNumber] = [ValueNumber{number: number} for number in 0..<value_count(&store.values)]
-                try HostedRuns::begun(run, given[:])
-            while not HostedRuns::has_ended(&following) |run, store, following| -> HostedRuns::last(run, &following):
-                try followed_in_libraries(run, experts, by, &following, store)
-                if HostedRuns::wanted(run, &following) is place:
-                    message: ValueNumber = |store|
-                        inputs: darray[ValueNumber] = HostedRuns::inputs(run, &following)
-                        try own_answer(store, experts[place], HostedRuns::responsible(run, experts, experts[place]), inputs[:])
-                    try HostedRuns::answered(run, &following, message)
-
         def kept_copy(values: mutable ByteValues&, start: i64, stop: i64) -> void can[Memory.Allocate, Abort.Panic]:
             first: i64 = room_for(values, stop - start)
             copied(values, start, first, stop - start)
@@ -136,9 +124,3 @@ extend Native:
                     steps.push((try (library_step(ports, expert) can Global{Read,Write})) if ports.versions[expert.number] > 0 else null)
                     NumberMaps::put(&places, expert.number, place.i64())
             ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: steps, capacities: [ports.capacities[expert.number] for expert in experts], places: places, cursors: NumberMaps::empty(), confidence: 1.0}
-
-        # The bytes that a run ends with.
-        def ended_with(run: mutable PlanRun&, experts: view[ExpertNumber], by: view[Answers], store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            last: ValueNumber = |run, store|
-                try last_message(run, experts, by, store)
-            store.values.bytes[store.values.bounds[last.number]:store.values.bounds[last.number + 1]].clone()

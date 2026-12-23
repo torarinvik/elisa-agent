@@ -44,10 +44,13 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::scope_entered(&kernel.held, scope.number, expert) can Global{Read,Write})
 
-        # Adds the expert of a library that describes itself.
-        def install_library(kernel: mutable Kernel&, path: cstr, scope: ScopeNumber = shared()) -> ExpertNumber error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        # Adds the expert of a library that describes itself. One that asks others in its course (`abi/expert_requests.elisa`) may
+        # ask these questions and no others. Who answers is settled with each plan that uses it, among the experts of that
+        # plan's scope without those that wait already. Where nobody can, or somebody abstains, it goes on without an answer.
+        def install_library(kernel: mutable Kernel&, path: cstr, scope: ScopeNumber = shared(), questions: view[Question]? = null) -> ExpertNumber error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             try known(kernel, scope)
-            try (KernelLibrary::library_installed(&kernel.held, scope.number, path) can Global{Read,Write})
+            none: Question[1] = [Question{inputs: [], output: ""}]
+            try (KernelLibrary::library_installed(&kernel.held, scope.number, path, get questions else none[0:0]) can Global{Read,Write})
 
         # Adds the expert of every library in a folder, in the order of the libraries' names, and says which were refused.
         def install_folder(kernel: mutable Kernel&, folder: cstr, scope: ScopeNumber = shared()) -> Installed error[KernelError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
@@ -83,7 +86,8 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::plan_installed(&kernel.held, scope.number, plan, expert) can Global{Read,Write})
 
-        # What the experts of a plan cost by their own accounts, where every sequence has so many elements.
+        # What the experts of a plan cost by their own accounts, where every sequence has so many elements. What they may ask of
+        # others in their course is not in it, since they need not ask; a run counts it.
         def price(kernel: Kernel&, plan: PlanNumber, length: f64) -> f64 error[KernelError] can[Memory.Allocate, Abort.Panic]:
             raise KernelError.Unknown if not KernelLibrary::has_plan(&kernel.held, plan)
             KernelLibrary::price(&kernel.held, plan, length)
