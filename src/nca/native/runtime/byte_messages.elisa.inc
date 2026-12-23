@@ -1,0 +1,107 @@
+"""
+The messages of a run as bytes, for experts in libraries. A sequence is a count and then each element behind its length, as in
+`sequence_execution.elisa.inc`.
+"""
+include "./hosted_runs.elisa.inc"
+include "./port_host.elisa.inc"
+include "../sequence_execution.elisa.inc"
+
+struct ByteMessages:
+    values: mutable ByteValues
+    room: mutable PortRoom
+    # The open library of each of the plan's experts, and the most bytes of its answers.
+    steps: darray[BoundStep]
+    capacities: darray[i64]
+    # Where the next element of each sequence begins that is being mapped over.
+    cursors: mutable NumberMap
+    # The least that an expert held its answer right with.
+    confidence: mutable f64
+
+extend Native:
+    private:
+        handler static ByteHost(store: mutable ByteMessages&) for MessageHost:
+            def invoke(expert: i64, inputs: view[ValueNumber]) -> Asked:
+                library_answer(store, expert, inputs)
+
+            def element(sequence: ValueNumber, place: i64) -> Element:
+                try next_element(store, sequence, place) else Element.Malformed
+
+            def joined(elements: view[ValueNumber]) -> void:
+                sequence_kept(store, elements)
+
+        def library_answer(store: mutable ByteMessages&, expert: i64, inputs: view[ValueNumber]) -> Asked can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            while store.room.starts.count < inputs.len |store|:
+                store.room.starts.push(0)
+                store.room.stops.push(0)
+            reply: Reply = port_reply(store.steps[expert], store.capacities[expert], inputs, &store.values, &store.room)
+            return Asked.Abstained if reply.length == 0
+            return Asked.Failed if port_answer(reply, &store.values) == null
+            store.confidence <- min(store.confidence, reply.confidence)
+            Asked.Answered
+
+        def last_message(run: mutable PlanRun&, store: mutable ByteMessages&) -> ValueNumber error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can MessageHost with ByteHost(store):
+                return try HostedRuns::followed(run)
+
+        def kept_copy(values: mutable ByteValues&, start: i64, stop: i64) -> void can[Memory.Allocate, Abort.Panic]:
+            first: i64 = room_for(values, stop - start)
+            copied(values, start, first, stop - start)
+            values.bounds.push(first + stop - start)
+
+        def copied(values: mutable ByteValues&, start: i64, first: i64, size: i64) -> void can[Abort.Panic]:
+            for place in 0..<size |values|:
+                values.bytes[first + place] <- values.bytes[start + place]
+
+        def next_element(store: mutable ByteMessages&, sequence: ValueNumber, place: i64) -> Element error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            start, stop = try element_bounds(store, sequence, place)
+            return Element.End if start < 0
+            NumberMaps::put(&store.cursors, sequence.number, stop)
+            kept_copy(&store.values, start, stop)
+            Element.Kept
+
+        # Where an element begins and ends among all bytes, or below nought where the sequence has no more. The elements are
+        # asked for in their order.
+        def element_bounds(store: ByteMessages&, sequence: ValueNumber, place: i64) -> (start: i64, stop: i64) error[EpisodeError] can[Abort.Panic]:
+            limit: i64 = store.values.bounds[sequence.number + 1]
+            cursor, count =
+                first: i64 = store.values.bounds[sequence.number]
+                (first + 8 if place == 0 else NumberMaps::found(&store.cursors, sequence.number, limit), try PackedSequence::length_word(store.values.bytes[first:limit], 0))
+            if place == count:
+                raise EpisodeError.InvalidObservation if cursor != limit
+                (-1, -1)
+            else:
+                size: i64 = try PackedSequence::length_word(store.values.bytes[cursor:limit], 0)
+                raise EpisodeError.InvalidObservation if size == 0 or size > limit - cursor - 8
+                (cursor + 8, cursor + 8 + size)
+
+        def sequence_kept(store: mutable ByteMessages&, elements: view[ValueNumber]) -> void can[Memory.Allocate, Abort.Panic]:
+            length: i64 = (length + 8 + store.values.bounds[element.number + 1] - store.values.bounds[element.number] for element in elements with length: i64 = 8)
+            first: i64 = room_for(&store.values, length)
+            PackedSequence::write_word(elements.len.i64(), store.values.bytes[first:first + 8], 0)
+            for element in elements |store, cursor: i64 = first + 8|:
+                cursor <- |store|
+                    start, stop = (store.values.bounds[element.number], store.values.bounds[element.number + 1])
+                    PackedSequence::write_word(stop - start, store.values.bytes[cursor:cursor + 8], 0)
+                    copied(&store.values, start, cursor + 8, stop - start)
+                    cursor + 8 + stop - start
+            store.values.bounds.push(first + length)
+
+    public:
+        # Ends a call that opened libraries, and says whether each that may not stay open was closed.
+        def let_go() -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            settled() can Global{Read,Write}
+
+        # Opens the libraries of a plan's experts, which stay open until `let_go`, and keeps the messages that the plan is given,
+        # one value after another.
+        def byte_messages(ports: PortTable&, experts: view[ExpertNumber], payload: view[u8], ends: view[i64]) -> ByteMessages error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+            values: ByteValues = try byte_values(payload, ends)
+            steps: darray[BoundStep] =
+                for expert in experts |steps: darray[BoundStep] = []| -> steps:
+                    steps.push(try (library_step(ports, expert) can Global{Read,Write}))
+            ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: steps, capacities: [ports.capacities[expert.number] for expert in experts], cursors: NumberMaps::empty(), confidence: 1.0}
+
+        # The bytes that a run ends with.
+        def ended_with(run: mutable PlanRun&, store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            last: ValueNumber = |run, store|
+                try last_message(run, store)
+            store.values.bytes[store.values.bounds[last.number]:store.values.bounds[last.number + 1]].clone()

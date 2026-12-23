@@ -502,7 +502,7 @@ a shared library built from `ELISA_RUNTIME_OBJ` to supply these symbols.
 At `-O2` it needs only `runtime/profile_hooks.c` from `ELISA_STAGE0_SOURCE_ROOT`.
 
 **Running experts over many cases.** `Dispatch` in
-[`runtime/dispatching.elisa.inc`](src/nca/native/runtime/dispatching.elisa.inc) runs one expert, or a composite of
+[`public/dispatching.elisa`](src/nca/native/public/dispatching.elisa) runs one expert, or a composite of
 experts, on every case of a set (`run`), or an expert of its own on each (`run_each`). It checks the catalog's
 revision, the effects and the allowance before anything runs. Experts whose effects are all declared empty are asked
 once for all cases that need them, if the allowance covers the dearest way through every case; otherwise one case ends
@@ -510,7 +510,7 @@ before the next begins. Should an expert stop in the first order, the cases from
 one by one, so the answers, what was spent and where a run stopped are the same in both orders.
 `tests/native/dispatching.elisa` compares them on random nested composites with failures and tight allowances.
 
-`Catalogs` in [`runtime/expert_catalog.elisa.inc`](src/nca/native/runtime/expert_catalog.elisa.inc) holds the experts. A
+`Catalogs` in [`public/expert_catalog.elisa`](src/nca/native/public/expert_catalog.elisa) holds the experts. A
 composite is a list of steps that ask an expert, do work of the composite's own, decide where to go on, or end the case.
 Steps lead only forward, so no composite runs forever, and `compose` refuses a value that some way to its use has not
 made. It also refuses composites more than 64 deep within one another, since a run follows them by calls of its own, and
@@ -518,7 +518,16 @@ work under a number that `Catalogs::operation` did not give out. An Elisa progra
 how its experts run. [`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native
 libraries. A program that does composites' own work beside libraries handles the effect itself and calls `Native::asked` for
 the libraries, as `tests/native/library_work.elisa` does. C programs pass a function (`elisa_agent_dispatch.elisa`).
-Public modules reach all of this through `public/internal_dispatching.elisa`.
+Public modules reach the host for native libraries through `public/internal_dispatching.elisa`.
+
+A `Kernel` ([`public/kernel.elisa`](src/nca/native/public/kernel.elisa)) joins the planner and a run for an Elisa program:
+it installs the libraries of a folder, finds the plan for a goal among types, and runs it on bytes.
+[`runtime/plan_programs.elisa.inc`](src/nca/native/runtime/plan_programs.elisa.inc) turns the planner's nodes into the
+columns of a run. [`runtime/hosted_runs.elisa.inc`](src/nca/native/runtime/hosted_runs.elisa.inc) follows a run for a host
+that keeps the messages, which handles the effect `MessageHost`, and
+[`runtime/byte_messages.elisa.inc`](src/nca/native/runtime/byte_messages.elisa.inc) is the host that keeps bytes.
+Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
+they are installed. `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
 **Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
@@ -757,6 +766,9 @@ are internal: they move and change without notice, and no package includes them.
   with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later,
   `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back,
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
+  `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
+  many cases,
+  `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives support,
   `causal_structures.elisa`, causal structures weighed by the rows seen, which go to bytes,

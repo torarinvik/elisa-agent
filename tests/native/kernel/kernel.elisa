@@ -1,0 +1,70 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/kernel.elisa"
+
+"""
+A program without Python that answers goals with the libraries in the folder `experts` beside it: `described`, from
+`example.value` to `example.byte` for 2, `e30`, which has the effect `io`, `e31`, which does not say what it does, and others
+that a kernel refuses.
+"""
+
+def asked(kernel: mutable Kernel&, name: sview, output: sview, allowed: Allowance, granted: Kernels::Granted) -> i64 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[3] = [7, 8, 9]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: name, bytes: bytes[:]}]
+    answer: Kernels::Answer = try (Kernels::answer(kernel, given[:], output, allowed, granted) can Global{Read,Write})
+    return -1 if answer.bytes.count != 1 or answer.calls != 1 or answer.cost != 2.0 or answer.confidence != 1.0
+    answer.bytes[0].i64()
+
+# Why a goal has no answer, as a number of this program's, or 0 where it has one.
+def refusal(kernel: mutable Kernel&, name: sview, output: sview, allowed: Allowance, granted: Kernels::Granted) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (asked(kernel, name, output, allowed, granted) can Global{Read,Write}):
+        _: 0
+        error reason: match reason:
+            KernelError.Type(place): 10 + place.i32()
+            KernelError.Unreachable(wanted): 20 if wanted == output else 98
+            KernelError.Allowance: 21
+            KernelError.Calls: 22
+            KernelError.Funds: 23
+            KernelError.Denied(expert): 30 + expert.number.i32()
+            KernelError.Undescribed(expert): 60 + expert.number.i32()
+            _: 99
+
+def refusals(kernel: mutable Kernel&) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    every: Kernels::Granted = Kernels::Granted.Everything
+    tried: (name: sview, output: sview, allowed: Allowance, expected: i32)[7] = [
+        ("example.value", "example.none", Allowance{}, 20),
+        ("not a type", "example.byte", Allowance{}, 10),
+        ("example.value", "?a", Allowance{}, 11),
+        ("example.value", "example.byte", Allowance{calls: -1}, 21),
+        ("example.value", "example.byte", Allowance{funds: 0.0 / 0.0}, 21),
+        ("example.value", "example.byte", Allowance{calls: 0}, 22),
+        ("example.value", "example.byte", Allowance{funds: 1.5}, 23)]
+    for row in tried |kernel, status: i32 = 0, place: i32 = 40| -> status:
+        if (refusal(kernel, row.name, row.output, row.allowed, every) can Global{Read,Write}) != row.expected:
+            status <- place
+            break
+        place <- place + 1
+
+# An expert without effects needs no grant, one with an effect needs that one, and one that says nothing gets none.
+def effects_hold(kernel: mutable Kernel&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    effects: sview[2] = ["random", "io"]
+    tried: (output: sview, count: usize, expected: i32)[5] = [("example.byte", 0, 0), ("example.e30", 1, 31), ("example.e30", 2, 0), ("example.e31", 2, 62), ("example.byte", 2, 0)]
+    for row in tried |kernel, held: bool = true| -> held:
+        held <- held and (refusal(kernel, "example.value", row.output, Allowance{}, Kernels::Granted.Only(effects[0:row.count])) can Global{Read,Write}) == row.expected
+
+def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    _ = |kernel|
+        installed: Kernels::Installed = try (Kernels::install_folder(kernel, "./experts") can Global{Read,Write})
+        return 1 if installed.experts.count != 3 or installed.refused.count != 3
+    return 2 if (try (asked(kernel, "example.value", "example.byte", Allowance{}, Kernels::Granted.Everything) can Global{Read,Write})) != 7
+    return 3 if not (effects_hold(kernel) can Global{Read,Write})
+    _ = |kernel|
+        known: ExpertNumber = get Kernels::expert(kernel, "example.first@1.0") else return 4
+        return 5 if Kernels::manifest(kernel, known).contract.output != "example.byte" or Kernels::expert(kernel, "example.first@2.0") != null
+    refusals(kernel) can Global{Read,Write}
+
+def main() -> i32 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (checked(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 9
