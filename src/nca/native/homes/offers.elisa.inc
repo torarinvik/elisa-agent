@@ -71,14 +71,13 @@ module AgentOffers:
 
         # Keeps what the lock at a path with its nought names, if the folders offer all of it.
         def taken(home: view[u8], folders: view[u8], lock: view[u8]) -> TakenLock error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            wanted: PackageListing = try AgentLocks::read(lock) can Global{Read,Write}
+            wanted: AgentLock = try AgentLocks::read(lock) can Global{Read,Write}
             reasons: darray[u8] =
                 held: PackageListing = try listed(folders) can Global{Read,Write}
-                core: darray[u8] = try AgentLocks::core(lock) can Global{Read,Write}
-                AgentLocks::differences(Core[:], core[:], CoreVersion[:], &wanted, &held)
+                AgentLocks::differences(Core[:], wanted.core[:], CoreVersion[:], &wanted.packages, &held)
             if reasons.count == 0:
                 try kept(home, folders)
-            TakenLock{reasons: reasons, packages: PackageListings::count(&wanted)}
+            TakenLock{reasons: reasons, packages: PackageListings::count(&wanted.packages)}
 
         # Does the same, and makes an agent of the lock.
         def installed(home: view[u8], folders: view[u8], lock: view[u8], name: view[u8]) -> TakenLock error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:

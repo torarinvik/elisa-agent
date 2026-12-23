@@ -14,9 +14,8 @@ def listing_of(texts: view[u8], ends: view[i64]) -> PackageListing error[HomeErr
     PackageListing{texts: texts.clone(), ends: ends.clone()}
 
 def read_lock(path: view[u8]) -> LockedPackages error[HomeError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
-    ended: darray[u8] = HomeFiles::ended(path)
-    listing: PackageListing = try AgentLocks::read(ended[:]) can Global{Read,Write}
-    LockedPackages{core: (try AgentLocks::core(ended[:]) can Global{Read,Write}), texts: listing.texts, ends: listing.ends}
+    lock: AgentLock = try AgentLocks::read(HomeFiles::ended(path)[:]) can Global{Read,Write}
+    LockedPackages{core: lock.core, texts: lock.packages.texts, ends: lock.packages.ends}
 
 def lock_text(core: view[u8], version: view[u8], texts: view[u8], ends: view[i64]) -> darray[u8] error[HomeError] can[Memory.Allocate, Abort.Panic]:
     listing: PackageListing = try listing_of(texts, ends)

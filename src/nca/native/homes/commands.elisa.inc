@@ -71,8 +71,8 @@ module AgentCommands:
         def agents(place: AgentPlace&) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             names: darray[u8] = try AgentHomes::names(place.home[:])
             for name in HomeFiles::separated(names[:]):
-                listing: PackageListing = try AgentLocks::read((try lock_of(place, name))[:]) can Global{Read,Write}
-                said(1, [name, "  ", decimal(PackageListings::count(&listing))[:].sview(), " packages\n"][:])
+                lock: AgentLock = try AgentLocks::read((try lock_of(place, name))[:]) can Global{Read,Write}
+                said(1, [name, "  ", decimal(PackageListings::count(&lock.packages))[:].sview(), " packages\n"][:])
 
         def exported(place: AgentPlace&, name: sview) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             content: darray[u8] = try DigestFiles::contents((try lock_of(place, name))[:]) else raise HomeError.File

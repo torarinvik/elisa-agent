@@ -35,7 +35,9 @@ def test_locks_match_the_reference(seed: int, tmp_path: Path) -> None:
     path = tmp_path / "agent.lock"
     path.write_text(lock.text())
     assert Lock.read(path) == lock
-    assert agents.differences(lock, other.packages, other.core) == reference.differences(lock, other.packages, other.core)
+    # An environment may hold one name twice, and then the later counts.
+    held = other.packages + drawn(random).packages
+    assert agents.differences(lock, held, other.core) == reference.differences(lock, held, other.core)
     assert agents.differences(lock, lock.packages, lock.core) == []
 
 

@@ -56,9 +56,11 @@ class Package:
 
 def _packed(packages: Sequence[Package]) -> tuple[bytes, array[int]]:
     """The texts of the packages and where each ends, as the kernel takes them. A text that is not known is empty."""
-    texts = [(text or "").encode() for package in packages
+    texts = [text or "" for package in packages
              for text in (package.name, package.distribution, package.version, package.ref)]
-    return b"".join(texts), array("q", accumulate(map(len, texts)))
+    joined = "".join(texts)
+    packed = joined.encode()
+    return packed, array("q", accumulate(map(len, texts if len(packed) == len(joined) else map(str.encode, texts))))
 
 
 def _asked(function: str, about: object, *arguments: object) -> Any:
