@@ -1,9 +1,9 @@
 """
-Choosing among a caller's hypotheses or learners by what they answer on cases.
+Choosing among a caller's hypotheses by what they answer on cases.
 
 A table of behaviours keeps one hypothesis of each class that answers alike on a pool of inputs. A goal narrows such a
-table on its own cases, and one whose label matches no class lies outside of it. Learners are ranked by how many cases
-kept from them they answer rightly. The caller has the hypotheses, the learners and the cases, and answers with numbers.
+table on its own cases, and one whose label matches no class lies outside of it. The caller has the hypotheses and the cases,
+and answers with numbers.
 """
 include "../planning_parts/word_table.elisa.inc"
 include "../credit/sums.elisa.inc"
@@ -89,17 +89,3 @@ module Subjects:
                 labels <- labels + 1
                 evaluations <- evaluations + remaining.count.i64()
                 try keep_agreeing(&remaining, case, label)
-
-        # Lets each learner learn, which case -1 asks for and which it answers with 0 if there is nothing to score, and
-        # scores it on every so many cases, from the first on. Gives those that score above 0, the best first and equal
-        # ones in their order. `scores` receives each score, or -1 for a learner that learned nothing.
-        def ranked(learners: i64, cases: i64, every: i64, scores: mutable view[i64]) -> darray[i64] error[SubjectError] can[SubjectCaller, Memory.Allocate, Abort.Panic]:
-            raise SubjectError.Malformed if learners < 0 or cases < 0 or every < 1 or scores.len.i64() != learners
-            for learner in 0..<learners |scores, order: darray[i64] = []| -> order:
-                scores[learner] <- try scored(learner, cases, every)
-                continue if scores[learner] <= 0
-                order.push(learner)
-                while place > 0 and scores[order[place - 1]] < scores[learner] |order, place: usize = order.count - 1|:
-                    order[place] <- order[place - 1]
-                    order[place - 1] <- learner
-                    place <- place - 1

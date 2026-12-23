@@ -1,0 +1,171 @@
+"""
+Learners that are offered together, the best of which has to pass a test on fresh cases, with no Python in the process
+(THEORY §20.9, §45.6).
+"""
+include "certified_acquiring.elisa"
+include "learned/portfolio.elisa"
+include "learned/fitting.elisa"
+
+const enum Offered of usize:
+    # The mean of the labels, whatever the input.
+    Mean = 0
+    Line = 1
+    # Learns nothing.
+    Nothing = 2
+    # The same line again.
+    Copy = 3
+    Count = 4
+
+struct Fitted:
+    slope: f64
+    offset: f64
+
+# Cases of one line, from the first input on, and what each learner learned last.
+struct Student:
+    inputs: mutable darray[f64]
+    learned: mutable darray[Fitted]
+    chosen: mutable usize
+    # After how many answers it can't go on.
+    patience: mutable i64
+
+module Students:
+    public:
+        def new(cases: usize, patience: i64) -> Student can[Memory.Allocate]:
+            Student{inputs: [case.f64() for case in 0..<cases], learned: [Fitted{slope: 0.0, offset: 0.0} for _ in 0..<Offered.Count.usize()], chosen: 0, patience: patience}
+
+        def label(input: f64) -> f64:
+            2.0 * input + 1.0
+
+        def offer(cases: usize) -> LearnerOffer:
+            LearnerOffer{learners: Offered.Count.usize(), cases: cases}
+
+        def learns(student: mutable Student&, learner: usize, cases: view[usize]) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if learner == Offered.Nothing.usize()
+            inputs: darray[f64] = [0.0 if learner == Offered.Mean.usize() else student.inputs[case] for case in cases]
+            labels: darray[f64] = [label(student.inputs[case]) for case in cases]
+            catch LearnedFitting::line(inputs[:], labels[:]):
+                work:
+                    student.learned[learner] <-
+                        if work is LearnedWork.Line(slope, offset): Fitted{slope: slope, offset: offset}
+                        else: return false
+                    true
+                error _: false
+
+        def right(student: Student&, learner: usize, case: usize) -> bool can[Abort.Panic]:
+            wrong: f64 = student.learned[learner].slope * student.inputs[case] + student.learned[learner].offset - label(student.inputs[case])
+            wrong < 0.000001 and wrong > -0.000001
+
+handler static Teaching(student: mutable Student&) for OfferedLearners:
+    def learn(learner: usize, cases: view[usize]) -> bool error[PortfolioError]:
+        Students::learns(student, learner, cases)
+
+    def right(learner: usize, case: usize) -> bool error[PortfolioError]:
+        raise PortfolioError.Stopped if student.patience == 0
+        student.patience <- student.patience - 1
+        Students::right(student, learner, case)
+
+module Ranking:
+    public:
+        def ranked(student: mutable Student&, standings: mutable LearnerStandings&, cases: usize) -> void error[PortfolioError] can[Memory.Allocate, Abort.Panic]:
+            can OfferedLearners with Teaching(student):
+                try LearnerPortfolios::rank(standings, Students::offer(cases))
+
+        def taken(student: mutable Student&, standings: LearnerStandings&, cases: usize, rank: usize) -> bool error[PortfolioError] can[Memory.Allocate, Abort.Panic]:
+            can OfferedLearners with Teaching(student):
+                return try LearnerPortfolios::taken(standings, Students::offer(cases), rank)
+
+# The learners as one that is tested before what it made is admitted.
+handler static Testing(student: mutable Student&, standings: mutable LearnerStandings&) for Acquiring:
+    def draw(count: i64) -> i64 error[CertificationError]:
+        for _ in 0..<count |student| -> count:
+            student.inputs.push(student.inputs.count.f64())
+
+    def keep(count: i64) -> void error[CertificationError]:
+        student.inputs.resize(count.usize())
+
+    def fit(count: i64) -> i64 error[CertificationError]:
+        catch Ranking::ranked(student, standings, count.usize()):
+            _: standings.order.count.i64()
+            error _: raise CertificationError.Stopped
+
+    def build(rank: i64) -> bool error[CertificationError]:
+        student.chosen <- standings.order[rank]
+        catch Ranking::taken(student, standings, student.inputs.count, rank.usize()):
+            made: made
+            error _: raise CertificationError.Stopped
+
+    def right(case: i64) -> bool error[CertificationError]:
+        Students::right(student, student.chosen, case.usize())
+
+    def examine(plan: TestPlan, room: i64) -> CandidateTest? error[CertificationError]:
+        null
+
+    def name() -> darray[u8] error[CertificationError]:
+        "line"[:].clone()
+
+# How often a learner is right, or -1 where it learned nothing.
+def score_of(standings: LearnerStandings&, learner: usize) -> i64 can[Abort.Panic]:
+    if standings.scores[learner] is score: score.i64()
+    else: -1
+
+def ranked_so(standings: LearnerStandings&) -> bool can[Abort.Panic]:
+    # The mean of what it learned from is the label of one of the cases kept from it.
+    scores: i64[4] = [1, 4, -1, 4]
+    order: usize[3] = [1, 3, 0]
+    standings.scores.count == 4 and standings.order.count == 3 and (all learner in 0..<4 where score_of(standings, learner) == scores[learner]) and (all rank in 0..<3 where standings.order[rank] == order[rank])
+
+def taken_so(student: mutable Student&, standings: LearnerStandings&, rank: usize, wanted: bool) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch Ranking::taken(student, standings, 20, rank):
+        made: made == wanted
+        error _: false
+
+def ranks_and_takes() -> i32 can[Memory.Allocate, Abort.Panic]:
+    student: mutable Student = Students::new(20, 100)
+    standings: mutable LearnerStandings = LearnerPortfolios::unranked()
+    ranked: bool =
+        catch Ranking::ranked(&student, &standings, 20):
+            _: ranked_so(&standings)
+            error _: false
+    # Three learners are right at least once.
+    0 if ranked and taken_so(&student, &standings, 0, true) and taken_so(&student, &standings, 3, false) else 1
+
+# Without cases nobody can learn.
+def ranks_none() -> i32 can[Memory.Allocate, Abort.Panic]:
+    student: mutable Student = Students::new(0, 100)
+    standings: mutable LearnerStandings = LearnerPortfolios::unranked()
+    catch Ranking::ranked(&student, &standings, 0):
+        _: 0 if standings.order.count == 0 and standings.scores.count == 4 else 8
+        error _: 9
+
+# The mean is asked four times and the line twice before the program stops.
+def stops() -> i32 can[Memory.Allocate, Abort.Panic]:
+    student: mutable Student = Students::new(20, 6)
+    standings: mutable LearnerStandings = LearnerPortfolios::unranked()
+    catch Ranking::ranked(&student, &standings, 20):
+        _: 10
+        error _: 0 if standings.scores.count == 1 else 11
+
+def tested() -> i32 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    student: mutable Student = Students::new(0, 100)
+    acquirer: mutable CertifiedAcquirer =
+        stages: i64[1] = [20]
+        terms: CertificationTerms = CertificationTerms{tolerance: 0.05, confidence: 0.05, validation_cases: 0, batch_limit: 0, known_decisions: 0}
+        try CertifiedAcquirers::opened(terms, stages[:])
+    screen: mutable FeasibilityScreen = FeasibilityScreens::none()
+    standings: mutable LearnerStandings = LearnerPortfolios::unranked()
+    can Acquiring with Testing(&student, &standings):
+        can Screening with Unscreened():
+            can AttemptLog with Unlogged():
+                acquired: Acquired = try CertifiedAcquirers::acquired(&acquirer, &screen)
+                return 0 if acquired is Acquired.Admitted(stage, rank) and rank == 0 and student.chosen == Offered.Line.usize() else 20
+
+def passes_a_test() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch tested():
+        answer: answer
+        error _: 21
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    status if status != 0 else check()
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    ranks_and_takes().and_then(ranks_none).and_then(stops).and_then(passes_a_test)

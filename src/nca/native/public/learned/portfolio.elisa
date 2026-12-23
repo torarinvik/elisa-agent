@@ -1,0 +1,75 @@
+"""
+Choosing among learners on training cases alone (THEORY §20.9, §45.6).
+
+Every learner that is offered learns from most of the cases and answers those that were kept from it. The one that is right on
+the most of them comes first, and the earlier of two that are right equally often. The one that is taken then learns from all
+cases. No fresh case is read, so a test on fresh cases (`certified_acquiring.elisa`) may offer what was learned here at its
+full level. How often a learner is right here is no evidence of how often it will be.
+
+The learners, the cases and what was learned are the program's, asked through the effect `OfferedLearners`. Learners and cases
+go by numbers from nought on. A learner that fails answers false; an error ends the choice.
+"""
+
+error PortfolioError:
+    # The program can't go on.
+    Stopped
+
+effect OfferedLearners:
+    # Let a learner learn from these cases in place of what it learned before. False where it learned nothing.
+    def learn(learner: usize, cases: view[usize]) -> bool error[PortfolioError]
+    # Whether what a learner learned last is right on a case.
+    def right(learner: usize, case: usize) -> bool error[PortfolioError]
+
+struct LearnerOffer:
+    learners: usize
+    cases: usize
+    # One case in this many is kept from the learners, to score them on, the first among them.
+    every: usize = 5
+
+struct LearnerStandings:
+    # On how many of the cases kept from it each learner is right, or null where it learned nothing.
+    scores: mutable darray[usize?]
+    # The learners that are right at least once, the best first.
+    order: mutable darray[usize]
+
+module LearnerPortfolios:
+    private:
+        # How many of the cases kept from it a learner is right on, or null where it learned nothing from the others.
+        def scored(offer: LearnerOffer, learner: usize, lesson: view[usize]) -> usize? error[PortfolioError] can[OfferedLearners]:
+            return null if not (try OfferedLearners.learn(learner, lesson))
+            for case in 0..<offer.cases |score: usize = 0| -> score:
+                continue if case % offer.every != 0
+                score <- score + 1 if try OfferedLearners.right(learner, case)
+
+        def times_right(scores: view[usize?], learner: usize) -> usize can[Abort.Panic]:
+            if scores[learner] is right: right
+            else: 0
+
+        # Puts a learner behind all that are right as often as it is.
+        def placed(order: mutable darray[usize]&, scores: view[usize?], learner: usize) -> void can[Memory.Allocate, Abort.Panic]:
+            order.push(learner)
+            while place > 0 and times_right(scores, order[place - 1]) < times_right(scores, learner) |order, place: usize = order.count - 1|:
+                order[place] <- order[place - 1]
+                order[place - 1] <- learner
+                place <- place - 1
+
+    public:
+        def unranked() -> LearnerStandings can[Memory.Allocate]:
+            LearnerStandings{scores: [], order: []}
+
+        # Scores each learner that is offered. An error leaves the standings of those before the one that it ended.
+        def rank(standings: mutable LearnerStandings&, offer: LearnerOffer) -> void error[PortfolioError] can[OfferedLearners, Memory.Allocate, Abort.Panic]:
+            requires offer.every > 0
+            standings.scores.clear()
+            standings.order.clear()
+            lesson: darray[usize] = [case for case in 0..<offer.cases if case % offer.every != 0]
+            for learner in 0..<offer.learners |standings|:
+                standings.scores.push(try scored(offer, learner, lesson[:]))
+                placed(&standings.order, standings.scores[:], learner) if times_right(standings.scores[:], learner) > 0
+
+        # Lets the learner of this rank learn from all cases, the best being nought. False where there is none, or it learned
+        # nothing.
+        def taken(standings: LearnerStandings&, offer: LearnerOffer, rank: usize) -> bool error[PortfolioError] can[OfferedLearners, Memory.Allocate, Abort.Panic]:
+            return false if rank >= standings.order.count
+            all: darray[usize] = [case for case in 0..<offer.cases]
+            try OfferedLearners.learn(standings.order[rank], all[:])
