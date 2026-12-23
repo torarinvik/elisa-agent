@@ -159,6 +159,8 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
     from nca.native import ABI, LEARN_INTERFACES, PUBLIC
 
     external, internal = set(), PUBLIC / "internal"
+    # A folder of `public` holds public modules that belong together, and `internal` what is no interface.
+    public = {PUBLIC, *(folder for folder in PUBLIC.rglob("*") if folder.is_dir())} - {internal}
     owners: dict[Path, Path] = {}
     roots = (PACKAGE, ROOT / "tests", ROOT / "benchmarks")
     pending = {p for root in roots for p in root.rglob("*.elisa*") if p.name.endswith((".elisa", ".elisa.inc"))}
@@ -177,10 +179,10 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
             if name.startswith(("./", "../")):
                 target = (path.parent / name).resolve()
                 assert target.is_file() and (target.is_relative_to(PACKAGE) or target.is_relative_to(root)), (path, name)
-                assert target.parent != internal or path.parent in (PUBLIC, internal), (path, name, "is no interface")
+                assert target.parent != internal or path.parent in {*public, internal}, (path, name, "is no interface")
                 # What packages include keeps the internals it needs in the private part of its module. Those that
                 # several public modules need stand in one file of `internal`, which says that they are no interface.
-                if path.parent in (ABI, PUBLIC, internal) and target.parent not in (ABI, PUBLIC, internal):
+                if path.parent in {ABI, *public, internal} and target.parent not in {ABI, *public, internal}:
                     assert path.parent != ABI, (path, name)
                     if path.parent == internal:
                         assert path.read_text().startswith('"""\nNot an interface: '), path

@@ -1,7 +1,7 @@
 """
 Labelled cases as the kernels that learn from them take them.
 """
-include "../public/learned_values.elisa"
+include "../public/learned/values.elisa"
 include "../intervals/fitting.elisa.inc"
 
 # Only equal numbers are compared, and nobody is asked for a cut or a boundary.

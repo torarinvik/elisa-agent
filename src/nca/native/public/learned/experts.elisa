@@ -5,8 +5,8 @@ Experts that are made of others and of what was learned (THEORY §36), in a cata
 spend. The program handles `ExpertHost`: it runs its own experts, and hands `work` and `choose` on to `LearnedExperts`. Both ask
 the program for its values through `LearnedHost`.
 """
-include "./learned_values.elisa"
-include "./internal/learned.elisa"
+include "./values.elisa"
+include "../internal/learned.elisa"
 
 # The learned experts of one catalog.
 struct LearnedParts:
