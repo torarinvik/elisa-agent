@@ -6,7 +6,7 @@ on. `learned_fitting.elisa` learns them from cases, `learned_experts.elisa` adds
 The values that experts take and give stay with the program, which handles `LearnedHost` to say what is equal and to make labels,
 numbers, codes and pairs.
 """
-include "./internal_dispatching.elisa"
+include "./dispatching.elisa"
 
 # What equal values share. The host gives the number, and gives it again for as long as it uses what was learned. Which values
 # are equal is the host's to say. Labels are values too, and have keys.
