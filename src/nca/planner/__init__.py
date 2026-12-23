@@ -40,7 +40,6 @@ from nca.planner.terms import (
     Map as Map,
     Plan as Plan,
     uses as uses,
-    slot_goals as slot_goals,
     output_type as output_type,
     UnsupportedContract as UnsupportedContract,
 )
