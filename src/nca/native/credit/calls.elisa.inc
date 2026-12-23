@@ -2,6 +2,7 @@
 include "./values.elisa.inc"
 
 extern PyObject_RichCompare(left: py::Object, right: py::Object, operation: i32) -> py::Object?
+extern PyObject_Vectorcall(function: py::Object, arguments: py::Object&, count: usize, names: uintptr) -> py::Object?
 extern PyObject_IsTrue(value: py::Object) -> i32
 extern PyTuple_New(size: isize) -> py::Object?
 extern PyTuple_SetItem(value: py::Object, index: isize, item: py::Object) -> i32
@@ -35,10 +36,8 @@ module PythonCalls:
 
         # What a function answers to two arguments, which is the caller's to let go.
         def called(function: py::Object, first: py::Object, second: py::Object) -> py::Object error[NumberingError]:
-            arguments: py::Object = try pair(first, second)
-            defer block:
-                Py_DecRef(arguments)
-            get PyObject_CallObject(function, arguments) else raise NumberingError.Raised
+            arguments: py::Object[2] = [first, second]
+            get PyObject_Vectorcall(function, &arguments[0], 2, 0) else raise NumberingError.Raised
 
         # Adds a value to a list, which then has it alone.
         def append_new(values: py::Object, value: py::Object) -> void error[NumberingError]:

@@ -46,7 +46,7 @@
 8 56 src/nca/learning/amending.py
 14 46 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py
-4 14 src/nca/learning/behaviour_table.py
+3 7 src/nca/learning/behaviour_table.py
 3 16 src/nca/learning/categorical.py
 26 63 src/nca/learning/correspondence.py
 70 253 src/nca/learning/discovery.py
@@ -63,7 +63,7 @@
 5 30 src/nca/learning/passing.py
 5 11 src/nca/learning/polynomial.py
 3 34 src/nca/learning/portfolio.py
-16 70 src/nca/learning/product_version_space.py
+7 23 src/nca/learning/product_version_space.py
 60 332 src/nca/learning/projections.py
 34 101 src/nca/learning/references/apprentice.py
 2 5 src/nca/learning/references/discovery.py
@@ -88,7 +88,7 @@
 5 25 src/nca/learning/state_machine.py
 18 62 src/nca/learning/takeover.py
 8 31 src/nca/learning/vector.py
-10 69 src/nca/learning/version_space.py
+3 22 src/nca/learning/version_space.py
 16 44 src/nca/learning/wholes.py
 42 200 src/nca/learning/witness.py
 13 82 src/nca/loader.py

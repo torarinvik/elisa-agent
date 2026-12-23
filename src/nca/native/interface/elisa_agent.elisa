@@ -56,8 +56,9 @@ the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
 its decoding of sequences and priors over them, `elisa_agent_causes.h` its
 causal models, `elisa_agent_choosing.h` which experts to ask in what order, and
 `elisa_agent_retention.h` what governs whether something may change; `elisa_agent_batches.h` runs routed batches
-that a store keeps, `elisa_agent_blocks.h` keeps blocks and vectors in folders, and
-`elisa_agent_searches.h` declares searches that ask their caller.
+that a store keeps, `elisa_agent_blocks.h` keeps blocks and vectors in folders,
+`elisa_agent_searches.h` declares searches that ask their caller, and
+`elisa_agent_agreements.h` the choice among hypotheses by what they answer.
 
 Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
 learner, until it is closed, and for expert libraries it has loaded,
@@ -250,6 +251,8 @@ module AgentInterface:
                 203: "the questions do not fit within the limit"
                 207: "an attempt reports less than it had spent, more than it was allowed, or without being asked"
                 208: "no machine fits, or none was found within the limits"
+                209: "no hypothesis of a family agrees with what was observed"
+                210: "hypotheses that agree with all that was observed answer differently"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

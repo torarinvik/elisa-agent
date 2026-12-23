@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
 from nca import native
-from nca.learning.references import subjects as reference
 
 Hypothesis = TypeVar("Hypothesis")
 
@@ -21,7 +20,7 @@ def budget_shares(goals: Sequence[int], budget: int) -> tuple[int, ...]:
     """Divide work among contracts in proportion to the root of their goal counts (§50.10)."""
     if budget < 1 or not goals or any(count < 1 for count in goals):
         raise ValueError("a positive budget and positive goal counts are required")
-    return tuple((native.load("searches") or reference).budget_shares(array("q", goals), budget))
+    return tuple(native.kernel("searches").budget_shares(array("q", goals), budget))
 
 
 @dataclass(frozen=True)
@@ -41,7 +40,7 @@ class BehaviourTable(Generic[Hypothesis]):
             raise ValueError("a behaviour table needs a nonempty pool")
         self.pool, self.key = tuple(pool), key
         self.hypotheses: list[Hypothesis] = []
-        self._native: Any = native.load("searches") or reference
+        self._native: Any = native.kernel("searches")
         self._classes = self._native.behaviour_classes(len(self.pool))
         self._numbers: dict[Hashable, int] = {}
 
@@ -49,7 +48,7 @@ class BehaviourTable(Generic[Hypothesis]):
         """Keep a hypothesis if its behaviour is new; the earliest of a class is kept."""
         if len(outputs) != len(self.pool):
             raise ValueError("outputs must cover the pool")
-        new = self._native.add_behaviour(self._classes, array("q", [self._number(output) for output in outputs]))
+        new = self._native.add_behaviour(self._classes, self._native.key_numbers(self.key, list(outputs), self._numbers))
         if new:
             self.hypotheses.append(hypothesis)
         return new
@@ -61,17 +60,12 @@ class BehaviourTable(Generic[Hypothesis]):
         return [tuple([keys[number] for number in self._native.behaviour_of(self._classes, place)])
                 for place in range(len(self.hypotheses))]
 
-    def _number(self, output: Any) -> int:
-        """The kernel's number for an output: those with equal keys have the same."""
-        return self._numbers.setdefault(self.key(output), len(self._numbers))
-
     def narrow(self, cases: Sequence[tuple[Any, Any]], run: Callable[[Hypothesis, Any], Any]) -> Narrowing[Hypothesis]:
         """Read a goal's labelled cases in turn until at most one class agrees.
 
         This needs no chosen inputs. A failing ``run`` should return a value no label equals.
         """
-        def answer(hypothesis: int, case: int) -> int:
-            item, label = cases[case]
-            return self._number(label if hypothesis < 0 else run(self.hypotheses[hypothesis], item))
-        found, labels, evaluations = self._native.narrow_hypotheses(len(self.hypotheses), len(cases), answer)
+        # In the order in which the kernel reads it (`NarrowingHeld`).
+        caller = (self.hypotheses, tuple(map(tuple, cases)), run, self.key, {})
+        found, labels, evaluations = self._native.narrow_hypotheses(len(self.hypotheses), len(cases), caller)
         return Narrowing(self.hypotheses[found] if found >= 0 else None, labels, evaluations)
