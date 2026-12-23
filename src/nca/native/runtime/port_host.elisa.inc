@@ -1,8 +1,9 @@
 """
 The host of native experts: expert libraries with ordered ports, which take bytes and answer with bytes. It keeps every value
-of a run in one buffer, so nothing is copied between two experts.
+of a run in one buffer, so nothing is copied between two experts. Include `experts.elisa.inc` beside it, or another table of
+open libraries.
 """
-include "../experts.elisa.inc"
+include "../library_experts.elisa.inc"
 include "../graph_execution.elisa.inc"
 include "./dispatching.elisa.inc"
 include "../caching/named_places.elisa.inc"

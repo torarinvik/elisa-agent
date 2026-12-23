@@ -717,6 +717,11 @@ handles as plain values; every function that may open or close a library
 carries an explicit `can Global{Read,Write}` grant at its call sites, and
 the entries that use it never release the interpreter lock.
 
+The parts of the C library are objects of their own and share the table, and the turn that threads take with it, of
+`elisa_agent.elisa`: they include `interface/shared_libraries.elisa.inc`, so `elisa_agent_keep_libraries` holds for all of
+them. `experts.elisa.inc` gives a program a table of its own; `library_experts.elisa.inc` leaves the choice to whoever
+includes it.
+
 ### Elisa sources that packages may include
 
 A package compiles Elisa sources of the core from two folders alone. `nca.native.compile_flags()` passes

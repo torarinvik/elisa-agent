@@ -1,8 +1,11 @@
 /* Runs experts of this program, and those of the library ports.so, over many cases at once: dispatch PORTS */
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "elisa_agent.h"
 #include "elisa_agent_dispatch.h"
@@ -151,10 +154,49 @@ static void libraries(const char *path) {
     elisa_agent_experts_close(experts);
 }
 
+struct flips { uintptr_t experts; atomic_int done; };
+
+static void *flipped(void *given) {
+    struct flips *flips = given;
+    const int64_t expert = 0, end = 1;
+    const uint8_t payload = 6;
+    int64_t report[5], length, came;
+    uint8_t output;
+    double cost;
+    ANSWERS(0, elisa_agent_experts_run_bytes(flips->experts, 0, &expert, 1, 1, NULL, 0, 1, -1, &payload, 1, &end, 1, NULL, 0, &output, 1,
+                                             &length, 1, &came, 1, ALL(report), &cost, 1));
+    REQUIRE(output == 7);
+    atomic_store(&flips->done, 1);
+    return NULL;
+}
+
+/* The limit on open libraries holds for this part too, and a run waits for whoever has the turn with them. */
+static void one_table(const char *path) {
+    struct flips flips = {.done = 0};
+    int64_t found[2], open;
+    pthread_t thread;
+    ANSWERS(0, elisa_agent_experts_open(&flips.experts, 1));
+    ANSWERS(0, elisa_agent_experts_add_library(flips.experts, 1, 1, NULL, 0, 1, (const uint8_t *)path, strlen(path), 2, 1, ALL(found)));
+    ANSWERS(0, elisa_agent_keep_libraries(4, &open, 1));
+    REQUIRE(open == 0);
+    elisa_agent_part_turn_begun();
+    REQUIRE(pthread_create(&thread, NULL, flipped, &flips) == 0);
+    usleep(50000);
+    REQUIRE(atomic_load(&flips.done) == 0);
+    elisa_agent_part_turn_ended();
+    REQUIRE(pthread_join(thread, NULL) == 0 && atomic_load(&flips.done) == 1);
+    ANSWERS(0, elisa_agent_keep_libraries(4, &open, 1));
+    REQUIRE(open == 1);
+    ANSWERS(0, elisa_agent_keep_libraries(0, &open, 1));
+    REQUIRE(open == 0);
+    elisa_agent_experts_close(flips.experts);
+}
+
 int main(int argc, char **argv) {
     REQUIRE(argc == 2);
     own_experts();
     libraries(argv[1]);
+    one_table(argv[1]);
     puts("dispatch: experts of this program and of a library, composites, effects, allowances and refusals agree");
     return 0;
 }

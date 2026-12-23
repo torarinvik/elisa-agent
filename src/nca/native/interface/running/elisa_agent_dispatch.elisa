@@ -42,9 +42,10 @@ revision or the room that is needed.
 
 Experts are asked for many cases at once where all their effects are declared empty and the allowance covers the dearest way of
 every case, and otherwise case by case. Where one stops, cases after it that were asked together are asked again, one by one.
-A dispatcher is for one thread at a time. It lasts until `experts_close`.
+A dispatcher is for one thread at a time, and runs of libraries wait for each other. It lasts until `experts_close`.
 """
 include "std:elisacore_runtime_prelude.elisa"
+include "../shared_libraries.elisa.inc"
 include "../../runtime/port_host.elisa.inc"
 include "../handles.elisa.inc"
 
@@ -274,7 +275,11 @@ module DispatchInterface:
             allowances: darray[EffectNumber] = numbered(granted)
             asking: Asking = Asking{revision: revision, granted: DeclaredEffects{known: scoped != 0, effects: allowances[:]}, allowed: allowance(calls, funds)}
             catch Dispatch::permitted(&dispatcher_at(experts).catalog, revision, numbers[:], asking.granted, asking.allowed):
-                _: run_permitted(dispatcher_at(experts), asking, numbers[:], payload, byte_ends, value_ends, output, lengths, ends, report, cost) can Global{Read,Write}
+                _:
+                    LibraryTurns::begun() can Global{Read,Write}
+                    done: i32 = run_permitted(dispatcher_at(experts), asking, numbers[:], payload, byte_ends, value_ends, output, lengths, ends, report, cost) can Global{Read,Write}
+                    LibraryTurns::ended() can Global{Read,Write}
+                    done
                 error reason: nothing_ran(of_dispatch(reason), report, cost)
 
 export fn elisa_agent_experts_open(experts: mutable view[uintptr]) -> i32 = DispatchInterface::open
