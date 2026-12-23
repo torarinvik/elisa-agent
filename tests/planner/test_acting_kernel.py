@@ -216,5 +216,5 @@ def test_refusals_leave_the_weights_and_errors_of_the_caller_pass() -> None:
 
 def test_plans_without_the_kernel_say_what_to_build(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NCA_NATIVE", "0")
-    with pytest.raises(RuntimeError, match="python -m nca.native acting"):
+    with pytest.raises(RuntimeError, match=r"python -m nca\.native nca\.native\.acting"):
         Plans((1,), lambda state, move: {state: 1.}, float)
