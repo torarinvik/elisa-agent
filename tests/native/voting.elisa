@@ -1,0 +1,122 @@
+"""
+An Elisa program that asks for routes until a vote over them is certified, revises a vote by what failed, and saves its
+search, without Python. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/retention/certifying/search_image.elisa.inc"
+
+# Route r doubles a number, but errs where the number leaves a remainder of r by the period.
+struct Doubling:
+    period: i64
+    # Whether the routes learn what they got wrong.
+    learns: bool
+    routes: mutable i64
+    learned: mutable darray[i64]
+    # The next number that is drawn, and the first of this test.
+    position: mutable i64
+    first: mutable i64
+    failed: mutable i64
+    failures: mutable i64
+
+handler static Doubled(student: mutable Doubling&, growth: VoteGrowth) for Voting:
+    def propose(held: i64, most: i64) -> i64 error[CertificationError]:
+        student.routes <- held + 1 if growth == VoteGrowth.Growing else 1
+        student.routes
+
+    def draw(count: i64) -> i64 error[CertificationError]:
+        student.position <- student.position + count
+        count
+
+    def answers(case: i64, answers: mutable view[i64]) -> void error[CertificationError]:
+        for route in 0..<answers.len |answers|:
+            number: i64 = student.first + case
+            answers[route] <- 1 if number % student.period == route.i64() and not (any known in student.learned where known == number % student.period) else 0
+
+    # Answer nought is the double, and answer one another.
+    def right(case: i64, answer: i64) -> bool error[CertificationError]:
+        answer == 0
+
+    def failing(case: i64, answer: i64, agreeing: i64) -> void error[CertificationError]:
+        student.failed <- student.first + case
+
+    def rejected(test: RejectedVote) -> void error[CertificationError]:
+        student.failures <- student.failures + 1
+        if student.learns:
+            student.learned.push(student.failed % student.period)
+
+    def forget() -> void error[CertificationError]:
+        student.first <- student.position
+
+def doubling(period: i64, learns: bool) -> Doubling:
+    Doubling{period: period, learns: learns, routes: 0, learned: [], position: 0, first: 0, failed: -1, failures: 0}
+
+def searched(search: mutable EnsembleSearch&, student: mutable Doubling&, growth: VoteGrowth) -> SearchedVote error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    can Voting with Doubled(student, growth):
+        can AttemptLog with Unlogged():
+            return try EnsembleSearches::searched(search, growth)
+
+def opened() -> EnsembleSearch error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    counts: i64[3] = [1, 2, 3]
+    terms: CertificationTerms = CertificationTerms{tolerance: 0.05, confidence: 0.05, validation_cases: 0, batch_limit: 0, known_decisions: 0}
+    try EnsembleSearches::opened(terms, counts[:], 4, 8)
+
+# How many cases certified a vote, or nought.
+def cases_of(outcome: SearchedVote) -> i64:
+    match outcome:
+        SearchedVote.Certified(_, cases): cases
+        SearchedVote.Refused(_): 0
+
+# One route errs on a tenth, two routes abstain on two tenths, and of three routes two are always right.
+def grows(search: mutable EnsembleSearch&) -> i32 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    student: mutable Doubling = doubling(10, false)
+    _ = |search, student|
+        cases: i64 = cases_of(try searched(search, &student, VoteGrowth.Growing))
+        level: f64 = try Certification::shared(try Certification::level_of(search.terms, 0), 3)
+        return 1 if cases != (try Certification::planned(search.terms, level)).cases
+    return 2 if student.routes != 3 or student.failures != 2 or search.requests != 3 or search.tests != 3
+    3 if search.labels != student.position or search.decisions != 1 else 0
+
+# Routes that all err together are never certified, whatever their number.
+def refuses(search: mutable EnsembleSearch&) -> i32 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    student: mutable Doubling = doubling(1, false)
+    # Each stage revises the one route, which errs on every number.
+    return 4 if cases_of(try searched(search, &student, VoteGrowth.Revising)) != 0
+    5 if student.failures != 3 or search.decisions != 2 else 0
+
+# A route that learns what failed is right about the whole of it after one revision.
+def revises(search: mutable EnsembleSearch&) -> i32 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    student: mutable Doubling = doubling(10, true)
+    return 6 if cases_of(try searched(search, &student, VoteGrowth.Revising)) == 0
+    7 if student.failures != 1 or student.routes != 1 or search.decisions != 3 else 0
+
+def reopened(search: EnsembleSearch&) -> i32 can[Memory.Allocate, Abort.Panic]:
+    image: mutable darray[u8] = SearchImages::saved(search)
+    catch SearchImages::restored(image[:]):
+        opened:
+            return 8 if opened.decisions != 3 or opened.labels != search.labels or opened.evaluations != search.evaluations or opened.tests != search.tests or opened.requests != search.requests
+            return 9 if opened.counts.count != 3 or opened.controls != 4 or opened.training != 8 or opened.terms.tolerance != 0.05
+            0
+        error _: return 10
+    image[20] <- image[20] ^ 1
+    catch SearchImages::restored(image[:]):
+        _: 11
+        error _: 0
+
+def checks() -> i32 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    search: mutable EnsembleSearch = try opened()
+    _ = |search|
+        failed: i32 = try grows(&search)
+        return failed if failed != 0
+    try later_checks(&search)
+
+def later_checks(search: mutable EnsembleSearch&) -> i32 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    _ = |search|
+        failed: i32 = try refuses(search)
+        return failed if failed != 0
+    failed: i32 = try revises(search)
+    failed if failed != 0 else reopened(search)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch checks():
+        failed: failed
+        error _: 20

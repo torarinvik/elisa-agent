@@ -78,6 +78,8 @@ const enum RefusalReason of i64:
     Contradicted = 4
     # Nothing that the learner made passed.
     Unlearned = 5
+    # The caller had no more to offer.
+    Unoffered = 6
 
 enum Acquired:
     # The candidate that was made ready last is certified.

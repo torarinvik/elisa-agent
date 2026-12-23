@@ -4,23 +4,28 @@ Route errors may be arbitrarily dependent. The fresh cases must instead be
 IID from the joint operating distribution, conditional on past observations.
 Candidate plans and expert behavior must stay fixed during certification and
 subsequent use; sampling and evaluation semantics are host responsibilities.
+
+The search is ``EnsembleSearches::searched`` in ``native/retention/certifying/votes.elisa.inc``, which an Elisa
+program calls with routes and cases of its own. Here the functions of a Python caller are asked in its place.
 """
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from nca.abi import Contract, Message, TypeId
-from nca.evidence.redundancy import Vote, vote
+from nca.evidence.redundancy import Vote, route_answers
+from nca.native import required
 from nca.planner import Plan, output_type
 from nca.runtime import Resolver
-from nca.retention.certification import (loss_test, validate_batch_limit,
-                                        validate_validation_cases, validation_plan)
+from nca.retention.certification import validate_batch_limit, validate_validation_cases
 from nca.retention.history import AcquisitionHistory
-from nca.retention.sampled import decision_level, required_cases
-from nca.stats import family_audit_alpha
+from nca.retention.sampled import required_cases
+from nca.retention.screening import certification_failed
 
 VoteInputs = Mapping[TypeId, Message] | Sequence[Message]
 VoteCase = tuple[VoteInputs, Any]
@@ -59,6 +64,50 @@ class VoteFailure:
     May overlap controls and case; consumers choose a source or deduplicate.
     Neither this selected prefix nor controls is an independent audit sample.
     """
+
+
+def _checked_route(contract: Contract, route: Plan) -> Plan:
+    if output_type(route) != contract.output:
+        raise ValueError("acquired route has the wrong output type")
+    return route
+
+
+def _further(contract: Contract, acquire: Callable[[tuple[Plan, ...]], Plan | None],
+             routes: tuple[Plan, ...]) -> Plan | None:
+    route = acquire(routes)
+    return None if route is None else _checked_route(contract, route)
+
+
+def _revision(contract: Contract, propose: Callable[[int, tuple[VoteFailure, ...]], Sequence[Plan] | None],
+              cap: int, failures: tuple[VoteFailure, ...]) -> tuple[Plan, ...] | None:
+    proposed = propose(cap, failures)
+    if proposed is None:
+        return None
+    routes = tuple(proposed)
+    if not routes or len(routes) > cap:
+        raise ValueError("revision must contain between one and its declared cap routes")
+    return tuple(_checked_route(contract, route) for route in routes)
+
+
+def _asked(contract: Contract, budget: int, resolver: Resolver | None, routes: Sequence[Plan],
+           inputs: VoteInputs) -> tuple[list[Any], array[int]]:
+    """What the routes answer to the inputs of a case, which must be those of the contract."""
+    if isinstance(inputs, Mapping):
+        fitting = (len(inputs) == len(contract.inputs) and set(inputs) == set(contract.inputs)
+                   and all(key == message.type_id for key, message in inputs.items()))
+    else:
+        fitting = tuple(message.type_id for message in inputs) == contract.inputs
+    if not fitting:
+        raise ValueError("certification inputs do not match the requested contract")
+    return route_answers(routes, inputs, budget, resolver)
+
+
+def _failure(routes: tuple[Plan, ...], failed: Sequence[Any], level: float, drawn: int,
+             controls: tuple[VoteCase, ...], training: tuple[VoteCase, ...]) -> VoteFailure:
+    """The first case that failed, how many routes agreed about it, and what they answered if they did."""
+    case, agreeing, *answer = failed
+    return VoteFailure(routes, case, Vote(answer[0] if answer else None, agreeing, len(routes)), level, drawn,
+                       controls, training)
 
 
 class EnsembleSearch:
@@ -118,27 +167,42 @@ class EnsembleSearch:
         self.retain_training = retain_training
         self.batch_limit = batch_limit
         self.validation_cases = validation_cases
-        self.decisions = self.requests = self.labels = self.evaluations = self.tests = 0
+        self._kernel = required("retaining")
+        self._kept = self._kernel.open_search(
+            dict(tolerance=tolerance, confidence=confidence, validation_cases=validation_cases or 0,
+                 batch_limit=batch_limit or 0, known_decisions=0), array("q", sizes), retain_controls, retain_training)
+
+    @property
+    def decisions(self) -> int:
+        """Searches begun."""
+        return int(self._kernel.search_counts(self._kept)[0])
+
+    @property
+    def requests(self) -> int:
+        """Requests for routes, or for whole revisions."""
+        return int(self._kernel.search_counts(self._kept)[1])
+
+    @property
+    def labels(self) -> int:
+        """Cases drawn."""
+        return int(self._kernel.search_counts(self._kept)[2])
+
+    @property
+    def evaluations(self) -> int:
+        """Votes held."""
+        return int(self._kernel.search_counts(self._kept)[3])
+
+    @property
+    def tests(self) -> int:
+        """Tests begun."""
+        return int(self._kernel.search_counts(self._kept)[4])
 
     def __call__(self, contract: Contract,
                  acquire: Callable[[tuple[Plan, ...]], Plan | None],
                  sample: Callable[[int], Sequence[VoteCase] | None], *,
                  agree: Callable[[Any, Any], bool] = _equal,
                  feedback: Callable[[VoteFailure], None] | None = None) -> CertifiedVote | None:
-        routes: list[Plan] = []
-
-        def propose(count: int) -> tuple[Plan, ...] | None:
-            while len(routes) < count:
-                self.requests += 1
-                route = acquire(tuple(routes))
-                if route is None:
-                    return None
-                if output_type(route) != contract.output:
-                    raise ValueError("acquired route has the wrong output type")
-                routes.append(route)
-            return tuple(routes)
-
-        return self._search(contract, propose, sample, agree, feedback)
+        return self._search(contract, partial(_further, contract, acquire), sample, agree, feedback, False)
 
     def revise(self, contract: Contract,
                propose: Callable[[int, tuple[VoteFailure, ...]], Sequence[Plan] | None],
@@ -153,84 +217,20 @@ class EnsembleSearch:
         ``requests`` counts family-proposal calls here, route calls in growing
         mode; the proposer owns and reports its training/resource costs.
         """
-        failures: list[VoteFailure] = []
+        return self._search(contract, partial(_revision, contract, propose), sample, agree, feedback, True)
 
-        def candidate(cap: int) -> tuple[Plan, ...] | None:
-            self.requests += 1
-            proposed = propose(cap, tuple(failures))
-            if proposed is None:
-                return None
-            frozen = tuple(proposed)
-            if not frozen or len(frozen) > cap:
-                raise ValueError("revision must contain between one and its declared cap routes")
-            return frozen
-
-        def observe(failure: VoteFailure) -> None:
-            failures.append(failure)
-            if feedback is not None:
-                feedback(failure)
-
-        return self._search(contract, candidate, sample, agree, observe)
-
-    def _search(self, contract: Contract, propose: Callable[[int], Sequence[Plan] | None],
-                sample: Callable[[int], Sequence[VoteCase] | None],
-                agree: Callable[[Any, Any], bool],
-                feedback: Callable[[VoteFailure], None] | None) -> CertifiedVote | None:
-        index = self.decisions
+    def _search(self, contract: Contract, propose: Callable[..., Any], sample: Callable[[int], Sequence[VoteCase] | None],
+                agree: Callable[[Any, Any], bool], feedback: Callable[[VoteFailure], None] | None,
+                revising: bool) -> CertifiedVote | None:
+        index = -1
         if self.history is not None:
-            key = self.history.key(contract, self.tolerance, self.confidence, None)
-            index, _ = self.history.reserve(key)
-        self.decisions += 1
-        level = family_audit_alpha(decision_level(self.confidence, index), len(self.counts))
-        fresh, allowance = validation_plan(self.tolerance, level, self.validation_cases)
-        if allowance < 0:
-            return None
-
-        def draw(count: int) -> Sequence[VoteCase] | None:
-            cases = sample(count)
-            if cases is not None:
-                self.labels += len(cases)
-            return cases
-
-        for count in self.counts:
-            proposed = propose(count)
-            if proposed is None:
-                return None
-            frozen = tuple(proposed)
-            if any(output_type(route) != contract.output for route in frozen):
-                raise ValueError("acquired route has the wrong output type")
-            failure: tuple[VoteCase, Vote] | None = None
-            controls: list[VoteCase] = []
-
-            def correct(case: VoteCase) -> bool:
-                nonlocal failure
-                self.evaluations += 1
-                inputs, label = case
-                if isinstance(inputs, Mapping):
-                    valid_inputs = (len(inputs) == len(contract.inputs)
-                                    and set(inputs) == set(contract.inputs)
-                                    and all(key == message.type_id for key, message in inputs.items()))
-                else:
-                    valid_inputs = tuple(message.type_id for message in inputs) == contract.inputs
-                if not valid_inputs:
-                    raise ValueError("certification inputs do not match the requested contract")
-                result = vote(frozen, inputs, self.budget, self.resolver)
-                accepted = result.agreeing > 0 and bool(agree(result.answer, label))
-                if not accepted and failure is None:
-                    failure = case, result
-                elif accepted and failure is None and len(controls) < self.retain_controls:
-                    controls.append(case)
-                return accepted
-
-            self.tests += 1
-            result = loss_test(draw, correct, cases=fresh, max_errors=allowance,
-                               retain=self.retain_training, batch_limit=self.batch_limit)
-            if result.passed is None:
-                return None
-            if result.passed:
-                return CertifiedVote(frozen, self.tolerance, level, fresh)
-            if feedback is not None:
-                assert failure is not None
-                feedback(VoteFailure(frozen, failure[0], failure[1], level, result.drawn,
-                                     tuple(controls), result.retained))
-        return None
+            index, _ = self.history.reserve(self.history.key(contract, self.tolerance, self.confidence, None))
+        routes: list[Plan] = []
+        # What the kernel asks and where it keeps the caller's objects, `VoteHeld`.
+        caller = (routes, [], [], [], [], propose, sample, partial(_asked, contract, self.budget, self.resolver), agree,
+                  _failure, feedback)
+        try:
+            found = self._kernel.search_votes(self._kept, caller, revising, index)
+        except self._kernel.CertificationError as error:
+            certification_failed(error)
+        return CertifiedVote(tuple(routes), self.tolerance, found["level"], found["cases"]) if found["certified"] else None

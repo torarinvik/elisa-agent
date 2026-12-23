@@ -8,6 +8,7 @@ include "./retention/pools.elisa.inc"
 include "./retention/plasticity.elisa.inc"
 include "./retention/reasons.elisa.inc"
 include "./retention/certifying/python_acquisition.elisa.inc"
+include "./retention/certifying/python_votes.elisa.inc"
 
 struct KeptPools:
     memory: owned region
@@ -153,6 +154,7 @@ export pymodule retaining:
     class Test = KeptTest
     class Acquirer = KeptAcquirer
     class Screen = KeptScreen
+    class Search = KeptSearch
     fn open_pools
     fn admit
     fn pool_sizes
@@ -190,6 +192,9 @@ export pymodule retaining:
     fn acquirer_refused
     fn acquirer_counts
     fn acquirer_names
+    fn open_search
+    fn search_votes
+    fn search_counts
     fn open_screen
     fn no_screen
     fn screen_cases
