@@ -1,6 +1,7 @@
 """Named agents, their locks, blobs and instances, for a Python caller. Paths and names come as bytes without a nought."""
 include "./homes/hosts.elisa.inc"
 include "./homes/blobs.elisa.inc"
+include "./homes/indexes.elisa.inc"
 
 # The version of the core, and the texts of the packages with where each ends.
 struct LockedPackages:
@@ -35,6 +36,22 @@ def admit_blob(home: view[u8], source: view[u8]) -> darray[u8] error[HomeError] 
 def run_host(home: view[u8], name: view[u8], number: i64, arguments: view[u8]) -> i64 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
     try AgentHosts::run(home, name, number, arguments)
 
+def record_problem(record: view[u8], local: bool) -> darray[u8] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    PackageRecords::problem(record, local) can Global{Read,Write}
+
+def source_address(source: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    PackageRecords::address(source) can Global{Read,Write}
+
+def find_record(index: view[u8], name: view[u8], version: view[u8], local: bool) -> FoundRecord error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+    try PackageIndexes::found(index, name, version, local) can Global{Read,Write}
+
+@python_release_gil
+def refresh_index(home: view[u8], location: view[u8]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+    try PackageIndexes::refreshed(home, location)
+
+def version_before(left: sview, right: sview) -> bool can[Abort.Panic]:
+    RecordTexts::before(left, right)
+
 export pymodule homes:
     fn valid_name = AgentHomes::valid
     fn agent_names = AgentHomes::names
@@ -46,3 +63,8 @@ export pymodule homes:
     fn lock_differences
     fn admit_blob
     fn run_host
+    fn record_problem
+    fn source_address
+    fn find_record
+    fn refresh_index
+    fn version_before

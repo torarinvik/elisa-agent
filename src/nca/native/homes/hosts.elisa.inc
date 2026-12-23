@@ -46,14 +46,16 @@ module AgentHosts:
             ChildProcesses::close(move group)
             get status else raise HomeError.Program
 
-        def ran(arguments: view[sview], changes: view[EnvironmentChange]) -> i64 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic]:
+    public:
+        # Runs a program and answers the status that it ended with, or less than 0 for the signal that ended it. What it
+        # writes goes to files, or where this program's own goes if they have no name.
+        def ran(arguments: view[sview], changes: view[EnvironmentChange], output: sview, errors: sview) -> i64 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic]:
             group: ChildGroup[Held] = try ChildProcesses::group() else raise HomeError.Program
             status: i64? =
-                command: ProcessCommand = ProcessCommand{arguments: arguments, changes: changes, output: "", errors: "", requests: StopRequests::usual()}
+                command: ProcessCommand = ProcessCommand{arguments: arguments, changes: changes, output: output, errors: errors, requests: StopRequests::usual()}
                 ended(&group, &command)
             try closed(move group, status)
 
-    public:
         # Runs a program, its path or name and its arguments each with a nought, on a new instance of an agent or on the one
         # numbered. Answers the status that it ended with, or less than 0 for the signal that ended it.
         def run(home: view[u8], name: view[u8], number: i64, arguments: view[u8]) -> i64 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
@@ -69,4 +71,4 @@ module AgentHosts:
                 EnvironmentChange{name: "ELISA_AGENT_LOCK", value: lock[:lock.count - 1].sview()},
                 EnvironmentChange{name: "ELISA_AGENT_STORE", value: store[:store.count - 1].sview()},
                 EnvironmentChange{name: "ELISA_AGENT_STATE", value: state[:state.count - 1].sview()}]
-            try ran(HomeFiles::separated(arguments)[:], changes[:])
+            try ran(HomeFiles::separated(arguments)[:], changes[:], "", "")
