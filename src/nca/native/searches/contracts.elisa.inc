@@ -47,6 +47,23 @@ module SearchContracts:
             return null if any value in values where value >= 0 and not listed(universe, value)
             values
 
+        # Whether one contract, a line of text, is an instance without variables of another.
+        def is_instance(declared: view[u8], wanted: view[u8]) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            types: mutable TypeTable = TypeTerms::empty()
+            contract: Declaration = try Rules::read(&types, declared)
+            ground: Declaration = try Rules::read(&types, wanted)
+            instance(&types, &contract, &ground)
+
+        # Whether the expert's variables have values for which its contract is the ground one of `wanted`.
+        def instance(types: TypeTable&, contract: Declaration&, wanted: Declaration&) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if contract.inputs.count != wanted.inputs.count or contract.slots.targets.count != wanted.slots.targets.count
+            return false if wanted.names.count > 0
+            values: mutable darray[i64] = [-1 for _ in contract.names]
+            return false if not TypeTerms::matches(types, contract.output, wanted.output, values[:]) or not all_match(types, contract.inputs[:], wanted.inputs[:], values[:])
+            for slot, target in contract.slots.targets.enumerate() |values| -> true:
+                return false if not TypeTerms::matches(types, target, wanted.slots.targets[slot], values[:])
+                return false if not all_match(types, Rows::row(&contract.slots.inputs, slot.i64()), Rows::row(&wanted.slots.inputs, slot.i64()), values[:])
+
         # Writes `values` into `chosen` with the free ones chosen from the universe.
         def fill(universe: view[i64], values: view[i64], digits: view[i64], chosen: mutable view[i64]) -> void can[Abort.Panic]:
             for place, value in values.enumerate() |chosen, free: usize = 0|:
@@ -63,6 +80,12 @@ module SearchContracts:
 
     private:
         const Newline: u8 = 10
+
+        # Whether as many types match, one after another.
+        def all_match(types: TypeTable&, patterns: view[i64], goals: view[i64], values: mutable view[i64]) -> bool can[Abort.Panic]:
+            return false if patterns.len != goals.len
+            for place, pattern in patterns.enumerate() |values| -> true:
+                return false if not TypeTerms::matches(types, pattern, goals[place], values)
 
         # The bytes from `start` up to `stop`.
         struct Line:

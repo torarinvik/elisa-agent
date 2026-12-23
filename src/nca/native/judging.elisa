@@ -35,8 +35,9 @@ def charged_most(experts: view[i64], reports: view[f64]) -> ChargedExperts error
 def greatest_first(numbers: view[f64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
     [place.i64() for place in ExpertChoices::greatest_first(numbers)]
 
-def sampled_places(state: view[u32], rate: f64, count: usize) -> darray[u8] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
-    try ExpertChoices::sampled(state, rate, count)
+def sampled_places(seed: u64, rate: f64, count: usize) -> darray[i64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    generator: mutable Xoshiro256 = xoshiro256_new(seed)
+    [place.i64() for place in try ExpertChoices::sampled(&generator, rate, count)]
 
 def supported_answers(ends: view[i64], answers: view[i64], weights: view[f64], charges: view[f64], before: view[f64], limit: f64) -> ChosenAnswers error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     listed((try AnswerChoices::over_alternatives(ends, answers, weights, charges, before, limit))[:])

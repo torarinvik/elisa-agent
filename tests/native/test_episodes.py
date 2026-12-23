@@ -18,7 +18,7 @@ from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
 from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedChain, PreparedComputedMap, PreparedGraph, PreparedSequenceMap, Result, Session, Workspace
 from nca.learning.native_search import NativeEnumeration, NativeWitnessLibrary
-from standalone_runtime import embedded_runtime, planner_project
+from standalone_runtime import STAGE0_PROGRAM, embedded_runtime, planner_project
 
 HERE = Path(__file__).parent
 
@@ -31,7 +31,8 @@ def compile_object(source: str, directory: Path) -> Path:
     # The standalone graph includes both the planner and the graph runtime.
     timeout = 30 if source == "graph" else 20
     subprocess.run([compiler, *native.compile_flags(), "-emit", "obj",
-                    "-o", target, HERE / (source + ".elisa")], check=True, timeout=timeout)
+                    "-o", target, HERE / (source + ".elisa")], check=True, timeout=timeout,
+                   env=native.object_environment())
     return target
 
 
@@ -61,12 +62,13 @@ def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], sourc
     command.extend([*flags, level, "-emit", "obj", "-o", str(obj)])
     if not project:
         command.append(str(entry))
-    subprocess.run(command, check=True, timeout=30)
+    subprocess.run(command, check=True, timeout=30, env=native.object_environment())
     if source in ("causal", "delayed_feedback"):
         diagnostics = capfd.readouterr().err
         assert "no explicit local effect grant" not in diagnostics, diagnostics
     program = tmp_path / source
-    subprocess.run(["cc", obj, runtime, "-lm", "-o", program], check=True, timeout=10)
+    linking = STAGE0_PROGRAM if stage == 0 else ()
+    subprocess.run(["cc", *linking, obj, runtime, "-lm", "-o", program], check=True, timeout=10)
     subprocess.run([program], cwd=tmp_path, check=True, timeout=5)
 
 

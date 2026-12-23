@@ -1,5 +1,6 @@
 """Proposing experts from labelled cases and choosing among them (THEORY §36), for a Python caller that has the experts."""
 include "./discovery/python_experts.elisa.inc"
+include "./discovery/python_interfaces.elisa.inc"
 
 def grow_tree(labels: view[i64], features: i64, nodes: i64, ahead: i64, parts: i64, proposing: bool, caller: py::Object) -> FeatureTree error[TreeError] can[Memory.Allocate, Abort.Panic]:
     limits: TreeLimits = TreeLimits{nodes: nodes, ahead: ahead, parts: parts, proposing: proposing}
@@ -53,3 +54,10 @@ export pymodule discovery:
     fn fit_corrections = Corrections::fitted
     fn select_expert
     fn list_subsets
+    fn all_preserve = PythonProposals::all_preserve
+    fn level_rows = PythonProposals::level
+    fn observe_pairs = PythonBridging::observe
+    fn bridge_routes = PythonBridging::routes
+    fn search_heads = PythonBridging::heads
+    fn join_companions = PythonBridging::companions
+    fn fit_quotient = PythonBridging::quotient

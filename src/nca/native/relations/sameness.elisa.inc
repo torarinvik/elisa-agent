@@ -4,18 +4,19 @@
 # numbers split judgements three ways: both read and equal, both read and different, and
 # not both read. A split tells, in each part, the bits its verdicts carry beyond the share
 # of good judgements in the whole (§59.2). From the queue of parts, starting with all
-# judgements, the pair whose split tells most beyond its `need` is taken, if any pays,
-# and the three parts it leaves join the queue; at most `most` pairs are taken.
+# judgements, the pair whose split tells most beyond what it costs is taken, if any pays,
+# and the three parts it leaves join the queue; at most `most` pairs are taken. Number n has
+# size `sizes[n]`, and a pair costs `costs[s]` where its sizes add up to s.
 
 extern log2(x: f64) -> f64
 
 module SamenessSearch:
     public:
-        def well_formed(numbers: view[f64], width: usize, good: view[u8], need: view[f64], taken: view[i64]) -> bool:
-            width >= 2 and good.len > 0 and numbers.len == good.len * width and need.len == width * width and taken.len % 2 == 0
+        def well_formed(numbers: view[f64], width: usize, good: view[u8], sizes: view[i64], costs: view[f64], taken: view[i64]) -> bool can[Abort.Panic]:
+            width >= 2 and good.len > 0 and numbers.len == good.len * width and sizes.len == width and taken.len % 2 == 0 and (all size in sizes where size >= 0 and 2 * size < costs.len.i64())
 
         # The pairs taken, written two to a pair into `taken`; how many were taken.
-        def search(numbers: view[f64], width: usize, good: view[u8], need: view[f64], taken: mutable view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+        def search(numbers: view[f64], width: usize, good: view[u8], sizes: view[i64], costs: view[f64], taken: mutable view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
             rows: usize = good.len
             for _ in 0..<(3 * rows + 1) |taken, queue: darray[u8] = [1 for _ in 0..<rows], head: usize = 0, count: i64 = 0| -> count:
                 break if head >= queue.count or count.usize() * 2 >= taken.len
@@ -26,7 +27,7 @@ module SamenessSearch:
                     share: f64 =
                         kept: i64 = (total + (1 if live[row] == 1 and good[row] == 1 else 0) for row in 0..<rows with total: i64 = 0)
                         kept.f64() / (total + live[row].i64() for row in 0..<rows with total: i64 = 0).f64()
-                    best_pair(numbers, width, good, live[0..<rows], share, need) if share > 0.0 and share < 1.0 else (0, 1, 0.0)
+                    best_pair(numbers, width, good, live[0..<rows], share, sizes, costs) if share > 0.0 and share < 1.0 else (0, 1, 0.0)
                 continue if not (gain > 0.0)
                 # The pair goes in the next slot, which a pair taken before leaves to be overwritten.
                 taken[2 * count.usize()] <- one.i64()
@@ -34,11 +35,11 @@ module SamenessSearch:
                 count <- count + (0 if any index in 0..<count.usize() where taken[2 * index] == one.i64() and taken[2 * index + 1] == other.i64() else 1)
                 queue <- with_parts(queue, live[0..<rows], numbers, width, one, other)
 
-    # The pair, first in row order among the best, whose split tells most beyond its need.
-    def best_pair(numbers: view[f64], width: usize, good: view[u8], live: view[u8], share: f64, need: view[f64]) -> (one: usize, other: usize, gain: f64) can[Abort.Panic]:
+    # The pair, first in row order among the best, whose split tells most beyond what it costs.
+    def best_pair(numbers: view[f64], width: usize, good: view[u8], live: view[u8], share: f64, sizes: view[i64], costs: view[f64]) -> (one: usize, other: usize, gain: f64) can[Abort.Panic]:
         for one in 0..<width |best: usize = 0, partner: usize = 1, most: f64 = log2(0.0)| -> (best, partner, most):
             for other in (one + 1)..<width |best, partner, most|:
-                gain: f64 = told(numbers, width, good, live, share, one, other) - need[one * width + other]
+                gain: f64 = told(numbers, width, good, live, share, one, other) - costs[sizes[one] + sizes[other]]
                 best <- one if gain > most else best
                 partner <- other if gain > most else partner
                 most <- gain if gain > most else most

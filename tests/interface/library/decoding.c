@@ -350,6 +350,48 @@ static void read_as_terms(void) {
     ANSWERS(SHAPE, elisa_agent_correction_account(0, ALL(rows), ALL(classes), ALL(shares), &risk, 1));
 }
 
+/* An expert read through temperatures that are fitted to four cases, in which class 2 was never right. */
+static void calibrated(void) {
+    const double weights[WIDTH] = {0.6, 0.3, 0.1};
+    const int64_t labels[4] = {0, 0, 1, 0}, bad[4] = {0, 0, 3, 0}, classes[WIDTH] = {0, 2, 1}, sizes[2] = {2, 1};
+    double logs[4 * WIDTH], chances[WIDTH], shares[8], risks[4], wanted[8] = {1}, back[4 * WIDTH], found, risk, moved;
+    uintptr_t plain, fitted, other;
+    ANSWERS(0, elisa_agent_rung_open(&plain, 1));
+    ANSWERS(0, elisa_agent_rung_read(plain, ALL(weights), ALL(classes), ALL(sizes), 1, logs, WIDTH, ALL(chances), &risk, 1));
+    REQUIRE(NEAR(logs[1], log(0.3)) && NEAR(chances[0], 0.6) && NEAR(risk, 0.3));
+    for (int place = WIDTH; place < 4 * WIDTH; place++) logs[place] = logs[place % WIDTH];
+    ANSWERS(40, elisa_agent_rung_fit(ALL(logs), WIDTH, ALL(bad), &fitted, 1));
+    ANSWERS(SHAPE, elisa_agent_rung_fit(ALL(logs), WIDTH, labels, 3, &fitted, 1));
+    ANSWERS(0, elisa_agent_rung_fit(ALL(logs), WIDTH, ALL(labels), &fitted, 1));
+    ANSWERS(0, elisa_agent_rung_temperature(fitted, NULL, 0, NULL, 0, &found, 1));
+    REQUIRE(found > 0.1 && found < 1);
+    ANSWERS(0, elisa_agent_rung_temperature(fitted, &classes[1], 1, &sizes[1], 1, &found, 1));
+    REQUIRE(found == 1);
+    ANSWERS(40, elisa_agent_rung_temperature(fitted, (const int64_t[]){0, 0}, 2, (const int64_t[]){1, 1}, 2, &found, 1));
+    ANSWERS(SHAPE, elisa_agent_rung_temperature(fitted, ALL(classes), sizes, 1, &found, 1));
+    ANSWERS(0, elisa_agent_rung_observe(fitted, logs, WIDTH, WIDTH, &classes[1], 1, &other, 1));
+    ANSWERS(247, elisa_agent_rung_temperature(other, (const int64_t[]){0, 1}, 2, (const int64_t[]){1, 1}, 2, &found, 1));
+    ANSWERS(40, elisa_agent_rung_state(other, ALL(classes), ALL(sizes), 0));
+    ANSWERS(0, elisa_agent_rung_state(other, ALL(classes), ALL(sizes), 2));
+    ANSWERS(0, elisa_agent_rung_shares(other, ALL(logs), WIDTH, ALL(classes), ALL(sizes), 0, ALL(shares)));
+    REQUIRE(NEAR(shares[6], shares[0]) && NEAR(shares[0] + shares[1], 1));
+    ANSWERS(41, elisa_agent_rung_risks(other, ALL(logs), ALL(logs), WIDTH, ALL(classes), ALL(sizes), ALL(risks)));
+    const double orders[4 * WIDTH] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1};
+    ANSWERS(0, elisa_agent_rung_risks(other, ALL(logs), ALL(orders), WIDTH, ALL(classes), ALL(sizes), ALL(risks)));
+    REQUIRE(NEAR(risks[0], shares[1]) && NEAR(risks[1], shares[0]) && NEAR(risks[2], shares[1]) && risks[3] == risks[0]);
+    /* What a small step of one log weight changes is what is carried back. */
+    ANSWERS(0, elisa_agent_rung_shares_back(ALL(logs), WIDTH, ALL(classes), ALL(sizes), 2, ALL(wanted), 0, ALL(back)));
+    moved = shares[0];
+    logs[2] += 1e-6;
+    ANSWERS(0, elisa_agent_rung_shares(other, ALL(logs), WIDTH, ALL(classes), ALL(sizes), 0, ALL(shares)));
+    REQUIRE(fabs((shares[0] - moved) / 1e-6 - back[2]) < 1e-5 && back[WIDTH] == 0);
+    ANSWERS(0, elisa_agent_rung_risks_back(ALL(logs), ALL(orders), WIDTH, ALL(classes), ALL(sizes), 2, wanted, 4, ALL(back)));
+    REQUIRE(back[2] < 0 && back[1] > 0);
+    elisa_agent_rung_close(plain);
+    elisa_agent_rung_close(fitted);
+    elisa_agent_rung_close(other);
+}
+
 int main(void) {
     in_one_call();
     parsed();
@@ -357,5 +399,6 @@ int main(void) {
     under_automata();
     chosen_by_evidence();
     read_as_terms();
+    calibrated();
     return 0;
 }

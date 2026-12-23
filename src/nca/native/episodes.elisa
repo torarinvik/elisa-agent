@@ -24,8 +24,8 @@ include "./learning/slot_witness.elisa.inc"
 include "./learning/queried_witness.elisa.inc"
 include "./learning/witness_rounds.elisa.inc"
 include "./learning/enumeration.elisa.inc"
-include "./searches/compositions_binding.elisa.inc"
-include "./learning/sameness.elisa.inc"
+include "./searches/python_compositions.elisa.inc"
+include "./searches/python_targets.elisa.inc"
 include "./learning/relevance/state.elisa.inc"
 include "./learning/relevance/replay.elisa.inc"
 
@@ -245,11 +245,6 @@ def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f
     raise EpisodeError.ResourceLimit if rank < 0
     rank
 
-# The samenesses between composed numbers that judgements pay for (SamenessSearch::search).
-def sameness_search(numbers: view[f64], width: i64, good: view[u8], need: view[f64], taken: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    raise EpisodeError.InvalidContract if width < 2 or not SamenessSearch::well_formed(numbers, width.usize(), good, need, taken)
-    SamenessSearch::search(numbers, width.usize(), good, need, taken)
-
 # Python admission only. Immutable tuples keep borrowed items alive across callbacks.
 extern PyTuple_Size(items: py::Object) -> isize
 extern PyTuple_GetItem(items: py::Object, index: isize) -> py::Object?
@@ -368,7 +363,6 @@ export pymodule episodes:
     fn pack_judgements
     fn encode_catalog_actions
     fn match_text_catalog_actions
-    fn sameness_search
     fn relevance_judge
     fn relevance_replay
     fn relevance_table_slots = RelevanceState::table_slots
@@ -437,6 +431,9 @@ export pymodule episodes:
     fn plan
     class CompositionSpace = CompositionSpace
     fn composition_space = Compositions::opened
+    fn alike_targets = PythonTargets::alike
+    fn search_targets = PythonTargets::search
+    fn composed_plan = PythonTargets::plan
     fn search_witnesses
     fn fit_witnesses
     fn enumerate_routes

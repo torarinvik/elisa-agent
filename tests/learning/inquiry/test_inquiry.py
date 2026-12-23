@@ -619,7 +619,9 @@ def test_indexed_session_retains_native_state_and_returns_owned_results() -> Non
     expected = replay_indexed_inquiry(rows, actions, good, ends, queries, asked, query_ends, **settings)
 
     with IndexedInquirySession(rows.shape[1], **settings) as learner:
+        # Counted outside the assertion, in which pytest holds the handle once more.
         holders = getrefcount(learner._handle)
+        assert holders <= 2
         with pytest.raises(TypeError):
             copy(learner)
         first = learner.step(rows[:9], actions[:9], good[:9], queries[:6], asked[:6])

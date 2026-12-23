@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import random
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from math import fsum, isclose, isfinite
@@ -18,7 +17,7 @@ from nca.evidence.verification import verified_bound
 from nca.objects import Ref, Store
 from nca.planner import Given, Plan
 from nca.router import sign_test
-from nca.runtime import BudgetExceeded, Invocation, Resolver, RiskLedger, UnresolvedRequest, execute
+from nca.runtime import BudgetExceeded, Resolver, RiskLedger, UnresolvedRequest, execute
 from nca.stats import clopper_pearson_upper, family_audit_alpha
 from nca.workspace import Workspace
 
@@ -76,15 +75,6 @@ def hotspots(ledgers: Sequence[RiskLedger]) -> list[tuple[Module, float]]:
         for module, _, report in ledger.entries:
             totals.setdefault(id(module), [module, 0.0])[1] += report
     return sorted(((m, t) for m, t in totals.values()), key=lambda entry: -entry[1])
-
-
-def sample_invocations(ledgers: Sequence[RiskLedger], rate: float, seed: int = 0,
-                       select: Callable[[Module], bool] | None = None) -> list[Invocation]:
-    if not 0.0 <= rate <= 1.0:
-        raise ValueError("the sampling rate must be a probability")
-    coins = random.Random(seed)
-    return [invocation for ledger in ledgers for invocation in ledger.invocations
-            if (select is None or select(invocation.expert)) and coins.random() < rate]
 
 
 def _charge(ledger: RiskLedger) -> float:

@@ -482,17 +482,13 @@ def acquire(incumbent: Module, train: Callable[[Sequence[Any], Sequence[Any]], M
 def sample_invocations(ledgers: Sequence[RiskLedger], rate: float, seed: int = 0,
                        select: Callable[[Module], bool] | None = None) -> list[Invocation]:
     """Keep each charged invocation of a selected expert in ``ledgers`` with
-    probability ``rate``, by coins independent of everything else: an
+    probability ``rate``, by coins that only ``seed``, a whole number below 2**64, decides: an
     in-situ audit sample (Theorem 38.1)."""
-    import random
-
     if not 0.0 <= rate <= 1.0:
         raise ValueError("the sampling rate must be a probability")
     chosen = [invocation for ledger in ledgers for invocation in ledger.invocations
               if select is None or select(invocation.expert)]
-    state = array("I", random.Random(seed).getstate()[1])
-    kept = native.required("judging").sampled_places(state, rate, len(chosen))
-    return [invocation for invocation, keep in zip(chosen, kept, strict=True) if keep]
+    return [chosen[place] for place in native.required("judging").sampled_places(seed, rate, len(chosen))]
 
 
 def audit_invocations(invocations: Sequence[Invocation], labels: Sequence[Any],

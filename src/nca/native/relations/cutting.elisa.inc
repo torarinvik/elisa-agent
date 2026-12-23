@@ -167,6 +167,14 @@ module Cuts:
         def next(cutting: mutable Cutting&) -> bool can[Memory.Allocate, Abort.Panic]:
             reorder(cutting) or choose(cutting)
 
+        # Writes the next cuts one after another, no more than `most`, and says how many there were. After the last cut it is 0.
+        def take(cutting: mutable Cutting&, most: i64, cuts: mutable view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            requires most >= 0 and cuts.len.i64() >= most * cutting.slots
+            for taken in 0..<most |cutting, cuts| -> most:
+                return taken if not next(cutting)
+                for place in 0..<cutting.slots |cuts|:
+                    cuts[taken * cutting.slots + place] <- slot(cutting, place)
+
         # The slot at a place of the cut in hand: the slots of each line in their order, and then those before the last.
         def slot(cutting: Cutting&, place: i64) -> i64 can[Abort.Panic]:
             return cutting.cut[place] if place >= cutting.lines * cutting.long

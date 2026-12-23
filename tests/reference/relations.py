@@ -1,12 +1,15 @@
-"""Continuing lines, joining names and cutting slots as they were in Python, to compare the native ways with."""
+"""Relations between slots as they were in Python, to compare the native ones with."""
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Iterator, Sequence
+from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from itertools import combinations, pairwise, permutations, product
+from math import log2
 from typing import Any
 
-from nca.learning.relations import STEPS, Way
+import numpy as np
+
+from nca.learning.relations import MELDS, STEPS, Probe, Way, bag, count, meld, order, same, share, step, turn, value
 
 
 def continued(line: Sequence[Any], ways: Sequence[Way] = (STEPS,), strides: int = 1) -> Any:
@@ -101,3 +104,305 @@ def cuts(slots: Sequence[Hashable], last: Hashable, long: int) -> Iterator[tuple
         for lines in parted([slot for slot in rest if slot not in spare]):
             for ordered in product(*(permutations(line) for line in lines)):
                 yield ordered, spare
+
+
+def pool(kinds: Mapping[Hashable, Sequence[Hashable]], ordered: Collection[Hashable] = ()) -> tuple[Probe, ...]:
+    """Whether each two slots of one kind hold the same value and, for an ordered kind, which holds the greater."""
+    pairs = [(kind, value(first), value(second)) for kind, slots in kinds.items()
+             for first, second in combinations(slots, 2)]
+    return (*(same(first, second) for _, first, second in pairs),
+            *(order(first, second) for kind, first, second in pairs if kind in ordered))
+
+
+def analogies(places: Mapping[Hashable, Sequence[int]], readings: Mapping[Hashable, Probe] | None = None,
+              ) -> tuple[Probe, ...]:
+    """Whether two pairs of slots that stand alike take the same step (§55.5).
+
+    ``places`` says where each slot of one kind stands. Two pairs stand alike
+    when the second slot of each lies the same way and as far from the first.
+    With ``readings`` the step is between what those probes read at the
+    slots, not between the slots' values.
+    """
+    alike: dict[tuple[int, ...], list[Probe]] = {}
+    for first, second in permutations(places, 2):
+        apart = tuple(there - here for here, there in zip(places[first], places[second], strict=True))
+        if apart > tuple(0 for _ in apart):
+            ends = (readings[first], readings[second]) if readings else (value(first), value(second))
+            alike.setdefault(apart, []).append(step(*ends))
+    return tuple(same(one, other) for steps in alike.values() for one, other in combinations(steps, 2))
+
+
+def sums(lines: Iterable[tuple[Hashable, Hashable, Hashable]]) -> tuple[Probe, ...]:
+    """Whether the step between the ends of a line of three slots is the value between them (§55.13).
+
+    For each line two probes: that the last is the first plus the middle, and that it is the first less the
+    middle. The values need a nothing as well as a unit, as counts have.
+    """
+    return tuple(same(step(value(near), value(far)), value(between))
+                 for first, between, last in lines for near, far in ((first, last), (last, first)))
+
+
+def excesses(lines: Iterable[tuple[Hashable, Hashable, Hashable]]) -> tuple[Probe, ...]:
+    """What the step between the ends of a line of three slots holds beyond the value between them (§55.15).
+
+    For each line two readings, taking the step from the first to the last and from the last to the first.
+    Two lines that keep one sum read the same wherever the values' nothing is put, which ``sums`` does not.
+    """
+    return tuple(step(value(between), step(value(near), value(far)))
+                 for first, between, last in lines for near, far in ((first, last), (last, first)))
+
+
+def agreeing(readings: Iterable[Sequence[Probe]]) -> tuple[Probe, ...]:
+    """Whether each two readings of one group are the same: that one line does as another does (§55.14).
+
+    A group holds the same reading taken on lines that stand alike, as a sum on each row.
+    """
+    return tuple(same(one, other) for group in readings for one, other in combinations(group, 2))
+
+
+def told(line: Sequence[Hashable], *, sets: bool = False, ring: int = 0) -> tuple[tuple[Probe, ...], ...]:
+    """What is read of one line of slots: readings a rule along the line could keep from line to line (§60).
+
+    Three groups, by how far a reading fixes the last slot (60.4): those that one value of it alone keeps, those
+    that fix how many it holds and not which, and those that do not turn on it. Of numbers, the first are the
+    step to the last, the step from the step before to that one and, in a line of three, what the step between
+    the ends holds beyond the one between, either way; the last are whether each two are the same, the earlier
+    steps and what the numbers hold between them. Of sets, the first are, in a line of three, whether the last
+    is made of the first two in each way, and whether the last two are turned as the two before them are on a
+    ring of ``ring`` places; the second are the first readings of how many each holds; the last are whether
+    each two are the same, what they hold between them, and the other readings of how many each holds.
+    """
+    held = [value(slot) for slot in line]
+
+    def numbers(read: Sequence[Probe]) -> tuple[tuple[Probe, ...], tuple[Probe, ...]]:
+        steps = [step(one, other) for one, other in pairwise(read)]
+        bends = [step(one, other) for one, other in pairwise(steps)]
+        beyond = ((step(read[1], step(read[0], read[2])), step(read[1], step(read[2], read[0])))
+                  if len(read) == 3 else ())
+        return ((steps[-1], *bends[-1:], *beyond),
+                (*(same(one, other) for one, other in combinations(read, 2)), *steps[:-1], *bends[:-1], bag(*read)))
+
+    if not sets:
+        fixing, loose = numbers(held)
+        return fixing, (), loose
+    turned = [turn(ring, one, other) for one, other in pairwise(held)] if ring else []
+    shared = [share(one, other) for one, other in pairwise(turned)]
+    many, loose = numbers([count(one) for one in held])
+    return ((*((same(meld(how, held[0], held[1]), held[2]) for how in MELDS) if len(held) == 3 else ()),
+             *shared[-1:]), many,
+            (*(same(one, other) for one, other in combinations(held, 2)), bag(*held), *shared[:-1], *loose))
+
+
+def kept(observation: Mapping[Hashable, Any], lines: Sequence[Sequence[Hashable]], *,
+         sets: bool = False, ring: int = 0) -> tuple[int, ...]:
+    """How many readings the lines before the last agree on and the last line keeps, group by group (§60).
+
+    The groups are those of ``told``: a completion that keeps more of an earlier group is ahead whatever it
+    keeps of the later ones (60.4). That the last is not made in some way, or not turned alike, does not turn on
+    it and is counted in the last group; what a line holds between its slots is counted as fixing the last one
+    where the last line's earlier slots hold all of it but one. A reading the earlier lines differ in, or that reads nothing of one
+    of them, says nothing of the last.
+    """
+    groups = list(zip(*(told(line, sets=sets, ring=ring) for line in lines), strict=True))
+    counts = [0] * len(groups)
+    for place, group in enumerate(groups):
+        for probes in zip(*group, strict=True):
+            held, *rest = (read(observation, probe) for probe in probes)
+            if held is None or any(other != held for other in rest):
+                continue
+            fixes = place
+            if probes[-1][0] == "bag":
+                before = read(observation, bag(*probes[-1][1:-1]))
+                if before is not None and before < held and len(held) - len(before) == 1:
+                    fixes = int(probes[-1][1][0] == "count")
+            counts[-1 if held is False else fixes] += 1
+    return tuple(counts)
+
+
+def melds(lines: Iterable[tuple[Hashable, Hashable, Hashable]]) -> tuple[Probe, ...]:
+    """Whether the last set of a line of three slots is made of the first two, in each way of ``MELDS`` (§55.19)."""
+    return tuple(same(meld(how, value(first), value(between)), value(last))
+                 for first, between, last in lines for how in MELDS)
+
+
+def turns(places: Mapping[Hashable, Sequence[int]], ring: int) -> tuple[Probe, ...]:
+    """Whether two pairs of slots that stand alike hold sets of places turned alike on a ring (§55.19).
+
+    Pairs stand alike as in ``analogies``. A set that a turn carries onto itself is carried onto another by
+    several turns, so two pairs are turned alike when some turn serves both.
+    """
+    alike: dict[tuple[int, ...], list[Probe]] = {}
+    for first, second in permutations(places, 2):
+        apart = tuple(there - here for here, there in zip(places[first], places[second], strict=True))
+        if apart > tuple(0 for _ in apart):
+            alike.setdefault(apart, []).append(turn(ring, value(first), value(second)))
+    return tuple(share(one, other) for found in alike.values() for one, other in combinations(found, 2))
+
+
+def _slots(probe: Probe) -> list[Hashable]:
+    if probe[0] == "value":
+        return [probe[1]]
+    return [slot for part in probe[1:] if isinstance(part, tuple) and part and isinstance(part[0], str)
+            for slot in _slots(part)]
+
+
+def _steps(probe: Probe) -> list[Probe]:
+    """The steps a probe is built from, itself among them. Until it moved here it took a ring or a way to meld for a probe."""
+    if probe[0] == "value":
+        return []
+    return [*([probe] if probe[0] == "step" else []),
+            *(found for part in probe[1:] if isinstance(part, tuple) and part and isinstance(part[0], str) for found in _steps(part))]
+
+
+def _moved(probe: Probe, slots: Mapping[Hashable, Hashable]) -> Probe:
+    if probe[0] == "value":
+        return value(slots[probe[1]])
+    return (probe[0], *(_moved(part, slots) if isinstance(part, tuple) and part and isinstance(part[0], str) else part
+                        for part in probe[1:]))
+
+
+def lifted(held: Iterable[Probe], places: Mapping[Hashable, Sequence[int]]) -> tuple[Probe, ...]:
+    """Probes one storey above those ``held``: analogies between the steps they are built from (§55.7).
+
+    Each step in a held probe is moved to every place where all its slots
+    stand, which gives one reading at each such place, and the analogies
+    between those readings are offered. Probes built alike on the same
+    slots are offered once.
+    """
+    at = {tuple(place): slot for slot, place in places.items()}
+    offered: dict[Probe, None] = {}
+    for found in dict.fromkeys(step for probe in held for step in _steps(probe)):
+        home = max(tuple(places[slot]) for slot in _slots(found))
+        readings: dict[Hashable, Probe] = {}
+        for slot, place in places.items():
+            moves = {tuple(places[one]): tuple(far - near + here for far, near, here in
+                                                zip(places[one], home, place, strict=True))
+                     for one in _slots(found)}
+            if all(there in at for there in moves.values()):
+                readings[slot] = _moved(found, {at[here]: at[there] for here, there in moves.items()})
+        offered.update(dict.fromkeys(analogies({slot: places[slot] for slot in readings}, readings)))
+    return tuple(offered)
+
+
+def read(observation: Mapping[Hashable, Any], probe: Probe) -> Hashable:
+    """One probe's reading of an observation."""
+    if probe[0] == "value":
+        return observation.get(probe[1])
+    if probe[0] in ("count", "bag"):
+        held = [read(observation, part) for part in probe[1:]]
+        if any(one is None for one in held):
+            return None
+        return len(held[0]) if probe[0] == "count" else frozenset(held)
+    first: Any = read(observation, probe[-2])
+    second: Any = read(observation, probe[-1])
+    if first is None or second is None:
+        return None
+    if probe[0] == "meld":
+        only, alone, both = probe[1]
+        return frozenset((second - first if only else frozenset()) | (first - second if alone else frozenset())
+                         | (first & second if both else frozenset()))
+    if probe[0] == "turn":
+        return frozenset(by for by in range(probe[1]) if {(place + by) % probe[1] for place in first} == second)
+    if probe[0] == "share":
+        return bool(first & second)
+    if probe[0] == "same":
+        return bool(first == second)
+    if probe[0] == "order":
+        return int(second > first) - int(second < first)
+    return second - first
+
+
+def _size(probe: Probe) -> int:
+    return len(_slots(probe))
+
+
+def found(situations: Sequence[Mapping[Hashable, Any]], verdicts: Sequence[bool], slots: Sequence[Hashable], *,
+          margin: float = 2.0, most: int = 40, deep: bool = True) -> tuple[Probe, ...]:
+    """Relations composed over ``slots`` that the judgements pay for (§59).
+
+    The numbers composed are each value, the step between two values and, with ``deep``, the step from a value
+    to such a step; a relation is whether two of them are the same. The judgements are divided by the relation
+    that tells most of their verdicts beyond what its name costs among the relations of its size, the logarithm
+    of the judgements and ``margin`` bits; the classes it leaves are divided likewise. At most ``most`` are
+    taken. A value that is no number reads as nothing. The work grows with the square of the numbers composed:
+    with ``deep``, with the sixth power of the slots.
+    """
+    held = np.array([[situation.get(slot) if isinstance(situation.get(slot), int | float)
+                      and not isinstance(situation.get(slot), bool) else np.nan for slot in slots]
+                     for situation in situations], dtype=float).reshape(len(situations), len(slots))
+    good = np.asarray(verdicts, dtype=bool)
+    names: list[Probe] = [value(slot) for slot in slots]
+    columns = [held[:, place] for place in range(len(slots))]
+    for one, other in permutations(range(len(slots)), 2):
+        names.append(step(value(slots[one]), value(slots[other])))
+        columns.append(held[:, other] - held[:, one])
+    for place in range(len(slots)) if deep else ():
+        for between in range(len(slots), len(slots) ** 2):
+            if slots[place] not in _slots(names[between]):
+                names.append(step(value(slots[place]), names[between]))
+                columns.append(columns[between] - held[:, place])
+    if len(names) < 2 or not len(good):
+        return ()
+    numbers = np.array(columns).T
+    sizes = np.array([_size(name) for name in names])
+    together = sizes[:, None] + sizes[None, :]
+    upper = np.triu(np.ones(together.shape, dtype=bool), 1)
+    need = np.log2(np.maximum(np.bincount(together[upper]), 1))[together] + log2(len(good)) + margin
+    return tuple(same(names[one], names[other]) for one, other in sameness_pairs(numbers, good, need, most))
+
+
+def moved(probes: Iterable[Probe], moves: Iterable[Mapping[Hashable, Hashable]]) -> tuple[Probe, ...]:
+    """Each probe at every place the moves take it to, each once (§59.4).
+
+    A move gives, for each slot, the slot that stands as it does. A sameness and the same sameness written the
+    other way round are one.
+    """
+    offered: dict[Hashable, Probe] = {}
+    moves = list(moves)
+    for probe in probes:
+        for move in moves:
+            image = _moved(probe, move)
+            name = frozenset(image[1:]) if image[0] == "same" else image
+            offered.setdefault(name, image)
+    return tuple(offered.values())
+
+
+def _bits(good: np.ndarray, bad: np.ndarray, share: float) -> np.ndarray:
+    held = good + bad
+    lean = np.divide(good, held, out=np.full(held.shape, share), where=held > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        bits = (np.where(lean > 0, lean * np.log2(lean / share), 0.0)
+                + np.where(lean < 1, (1 - lean) * np.log2((1 - lean) / (1 - share)), 0.0))
+    return held * bits
+
+
+def sameness_pairs(numbers: np.ndarray, good: np.ndarray, need: np.ndarray, most: int) -> list[tuple[int, int]]:
+    """The pairs of numbers whose sameness the judgements pay for beyond their need, at most ``most``."""
+    read_, width = ~np.isnan(numbers), numbers.shape[1]
+    upper = np.triu(np.ones((width, width), dtype=bool), 1)
+    taken: list[tuple[int, int]] = []
+    waiting = [np.ones(len(good), dtype=bool)]
+    while waiting and len(taken) < most:
+        live = waiting.pop(0)
+        verdict = good[live]
+        if verdict.all() or not verdict.any():
+            continue
+        share, here, there = float(verdict.mean()), numbers[live], read_[live]
+        yes, no = verdict.astype(float), (~verdict).astype(float)
+        told = np.empty((width, width))
+        for one in range(width):
+            both = there[:, [one]] & there
+            same_ = (here[:, [one]] == here) & both
+            other = both & ~same_
+            told[one] = (_bits(yes @ same_, no @ same_, share) + _bits(yes @ other, no @ other, share)
+                         + _bits(yes @ ~both, no @ ~both, share))
+        told = np.where(upper, told - need, -np.inf)
+        one, other = np.unravel_index(int(told.argmax()), told.shape)
+        if told[one, other] <= 0:
+            continue
+        if (int(one), int(other)) not in taken:
+            taken.append((int(one), int(other)))
+        both = read_[:, one] & read_[:, other]
+        alike = (numbers[:, one] == numbers[:, other]) & both
+        waiting += [live & alike, live & both & ~alike, live & ~both]
+    return taken

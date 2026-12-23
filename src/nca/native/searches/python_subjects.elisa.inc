@@ -8,7 +8,6 @@ include "../credit/calls.elisa.inc"
 extern PyObject_RichCompareBool(left: py::Object, right: py::Object, operation: i32) -> i32
 extern PyErr_ExceptionMatches(kind: py::Object) -> i32
 extern PyErr_Clear() -> void
-extern PyList_SetSlice(value: py::Object, low: isize, high: isize, items: uintptr) -> i32
 
 # What the tuple of a caller holds whose hypotheses are to agree with observations.
 const enum AgreeingHeld of i64:
@@ -122,8 +121,7 @@ module PythonSubjects:
             try number_among((try held(caller, AgreeingHeld.Answers.i64())), given)
 
         def forget_answers(caller: py::Object) -> void error[NumberingError]:
-            answers: py::Object = try held(caller, AgreeingHeld.Answers.i64())
-            raise NumberingError.Raised if PyList_SetSlice(answers, 0, PyList_Size(answers), 0) != 0
+            try PythonCalls::shorten((try held(caller, AgreeingHeld.Answers.i64())), 0)
 
         # The number of an answer's key.
         def key_number(key: py::Object, answer: py::Object, numbers: py::Object) -> i64 error[NumberingError]:

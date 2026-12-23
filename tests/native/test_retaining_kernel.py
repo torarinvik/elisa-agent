@@ -11,8 +11,8 @@ from nca import native
 from nca.evidence import reference as weighing
 from nca.retention import reference
 
-kernel, stats, pages = (native.load(name) for name in ("retaining", "stats", "indexed_pages"))
-pytestmark = pytest.mark.skipif(None in (kernel, stats, pages), reason="the retention kernels are not built")
+kernel, stats = (native.load(name) for name in ("retaining", "stats"))
+pytestmark = pytest.mark.skipif(None in (kernel, stats), reason="the retention kernels are not built")
 SEEDS = range(30)
 
 
@@ -81,23 +81,6 @@ def test_readiness_and_reasons_agree(seed: int) -> None:
                 functions.settle_cases(cases, key)
                 functions.settle_due(due, key)
         assert told[0] == told[1]
-
-
-@pytest.mark.parametrize("seed", SEEDS)
-def test_refusals_are_forgotten_alike(seed: int) -> None:
-    draw = random.Random(seed)
-    most = draw.choice([1, 3, 10])
-    held = [(functions, functions.open_refusals(most)) for functions in (pages, reference)]
-    for step in range(300):
-        key, choice = draw.randbytes(draw.randrange(2)) + bytes([draw.randrange(4)]), draw.random()
-        told = []
-        for functions, kept in held:
-            if choice < 0.5:
-                functions.note_refusal(kept, key, b"record %d" % step)
-            told.append([functions.use_refusal(kept, key) if choice > 0.8 else None,
-                         functions.drop_refusal(kept, key) if 0.7 < choice < 0.8 else None,
-                         bytes(functions.refusal_record(kept, key)), [bytes(name) for name in functions.refusal_keys(kept)]])
-        assert told[0] == told[1] and len(told[0][3]) <= most
 
 
 @pytest.mark.parametrize("seed", SEEDS)
