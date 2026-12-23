@@ -527,6 +527,4 @@ def _banded_passes(log_probs: np.ndarray, alphabet: Sequence[int], centre: Seque
 from nca.decoding.cursors import (
     Split as Split,
     CertifiedSplit as CertifiedSplit,
-    CertifiedSplitReference as CertifiedSplitReference,
-    SplitReference as SplitReference,
 )

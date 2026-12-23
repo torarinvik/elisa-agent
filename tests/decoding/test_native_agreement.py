@@ -6,6 +6,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+from cursor_reference import CertifiedSplitReference, SplitReference
 import numpy as np
 import pytest
 
@@ -130,8 +131,8 @@ def test_cursors_agree_at_every_step(seed: int) -> None:
     for alphabet in ALPHABETS[:5]:
         length, width = int(rng.integers(1, 12)), len(alphabet)
         rows = drawn_probabilities(rng, length, width)
-        cursors = decoding.Split(rows, alphabet), decoding.SplitReference(rows, alphabet)
-        bands = decoding.CertifiedSplit(rows, alphabet, 1e-3), decoding.CertifiedSplitReference(rows, alphabet, 1e-3)
+        cursors = decoding.Split(rows, alphabet), SplitReference(rows, alphabet)
+        bands = decoding.CertifiedSplit(rows, alphabet, 1e-3), CertifiedSplitReference(rows, alphabet, 1e-3)
         assert type(cursors[0]) is decoding.Split and type(bands[0]) is decoding.CertifiedSplit
         for _ in range(8):
             k, row = int(rng.integers(length)), drawn_probabilities(rng, 1, width)[0]

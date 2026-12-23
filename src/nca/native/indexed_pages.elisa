@@ -2,6 +2,7 @@ include "./storage/directory.elisa.inc"
 include "./storage/channel_writes.elisa.inc"
 include "./storage/channel_points.elisa.inc"
 include "./storage/records.elisa.inc"
+include "./storage/python_records.elisa.inc"
 include "./storage/columns.elisa.inc"
 include "./retention/refusal_history.elisa.inc"
 include "./retention/indexed_graph_replay_binding.elisa.inc"
@@ -156,9 +157,19 @@ def lookup_text_payloads(path: cstr, name: view[u8], references: darray[sview], 
 def lookup_columns(path: cstr, name: view[u8], references: darray[sview], left: PayloadWindow, right: PayloadWindow, left_ends: mutable view[i64], right_ends: mutable view[i64], budget: usize, payload_bytes: usize) -> PayloadColumns error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::lookup_columns(path, name, references[:], left, right, left_ends, right_ends, budget, payload_bytes) can Global{Read,Write}
 
+# Records that a Python caller gave, which borrow from the objects in the list that they were read with.
+struct KeptMemories:
+    memory: owned region
+    inputs: darray[RecordInput] @memory
+
+# Read a tuple of records. What it returns is good for as long as the list HELD.
+def read_memories(records: py::Object, held: py::Object) -> KeptMemories error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    region memory(4096)
+    KeptMemories{memory: move memory, inputs: try PythonRecords::read_all(records, held)}
+
 @python_release_gil
-def bind_records(values: darray[RecordValue], payload_bytes: usize) -> EncodedRecords error[RootError] can[Abort.Panic, Memory.Allocate]:
-    try IndexedPages::bind_records(&values, payload_bytes)
+def bind_records(given: KeptMemories&, payload_bytes: usize) -> EncodedRecords error[RootError] can[Abort.Panic, Memory.Allocate]:
+    try IndexedPages::bind_records(&given.inputs, payload_bytes)
 
 @python_release_gil
 def append_bound_records(path: cstr, name: view[u8], transaction: u64, ends: view[u64], references: view[u8], payload: view[u8], budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -170,8 +181,8 @@ struct RecordReceipts:
     references: darray[darray[u8]]
 
 @python_release_gil
-def append_record_columns(path: cstr, name: view[u8], transaction: u64, values: darray[RecordInput], budget: usize, payload_bytes: usize) -> RecordReceipts error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    rows: darray[RecordAppend] = try IndexedPages::append_inputs(path, name, transaction, &values, budget, payload_bytes)
+def append_record_columns(path: cstr, name: view[u8], transaction: u64, given: KeptMemories&, budget: usize, payload_bytes: usize) -> RecordReceipts error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    rows: darray[RecordAppend] = try IndexedPages::append_inputs(path, name, transaction, &given.inputs, budget, payload_bytes)
     RecordReceipts{positions: [row.position for row in rows], references: [row.reference for row in rows]}
 
 @python_release_gil
@@ -194,17 +205,23 @@ def evict_records_into(path: cstr, name: view[u8], transaction: u64, requests: d
 def evict_records(path: cstr, name: view[u8], transaction: u64, requests: darray[EvictionRequest], needed: u64, forced: bool, budget: usize, payload_bytes: usize) -> darray[u64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::evict_records(path, name, transaction, &requests, needed, forced, budget, payload_bytes)
 
+struct ReplacementReceipts:
+    released: darray[u64]
+    positions: darray[u64]
+    references: darray[darray[u8]]
+
+# Remove the record that each of PREVIOUS names and admit the one given in its place, up to the first that is missing.
 @python_release_gil
-def replace_records(path: cstr, name: view[u8], transaction: u64, requests: darray[RecordReplacement], budget: usize, payload_bytes: usize) -> darray[RecordReplacementResult] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::replace_records(path, name, transaction, &requests, budget, payload_bytes)
+def replace_records(path: cstr, name: view[u8], transaction: u64, previous: darray[sview], given: KeptMemories&, budget: usize, payload_bytes: usize) -> ReplacementReceipts error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    raise RootError.Conflict if given.inputs.count != previous.count
+    rows: darray[RecordReplacementResult] =
+        requests: darray[RecordReplacement] = [RecordReplacement{previous: previous[place][:], value: value} for place, value in given.inputs.enumerate()]
+        try IndexedPages::replace_records(path, name, transaction, &requests, budget, payload_bytes)
+    ReplacementReceipts{released: [row.released for row in rows], positions: [row.position for row in rows], references: [row.reference for row in rows]}
 
 @python_release_gil
 def remove_record(path: cstr, name: view[u8], reference: view[u8], transaction: u64, budget: usize, payload_bytes: usize) -> u64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::remove_record(path, name, reference, transaction, budget, payload_bytes)
-
-@python_release_gil
-def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordValue, budget: usize, payload_bytes: usize) -> RecordAppend error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    try IndexedPages::append_record(path, name, transaction, &value, budget, payload_bytes)
 
 struct KeptHistory:
     memory: owned region
@@ -261,6 +278,8 @@ export pymodule indexed_pages:
     fn keep_libraries
     fn replay_indexed_graphs
     fn admit_indexed_graph
+    class GivenRecords = KeptMemories
+    fn read_memories
     fn bind_records
     fn append_bound_records
     fn append_record_columns
@@ -271,7 +290,6 @@ export pymodule indexed_pages:
     fn evict_records
     fn replace_records
     fn remove_record
-    fn append_record
     fn lookup_records
     fn lookup_payloads
     fn lookup_text_records
