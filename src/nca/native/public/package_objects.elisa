@@ -1,0 +1,414 @@
+"""
+The immutable objects that packages are made of (THEORY §28, §29), for programs written in Elisa: an expert, a composite, a
+claim about another object, and a type constructor.
+
+`PackageObjects::written` gives an object's canonical encoding, and the SHA-256 digest of that is its reference: `sha256:`
+and 64 small hexadecimal digits. Objects name one another by reference. An object that a reader would refuse is not written.
+Counts are numbers as they are spelled, so that an object read and written again keeps its reference: 1 is not 1.0.
+"""
+include "../abi/manifest.elisa"
+include "./canonical_values.elisa"
+
+# A number as it is spelled.
+enum ObjectNumber:
+    Whole(number: i64)
+    # A whole number that 64 bits do not hold: its decimal digits, after a minus where it is negative.
+    Long(digits: sview)
+    Real(number: f64)
+
+# The calls that a slot gets in one invocation: a fixed count and a count per element (THEORY §20.3).
+struct ObjectCalls:
+    fixed: ObjectNumber
+    per_element: ObjectNumber
+
+struct ObjectContract:
+    signature: ManifestContract
+    # For the first of the slots, in order, the places among each one's inputs that its answer depends on.
+    relevant: darray[darray[i64]]
+
+struct ObjectCosts:
+    cost: ObjectNumber
+    calls: darray[ObjectCalls]
+    # Null where they are not declared.
+    expected: darray[ObjectCalls]?
+
+struct ObjectWitness:
+    name: sview
+    asks_queries: bool
+
+struct ObjectManifest:
+    identity: sview
+    version: sview
+    contract: ObjectContract
+    costs: ObjectCosts
+    # What an invocation may do besides answering, in any order (THEORY §28.5), or null where that is left open.
+    effects: darray[sview]?
+    witness: ObjectWitness?
+
+struct ExpertObject:
+    manifest: ObjectManifest
+    # The name of what makes the expert, and the object that it is given.
+    entry: sview
+    arguments: CanonicalValue
+    # The reference of the bytes that the implementation loads.
+    weights: sview?
+    # How many bytes the expert takes in memory.
+    size: i64
+    # What the expert may call, in order.
+    dependencies: darray[sview]
+    # Whether it keeps the account of its own risks.
+    accounts_inside: bool
+
+struct CompositeObject:
+    name: sview
+    version: sview
+    members: darray[sview]
+    # The slots that its surroundings fill.
+    requires: darray[ManifestSlot]
+    # The contracts that it offers, or null where it offers its members themselves.
+    exports: darray[ObjectContract]?
+    effects: darray[sview]?
+
+struct ClaimObject:
+    subject: sview
+    kind: sview
+    # What it says, an object.
+    claim: CanonicalValue
+    issuer: sview
+    signature: sview?
+
+struct ConstructorObject:
+    name: sview
+    version: sview
+    arity: i64
+    meaning: sview
+    refines: darray[sview]
+
+enum PackageObject:
+    Expert(expert: ExpertObject)
+    Composite(composite: CompositeObject)
+    Claim(claim: ClaimObject)
+    Constructor(constructor: ConstructorObject)
+
+error PackageObjectError:
+    # A number is not finite, a text is not UTF-8, two arguments have one name, or bytes are not a canonical encoding.
+    Spelling
+    # A field is missing, unknown or wrong: a type or a reference is not in its form, a count is negative, an argument
+    # has the name that is kept for dependencies.
+    Fields
+
+module PackageObjects:
+    public:
+        # The canonical encoding of an object.
+        def written(object: PackageObject) -> darray[u8] error[PackageObjectError] can[Abort.Panic, Memory.Allocate]:
+            bytes: mutable darray[u8] = [123]
+            _ = |bytes|
+                match object:
+                    PackageObject.Expert(expert): add_expert(expert, &bytes)
+                    PackageObject.Composite(composite): add_composite(composite, &bytes)
+                    PackageObject.Claim(claim): add_claim(claim, &bytes)
+                    PackageObject.Constructor(constructor): add_constructor(constructor, &bytes)
+                bytes.push(125)
+                try checked(bytes[:])
+            bytes
+
+        # The object whose canonical encoding is `bytes`, which it may borrow from.
+        def read[@owner](bytes: view[u8]) -> PackageObject @owner error[PackageObjectError] can[Abort.Panic, Memory.Allocate]:
+            object: ArtifactObject = try checked(bytes)
+            match object.kind:
+                ObjectKind.Expert: PackageObject.Expert(expert_in(&object.document))
+                ObjectKind.Composite: PackageObject.Composite(composite_in(&object.document))
+                ObjectKind.Claim: PackageObject.Claim(claim_in(&object.document))
+                ObjectKind.Constructor: PackageObject.Constructor(constructor_in(&object.document))
+
+        # The reference of the object whose encoding is `bytes`.
+        def reference(bytes: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            for byte in Sha256::digest(bytes)[:] |reference: mutable darray[u8] = "sha256:"[:].clone()| -> reference:
+                reference.push(CanonicalJson::hexadecimal(byte / 16))
+                reference.push(CanonicalJson::hexadecimal(byte % 16))
+
+        # The type that a constructor with this reference builds from `arguments`, which are types in canonical form.
+        def type_of(reference: sview, arguments: view[sview]) -> darray[u8] can[Memory.Allocate]:
+            for place, argument in arguments.enumerate() |name: mutable darray[u8] = reference[:].clone()| -> (name.push(TypeBytes::Close) if arguments.len > 0 else name):
+                name.push(TypeBytes::Open if place == 0 else TypeBytes::Comma)
+                name.extend(argument[:])
+
+        # The manifest of an expert that an expert library describes. A library says nothing of relevant inputs or a witness.
+        def described(library: ExpertManifest) -> ObjectManifest can[Memory.Allocate]:
+            costs: ObjectCosts = ObjectCosts{cost: ObjectNumber.Real(library.costs.cost), calls: counted(library.costs.calls), expected: (counted(expected) if library.costs.expected is expected else null)}
+            ObjectManifest{identity: library.identity, version: library.version, contract: ObjectContract{signature: library.contract, relevant: []}, costs: costs, effects: library.effects, witness: null}
+
+    private:
+        def checked(bytes: view[u8]) -> ArtifactObject error[PackageObjectError] can[Abort.Panic, Memory.Allocate]:
+            catch ArtifactObjects::read(bytes):
+                object: object
+                error reason:
+                    raise PackageObjectError.Spelling if reason == ObjectError.NotCanonical
+                    raise PackageObjectError.Fields
+
+        def counted(calls: darray[ManifestCalls]) -> darray[ObjectCalls] can[Memory.Allocate]:
+            [ObjectCalls{fixed: ObjectNumber.Real(call.fixed), per_element: ObjectNumber.Real(call.per_element)} for call in calls]
+
+        # Writing: the fields of an object are added in ascending order of their names.
+        def add_text(name: sview, text: sview, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            CanonicalJson::add_key(name, bytes)
+            CanonicalJson::add_quoted(text[:], bytes)
+
+        def add_optional_text(name: sview, text: sview?, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            if text is present:
+                add_text(name, present, bytes)
+            else:
+                add_raw(name, "null"[:], bytes)
+
+        # Adds a field whose value is spelled already.
+        def add_raw(name: sview, spelling: view[u8], bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            CanonicalJson::add_key(name, bytes)
+            bytes.extend(spelling)
+
+        def add_whole(name: sview, number: i64, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            CanonicalJson::add_key(name, bytes)
+            CanonicalJson::add_whole(number, bytes)
+
+        # A number that is not finite adds nothing, which is then refused as no spelling.
+        def add_number(number: ObjectNumber, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            match number:
+                ObjectNumber.Whole(whole): CanonicalJson::add_whole(whole, bytes)
+                ObjectNumber.Long(digits): bytes.extend(digits[:])
+                ObjectNumber.Real(real): bytes.extend(CanonicalJson::shortest(real)[:])
+
+        def add_texts(texts: darray[sview], bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            bytes.push(91)
+            for place, text in texts.enumerate() |bytes|:
+                bytes.push(44) if place > 0
+                CanonicalJson::add_quoted(text[:], bytes)
+            bytes.push(93)
+
+        # Effects in ascending order, each once.
+        def add_effects(effects: darray[sview]?, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            CanonicalJson::add_key("effects", bytes)
+            if effects is declared:
+                ordered: mutable darray[sview] = [effect for effect in declared]
+                sort[sview](ordered, earlier)
+                distinct: darray[sview] = [effect for place, effect in ordered.enumerate() if place == 0 or ordered[place - 1] != effect]
+                add_texts(distinct, bytes)
+            else:
+                bytes.extend("null"[:])
+
+        def earlier(left: sview, right: sview) -> bool can[Abort.Panic]:
+            CanonicalJson::before(left[:], right[:])
+
+        def add_calls(name: sview, calls: darray[ObjectCalls]?, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            CanonicalJson::add_key(name, bytes)
+            if calls is declared:
+                bytes.push(91)
+                for place, call in declared.enumerate() |bytes|:
+                    bytes.extend(",["[:] if place > 0 else "["[:])
+                    add_number(call.fixed, bytes)
+                    bytes.push(44)
+                    add_number(call.per_element, bytes)
+                    bytes.push(93)
+                bytes.push(93)
+            else:
+                bytes.extend("null"[:])
+
+        def add_slots(name: sview, slots: darray[ManifestSlot], bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            CanonicalJson::add_key(name, bytes)
+            bytes.push(91)
+            for place, slot in slots.enumerate() |bytes|:
+                bytes.extend(",["[:] if place > 0 else "["[:])
+                add_texts(slot.inputs, bytes)
+                bytes.push(44)
+                CanonicalJson::add_quoted(slot.output[:], bytes)
+                bytes.push(93)
+            bytes.push(93)
+
+        def add_relevant(relevant: darray[darray[i64]], bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            CanonicalJson::add_key("relevant", bytes)
+            bytes.push(91)
+            for slot, places in relevant.enumerate() |bytes|:
+                bytes.extend(",["[:] if slot > 0 else "["[:])
+                for turn, place in places.enumerate() |bytes|:
+                    bytes.push(44) if turn > 0
+                    CanonicalJson::add_whole(place, bytes)
+                bytes.push(93)
+            bytes.push(93)
+
+        def add_contract(contract: ObjectContract, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            bytes.push(123)
+            CanonicalJson::add_key("inputs", bytes)
+            add_texts(contract.signature.inputs, bytes)
+            add_text("output", contract.signature.output, bytes)
+            add_relevant(contract.relevant, bytes)
+            add_slots("slots", contract.signature.slots, bytes)
+            bytes.push(125)
+
+        def add_manifest(manifest: ObjectManifest, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            CanonicalJson::add_key("manifest", bytes)
+            bytes.push(123)
+            add_calls("calls", manifest.costs.calls, bytes)
+            CanonicalJson::add_key("contract", bytes)
+            add_contract(manifest.contract, bytes)
+            CanonicalJson::add_key("cost", bytes)
+            add_number(manifest.costs.cost, bytes)
+            add_effects(manifest.effects, bytes)
+            add_calls("expected_calls", manifest.costs.expected, bytes)
+            add_text("module_id", manifest.identity, bytes)
+            add_text("version", manifest.version, bytes)
+            # A witness is written only where there is one, and that it asks queries only where it does.
+            if manifest.witness is witness:
+                add_text("witness", witness.name, bytes)
+                add_raw("witness_queries", "true"[:], bytes) if witness.asks_queries
+            bytes.push(125)
+
+        def add_expert(expert: ExpertObject, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            add_raw("accounts_inside", "true"[:], bytes) if expert.accounts_inside
+            add_raw("arguments", expert.arguments.spelling[:], bytes)
+            if expert.dependencies.count > 0:
+                CanonicalJson::add_key("dependencies", bytes)
+                add_texts(expert.dependencies, bytes)
+            add_text("entry", expert.entry, bytes)
+            add_text("kind", "primitive", bytes)
+            add_manifest(expert.manifest, bytes)
+            add_whole("size", expert.size, bytes)
+            add_optional_text("weights", expert.weights, bytes)
+
+        def add_exports(exports: darray[ObjectContract]?, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            CanonicalJson::add_key("exports", bytes)
+            if exports is offered:
+                bytes.push(91)
+                for place, contract in offered.enumerate() |bytes|:
+                    bytes.push(44) if place > 0
+                    add_contract(contract, bytes)
+                bytes.push(93)
+            else:
+                bytes.extend("null"[:])
+
+        def add_composite(composite: CompositeObject, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            add_effects(composite.effects, bytes)
+            add_exports(composite.exports, bytes)
+            add_text("kind", "composite", bytes)
+            CanonicalJson::add_key("members", bytes)
+            add_texts(composite.members, bytes)
+            add_text("name", composite.name, bytes)
+            add_slots("requires", composite.requires, bytes)
+            add_text("version", composite.version, bytes)
+
+        def add_claim(claim: ClaimObject, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            add_raw("claim", claim.claim.spelling[:], bytes)
+            add_text("claim_kind", claim.kind, bytes)
+            add_text("issuer", claim.issuer, bytes)
+            add_text("kind", "attestation", bytes)
+            if claim.signature is signature:
+                add_text("signature", signature, bytes)
+            add_text("subject", claim.subject, bytes)
+
+        def add_constructor(constructor: ConstructorObject, bytes: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            add_whole("arity", constructor.arity, bytes)
+            add_text("kind", "constructor", bytes)
+            add_text("meaning", constructor.meaning, bytes)
+            add_text("name", constructor.name, bytes)
+            CanonicalJson::add_key("refines", bytes)
+            add_texts(constructor.refines, bytes)
+            add_text("version", constructor.version, bytes)
+
+        # Reading, from a document that `ArtifactObjects` has checked: every field that is asked for is there.
+        def place_of(document: JsonDocument&, holder: usize, name: sview) -> usize can[Abort.Panic]:
+            get CanonicalJson::member(document, holder, name) else panic("a checked object has all its fields")
+
+        def is_nothing(document: JsonDocument&, place: usize) -> bool can[Abort.Panic]:
+            document.nodes[place].shape == JsonShape.Null
+
+        # A text without its escapes, which has to live where the object does that it is for.
+        def text_at[@owner](document: JsonDocument&, place: usize) -> sview @owner can[Abort.Panic, Memory.Allocate]:
+            bytes: darray[u8] @owner = CanonicalJson::text(document, place)
+            bytes[:].sview()
+
+        def text_in[@owner](document: JsonDocument&, holder: usize, name: sview) -> sview @owner can[Abort.Panic, Memory.Allocate]:
+            text_at(document, place_of(document, holder, name))
+
+        def texts_at[@owner](document: JsonDocument&, place: usize) -> darray[sview] @owner can[Abort.Panic, Memory.Allocate]:
+            [text_at(document, one) for one in CanonicalJson::held(document, place)]
+
+        def spelling_at(document: JsonDocument&, place: usize) -> view[u8] can[Abort.Panic]:
+            document.bytes[document.nodes[place].start:document.nodes[place].end]
+
+        def value_in(document: JsonDocument&, name: sview) -> CanonicalValue can[Abort.Panic, Memory.Allocate]:
+            CanonicalValue{spelling: spelling_at(document, place_of(document, 0, name)).clone()}
+
+        def number_at(document: JsonDocument&, place: usize) -> ObjectNumber can[Abort.Panic, Memory.Allocate]:
+            return ObjectNumber.Real(CanonicalJson::number(document, place)) if document.nodes[place].shape == JsonShape.Real
+            digits: sview = spelling_at(document, place).sview()
+            if CanonicalJson::small(digits) is small:
+                ObjectNumber.Whole(small)
+            else:
+                ObjectNumber.Long(digits)
+
+        # A whole number, or the largest there is where it is larger.
+        def whole_at(document: JsonDocument&, place: usize) -> i64 can[Abort.Panic]:
+            get CanonicalJson::small(spelling_at(document, place).sview()) else 9223372036854775807
+
+        def effects_in[@owner](document: JsonDocument&, holder: usize) -> darray[sview]? @owner can[Abort.Panic, Memory.Allocate]:
+            place: usize = place_of(document, holder, "effects")
+            return null if is_nothing(document, place)
+            texts_at(document, place)
+
+        def slot_at[@owner](document: JsonDocument&, parts: darray[usize]) -> ManifestSlot @owner can[Abort.Panic, Memory.Allocate]:
+            ManifestSlot{inputs: texts_at(document, parts[0]), output: text_at(document, parts[1])}
+
+        def slots_in[@owner](document: JsonDocument&, holder: usize, name: sview) -> darray[ManifestSlot] @owner can[Abort.Panic, Memory.Allocate]:
+            [slot_at(document, CanonicalJson::held(document, one)) for one in CanonicalJson::held(document, place_of(document, holder, name))]
+
+        def contract_at[@owner](document: JsonDocument&, place: usize) -> ObjectContract @owner can[Abort.Panic, Memory.Allocate]:
+            signature: ManifestContract = ManifestContract{inputs: texts_at(document, place_of(document, place, "inputs")), output: text_in(document, place, "output"), slots: slots_in(document, place, "slots")}
+            relevant: darray[darray[i64]] = [[whole_at(document, one) for one in CanonicalJson::held(document, places)] for places in CanonicalJson::held(document, place_of(document, place, "relevant"))]
+            ObjectContract{signature: signature, relevant: relevant}
+
+        def call_at(document: JsonDocument&, parts: darray[usize]) -> ObjectCalls can[Abort.Panic, Memory.Allocate]:
+            ObjectCalls{fixed: number_at(document, parts[0]), per_element: number_at(document, parts[1])}
+
+        def calls_in(document: JsonDocument&, holder: usize, name: sview) -> darray[ObjectCalls]? can[Abort.Panic, Memory.Allocate]:
+            place: usize = place_of(document, holder, name)
+            return null if is_nothing(document, place)
+            [call_at(document, CanonicalJson::held(document, one)) for one in CanonicalJson::held(document, place)]
+
+        def witness_in[@owner](document: JsonDocument&, holder: usize) -> ObjectWitness? @owner can[Abort.Panic, Memory.Allocate]:
+            place: usize = get CanonicalJson::member(document, holder, "witness") else return null
+            ObjectWitness{name: text_at(document, place), asks_queries: CanonicalJson::member(document, holder, "witness_queries") is not null}
+
+        def manifest_at[@owner](document: JsonDocument&, place: usize) -> ObjectManifest @owner can[Abort.Panic, Memory.Allocate]:
+            costs: ObjectCosts = ObjectCosts{cost: number_at(document, place_of(document, place, "cost")), calls: get calls_in(document, place, "calls") else [], expected: calls_in(document, place, "expected_calls")}
+            ObjectManifest{
+                identity: text_in(document, place, "module_id"), version: text_in(document, place, "version"), contract: contract_at(document, place_of(document, place, "contract")),
+                costs: costs, effects: effects_in(document, place), witness: witness_in(document, place)
+            }
+
+        def expert_in[@owner](document: JsonDocument&) -> ExpertObject @owner can[Abort.Panic, Memory.Allocate]:
+            weights: usize = place_of(document, 0, "weights")
+            listed: usize? = CanonicalJson::member(document, 0, "dependencies")
+            ExpertObject{
+                manifest: manifest_at(document, place_of(document, 0, "manifest")), entry: text_in(document, 0, "entry"), arguments: value_in(document, "arguments"),
+                weights: (null if is_nothing(document, weights) else text_at(document, weights)), size: whole_at(document, place_of(document, 0, "size")),
+                dependencies: (texts_at(document, place) if listed is place else []), accounts_inside: CanonicalJson::member(document, 0, "accounts_inside") is not null
+            }
+
+        def composite_in[@owner](document: JsonDocument&) -> CompositeObject @owner can[Abort.Panic, Memory.Allocate]:
+            exports: usize = place_of(document, 0, "exports")
+            CompositeObject{
+                name: text_in(document, 0, "name"), version: text_in(document, 0, "version"), members: texts_at(document, place_of(document, 0, "members")),
+                requires: slots_in(document, 0, "requires"),
+                exports: (null if is_nothing(document, exports) else [contract_at(document, one) for one in CanonicalJson::held(document, exports)]),
+                effects: effects_in(document, 0)
+            }
+
+        def claim_in[@owner](document: JsonDocument&) -> ClaimObject @owner can[Abort.Panic, Memory.Allocate]:
+            signature: usize? = CanonicalJson::member(document, 0, "signature")
+            ClaimObject{
+                subject: text_in(document, 0, "subject"), kind: text_in(document, 0, "claim_kind"), claim: value_in(document, "claim"),
+                issuer: text_in(document, 0, "issuer"), signature: (text_at(document, place) if signature is place else null)
+            }
+
+        def constructor_in[@owner](document: JsonDocument&) -> ConstructorObject @owner can[Abort.Panic, Memory.Allocate]:
+            ConstructorObject{
+                name: text_in(document, 0, "name"), version: text_in(document, 0, "version"), arity: whole_at(document, place_of(document, 0, "arity")),
+                meaning: text_in(document, 0, "meaning"), refines: texts_at(document, place_of(document, 0, "refines"))
+            }

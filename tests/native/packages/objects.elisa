@@ -1,0 +1,190 @@
+"""
+Package objects and their stores as a program outside the core uses them (see test_package_objects.py):
+
+    objects make FOLDER             build one object of each kind, refuse what has to be refused, save and open them
+    objects rewrite SOURCE TARGET   take every object of SOURCE apart, write it again and save it to TARGET; print each
+                                    object's reference, and those of all it needs, its experts and the claims about it
+
+It exits with the number of the first check that fails.
+"""
+include "package_stores.elisa"
+
+extern puts(text: cstr) -> i32 can[Blocking.IO]
+
+def question() -> darray[sview] can[Memory.Allocate]:
+    ["example.question"]
+
+def slot() -> ManifestSlot can[Memory.Allocate]:
+    ManifestSlot{inputs: question(), output: "example.answer"}
+
+def contract(slotted: bool) -> ObjectContract can[Memory.Allocate]:
+    signature: ManifestContract = ManifestContract{inputs: question(), output: "example.answer", slots: ([slot()] if slotted else [])}
+    ObjectContract{signature: signature, relevant: ([[0]] if slotted else [])}
+
+def manifest(name: sview, slotted: bool) -> ObjectManifest can[Memory.Allocate]:
+    costs: ObjectCosts = ObjectCosts{cost: ObjectNumber.Real(1.5), calls: ([ObjectCalls{fixed: ObjectNumber.Whole(1), per_element: ObjectNumber.Real(0.1)}] if slotted else []), expected: null}
+    ObjectManifest{identity: name, version: "1", contract: contract(slotted), costs: costs, effects: ["writes", "reads", "reads"], witness: (ObjectWitness{name: "example.proof", asks_queries: true} if slotted else null)}
+
+def expert(name: sview, arguments: CanonicalValue, dependencies: darray[sview]) -> PackageObject can[Memory.Allocate]:
+    PackageObject.Expert(ExpertObject{
+        manifest: manifest(name, dependencies.count > 0), entry: "example:expert", arguments: arguments, weights: null, size: 12,
+        dependencies: dependencies, accounts_inside: dependencies.count > 0
+    })
+
+def composite(members: darray[sview], effects: darray[sview]?) -> PackageObject can[Memory.Allocate]:
+    PackageObject.Composite(CompositeObject{name: "whole", version: "2", members: members, requires: [slot()], exports: [contract(false)], effects: effects})
+
+# A constructor that refines another, or none where that is empty.
+def constructor(name: sview, arity: i64, refined: sview) -> PackageObject can[Memory.Allocate]:
+    PackageObject.Constructor(ConstructorObject{name: name, version: "1", arity: arity, meaning: "a \"pair\"\nø", refines: ([refined] if refined.len > 0 else [])})
+
+# What an expert is given, with its fields in no order.
+def arguments() -> CanonicalValue error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    numbers: CanonicalValue[4] = [CanonicalValues::whole(-9223372036854775808), try CanonicalValues::real(-0.0), try CanonicalValues::real(1e-7), CanonicalValues::nothing()]
+    fields: CanonicalField[3] = [
+        CanonicalField{name: "values", value: CanonicalValues::list(numbers[:])}, CanonicalField{name: "æ", value: CanonicalValues::truth(true)},
+        CanonicalField{name: "name", value: try CanonicalValues::text("tab\t\\")}
+    ]
+    try CanonicalValues::object(fields[:])
+
+def none() -> CanonicalValue can[Memory.Allocate]:
+    CanonicalValue{spelling: "{}"[:].clone()}
+
+def refuses(store: mutable PackageStore&, object: PackageObject, wanted: PackageStoreError) -> bool can[Abort.Panic, Memory.Allocate]:
+    before: usize = PackageStores::count(store)
+    refused: bool = catch PackageStores::put(store, object):
+        _: false
+        error reason: reason == wanted
+    refused and PackageStores::count(store) == before
+
+def parts_checked(value: CanonicalValue&) -> i32 can[Abort.Panic, Memory.Allocate]:
+    items: darray[CanonicalValue] =
+        values: CanonicalValue = get CanonicalValues::field(value, "values") else return 3
+        CanonicalValues::items(&values)
+    return 4 if items.count != 4 or (get CanonicalValues::small(&items[0]) else 0) != -9223372036854775808 or CanonicalValues::small(&items[1]) != null
+    0 if (get CanonicalValues::number(&items[2]) else 0.0) == 1e-7 and CanonicalValues::shape(&items[3]) == CanonicalShape.Nothing else 5
+
+def name_checked(value: CanonicalValue&) -> i32 can[Abort.Panic, Memory.Allocate]:
+    name: CanonicalValue = get CanonicalValues::field(value, "name") else return 6
+    0 if (get CanonicalValues::characters(&name) else [])[:].sview() == "tab\t\\" else 7
+
+def repeated_checked() -> i32 can[Abort.Panic, Memory.Allocate]:
+    twice: CanonicalField[2] = [CanonicalField{name: "a", value: CanonicalValues::whole(1)}, CanonicalField{name: "a", value: CanonicalValues::whole(2)}]
+    catch CanonicalValues::object(twice[:]):
+        _: 8
+        error reason: 0 if reason == CanonicalValueError.Repeated else 9
+
+def values_checked() -> i32 error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    checked: i32 =
+        value: CanonicalValue = try arguments()
+        return 1 if value.spelling[:].sview() != "{\"name\":\"tab\\t\\\\\",\"values\":[-9223372036854775808,-0.0,1e-07,null],\"æ\":true}"
+        return 2 if CanonicalValues::shape(&value) != CanonicalShape.Object or CanonicalValues::names(&value).count != 3 or CanonicalValues::field(&value, "absent") != null
+        # Each check has numbers of its own, so the larger is that of one that failed.
+        max(parts_checked(&value), name_checked(&value))
+    checked if checked != 0 else repeated_checked()
+
+def with_member(member: sview, reads_only: bool) -> PackageObject can[Memory.Allocate]:
+    PackageObject.Composite(CompositeObject{name: "part", version: "1", members: [member], requires: [], exports: null, effects: (["reads"] if reads_only else null)})
+
+# What refuses an object may not change the store.
+def refusals_checked(store: mutable PackageStore&, pair: sview, first: sview, claim: sview) -> i32 can[Abort.Panic, Memory.Allocate]:
+    return 15 if not refuses(store, with_member("sha256:0000000000000000000000000000000000000000000000000000000000000000", false), PackageStoreError.Missing)
+    return 16 if not refuses(store, with_member(claim, false), PackageStoreError.Refused)
+    return 17 if not refuses(store, with_member(first, true), PackageStoreError.Effects)
+    return 18 if not refuses(store, constructor("single", 1, pair), PackageStoreError.Arity)
+    0 if refuses(store, with_member("first", false), PackageStoreError.Object(PackageObjectError.Fields)) else 19
+
+def walks_checked(store: PackageStore&, whole: usize, claim: usize) -> i32 can[Abort.Panic, Memory.Allocate]:
+    return 12 if PackageStores::claims(store, whole).count != 1 or PackageStores::claims(store, whole)[0] != claim
+    0 if PackageStores::experts(store, whole).count == 2 and PackageStores::needed(store, whole).count == 3 else 13
+
+def claimed(store: mutable PackageStore&, whole: usize) -> usize error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+    subject: darray[u8] = PackageStores::reference(store, whole)
+    try PackageStores::put(store, PackageObject.Claim(ClaimObject{subject: subject[:].sview(), kind: "example", claim: none(), issuer: "someone", signature: null}))
+
+# Adds an object and gives its reference.
+def placed(store: mutable PackageStore&, object: PackageObject) -> darray[u8] error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+    PackageStores::reference(store, try PackageStores::put(store, object))
+
+# Two experts, of which the second may call the first, and the number of the composite that they make.
+def assembled(store: mutable PackageStore&, first: sview) -> usize error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+    second: darray[u8] =
+        calls: darray[sview] = [first]
+        try placed(store, expert("second", none(), calls))
+    members: darray[sview] = [second[:].sview(), first]
+    try PackageStores::put(store, composite(members, null))
+
+# Fills a store with objects of each kind.
+def filled(store: mutable PackageStore&) -> i32 error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+    pair: darray[u8] = try placed(store, constructor("pair", 2, ""))
+    _ = try placed(store, constructor("ordered-pair", 2, pair[:].sview()))
+    first: darray[u8] =
+        alone: darray[sview] = []
+        try placed(store, expert("first", (try arguments() else return 10), alone))
+    whole: usize = try assembled(store, first[:].sview())
+    claim: usize = try claimed(store, whole)
+    # The same object once more changes nothing.
+    return 14 if (try PackageStores::put(store, constructor("pair", 2, ""))) != 0 or PackageStores::count(store) != 6
+    max(walks_checked(store, whole, claim), refusals_checked(store, pair[:].sview(), first[:].sview(), PackageStores::reference(store, claim)[:].sview()))
+
+def opened_checked(store: PackageStore&, folder: view[u8]) -> i32 error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    opened: PackageStore = try PackageStores::opened(folder)
+    return 21 if PackageStores::count(&opened) != PackageStores::count(store)
+    0 if (all number in 0..<PackageStores::count(store) where PackageStores::find(&opened, PackageStores::reference(store, number)[:].sview()) != null) else 22
+
+def made(folder: view[u8]) -> i32 error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    store: mutable PackageStore = PackageStores::empty()
+    checked: i32 = |store|
+        values: i32 = try values_checked() else 20
+        values if values != 0 else try filled(&store)
+    # Saving again finds every file there.
+    for _ in 0..<2:
+        try PackageStores::saved(&store, folder)
+    checked if checked != 0 else try opened_checked(&store, folder)
+
+def listed(name: sview, store: PackageStore&, numbers: darray[usize]) -> void can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    line: mutable darray[u8] = name[:].clone()
+    for number in numbers |line|:
+        line.extend(" "[:])
+        line.extend(PackageStores::reference(store, number)[:])
+    line <- line.push(0)
+    _ = puts((&line[0]).cast[cstr])
+
+# Every object of a store taken apart and written again, or null where one is not what it was.
+def copied(store: PackageStore&) -> PackageStore? error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+    for number in 0..<PackageStores::count(store) |copy: mutable PackageStore = PackageStores::empty()| -> copy:
+        again: usize = try PackageStores::put(&copy, PackageStores::object(store, number))
+        return null if again != number or PackageStores::encoding(&copy, again).sview() != PackageStores::encoding(store, number).sview()
+
+def rewritten(source: view[u8], target: view[u8]) -> i32 error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    copy: PackageStore =
+        store: PackageStore = try PackageStores::opened(source)
+        get (try copied(&store)) else return 30
+    for number in 0..<PackageStores::count(&copy):
+        listed("needed", &copy, PackageStores::needed(&copy, number))
+        listed("experts", &copy, PackageStores::experts(&copy, number))
+        listed("claims", &copy, PackageStores::claims(&copy, number))
+    catch PackageStores::saved(&copy, target):
+        _: 0
+        error reason: raise reason
+
+def started(arguments: mutable cstr&&, count: i64) -> i32 error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    folder: cstr = arguments[2].cast[cstr]
+    return try made(folder[:][:]) if count == 3
+    try rewritten(folder[:][:], arguments[3].cast[cstr][:][:])
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc < 3 or argc > 4
+    catch started(argv.cast[mutable cstr&&], argc):
+        status: status
+        error reason:
+            match reason:
+                PackageStoreError.Object(_): 40
+                PackageStoreError.Missing: 41
+                PackageStoreError.Refused: 42
+                PackageStoreError.Arity: 43
+                PackageStoreError.Effects: 44
+                PackageStoreError.Folder: 45
+                PackageStoreError.File: 46
+                PackageStoreError.Digest: 47
+                PackageStoreError.Conflict: 48

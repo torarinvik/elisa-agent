@@ -39,6 +39,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Calibration, trust in signed claims, ladders and asking | Native, reading trusted evaluations from a store too | yes | `make -C src/nca/native/interface test`, `tests/evidence` |
 | Decoding symbols from readings, partitions, prefixes, priors, exact limits and tails of counts | Native; Python keeps sessions whose risk, meaning or evaluation is a function of the caller | yes | `make -C src/nca/native/interface test`, `tests/decoding` |
 | Finding, checking and opening installed packages | Native; Python calls it too, and writes packages itself | yes | `make -C src/nca/native/interface test`, `tests/objects` |
+| Making, checking and keeping the objects of packages, and saving them to a folder | Native for Elisa callers; Python still makes and saves its own, with the same bytes and references | no | `tests/native/packages` |
 | Named agents: their home, locks, blobs, instances and host programs | Native, also as the program `elisa-agent`; Python supplies the packages of its environment | yes | `make -C src/nca/native/interface test`, `tests/objects`, `tests/interface/test_command.py` |
 | Adding a package from an index | Native, by `elisa-agent add`, which starts `git`, `curl` and `uv` or `pip`. Installing Python code needs the interpreter it is for | no, a program | `tests/objects/test_catalog.py`, `test_catalog_lock.py`, `test_downloads.py` |
 | **Learn** | | | |

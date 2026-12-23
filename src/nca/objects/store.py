@@ -21,6 +21,8 @@ _REFUSALS = {
     "Fields": "an object lacks a field, or has one too many or of the wrong kind",
     "Missing": "objects refer to references missing from the store",
     "Refused": "an object may not refer to another as it does",
+    "Arity": "a constructor is applied to, or refines one of, another arity",
+    "Effects": "an object does not declare the effects of one that it is made of",
     "Listing": "the list of packages is damaged or names a package twice",
     "Kind": "the object is of another kind",
     "Library": "the expert library cannot be opened, or its manifest is not well formed",
