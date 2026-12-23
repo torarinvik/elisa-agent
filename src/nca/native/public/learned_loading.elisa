@@ -2,8 +2,12 @@
 Loads learned experts from the objects of a store (THEORY §36.11, §36.16, §36.34).
 
 An object says how an expert is made. What the expert takes, gives, costs and may do follows from the experts that it is made of,
-and an object whose manifest says something else is refused. The program handles `LearnedLoader` to say which of its own experts an
-object stands for, and which key a value has.
+and an object whose manifest says something else is refused.
+
+What a tree costs besides its features stands nowhere but in its manifest, so of the costs that a tree declares only one below
+that of its dearest way is refused.
+
+The program handles `LearnedLoader` to say which of its own experts an object stands for, and which key a value has.
 """
 include "./learned_experts.elisa"
 include "./learned_objects.elisa"
