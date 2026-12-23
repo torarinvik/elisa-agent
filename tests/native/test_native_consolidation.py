@@ -24,8 +24,13 @@ def twin(kind: str, input: bytes, confidence: float) -> bytes:
 
 
 def input_of(replay: NativeReplay, case: int) -> bytes:
-    ends = replay._retained.input_ends
-    return bytes(replay._retained.inputs[ends[case - 1] if case else 0:ends[case]])
+    return replay.case(case)[0]
+
+
+def versions(replay: NativeReplay) -> tuple[int, int, int]:
+    """How many versions there are, the bytes of parameters in use, and those there is room for."""
+    _, _, count, used, room = replay._kernel.store_sizes(replay._store)
+    return count, used, room
 
 
 @pytest.mark.parametrize("seed", range(12))
@@ -33,7 +38,7 @@ def test_recorded_answers_are_the_current_versions(libraries: dict[str, Path], s
     replay, index = replayed_routes(libraries, seed)
     generator = random.Random(seed)
     cases = [generator.randrange(replay.cases) for _ in range(generator.randint(0, 2 * replay.cases))]
-    known = bytes(replay._known)
+    known = [replay.known(case) for case in range(replay.cases)]
     recorded = replay.record(cases)
     expected = [twin(KINDS[index.index(replay.current(replay.owner(case)))], input_of(replay, case), replay.confidence)
                 for case in cases]
@@ -43,7 +48,7 @@ def test_recorded_answers_are_the_current_versions(libraries: dict[str, Path], s
     assert again.answers is recorded.answers and [again.answer(position) for position in range(len(again.cases))] == expected
     assert recorded.answered == sum(1 for answer in expected if answer)
     # Recording judges nothing and learns nothing of the versions.
-    assert bytes(replay._known) == known
+    assert [replay.known(case) for case in range(replay.cases)] == known
 
 
 def test_recording_refuses_too_little_room_and_unknown_cases(libraries: dict[str, Path]) -> None:
@@ -145,8 +150,6 @@ def test_selection_respects_abstentions_and_the_gate(libraries: dict[str, Path],
     taken = replay.consolidate_selected(route, [expert, twin], [0, 1, 2])
     # The twin abstains where the version did, so it loses the case the baseline got right.
     assert taken is not None and taken.candidate == twin
-    recorded = replay._recorded
-    assert recorded is not None and bytes(recorded.answers[:2]) == b"\xfe\xfc" and list(recorded.ends) == [1, 1, 2]
     assert not taken.accepted and replay.current(route) == hesitant
     lenient = replay.consolidate_selected(route, [expert, twin], [0, 1, 2], max_losses=1)
     assert lenient is not None and lenient.accepted and replay.current(route) == twin
@@ -160,8 +163,7 @@ def test_missing_fit_entry_preserves_route_and_reuses_candidate_slot(libraries: 
         with pytest.raises(RuntimeError, match="error code 3"):
             replay.consolidate_fitted(route, missing, range(8))
         assert replay.current(route) == current
-        assert len(replay._library_ends) == 2
-        assert replay._arena_used == 0 and all(span == -1 for span in replay._spans)
+        assert versions(replay)[:2] == (2, 0)
     done = replay.consolidate_fitted(route, replay.learner(libraries["learner"]), range(8))
     assert done is not None and done.accepted
 
@@ -197,10 +199,9 @@ def test_fitting_reuses_retired_slots_and_compacts_their_parameters(libraries: d
         candidates.append(done.candidate)
         assert [replay.record(cases).answer(position) for position in range(40)] == recorded
     # Each fit retires the one before, whose slot and parameters the next but one reuses.
-    assert len(set(candidates)) == 2 and len(replay._library_ends) == 3
-    assert len(replay._arena) <= 4 * 512
-    live = [version for version in range(3) if replay._spans[2 * version] >= 0]
-    assert live == [replay.current(route)]
+    assert len(set(candidates)) == 2 and versions(replay)[0] == 3
+    assert versions(replay)[2] <= 4 * 512
+    assert [version for version in range(3) if replay._is_library(version)] == [0, replay.current(route)]
 
 
 def test_fitting_leaves_a_refused_or_declined_route_unchanged(libraries: dict[str, Path]) -> None:
@@ -213,13 +214,13 @@ def test_fitting_leaves_a_refused_or_declined_route_unchanged(libraries: dict[st
     learner = replay.learner(libraries["learner"])
     done = replay.consolidate_fitted(route, learner, range(8))
     assert done is not None and not done.accepted and replay.current(route) == hesitant
-    assert replay._arena_used == 0 and all(span == -1 for span in replay._spans)
+    assert versions(replay)[1] == 0
     # Where the version abstains on every case there is nothing to fit, and the slot is free again.
     quiet = replay.route(hesitant)
     for value in range(4):
         replay.retain(quiet, bytes([value, 0]), bytes([value]), passed=False)
     assert replay.consolidate_fitted(quiet, learner, range(8, 12)) is None
-    assert replay.current(quiet) == hesitant and len(replay._library_ends) == 2
+    assert replay.current(quiet) == hesitant and versions(replay)[0] == 2
     with pytest.raises(IndexError):
         replay.consolidate_fitted(route, learner + 1, range(8))
 
@@ -239,22 +240,21 @@ def test_mixed_steps_keep_parameters_with_their_versions(libraries: dict[str, Pa
 
 def test_fitted_step_never_falls_back_to_plain(libraries: dict[str, Path]) -> None:
     replay, route = routed(libraries, 1)
-    # A zero-length span still requests the fitted ABI. This plain library
-    # exports no such symbol, even if its ordinary step is already resident.
+    # A version with parameters asks for the fitted function. This plain library exports none, and its ordinary step
+    # is already resident.
     assert replay.record([0]).answer(0) == b"\x00"
-    version = replay.current(route)
-    replay._spans[2 * version] = replay._spans[2 * version + 1] = 0
+    replay.install(route, replay.fitted(replay.learner(libraries["expert"]), b"k"))
     with pytest.raises(RuntimeError, match="error code 3"):
         replay.record([0])
 
 
-def test_versions_whose_parameters_lie_outside_the_arena_are_refused(libraries: dict[str, Path]) -> None:
-    replay, route = routed(libraries, 4)
-    replay.consolidate_fitted(route, replay.learner(libraries["learner"]), range(4))
-    fitted = replay.current(route)
-    for first, stop in ((0, len(replay._arena) + 1), (-2, 4), (8, 4)):
-        replay._spans[2 * fitted], replay._spans[2 * fitted + 1] = first, stop
-        with pytest.raises(RuntimeError):
-            replay.record(range(4))
-        with pytest.raises(RuntimeError):
-            replay._compact(replay._spans, replay._arena)
+def test_selection_and_a_callers_fitter_retire_what_they_replace(libraries: dict[str, Path]) -> None:
+    replay, route = routed(libraries, 6)
+    expert, learner = replay.current(route), replay.learner(libraries["learner"])
+    for replaced in (lambda: replay.consolidate_selected(route, [expert], range(6)),
+                     lambda: replay.consolidate(route, lambda _: expert, range(6))):
+        fitted = replay.consolidate_fitted(route, learner, range(6))
+        assert fitted is not None and fitted.accepted and versions(replay)[1] > 0
+        done = replaced()
+        assert done is not None and done.accepted and done.retired == (fitted.candidate,)
+        assert versions(replay)[:2] == (2, 0) and not replay._is_library(fitted.candidate)

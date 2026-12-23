@@ -1,0 +1,242 @@
+"""
+Retained cases and the gates over them for Python: a store of cases, versions and routes, and the pools that sampled
+admission draws from. A handle is for one thread at a time.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "./retention/sample_pools.elisa.inc"
+
+struct KeptStore:
+    memory: owned region
+    state: mutable ReplayStore @memory
+
+struct KeptSamples:
+    memory: owned region
+    state: mutable SamplePools @memory
+
+def open_store(capacity: i64, confidence: f64, most: i64) -> KeptStore error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    raise StoreError.Shape if not ReplayStores::terms_fit(StoreTerms{capacity: capacity, confidence: confidence, most: most})
+    region memory(4096)
+    state: mutable ReplayStore = ReplayStores::empty(StoreTerms{capacity: capacity, confidence: confidence, most: most})
+    KeptStore{memory: move memory, state: state}
+
+def add_library(kept: mutable KeptStore&, path: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
+    StoreVersions::library(&kept.state, path)
+
+def add_learner(kept: mutable KeptStore&, path: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
+    StoreVersions::learner(&kept.state, path)
+
+def add_fitted(kept: mutable KeptStore&, learner: i64, parameters: view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    raise EpisodeError.InvalidContract if not is_learner(kept, learner) or parameters.len == 0
+    try StoreVersions::fitted(&kept.state, learner, parameters)
+
+def add_route(kept: mutable KeptStore&, version: i64, judge: i64) -> i64 error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    try ReplayStores::routed(&kept.state, version, judge)
+
+def is_version(kept: KeptStore&, version: i64) -> bool can[Abort.Panic]:
+    StoreParts::is_version(&kept.state, version)
+
+def is_learner(kept: KeptStore&, learner: i64) -> bool:
+    learner >= 0 and learner < kept.state.learners.last.count.i64()
+
+def is_serving(kept: KeptStore&, version: i64) -> bool:
+    StoreParts::is_serving(&kept.state, version)
+
+def retain(kept: mutable KeptStore&, route: i64, input: view[u8], label: view[u8], right: bool) -> i64 error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    try ReplayStores::retained(&kept.state, route, input, label, right)
+
+# Rows one after another, and in ENDS where each stops.
+def pack_retained(rows: darray[view[u8]], ends: mutable view[i64]) -> darray[u8] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try Native::pack_retained(&rows, 0, ends)
+
+def retain_columns(kept: mutable KeptStore&, route: i64, inputs: view[u8], input_ends: view[i64], labels: view[u8], label_ends: view[i64], right: view[u8]) -> void error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    try ReplayStores::columns_retained(&kept.state, route, inputs, input_ends, labels, label_ends, right)
+
+# How many routes, cases and versions there are, the parameters' bytes in use, and those there is room for.
+def store_sizes(kept: KeptStore&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    [kept.state.routes.places.count.i64() / 2, kept.state.cases.owners.count.i64(), kept.state.versions.ends.count.i64(), kept.state.versions.used - kept.state.versions.unused, kept.state.versions.room.count.i64()]
+
+def route_count(kept: KeptStore&) -> i64:
+    kept.state.routes.places.count.i64() / 2
+
+def case_count(kept: KeptStore&) -> i64:
+    kept.state.cases.owners.count.i64()
+
+def current_version(kept: KeptStore&, route: i64) -> i64 error[StoreError] can[Abort.Panic]:
+    raise StoreError.Unknown if not StoreParts::is_route(&kept.state, route)
+    kept.state.routes.places[2 * route]
+
+# A case's route, whether the baseline was right on it, what is known of the current version (0 nothing, 1 wrong, 2
+# right), and how the last candidate did.
+def case_standing(kept: KeptStore&, case: i64) -> darray[i64] error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    raise StoreError.Unknown if case < 0 or case >= kept.state.cases.owners.count.i64()
+    [kept.state.cases.owners[case], kept.state.cases.baseline[case].i64(), kept.state.cases.known[case].i64(), kept.state.cases.outcomes[case].i64()]
+
+# A case's input, or its label.
+def case_bytes(kept: KeptStore&, case: i64, label: bool) -> darray[u8] error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    raise StoreError.Unknown if case < 0 or case >= kept.state.cases.owners.count.i64()
+    ends: view[i64] = kept.state.cases.label_ends[:] if label else kept.state.cases.input_ends[:]
+    (kept.state.cases.labels[:] if label else kept.state.cases.inputs[:])[(ends[case - 1] if case > 0 else 0).usize():ends[case].usize()].clone()
+
+# A route's version and judge, then its losses and wins in the last proposal that changed it: against the baseline, and
+# against the version it had.
+def route_standing(kept: KeptStore&, route: i64) -> darray[i64] error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    raise StoreError.Unknown if not StoreParts::is_route(&kept.state, route)
+    first: usize = 4 * route.usize()
+    [kept.state.routes.places[2 * route], kept.state.routes.places[2 * route + 1], kept.state.routes.tallies[first], kept.state.routes.tallies[first + 1], kept.state.routes.tallies[first + 2], kept.state.routes.tallies[first + 3]]
+
+# Write one row for each proposal, every route's candidate or -1. ENDS says where each proposal's routes end.
+def encode_proposals(kept: KeptStore&, ends: view[i64], routes: view[i64], versions: view[i64], rows: mutable view[i64]) -> void error[StoreError] can[Abort.Panic]:
+    width: usize = kept.state.routes.places.count / 2
+    raise StoreError.Shape if versions.len != routes.len or rows.len != width * ends.len
+    raise StoreError.Unknown if (any route in routes where not StoreParts::is_route(&kept.state, route)) or (any version in versions where not StoreParts::is_version(&kept.state, version))
+    for place in 0..<rows.len |rows|:
+        rows[place] <- -1
+    for proposal, stop in ends.enumerate() |rows, first: usize = 0|:
+        raise StoreError.Shape if stop < first.i64() or stop > routes.len.i64()
+        for place in first..<stop.usize() |rows|:
+            rows[width * proposal + routes[place].usize()] <- versions[place]
+        first <- stop.usize()
+
+def replay_encoded(kept: mutable KeptStore&, candidates: view[i64], max_losses: i64, install: bool, tallies: mutable view[i64], verdicts: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try ReplayStores::replayed(&kept.state, candidates, max_losses, install, tallies, verdicts) can Global{Read,Write}
+
+# A proposal that names a route or a version there is not has an invalid contract.
+def proposed(kept: mutable KeptStore&, routes: view[i64], versions: view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    catch ReplayStores::proposed(&kept.state, routes, versions):
+        _: return
+        error _: raise EpisodeError.InvalidContract
+
+# Replay one proposal. Gives whether it was accepted, its cases and its calls.
+def gate_proposal(kept: mutable KeptStore&, routes: view[i64], versions: view[i64], max_losses: i64, install: bool) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try proposed(kept, routes, versions)
+    try ReplayStores::gated(&kept.state, max_losses, install) can Global{Read,Write}
+    kept.state.work.verdict[:].clone()
+
+def record_answers(kept: KeptStore&, cases: view[i64], route: i64, answers: mutable view[u8], ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try ReplayStores::recorded(&kept.state, cases, route, answers, ends) can Global{Read,Write}
+
+def install_version(kept: mutable KeptStore&, route: i64, version: i64) -> i64 error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    try ReplayStores::installed(&kept.state, route, version)
+
+# Consolidations give the candidate or -1, whether it was taken into use, the cases replayed, the calls made, and the
+# version no route names any more or -1.
+def consolidate_version(kept: mutable KeptStore&, route: i64, version: i64, max_losses: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try proposed(kept, [route][:], [version][:])
+    try StoreConsolidation::tried(&kept.state, route, version, max_losses) can Global{Read,Write}
+    kept.state.work.told[:].clone()
+
+def consolidate_selected(kept: mutable KeptStore&, route: i64, options: view[i64], cases: view[i64], max_losses: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try StoreConsolidation::selected(&kept.state, route, options, cases, max_losses) can Global{Read,Write}
+    kept.state.work.told[:].clone()
+
+def consolidate_fitted(kept: mutable KeptStore&, route: i64, learner: i64, cases: view[i64], max_losses: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    raise EpisodeError.InvalidContract if not StoreParts::is_route(&kept.state, route) or not is_learner(kept, learner)
+    try StoreConsolidation::fitted(&kept.state, route, learner, cases, max_losses) can Global{Read,Write}
+    kept.state.work.told[:].clone()
+
+def open_samples(tolerance: f64, risk: f64, words: view[u32], started: bool) -> KeptSamples error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    raise StoreError.Shape if not SampledPools::terms_fit(SampleTerms{tolerance: tolerance, risk: risk})
+    region memory(4096)
+    state: mutable SamplePools = try SampledPools::empty(SampleTerms{tolerance: tolerance, risk: risk}, words, started)
+    KeptSamples{memory: move memory, state: state}
+
+def add_samples(samples: mutable KeptSamples&, kept: KeptStore&, route: i64, cases: view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    raise EpisodeError.InvalidContract if not StoreParts::is_route(&kept.state, route)
+    try SampledPools::added(&samples.state, &kept.state, route, cases)
+
+# Pool a route's newest cases and remember the records they came from.
+def add_attested(samples: mutable KeptSamples&, kept: KeptStore&, route: i64, names: view[u8], ends: view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    raise EpisodeError.InvalidContract if not StoreParts::is_route(&kept.state, route) or ends.len > kept.state.cases.owners.count or samples.state.names.names.count > kept.state.cases.owners.count - ends.len
+    raise EpisodeError.InvalidObservation if not CaseNaming::fits(RecordNames{data: names, ends: ends})
+    try SampledPools::attested(&samples.state, &kept.state, route, RecordNames{data: names, ends: ends})
+
+# Whether the baseline of each record's case on a route was right, or -1 where there is no such case.
+def record_standing(samples: KeptSamples&, kept: KeptStore&, route: i64, names: view[u8], ends: view[i64]) -> darray[i64] error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    raise StoreError.Shape if not CaseNaming::fits(RecordNames{data: names, ends: ends})
+    SampledPools::standing(&samples.state, &kept.state, route, RecordNames{data: names, ends: ends})
+
+# Take the cases of removed records out for good. How many undrawn ones each route lost.
+def forget_records(samples: mutable KeptSamples&, kept: KeptStore&, names: view[u8], ends: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    raise EpisodeError.InvalidObservation if not CaseNaming::fits(RecordNames{data: names, ends: ends})
+    try SampledPools::forgotten(&samples.state, &kept.state, RecordNames{data: names, ends: ends})
+
+# The records of the drawn cases, or of the others.
+def pooled_records(samples: mutable KeptSamples&, kept: KeptStore&, drawn: bool) -> darray[sview] can[Memory.Allocate, Abort.Panic]:
+    SampledPools::records(&samples.state, &kept.state, drawn)
+
+# The record a case came from, or nothing.
+def case_record(samples: KeptSamples&, case: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    CaseNaming::name(&samples.state.names, case).clone() if CaseNaming::is_named(&samples.state.names, case) else []
+
+def withdraw_samples(samples: mutable KeptSamples&, kept: KeptStore&, route: i64, cases: view[i64], retire: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    raise EpisodeError.InvalidContract if not StoreParts::is_route(&kept.state, route)
+    try SampledPools::withdrawn(&samples.state, &kept.state, route, cases, retire)
+
+# The cases of a route that were drawn, or those that were not.
+def pooled_cases(samples: mutable KeptSamples&, kept: KeptStore&, route: i64, drawn: bool) -> darray[i64] error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    raise StoreError.Unknown if not StoreParts::is_route(&kept.state, route)
+    SampledPools::grown(&samples.state, &kept.state)
+    position: usize = samples.state.positions[route].usize()
+    (samples.state.pools[route].cases[:position] if drawn else samples.state.pools[route].cases[position:]).clone()
+
+def remaining_samples(samples: mutable KeptSamples&, kept: KeptStore&, route: i64) -> i64 error[StoreError] can[Memory.Allocate, Abort.Panic]:
+    raise StoreError.Unknown if not StoreParts::is_route(&kept.state, route)
+    SampledPools::grown(&samples.state, &kept.state)
+    SampledPools::remaining(&samples.state, route)
+
+def knows_route(samples: KeptSamples&, route: i64) -> bool can[Abort.Panic]:
+    route >= 0 and route < samples.state.pools.count.i64() and samples.state.pools[route].met
+
+def decisions_made(samples: KeptSamples&) -> i64 can[Abort.Panic]:
+    samples.state.positions[samples.state.positions.count - 1]
+
+def shuffle_state(samples: KeptSamples&) -> darray[u32] can[Memory.Allocate, Abort.Panic]:
+    samples.state.state[:].clone()
+
+def decide_encoded(samples: mutable KeptSamples&, kept: mutable KeptStore&, candidates: view[i64], losses: mutable view[i64], verdicts: mutable view[i64], trial: bool) -> i64 error[EpisodeError] can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    try SampledPools::decided(&samples.state, &kept.state, candidates, losses, verdicts, trial) can Global{Read,Write}
+
+export pymodule replaying:
+    class KeptStore = KeptStore
+    class KeptSamples = KeptSamples
+    fn keep_libraries
+    fn open_store
+    fn add_library
+    fn add_learner
+    fn add_fitted
+    fn add_route
+    fn is_version
+    fn is_learner
+    fn is_serving
+    fn retain
+    fn pack_retained
+    fn retain_columns
+    fn store_sizes
+    fn route_count
+    fn case_count
+    fn current_version
+    fn case_standing
+    fn case_bytes
+    fn route_standing
+    fn encode_proposals
+    fn replay_encoded
+    fn gate_proposal
+    fn record_answers
+    fn install_version
+    fn consolidate_version
+    fn consolidate_selected
+    fn consolidate_fitted
+    fn open_samples
+    fn add_samples
+    fn withdraw_samples
+    fn add_attested
+    fn record_standing
+    fn forget_records
+    fn pooled_records
+    fn case_record
+    fn pooled_cases
+    fn remaining_samples
+    fn knows_route
+    fn decisions_made
+    fn shuffle_state
+    fn decide_encoded

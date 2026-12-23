@@ -38,6 +38,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 from weakref import WeakValueDictionary
 
 # Expert libraries a kernel keeps open between calls: past it, the least recently used close when a call ends.
@@ -62,7 +63,7 @@ LEARN_INTERFACES = (
     "estimation/temperature.elisa",
     "objectives/grouping.elisa",
 )
-_SQLITE_JOURNAL = Path(__file__).with_name("page_journal.elisa").resolve()
+_SQLITE_KERNELS = frozenset(Path(__file__).with_name(name).resolve() for name in ("page_journal.elisa", "old_stores.elisa"))
 
 
 ABI = Path(__file__).with_name("abi")
@@ -119,6 +120,15 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
     return module
 
 
+def required(name: str) -> Any:
+    """The kernel of this name, or an error that says how to build it."""
+    kernel = load(name)
+    if kernel is None:
+        raise RuntimeError(f"this needs the native kernel {name}: build it with `python -m nca.native {name}`, and do "
+                           "not set NCA_NATIVE=0")
+    return kernel
+
+
 def keep_libraries(limit: int, kernel: str = "episodes") -> int:
     """Keep at most ``limit`` expert libraries open between a kernel's calls, closing the least recently used now,
     and return how many are open. A library opens on its first use; nought closes each when its call ends. A file
@@ -163,7 +173,7 @@ def build(compiler: Path, sources: list[Path], learn: Path | None = None) -> Non
 
 def link_flags(source: Path) -> tuple[str, ...]:
     """Platform library dependencies of core kernels."""
-    if source.resolve() == _SQLITE_JOURNAL:
+    if source.resolve() in _SQLITE_KERNELS:
         return ("-l", "sqlite3")
     return ()
 
@@ -266,7 +276,7 @@ def main() -> None:
         if missing:
             parser.error(f"unknown kernels: {', '.join(sorted(missing))}")
     else:
-        selected = [source for source in sources if source.resolve() != _SQLITE_JOURNAL]
+        selected = [source for source in sources if source.resolve() not in _SQLITE_KERNELS]
     experts = sorted(source for source in selected if role(source) == "expert")
     if experts and args.runtime is None:
         parser.error("building standalone experts needs --runtime or ELISA_RUNTIME_OBJ")

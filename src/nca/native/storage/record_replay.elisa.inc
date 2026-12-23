@@ -21,15 +21,8 @@ extend IndexedPages:
             def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
                 false
 
-        # An unchanged index can verify its cached reference in this snapshot.
-        # If the cursor advances the caller must check the resulting index instead.
-        handler static VerifyRetained(reference: view[u8]) for RecordBodies:
-            def include_payload() -> bool:
-                true
-
-            def on_empty(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, budget: usize) -> bool error[RootError]:
-                try verified_retention(stream, directory, channel, reference, budget)
-
+        # An unchanged index can verify its cached references in this snapshot. If the cursor advances the caller must
+        # check the resulting index instead.
         handler static CheckRetained(references: view[sview], retained: mutable view[u8], payloads: bool) for RecordBodies:
             def include_payload() -> bool:
                 payloads
@@ -169,13 +162,6 @@ extend IndexedPages:
             can PageProjection[ReplayPayload] with SelectedRow(type_id, source):
                 rows = try replay_page[ReplayPayload](path, query, budget, payload_bytes)
                 return selected_rows(&rows)
-
-        def refresh_payloads(path: cstr, query: RecordQuery, type_id: sview, source: sview, reference: view[u8], budget: usize, payload_bytes: usize) -> (selected: darray[ReplayPayload], retained: bool) error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            raise RootError.Conflict if query.reference.len != 0 or reference.len == 0 or query.limit == 0
-            can RecordBodies with VerifyRetained(reference):
-                can PageProjection[ReplayPayload] with SelectedRow(type_id, source):
-                    _, _, rows, retained = try read_record_page[ReplayPayload](path, query, budget, payload_bytes)
-                    return (selected_rows(&rows), retained)
 
         # Read the next verified page, or publish ordered retention flags if no page remains.
         def refresh_payload_batch(path: cstr, query: RecordQuery, type_id: sview, source: sview, references: view[sview], retained: mutable view[u8], budget: usize, payload_bytes: usize) -> darray[ReplayPayload] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

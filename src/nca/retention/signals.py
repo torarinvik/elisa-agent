@@ -14,8 +14,10 @@ plasticity by the number ``d`` of protected routes depending on an expert, as
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 
+from nca import native
 from nca.abi import Module
 from nca.evidence import Audit
 from nca.retention.plasticity import PlasticityField
@@ -37,24 +39,24 @@ def surprise(ledgers: Sequence[RiskLedger],
     skips an invocation. Audited keys count even without invocations."""
     if not 0 < alpha < 1:
         raise ValueError("alpha must lie in (0, 1)")
-    totals: dict[Hashable, list[float]] = {}
+    numbers: dict[Hashable, int] = {}
+    keys, reports = array("q"), array("d")
     for ledger in ledgers:
         for invocation in ledger.invocations:
             name = key(invocation)
-            if name is None:
-                continue
-            if not 0 <= invocation.report <= 1:
-                raise ValueError("reported risks must be probabilities")
-            entry = totals.setdefault(name, [0.0, 0])
-            entry[0] += invocation.report
-            entry[1] += 1
-    signals = {name: total / count for name, (total, count) in totals.items()}
+            if name is not None:
+                keys.append(numbers.setdefault(name, len(numbers)))
+                reports.append(invocation.report)
+    refuted = bytearray(len(numbers))
     for name, result in (audits or {}).items():
-        if result.refutes(alpha):
-            signals[name] = 1.0
-        else:
-            signals.setdefault(name, 0.0)
-    return signals
+        if numbers.setdefault(name, len(numbers)) == len(refuted):
+            refuted.append(0)
+        refuted[numbers[name]] = bool(result.refutes(alpha))
+    kernel = native.required("gating")
+    try:
+        return dict(zip(numbers, kernel.mean_reports(keys, reports, refuted), strict=True))
+    except kernel.GateError as error:
+        raise ValueError("reported risks must be probabilities") from error
 
 
 def stability(catalog: RouteCatalog, module: Module, half: float = 1.0) -> float:

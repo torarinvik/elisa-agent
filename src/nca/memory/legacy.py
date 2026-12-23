@@ -1,149 +1,71 @@
-"""Explicit offline import of SQLite v4 snapshots. Never invoked on store open."""
+"""Explicit offline import of SQLite v4 snapshots. Never invoked on store open.
+
+Elisa reads and checks the old store and copies its pages (``native/legacy``), in the kernel ``old_stores``, which links
+with SQLite for this.
+"""
 
 from __future__ import annotations
 
-import hashlib
 import os
 import secrets
-import sqlite3
-import struct
 import subprocess
-from array import array
 from collections.abc import Iterator
-from contextlib import closing
-from itertools import islice
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
-from nca.memory.indexed import IndexedStore, PageChange, PageLookup, PageReceipt, StoreConflict
-from nca.memory.records import _decode
+from nca.memory.indexed import IndexedStore, PageReceipt
+from nca.native import required
 
-_MAGIC = b"NCAIMP01"
-
-
-def _natural(value: int) -> int:
-    if type(value) is not int or value < 0:
-        raise ValueError("invalid SQLite memory counter or address")
-    return value
+_FAULTS = ("", "expected dedicated runner page channels", "runner import cannot discard pins or keys",
+           "expected one runner configuration", "runner checkpoint does not match clock")
 
 
-def _check_record(db: sqlite3.Connection, channel: str, address: int, data: bytes,
-                  reference: str) -> int:
-    record = _decode(data)
-    if record.ref != reference or address == 0:
-        raise ValueError("invalid record digest or position")
-    for parent in set(record.parents):
-        row = db.execute(
-            "SELECT e.address, e.encoded FROM parents p JOIN entries e "
-            "ON e.channel=p.channel AND e.ref=p.parent "
-            "WHERE p.channel=? AND p.parent=? AND p.child=?", (channel, parent, reference)
-        ).fetchone()
-        if row is None or row[0] >= address:
-            raise ValueError("missing or unordered record parent")
-        if parent == record.supersedes and _decode(row[1]).type_id != record.type_id:
-            raise ValueError("supersession changes record type")
-    return len(set(record.parents))
+class _OldStore:
+    """An old store as it was when it was opened, for as long as it is open."""
+
+    def __init__(self, source: Path) -> None:
+        self._kernel = required("old_stores")
+        # A store that was closed has no log beside it, and SQLite need not lock or watch it: it opens some such stores
+        # for reading only if it is told so.
+        log = source.with_name(source.name + "-wal")
+        settled = not log.exists() or not log.stat().st_size
+        self._kept = self._call(self._kernel.open_old, source.as_uri() + "?mode=ro" + "&immutable=1" * settled)
+
+    def _call(self, function: Any, *arguments: Any) -> Any:
+        try:
+            return function(*arguments)
+        except self._kernel.RootError as error:
+            IndexedStore._raise(error.variant)
+            raise
+
+    def close(self) -> None:
+        self._kernel.close_old(self._kept)
+
+    def check(self) -> dict[str, Any]:
+        """Read all of the store, and tell its clock, its own page and how many pages it has."""
+        self._call(self._kernel.check_old, self._kept)
+        return dict(self._kernel.old_summary(self._kept))
+
+    def runner(self) -> dict[str, Any]:
+        """What keeps the store from being a runner's, and what a runner's copy is known by."""
+        return dict(self._call(self._kernel.runner_summary, self._kept))
+
+    def copy(self, path: Path, *, runner: bool, extend: bool, batch: int, budget: int) -> PageReceipt:
+        """Compare a present store with this one, and add the pages it does not have yet if ``extend``."""
+        receipt: PageReceipt = self._call(self._kernel.copy_old, self._kept, os.fsencode(path.absolute()), runner,
+                                          extend, batch, budget)
+        return receipt
 
 
-def _pages(db: sqlite3.Connection) -> Iterator[PageChange]:
-    channels = db.execute("SELECT name, position, used, entries, kind FROM channels ORDER BY name")
-    count = charged = edges = 0
-    for number, (name, position, used, entries, kind) in enumerate(channels, 1):
-        tag = (None, "pages", "records").index(kind)
-        catalog = struct.pack("<BQQQ", tag, _natural(position), _natural(used), _natural(entries))
-        yield dict(channel=0, address=number, bytes=catalog + name.encode())
-        size = rows = 0
-        values = db.execute("SELECT address, encoded, ref, key, pinned FROM entries "
-                            "WHERE channel=? ORDER BY address", (name,))
-        for address, data, reference, key, pinned in values:
-            if (_natural(address) > position or not isinstance(data, bytes)
-                    or type(pinned) is not int or pinned not in (0, 1)):
-                raise ValueError("invalid SQLite memory entry")
-            if kind == "records" and isinstance(reference, str) and key is None and not pinned:
-                edges += _check_record(db, name, address, data, reference)
-                extra = reference.encode()
-            elif kind == "pages" and reference is None and (key is None or isinstance(key, bytes)):
-                extra = key or b""
-            else:
-                raise ValueError("entry does not match channel kind")
-            size += len(data) + len(extra)
-            rows += 1
-            yield dict(channel=2 * number - 1, address=address, bytes=data)
-            flags = pinned | (2 if key is not None else 0)
-            yield dict(channel=2 * number, address=address, bytes=bytes([flags]) + extra)
-        if (size, rows) != (used, entries):
-            raise ValueError("channel accounting mismatch")
-        count += rows
-        charged += size
-    if (count != db.execute("SELECT count(*) FROM entries").fetchone()[0]
-            or edges != db.execute("SELECT count(*) FROM parents").fetchone()[0]
-            or charged != db.execute("SELECT used FROM store_meta").fetchone()[0]):
-        raise ValueError("store accounting or provenance index mismatch")
-
-
-def _snapshot(db: sqlite3.Connection) -> tuple[int, bytes, int]:
-    db.execute("PRAGMA trusted_schema=OFF")
-    db.execute("BEGIN")
-    tables = {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")
-              if not name.startswith("sqlite_")}
-    if tables != {"store_meta", "channels", "entries", "parents"}:
-        raise ValueError("unexpected tables in SQLite store")
-    if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
-        raise ValueError("SQLite integrity check failed")
-    (meta,) = db.execute("SELECT id, version, capacity, used, clock FROM store_meta")
-    identity, version, capacity, used, clock = meta
-    if identity != 1 or version != 4 or _natural(used) > _natural(capacity):
-        raise ValueError("expected a version 4 store within capacity")
-    channels = db.execute("SELECT count(*) FROM channels").fetchone()[0]
-    prefix = _MAGIC + struct.pack("<QQQQ", capacity, used, _natural(clock), channels)
-    digest = hashlib.sha256(prefix)
-    total = 1
-    for page in _pages(db):
-        digest.update(struct.pack("<QQQ", page["channel"], page["address"], len(page["bytes"])))
-        digest.update(page["bytes"])
-        total += 1
-    return clock, prefix + digest.digest(), total
-
-
-def _verify(store: IndexedStore, receipt: PageReceipt, pages: list[PageChange]) -> None:
-    ends = array("q", [0]) * len(pages)
-    output = bytearray(sum(len(page["bytes"]) for page in pages))
-    points: list[PageLookup] = [dict(channel=page["channel"], address=page["address"]) for page in pages]
-    if store.read_into(points, ends, output) != receipt:
-        raise StoreConflict("migration snapshot changed")
-    start = 0
-    for page, end in zip(pages, ends, strict=True):
-        if end != start + len(page["bytes"]) or memoryview(output)[start:end] != page["bytes"]:
-            raise StoreConflict("migration content mismatch")
-        start = end
-
-
-def _transfer(db: sqlite3.Connection, store: IndexedStore, receipt: PageReceipt,
-              header: bytes, total: int, batch: int, *, resume: bool) -> PageReceipt:
-    _verify(store, receipt, [dict(channel=0, address=0, bytes=header)])
-    return _copy_pages(_pages(db), store, receipt, total, batch, resume=resume, metadata=1)
-
-
-def _copy_pages(stream: Iterator[PageChange], store: IndexedStore, receipt: PageReceipt,
-                total: int, batch: int, *, resume: bool, metadata: int = 0) -> PageReceipt:
-    remaining = receipt["entries"] - metadata
-    if not metadata <= receipt["entries"] <= total or (not resume and receipt["entries"] != total):
-        raise StoreConflict("invalid migration length")
-    while remaining:
-        copied = list(islice(stream, min(batch, remaining)))
-        if not copied:
-            raise StoreConflict("migration prefix exceeds source")
-        _verify(store, receipt, copied)
-        remaining -= len(copied)
-    while pending := list(islice(stream, batch)):
-        if not resume:
-            raise StoreConflict("incomplete migration")
-        pending.sort(key=lambda page: (page["channel"], page["address"]))
-        receipt = store.update(receipt, receipt["transaction"] + 1, pending)
-        _verify(store, receipt, pending)
-    if receipt["entries"] != total:
-        raise StoreConflict("unexpected page count")
-    return receipt
+@contextmanager
+def _opened(source: Path) -> Iterator[_OldStore]:
+    store = _OldStore(source)
+    try:
+        yield store
+    finally:
+        store.close()
 
 
 def _source_path(source: Path, destination: Path, workspace: Path, path: Path) -> Path:
@@ -173,46 +95,22 @@ def import_sqlite(source: Path, destination: Path, *, workspace: Path,
         raise ValueError("batch_pages must be positive")
     path = workspace / "snapshot"
     source = _source_path(source, destination, workspace, path)
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
-        clock, header, total = _snapshot(db)
-        if 16 + 40 * total > directory_bytes:
+    with _opened(source) as old:
+        found = old.check()
+        if 16 + 40 * found["pages"] > directory_bytes:
             raise BufferError("insufficient migration directory budget")
-        result = IndexedStore(destination, directory_bytes=directory_bytes)
-        if destination.exists():
-            receipt = result.inspect()
-            if receipt["clock"] != clock:
-                raise StoreConflict("destination clock mismatch")
-            return _transfer(db, result, receipt, header, total, batch_pages, resume=False)
-        _private(workspace)
-        stage = IndexedStore(path, directory_bytes=directory_bytes)
-        if not path.exists():
-            with TemporaryDirectory(dir=workspace) as temporary:
-                seed = IndexedStore(Path(temporary) / "seed", directory_bytes=directory_bytes)
-                initial = seed.create(secrets.randbits(63) or 1, 1,
-                                      [dict(channel=0, address=0, bytes=header)], clock=clock)
-                seed.compact_to(path, initial)
-        receipt = stage.inspect()
-        if receipt["clock"] != clock:
-            raise StoreConflict("staged clock mismatch")
-        receipt = _transfer(db, stage, receipt, header, total, batch_pages, resume=True)
-        published = stage.compact_to(destination, receipt)
-        return _transfer(db, result, published, header, total, batch_pages, resume=False)
-
-
-_RUNNER_CHANNELS = ("configuration", "batches", "results", "learned")
-
-
-def _runner_pages(db: sqlite3.Connection, *, bound: bool) -> Iterator[PageChange]:
-    """Independently reconstruct the expected wire bytes for read-back checks."""
-    digest = b""
-    for channel, name in enumerate(_RUNNER_CHANNELS, 1):
-        for address, data in db.execute("SELECT address, encoded FROM entries WHERE channel=? ORDER BY address",
-                                        (name,)):
-            if channel == 1:
-                digest = hashlib.sha256(data).digest()
-            if bound and channel == 4 and data.startswith(b"NCAS\x01\0\0\0"):
-                data = b"NCAS\x02\0\0\0" + data[8:16] + struct.pack("<I", len(digest)) + digest + data[16:]
-            yield dict(channel=channel, address=address, bytes=data)
+        if not destination.exists():
+            _private(workspace)
+            stage = IndexedStore(path, directory_bytes=directory_bytes)
+            if not path.exists():
+                with TemporaryDirectory(dir=workspace) as temporary:
+                    seed = IndexedStore(Path(temporary) / "seed", directory_bytes=directory_bytes)
+                    initial = seed.create(secrets.randbits(63) or 1, 1,
+                                          [dict(channel=0, address=0, bytes=found["header"])], clock=found["clock"])
+                    seed.compact_to(path, initial)
+            stage.compact_to(destination, old.copy(path, runner=False, extend=True, batch=batch_pages,
+                                                   budget=directory_bytes))
+        return old.copy(destination, runner=False, extend=False, batch=batch_pages, budget=directory_bytes)
 
 
 def import_sqlite_runner(source: Path, destination: Path, *, workspace: Path, upgrade: Path,
@@ -227,43 +125,24 @@ def import_sqlite_runner(source: Path, destination: Path, *, workspace: Path, up
     path = workspace / "runner"
     source = _source_path(source, destination, workspace, path)
     tool = upgrade.resolve(strict=True)
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
-        clock, fingerprint, _ = _snapshot(db)
-        for name, kind in db.execute("SELECT name, kind FROM channels"):
-            if name not in _RUNNER_CHANNELS or kind != "pages":
-                raise ValueError("expected dedicated runner page channels")
-        if db.execute("SELECT 1 FROM entries WHERE pinned OR key IS NOT NULL LIMIT 1").fetchone():
-            raise ValueError("runner import cannot discard pins or keys")
-        if list(db.execute("SELECT address FROM entries WHERE channel='configuration' LIMIT 2")) != [(0,)]:
-            raise ValueError("expected one runner configuration")
-        learned = list(db.execute("SELECT address, substr(encoded,1,8) FROM entries WHERE channel='learned' LIMIT 2"))
-        if [address for address, _ in learned] != ([clock] if clock else []):
-            raise ValueError("runner checkpoint does not match clock")
-        legacy = bool(learned and learned[0][1] == b"NCAS\x01\0\0\0")
-        if legacy and trust_legacy_configuration is not True:
+    with _opened(source) as old:
+        found, runner = old.check(), old.runner()
+        if runner["fault"]:
+            raise ValueError(_FAULTS[runner["fault"]])
+        if runner["old_checkpoint"] and trust_legacy_configuration is not True:
             raise ValueError("confirm the original legacy configuration before upgrading")
-        total = db.execute("SELECT count(*) FROM entries").fetchone()[0]
-        identity = int.from_bytes(fingerprint[-8:], "little") >> 1 or 1
-
-        def checked(store: IndexedStore, *, resume: bool) -> PageReceipt:
-            receipt = store.inspect()
-            if receipt["clock"] != clock or receipt["store"] != identity:
-                raise StoreConflict("runner snapshot changed")
-            return _copy_pages(_runner_pages(db, bound=not resume), store, receipt, total,
-                               batch_pages, resume=resume)
-
+        stage = IndexedStore(path)
         if not destination.exists():
             _private(workspace)
-            stage = IndexedStore(path)
             if not path.exists():
-                stage.create(identity, 1, [], clock=clock)
-            receipt = checked(stage, resume=True)
-            if legacy:
+                stage.create(runner["identity"], 1, [], clock=found["clock"])
+            receipt = old.copy(path, runner=True, extend=True, batch=batch_pages, budget=stage._budget)
+            if runner["old_checkpoint"]:
                 with TemporaryDirectory(dir=destination.parent) as private:
                     subprocess.run([tool, path, Path(private) / "upgrade", destination], check=True, timeout=300)
             else:
                 subprocess.run([tool, "--verify", path], check=True, timeout=300)
                 stage.compact_to(destination, receipt)
-        result = checked(IndexedStore(destination), resume=False)
+        result = old.copy(destination, runner=True, extend=False, batch=batch_pages, budget=stage._budget)
         subprocess.run([tool, "--verify", destination], check=True, timeout=300)
         return result

@@ -9,10 +9,13 @@ outcome are; an empty list from ``fitting`` says the rules supplied are short of
 
 from __future__ import annotations
 
-from collections import Counter
+from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from math import fsum, isclose, isfinite
+from itertools import chain
+from math import isfinite
 from typing import TypeVar
+
+from nca import native
 
 Test = TypeVar("Test", bound=Hashable)
 Outcome = TypeVar("Outcome", bound=Hashable)
@@ -21,19 +24,30 @@ Rule = Mapping[Test, Outcome]
 
 def fitting(rules: Iterable[Rule[Test, Outcome]], shown: Mapping[Test, Outcome]) -> list[Rule[Test, Outcome]]:
     """The rules that give every test made the outcome it showed."""
-    return [rule for rule in rules if all(rule[test] == outcome for test, outcome in shown.items())]
+    offered = list(rules)
+    if not offered or not shown:
+        return offered
+    kept = native.required("judging").fitting_rules(*_table(offered, shown, shown.values()))
+    return [rule for rule, fits in zip(offered, kept, strict=True) if fits]
+
+
+def _table(rules: Sequence[Rule[Test, Outcome]], tests: Iterable[Test],
+           shown: Iterable[Outcome] = ()) -> tuple[array[int], array[int]]:
+    """The rules' outcomes by number, a row for each rule, and the numbers of the outcomes shown."""
+    numbers: dict[Outcome, int] = {}
+    seen = array("q", (numbers.setdefault(outcome, len(numbers)) for outcome in shown))
+    asked = list(tests)
+    return array("q", (numbers.setdefault(rule[test], len(numbers)) for rule in rules for test in asked)), seen
 
 
 def splitting(rules: Sequence[Rule[Test, Outcome]], tests: Iterable[Test]) -> Test | None:
     """The test whose largest part of ``rules`` is smallest, the first of those that tie; nothing where there
     is no test or no test tells any two of the rules apart."""
-    best: Test | None = None
-    least = len(rules)
-    for test in tests:
-        largest = max(Counter(rule[test] for rule in rules).values(), default=0)
-        if largest < least:
-            best, least = test, largest
-    return best
+    asked = list(tests)
+    if not rules or not asked:
+        return None
+    best = native.required("judging").splitting_test(_table(rules, asked)[0], len(asked))
+    return None if best < 0 else asked[best]
 
 
 def expected_test_gain(
@@ -51,26 +65,19 @@ def expected_test_gain(
     Observations of zero predictive probability never reach the callback.
     """
     belief = tuple(prior)
-    models = tuple(tuple(row) for row in likelihoods)
-
-    def distribution(values: tuple[float, ...]) -> bool:
-        return all(isfinite(p) and p >= 0 for p in values) and isclose(fsum(values), 1.0)
-
-    if not distribution(belief) or len(models) != len(belief):
-        raise ValueError("expected one observation distribution per prior hypothesis")
-    if any(len(row) != len(models[0]) or not distribution(row) for row in models):
-        raise ValueError("expected probability distributions over a common observation space")
+    width = len(likelihoods[0]) if likelihoods else 0
+    if len(likelihoods) != len(belief) or any(len(row) != width for row in likelihoods):
+        raise ValueError("expected one observation distribution per prior hypothesis over a common observation space")
     if opportunities < 0 or not isfinite(price) or price < 0:
         raise ValueError("expected nonnegative opportunities and a finite nonnegative price")
+    kernel = native.required("judging")
+    try:
+        rows = kernel.test_posteriors(array("d", belief), array("d", chain.from_iterable(likelihoods)), width)
+    except kernel.EvidenceError as error:
+        raise ValueError("expected probability distributions") from error
     if not opportunities:
         return -price
-
-    gains = []
+    stride = len(belief) + 1
     before = continuation(belief)
-    for likelihood in zip(*models, strict=True):
-        joint = tuple(p * q for p, q in zip(belief, likelihood, strict=True))
-        chance = fsum(joint)
-        if chance:
-            posterior = tuple(p / chance for p in joint)
-            gains.append(chance * (continuation(posterior) - before))
-    return opportunities * fsum(gains) - price
+    after = array("d", (continuation(tuple(rows[at + 1:at + stride])) for at in range(0, len(rows), stride)))
+    return kernel.test_gain(array("d", rows[::stride]), after, before, opportunities, price)

@@ -10,19 +10,20 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from nca import native
 from nca.abi import Contract, Manifest, Message, Module, TypeId
 from nca.evidence import EVALUATION, Issuers, trusted
 from nca.evidence.trust import Trust
 from nca.evidence.attestations import _issuer_allowed
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref, canonical, object_from
-from nca.planner import Apply, Given, Map, Plan, output_type
+from nca.planner import Apply, Map, Plan, output_type
 from nca.planner.terms import plan_postorder
 from nca.retention import (
     ReplayGate, ReplayResult, _Baseline, _EvaluationRow, _merge_baselines, _read_baseline, _replay_limits, _score_route,
@@ -33,6 +34,7 @@ from nca.retention.graph import (
 from nca.retention.sampled import SampledDecision, SampledGate
 from nca.router import infer
 from nca.runtime import Resolver, RiskLedger, execute
+from nca.runtime.columns import columns_of
 from nca.workspace import Workspace
 
 if TYPE_CHECKING:
@@ -91,29 +93,22 @@ class ProtectedRoute:
 
 
 def _rewrite(plan: Plan, changes: Mapping[int, Module], memo: dict[int, Plan]) -> Plan:
-    for node in plan_postorder(plan):
+    """The plan with other versions of its experts. Elisa tells which nodes they reach, and those are made anew."""
+    columns = columns_of(plan)
+    changed = bytes(id(module) in changes for module in columns.modules)
+    places = native.required("gating").changed_nodes(columns.nodes, columns.links, columns.root, changed)
+    for node, first, count, taken in (
+            (columns.plans[place], *columns.nodes[6 * place + 3:6 * place + 6]) for place in places):
         if id(node) in memo:
             continue
-        result: Plan
-        if isinstance(node, Given):
-            result = node
-        elif isinstance(node, Map):
-            source, body = memo[id(node.source)], memo[id(node.body)]
-            result = (
-                node
-                if source is node.source and body is node.body
-                else replace(node, source=source, body=body)
-            )
-        else:
-            module = changes.get(id(node.module), node.module)
-            args = tuple(memo[id(child)] for child in node.args)
-            slots = tuple(memo[id(child)] for child in node.slots)
-            unchanged = module is node.module and all(
-                a is b for a, b in zip((*args, *slots), (*node.args, *node.slots), strict=True)
-            )
-            result = node if unchanged else replace(node, module=module, args=args, slots=slots)
-        memo[id(node)] = result
-    return memo[id(plan)]
+        below = [memo.get(id(child), child) for child in
+                 (columns.plans[link] for link in columns.links[first:first + count + taken])]
+        if isinstance(node, Map):
+            memo[id(node)] = replace(node, source=below[0], body=below[1])
+        elif isinstance(node, Apply):
+            memo[id(node)] = replace(node, module=changes.get(id(node.module), node.module),
+                                     args=tuple(below[:count]), slots=tuple(below[count:]))
+    return memo.get(id(plan), plan)
 
 
 @dataclass(frozen=True)
@@ -159,25 +154,21 @@ class _RetainedEvidence:
 
     def baselines(self, positions: Sequence[int], issuers: Issuers, max_cases: int) -> dict[str, _Baseline]:
         staged: dict[int, tuple[str, _EvaluationRow]] = {}
-
-        def checked() -> Iterator[_EvaluationRow]:
-            for index in positions:
-                cached = self._checked.get(index)
-                self._verify_issuer(index, issuers, cached)
-                if cached is None:
-                    attestation = self.read(index)
-                    cached = attestation.issuer, _read_baseline(attestation)
-                    staged[index] = cached
-                yield cached[1]
-
-        merged = _merge_baselines(checked(), max_cases=max_cases, columns=True)
+        for index in positions:
+            cached = self._checked.get(index)
+            self._verify_issuer(index, issuers, cached)
+            if cached is None:
+                attestation = self.read(index)
+                staged[index] = attestation.issuer, _read_baseline(attestation)
+        merged = _merge_baselines([(staged.get(index) or self._checked[index])[1] for index in positions],
+                                  max_cases=max_cases)
         self._checked.update(staged)
         return merged
 
     def indexed_baseline(self, anchor: str, positions: tuple[int, ...], issuers: Issuers, max_cases: int) -> _IndexedEvidence:
         cached = self._indexed.get(positions)
         if cached is None:
-            cached = _IndexedEvidence.from_baseline(self.baselines(positions, issuers, max_cases)[anchor])
+            cached = _IndexedEvidence(*self.baselines(positions, issuers, max_cases)[anchor])
             self._indexed[positions] = cached
         else:
             for index in positions:
@@ -540,9 +531,7 @@ class RouteCatalog:
                     memory, route, evidence, *prepared, max_losses, route.graph_replay)
             else:
                 original = _score_route(memory, anchor, evidence, score, max_losses)
-                paired = tuple(zip(baseline[anchor], original.outcomes, strict=True))
-                losses = sum(old and not new for old, new in paired)
-                wins = sum(not old and new for old, new in paired)
+                losses, wins = native.required("gating").compare_outcomes(bytes(baseline[anchor]), bytes(original.outcomes))
                 incumbent = ReplayResult(anchor, original.records, original.outcomes, losses, wins,
                                          losses <= max_losses)
             retained_results.append(original)

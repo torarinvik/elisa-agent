@@ -26,7 +26,7 @@ from itertools import count
 from nca.evidence import Issuers, trusted
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref
-from nca.retention import baselines, reference
+from nca.retention import _Baseline, _validated_baselines, reference
 from nca.stats import family_audit_alpha
 
 
@@ -108,7 +108,7 @@ class SampledGate:
 
     def add(self, retained: Sequence[Attestation]) -> None:
         """Append unseen trusted cases, shuffled, behind each route's cursor."""
-        self._admit(baselines(retained, self._issuers, max_cases=self._max_cases))
+        self._admit(_validated_baselines(retained, self._issuers, max_cases=self._max_cases))
 
     def bind_add(self, retained: Sequence[Attestation]) -> Callable[[], None]:
         """Bind a fixed evidence snapshot for repeated admission after withdrawal.
@@ -117,7 +117,7 @@ class SampledGate:
         call. Changes to the source claims require a new binding.
         """
         snapshot = tuple(deepcopy(item) for item in retained)
-        validated = baselines(snapshot, self._issuers, max_cases=self._max_cases)
+        validated = _validated_baselines(snapshot, self._issuers, max_cases=self._max_cases)
 
         def admit() -> None:
             if not all(trusted(item, self._issuers) for item in snapshot):
@@ -126,13 +126,13 @@ class SampledGate:
 
         return admit
 
-    def _admit(self, validated: dict[str, dict[Ref, str]]) -> None:
+    def _admit(self, validated: dict[str, _Baseline]) -> None:
         named = dict(self._routes)
         routes, ends, numbers, right = array("q"), array("q"), array("q"), bytearray()
         for identity, baseline in validated.items():
             routes.append(named.setdefault(identity, len(named)))
-            numbers.extend(map(self._number, baseline))
-            right.extend(bit == "1" for bit in baseline.values())
+            numbers.extend(map(self._number, baseline.references))
+            right += baseline.right
             ends.append(len(numbers))
         try:
             self._kernel.admit(self._kept, routes, ends, numbers, right)

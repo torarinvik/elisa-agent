@@ -156,21 +156,6 @@ def prepare_graph_maps(contracts: GraphContracts, givens: darray[PortType], sequ
 def run_graph_maps(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     try Native::run_graph_maps(program, paths, columns, confidence, payload, ends, arena, map_scratch, output, lengths, choices, counters) can Global{Read,Write}
 
-def replay(versions: Versions, routes: mutable view[i64], candidates: view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdicts: mutable view[i64]) -> ReplayBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::replay(versions, routes, candidates, owners, retained, replaying, known, outcomes, tallies, verdicts) can Global{Read,Write}
-
-def record_answers(versions: Versions, routes: view[i64], owners: view[i64], retained: RetainedCases, cases: view[i64], route: i64, capacity: i64, confidence: f64, answers: mutable view[u8], answer_ends: mutable view[i64]) -> Recording error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::record_answers(versions, routes, owners, retained, cases, route, capacity, confidence, answers, answer_ends) can Global{Read,Write}
-
-def consolidate_selected(versions: Versions, routes: mutable view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdict: mutable view[i64], route: i64, options: view[i64], cases: view[i64], answers: mutable view[u8], answer_ends: mutable view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::consolidate_selected(versions, routes, owners, retained, replaying, known, outcomes, tallies, verdict, route, options, cases, answers, answer_ends) can Global{Read,Write}
-
-def consolidate_fitted(paths: view[u8], ends: view[i64], spans: mutable view[i64], arena: mutable view[u8], routes: mutable view[i64], owners: view[i64], retained: RetainedCases, replaying: Replaying, known: mutable view[u8], outcomes: mutable view[u8], tallies: mutable view[i64], verdict: mutable view[i64], route: i64, fitting: Fitting, cases: view[i64], answers: mutable view[u8], answer_ends: mutable view[i64]) -> Fitted error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::consolidate_fitted(paths, ends, spans, arena, routes, owners, retained, replaying, known, outcomes, tallies, verdict, route, fitting, cases, answers, answer_ends) can Global{Read,Write}
-
-def compact_parameters(spans: mutable view[i64], arena: mutable view[u8]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-    Native::compact_parameters(spans, arena)
-
 def admit_cases(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::admit_cases(route, owners, membership, cases)
 
@@ -195,9 +180,6 @@ def pool_cases(route: i64, owners: view[i64], membership: mutable view[u8], case
 
 def pool_suffix(route: i64, owners: view[i64], membership: mutable view[u8], cases: mutable view[i64], state: mutable view[u32]) -> usize error[EpisodeError] can[Abort.Panic]:
     Native::pool_suffix(route, owners, membership, cases, state)
-
-def sample(versions: Versions, routes: view[i64], candidates: view[i64], retained: RetainedCases, pools: Pools, sampling: Sampling, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8], verdicts: mutable view[i64]) -> SampledBatch error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-    Native::sample(versions, routes, candidates, retained, pools, sampling, positions, losses, outcomes, verdicts) can Global{Read,Write}
 
 # A fresh loss test of one frozen expert and its score on labelled cases (§20.22); see Native::loss_test.
 def loss_test(examining: Examining, test: LossTest, cases: LabelledCases, counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -703,22 +685,14 @@ export pymodule episodes:
     fn apply_affine
     fn run_routed
     fn run_routed_hosted
-    fn replay
     fn replay_graphs = Native::replay_graphs
-    fn record_answers
-    fn consolidate_selected
-    fn consolidate_fitted
-    fn compact_parameters
     fn admit_cases
-    fn seed_shuffle = Grouping::seed_shuffle
-    fn seed_shuffle_words = Grouping::seed_shuffle_words
     fn sample_order
     fn pack_retained
     fn pack_retained_slice
     fn withdraw_cases
     fn pool_cases
     fn pool_suffix
-    fn sample
     fn loss_test
     fn loss_tests
     fn acquire_fitted

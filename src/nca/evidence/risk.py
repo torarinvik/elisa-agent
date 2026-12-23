@@ -6,6 +6,7 @@ import math
 import sys
 from array import array
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 from nca import native
 from nca.abi import Calls, Module
@@ -21,7 +22,9 @@ class RiskProgram:
     for every occurrence. Rebuild after changing routes or call declarations.
     """
 
-    def __init__(self, routes: Sequence[Plan]) -> None:
+    def __init__(self, routes: Sequence[Plan], *, by_module: bool = False) -> None:
+        """With ``by_module``, every expert object has a column of its own, whether it has an identity or not:
+        ``modules`` has them in that order."""
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("route charges require the native planning extension")
@@ -30,7 +33,8 @@ class RiskProgram:
         sources, splits, ends, inputs = (array("q") for _ in range(4))
         fixed, rates = array("d"), array("d")
         roots = array("q")
-        columns: dict[str, int] = {}
+        columns: dict[str | int, int] = {}
+        modules: list[Module] = []
         indices: dict[int, int] = {}
         visiting: set[int] = set()
 
@@ -62,9 +66,9 @@ class RiskProgram:
                         if isinstance(module, Export):
                             stack.append((module.route, False))
                         elif not isinstance(module, (Requirement, Upcast)):
-                            identity = getattr(module, "identity", None)
-                            if identity is not None:
-                                columns.setdefault(identity, len(columns))
+                            identity = id(module) if by_module else getattr(module, "identity", None)
+                            if identity is not None and columns.setdefault(identity, len(columns)) == len(modules):
+                                modules.append(module)
                     continue
 
                 visiting.remove(key)
@@ -75,7 +79,7 @@ class RiskProgram:
                     if isinstance(module, Export):
                         source = indices[id(module.route)]
                     elif not isinstance(module, (Requirement, Upcast)):
-                        identity = getattr(module, "identity", None)
+                        identity = id(module) if by_module else getattr(module, "identity", None)
                         source = -2 if identity is None else -3 - columns[identity]
                     calls = module.manifest.calls
                     if node.slots and len(calls) != len(node.slots):
@@ -94,7 +98,8 @@ class RiskProgram:
                 sources.append(source)
                 ends.append(len(inputs))
             roots.append(indices[id(root)])
-        self.identities = tuple(columns)
+        self.identities: tuple[Any, ...] = tuple(columns)
+        self.modules = tuple(modules)
         self._graph = (len(columns), sources, splits, ends, inputs, fixed, rates, roots)
         self._size = len(roots)
 

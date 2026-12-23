@@ -1,0 +1,141 @@
+"""
+The C interface of the choices that evidence makes (THEORY §30, §36, §39, §41, §65), from which the compiler also
+generates `elisa_agent_judging.h`. Statuses are those that `elisa_agent.h` describes. Experts, answers, rules and
+outcomes are numbers of the caller's.
+
+`exchange_experts` puts the best challenger that the evidence supports in the place of each contract's first expert. Each
+expert has the number of its contract and where its outcomes, a byte for each case and not nought for a right answer,
+start and how many they are; a start of -1 is for one not evaluated. `order` gets the experts in their new order, `made`
+four numbers for each exchange (the incumbent, the challenger, the cases only it got right and only the other), and
+`chances` two (how likely that is by luck, and the level it was held to). They have room for as many exchanges as there
+are experts, and `count` tells how many there were.
+
+`charge_experts` adds up the risks that each expert reported, and puts the greatest sums first; `experts` and `totals` are
+as long as `reports`, and `count` tells how many experts there were.
+
+`supported_answers` takes for each case the answers that its alternatives lead to, whose ends `ends` gives, how likely each
+alternative is, what its route was charged and what was charged before. A negative charge is one that nothing bounds. It
+gives each case's best supported answer, or -1 where its bound is above `limit`, and the bound. `verified_answers` does it
+for one answer a case, that a verifier accepted or not and that errs as often as `miss` and `false_reject` say.
+`majority_answer` gives the answer more than half of `routes` agree on, or -1, and how many do.
+
+`rate_table` bounds from below how often the candidate of each rank is right in each stratum, all with a chance of `level`
+of being wrong. `right` has `ranks` bytes for each case, and `bounds` as many numbers for each stratum.
+
+Rules give each test an outcome: `outcomes` has a row for each rule. `fitting_rules` tells which give every test what it
+showed, and `splitting_test` the test that divides them best, or -1. `test_posteriors` gives, for each outcome that can
+come, its chance and then what it makes of the belief `prior`; `likelihoods` has a row of `width` chances for each
+hypothesis, and `rows` room for `width` rows of one number more than there are hypotheses. `test_gain` is what seeing the
+outcome is worth over later choices, which are worth `before` each now and `after` with each outcome known.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../evidence/choices.elisa.inc"
+
+module JudgingInterface:
+    private:
+        const Shape: i32 = 20
+
+        def status(reason: EvidenceError) -> i32:
+            match reason:
+                EvidenceError.Shape: Shape
+                EvidenceError.Setting: 23
+
+        def told(chosen: view[Chosen], answers: mutable view[i64], bounds: mutable view[f64]) -> i32 can[Abort.Panic]:
+            for place, row in chosen.enumerate() |answers, bounds| -> 0:
+                answers[place] <- row.answer
+                bounds[place] <- row.bound
+
+        def written[T](numbers: view[T], output: mutable view[T]) -> i32 can[Abort.Panic]:
+            for place, number in numbers.enumerate() |output| -> 0:
+                output[place] <- number
+
+        def listed(found: Exchanges&, made: mutable view[i64], chances: mutable view[f64], order: mutable view[i64]) -> i64 can[Abort.Panic]:
+            for place, exchange in found.made.enumerate() |made, chances|:
+                numbers: i64[4] = [exchange.incumbent, exchange.challenger, exchange.wins, exchange.losses]
+                for column in 0..<4 |made|:
+                    made[4 * place + column] <- numbers[column]
+                chances[2 * place] <- exchange.chance
+                chances[2 * place + 1] <- exchange.level
+            for place, expert in found.order.enumerate() |order| -> found.made.count.i64():
+                order[place] <- expert
+
+    public:
+        def exchange(contracts: view[i64], starts: view[i64], lengths: view[i64], outcomes: view[u8], level: f64, made: mutable view[i64], chances: mutable view[f64], order: mutable view[i64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if made.len != 4 * contracts.len or chances.len != 2 * contracts.len or order.len != contracts.len or count.len != 1
+            catch ExpertChoices::exchanged(contracts, starts, lengths, outcomes, level):
+                found:
+                    count[0] <- listed(&found, made, chances, order)
+                    0
+                error reason: status(reason)
+
+        def charge(experts: view[i64], reports: view[f64], charged: mutable view[i64], totals: mutable view[f64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if charged.len != experts.len or totals.len != experts.len or count.len != 1
+            catch ExpertChoices::hotspots(experts, reports):
+                found:
+                    count[0] <- found.count.i64()
+                    for place, row in found.enumerate() |charged, totals| -> 0:
+                        charged[place] <- row.expert
+                        totals[place] <- row.total
+                error reason: status(reason)
+
+        def supported(ends: view[i64], answers: view[i64], weights: view[f64], charges: view[f64], before: view[f64], limit: f64, chosen: mutable view[i64], bounds: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if chosen.len != ends.len or bounds.len != ends.len
+            catch AnswerChoices::over_alternatives(ends, answers, weights, charges, before, limit):
+                found: told(found[:], chosen, bounds)
+                error reason: status(reason)
+
+        def verified(accepted: view[u8], charges: view[f64], miss: f64, false_reject: f64, limit: f64, chosen: mutable view[i64], bounds: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if chosen.len != accepted.len or bounds.len != accepted.len
+            catch AnswerChoices::verified(accepted, charges, VerifierRates{miss: miss, false_reject: false_reject}, limit):
+                found: told(found[:], chosen, bounds)
+                error reason: status(reason)
+
+        def majority(answers: view[i64], routes: i64, answer: mutable view[i64], agreeing: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if answer.len != 1 or agreeing.len != 1 or routes < answers.len.i64()
+            answer[0], agreeing[0] <- AnswerChoices::majority(answers, routes)
+            0
+
+        def table(strata: view[i64], right: view[u8], ranks: u64, level: f64, bounds: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            catch AnswerChoices::tabled(strata, right, ranks.usize(), level):
+                found: written(found[:], bounds) if found.count == bounds.len else Shape
+                error reason: status(reason)
+
+        def fitting(outcomes: view[i64], shown: view[i64], kept: mutable view[u8]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            catch TestChoices::fitting(outcomes, shown):
+                found: written(found[:], kept) if found.count == kept.len else Shape
+                error reason: status(reason)
+
+        def splitting(outcomes: view[i64], tests: u64, test: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if test.len != 1
+            catch TestChoices::splitting(outcomes, tests.usize()):
+                found:
+                    test[0] <- found
+                    0
+                error reason: status(reason)
+
+        def posteriors(prior: view[f64], likelihoods: view[f64], width: u64, rows: mutable view[f64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if rows.len != width.usize() * (prior.len + 1) or count.len != 1
+            catch TestChoices::posteriors(prior, likelihoods, width.usize()):
+                found:
+                    count[0] <- (found.count / (prior.len + 1)).i64()
+                    written(found[:], rows)
+                error reason: status(reason)
+
+        def gain(chances: view[f64], after: view[f64], before: f64, opportunities: f64, price: f64, worth: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if worth.len != 1
+            catch TestChoices::gain(chances, after, before, opportunities, price):
+                found:
+                    worth[0] <- found
+                    0
+                error reason: status(reason)
+
+export fn elisa_agent_exchange_experts(contracts: view[i64], starts: view[i64], lengths: view[i64], outcomes: view[u8], level: f64, made: mutable view[i64], chances: mutable view[f64], order: mutable view[i64], count: mutable view[i64]) -> i32 = JudgingInterface::exchange
+export fn elisa_agent_charge_experts(experts: view[i64], reports: view[f64], charged: mutable view[i64], totals: mutable view[f64], count: mutable view[i64]) -> i32 = JudgingInterface::charge
+export fn elisa_agent_supported_answers(ends: view[i64], answers: view[i64], weights: view[f64], charges: view[f64], before: view[f64], limit: f64, chosen: mutable view[i64], bounds: mutable view[f64]) -> i32 = JudgingInterface::supported
+export fn elisa_agent_verified_answers(accepted: view[u8], charges: view[f64], miss: f64, false_reject: f64, limit: f64, chosen: mutable view[i64], bounds: mutable view[f64]) -> i32 = JudgingInterface::verified
+export fn elisa_agent_majority_answer(answers: view[i64], routes: i64, answer: mutable view[i64], agreeing: mutable view[i64]) -> i32 = JudgingInterface::majority
+export fn elisa_agent_rate_table(strata: view[i64], right: view[u8], ranks: u64, level: f64, bounds: mutable view[f64]) -> i32 = JudgingInterface::table
+export fn elisa_agent_fitting_rules(outcomes: view[i64], shown: view[i64], kept: mutable view[u8]) -> i32 = JudgingInterface::fitting
+export fn elisa_agent_splitting_test(outcomes: view[i64], tests: u64, test: mutable view[i64]) -> i32 = JudgingInterface::splitting
+export fn elisa_agent_test_posteriors(prior: view[f64], likelihoods: view[f64], width: u64, rows: mutable view[f64], count: mutable view[i64]) -> i32 = JudgingInterface::posteriors
+export fn elisa_agent_test_gain(chances: view[f64], after: view[f64], before: f64, opportunities: f64, price: f64, worth: mutable view[f64]) -> i32 = JudgingInterface::gain

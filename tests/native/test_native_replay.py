@@ -137,6 +137,11 @@ def test_matches_the_python_replay_gate(libraries: dict[str, Path], store: Memor
             assert all(replay.current(route) == index[kind] for route, (kind, _) in enumerate(routes))
 
 
+def retained(replay: NativeReplay) -> list[tuple[object, ...]]:
+    """All that a replay holds of its cases."""
+    return [(*replay.case(index), *replay._standing(index)) for index in range(replay.cases)]
+
+
 def replayed_routes(libraries: dict[str, Path], seed: int, extra: Path | None = None) -> tuple[NativeReplay, list[int]]:
     """Random native routes with random retained cases, and the libraries their versions may name."""
     generator = random.Random(seed)
@@ -188,9 +193,7 @@ def test_a_failed_proposal_keeps_the_batch_before_it(libraries: dict[str, Path],
     rows = replay.encode([{0: hesitant}, {0: missing}, {0: hesitant}])
     verdicts, tallies = array("q", [7] * 9), array("q", bytes(32 * len(rows)))
     known = [replay.known(case) for case in range(replay.cases)]
-    episodes = native.load("episodes")
-    assert episodes is not None
-    with pytest.raises(episodes.EpisodeError) as failure:
+    with pytest.raises(native.required("replaying").EpisodeError) as failure:
         replay.replay_encoded(rows, verdicts, tallies, install=True, max_losses=1000)
     assert failure.value.code == 3
     assert verdicts[0] == 1 and replay.current(0) == hesitant and tuple(verdicts[6:]) == (7, 7, 7)
@@ -210,9 +213,7 @@ def test_failed_replay_does_not_publish_partial_scratch(libraries: dict[str, Pat
     rows = replay.encode([{2: other}, {0: other, 1: missing}, {0: other}])
     verdicts = array("q", [7] * 9)
     tallies = array("q", [7] * 36)
-    episodes = native.load("episodes")
-    assert episodes is not None
-    with pytest.raises(episodes.EpisodeError) as failure:
+    with pytest.raises(native.required("replaying").EpisodeError) as failure:
         replay.replay_encoded(rows, verdicts, tallies, install=True, max_losses=1)
     assert failure.value.code == 3
     assert [replay.current(i) for i in range(3)] == [expert, expert, other]
@@ -230,20 +231,20 @@ def test_libraries_stay_open_up_to_the_limit(libraries: dict[str, Path]) -> None
     replay.gate(proposal, max_losses=100)
     expected = replay.gate(proposal, max_losses=100)
     try:
-        assert native.keep_libraries(0) == 0
+        assert native.keep_libraries(0, "replaying") == 0
         assert replay.gate(proposal, max_losses=100) == expected
-        assert native.keep_libraries(64) == 0
+        assert native.keep_libraries(64, "replaying") == 0
         # The current versions, the candidates and the judge stay open after the call that used them.
         used = {replay.current(route) for route in range(len(replay))} | {index[1]}
-        judged = any(replay._routes[2 * route + 1] >= 0 for route in range(len(replay)))
+        judged = any(replay._route_standing(route)[1] >= 0 for route in range(len(replay)))
         assert replay.gate(proposal, max_losses=100) == expected
-        assert native.keep_libraries(64) == len(used) + judged
+        assert native.keep_libraries(64, "replaying") == len(used) + judged
         # Past the limit the least recently used close, and a later call opens them again.
-        assert native.keep_libraries(1) == 1
+        assert native.keep_libraries(1, "replaying") == 1
         assert [replay.gate(proposal, max_losses=100) for _ in range(3)] == [expected] * 3
-        assert native.keep_libraries(1) == 1
+        assert native.keep_libraries(1, "replaying") == 1
     finally:
-        native.keep_libraries(native.RESIDENT_LIBRARIES)
+        native.keep_libraries(native.RESIDENT_LIBRARIES, "replaying")
 
 
 def test_known_answers_are_not_asked_again(libraries: dict[str, Path]) -> None:
@@ -373,9 +374,7 @@ def test_a_failed_decision_still_consumes_its_cases(libraries: dict[str, Path], 
     cases = [replay.retain(route, bytes([value, 9]), bytes([value]), passed=True) for value in range(40)]
     gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=3)
     gate.add(route, cases)
-    episodes = native.load("episodes")
-    assert episodes is not None
-    with pytest.raises(episodes.EpisodeError) as failure:
+    with pytest.raises(native.required("replaying").EpisodeError) as failure:
         gate.decide({route: missing})
     assert failure.value.code == 3  # The candidate's library is unavailable.
     assert gate.decisions == 1 and len(gate.drawn(route)) == 40 - gate.remaining(route) > 0
@@ -790,10 +789,7 @@ def test_attested_batch_matches_scalar_after_existing_case(
         record.payload, record.payload if record.payload in shared else b"ok"))
     for data, passed in zip(payloads, bits, strict=True):
         scalar.retain(1, data, data if data in shared else b"ok", passed=passed)
-    assert batch._retained == scalar._retained
-    assert batch._owners == scalar._owners
-    assert batch._known == scalar._known
-    assert batch._outcomes == scalar._outcomes
+    assert retained(batch) == retained(scalar)
 
 
 def test_native_retained_column_checks_before_publishing_offsets() -> None:
@@ -823,7 +819,7 @@ def test_native_gate_initial_shuffle_state(seed: int, monkeypatch: pytest.Monkey
     monkeypatch.setattr(random, "Random", lambda *_: pytest.fail("unexpected Python seed initialization"))
     replay = NativeReplay(capacity=1, max_cases=1)
     gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=seed)
-    assert tuple(gate._state) == expected
+    assert tuple(gate._kernel.shuffle_state(gate._samples)) == expected
 
 
 def test_native_suffix_matches_explicit_admission_with_overlap() -> None:
@@ -876,7 +872,7 @@ def test_record_withdrawal_after_replay_growth(store: MemoryBackend, tmp_path: P
 
 @pytest.mark.parametrize("incremental", [False, True])
 def test_retired_baselines_remain_distinct_across_routes(
-        store: MemoryBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incremental: bool) -> None:
+        store: MemoryBackend, tmp_path: Path, incremental: bool) -> None:
     replay = NativeReplay(capacity=3, max_cases=2)
     library = replay.library(tmp_path / "unused.so")
     routes = {name: replay.route(library) for name in ("first", "second")}
@@ -889,7 +885,6 @@ def test_retired_baselines_remain_distinct_across_routes(
         assert replay.cases == 1
     gate.add_attested(store, claims, {"lab"}, routes, case_of)
     assert gate.withdraw_records(frozenset(refs)) == {"0": 1, "1": 1}
-    monkeypatch.setattr(gate, "_pool_suffix", lambda *args: pytest.fail("retry entered native pool"))
     gate.add_attested(store, claims, {"lab"}, routes, case_of)
     assert replay.cases == 2 and gate.remaining(0) == gate.remaining(1) == 0
     for name, passed in zip(routes, (True, False), strict=True):
@@ -899,7 +894,7 @@ def test_retired_baselines_remain_distinct_across_routes(
 
 
 @pytest.mark.parametrize("scalar_growth", [True, False])
-def test_shared_retained_page_detaches_before_growth(
+def test_a_page_of_equal_inputs_and_labels_is_followed_by_others(
         store: MemoryBackend, libraries: dict[str, Path], scalar_growth: bool) -> None:
     from nca.retention.native import PayloadSlices
 
@@ -910,18 +905,14 @@ def test_shared_retained_page_detaches_before_growth(
                  for i, data in enumerate((b"a", b"b", b"cde")))
     first = evaluation("first", benchmark(keys[:2]), (True, True), "lab", records=keys[:2])
     replay.retain_attested(store, [first], {"lab"}, {"first": route}, PayloadSlices(slice(None), slice(None)))
-    assert replay._retained.inputs is replay._retained.labels
-    assert replay._retained.input_ends is replay._retained.label_ends
     assert replay.gate({route: expert}).accepted
     if scalar_growth:
         replay.retain(route, b"cde", b"c", passed=True)
     else:
         last = evaluation("last", benchmark(keys[2:]), (True,), "lab", records=keys[2:])
         replay.retain_attested(store, [last], {"lab"}, {"last": route}, PayloadSlices(slice(None), slice(1)))
-    columns = replay._retained
-    assert columns.inputs == b"abcde" and columns.input_ends == array("q", [1, 2, 5])
-    assert columns.labels == b"abc" and columns.label_ends == array("q", [1, 2, 3])
-    assert columns.baseline == b"\x01" * 3
+    assert [replay.case(index) for index in range(3)] == [(b"a", b"a"), (b"b", b"b"), (b"cde", b"c")]
+    assert replay.tally(route) == (0, 0, 0, 0)
     verdict = replay.gate({route: expert})
     assert verdict.accepted and verdict.cases == 3
 
@@ -951,8 +942,7 @@ def test_retained_slices_across_pages_and_routes(
     replay.retain_attested(store, claims, {"lab"}, routes, PayloadSlices(slice(None, 2), slice(2, None)))
     for index, item in enumerate(records):
         scalar.retain(index // 2, item.payload[:2], item.payload[2:], passed=index % 2 == 0)
-    assert replay._retained == scalar._retained
-    assert replay._owners == scalar._owners
+    assert retained(replay) == retained(scalar)
 
 
 def test_retained_slices_reject_late_empty_label_before_admission(store: MemoryBackend, tmp_path: Path) -> None:
