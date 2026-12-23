@@ -39,8 +39,8 @@ from nca.planner.terms import (
     Apply as Apply,
     Map as Map,
     Plan as Plan,
-    uses as uses,
     slot_goals as slot_goals,
+    uses as uses,
     output_type as output_type,
     UnsupportedContract as UnsupportedContract,
 )

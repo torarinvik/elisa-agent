@@ -38,9 +38,9 @@ def compile_object(source: str, directory: Path) -> Path:
 
 PLANNERS = ("branching", "horizon", "adaptive", "rolling_prefix", "goal_model")
 # Stage0 cannot parse the sources that these include, or prove the invariants they state.
-STAGE1_PLANNERS = ("causal", "combined_experts", "delayed_feedback", "dispatching", "eviction", "forecasting",
-                   "learned_experts", "learner_portfolio", "page_lessons", "planning", "policy_versions", "repairs",
-                   "residency", "routes")
+STAGE1_PLANNERS = ("causal", "combined_experts", "contingent_models", "delayed_feedback", "dispatching", "eviction",
+                   "forecasting", "learned_experts", "learner_portfolio", "page_lessons", "planning", "policy_versions", "repairs",
+                   "residency", "routes", "step_choosers")
 
 
 @pytest.mark.parametrize(("stage", "source"), [*((stage, source) for stage in (0, 1) for source in PLANNERS),

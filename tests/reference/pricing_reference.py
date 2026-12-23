@@ -8,9 +8,10 @@ from itertools import product
 
 from nca.abi import Binding, Module, TypeId, elem_type, seq_type
 from nca.optimize import Option, slot_calls
-from nca.planner.terms import Apply, Given, Map, Plan, slot_goals
+from nca.planner.terms import Apply, Given, Map, Plan
 from reference.assignments_reference import assignments
 from reference.index_reference import ProducerIndex
+from reference.plan_terms import slot_goals
 from reference.planning_reference import _ground_slots_possible, free_bindings, map_candidates
 
 

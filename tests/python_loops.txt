@@ -87,7 +87,7 @@
 25 124 src/nca/packages.py
 2 8 src/nca/planner/__init__.py
 2 19 src/nca/planner/agency.py
-10 50 src/nca/planner/branching.py
+3 23 src/nca/planner/branching.py
 10 45 src/nca/planner/foretelling.py
 7 38 src/nca/planner/gaps.py
 6 49 src/nca/planner/graph_witness.py
@@ -96,7 +96,7 @@
 6 13 src/nca/planner/looking.py
 5 15 src/nca/planner/requests.py
 29 125 src/nca/planner/route_planner.py
-4 31 src/nca/planner/terms.py
+2 4 src/nca/planner/terms.py
 6 40 src/nca/planner/wanting.py
 5 28 src/nca/prefix/__init__.py
 11 29 src/nca/prefix/vocabulary.py
