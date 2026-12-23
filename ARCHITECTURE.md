@@ -1349,7 +1349,7 @@ and `GraphSession` plan with it. These words name an input by its type, so a
 plan that needs the second of two equal ones is refused.
 
 From C the same planner is a handle, declared in `elisa_agent_planning.h` and
-described in [`planner.elisa.inc`](src/nca/native/interface/planner.elisa.inc).
+described in [`planner.elisa.inc`](src/nca/native/interface/planning/planner.elisa.inc).
 Contracts and requests are text, as in `image seq[text] -> label`.
 
 | Function | Gives |

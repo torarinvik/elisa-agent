@@ -1,0 +1,123 @@
+"""
+The C interface of what retained evidence says of proposals (THEORY §43.4, §43.8, §43.9), from which the compiler also
+generates `elisa_agent_gating.h`. Statuses are those that `elisa_agent.h` describes. Routes, records and keys are numbers
+of the caller's.
+
+`merge_evaluations` takes evaluations: each one's route, below `routes_count`, where its cases end, and for each case its
+record, below the number of cases, and whether it was right. It gives every route's cases once, in the order in which they
+first appear: `route_ends` has where each route's end, and `places`, with room for all cases, their places among the given
+ones. `standing` is empty or says of each case what is already known of it: 1 for right, 0 for wrong and -1 for nothing. A
+known case is checked and left out. The status is 243 where an evaluation names a record twice, 244 where two differ about
+one, and 245 where more than `capacity` cases are left.
+
+`compare_outcomes` counts the cases that only `earlier` has right and those that only `later` has.
+
+`mean_reports` gives each key's mean reported risk, 0 for a key without reports and 1 for one that `refuted` marks.
+
+A pairing finds pairs of cases that contradict each other among those of the same key, each case in one pair at most. Keys
+are below the number of cases. Call `pairing_next` with whether the last two cases contradict each other, at first 0, until
+it gives two times -1. `pairing_pairs` copies two cases for each pair found and tells in `count` how many pairs there are; if
+there is no room for them the status is 20.
+
+`changed_nodes` tells which nodes of a plan, up to `root`, another version of the experts in `changed` reaches, each after
+those it needs. The columns are those of `run_open`; `places` has room for every node, and `count` tells how many there are.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../retention/kept_evidence.elisa.inc"
+include "../../retention/pairing.elisa.inc"
+include "../../retention/rewiring.elisa.inc"
+include "../handles.elisa.inc"
+
+struct HostPairing:
+    memory: owned region
+    state: mutable Pairing @memory
+
+module GatingInterface:
+    private:
+        const Shape: i32 = 20
+
+        def status(reason: GateError) -> i32:
+            match reason:
+                GateError.Shape: Shape
+                GateError.Repeated: 243
+                GateError.Disagree: 244
+                GateError.Budget: 245
+                GateError.Report: 23
+
+        # Copy numbers to the start of an array and tell how many they are.
+        def written(numbers: view[i64], output: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic]:
+            count[0] <- numbers.len.i64()
+            return Shape if output.len < numbers.len
+            for place, number in numbers.enumerate() |output| -> 0:
+                output[place] <- number
+
+        def begun(keys: view[i64]) -> HostPairing can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            HostPairing{memory: move memory, state: Pairings::begun(keys)}
+
+        def advanced(pairing: mutable HostPairing&, contradicts: bool, compared: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            Pairings::told(&pairing.state, contradicts)
+            compared[0] <- -1 if Pairings::finished(&pairing.state) else pairing.state.other
+            compared[1] <- -1 if Pairings::finished(&pairing.state) else pairing.state.case
+            0
+
+        def listed(pairing: HostPairing&, pairs: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic]:
+            result: i32 = written(pairing.state.pairs[:], pairs, count)
+            count[0] <- count[0] / 2
+            result
+
+    public:
+        def merge(routes: view[i64], ends: view[i64], records: view[i64], right: view[u8], routes_count: u64, standing: view[i64], capacity: i64, route_ends: mutable view[i64], places: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if route_ends.len.u64() != routes_count or places.len != records.len
+            catch KeptEvidence::merged(Evaluations{routes: routes, ends: ends, records: records, right: right}, routes_count.usize(), standing, capacity):
+                merged:
+                    for route, stop in merged.ends.enumerate() |route_ends|:
+                        route_ends[route] <- stop
+                    for place, given in merged.places.enumerate() |places| -> 0:
+                        places[place] <- given
+                error reason: status(reason)
+
+        def compare(earlier: view[u8], later: view[u8], losses: mutable view[i64], wins: mutable view[i64]) -> i32 can[Abort.Panic]:
+            return Shape if losses.len != 1 or wins.len != 1
+            catch KeptEvidence::compared(earlier, later):
+                found:
+                    losses[0] <- found.losses
+                    wins[0] <- found.wins
+                    0
+                error reason: status(reason)
+
+        def reports(keys: view[i64], risks: view[f64], refuted: view[u8], means: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if means.len != refuted.len
+            catch KeptEvidence::surprises(keys, risks, refuted):
+                found:
+                    for key, mean in found.enumerate() |means| -> 0:
+                        means[key] <- mean
+                error reason: status(reason)
+
+        def open(keys: view[i64], pairing: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if pairing.len != 1 or (any key in keys where key < 0 or key.usize() >= keys.len)
+            Handles::settled[HostPairing](begun(keys), pairing)
+
+        def close(pairing: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            Handles::closed[HostPairing](pairing)
+
+        def next(pairing: uintptr, contradicts: u32, compared: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if pairing == 0 or compared.len != 2 else advanced(Handles::at[HostPairing](pairing), contradicts != 0, compared)
+
+        def pairs(pairing: uintptr, found: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            Shape if pairing == 0 or count.len != 1 else listed(Handles::at[HostPairing](pairing), found, count)
+
+        def changed(nodes: view[i64], links: view[i64], root: i64, changed: view[u8], places: mutable view[i64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if count.len != 1
+            catch Rewiring::changed(nodes, links, root, changed):
+                found: written(found[:], places, count)
+                error: Shape
+
+export fn elisa_agent_merge_evaluations(routes: view[i64], ends: view[i64], records: view[i64], right: view[u8], routes_count: u64, standing: view[i64], capacity: i64, route_ends: mutable view[i64], places: mutable view[i64]) -> i32 = GatingInterface::merge
+export fn elisa_agent_compare_outcomes(earlier: view[u8], later: view[u8], losses: mutable view[i64], wins: mutable view[i64]) -> i32 = GatingInterface::compare
+export fn elisa_agent_mean_reports(keys: view[i64], reports: view[f64], refuted: view[u8], means: mutable view[f64]) -> i32 = GatingInterface::reports
+export fn elisa_agent_pairing_open(keys: view[i64], pairing: mutable view[uintptr]) -> i32 = GatingInterface::open
+export fn elisa_agent_pairing_close(pairing: uintptr) -> void = GatingInterface::close
+export fn elisa_agent_pairing_next(pairing: uintptr, contradicts: u32, compared: mutable view[i64]) -> i32 = GatingInterface::next
+export fn elisa_agent_pairing_pairs(pairing: uintptr, pairs: mutable view[i64], count: mutable view[i64]) -> i32 = GatingInterface::pairs
+export fn elisa_agent_changed_nodes(nodes: view[i64], links: view[i64], root: i64, changed: view[u8], places: mutable view[i64], count: mutable view[i64]) -> i32 = GatingInterface::changed

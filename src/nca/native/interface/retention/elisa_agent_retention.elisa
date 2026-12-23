@@ -1,0 +1,329 @@
+"""
+The C interface of what governs change: tests of a candidate on fresh cases, how ready something is to change, and why it
+surprises (THEORY §20.22, §43.7, §43.8, §86), from which the compiler also generates `elisa_agent_retention.h`. The
+library is that of `elisa_agent.h`, which describes the statuses and the rules on ownership, errors and threads. What is
+opened here takes one call at a time. Routes, cases and keys are the host's numbers; keys are counted from nought.
+
+Sampled admission. `gate_open` keeps pools of cases on which a trusted version's answers are known, one pool a route.
+With `tolerance`, `risk` and at most `most` cases: whatever is admitted, the chance that any change that goes wrong more
+often than `tolerance`, on any route it affects, is ever let through is at most `risk`, as long as every pool is a fair
+sample of its route's use and no candidate was made with sight of cases still undrawn. `seed` fixes the order of drawing.
+`gate_add` puts cases of several routes behind their pools; those of the k-th route end at `ends[k]` in `cases`, and
+`right` is 1 where the trusted version answers right. It keeps all or none: 170 says that a case was known with another
+answer, 171 that there is no room. `gate_draw` begins one decision about the routes named, each once. `decision[0]` is the
+decision's number and `decision[1]` how many cases of each route it needs. They are used up, whatever comes of it. Where a
+pool is too short nothing is drawn and `decision[0]` is -1: refuse the change. Get them with `gate_cases`, `first` being
+the number drawn before, which `gate_size` tells beside the number unused. Try the candidate on each, and admit it only
+if it is right on every case that the trusted version was right on. `gate_withdraw` takes cases out of every pool: one that
+was drawn stays used up, and one that was not may be added again.
+
+Loss tests. `losses_plan` gives the fewest cases that show, if a fixed candidate errs on none, that it errs with at most
+chance `tolerance`, but for a chance of `level`. A test is an array of `losses_size` numbers that the caller owns.
+`losses_begin` starts one that admits after `cases` cases with at most `most` errors; `losses_wanted` says how many to draw
+now, in batches that double up to `limit` where it is not nought. `losses_note` takes one answer, 1 for right, and
+`verdict` receives 1 for an admission, -1 for a rejection and 0 while the test goes on.
+
+Readiness. `readiness_open` takes the level at which a key opens and the lower one at which it closes, where keys start,
+and how far one observation moves them, from nought to one. `readiness_observe` takes one window's surprise and stability,
+each from nought to one, and gives `state`: how ready the key is and how much it needs a change, then 1 or 0 for whether
+each is open. Change a key in place where both are; where only the need is, put something new beside it.
+`readiness_settle` closes a key once a change was admitted for it. `readiness_share` divides a number of attempts among the
+open keys, exactly in proportion, -1 for one that is not open.
+
+Reasons. `surprises_open` keeps the latest `latest` cases of each key one by one and counts those before. `levels` are the
+share of failures that is few (0.2) and that is nearly all (0.8), the share of familiar failures that divides the
+familiar from the unfamiliar (0.5), and the chance of a false alarm of one comparison (0.05). `surprises_note` takes a
+case. `surprises_reason` gives why a key fails: 0 it does not, 1 noise, 2 it was never right, 3 a context that another
+expert knows, 4 something unfamiliar, 5 a context nobody knows, 6 a lasting change. `elsewhere` is the least share of the
+latest failures that another expert fails too, or -1. Reasons 5 and 6 call for a new expert.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../retention/pools.elisa.inc"
+include "../../retention/plasticity.elisa.inc"
+include "../../retention/reasons.elisa.inc"
+include "../../retention/loss_tests.elisa.inc"
+include "../handles.elisa.inc"
+
+struct HostPools:
+    memory: owned region
+    state: mutable RoutePools @memory
+
+struct HostReadiness:
+    memory: owned region
+    state: mutable PlasticityTable @memory
+
+struct HostSurprises:
+    memory: owned region
+    state: mutable CaseTable @memory
+
+module HostGates:
+    private:
+        const Shape: i32 = 20
+
+        def status(reason: PoolError) -> i32:
+            match reason:
+                PoolError.Shape: Shape
+                PoolError.Disagree: 170
+                PoolError.Full: 171
+                PoolError.Limit: 172
+
+        def shuffle_from(seed: u64) -> darray[u32] can[Memory.Allocate, Abort.Panic]:
+            state: mutable darray[u32] = [0 for _ in 0..<(MT_N + 1)]
+            assert(Grouping::seed_shuffle(seed, state[:]))
+            state
+
+        # No route may be named twice, nor may a case within one route.
+        def repeated(numbers: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            for number in numbers |seen: PageLedger = PageLedgers::empty()| -> false:
+                return true if PageLedgers::held_row(&seen, 0, number) >= 0
+                _ = PageLedgers::hold(&seen, 0, number, 0)
+
+        def apart(routes: view[i64], ends: view[i64], cases: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if repeated(routes) or ends.len != routes.len
+            for stop in ends |start: i64 = 0| -> start == cases.len.i64():
+                return false if stop < start or stop > cases.len.i64() or repeated(cases[start.usize():stop.usize()])
+                start <- stop
+
+    public:
+        def opened(tolerance: f64, risk: f64, most: i64, seed: u64, gate: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            state: darray[u32] = shuffle_from(seed)
+            return Shape if gate.len != 1 or not PoolBooks::terms_fit(PoolTerms{tolerance: tolerance, risk: risk, most: most}, state[:])
+            region memory(4096)
+            Handles::settled[HostPools](HostPools{memory: move memory, state: PoolBooks::empty(PoolTerms{tolerance: tolerance, risk: risk, most: most}, state[:])}, gate)
+
+        def added(gate: mutable HostPools&, routes: view[i64], ends: view[i64], cases: view[i64], right: view[u8]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if not apart(routes, ends, cases)
+            catch PoolBooks::admitted(&gate.state, routes, ends, cases, right):
+                _: 0
+                error reason: status(reason)
+
+        def sized(gate: HostPools&, route: i64, size: mutable view[i64]) -> i32 can[Abort.Panic]:
+            return Shape if size.len != 2
+            size[0] <- PoolBooks::drawn(&gate.state, route)
+            size[1] <- PoolBooks::unused(&gate.state, route)
+            0
+
+        def drew(gate: mutable HostPools&, routes: view[i64], decision: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if decision.len != 2 or repeated(routes)
+            catch PoolBooks::draw(&gate.state, routes):
+                found:
+                    decision[0] <- found.decision
+                    decision[1] <- found.cases
+                    0
+                error reason:
+                    status(reason)
+
+        def given(gate: HostPools&, route: i64, first: i64, cases: mutable view[i64], right: mutable view[u8]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if right.len != cases.len
+            catch PoolBooks::cases_of(&gate.state, route, first, cases.len.i64()):
+                found:
+                    return Shape if found.count != cases.len
+                    for place, case in found.enumerate() |cases, right| -> 0:
+                        cases[place] <- case.number
+                        right[place] <- 1 if case.right else 0
+                error reason:
+                    status(reason)
+
+        def withdrawn(gate: mutable HostPools&, cases: view[i64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            region scratch(4096):
+                lost: mutable darray[i64] = [0 for _ in gate.state.pools]
+                catch PoolBooks::withdrawn(&gate.state, cases, lost[:]):
+                    _:
+                        return 0
+                    error reason:
+                        return status(reason)
+
+module HostRegulation:
+    private:
+        const Shape: i32 = 20
+        const Setting: i32 = 23
+
+        def share(value: f64) -> bool:
+            value >= 0.0 and value <= 1.0
+
+    public:
+        def ready(open_at: f64, close_at: f64, initial: f64, rate: f64, readiness: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if readiness.len != 1
+            return Setting if not PlasticityTables::terms_fit(PlasticityTerms{open_at: open_at, close_at: close_at, initial: initial, rate: rate})
+            region memory(4096)
+            Handles::settled[HostReadiness](HostReadiness{memory: move memory, state: PlasticityTables::empty(PlasticityTerms{open_at: open_at, close_at: close_at, initial: initial, rate: rate})}, readiness)
+
+        def observed(readiness: mutable HostReadiness&, key: i64, surprise: f64, stability: f64, state: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if state.len != 4 or key < 0
+            return Setting if not share(surprise) or not share(stability)
+            state[0] <- PlasticityTables::observed(&readiness.state, key, surprise, stability)
+            _ = |state|
+                found: KeyPlasticity = PlasticityTables::of(&readiness.state, key)
+                state[1] <- found.need
+                state[2] <- 1.0 if found.open else 0.0
+                state[3] <- 1.0 if found.needed else 0.0
+            0
+
+        def settled(readiness: mutable HostReadiness&, key: i64) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if key < 0
+            PlasticityTables::settled(&readiness.state, key)
+            0
+
+        def shared(readiness: HostReadiness&, budget: i64, granted: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if budget < 0
+            shares: darray[i64] = PlasticityTables::allocated(&readiness.state, budget)
+            return Shape if granted.len < shares.count
+            for place in 0..<granted.len |granted| -> 0:
+                granted[place] <- shares[place] if place < shares.count else -1
+
+        def surprises(latest: u64, levels: view[f64], surprises: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if surprises.len != 1 or levels.len != 4 or latest == 0
+            wanted: ReasonLevels = ReasonLevels{low: levels[0], nearly: levels[1], half: levels[2], delta: levels[3]}
+            return Setting if not SurpriseReasons::levels_fit(wanted)
+            region memory(4096)
+            Handles::settled[HostSurprises](HostSurprises{memory: move memory, state: CaseTables::empty(latest.usize(), wanted)}, surprises)
+
+        def noted(surprises: mutable HostSurprises&, key: i64, failed: bool, familiar: bool) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if key < 0
+            CaseTables::noted(&surprises.state, key, failed, familiar)
+            0
+
+        def reason(surprises: HostSurprises&, key: i64, elsewhere: f64, reason: mutable view[i32]) -> i32 can[Abort.Panic]:
+            return Shape if reason.len != 1
+            return Setting if elsewhere != -1.0 and not share(elsewhere)
+            reason[0] <- SurpriseReasons::reason(CaseTables::shown(&surprises.state, key, elsewhere), surprises.state.levels).i32()
+            0
+
+        def forgotten(surprises: mutable HostSurprises&, key: i64) -> void can[Memory.Allocate, Abort.Panic]:
+            CaseTables::settled(&surprises.state, key)
+
+module HostLosses:
+    private:
+        const Shape: i32 = 20
+        const Setting: i32 = 23
+
+        def read(test: view[i64]) -> LossTest can[Abort.Panic]:
+            requires test.len == Size
+            LossTest{cases: test[0], most: test[1], limit: test[2], tested: test[3], batch: test[4], drawn: test[5], errors: test[6]}
+
+        def written(test: LossTest, output: mutable view[i64]) -> void can[Abort.Panic]:
+            requires output.len == Size
+            output[0] <- test.cases
+            output[1] <- test.most
+            output[2] <- test.limit
+            output[3] <- test.tested
+            output[4] <- test.batch
+            output[5] <- test.drawn
+            output[6] <- test.errors
+
+        def fits(test: view[i64]) -> bool can[Abort.Panic]:
+            test.len == Size and LossTests::fits(test[0], test[1], test[2]) and test[3] >= 0 and test[3] <= test[0] and test[4] > 0
+
+    public:
+        const Size: usize = 7
+
+        def size() -> u64:
+            Size.u64()
+
+        def plan(tolerance: f64, level: f64, cases: mutable view[i64]) -> i32:
+            return Shape if cases.len != 1
+            return Setting if not (tolerance > 0.0 and tolerance < 1.0 and level > 0.0 and level < 1.0)
+            cases[0] <- SampleSizes::required_cases(tolerance, level)
+            0 if cases[0] > 0 else 172
+
+        def begin(cases: i64, most: i64, limit: i64, test: mutable view[i64]) -> i32 can[Abort.Panic]:
+            return Shape if test.len != Size
+            return Setting if not LossTests::fits(cases, most, limit)
+            written(LossTests::begun(cases, most, limit), test)
+            0
+
+        def wanted(test: view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic]:
+            return Shape if count.len != 1 or not fits(test)
+            count[0] <-
+                state: LossTest = read(test)
+                # What is left of the batch: single answers are noted, and a batch ends with its last.
+                (LossTests::wanted(&state) - (state.drawn - state.tested)) if state.errors <= state.most else 0
+            0
+
+        def note(test: mutable view[i64], right: bool, verdict: mutable view[i32]) -> i32 can[Abort.Panic]:
+            return Shape if verdict.len != 1 or not fits(test)
+            state: mutable LossTest = read(test)
+            return Setting if LossTests::wanted(&state) == 0
+            verdict[0] <- |state|
+                state.drawn <- state.drawn + 1
+                goes_on: bool = LossTests::noted(&state, right)
+                if goes_on and state.drawn - state.tested == LossTests::wanted(&state):
+                    LossTests::finished(&state)
+                (1 if state.tested == state.cases else 0) if goes_on else -1
+            written(state, test)
+            0
+
+module RetentionInterface:
+    private:
+        const Shape: i32 = 20
+
+    public:
+        def close_gate(gate: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            Handles::closed[HostPools](gate)
+
+        def add(gate: uintptr, routes: view[i64], ends: view[i64], cases: view[i64], right: view[u8]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if gate == 0 else HostGates::added(Handles::at[HostPools](gate), routes, ends, cases, right)
+
+        def size(gate: uintptr, route: i64, size: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            Shape if gate == 0 else HostGates::sized(Handles::at[HostPools](gate), route, size)
+
+        def draw(gate: uintptr, routes: view[i64], decision: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if gate == 0 else HostGates::drew(Handles::at[HostPools](gate), routes, decision)
+
+        def cases(gate: uintptr, route: i64, first: i64, cases: mutable view[i64], right: mutable view[u8]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if gate == 0 else HostGates::given(Handles::at[HostPools](gate), route, first, cases, right)
+
+        def withdraw(gate: uintptr, cases: view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if gate == 0 else HostGates::withdrawn(Handles::at[HostPools](gate), cases)
+
+        def close_readiness(readiness: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            Handles::closed[HostReadiness](readiness)
+
+        def observe(readiness: uintptr, key: i64, surprise: f64, stability: f64, state: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if readiness == 0 else HostRegulation::observed(Handles::at[HostReadiness](readiness), key, surprise, stability, state)
+
+        def settle(readiness: uintptr, key: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if readiness == 0 else HostRegulation::settled(Handles::at[HostReadiness](readiness), key)
+
+        def share(readiness: uintptr, budget: i64, granted: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if readiness == 0 else HostRegulation::shared(Handles::at[HostReadiness](readiness), budget, granted)
+
+        def close_surprises(surprises: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            Handles::closed[HostSurprises](surprises)
+
+        def note_case(surprises: uintptr, key: i64, failed: u32, familiar: u32) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if surprises == 0 else HostRegulation::noted(Handles::at[HostSurprises](surprises), key, failed != 0, familiar != 0)
+
+        def reason(surprises: uintptr, key: i64, elsewhere: f64, reason: mutable view[i32]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            Shape if surprises == 0 else HostRegulation::reason(Handles::at[HostSurprises](surprises), key, elsewhere, reason)
+
+        def forget(surprises: uintptr, key: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if surprises == 0
+            HostRegulation::forgotten(Handles::at[HostSurprises](surprises), key)
+            0
+
+        def note_answer(test: mutable view[i64], right: u32, verdict: mutable view[i32]) -> i32 can[Abort.Panic]:
+            HostLosses::note(test, right != 0, verdict)
+
+export fn elisa_agent_gate_open(tolerance: f64, risk: f64, most: i64, seed: u64, gate: mutable view[uintptr]) -> i32 = HostGates::opened
+export fn elisa_agent_gate_close(gate: uintptr) -> void = RetentionInterface::close_gate
+export fn elisa_agent_gate_add(gate: uintptr, routes: view[i64], ends: view[i64], cases: view[i64], right: view[u8]) -> i32 = RetentionInterface::add
+export fn elisa_agent_gate_size(gate: uintptr, route: i64, size: mutable view[i64]) -> i32 = RetentionInterface::size
+export fn elisa_agent_gate_draw(gate: uintptr, routes: view[i64], decision: mutable view[i64]) -> i32 = RetentionInterface::draw
+export fn elisa_agent_gate_cases(gate: uintptr, route: i64, first: i64, cases: mutable view[i64], right: mutable view[u8]) -> i32 = RetentionInterface::cases
+export fn elisa_agent_gate_withdraw(gate: uintptr, cases: view[i64]) -> i32 = RetentionInterface::withdraw
+export fn elisa_agent_losses_size() -> u64 = HostLosses::size
+export fn elisa_agent_losses_plan(tolerance: f64, level: f64, cases: mutable view[i64]) -> i32 = HostLosses::plan
+export fn elisa_agent_losses_begin(cases: i64, most: i64, limit: i64, test: mutable view[i64]) -> i32 = HostLosses::begin
+export fn elisa_agent_losses_wanted(test: view[i64], count: mutable view[i64]) -> i32 = HostLosses::wanted
+export fn elisa_agent_losses_note(test: mutable view[i64], right: u32, verdict: mutable view[i32]) -> i32 = RetentionInterface::note_answer
+export fn elisa_agent_readiness_open(open_at: f64, close_at: f64, initial: f64, rate: f64, readiness: mutable view[uintptr]) -> i32 = HostRegulation::ready
+export fn elisa_agent_readiness_close(readiness: uintptr) -> void = RetentionInterface::close_readiness
+export fn elisa_agent_readiness_observe(readiness: uintptr, key: i64, surprise: f64, stability: f64, state: mutable view[f64]) -> i32 = RetentionInterface::observe
+export fn elisa_agent_readiness_settle(readiness: uintptr, key: i64) -> i32 = RetentionInterface::settle
+export fn elisa_agent_readiness_share(readiness: uintptr, budget: i64, granted: mutable view[i64]) -> i32 = RetentionInterface::share
+export fn elisa_agent_surprises_open(latest: u64, levels: view[f64], surprises: mutable view[uintptr]) -> i32 = HostRegulation::surprises
+export fn elisa_agent_surprises_close(surprises: uintptr) -> void = RetentionInterface::close_surprises
+export fn elisa_agent_surprises_note(surprises: uintptr, key: i64, failed: u32, familiar: u32) -> i32 = RetentionInterface::note_case
+export fn elisa_agent_surprises_reason(surprises: uintptr, key: i64, elsewhere: f64, reason: mutable view[i32]) -> i32 = RetentionInterface::reason
+export fn elisa_agent_surprises_forget(surprises: uintptr, key: i64) -> i32 = RetentionInterface::forget
