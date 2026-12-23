@@ -1,6 +1,5 @@
 """Stores of package objects for a Python caller, who names objects by reference and holds a store by a handle."""
-include "../public/package_stores.elisa"
-include "../homes/blobs.elisa.inc"
+include "../public/package_folders.elisa"
 
 # A store and the memory that it lives in.
 struct ObjectStore:
@@ -72,12 +71,50 @@ module ObjectStores:
                 _: pass
                 error reason: raise refusal(reason)
 
+        # Writes a folder of packages, whose names, distributions, versions and references stand one after another in `texts`,
+        # and `ends` has where each ends. A distribution or a version that is empty is not known. `files` has paths with a
+        # nought after each.
+        def folder_written(store: ObjectStore&, folder: view[u8], texts: view[u8], ends: view[i64], files: view[u8]) -> void error[PackageError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            raise PackageError.Listing if ends.len % PackageListings::Columns != 0 or (any end in ends where end < 0 or end > texts.len.i64())
+            packages: darray[FolderPackage] =
+                for place in 0..<ends.len / PackageListings::Columns |packages: mutable darray[FolderPackage] = []| -> packages:
+                    packages.push(try package_of(store, texts, ends, place * PackageListings::Columns))
+            catch WrittenPackages::written(folder, &store.kept, packages[:], HomeFiles::separated(files)[:]):
+                _: pass
+                error reason: raise folder_refusal(reason)
+
         def add_folder(store: mutable ObjectStore&, folder: view[u8]) -> void error[PackageError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
             catch PackageStores::add_folder(&store.kept, folder):
                 _: pass
                 error reason: raise refusal(reason)
 
     private:
+        def text_of[@owner](texts: view[u8] @owner, ends: view[i64], at: usize) -> sview @owner error[PackageError] can[Abort.Panic]:
+            start: usize = 0 if at == 0 else ends[at - 1].usize()
+            raise PackageError.Listing if start > ends[at].usize()
+            texts[start:ends[at].usize()].sview()
+
+        # A text that is empty where it is not known.
+        def known[@owner](text: sview @owner) -> sview? @owner:
+            text if text.len > 0 else null
+
+        def package_of[@owner](store: ObjectStore&, texts: view[u8] @owner, ends: view[i64], at: usize) -> FolderPackage @owner error[PackageError] can[Abort.Panic]:
+            FolderPackage{
+                name: try text_of(texts, ends, at), distribution: known(try text_of(texts, ends, at + 1)), version: known(try text_of(texts, ends, at + 2)),
+                object: try number_of(store, (try text_of(texts, ends, at + 3))[:])
+            }
+
+        def folder_refusal(reason: PackageFolderError) -> PackageError:
+            match reason:
+                PackageFolderError.Objects(cause): refusal(cause)
+                PackageFolderError.Repeated: PackageError.Listing
+                PackageFolderError.Claim: PackageError.Kind
+                PackageFolderError.Text: PackageError.Text
+                PackageFolderError.File: PackageError.File
+                PackageFolderError.Changed: PackageError.Changed
+                PackageFolderError.Listing: PackageError.Listing
+                PackageFolderError.Missing: PackageError.Missing
+
         def number_of(store: ObjectStore&, reference: view[u8]) -> usize error[PackageError] can[Abort.Panic]:
             get PackageStores::find(&store.kept, reference.sview()) else raise PackageError.Missing
 

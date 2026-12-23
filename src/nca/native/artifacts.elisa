@@ -13,6 +13,7 @@ export pymodule artifacts:
     fn new_store = ObjectStores::empty
     fn add_folder = ObjectStores::add_folder
     fn save_store = ObjectStores::saved
+    fn write_folder = ObjectStores::folder_written
     fn put = ObjectStores::put
     fn count = ObjectStores::count
     fn has = ObjectStores::has

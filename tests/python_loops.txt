@@ -1,7 +1,7 @@
 # loops, statements of the functions that hold them, file: see test_python_loops.py
 16 33 src/nca/abi/__init__.py
 8 77 src/nca/abi/types.py
-9 37 src/nca/agents.py
+8 32 src/nca/agents.py
 1 3 src/nca/asking/readings.py
 3 18 src/nca/asking/record.py
 2 19 src/nca/asking/unsure.py

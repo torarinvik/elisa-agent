@@ -83,6 +83,11 @@ module PackageStores:
                 object: object
                 error _: panic("a store holds sound objects")
 
+        # Whether an object says something of another, rather than being something to install.
+        def is_claim(store: PackageStore&, number: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+            requires number < count(store)
+            decoded(store, number).kind == ObjectKind.Claim
+
         # The claims about an object, in the order they joined.
         def claims(store: PackageStore&, number: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
             requires number < count(store)

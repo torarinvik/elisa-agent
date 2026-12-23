@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from array import array
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -23,6 +24,8 @@ _REFUSALS = {
     "Conflict": "another content stands under an object's name",
     "Listing": "the list of packages is damaged or names a package twice",
     "Kind": "the object is of another kind",
+    "Text": "a name, a distribution or a version is not text",
+    "Changed": "a file changed while it was copied",
     "Library": "the expert library cannot be opened, or its manifest is not well formed",
     "Manifest": "the expert library describes another expert than the object does",
 }
@@ -31,7 +34,7 @@ _REFUSALS = {
 def refused(place: Path | str, error: RuntimeError) -> Exception:
     """The error to raise where the native reader of package folders refuses ``place``."""
     variant = getattr(error, "variant", None) or ""
-    kind = OSError if variant in ("Folder", "File") else ValueError
+    kind = OSError if variant in ("Folder", "File", "Changed") else ValueError
     return kind(f"{place}: {_REFUSALS.get(variant, 'refused')}")
 
 
@@ -150,6 +153,13 @@ class Store:
         """
         try:
             self._kernel.save_store(self._held, library_path(directory)[:-1])
+        except self._kernel.PackageError as error:
+            raise refused(directory, error) from error
+
+    def write_folder(self, directory: Path, texts: bytes, ends: array[int], files: Sequence[Path]) -> None:
+        """Write a folder of packages for ``nca.agents.write_package_folder``, which packs what it lists."""
+        try:
+            self._kernel.write_folder(self._held, library_path(directory)[:-1], texts, ends, b"".join(map(library_path, files)))
         except self._kernel.PackageError as error:
             raise refused(directory, error) from error
 

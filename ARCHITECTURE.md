@@ -733,8 +733,9 @@ are internal: they move and change without notice, and no package includes them.
   `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back, and
   `channel_store.elisa`, named channels of bytes in a file, written step by step. `package_objects.elisa`
   makes and reads the objects that packages consist of, whose bytes and references are those of `nca.objects`,
-  `package_stores.elisa` keeps them by reference and in a folder, and `canonical_values.elisa` writes the JSON in
-  them, each value in its one spelling.
+  `package_stores.elisa` keeps them by reference and in a folder, `package_folders.elisa` writes and reads
+  folders of packages with their `agent.lock` and blobs, and `canonical_values.elisa` writes the JSON in the
+  objects, each value in its one spelling.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
