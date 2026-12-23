@@ -26,28 +26,22 @@ from the index; a lock itself fetches nothing.
 from __future__ import annotations
 
 import argparse
-import fcntl
-import hashlib
-import json
 import os
-import re
-import shutil
-import subprocess
 import sys
+from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import metadata
+from itertools import accumulate
 from pathlib import Path
 from typing import Any
 
+from nca import native
 from nca.kernel import Kernel
 from nca.objects import Composite, Store
 from nca.packages import GROUP, discover, install as install_modules
 
-LOCK_VERSION = 1
 CORE = "nca"
-_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
-_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -60,23 +54,44 @@ class Package:
     ref: str
 
 
+def _packed(packages: Sequence[Package]) -> tuple[bytes, array[int]]:
+    """The texts of the packages and where each ends, as the kernel takes them. A text that is not known is empty."""
+    texts = [(text or "").encode() for package in packages
+             for text in (package.name, package.distribution, package.version, package.ref)]
+    return b"".join(texts), array("q", accumulate(map(len, texts)))
+
+
+def _asked(function: str, about: object, *arguments: object) -> Any:
+    kernel = native.required("homes")
+    try:
+        return getattr(kernel, function)(*arguments)
+    except kernel.HomeError as error:
+        kind, reason = {
+            "Name": (ValueError, "is not an agent name: use 1 to 64 lowercase letters, digits, '.', '_' or '-', "
+                                 "starting with a letter or digit"),
+            "Taken": (ValueError, "already exists"), "NoAgent": (ValueError, "does not exist"),
+            "NoInstance": (ValueError, "has no such instance"), "Running": (ValueError, "already has a running host"),
+            "Program": (FileNotFoundError, "names a host program that cannot be started"),
+            "File": (OSError, "cannot be read or written"), "Changed": (OSError, "changed while it was admitted"),
+            "Lock": (ValueError, "is not an elisa-agent lock of version 1")}[error.variant]
+        raise kind(f"{about} {reason}") from error
+
+
 @dataclass(frozen=True)
 class Lock:
     core: str
     packages: tuple[Package, ...]
 
-    def data(self) -> dict[str, Any]:
-        return {"elisa-agent-lock": LOCK_VERSION, "core": {"name": CORE, "version": self.core},
-                "packages": [vars(package) for package in self.packages]}
+    def text(self) -> str:
+        """The lock as a file holds it."""
+        return _asked("lock_text", "the lock", CORE.encode(), self.core.encode(), *_packed(self.packages)).decode()
 
     @classmethod
     def read(cls, path: Path) -> Lock:
-        data = json.loads(path.read_text())
-        if not isinstance(data, dict) or data.get("elisa-agent-lock") != LOCK_VERSION:
-            raise ValueError(f"{path} is not an elisa-agent lock of version {LOCK_VERSION}")
-        packages = tuple(Package(str(entry["name"]), entry["distribution"], entry["version"],
-                                 str(entry["ref"])) for entry in data["packages"])
-        return cls(str(data["core"]["version"]), packages)
+        found = _asked("read_lock", path, os.fsencode(path))
+        ends = [0, *found["ends"]]
+        texts = [found["texts"][start:end].decode() or None for start, end in zip(ends, ends[1:])]
+        return cls(found["core"].decode(), tuple(map(Package, *(texts[column::4] for column in range(4)))))
 
 
 def home() -> Path:
@@ -88,11 +103,13 @@ def home() -> Path:
     return Path.home() / ".elisapkg" / "agent"
 
 
-def _blob_path(sha256: str, root: Path | None = None) -> Path:
+def _blob_path(sha256: str) -> Path:
     digest = sha256.removeprefix("sha256:")
-    if not _DIGEST.fullmatch(digest):
-        raise ValueError(f"{sha256!r} is not a SHA-256 digest of 64 lowercase hexadecimal digits")
-    return (home() if root is None else root) / "blobs" / "sha256" / digest
+    try:
+        path = native.required("homes").blob_path(os.fsencode(home()), digest.encode())
+    except native.required("homes").HomeError as error:
+        raise ValueError(f"{sha256!r} is not a SHA-256 digest of 64 lowercase hexadecimal digits") from error
+    return Path(os.fsdecode(path[:-1]))
 
 
 def blob(sha256: str) -> Path:
@@ -112,27 +129,8 @@ def admit_blob(source: Path, root: Path | None = None) -> str:
     """Copy the file ``source`` into the blob directory of ``root``, by default
     the agent home, and return its digest as ``sha256:…``. Admitting equal
     contents again changes nothing."""
-    hashing = hashlib.sha256()
-    with source.open("rb") as stream:
-        while chunk := stream.read(1 << 20):
-            hashing.update(chunk)
-    path = _blob_path(hashing.hexdigest(), root)
-    if not path.is_file():
-        _private(path.parent)
-        staged = path.with_name(f".{path.name}.{os.getpid()}")
-        try:
-            shutil.copyfile(source, staged)
-            copied = hashlib.sha256()
-            with staged.open("rb") as stream:
-                while chunk := stream.read(1 << 20):
-                    copied.update(chunk)
-            if copied.digest() != hashing.digest():
-                raise OSError(f"{source} changed while it was admitted")
-            staged.chmod(0o400)
-            staged.replace(path)
-        finally:
-            staged.unlink(missing_ok=True)
-    return f"sha256:{path.name}"
+    digest = _asked("admit_blob", source, os.fsencode(home() if root is None else root), os.fsencode(source))
+    return f"sha256:{digest.decode()}"
 
 
 def core_version() -> str:
@@ -157,31 +155,13 @@ def differences(lock: Lock, current: Sequence[Package], core: str) -> list[str]:
     Packages the environment has beyond the lock are not differences: the
     agent uses only what its lock names.
     """
-    found = [] if lock.core == core else [f"core {CORE} is {core}, the lock needs {lock.core}"]
-    present = {package.name: package for package in current}
-    for wanted in lock.packages:
-        have = present.get(wanted.name)
-        if have is None:
-            found.append(f"package {wanted.name} ({wanted.distribution} {wanted.version}) "
-                         "is not installed")
-        elif (have.distribution, have.version) != (wanted.distribution, wanted.version):
-            found.append(f"package {wanted.name} is {have.distribution} {have.version}, "
-                         f"the lock needs {wanted.distribution} {wanted.version}")
-        elif have.ref != wanted.ref:
-            found.append(f"package {wanted.name} gives {have.ref}, the lock needs {wanted.ref}")
-    return found
+    return _asked("lock_differences", "the lock", CORE.encode(), lock.core.encode(), core.encode(),
+                  *_packed(lock.packages), *_packed(current)).decode().splitlines()
 
 
-def _agent(root: Path, name: str) -> Path:
-    if not _NAME.fullmatch(name):
-        raise ValueError(f"{name!r} is not an agent name: use 1 to 64 lowercase letters, "
-                         "digits, '.', '_' or '-', starting with a letter or digit")
-    return root / "agents" / name
-
-
-def _private(directory: Path) -> Path:
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return directory
+def _lock_path(root: Path, name: str) -> Path:
+    path = _asked("lock_path", repr(name), os.fsencode(root), name.encode(errors="replace"))
+    return Path(os.fsdecode(path[:-1]))
 
 
 def write_package_folder(folder: Path, store: Store, packages: Sequence[Package],
@@ -196,7 +176,7 @@ def write_package_folder(folder: Path, store: Store, packages: Sequence[Package]
         admit_blob(source, folder)
     store.save(folder / "store")
     lock = Lock(core_version(), tuple(sorted(packages, key=lambda package: package.name)))
-    (folder / "agent.lock").write_text(json.dumps(lock.data(), indent=2) + "\n")
+    (folder / "agent.lock").write_text(lock.text())
 
 
 def _check(lock: Lock, root: Path) -> None:
@@ -205,32 +185,32 @@ def _check(lock: Lock, root: Path) -> None:
     found = differences(lock, installed(store), core_version())
     if found:
         raise ValueError("this environment does not match the lock:\n  " + "\n  ".join(found))
-    store.save(_private(root / "store"))
+    _save(store, root)
 
 
-def _register(root: Path, name: str, lock: Lock) -> Path:
-    directory = _agent(root, name)
-    if (directory / "agent.lock").exists():
-        raise ValueError(f"agent {name} already exists")
-    _private(directory)
-    path = directory / "agent.lock"
-    path.write_text(json.dumps(lock.data(), indent=2) + "\n")
-    return path
+def _save(store: Store, root: Path) -> None:
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / "store").mkdir(mode=0o700, exist_ok=True)
+    store.save(root / "store")
+
+
+def _register(root: Path, name: str, lock: Lock) -> None:
+    _asked("register", f"agent {name}", os.fsencode(root), name.encode(), lock.text().encode())
 
 
 def create(root: Path, name: str) -> Lock:
     """Make agent ``name`` from every package this environment contributes."""
-    _agent(root, name)
+    _lock_path(root, name)
     store = Store()
     lock = Lock(core_version(), installed(store))
-    store.save(_private(root / "store"))
+    _save(store, root)
     _register(root, name, lock)
     return lock
 
 
 def install(root: Path, lock_path: Path, name: str) -> Lock:
     """Register agent ``name`` from a lock made elsewhere."""
-    _agent(root, name)
+    _lock_path(root, name)
     lock = Lock.read(lock_path)
     _check(lock, root)
     _register(root, name, lock)
@@ -251,35 +231,15 @@ def instance_kernel() -> Kernel:
 
 def spawn(root: Path, name: str, command: Sequence[str], *, resume: int | None = None) -> int:
     """Launch a host with fresh state or reopen an existing numbered instance."""
-    directory = _agent(root, name)
-    lock_path = directory / "agent.lock"
+    lock_path = _lock_path(root, name)
     if not lock_path.exists():
         raise ValueError(f"agent {name} does not exist")
     _check(Lock.read(lock_path), root)
-    instances = _private(directory / "instances")
-    if resume is None:
-        number = 1 + max((int(path.name) for path in instances.iterdir()
-                          if path.name.isascii() and path.name.isdecimal()), default=0)
-        while True:
-            state = instances / str(number)
-            try:
-                state.mkdir(mode=0o700)
-                break
-            except FileExistsError:
-                number += 1
-    else:
-        state = instances / str(resume)
-        if resume < 1 or not state.is_dir():
-            raise ValueError(f"agent {name} has no instance {resume}")
-    environment = dict(os.environ, ELISA_AGENT_NAME=name, ELISA_AGENT_LOCK=str(lock_path),
-                       ELISA_AGENT_STORE=str(root / "store"), ELISA_AGENT_STATE=str(state))
-    with (state / ".host.lock").open("ab") as lease:
-        try:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError(f"agent {name} instance {state.name} already has a running host") from error
-        return subprocess.run(list(command), env=environment, check=False,
-                              pass_fds=(lease.fileno(),)).returncode
+    if resume is not None and resume < 1:
+        raise ValueError(f"agent {name} has no instance {resume}")
+    about = f"agent {name}" if resume is None else f"agent {name} instance {resume}"
+    arguments = b"".join(os.fsencode(part) + b"\0" for part in command)
+    return _asked("run_host", about, os.fsencode(root), name.encode(), resume or 0, arguments)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -313,9 +273,8 @@ def _run(arguments: argparse.Namespace, root: Path) -> int:
         for package in installed(Store()):
             print(f"{package.name}  {package.distribution} {package.version}  {package.ref}")
     elif arguments.command == "list":
-        agents = root / "agents"
-        for lock_path in sorted(agents.glob("*/agent.lock")) if agents.is_dir() else []:
-            print(f"{lock_path.parent.name}  {len(Lock.read(lock_path).packages)} packages")
+        for name in _asked("agent_names", root, os.fsencode(root)).decode().split("\0")[:-1]:
+            print(f"{name}  {len(Lock.read(_lock_path(root, name)).packages)} packages")
     elif arguments.command == "add":
         from nca import catalog
         name, _, version = arguments.package.partition("@")
@@ -327,7 +286,7 @@ def _run(arguments: argparse.Namespace, root: Path) -> int:
         lock = create(root, arguments.name)
         print(f"created agent {arguments.name} with {len(lock.packages)} packages")
     elif arguments.command == "export":
-        sys.stdout.write((_agent(root, arguments.name) / "agent.lock").read_text())
+        sys.stdout.write(_lock_path(root, arguments.name).read_text())
     elif arguments.command == "install":
         lock = install(root, arguments.lock, arguments.name)
         print(f"installed agent {arguments.name} with {len(lock.packages)} packages")
