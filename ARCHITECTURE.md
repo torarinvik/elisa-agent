@@ -795,7 +795,8 @@ are internal: they move and change without notice, and no package includes them.
   Public modules that belong together stand in a folder: [`public/learned`](src/nca/native/public/learned) has
   learned experts as values (`values.elisa`), the learners that make them (`fitting.elisa`, `vectors.elisa`),
   adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
-  `keeping.elisa`, `loading.elisa`). A program includes one as `learned/experts.elisa`.
+  `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
+  A program includes one as `learned/experts.elisa`.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
