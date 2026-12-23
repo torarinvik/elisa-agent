@@ -144,11 +144,12 @@ module Thinking:
         # the step.
         def traverse(state: mutable ThinkingState&, budget: f64) -> bool error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
             while true |state, place: usize = 0| -> false:
-                _ = |state|
-                    asked: Traversed = try charged(state, budget, place)
-                    return asked == Traversed.Missing and place > 0 if asked != Traversed.Asked
-                return false if try ended_by(state, place)
-                place <- place + 1
+                match try charged(state, budget, place):
+                    Traversed.Missing: return place > 0
+                    Traversed.Unaffordable: return false
+                    Traversed.Asked:
+                        return false if try ended_by(state, place)
+                        place <- place + 1
 
         # Goes through the concepts while that may change the step, and gives how many traversals are left with the last.
         def traverse_all(state: mutable ThinkingState&, budget: f64, passes: i64) -> i64 error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
