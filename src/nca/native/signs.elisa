@@ -1,5 +1,5 @@
 """Learning which ways of answering go with which signs (THEORY §82.16–82.23), for a Python caller that proposes the ways."""
-include "./signs/numbering.elisa.inc"
+include "./signs/python_experts.elisa.inc"
 
 # Cases to learn from, or one that is asked about.
 struct ProposedSigns:
@@ -38,6 +38,15 @@ def say_signs(learner: SignLearner&, asked: ProposedSigns&) -> i64 error[SignErr
 
 def way_beliefs(learner: SignLearner&, asked: ProposedSigns&) -> darray[f64] error[SignError] can[Memory.Allocate, Abort.Panic]:
     try SignLearning::weights(learner, &asked.boards, false)
+
+# The ways of a case by their experts (`GatheredWays`): the experts first with how many numbers they take, or the places.
+def gathered_experts(learner: SignLearner&, asked: ProposedSigns&) -> darray[i64] error[SignError] can[Memory.Allocate, Abort.Panic]:
+    cases: SignCases = try SignLearning::gathered(learner, &asked.boards)
+    GatheredWays::experts(&cases)
+
+def gathered_places(learner: SignLearner&, asked: ProposedSigns&) -> darray[i64] error[SignError] can[Memory.Allocate, Abort.Panic]:
+    cases: SignCases = try SignLearning::gathered(learner, &asked.boards)
+    GatheredWays::places(&cases)
 
 def part_beliefs(learner: SignLearner&, parts: view[i64], signs: view[i64]) -> darray[f64] error[SignError] can[Memory.Allocate, Abort.Panic]:
     raise SignError.Malformed if any part in parts where not SignLearning::named(learner, part)
@@ -126,6 +135,11 @@ export pymodule signs:
     fn say_signs
     fn way_beliefs
     fn part_beliefs
+    fn gathered_experts
+    fn gathered_places
+    fn weigh_experts = PythonWays::weighed
+    fn sure_parts = PythonWays::sure
+    fn believed_way = PythonWays::believed
     fn right_parts
     fn slot_beliefs
     fn part_start

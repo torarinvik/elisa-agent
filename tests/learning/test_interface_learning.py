@@ -506,14 +506,15 @@ def test_error_directed_prototype_growth_uses_an_asymmetric_budget(
     uniform = learning.fit_prototype_features(Vector(), rows, labels, max_per_category=2,
                     max_centroids=4, max_errors=0, encoding_cost=1)
     assert len(uniform) == 1
-    original = learning._centroid_training
+    original = learning._grown
     seen = []
 
-    def capture(*args: Any) -> Any:
-        seen.append((tuple(args[1]), tuple(args[2]), dict(args[5])))
-        return original(*args)
+    def capture(values: Any, targets: Any, limits: Any) -> Any:
+        grown = original(values, targets, limits)
+        seen.extend((tuple(values), tuple(targets), dict(zip("abc", allowances, strict=True))) for allowances, _ in grown)
+        return grown
 
-    monkeypatch.setattr(learning, "_centroid_training", capture)
+    monkeypatch.setattr(learning, "_grown", capture)
 
     def propose(train: Any, targets: Any) -> Any:
         features = learning.fit_prototype_features(Vector(), train, targets, max_per_category=2,
@@ -525,7 +526,7 @@ def test_error_directed_prototype_growth_uses_an_asymmetric_budget(
     result = discover(Baseline(), propose, rows + rows, labels + labels, lambda a, b: a == b)
     assert result.chosen is not None and [sum(t.outcomes) for t in result.trials] == [80, 100]
     assert [item[2] for item in seen] == [{"a": 1, "b": 1, "c": 1}, {"a": 1, "b": 2, "c": 1}]
-    assert all(train == tuple(rows) and targets == tuple(labels) for train, targets, _ in seen)
+    assert all(train == tuple(row[0] for row in rows) and targets == tuple(labels) for train, targets, _ in seen)
     assert len(result.chosen.expert.feature.centers) == 4
     seen.clear()
     learning.fit_prototype_features(Vector(), [((),)] * 8, ["a"] * 4 + ["b"] * 2 + ["c"] * 2,
@@ -552,13 +553,14 @@ def test_bounded_allocation_search_escapes_greedy_growth_and_deduplicates(
 
     rows = [((2.0, -2.0),)] * 30 + [((2.0, 2.0),)] * 30 + [((2.0, 0.0),)] * 40
     labels = ["b"] * 60 + ["c"] * 40
-    original, seen = learning._centroid_training, []
+    original, seen = learning._grown, []
 
     def capture(*args: Any) -> Any:
-        seen.append(dict(args[5]))
-        return original(*args)
+        grown = original(*args)
+        seen.extend(dict(zip("bc", allowances, strict=True)) for allowances, _ in grown)
+        return grown
 
-    monkeypatch.setattr(learning, "_centroid_training", capture)
+    monkeypatch.setattr(learning, "_grown", capture)
 
     def fit(trials: Any, cap: int = 2, budget: int = 3) -> Any:
         return learning.fit_prototype_features(Vector(), rows, labels, max_per_category=cap,

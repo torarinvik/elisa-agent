@@ -212,12 +212,17 @@ module SignLearning:
             for part in Rows::row(&asked.parts, 0) |table: darray[f64] = [0.0 for _ in learner.names.slots]| -> table:
                 table[part] <- belief(learner, part, Rows::row(&asked.signs, 0))
 
-        # The belief in each way of the first board, by its place: with `alone` also in one that gives no value.
-        def weights(learner: SignLearner&, boards: SignBoards&, alone: bool) -> darray[f64] error[SignError] can[Memory.Allocate, Abort.Panic]:
+        # The ways of the only board there is, with their experts.
+        def gathered(learner: SignLearner&, boards: SignBoards&) -> SignCases error[SignError] can[Memory.Allocate, Abort.Panic]:
             raise SignError.Malformed if boards.ends.count != 1 or not SignCase::fits(boards, &learner.names)
             asked: mutable SignCases = SignCase::empty()
             _ = |asked|
                 _: bool = SignCase::add(&asked, &learner.names, boards, 0, true)
+            asked
+
+        # The belief in each way of the first board, by its place: with `alone` also in one that gives no value.
+        def weights(learner: SignLearner&, boards: SignBoards&, alone: bool) -> darray[f64] error[SignError] can[Memory.Allocate, Abort.Panic]:
+            asked: SignCases = try gathered(learner, boards)
             table: darray[f64] = asked_table(learner, &asked)
             weights: darray[f64] = Weighing::weights(&asked, 0, table[:], false)
             [Weighing::alone(&asked, way.i64(), table[:]) if alone and asked.values[way] == SignCase::Silent else weight for way, weight in weights.enumerate()]

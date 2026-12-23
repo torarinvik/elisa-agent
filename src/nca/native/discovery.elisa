@@ -1,0 +1,55 @@
+"""Proposing experts from labelled cases and choosing among them (THEORY §36), for a Python caller that has the experts."""
+include "./discovery/python_experts.elisa.inc"
+
+def grow_tree(labels: view[i64], features: i64, nodes: i64, ahead: i64, parts: i64, proposing: bool, caller: py::Object) -> FeatureTree error[TreeError] can[Memory.Allocate, Abort.Panic]:
+    limits: TreeLimits = TreeLimits{nodes: nodes, ahead: ahead, parts: parts, proposing: proposing}
+    can FeatureCaller with AskedFeatures(caller):
+        return try FeatureTrees::grown(labels, features, &limits)
+
+# Each node in four numbers: the feature that splits it or -1, its parent, the first case with its label, and where what
+# leads to it stands in the column of the feature that splits the parent.
+def tree_nodes(tree: FeatureTree&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    [number for node in 0..<tree.nodes.count.i64() for number in [tree.nodes[node].feature, tree.nodes[node].parent, tree.nodes[node].label, FeatureTrees::key_place(tree, node) if node > 0 else -1]]
+
+# How many parts were worked out in looking ahead, and whether more were wanted.
+def tree_parts(tree: FeatureTree&) -> i64:
+    tree.projections.parts
+
+def tree_exhausted(tree: FeatureTree&) -> bool:
+    tree.projections.exhausted
+
+# Adds what an expert says of each case, a tuple of its inputs, to a list.
+def ask_expert(invoke: py::Object, expert: py::Object, cases: py::Object, answers: py::Object) -> void error[NumberingError]:
+    try PythonExperts::ask(invoke, expert, cases, answers)
+
+def select_expert(cases: i64, level: f64, outcomes: mutable view[u8], chances: mutable view[f64], accepted: mutable view[u8], caller: py::Object) -> i64 error[SelectionError] can[Memory.Allocate, Abort.Panic]:
+    can ExpertJudge with AskedExperts(caller):
+        return try Selections::selected(cases, level, outcomes, chances, accepted)
+
+# The sets of features to try together, each as its length and its members.
+def list_subsets(count: i64, most: i64, limit: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    rows: NumberRows = Subsets::listed(count, most, limit)
+    for row in 0..<rows.ends.count.i64() |numbers: darray[i64] = []| -> numbers:
+        numbers.push(Rows::size(&rows, row))
+        numbers.extend(Rows::row(&rows, row))
+
+# The numbers of a list of values, equal ones alike, in the order in which they come first.
+def number_values(values: py::Object, numbers: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    for at in 0..<PyList_Size(values).i64() |row: darray[i64] = []| -> row:
+        row.push(try PythonValues::value_number((try PythonCalls::listed(values, at)), numbers, PyDict_Size(numbers).i64()))
+
+export pymodule discovery:
+    class FeatureTree = FeatureTree
+    fn grow_tree
+    fn tree_nodes
+    fn node_counts = FeatureTrees::counts
+    fn features_used = FeatureTrees::features_used
+    fn tree_cost = FeatureTrees::cost
+    fn tree_parts
+    fn tree_exhausted
+    fn ask_expert
+    fn number_values
+    fn follow_tree = PythonExperts::followed
+    fn fit_corrections = Corrections::fitted
+    fn select_expert
+    fn list_subsets

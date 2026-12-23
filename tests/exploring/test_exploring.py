@@ -225,7 +225,7 @@ def test_a_test_that_shows_another_outcome_is_reported_and_left(tmp_path: Path) 
     first = concept.think(held)
     assert first.hypotheses is not None and isinstance(first.hypotheses[-1], Request)
     test = dict(first.hypotheses[-1].inputs)["test.hypothetical"]
-    concept.hypotheses.shown[test] = not truth[test]  # the thing was otherwise when this was kept
+    concept.hypotheses.show(test, not truth[test])  # the thing was otherwise when this was kept
     held.scratch.note("shown.hypothetical", truth[test], life=1)
     concept.think(held)
     assert concept.changed == [test] and concept.hypotheses.shown[test] is (not truth[test])

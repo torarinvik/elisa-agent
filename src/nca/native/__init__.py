@@ -120,13 +120,13 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
     return module
 
 
-def required(name: str) -> Any:
-    """The kernel of this name, or an error that says how to build it."""
-    kernel = load(name)
-    if kernel is None:
-        raise RuntimeError(f"this needs the native kernel {name}: build it with `python -m nca.native {name}`, and do "
-                           "not set NCA_NATIVE=0")
-    return kernel
+def required(name: str, package: str = __name__) -> Any:
+    """A kernel that its caller cannot do without: where it is not compiled, the error says how to build it."""
+    module = load(name, package)
+    if module is None:
+        raise RuntimeError(f"this needs the native kernel {package}.{name}: build it with "
+                           f"`python -m nca.native {package}.{name}`, and do not set NCA_NATIVE=0")
+    return module
 
 
 def keep_libraries(limit: int, kernel: str = "episodes") -> int:

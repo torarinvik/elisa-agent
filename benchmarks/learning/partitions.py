@@ -25,7 +25,7 @@ def refining() -> tuple[Callable[[], int], Callable[[], None]]:
     values, labels = array("d", (value for value, _ in ordered)), array("q", (label for _, label in ordered))
     starts, commonest = array("q", bytes(8 * INTERVALS)), array("q", bytes(8 * INTERVALS))
     count = [0]
-    boundaries, table = numeric._region_parameters_reference(ordered, INTERVALS, None, numeric.purity_tiebreak)
+    boundaries, table = numeric._fitted(values, labels, INTERVALS, None, numeric.purity_tiebreak)
 
     def run() -> int:
         count[0] = numeric.fit_intervals(values, labels, CLASSES, starts, commonest, purity=True)
@@ -33,7 +33,7 @@ def refining() -> tuple[Callable[[], int], Callable[[], None]]:
 
     def check() -> None:
         if (tuple(values[start] for start in starts[1:count[0]]) != boundaries
-                or {index: commonest[index] for index in range(count[0])} != table):
+                or list(commonest[:count[0]]) != table):
             raise RuntimeError("unexpected intervals from the native fit")
 
     return run, check

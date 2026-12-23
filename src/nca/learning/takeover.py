@@ -161,6 +161,7 @@ def merge_choices(episodes: Iterable[tuple[Word, Sequence[Choices | None]]]) -> 
 
 
 _OVER, _REFUSED, _UNLIKE = -1, -2, -3
+_NOTHING = memoryview(b"")
 
 
 class _Classroom:
@@ -179,7 +180,7 @@ class _Classroom:
         self.answers = (self._begin, self._observe, self._help, self._show, self._judge, self._late, self._act,
                         self._follow, self._answer)
 
-    def ask(self, question: int, number: int, history: memoryview) -> int:
+    def ask(self, question: int, number: int, history: memoryview = _NOTHING) -> int:
         return self.answers[question](number, history)
 
     def _chosen(self, choice: int) -> Any:

@@ -1,0 +1,174 @@
+"""
+The C interface of proposing experts from labelled cases and choosing among them (THEORY §36), from which the compiler also
+generates `elisa_agent_discovery.h`. It is part of the same library as `elisa_agent.elisa`, whose rules on ownership,
+errors, threads and compatibility hold here too, and whose `elisa_agent_status_text` describes the statuses.
+
+`tree_grow` grows a tree of decisions over the cases that `labels` are of, numbers below that of the cases. The caller has
+the features and the cases and numbers each from 0. It answers
+
+    int64_t ask(uintptr_t context, int64_t question, int64_t feature, int64_t place, const int64_t *cases, size_t count)
+
+    0   What does the feature say of the case `place`? A number below that of the cases, the same for the same answers.
+    1   Propose more features for these `count` cases. How many are there now in all? Asked only with `proposing`.
+
+An answer below 0 ends the call with status 202. `double price(uintptr_t context, int64_t feature)` says what a feature
+costs. The tree has no more than `nodes` nodes, leaves included. Each split is judged after `ahead` splits that follow on
+each other, itself included, for which no more than `parts` parts are worked out; the growing goes on without where that is
+not enough, as `tree_worked` says with how many there were. Status 211 says that more than 1000 splits would follow.
+
+`tree_nodes` describes nodes from the root on: those of a parent follow on each other. `tree_counts` gives the labels in a
+node, two numbers each: the first case with it and how many have it. `tree_follow` gives the node that a case comes to that
+was not there: `ask` is asked question 0 for the place 0, and says a number not below that of the cases for an answer that
+no feature gave before.
+
+`corrections_fit` says for each key, a number below the length of `places`, at which place the label came first that is
+right on more of its cases than the expert is, or -1 to leave the expert's answers. `right` says on which cases it is
+right. With `preserving` a key is left alone where a case would become wrong.
+
+`experts_select` compares experts with the one in use on cases kept from whoever proposed them. Expert 0 is in use, and
+`int64_t right(uintptr_t context, int64_t expert, int64_t place)` says 1 where an expert is right on a case, 0 where not and
+less to stop. `outcomes` gets a row for each expert, `chances` and `accepted` a number for each that was proposed: the
+chance of doing as well if it were no better, and whether that is below its share of `level`. `chosen` gets the number of
+the best accepted or -1.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+
+include "./handles.elisa.inc"
+include "../discovery/trees.elisa.inc"
+include "../discovery/corrections.elisa.inc"
+include "../discovery/selecting.elisa.inc"
+include "./intervals.elisa.inc"
+include "./regions.elisa.inc"
+include "./features.elisa.inc"
+include "./policies.elisa.inc"
+include "./hypotheses.elisa.inc"
+include "./prototypes.elisa.inc"
+
+struct ElisaAgentTreeLimits layout(c):
+    nodes: i64
+    ahead: i64
+    parts: i64
+    proposing: u32
+
+struct ElisaAgentTreeNode layout(c):
+    # The feature that splits it or -1, the first of its children and how many there are, and its parent or -1.
+    feature: i64
+    children: i64
+    count: i64
+    parent: i64
+    # The first of its cases, of which the parent's feature says what brings a case here, and the first of these that has the
+    # label of most.
+    place: i64
+    label: i64
+
+module DiscoveryInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 20
+        const Small: i32 = 87
+        const Malformed: i32 = 200
+        const Stopped: i32 = 202
+        const Deep: i32 = 211
+
+        handler static CalledFeatures(entry: void&, price: void&, context: uintptr) for FeatureCaller:
+            def value(feature: i64, case: i64) -> i64:
+                nothing: i64 = 0
+                entry.call_as[fn(uintptr, i64, i64, i64, i64&, usize) -> i64](context, 0, feature, case, &nothing, 0) can[Unsafe.PointerCast]
+
+            def propose(cases: view[i64]) -> i64:
+                entry.call_as[fn(uintptr, i64, i64, i64, i64&, usize) -> i64](context, 1, -1, -1, &cases[0], cases.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+
+            def cost(feature: i64) -> f64:
+                price.call_as[fn(uintptr, i64) -> f64](context, feature) can[Unsafe.PointerCast]
+
+        handler static CalledExperts(entry: void&, context: uintptr) for ExpertJudge:
+            def right(expert: i64, case: i64) -> i64:
+                entry.call_as[fn(uintptr, i64, i64) -> i64](context, expert, case) can[Unsafe.PointerCast]
+
+        def status(reason: TreeError) -> i32:
+            match reason:
+                TreeError.Malformed: Malformed
+                TreeError.Stopped: Stopped
+                TreeError.Deep: Deep
+
+        def grown(labels: view[i64], features: i64, limits: TreeLimits&, ask: void&, price: void&, context: uintptr) -> FeatureTree error[TreeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can FeatureCaller with CalledFeatures(ask, price, context):
+                return try FeatureTrees::grown(labels, features, limits)
+
+        def followed(tree: FeatureTree&, ask: void&, context: uintptr) -> i64 error[TreeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can FeatureCaller with CalledFeatures(ask, ask, context):
+                return try FeatureTrees::followed(tree)
+
+        def selected(cases: i64, level: f64, outcomes: mutable view[u8], chances: mutable view[f64], accepted: mutable view[u8], ask: void&, context: uintptr) -> i64 error[SelectionError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            can ExpertJudge with CalledExperts(ask, context):
+                return try Selections::selected(cases, level, outcomes, chances, accepted)
+
+        def written(numbers: view[i64], output: mutable view[i64], size: mutable view[i64]) -> i32 can[Abort.Panic]:
+            size[0] <- numbers.len.i64()
+            return Small if numbers.len > output.len
+            for place, number in numbers.enumerate() |output| -> Success:
+                output[place] <- number
+
+        def node_of(tree: FeatureTree&, number: usize) -> ElisaAgentTreeNode can[Abort.Panic]:
+            node: TreeNode& = &tree.nodes[number]
+            ElisaAgentTreeNode{feature: node.feature, children: node.children, count: node.count, parent: node.parent, place: node.case, label: node.label}
+
+    public:
+        def grow(labels: view[i64], features: i64, limits: ElisaAgentTreeLimits&, ask: uintptr, price: uintptr, context: uintptr, tree: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Shape if ask == 0 or price == 0 or tree.len != 1
+            wanted: TreeLimits = TreeLimits{nodes: limits.nodes, ahead: limits.ahead, parts: limits.parts, proposing: limits.proposing != 0}
+            catch grown(labels, features, &wanted, (ask.cast[void&] can Unsafe.PointerCast), (price.cast[void&] can Unsafe.PointerCast), context):
+                made: Handles::settled[FeatureTree](move made, tree)
+                error reason: status(reason)
+
+        def close(tree: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
+            Handles::closed[FeatureTree](tree)
+
+        def nodes(tree: uintptr, nodes: mutable view[ElisaAgentTreeNode], size: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+            return Shape if tree == 0 or size.len != 1
+            size[0] <- Handles::at[FeatureTree](tree).nodes.count.i64()
+            return Small if nodes.len < Handles::at[FeatureTree](tree).nodes.count
+            for number in 0..<Handles::at[FeatureTree](tree).nodes.count |nodes| -> Success:
+                nodes[number] <- node_of(Handles::at[FeatureTree](tree), number)
+
+        def counts(tree: uintptr, node: i64, pairs: mutable view[i64], size: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if tree == 0 or size.len != 1
+            return Malformed if node < 0 or node >= Handles::at[FeatureTree](tree).nodes.count.i64()
+            written(FeatureTrees::counts(Handles::at[FeatureTree](tree), node)[:], pairs, size)
+
+        def worked(tree: uintptr, exhausted: mutable view[u32]) -> i64 can[Abort.Panic, Unsafe.PointerCast]:
+            return -1 if tree == 0 or exhausted.len != 1
+            exhausted[0] <- 1 if Handles::at[FeatureTree](tree).projections.exhausted else 0
+            Handles::at[FeatureTree](tree).projections.parts
+
+        def follow(tree: uintptr, ask: uintptr, context: uintptr, node: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Shape if tree == 0 or ask == 0 or node.len != 1
+            catch followed(Handles::at[FeatureTree](tree), (ask.cast[void&] can Unsafe.PointerCast), context):
+                reached:
+                    node[0] <- reached
+                    Success
+                error reason: status(reason)
+
+        def correct(keys: view[i64], labels: view[i64], right: view[u8], labels_met: i64, preserving: u32, places: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            catch Corrections::fitted(keys, labels, right, places.len.i64(), labels_met, preserving != 0):
+                found:
+                    for key, place in found.enumerate() |places| -> Success:
+                        places[key] <- place
+                error _: Malformed
+
+        def select(cases: i64, level: f64, right: uintptr, context: uintptr, outcomes: mutable view[u8], chances: mutable view[f64], accepted: mutable view[u8], chosen: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if right == 0 or chosen.len != 1
+            catch selected(cases, level, outcomes, chances, accepted, (right.cast[void&] can Unsafe.PointerCast), context):
+                found:
+                    chosen[0] <- found
+                    Success
+                error reason: Malformed if reason == SelectionError.Malformed else Stopped
+
+export fn elisa_agent_tree_grow(labels: view[i64], features: i64, limits: ElisaAgentTreeLimits&, ask: uintptr, price: uintptr, context: uintptr, tree: mutable view[uintptr]) -> i32 = DiscoveryInterface::grow
+export fn elisa_agent_tree_close(tree: uintptr) -> void = DiscoveryInterface::close
+export fn elisa_agent_tree_nodes(tree: uintptr, nodes: mutable view[ElisaAgentTreeNode], size: mutable view[i64]) -> i32 = DiscoveryInterface::nodes
+export fn elisa_agent_tree_counts(tree: uintptr, node: i64, pairs: mutable view[i64], size: mutable view[i64]) -> i32 = DiscoveryInterface::counts
+export fn elisa_agent_tree_worked(tree: uintptr, exhausted: mutable view[u32]) -> i64 = DiscoveryInterface::worked
+export fn elisa_agent_tree_follow(tree: uintptr, ask: uintptr, context: uintptr, node: mutable view[i64]) -> i32 = DiscoveryInterface::follow
+export fn elisa_agent_corrections_fit(keys: view[i64], labels: view[i64], right: view[u8], labels_met: i64, preserving: u32, places: mutable view[i64]) -> i32 = DiscoveryInterface::correct
+export fn elisa_agent_experts_select(cases: i64, level: f64, right: uintptr, context: uintptr, outcomes: mutable view[u8], chances: mutable view[f64], accepted: mutable view[u8], chosen: mutable view[i64]) -> i32 = DiscoveryInterface::select

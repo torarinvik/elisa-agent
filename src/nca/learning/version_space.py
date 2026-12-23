@@ -1,10 +1,10 @@
 """Finite realizable learning with refusal on hypothesis disagreement."""
 
 from array import array
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from itertools import accumulate
 from pathlib import Path
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from nca import native
 from nca.learning.behaviour_table import Narrowing
@@ -15,6 +15,49 @@ _NO_QUESTION, _REFUSED = -1, -2
 
 X = TypeVar("X")
 Y = TypeVar("Y")
+
+
+class Families:
+    """The parts of a caller's hypotheses, family by family, which the kernel asks one after another.
+
+    Family ``f`` ends at ``ends[f]`` in ``parts``. Each call adds the answers it asked for to ``spent``.
+    """
+
+    def __init__(self, parts: tuple[Callable[[Any], Any], ...], ends: array[int]) -> None:
+        self.parts, self.ends = parts, ends
+        self._kernel = native.required("searches")
+
+    def _caller(self, cases: Iterable[Any], joint: bool = False) -> tuple[Any, ...]:
+        """In the order in which the kernel reads it (``AgreeingHeld``)."""
+        return self.parts, tuple(cases), joint, UnresolvedRequest, [], []
+
+    def fitted(self, observations: Sequence[tuple[Any, Any]], *, joint: bool) -> tuple["Families", int]:
+        """The parts that answer as was observed, with how many answers were asked for."""
+        ends, spent = array("q", self.ends), array("q", [0])
+        try:
+            kept = self._kernel.fit_hypotheses(self.ends, len(observations), ends, spent,
+                                               self._caller(map(tuple, observations), joint))
+        except self._kernel.AgreementError as error:
+            if error.variant != "Refuted":
+                raise
+            raise ValueError("no hypothesis is consistent with the observations") from None
+        return Families(tuple(map(self.parts.__getitem__, kept)), ends), spent[0]
+
+    def united(self, inputs: Any, spent: array[int]) -> list[Any]:
+        """The answer of each family on an input, on which its parts must agree."""
+        caller = self._caller((inputs,))
+        try:
+            self._kernel.ask_hypotheses(self.ends, spent, caller)
+        except self._kernel.AgreementError as error:
+            if error.variant != "Divided":
+                raise
+            raise UnresolvedRequest("consistent hypotheses disagree") from None
+        return caller[-1]
+
+    def question(self, inputs: Sequence[Any], spent: array[int]) -> int | None:
+        """The first input that leaves the fewest products of parts whatever is observed there, if fewer than all."""
+        found = self._kernel.choose_question(self.ends, len(inputs), spent, self._caller(inputs))
+        return found if found >= 0 else None
 
 
 class VersionSpace(Generic[X, Y]):
@@ -33,23 +76,14 @@ class VersionSpace(Generic[X, Y]):
             raise ValueError("candidate limit must be positive")
         if not hypotheses or len(hypotheses) > max_candidates or not observations:
             raise ValueError("a complete bounded family and nonempty observations are required")
-        retained = []
-        self.fit_evaluations = 0
-        for predict in hypotheses:
-            for inputs, expected in observations:
-                self.fit_evaluations += 1
-                try:
-                    actual = predict(inputs)
-                except UnresolvedRequest:
-                    break
-                if actual != expected:
-                    break
-            else:
-                retained.append(predict)
-        if not retained:
-            raise ValueError("no hypothesis is consistent with the observations")
-        self.hypotheses = tuple(retained)
+        fitted, self.fit_evaluations = Families(tuple(hypotheses), array("q", [len(hypotheses)])).fitted(observations, joint=False)
+        self._families = fitted
         self.prediction_evaluations = 0
+
+    @property
+    def hypotheses(self) -> tuple[Callable[[X], Y], ...]:
+        """The retained predictors, in the order given."""
+        return self._families.parts
 
     @property
     def hypothesis_count(self) -> int:
@@ -57,13 +91,12 @@ class VersionSpace(Generic[X, Y]):
         return len(self.hypotheses)
 
     def predict(self, inputs: X) -> Y:
-        self.prediction_evaluations += 1
-        answer = self.hypotheses[0](inputs)
-        for predict in self.hypotheses[1:]:
-            self.prediction_evaluations += 1
-            if predict(inputs) != answer:
-                raise UnresolvedRequest("consistent hypotheses disagree")
-        return answer
+        """What every retained predictor answers; ``UnresolvedRequest`` where they differ."""
+        spent = array("q", [0])
+        try:
+            return self._families.united(inputs, spent)[0]
+        finally:
+            self.prediction_evaluations += spent[0]
 
     def refine(self, observations: Sequence[tuple[X, Y]]) -> "VersionSpace[X, Y]":
         """Return a new version filtered by additional observations.
@@ -80,23 +113,11 @@ class VersionSpace(Generic[X, Y]):
         """
         if type(max_inputs) is not int or max_inputs < 1 or len(inputs) > max_inputs:
             raise ValueError("input enumeration exceeds its positive bound")
-        best = None
-        best_largest = len(self.hypotheses)
-        for position, item in enumerate(inputs):
-            groups: list[tuple[Y, int]] = []
-            for predict in self.hypotheses:
-                self.prediction_evaluations += 1
-                answer = predict(item)
-                for index, (value, count) in enumerate(groups):
-                    if value == answer:
-                        groups[index] = (value, count + 1)
-                        break
-                else:
-                    groups.append((answer, 1))
-            largest = max(count for _, count in groups)
-            if largest < best_largest:
-                best, best_largest = position, largest
-        return best
+        spent = array("q", [0])
+        try:
+            return self._families.question(inputs, spent)
+        finally:
+            self.prediction_evaluations += spent[0]
 
 
 class NativeVersionSpace:

@@ -43,6 +43,7 @@ from __future__ import annotations
 from array import array
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable
+from itertools import islice
 from typing import Any, Generic, TypeVar
 
 from nca import native
@@ -293,82 +294,34 @@ class Signed(Generic[X]):
 
     def believed(self, way: Way, table: dict[Part, float]) -> float:
         """The belief in a way by itself under a table: the product of its parts' beliefs."""
-        belief = 1.0
-        for part in way:
-            belief *= table.get(part, self.unseen)
-        return belief
+        return self._native.believed_way(tuple(way), table, self.unseen)
 
     def gathered(self, proposed: Iterable[tuple[Way, Hashable]]) -> tuple[list[Expert], list[tuple[int, int] | None]]:
         """The experts of the ways proposed in a case (§82.22) and, for each way, its expert
         and its place there; ``None`` for a way that gives no value. An expert is the ways
         that share their leading parts: those parts, and for each of its ways the other
         parts, each with how many different values the expert's ways holding it give."""
-        index: dict[tuple[Part, ...], int] = {}
-        rests: list[list[tuple[Part, ...]]] = []
-        given: list[dict[Part, set[Hashable]]] = []
-        places: list[tuple[int, int] | None] = []
-        for way, value in proposed:
-            if value is None:
-                places.append(None)
-                continue
-            first = tuple(way) if self.lead is None else tuple(part for part in way if self.lead(part))
-            rest = () if self.lead is None else tuple(part for part in way if not self.lead(part))
-            at = index.setdefault(first, len(index))
-            if at == len(rests):
-                rests.append([])
-                given.append(defaultdict(set))
-            for part in rest:
-                given[at][part].add(value)
-            places.append((at, len(rests[at])))
-            rests[at].append(rest)
-        experts = [(first, [tuple((part, len(given[at][part])) for part in rest) for rest in rests[at]]) for first, at in index.items()]
-        return experts, places
+        asked = self._asked(proposed, ())
+        names, numbers = list(self._parts), iter(self._native.gathered_experts(self._learner, asked))
+
+        def rest(size: int) -> tuple[tuple[Part, int], ...]:
+            return tuple([(names[part], next(numbers)) for part in islice(numbers, size // 2)])
+
+        experts = [(tuple(map(names.__getitem__, islice(numbers, leading))), [rest(next(numbers)) for _ in range(next(numbers))])
+                   for leading in numbers]
+        places = iter(self._native.gathered_places(self._learner, asked))
+        return experts, [(expert, place) if expert >= 0 else None for expert, place in zip(places, places, strict=True)]
 
     def weighed(self, experts: list[Expert], places: Iterable[tuple[int, int] | None], table: dict[Part, float]) -> list[float]:
         """The belief in each way placed: its expert's belief, the product of its leading
         parts' beliefs, times the way's share of the expert; nought for a way not placed."""
-        scale: list[float] = []
-        shares: list[list[float]] = []
-        for first, rests in experts:
-            each = []
-            for rest in rests:
-                share = 1.0
-                for part, among in rest:
-                    share *= table.get(part, self.unseen) / among
-                each.append(share)
-            whole = sum(each)
-            belief = 1.0
-            for part in first:
-                belief *= table.get(part, self.unseen)
-            shares.append(each)
-            scale.append(belief / whole if whole > 0 else 0.0)
-        return [0.0 if place is None else scale[place[0]] * shares[place[0]][place[1]] for place in places]
+        return list(self._native.weigh_experts(experts, list(places), table, self.unseen, {}))
 
     def sure(self, experts: list[Expert], places: Iterable[tuple[int, int]], table: dict[Part, float]) -> list[dict[Part, float]]:
         """For each way placed and each of its parts that does not lead, the belief that would
         lie on the way were that part sure (§82.22): its expert's belief, shared among the
         expert's ways holding the part by their other parts. The part's own belief does not
         enter (``NCA.sure_part_share_free_of_its_belief``)."""
-        found: dict[tuple[int, Part], tuple[float, dict[int, float]]] = {}
-        out: list[dict[Part, float]] = []
-        for at, way in places:
-            first, rests = experts[at]
-            mine: dict[Part, float] = {}
-            for part, _ in rests[way]:
-                if (at, part) not in found:
-                    belief = 1.0
-                    for one in first:
-                        belief *= table.get(one, self.unseen)
-                    shares: dict[int, float] = {}
-                    for other, rest in enumerate(rests):
-                        if any(one == part for one, _ in rest):
-                            share = 1.0
-                            for one, among in rest:
-                                share *= (1.0 if one == part else table.get(one, self.unseen)) / among
-                            shares[other] = share
-                    whole = sum(shares.values())
-                    found[at, part] = (belief / whole if whole > 0 else 0.0, shares)
-                scale, shares = found[at, part]
-                mine[part] = scale * shares[way]
-            out.append(mine)
-        return out
+        placed = list(places)
+        beliefs = iter(self._native.sure_parts(experts, placed, table, self.unseen, {}))
+        return [{part: next(beliefs) for part, _ in experts[at][1][way]} for at, way in placed]

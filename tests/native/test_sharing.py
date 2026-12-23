@@ -6,10 +6,11 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
+from reference import hypotheses as reference
 
 from nca import native
 from nca.abi import Contract, Manifest, Module
-from nca.learning.behaviour_table import BehaviourTable, budget_shares
+from nca.learning import behaviour_table, product_version_space, version_space
 from nca.learning.portfolio import Portfolio
 from nca.learning.rounds import Attempt, doubling_rounds, first_of
 from nca.runtime import BudgetExceeded, UnresolvedRequest
@@ -28,7 +29,7 @@ def the_reference() -> Iterator[None]:
 def guarded(run: Callable[[], object]) -> object:
     try:
         return run()
-    except (ValueError, KeyError, BudgetExceeded) as error:
+    except (ValueError, LookupError, BudgetExceeded, UnresolvedRequest) as error:
         return type(error), str(error)
 
 
@@ -72,12 +73,12 @@ def test_a_budget_beyond_the_kernels_numbers_is_as_good_as_none() -> None:
     assert doubling_rounds([lambda limit: ("done", 9) if limit >= 9 else (None, limit)], 1 << 90) == (["done"], 9)
 
 
-def tabled(seed: int) -> list[object]:
+def tabled(module: Any, seed: int) -> list[object]:
     source, log = random.Random(seed), []  # type: ignore[var-annotated]
     values = (0, 1, "a", (1, 2), None)
-    log.append(guarded(lambda: budget_shares([source.randrange(10 ** source.randrange(1, 7)) for _ in range(source.randrange(9))],
+    log.append(guarded(lambda: module.budget_shares([source.randrange(10 ** source.randrange(1, 7)) for _ in range(source.randrange(9))],
                                              source.randrange(10 ** source.randrange(1, 15)))))
-    table: BehaviourTable[object] = BehaviourTable(range(source.randint(1, 4)), lambda value: value)
+    table = module.BehaviourTable(range(source.randint(1, 4)), lambda value: value)
     for hypothesis in range(source.randrange(20)):
         outputs = source.choices(values[:3], k=len(table.pool) + (source.random() < .03))
         log.append(guarded(lambda outputs=outputs, hypothesis=hypothesis: table.add(("one", hypothesis), outputs)))
@@ -93,9 +94,50 @@ def tabled(seed: int) -> list[object]:
 
 def test_tables_and_shares_match_the_reference() -> None:
     for seed in range(1000):
-        mine = tabled(seed)
-        with the_reference():
-            assert tabled(seed) == mine, seed
+        assert tabled(behaviour_table, seed) == tabled(reference, seed), seed
+
+
+def spaces(module: Any, product: Any, seed: int) -> list[object]:
+    """What version spaces of made-up predictors, which may refuse, keep, answer and ask, and how often they were asked."""
+    source, log = random.Random(seed), []  # type: ignore[var-annotated]
+    answers = (0, False, 1.0, "a", [1])
+
+    def predictor(name: object, kinds: int) -> Callable[[int], object]:
+        def predict(given: int) -> object:
+            chance = random.Random(f"{name}{given}").random()
+            if refuses and chance > .93:
+                raise (UnresolvedRequest if chance > .95 else LookupError)("not this one")
+            return answers[given % 5] if chance < .8 else answers[int(chance * 97) % kinds]
+        return predict
+
+    def tell(space: Any, extra: Any) -> None:
+        log.extend([[families.index(one) for one in extra(space)], space.hypothesis_count, space.fit_evaluations])
+        for given in range(8):
+            log.append(guarded(lambda given=given: (repr(space.predict(given)), space.prediction_evaluations)))
+        asked = source.sample(range(8), source.randrange(5))
+        log.append((guarded(lambda: space.choose_disagreement(asked, max_inputs=4)), space.prediction_evaluations))
+
+    refuses = source.random() < .4
+    families = [predictor(name, source.randint(1, 5)) for name in range(source.randint(1, 9))]
+    cuts = sorted(source.sample(range(1, len(families)), min(source.randrange(3), len(families) - 1)))
+    factors = [families[start:end] for start, end in zip([0, *cuts], [*cuts, len(families)], strict=True)]
+    for _ in range(3):
+        cases = [(given, answers[given % 5]) for given in source.choices(range(8), k=source.randint(0, 3))]
+        joint = [(given, (answer,) * len(factors)) for given, answer in cases]
+        plain = guarded(lambda cases=cases: module.VersionSpace(families, cases, max_candidates=source.choice((8, 9))))
+        many = guarded(lambda joint=joint: product.ProductVersionSpace(factors, joint, max_candidates=100))
+        for space, parts in ((plain, lambda one: one.hypotheses), (many, lambda one: [part for factor in one.factors for part in factor])):
+            if isinstance(space, tuple):
+                log.append(space)
+            else:
+                tell(space, parts)
+                log.append(guarded(lambda space=space: space.refine(cases if space is plain else joint).fit_evaluations))
+    return log
+
+
+def test_version_spaces_keep_answer_and_ask_what_the_reference_does() -> None:
+    for seed in range(1000):
+        assert spaces(version_space, product_version_space, seed) == spaces(reference, reference, seed), seed
 
 
 class Answers:
