@@ -7,8 +7,6 @@ include "./python_numbers.elisa.inc"
 
 extern PyTuple_New(size: isize) -> py::Object?
 extern PyTuple_SetItem(value: py::Object, index: isize, item: py::Object) -> i32
-extern PyFloat_FromDouble(value: f64) -> py::Object?
-extern Py_IncRef(value: py::Object) -> void
 
 # Labels by number and their numbers.
 struct NumberedLabels:
