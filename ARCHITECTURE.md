@@ -737,7 +737,8 @@ are internal: they move and change without notice, and no package includes them.
   folders of packages with their `agent.lock` and blobs, `package_scopes.elisa` lists what installing objects
   takes, each part once and after what it needs, and `canonical_values.elisa` writes the JSON in the
   objects, each value in its one spelling. `sign_learners.elisa` learns which ways of answering go with which
-  signs, and saves such a learner as bytes that another process goes on from.
+  signs and `credit_learners.elisa` how much each way is believed at each place, and both save such a learner as
+  bytes that another process goes on from.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same

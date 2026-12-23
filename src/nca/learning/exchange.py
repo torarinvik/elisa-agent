@@ -298,6 +298,18 @@ class Proposed(Generic[X]):
         self._slots: dict[Hashable, int] = {}
         self._learned = (1, 0, 0, 0)
 
+    def __getstate__(self) -> dict[str, Any]:
+        """What is saved: the learner as bytes, and what the caller gave."""
+        return self.__dict__ | {"_native": None, "_learner": self._native.saved(self._learner)}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        kernel = native.required("credit")
+        try:
+            learner = kernel.resumed(state["_learner"])
+        except kernel.SavedLearnerError as error:
+            raise ValueError("the saved learner is damaged") from error
+        self.__dict__.update(state, _native=kernel, _learner=learner)
+
     def _place(self, place: Hashable) -> int:
         """The kernel's number for a place, which it and the places it lies in get when first met."""
         if place not in self._places:

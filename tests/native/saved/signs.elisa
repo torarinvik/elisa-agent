@@ -6,7 +6,7 @@ A learner of signs that a program keeps in a file (see test_saved_learners.py):
 It exits with the number of the first check that fails.
 """
 include "sign_learners.elisa"
-include "std:posix_file.elisa"
+include "./kept_bytes.elisa.inc"
 
 # Under the first sign the answer is the number itself, and under the second the next one.
 def met(number: i64, sign: i64) -> SignedCase can[Memory.Allocate]:
@@ -38,21 +38,6 @@ def says(learner: SignLearner&, sign: i64, wanted: usize) -> bool error[SignLear
     said: usize? = try SignLearners::say(learner, met(100, sign))
     (get said else return false) == wanted
 
-def written(path: cstr, bytes: view[u8]) -> bool can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-    stream: mutable heap void& = get fopen(path, "wb") else return false
-    whole: bool = fwrite((&bytes[0]).cast[void&], 1, bytes.len, stream) == bytes.len
-    fclose(stream) == 0 and whole
-
-def content(path: cstr) -> darray[u8]? can[Blocking.IO, Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-    stream: mutable heap void& = get fopen(path, "rb") else return null
-    defer block:
-        _ = fclose(stream)
-    buffer: mutable u8[4096] = []
-    while true |bytes: mutable darray[u8] = [], buffer| -> bytes:
-        count: usize = fread((&buffer[0]).cast[mutable void&], 1, 4096, stream)
-        bytes.extend(buffer[0:count])
-        break if count == 0
-
 # What a learner and the one that was opened from its bytes do with more cases.
 def goes_on(learner: mutable SignLearner&, bytes: view[u8]) -> i32 error[SignLearnerError] can[Memory.Allocate, Abort.Panic]:
     opened: mutable SignLearner = try SignLearners::resumed(bytes) else return 13
@@ -66,12 +51,12 @@ def goes_on(learner: mutable SignLearner&, bytes: view[u8]) -> i32 error[SignLea
 def kept(path: cstr) -> i32 error[SignLearnerError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
     learner: mutable SignLearner = try taught()
     return 10 if not (try says(&learner, 0, 0)) or not (try says(&learner, 1, 1))
-    return 11 if not written(path, SignLearners::saved(&learner)[:])
-    bytes: darray[u8] = get content(path) else return 12
+    return 11 if not KeptBytes::written(path, SignLearners::saved(&learner)[:])
+    bytes: darray[u8] = get KeptBytes::read(path) else return 12
     try goes_on(&learner, bytes[:])
 
 def damage_checked(path: cstr) -> i32 can[Memory.Allocate, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
-    bytes: mutable darray[u8] = get content(path) else return 20
+    bytes: mutable darray[u8] = get KeptBytes::read(path) else return 20
     bytes[bytes.count / 2] <- bytes[bytes.count / 2] ^ 1
     catch SignLearners::resumed(bytes[:]):
         _: 21

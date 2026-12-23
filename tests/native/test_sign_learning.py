@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import random
 import sys
 from collections.abc import Callable, Hashable, Iterable
 from typing import Any
 
 import pytest
+from damaged import refused_when_damaged
 from reference.learning.signs import Signed as Reference
 from repeated import growth
 
@@ -115,26 +115,9 @@ def test_names_met_by_asking_alone_are_forgotten_after_saving_too(monkeypatch: p
 
 
 def test_a_damaged_learner_is_refused() -> None:
-    kernel, source, world = native.required("signs"), random.Random(5), World(9, Signed)
+    kernel, world = native.required("signs"), World(9, Signed)
     world.learner.learn([world.case() for _ in range(30)])
-    image = world.learner.__getstate__()["_learner"]
-    body = image[:-32]
-
-    def refused(damaged: bytes) -> bool:
-        try:
-            kernel.resumed(damaged)
-        except kernel.SavedLearnerError:
-            return True
-        return False
-
-    assert not refused(image) and refused(b"") and refused(body) and refused(image + b"\0") and refused(image[:-1] + bytes([image[-1] ^ 1]))
-    # Numbers that somebody else wrote, under the right digest: refused or read, and never a fault.
-    for _ in range(3000):
-        at = 8 * source.randrange(len(body) // 8)
-        number = source.choice((-1, 0, 1, 2, 7, 1 << 31, 1 << 62, -1 << 63))
-        changed = body[:at] + number.to_bytes(8, "little", signed=True) + body[at + 8:]
-        refused(changed + hashlib.sha256(changed).digest())
-    assert all(refused(body[:cut] + hashlib.sha256(body[:cut]).digest()) for cut in range(0, len(body), 97))
+    assert refused_when_damaged(world.learner.__getstate__()["_learner"], kernel.resumed, kernel.SavedLearnerError, 3000) > 0
 
 
 def test_the_belief_in_each_way_offered_is_its_share_of_its_experts() -> None:
