@@ -1,0 +1,176 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../src/nca/native/ladder/selective.elisa.inc"
+
+"""
+Selective answering over a small world. An answer reads nothing of candidate 0, and elements 0 and 2 of candidate 1: element 0
+with the first of two readers and element 2 with both. The first reader errs with chance 1/4 at rung 0, for cost 1, and 1/16 at
+rung 1, for cost 4. The second has one rung, for cost 2, and errs with chance 1/4 about whether the class is the last one.
+"""
+
+# How the host charges the readings.
+enum Accounting:
+    # Each is charged its own risk.
+    Risks
+    # Only the first item is charged, once the readings determine an answer: when that item was read again.
+    FirstOnly
+    # As above, but the risk of the second item cannot be told until it was read again.
+    SecondUnknown
+
+struct Scenario:
+    targets: f64[3]
+    # How many targets count, or how many policies there are.
+    count: usize
+    stopping: bool
+    order: ClimbOrder
+    start: usize
+    early: bool
+    floor: f64?
+    accounting: Accounting
+    # The reading that the expert gives no answer for.
+    silent: i64
+
+struct Expected:
+    answers: usize
+    spent: f64[3]
+    bounds: f64[3]
+    abstained: bool[3]
+    # The rung of each item in the last answer.
+    levels: i64[3]
+
+handler static World() for SelectionHost:
+    def elements(candidate: i64) -> i64?:
+        return null if candidate > 1
+        3
+
+    def demand(candidate: i64, element: i64) -> i64?:
+        return null if candidate == 0 or element == 1
+        element
+
+    # The second reader matters for element 2 alone, and only whether the class is the last one.
+    def decision(reader: i64, demand: i64, classes: mutable darray[i64]&, sizes: mutable darray[i64]&) -> bool:
+        return reader == 0 if reader == 0 or demand != 2
+        for class in 0..<3 |classes|:
+            classes.push(class)
+        sizes.push(2)
+        sizes.push(1)
+        true
+
+handler static Readers(selection: Selection&, scenario: Scenario) for RefinementHost:
+    def observed(item: i64, rung: i64, weights: mutable darray[f64]&) -> bool:
+        return false if item == scenario.silent
+        if rung == 2:
+            weights.push(1.0)
+            weights.push(1.0)
+            weights.push(6.0)
+        else:
+            weights.push(1.0)
+            weights.push(3.0 if rung == 0 else 15.0)
+        true
+
+    def account(seen: SeenReadings&, ladders: view[LadderPlace], rungs: mutable view[RungState], account: mutable HostAccount&) -> AccountState:
+        return AccountState.Unavailable(1) if scenario.accounting == Accounting.SecondUnknown and seen.levels[1] == 0
+        return AccountState.Undetermined if scenario.accounting == Accounting.FirstOnly and seen.levels[0] == 0
+        account.charges.push(get first_risk(seen, ladders, rungs) else return AccountState.Unavailable(0))
+        account.items.push(0)
+        AccountState.Settled
+
+    def floor(seen: SeenReadings&, ladders: view[LadderPlace], rungs: mutable view[RungState], settled: view[i64]) -> f64?:
+        scenario.floor
+
+    # Policy 1 stops once the charges that can still fall do not exceed 1/3, and the others never do.
+    def stops(policy: i64, state: RefinementState) -> bool:
+        policy == 1 and state.open <= 1.0 / 3.0
+
+    # The later item first.
+    def score(candidate: ClimbCandidate) -> f64:
+        candidate.item.f64()
+
+# The risk that the first item's reading errs about its class.
+def first_risk(seen: SeenReadings&, ladders: view[LadderPlace], rungs: mutable view[RungState]) -> f64? can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    nothing: i64[1] = [0]
+    catch Refining::risk(seen, ladders[0], rungs, 0, AskedDecision{classes: nothing[0:0], sizes: nothing[0:0]}):
+        found: found
+        error _: null
+
+def near(found: f64, expected: f64) -> bool:
+    found - expected < 1.0e-12 and expected - found < 1.0e-12
+
+def as_expected(refinement: Refinement&, expected: Expected) -> bool can[Abort.Panic]:
+    return false if refinement.answers.count != expected.answers
+    for place in 0..<expected.answers:
+        return false if not near(refinement.answers[place].state.spent, expected.spent[place])
+        return false if not near(refinement.answers[place].state.bound, expected.bounds[place])
+        return false if refinement.answers[place].abstained != expected.abstained[place]
+    all item in 0..<3 where refinement.answers[expected.answers - 1].levels[item] == expected.levels[item]
+
+# The chances that the first and the last answer have of the class that the first reader finds in element 0.
+def chances_kept(selection: Selection&, refinement: Refinement&) -> bool can[Abort.Panic]:
+    return false if Selective::chances(selection, refinement, 0, 1, 0) != null or Selective::chances(selection, refinement, 0, 0, 1) != null
+    first: view[f64] = get Selective::chances(selection, refinement, 0, 0, 0) else return false
+    last: view[f64] = get Selective::chances(selection, refinement, refinement.answers.count - 1, 0, 0) else return false
+    near(first[1], 0.75) and near(last[1], 0.9375)
+
+def solved(scenario: Scenario) -> Refinement error[RefinementError, ClimbError, RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    rungs: mutable darray[RungState] = [Rungs::empty() for _ in 0..<3]
+    costs: f64[3] = [1.0, 4.0, 2.0]
+    ladders: LadderPlace[2] = [LadderPlace{first: 0, height: 2}, LadderPlace{first: 2, height: 1}]
+    rule: RefinementRule = RefinementRule{start: scenario.start, order: scenario.order, certified: scenario.accounting != Accounting.Risks, floored: scenario.floor != null, early: scenario.early, ranked: false}
+    can SelectionHost with World():
+        selection: Selection = get Selective::chosen(2) else raise RefinementError.Shape
+        raise RefinementError.Shape if selection.candidate != 1 or selection.items.count != 3
+        places: darray[LadderPlace] = Selective::ladders_of(&selection, ladders[:])
+        can RefinementHost with Readers(&selection, scenario):
+            refinement: Refinement =
+                if scenario.stopping:
+                    try Selective::solve_until(&selection, places[:], rungs[:], costs[:], scenario.targets[0], scenario.count, rule)
+                else:
+                    try Selective::solve(&selection, places[:], rungs[:], costs[:], scenario.targets[0:scenario.count], rule)
+            raise RefinementError.Shape if refinement.answers[scenario.count - 1].levels[0] == 1 and refinement.answers[0].levels[0] == 0 and not chances_kept(&selection, &refinement)
+            return refinement
+
+def checked(scenario: Scenario, expected: Expected) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    catch solved(scenario):
+        refinement: as_expected(&refinement, expected)
+        error _: false
+
+# Each reading is charged its risk, and no host stops, scores or has a floor.
+def plain() -> Scenario:
+    Scenario{targets: [1.0, 0.6, 0.1], count: 3, stopping: false, order: ClimbOrder.ByCharge, start: 0, early: false, floor: null, accounting: Accounting.Risks, silent: -1}
+
+# PLAIN with some things changed.
+def scenarios(plain: Scenario) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    # Three targets from one path: each answer rests on the first state that meets it, and the last is not met.
+    return 1 if not checked(plain, Expected{answers: 3, spent: [4.0, 8.0, 12.0], bounds: [0.75, 0.5625, 0.375], abstained: [false, false, true], levels: [1, 1, 0]})
+    # The order of the targets does not matter.
+    return 2 if not checked(Scenario{..plain, targets: [0.1, 1.0, 0.6]}, Expected{answers: 3, spent: [12.0, 4.0, 8.0], bounds: [0.375, 0.75, 0.5625], abstained: [true, false, false], levels: [1, 0, 0]})
+    # The host's score lets the later item climb first.
+    return 3 if not checked(Scenario{..plain, order: ClimbOrder.ByScore, targets: [1.0, 0.6, 0.6]}, Expected{answers: 3, spent: [4.0, 8.0, 8.0], bounds: [0.75, 0.5625, 0.5625], abstained: [false, false, false], levels: [0, 1, 0]})
+    # The reader that can climb no further errs too often by itself.
+    return 4 if not checked(Scenario{..plain, targets: [0.1, 0.0, 0.0], count: 1, early: true}, Expected{answers: 1, spent: [4.0, 0.0, 0.0], bounds: [0.75, 0.0, 0.0], abstained: [true, false, false], levels: [0, 0, 0]})
+    # Every reading begins at the last rung.
+    return 5 if not checked(Scenario{..plain, targets: [0.4, 0.0, 0.0], count: 1, start: 5}, Expected{answers: 1, spent: [12.0, 0.0, 0.0], bounds: [0.375, 0.0, 0.0], abstained: [false, false, false], levels: [1, 1, 0]})
+    # A policy that never stops, and one that stops earlier.
+    return 6 if not checked(Scenario{..plain, targets: [0.1, 0.0, 0.0], count: 2, stopping: true}, Expected{answers: 2, spent: [12.0, 8.0, 0.0], bounds: [0.375, 0.5625, 0.0], abstained: [true, true, false], levels: [1, 0, 0]})
+    # Accounts of the host's: without an answer the riskiest item climbs, and the one whose risk is unknown before it.
+    return 7 if not checked(Scenario{..plain, targets: [0.1, 0.0, 0.0], count: 1, accounting: Accounting.FirstOnly}, Expected{answers: 1, spent: [8.0, 0.0, 0.0], bounds: [0.0625, 0.0, 0.0], abstained: [false, false, false], levels: [1, 0, 0]})
+    return 8 if not checked(Scenario{..plain, targets: [0.3, 0.0, 0.0], count: 1, accounting: Accounting.SecondUnknown}, Expected{answers: 1, spent: [8.0, 0.0, 0.0], bounds: [0.25, 0.0, 0.0], abstained: [false, false, false], levels: [0, 1, 0]})
+    # A floor of the host's above the target.
+    return 9 if not checked(Scenario{..plain, targets: [0.1, 0.0, 0.0], count: 1, floor: 0.2}, Expected{answers: 1, spent: [4.0, 0.0, 0.0], bounds: [0.75, 0.0, 0.0], abstained: [true, false, false], levels: [0, 0, 0]})
+    0
+
+def refused(scenario: Scenario) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    catch solved(scenario):
+        _: false
+        error _: true
+
+def refusals(plain: Scenario) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    # An expert that gives no answer, a target that is none, and no target.
+    return 20 if not refused(Scenario{..plain, silent: 1})
+    return 21 if not refused(Scenario{..plain, targets: [0.5, -1.0, 0.1]})
+    return 22 if not refused(Scenario{..plain, count: 0})
+    0
+
+def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    status: i32 = scenarios(plain())
+    status if status != 0 else refusals(plain())

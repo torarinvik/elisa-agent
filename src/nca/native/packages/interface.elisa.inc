@@ -18,7 +18,12 @@ module PackageInterface:
                 PackageError.Fields: 64
                 PackageError.Missing: 65
                 PackageError.Refused: 66
+                PackageError.Arity: 66
+                PackageError.Effects: 66
+                PackageError.Conflict: 62
                 PackageError.Listing: 67
+                PackageError.Text: 67
+                PackageError.Changed: 61
                 PackageError.Kind: 68
                 PackageError.Library: 69
                 PackageError.Manifest: 70

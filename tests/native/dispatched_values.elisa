@@ -21,13 +21,13 @@ def given(case: usize) -> u8:
 def prepared(dispatcher: ExpertDispatcher&, experts: view[ExpertNumber], count: usize) -> PortRun error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
     payload: darray[u8] = [given(case) for case in 0..<count]
     ends: darray[i64] = [case.i64() + 1 for case in 0..<count]
-    try Native::prepared(dispatcher, experts, payload[:], ends[:], count, 2 * count) can Global{Read,Write}
+    try Native::prepared(dispatcher, experts, false, payload[:], ends[:], count, 2 * count) can Global{Read,Write}
 
-def dispatched(dispatcher: ExpertDispatcher&, experts: view[ExpertNumber], run: mutable PortRun&, count: usize) -> void error[DispatchError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+def dispatched(dispatcher: ExpertDispatcher&, experts: view[ExpertNumber], run: mutable PortRun&, answers: mutable view[ValueNumber]) -> void error[DispatchError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
     none: EffectNumber[1] = [EffectNumber{number: 0}]
     nothing: i64[1] = [0]
-    ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in 0..<count]
-    _ = try Native::dispatched(dispatcher, dispatcher.catalog.revision, experts, DeclaredEffects{known: true, effects: none[0:0]}, Allowance{calls: count.i64(), funds: 0.0, limited: false}, run, nothing[0:0], ends[:])
+    ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in answers]
+    _ = try Native::dispatched(dispatcher, dispatcher.catalog.revision, experts, DeclaredEffects{known: true, effects: none[0:0]}, Allowance{calls: answers.len.i64()}, run, nothing[0:0], answers, ends[:])
 
 # Takes memory in so many regions at a time, each within the last, and fills it with what no answer is. Memory that was freed
 # is among it.
@@ -41,10 +41,11 @@ def answered(dispatcher: ExpertDispatcher&, output: mutable view[u8], lengths: m
     _ = |output, lengths|
         experts: ExpertNumber[1] = [ExpertNumber{number: 0}]
         run: mutable PortRun = try prepared(dispatcher, experts[:], lengths.len) can Global{Read,Write}
-        _ = |run|
-            try dispatched(dispatcher, experts[:], &run, lengths.len)
+        answers: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in lengths]
+        _ = |run, answers|
+            try dispatched(dispatcher, experts[:], &run, answers[:])
         assert all step in 0..<10 where disturbed(24, 256 << step) == -25
-        try Native::finished(&run, output, lengths) can Global{Read,Write}
+        try Native::finished(&run, answers[:], output, lengths) can Global{Read,Write}
 
 def all_right(dispatcher: ExpertDispatcher&, count: usize) -> bool error[PortError, DispatchError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     output: mutable darray[u8] = [0 for _ in 0..<2 * count]

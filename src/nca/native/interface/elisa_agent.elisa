@@ -112,6 +112,7 @@ include "./evidence/evaluations.elisa.inc"
 include "./evidence/ladder.elisa.inc"
 include "./evidence/asking.elisa.inc"
 include "../packages/interface.elisa.inc"
+include "./open_libraries.elisa.inc"
 include "./learning/learner.elisa.inc"
 include "./learning/inquiry.elisa.inc"
 include "./learning/relevance.elisa.inc"
@@ -338,6 +339,9 @@ module AgentInterface:
                 317: "the expert may have an effect that is not granted"
                 318: "the experts were chosen under another revision"
                 319: "an allowance is no number from nought on"
+                320: "an expert gives way only once, and to another that takes as many values"
+                321: "a step names an operation that was not given out"
+                322: "composites stand within one another too deep"
                 340: "the system has no random bytes to give"
                 _: PackageInterface::text(status)
 

@@ -89,6 +89,50 @@ module CanonicalJson:
         def whole_digits(number: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             digits_of(number, 1)
 
+        def add_whole(number: i64, text: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            text.push(Minus) if number < 0
+            text.extend(whole_digits(number.u64() if number >= 0 else (-(number + 1)).u64() + 1)[:])
+
+        # The whole number that `spelling` spells, or null where 64 bits do not hold it.
+        def small(spelling: sview) -> i64? can[Abort.Panic]:
+            negative: bool = spelling[0] == Minus
+            # Below nought there is one number more than above it.
+            for byte in spelling[(1 if negative else 0):] |below: mutable i64 = 0| -> small_of(below, negative):
+                next: i64 = (byte - 48).i64()
+                return null if below < (next - Largest - 1) / 10 or below * 10 < next - Largest - 1
+                below <- below * 10 - next
+
+        # Adds the escape of a quote, a backslash or a control character.
+        def add_escape(byte: u8, text: mutable darray[u8]&) -> void can[Memory.Allocate]:
+            text.push(Backslash)
+            if byte >= 32:
+                text.push(byte)
+            elif letter(byte) != 0:
+                text.push(letter(byte))
+            else:
+                text.extend("u00"[:])
+                text.push(hexadecimal(byte / 16))
+                text.push(hexadecimal(byte % 16))
+
+        # Adds a string in its quotes. `characters` are UTF-8.
+        def add_quoted(characters: view[u8], text: mutable darray[u8]&) -> void can[Memory.Allocate]:
+            text.push(Quote)
+            for byte in characters |text|:
+                if byte < 32 or byte == Quote or byte == Backslash:
+                    add_escape(byte, text)
+                else:
+                    text.push(byte)
+            text.push(Quote)
+
+        # Adds the name of an object's next field, after a comma where it is not the first.
+        def add_key(name: sview, text: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            text.push(Comma) if text[text.count - 1] != OpenObject
+            add_quoted(name[:], text)
+            text.push(Colon)
+
+        def hexadecimal(digit: u8) -> u8:
+            48 + digit if digit < 10 else 87 + digit
+
         # A lower-case hexadecimal digit's value, or -1.
         def nibble(byte: u8) -> i32:
             return byte.i32() - 48 if digit(byte)
@@ -106,6 +150,7 @@ module CanonicalJson:
         const Deepest: usize = 256
         # Python reads no whole number with more digits.
         const LongestWhole: usize = 4300
+        const Largest: i64 = 9223372036854775807
 
         const Quote: u8 = 34
         const Comma: u8 = 44
@@ -216,6 +261,21 @@ module CanonicalJson:
                 114: 13
                 116: 9
                 _: 0
+
+        # The letter that escapes a control character, or nought where it has none.
+        def letter(byte: u8) -> u8:
+            match byte:
+                8: 98
+                9: 116
+                10: 110
+                12: 102
+                13: 114
+                _: 0
+
+        # A number by its opposite, or by itself where it is negative.
+        def small_of(below: i64, negative: bool) -> i64?:
+            return below if negative
+            null if below < -Largest else -below
 
         def unescaped(spelling: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             while at < spelling.len |bytes: mutable darray[u8] = [], at: mutable usize = 0| -> bytes:

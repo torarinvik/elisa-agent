@@ -1,5 +1,7 @@
 # What an expert's output is asked to decide (THEORY §20.1), and the shares and risks of its entries, for rows of log
 # weights in the classes' own order.
+include "std:collections.elisa"
+include "../decoding_parts/calibration.elisa.inc"
 include "../evidence/calibration.elisa.inc"
 
 # The classes of one entry after another, and how many each entry has. Without entries every class is one of its own.
@@ -54,7 +56,7 @@ module AskedDecisions:
             left < right
 
         def distinct(classes: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
-            sorted: darray[i64] = classes.clone()
+            sorted: mutable darray[i64] = classes.clone()
             sort[i64](sorted, ascending)
             not (any place in 1..<sorted.count where sorted[place] == sorted[place - 1])
 

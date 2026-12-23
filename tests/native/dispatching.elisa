@@ -58,6 +58,20 @@ def random_steps(seed: mutable i64&, experts: i64, count: i64, operands: mutable
         else:
             steps.push(Step.Give(operands[first]))
 
+# The first composite asks a cheap expert or a dear one, so its cases cost something else for as many calls. The second asks the
+# first twice. All others are random.
+def steps_of(round: i64, seed: mutable i64&, experts: i64, operands: mutable darray[i64]&, targets: mutable darray[i64]&) -> darray[Step] can[Memory.Allocate, Abort.Panic]:
+    return random_steps(seed, experts, 2 + drawn(seed, 8), operands, targets) if round > 1
+    for place in 0..<2 |operands|:
+        operands.push(place)
+        operands.push(place + 1)
+    if round == 0:
+        targets.push(1)
+        targets.push(3)
+        [Step.Branch(OperationNumber{number: 0}, 0, 2, 0, 2), Step.Call(ExpertNumber{number: 0}, 0, 2), Step.Give(3), Step.Call(ExpertNumber{number: 4}, 0, 2), Step.Give(5)]
+    else:
+        [Step.Call(ExpertNumber{number: 5}, 0, 2), Step.Call(ExpertNumber{number: 5}, 2, 2), Step.Give(3)]
+
 struct TwoCatalogs:
     pure: ExpertCatalog
     effectful: ExpertCatalog
@@ -71,16 +85,17 @@ def random_catalogs(seed: mutable i64&) -> TwoCatalogs error[CatalogError] can[M
     nothing: DeclaredEffects = DeclaredEffects{known: true, effects: effects[0:0]}
     something: DeclaredEffects = DeclaredEffects{known: true, effects: effects[:]}
     for expert in 0..<5 |pure, effectful|:
-        cost: f64 = 0.1 * (expert + 1).f64()
-        _ = try Catalogs::add(&pure.state, 2, nothing, cost)
-        _ = try Catalogs::add(&effectful.state, 2, something, cost)
+        _ = try Catalogs::add(&pure.state, 2, nothing, 0.1 * (expert + 1).f64())
+        _ = try Catalogs::add(&effectful.state, 2, something, 0.1 * (expert + 1).f64())
+        _ = Catalogs::operation(&pure.state)
+        _ = Catalogs::operation(&effectful.state)
     accepted: i64 =
-        for _ in 0..<200 |seed, pure, effectful, accepted: i64 = 0| -> accepted:
+        for round in 0..<200 |seed, pure, effectful, accepted: i64 = 0| -> accepted:
             operands: mutable darray[i64] = []
             targets: mutable darray[i64] = []
-            steps: darray[Step] = random_steps(seed, pure.state.experts.count.i64(), 2 + drawn(seed, 8), &operands, &targets)
+            steps: darray[Step] = steps_of(round, seed, pure.state.experts.count.i64(), &operands, &targets)
             accepted <- |seed, pure, effectful|
-                price: Price = Price.Whole(0.7) if drawn(seed, 4) == 0 else Price.Parts
+                price: Price = Price.Whole(0.7) if round > 1 and drawn(seed, 4) == 0 else Price.Parts
                 made: bool = |pure|
                     catch Catalogs::compose(&pure.state, 2, steps[:], operands[:], targets[:], nothing, price):
                         whole: whole.number >= 0
@@ -129,7 +144,13 @@ def each_once(state: CatalogState&, experts: view[ExpertNumber], values: view[Va
 
 def same_report(one: DispatchReport, other: DispatchReport) -> bool:
     return false if one.answered != other.answered or one.calls != other.calls or one.cost != other.cost
-    one.stopped == other.stopped and one.step == other.step and one.expert.number == other.expert.number
+    left: DispatchStop = get one.stop else return other.stop == null
+    right: DispatchStop = get other.stop else return false
+    left.end == right.end and left.case == right.case and left.expert.number == right.expert.number and (get left.step else -1) == (get right.step else -1)
+
+def ended_by(report: DispatchReport, end: CaseEnd) -> bool:
+    stop: DispatchStop = get report.stop else return false
+    stop.end == end
 
 def same(left: Ran&, right: Ran&) -> bool can[Abort.Panic]:
     same_report(left.report, right.report) and (all case in 0..<left.answers.count where left.answers[case].number == right.answers[case].number and left.ends[case] == right.ends[case])
@@ -142,15 +163,15 @@ def compared(seed: mutable i64&, seen: mutable view[i64]) -> i32 can[Memory.Allo
         count: i64 = drawn(seed, 40)
         values: darray[ValueNumber] = [ValueNumber{number: place * 7919 % 1009} for place in 0..<2 * count]
         expert: i64 = drawn(seed, catalogs.pure.state.experts.count.i64())
-        allowed: Allowance = Allowance{calls: drawn(seed, 60) if drawn(seed, 3) == 0 else 1000000, funds: drawn(seed, 40).f64() * 0.5 if drawn(seed, 3) == 0 else 1000000.0, limited: drawn(seed, 2) == 0}
+        allowed: Allowance = Allowance{calls: drawn(seed, 60) if drawn(seed, 3) == 0 else 1000000, funds: drawn(seed, 40).f64() * 0.5 if drawn(seed, 6) == 0 else null}
         failing: i64 = drawn(seed, 40) if drawn(seed, 2) == 0 else 0
         for mode in 0..<2:
             together: Ran = try (ran(&catalogs.pure.state, expert, values[:], count, allowed, failing) if mode == 0 else each(&catalogs.pure.state, expert, values[:], count, allowed, failing)) else return 11
             apart: Ran = try (ran(&catalogs.effectful.state, expert, values[:], count, allowed, failing) if mode == 0 else each(&catalogs.effectful.state, expert, values[:], count, allowed, failing)) else return 12
             return 13 + mode.i32() if not same(&together, &apart)
             seen[0] <- seen[0] + (1 if together.asked < apart.asked else 0)
-            seen[1] <- seen[1] + (1 if together.report.stopped >= 0 else 0)
-            seen[2] <- seen[2] + (1 if (any end in together.ends where end == CaseEnd.Unpaid) else 0)
+            seen[1] <- seen[1] + (1 if ended_by(together.report, CaseEnd.Stopped) else 0)
+            seen[2] <- seen[2] + (1 if ended_by(together.report, CaseEnd.Unpaid) else 0)
             seen[3] <- seen[3] + (1 if (any end in together.ends where end == CaseEnd.Asks) else 0)
     0
 
@@ -161,6 +182,7 @@ def refusal(steps: view[Step], operands: view[i64], targets: view[i64], price: P
     pure: DeclaredEffects = DeclaredEffects{known: true, effects: none[0:0]}
     _ = try Catalogs::add(&catalog.state, 2, pure, 1.0) else return -1
     _ = try Catalogs::add(&catalog.state, 2, DeclaredEffects{known: false, effects: none[0:0]}, 1.0) else return -1
+    _ = Catalogs::operation(&catalog.state)
     catch Catalogs::compose(&catalog.state, 2, steps, operands, targets, pure, price):
         made: 0 if made.number == 2 else -1
         error reason: match reason:
@@ -169,12 +191,16 @@ def refusal(steps: view[Step], operands: view[i64], targets: view[i64], price: P
             CatalogError.Forward(step): 300 + step
             CatalogError.Unreached(step): 400 + step
             CatalogError.Missing(step, operand): 500 + 10 * step + operand
-            CatalogError.Undeclared(expert, needed): 600 + expert.number if needed.number < 0 else -1
+            CatalogError.Undeclared(expert, needed): -1
+            CatalogError.Undescribed(expert): 600 + expert.number
+            CatalogError.Operation(step): 1000 + step
+            CatalogError.Depth: 1100
             CatalogError.Cost: 700
             CatalogError.InUse(expert): 800
+            CatalogError.Change(expert): 900
 
 def refused_composites() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
-    steps: Step[17] = [
+    steps: Step[19] = [
         # Both ways of the first step make a value, and where they meet neither is there for certain.
         Step.Branch(OperationNumber{number: 0}, 0, 1, 0, 2), Step.Call(ExpertNumber{number: 0}, 0, 2), Step.Give(3), Step.Give(3),
         # No way leads past a step that gives.
@@ -184,14 +210,16 @@ def refused_composites() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic
         # An expert that there is not, one that does not say what effects it has, and one that takes two values.
         Step.Call(ExpertNumber{number: 7}, 0, 2), Step.Give(2), Step.Call(ExpertNumber{number: 1}, 0, 2), Step.Give(2), Step.Call(ExpertNumber{number: 0}, 0, 1), Step.Give(2),
         # This one is sound.
-        Step.Call(ExpertNumber{number: 0}, 0, 2), Step.Give(2)]
+        Step.Call(ExpertNumber{number: 0}, 0, 2), Step.Give(2),
+        # Work that the catalog gave no number for.
+        Step.Own(OperationNumber{number: 1}, 0, 2), Step.Give(2)]
     operands: i64[3] = [0, 1, 2]
     # Where a branch goes: apart, past the end, and back.
     targets: i64[6] = [1, 3, 1, 4, 0, 1]
-    tried: (first: i64, stop: i64, way: i64, ways: i64, cost: f64, expected: i64)[12] = [
+    tried: (first: i64, stop: i64, way: i64, ways: i64, cost: f64, expected: i64)[13] = [
         (0, 4, 0, 2, 0.0, 533), (0, 4, 2, 2, 0.0, 300), (0, 4, 4, 2, 0.0, 300), (0, 4, 0, 1, 0.0, 200),
         (4, 6, 0, 0, 0.0, 401), (6, 7, 0, 0, 0.0, 300), (7, 9, 0, 0, 0.0, 502), (9, 11, 0, 0, 0.0, 107),
-        (11, 13, 0, 0, 0.0, 601), (13, 15, 0, 0, 0.0, 200), (15, 17, 0, 0, 0.0 / 0.0, 700), (15, 17, 0, 0, 0.0, 0)]
+        (11, 13, 0, 0, 0.0, 601), (13, 15, 0, 0, 0.0, 200), (15, 17, 0, 0, 0.0 / 0.0, 700), (15, 17, 0, 0, 0.0, 0), (17, 19, 0, 0, 0.0, 1000)]
     for row in tried |place: i32 = 0, status: i32 = 0| -> status:
         if refusal(steps[row.first:row.stop], operands[:], targets[row.way:row.way + row.ways], Price.Whole(row.cost)) != row.expected:
             status <- 30 + place
@@ -205,6 +233,39 @@ def compared_catalogs() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]
         return status if status != 0
     0 if (all often in seen where often > 100) else 20
 
+# Installs a composite of one step around an expert, and says whether the catalog takes it.
+def wrapped(catalog: mutable CatalogState&, expert: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    operands: i64[3] = [0, 1, 2]
+    none: EffectNumber[1] = [EffectNumber{number: 0}]
+    steps: Step[2] = [Step.Call(ExpertNumber{number: expert}, 0, 2), Step.Give(2)]
+    catch Catalogs::compose(catalog, 2, steps[:], operands[:], operands[0:0], DeclaredEffects{known: true, effects: none[0:0]}, Price.Parts):
+        _: true
+        error _: false
+
+# How many composites, each around the last, a catalog takes.
+def nested(catalog: mutable CatalogState&) -> i64 can[Memory.Allocate, Abort.Panic]:
+    _ = |catalog|
+        none: EffectNumber[1] = [EffectNumber{number: 0}]
+        _ = try Catalogs::add(catalog, 2, DeclaredEffects{known: true, effects: none[0:0]}, 1.0) else return 0
+    while wrapped(catalog, depth) |catalog, depth: i64 = 0| -> depth:
+        depth <- depth + 1
+
+# Whether an expert answers so many of two cases as the innermost one does, which an allowance of as many calls covers.
+def answers_as_innermost(catalog: CatalogState&, expert: i64, calls: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    values: ValueNumber[4] = [ValueNumber{number: 4}, ValueNumber{number: 5}, ValueNumber{number: 6}, ValueNumber{number: 7}]
+    found: Ran = try ran(catalog, expert, values[:], 2, Allowance{calls: calls}, 0) else return false
+    found.report.answered == calls and found.answers[0].number == mixed(CaseTable{values: values[:], arity: 2, count: 2}, 0, 0)
+
+# The deepest composite runs, case by case and at once.
+def deepest_runs() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    catalog: mutable CatalogState = Catalogs::no_experts()
+    deepest: i64 = nested(&catalog)
+    return 50 if deepest < 64 or deepest > 100000
+    0 if answers_as_innermost(&catalog, deepest, 1) and answers_as_innermost(&catalog, deepest, 2) else 51
+
 def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
-    status: i32 = refused_composites()
-    status if status != 0 else compared_catalogs()
+    _ =
+        status: i32 = refused_composites()
+        return status if status != 0
+    nesting: i32 = deepest_runs()
+    nesting if nesting != 0 else compared_catalogs()

@@ -21,14 +21,21 @@ module ExpertRegistry:
         # byte order of their names, so of two that claim one reference the later is refused. No
         # library stays open past the resident limit once its manifest is read.
         def discovered(folder: cstr) -> Discovery error[ManifestError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            paths, path_ends =
-                _, found, found_ends =
-                    directory: Directory = try opened(folder)
-                    found, found_ends = libraries_in(&directory, folder[:])
-                    (Directories::close(directory), found, found_ends)
-                in_name_order(&found, &found_ends)
+            paths, path_ends = try libraries(folder)
             manifests, manifest_ends, refusals = described(&paths, &path_ends) can Global{Read,Write}
             Discovery{paths: paths, path_ends: path_ends, manifests: manifests, manifest_ends: manifest_ends, refusals: refusals}
+
+        # The path of every such library in that order, each with a zero byte behind it, and where each ends.
+        def libraries(folder: cstr) -> (paths: darray[u8], ends: darray[i64]) error[ManifestError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+            _, found, found_ends =
+                directory: Directory = try opened(folder)
+                found, found_ends = libraries_in(&directory, folder[:])
+                (Directories::close(directory), found, found_ends)
+            in_name_order(&found, &found_ends)
+
+        # The checked manifest of the library at `path`.
+        def manifest(path: cstr) -> darray[u8] error[ManifestError] can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            try (manifest_in(path, Room, true) can Global{Read,Write})
 
     private:
         # Room for a manifest before a library is asked again with as much as it needs.

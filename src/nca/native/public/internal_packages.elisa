@@ -1,0 +1,10 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+The objects of packages and the files they stand in, as more than one public module needs them.
+"""
+include "../packages/store.elisa.inc"
+include "../homes/blobs.elisa.inc"
+include "../homes/locks.elisa.inc"
+include "../homes/core_version.elisa.inc"
+include "../planning_parts/word_table.elisa.inc"

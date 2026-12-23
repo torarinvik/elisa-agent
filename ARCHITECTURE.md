@@ -513,9 +513,30 @@ one by one, so the answers, what was spent and where a run stopped are the same 
 `Catalogs` in [`runtime/expert_catalog.elisa.inc`](src/nca/native/runtime/expert_catalog.elisa.inc) holds the experts. A
 composite is a list of steps that ask an expert, do work of the composite's own, decide where to go on, or end the case.
 Steps lead only forward, so no composite runs forever, and `compose` refuses a value that some way to its use has not
-made. An Elisa program handles the effect `ExpertHost` to say how its experts run.
-[`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native libraries, and C
-programs pass a function (`elisa_agent_dispatch.elisa`).
+made. It also refuses composites more than 64 deep within one another, since a run follows them by calls of its own, and
+work under a number that `Catalogs::operation` did not give out. An Elisa program handles the effect `ExpertHost` to say
+how its experts run. [`runtime/port_host.elisa.inc`](src/nca/native/runtime/port_host.elisa.inc) is such a host for native
+libraries. A program that does composites' own work beside libraries handles the effect itself and calls `Native::asked` for
+the libraries, as `tests/native/library_work.elisa` does. C programs pass a function (`elisa_agent_dispatch.elisa`).
+Public modules reach all of this through `public/internal_dispatching.elisa`.
+
+**Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
+keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
+proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
+`Catalogs::changed` installs the composites around it anew. The present and the proposed experts run through `Dispatch`
+on all retained cases of these routes. A route may lose only so many cases that it once got right, and so many that it
+gets right now; the change is made for all routes or for none. The caller gives the values of a case and judges answers
+through the effect `ReplayHost`, and sees to it that the types of a proposed expert fit. `tests/native/routes.elisa`
+checks this, and random composites that were made anew. `RouteCatalog` in Python still has a loop of its own.
+
+**Answering selectively from Elisa.** `Refining` in
+[`ladder/refining.elisa.inc`](src/nca/native/ladder/refining.elisa.inc) reads items by ladders of calibrated experts until
+their charges meet every target, the caller's policy stops, or no reading can help (§16, §22); each answer rests on the
+first state that meets its target. `Selective` in
+[`ladder/selective.elisa.inc`](src/nca/native/ladder/selective.elisa.inc) finds what an answer reads of a value and which
+decision each reading serves. The caller gives readings, accounts, floors and scores through the effects `RefinementHost`
+and `SelectionHost`, and computes the answer from the chances that it rests on. `tests/native/selective.elisa` checks it.
+The Python functions `refine` and `solve` still have loops of their own.
 
 An expert whose contract has slots (§20.2) implements ABI version 3:
 version 2 with a `SlotCalls` table, declared with `Slots::call` in
@@ -717,6 +738,11 @@ handles as plain values; every function that may open or close a library
 carries an explicit `can Global{Read,Write}` grant at its call sites, and
 the entries that use it never release the interpreter lock.
 
+The parts of the C library are objects of their own and share the table, and the turn that threads take with it, of
+`elisa_agent.elisa`: they include `interface/shared_libraries.elisa.inc`, so `elisa_agent_keep_libraries` holds for all of
+them. `experts.elisa.inc` gives a program a table of its own; `library_experts.elisa.inc` leaves the choice to whoever
+includes it.
+
 ### Elisa sources that packages may include
 
 A package compiles Elisa sources of the core from two folders alone. `nca.native.compile_flags()` passes
@@ -737,7 +763,12 @@ are internal: they move and change without notice, and no package includes them.
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came,
   `routed_choosing.elisa`, which experts to ask about an observation, learned from what their answers were paid,
   `certified_votes.elisa`, the same for a vote over routes, `certification.elisa`, which both include, and
-  `attempt_history.elisa`, their spent levels and refusals kept in a file.
+  `attempt_history.elisa`, their spent levels and refusals kept in a file. `package_objects.elisa`
+  makes and reads the objects that packages consist of, whose bytes and references are those of `nca.objects`,
+  `package_stores.elisa` keeps them by reference and in a folder, `package_folders.elisa` writes and reads
+  folders of packages with their `agent.lock` and blobs, `package_scopes.elisa` lists what installing objects
+  takes, each part once and after what it needs, and `canonical_values.elisa` writes the JSON in the
+  objects, each value in its one spelling.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same

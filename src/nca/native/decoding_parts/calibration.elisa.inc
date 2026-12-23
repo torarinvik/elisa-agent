@@ -1,3 +1,4 @@
+include "./log_weights.elisa.inc"
 include "estimation/temperature.elisa"
 
 # Whether one integer exceeds another, both taken as unsigned where UNSIGNED says so.
