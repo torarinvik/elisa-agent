@@ -385,10 +385,10 @@ def generated_types() -> tuple[Callable[[], int], Callable[[], None]]:
 
 
 def source_batch() -> tuple[Callable[[], int], Callable[[], None]]:
-    """Plan 32 requests whose sources to map over change."""
+    """Plan 256 requests whose sources to map over change."""
     modules: list[Module] = [Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
                              Declaration(Manifest("convert", "1", Contract(("?x",), "pair[?x,?x]")))]
-    return _route_batch(modules, [(("seq[other]", f"box[seq[t{i}]]"), f"seq[pair[t{i},t{i}]]") for i in range(32)], 3)
+    return _route_batch(modules, [(("seq[other]", f"box[seq[t{i}]]"), f"seq[pair[t{i},t{i}]]") for i in range(256)], 3)
 
 
 def _scoped_source_workload() -> tuple[list[Module], list[tuple[tuple[str, ...], str, int]]]:
@@ -397,7 +397,7 @@ def _scoped_source_workload() -> tuple[list[Module], list[tuple[tuple[str, ...],
         Declaration(Manifest("project", "1", Contract(("box[?x]",), "?x"))),
     ]
     requests: list[tuple[tuple[str, ...], str, int]] = []
-    for index in range(16):
+    for index in range(128):
         source, target = f"s{index}", f"t{index}"
         modules.append(Declaration(Manifest(f"convert-{index}", "1", Contract((source,), f"box[{target}]"))))
         requests.extend([((f"box[seq[{source}]]",), f"seq[{target}]", depth) for depth in (3, 4)])

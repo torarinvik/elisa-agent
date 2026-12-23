@@ -16,7 +16,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Stepping an open set of experts over a store, turn after turn | Native | yes | `make -C src/nca/native/interface test`, `tests/native/live` |
 | Routed batches from a store | Native | no | `tests/interface/test_runner.py` |
 | Finding typed routes in a growing library: shallowest, stable, cheapest, with error bounds, calls of a named module, and what the library lacks | Native; Python installs contracts as text and builds the plans it reads | yes | `make -C src/nca/native/interface test`, `tests/planner` |
-| Batches of prices over one installed graph (`GroundPlanner`) | Kernel; Python packs the graph | no | `tests/planner` |
+| Batches of routes, and of prices over many lengths, error rates and subsets of the inputs | Native; Python writes the requests as text once and builds the plans it reads | yes | `make -C src/nca/native/interface test`, `tests/planner`, `tests/native/planning.elisa` |
 | Following typed routes, contingent and adaptive plans, forecasts, causal queries, inferring goals | Native | yes | `make -C src/nca/native/interface test`, `tests/planner`, `standalone`, `planning`, `branching`, `horizon`, `adaptive`, `forecasting` and `causal` in `tests/native` |
 | Installing Python models for goal inference and inverse planning | Kernel; Python packs what the model's callables answer | no | `tests/planner` |
 | Choosing among routes, sampling, replaying recorded graphs | Native | no | `choosing`, `sampling` and `graph_replay` in `tests/native` |

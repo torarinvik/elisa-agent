@@ -212,7 +212,7 @@ def build(directory: Path, kernel: str, entries: list[str], *, source: Path | No
     flags = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
                     wrapper, obj, runtime, *native.link_flags(source), *libraries, "-ldl", "-lm", "-o", library],
-                   check=True, timeout=20)
+                   check=True, timeout=60)
     return library
 
 
