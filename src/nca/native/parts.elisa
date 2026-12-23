@@ -18,7 +18,8 @@ module PartsBinding:
                 try PartLearning::fit(learner, kept)
 
         # The numbers of a list of cases, which they get when they are new.
-        def case_numbers(held: py::Object, cases: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+        def case_numbers(learner: mutable PartLearner&, held: py::Object, cases: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            try PartsObjects::compare_cases(learner, held)
             for at in 0..<PyList_Size(cases).i64() |numbers: darray[i64] = []| -> numbers:
                 numbers.push(try PartsObjects::case_number(held, (try PythonCalls::listed(cases, at))))
 
@@ -61,7 +62,7 @@ module PartsBinding:
 
         # Puts what each part answers where this was met into a dictionary from places to values.
         def answer_parts(learner: PartLearner&, held: py::Object, met: py::Object, answers: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            number: i64 = try PythonValues::number_held((try PartsObjects::held(held, PartsHeld.MetNumbers)), met)
+            number: i64 = try PythonValues::number_held((try PartsObjects::held(held, PartsHeld.MetNumbers)), met) if learner.amended.met.count > 0 else -1
             rows: darray[i64] = PartLearning::used(learner, number)
             for at in 0..<rows.count / 3:
                 try PartsObjects::put_answer(held, met, rows[3 * at], rows[3 * at + 1], rows[3 * at + 2], answers)
@@ -89,6 +90,7 @@ module PartsBinding:
         def join(learner: mutable PartLearner&, name: i64, learners: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             learner.name <- name
             own: py::Object = try PythonValues::item(learners, name.isize())
+            try PartsObjects::compare_cases(learner, own)
             for at in 0..<PyTuple_Size(learners) |learner|:
                 try number_places(learner, own, (try PythonValues::item(learners, at)))
 

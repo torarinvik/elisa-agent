@@ -298,6 +298,7 @@ module AgentInterface:
                 301: "the lock is damaged or of another version"
                 302: "a folder of packages lacks something, or holds what it should not"
                 303: "the folders do not offer what the lock names"
+                304: "a program that was needed refused or failed"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

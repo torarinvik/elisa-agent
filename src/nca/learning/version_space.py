@@ -23,9 +23,9 @@ class Families:
     Family ``f`` ends at ``ends[f]`` in ``parts``. Each call adds the answers it asked for to ``spent``.
     """
 
-    def __init__(self, parts: tuple[Callable[[Any], Any], ...], ends: array[int]) -> None:
+    def __init__(self, parts: tuple[Callable[[Any], Any], ...], ends: array[int], kernel: Any = None) -> None:
         self.parts, self.ends = parts, ends
-        self._kernel = native.required("searches")
+        self._kernel = kernel or native.required("searches")
 
     def _caller(self, cases: Iterable[Any], joint: bool = False) -> tuple[Any, ...]:
         """In the order in which the kernel reads it (``AgreeingHeld``)."""
@@ -41,7 +41,7 @@ class Families:
             if error.variant != "Refuted":
                 raise
             raise ValueError("no hypothesis is consistent with the observations") from None
-        return Families(tuple(map(self.parts.__getitem__, kept)), ends), spent[0]
+        return Families(tuple(map(self.parts.__getitem__, kept)), ends, self._kernel), spent[0]
 
     def united(self, inputs: Any, spent: array[int]) -> list[Any]:
         """The answer of each family on an input, on which its parts must agree."""

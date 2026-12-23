@@ -3,15 +3,17 @@
 import base64
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
 import zipfile
-from importlib import metadata
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from installers import Installers
 
 from nca import agents, catalog
 
@@ -29,6 +31,7 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
                        f"Metadata-Version: 2.1\\nName: reader\\nVersion: {version}\\n")
         wheel.writestr(f"{information}/WHEEL", "Wheel-Version: 1.0\\nGenerator: reader\\n"
                        "Root-Is-Purelib: true\\nTag: py3-none-any\\n")
+        wheel.writestr(f"{information}/entry_points.txt", "[nca.packages]\\nreader = reader:VERSION\\n")
         wheel.writestr(f"{information}/RECORD", "")
     return name
 '''
@@ -87,23 +90,31 @@ def publish(index: Path, *records: dict[str, Any]) -> None:
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("ELISA_AGENT_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("ELISA_AGENT_INDEX", str(tmp_path / "index"))
-    monkeypatch.setattr(metadata, "entry_points",
-                        lambda group: [metadata.EntryPoint("reader", "x:y", group)])
     return tmp_path / "home"
 
 
-def test_a_locked_package_is_installed_by_hash_and_then_without_resolving() -> None:
-    held, lock, source = Path("/s/held.txt"), Path("/s/source/requirements.lock"), Path("/s/source")
-    pinned = ["--require-hashes", "--only-binary", ":all:", "--constraint", "/s/held.txt",
-              "--requirement", "/s/source/requirements.lock"]
-    with_uv = ["uv", "pip", "install", "--python", "/e/bin/python"]
-    with_pip = ["/e/bin/python", "-m", "pip", "install"]
-    assert catalog.pinned_commands(with_uv, held, lock, source) == (
-        [*with_uv, *pinned],
-        [*with_uv, "--offline", "--no-sources", "--no-deps", "--no-build-isolation", "/s/source"])
-    assert catalog.pinned_commands(with_pip, held, lock, source) == (
-        [*with_pip, *pinned],
-        [*with_pip, "--no-index", "--no-deps", "--no-build-isolation", "/s/source"])
+def standing_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, uv: bool = True) -> Installers:
+    installers = Installers(tmp_path / "programs", uv=uv)
+    installers.holds("held==1.0", "other==2")
+    installers.offers("reader")
+    monkeypatch.setenv("PATH", installers.path)
+    monkeypatch.setattr(sys, "executable", str(installers.python))
+    return installers
+
+
+@pytest.mark.parametrize("uv", [True, False])
+def test_a_locked_package_is_installed_by_hash_and_then_without_resolving(
+        uv: bool, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    installers = standing_in(tmp_path, monkeypatch, uv=uv)
+    publish(tmp_path / "index", release(tmp_path / "reader", "1.0.0", "held==1.0\n"))
+    assert agents.main(["add", "reader"]) == 0
+    pinned, built = installers.installs
+    command = f"pip install --python {installers.python}" if uv else "-m pip install"
+    alone = "--offline --no-sources" if uv else "--no-index"
+    found = re.fullmatch(rf"{command} --require-hashes --only-binary :all: --constraint (\S+)/held.txt "
+                         r"--requirement \1/source/requirements.lock", pinned)
+    assert found and built == f"{command} {alone} --no-deps --no-build-isolation {found[1]}/source"
+    assert not Path(found[1]).exists()
 
 
 @pytest.mark.parametrize("lock", [
@@ -122,35 +133,35 @@ def test_a_malformed_lock_is_refused(tmp_path: Path, lock: Any) -> None:
 
 def test_a_lock_that_differs_from_its_record_installs_nothing(
         root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str]) -> None:
+        capfd: pytest.CaptureFixture[str]) -> None:
     entry = release(tmp_path / "reader", "1.0.0", "")
     entry["lock"]["sha256"] = hashlib.sha256(b"another lock").hexdigest()
     publish(tmp_path / "index", entry)
-    monkeypatch.setattr(catalog, "pinned_commands",
-                        lambda *arguments: pytest.fail("an installer was reached"))
+    installers = standing_in(tmp_path, monkeypatch)
     assert agents.main(["add", "reader"]) == 1
-    assert "does not match the SHA-256 in its record" in capsys.readouterr().err
+    assert not installers.installs
+    assert "does not match the SHA-256 in its record" in capfd.readouterr().err
     assert not (root / "added").exists()
 
 
 def test_a_package_without_a_lock_says_its_dependencies_are_not_pinned(
         root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str]) -> None:
+        capfd: pytest.CaptureFixture[str]) -> None:
     entry = release(tmp_path / "reader", "1.0.0", "")
     del entry["lock"]
     publish(tmp_path / "index", entry)
-    installed: list[str] = []
-    monkeypatch.setattr(catalog, "_install_code", lambda git, commit: installed.append(commit))
+    installers = standing_in(tmp_path, monkeypatch)
     assert agents.main(["add", "reader"]) == 0
-    assert installed == [entry["code"]["commit"]]
-    warnings = capsys.readouterr().err.splitlines()
+    assert installers.installs == [f"pip install --python {installers.python} "
+                                   f"git+{(tmp_path / 'reader').as_uri()}@{entry['code']['commit']}"]
+    warnings = capfd.readouterr().err.splitlines()
     assert warnings == ["warning: reader 1.0.0 has no lock, so its dependencies are not pinned"]
 
 
 @pytest.mark.parametrize("tool", ["uv", "pip"])
 def test_only_the_pinned_bytes_are_installed_and_held_versions_stay(
         tool: str, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str]) -> None:
+        capfd: pytest.CaptureFixture[str]) -> None:
     uv = shutil.which("uv")
     if tool == "uv" and uv is None:
         pytest.skip("uv is not installed")
@@ -166,7 +177,7 @@ def test_only_the_pinned_bytes_are_installed_and_held_versions_stay(
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(sys, "executable", python)
     if tool == "pip":
-        monkeypatch.setattr(shutil, "which", lambda name: None)
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
 
     def holds(statement: str) -> str:
         done = subprocess.run([python, "-c", statement], capture_output=True, text=True,
@@ -180,7 +191,7 @@ def test_only_the_pinned_bytes_are_installed_and_held_versions_stay(
 
     wheel(links, "1.0", value="altered")
     assert agents.main(["add", "reader@1.0.0"]) == 1
-    assert "differs from its hash is refused" in capsys.readouterr().err
+    assert "differs from its hash is refused" in capfd.readouterr().err
     assert holds("import held") == "absent" and holds("import reader") == "absent"
     assert not (root / "added").exists()
 
@@ -189,6 +200,6 @@ def test_only_the_pinned_bytes_are_installed_and_held_versions_stay(
     assert holds("import held, reader; print(held.VALUE, reader.VERSION)") == "pinned 1.0.0"
 
     assert agents.main(["add", "reader@2.0.0"]) == 1
-    assert "would change a version this environment already holds" in capsys.readouterr().err
+    assert "would change a version this environment already holds" in capfd.readouterr().err
     assert holds("import held, reader; print(held.VERSION, reader.VERSION)") == "1.0 1.0.0"
     assert json.loads((root / "added" / "reader.json").read_text())["version"] == "1.0.0"

@@ -66,6 +66,6 @@ class BehaviourTable(Generic[Hypothesis]):
         This needs no chosen inputs. A failing ``run`` should return a value no label equals.
         """
         # In the order in which the kernel reads it (`NarrowingHeld`).
-        caller = (self.hypotheses, tuple(map(tuple, cases)), run, self.key, {})
+        caller = (self.hypotheses, tuple(map(tuple, cases)), run, self.key, [None])
         found, labels, evaluations = self._native.narrow_hypotheses(len(self.hypotheses), len(cases), caller)
         return Narrowing(self.hypotheses[found] if found >= 0 else None, labels, evaluations)

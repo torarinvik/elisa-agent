@@ -11,11 +11,21 @@ part in the lock too. The program finds four variables in its environment:
 include "./agents.elisa.inc"
 include "std:elisacore_processes.elisa"
 
+# A file that a program writes, by its path with a nought, and how large it may become. Without a path there is no limit.
+struct FileLimit:
+    path: view[u8]
+    most: i64
+
 module AgentHosts:
     private:
         # Take the lock or answer at once.
         const ExclusiveNow: i32 = 6
         const Minute: u32 = 60000
+        # How often to look at a file with a limit, and how long a program has to stop once it is too large.
+        const Look: u32 = 200
+        const Farewell: u32 = 1000
+        # A program that was asked to stop ends by this signal.
+        const Stopped: i64 = -15
 
         # Opens the file that the program inherits, and takes the lock on it.
         def leased(state: view[u8]) -> heap void& error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
@@ -26,20 +36,30 @@ module AgentHosts:
                 raise HomeError.Running
             lease
 
-        def waited(child: Child) -> i64 can[Blocking.IO, Thread.Sleep, Abort.Panic]:
+        def exceeded(limit: FileLimit) -> bool can[Blocking.IO, Unsafe.PointerCast]:
+            return false if limit.path.len == 0
+            size: i64 = try file_size(HomeFiles::named(limit.path)) else 0
+            size > limit.most
+
+        def number_of(end: ProcessEnd) -> i64:
+            match end:
+                ProcessEnd.Exited(status): status.i64()
+                ProcessEnd.Signalled(signal): -signal.i64()
+
+        def waited(child: Child, limit: FileLimit) -> i64 can[Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             children: mutable Child[1] = [child]
-            while true |children, ended: i64 = 0| -> ended:
-                ended <-
-                    found: EndedChild = get ChildProcesses::first_ended(children[:], Minute) else continue
-                    match found.end:
-                        ProcessEnd.Exited(status): status.i64()
-                        ProcessEnd.Signalled(signal): -signal.i64()
-                break
+            while true |children, ended: i64 = Stopped| -> ended:
+                if ChildProcesses::first_ended(children[:], Minute if limit.path.len == 0 else Look) is found:
+                    ended <- number_of(found.end)
+                    break
+                if exceeded(limit):
+                    ChildProcesses::stop(children[:], Farewell)
+                    break
 
         # How a program ended, or null if it could not be started.
-        def ended(group: ChildGroup[Held]&, command: ProcessCommand&) -> i64? can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic]:
+        def ended(group: ChildGroup[Held]&, command: ProcessCommand&, limit: FileLimit) -> i64? can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             catch ChildProcesses::start(group, command):
-                child: waited(child)
+                child: waited(child, limit)
                 error _: null
 
         def closed(group: ChildGroup[Held], status: i64?) -> i64 error[HomeError]:
@@ -47,13 +67,17 @@ module AgentHosts:
             get status else raise HomeError.Program
 
     public:
+        def unlimited() -> FileLimit:
+            FileLimit{path: ""[:], most: 0}
+
         # Runs a program and answers the status that it ended with, or less than 0 for the signal that ended it. What it
-        # writes goes to files, or where this program's own goes if they have no name.
-        def ran(arguments: view[sview], changes: view[EnvironmentChange], output: sview, errors: sview) -> i64 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic]:
+        # writes goes to files, or where this program's own goes if they have no name. It is stopped once a file outgrows
+        # its limit.
+        def ran(arguments: view[sview], changes: view[EnvironmentChange], output: sview, errors: sview, limit: FileLimit) -> i64 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
             group: ChildGroup[Held] = try ChildProcesses::group() else raise HomeError.Program
             status: i64? =
                 command: ProcessCommand = ProcessCommand{arguments: arguments, changes: changes, output: output, errors: errors, requests: StopRequests::usual()}
-                ended(&group, &command)
+                ended(&group, &command, limit)
             try closed(move group, status)
 
         # Runs a program, its path or name and its arguments each with a nought, on a new instance of an agent or on the one
@@ -71,4 +95,4 @@ module AgentHosts:
                 EnvironmentChange{name: "ELISA_AGENT_LOCK", value: lock[:lock.count - 1].sview()},
                 EnvironmentChange{name: "ELISA_AGENT_STORE", value: store[:store.count - 1].sview()},
                 EnvironmentChange{name: "ELISA_AGENT_STATE", value: state[:state.count - 1].sview()}]
-            try ran(HomeFiles::separated(arguments)[:], changes[:], "", "")
+            try ran(HomeFiles::separated(arguments)[:], changes[:], "", "", unlimited())

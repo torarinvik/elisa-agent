@@ -38,6 +38,15 @@ def test_stopping_rules_abstain_where_the_reference_does() -> None:
     assert stopped > 500
 
 
+def test_runs_are_read_from_any_sequence_and_refused_where_they_are_not_numbers() -> None:
+    trace = [State(.5, .1, 1.0), State(.05, .1, 2.0)]
+    rules = [policies.stopping_rule(runs, .01, 1.0) for runs in ([(trace, False, 9.0)], (((*trace,), 0, 9),))]
+    assert [rule(one) for rule in rules for one in trace] == [True] * 4
+    for run in ((trace, "no", 9.0), ([("low", .1, 1.0)], False, 9.0), (5, False, 9.0)):
+        with pytest.raises(TypeError):
+            policies.stopping_rule([run], .01, 1.0)  # type: ignore[list-item]
+
+
 def test_the_next_item_is_that_of_the_reference() -> None:
     for seed in range(5000):
         source = random.Random(seed)

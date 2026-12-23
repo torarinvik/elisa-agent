@@ -36,7 +36,7 @@ struct StoppingBin:
 struct StoppingRule:
     memory: owned region
     way: StoppingWay
-    bins: darray[StoppingBin] @memory
+    bins: mutable darray[StoppingBin] @memory
 
 module Stopping:
     private:
@@ -91,27 +91,39 @@ module Stopping:
             bins[place].answered <- bins[place].answered + answered
             bins[place].remaining <- bins[place].remaining + remaining
 
-        def counted(way: StoppingWay, states: view[RefiningState], ends: view[i64], answered: view[f64], costs: view[f64]) -> darray[StoppingBin] can[Memory.Allocate, Abort.Panic]:
-            for run, end in ends.enumerate() |bins: darray[StoppingBin] = []| -> bins:
-                for state in states[(ends[run - 1] if run > 0 else 0):end] |bins|:
-                    add(&bins, key(way, state), answered[run], costs[run] - state.cost)
+        # Takes in runs one after another.
+        def learn_runs(rule: mutable StoppingRule&, states: view[RefiningState], ends: view[i64], answered: view[f64], costs: view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
+            for run, end in ends.enumerate() |rule|:
+                for state in states[(ends[run - 1] if run > 0 else 0):end] |rule|:
+                    learn(rule, state, answered[run], costs[run])
 
         # The place of a bin, or -1 where there is none like it.
         def held_place(rule: StoppingRule&, wanted: StoppingBin) -> i64 can[Abort.Panic]:
             place: usize = place_of(rule.bins[:], wanted)
             -1 if place == rule.bins.count or before(wanted, rule.bins[place]) else place.i64()
 
-        def settled(way: StoppingWay, counted: view[StoppingBin]) -> StoppingRule can[Memory.Allocate]:
+        def unlearned(way: StoppingWay) -> StoppingRule can[Memory.Allocate]:
             region memory(1024)
-            StoppingRule{memory: move memory, way: way, bins: counted.clone()}
+            StoppingRule{memory: move memory, way: way, bins: []}
 
     public:
+        # A rule that no run was learned by, which never abstains.
+        def opened(way: StoppingWay) -> StoppingRule error[PolicyError] can[Memory.Allocate]:
+            raise PolicyError.Malformed if not (way.target >= 0.0) or not (way.weight >= 0.0 and finite(way.weight)) or not (way.width > 0.0 and finite(way.width))
+            unlearned(way)
+
+        # Learns by a state of a run that answered, with 1, or did not, with 0, and what the run cost in all.
+        def learn(rule: mutable StoppingRule&, state: RefiningState, answered: f64, cost: f64) -> void can[Memory.Allocate, Abort.Panic]:
+            add(&rule.bins, key(rule.way, state), answered, cost - state.cost)
+
         # A rule from runs: the states of each up to where it ends in `states`, 1 where it answered, and what it cost.
         def fitted(way: StoppingWay, states: view[RefiningState], ends: view[i64], answered: view[f64], costs: view[f64]) -> StoppingRule error[PolicyError] can[Memory.Allocate, Abort.Panic]:
-            raise PolicyError.Malformed if not (way.target >= 0.0) or not (way.weight >= 0.0 and finite(way.weight)) or not (way.width > 0.0 and finite(way.width))
             raise PolicyError.Malformed if answered.len != ends.len or costs.len != ends.len or (states.len > 0 and ends.len == 0)
             raise PolicyError.Malformed if any run in 0..<ends.len where ends[run] < (ends[run - 1] if run > 0 else 0) or ends[run] > states.len.i64()
-            settled(way, counted(way, states, ends, answered, costs)[:])
+            rule: mutable StoppingRule = try opened(way)
+            _ = |rule|
+                learn_runs(&rule, states, ends, answered, costs)
+            move rule
 
         # Whether to abstain now. In a bin that no run came through refining goes on.
         def stops(rule: StoppingRule&, state: RefiningState) -> bool can[Abort.Panic]:

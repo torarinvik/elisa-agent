@@ -41,7 +41,11 @@ def attempts_spent(shared: SharedBudget&) -> i64:
 
 # The hypothesis left or -1, how many labels were read and how many answers.
 def narrow_hypotheses(hypotheses: i64, cases: i64, caller: py::Object) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
-    can SubjectCaller with AskedNarrowing(caller):
+    goal: mutable PythonGoal =
+        catch PythonSubjects::goal(caller):
+            goal: goal
+            error _: raise SubjectError.Stopped
+    can SubjectCaller with AskedNarrowing(&goal):
         found: Narrowed = try Subjects::narrowed(hypotheses, cases)
         return [found.hypothesis, found.labels, found.evaluations]
 

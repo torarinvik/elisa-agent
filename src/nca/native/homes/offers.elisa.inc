@@ -5,12 +5,19 @@ the home stands by itself.
 """
 include "./agents.elisa.inc"
 include "./blobs.elisa.inc"
+include "./hosts.elisa.inc"
 include "./core_version.elisa.inc"
 
 # A lock whose packages a home now keeps, or why the folders do not offer them, a line for each reason.
 struct TakenLock:
     reasons: darray[u8]
     packages: usize
+
+# What became of a host program: why the folders do not offer all that its agent needs, a line for each reason, or else the
+# status that it ended with, which is less than 0 for the signal that ended it.
+struct HostedAgent:
+    reasons: darray[u8]
+    status: i64
 
 module AgentOffers:
     private:
@@ -71,14 +78,13 @@ module AgentOffers:
 
         # Keeps what the lock at a path with its nought names, if the folders offer all of it.
         def taken(home: view[u8], folders: view[u8], lock: view[u8]) -> TakenLock error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            wanted: PackageListing = try AgentLocks::read(lock) can Global{Read,Write}
+            wanted: AgentLock = try AgentLocks::read(lock) can Global{Read,Write}
             reasons: darray[u8] =
                 held: PackageListing = try listed(folders) can Global{Read,Write}
-                core: darray[u8] = try AgentLocks::core(lock) can Global{Read,Write}
-                AgentLocks::differences(Core[:], core[:], CoreVersion[:], &wanted, &held)
+                AgentLocks::differences(Core[:], wanted.core[:], CoreVersion[:], &wanted.packages, &held)
             if reasons.count == 0:
                 try kept(home, folders)
-            TakenLock{reasons: reasons, packages: PackageListings::count(&wanted)}
+            TakenLock{reasons: reasons, packages: PackageListings::count(&wanted.packages)}
 
         # Does the same, and makes an agent of the lock.
         def installed(home: view[u8], folders: view[u8], lock: view[u8], name: view[u8]) -> TakenLock error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
@@ -88,3 +94,12 @@ module AgentOffers:
                 content: darray[u8] = try DigestFiles::contents(lock) else raise HomeError.File
                 try AgentHomes::registered(home, name, content[:])
             found
+
+        # Runs a host program, its path or name and its arguments each with a nought, on a new instance of an agent, or on
+        # the one numbered, once the folders offer all that the agent's lock names.
+        def hosted(home: view[u8], folders: view[u8], name: view[u8], instance: i64, host: view[u8]) -> HostedAgent error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            found: TakenLock =
+                lock: darray[u8] = try AgentHomes::lock(home, name)
+                raise HomeError.NoAgent if not HomeFiles::there(lock[:])
+                try taken(home, folders, lock[:]) can Global{Read,Write}
+            HostedAgent{reasons: found.reasons, status: 0 if found.reasons.count > 0 else try AgentHosts::run(home, name, instance, host)}

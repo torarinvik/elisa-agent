@@ -5,6 +5,7 @@ include "./agreeing.elisa.inc"
 include "./subjects.elisa.inc"
 include "../credit/calls.elisa.inc"
 
+extern PyObject_RichCompareBool(left: py::Object, right: py::Object, operation: i32) -> i32
 extern PyErr_ExceptionMatches(kind: py::Object) -> i32
 extern PyErr_Clear() -> void
 extern PyList_SetSlice(value: py::Object, low: isize, high: isize, items: uintptr) -> i32
@@ -30,12 +31,25 @@ const enum NarrowingHeld of i64:
     # What runs a hypothesis on an input, and what makes an answer hashable.
     Run = 2
     Key = 3
-    # A dictionary of the numbers of answers.
-    Numbers = 4
+    # A list for the key of the label in hand.
+    Label = 4
+
+# The same taken apart.
+struct PythonGoal:
+    hypotheses: py::Object
+    cases: py::Object
+    run: py::Object
+    key: py::Object
+    # A list that keeps the key of the label in hand, this key, and the input that the label is for.
+    held: py::Object
+    label: mutable py::Object
+    input: mutable py::Object
 
 module PythonSubjects:
     private:
+        const Equal: i32 = 2
         const Unequal: i32 = 3
+        const Agreeing: i64 = 0
 
         def held(caller: py::Object, place: i64) -> py::Object error[NumberingError]:
             try PythonValues::item(caller, place.isize())
@@ -51,7 +65,13 @@ module PythonSubjects:
                 Py_DecRef(told)
             try PythonCalls::truth(told)
 
+        # Whether two values are equal, as Python says it. The shorter call takes a value to be equal to itself, which not
+        # every value is.
         def equals(answer: py::Object, other: py::Object) -> bool error[NumberingError]:
+            if answer != other:
+                alike: i32 = PyObject_RichCompareBool(answer, other, Equal)
+                raise NumberingError.Raised if alike < 0
+                return alike != 0
             told: py::Object = try PythonCalls::equality(answer, other)
             defer block:
                 Py_DecRef(told)
@@ -112,20 +132,33 @@ module PythonSubjects:
                 Py_DecRef(named)
             try PythonValues::value_number(named, numbers, PyDict_Size(numbers).i64())
 
-        # The number of what a hypothesis answers on a case, or that of its label for hypothesis -1.
-        def narrowed(caller: py::Object, subject: i64, case: i64) -> i64 error[NumberingError]:
-            cases: py::Object = try held(caller, NarrowingHeld.Labelled.i64())
-            one: py::Object = try PythonValues::item(cases, case.isize())
-            key: py::Object = try held(caller, NarrowingHeld.Key.i64())
-            numbers: py::Object = try held(caller, NarrowingHeld.Numbers.i64())
-            return try key_number(key, (try PythonValues::item(one, 1)), numbers) if subject < 0
+        def goal(caller: py::Object) -> PythonGoal error[NumberingError]:
             hypotheses: py::Object = try held(caller, NarrowingHeld.Narrowed.i64())
+            cases: py::Object = try held(caller, NarrowingHeld.Labelled.i64())
             run: py::Object = try held(caller, NarrowingHeld.Run.i64())
-            hypothesis: py::Object = try PythonCalls::listed(hypotheses, subject)
-            answer: py::Object = try PythonCalls::called(run, hypothesis, (try PythonValues::item(one, 0)))
+            key: py::Object = try held(caller, NarrowingHeld.Key.i64())
+            PythonGoal{hypotheses: hypotheses, cases: cases, run: run, key: key, held: (try held(caller, NarrowingHeld.Label.i64())), label: key, input: key}
+
+        # Keeps the key of the label of a case, and answers with the number of what agrees with it.
+        def labelled(goal: mutable PythonGoal&, case: i64) -> i64 error[NumberingError]:
+            one: py::Object = try PythonValues::item(goal.cases, case.isize())
+            goal.input <- try PythonValues::item(one, 0)
+            goal.label <- get PyObject_CallOneArg(goal.key, (try PythonValues::item(one, 1))) else raise NumberingError.Raised
+            raise NumberingError.Raised if PyList_SetItem(goal.held, 0, goal.label) != 0
+            Agreeing
+
+        # The number of what a hypothesis answers on a case, one for all that differ from its label, or that of the label for
+        # hypothesis -1, which is asked first.
+        def narrowed(goal: mutable PythonGoal&, subject: i64, case: i64) -> i64 error[NumberingError]:
+            return try labelled(goal, case) if subject < 0
+            answer: py::Object = try PythonCalls::called(goal.run, (try PythonCalls::listed(goal.hypotheses, subject)), goal.input)
             defer block:
                 Py_DecRef(answer)
-            try key_number(key, answer, numbers)
+            named: py::Object = get PyObject_CallOneArg(goal.key, answer) else raise NumberingError.Raised
+            defer block:
+                Py_DecRef(named)
+            alike: bool = try equals(named, goal.label)
+            Agreeing if alike else Agreeing + 1
 
         # The numbers of the keys of a list of answers.
         def key_numbers(key: py::Object, answers: py::Object, numbers: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
@@ -149,8 +182,8 @@ handler static AskedHypotheses(caller: py::Object) for AgreementCaller:
             _: pass
             error _: pass
 
-handler static AskedNarrowing(caller: py::Object) for SubjectCaller:
+handler static AskedNarrowing(goal: mutable PythonGoal&) for SubjectCaller:
     def ask(subject: i64, case: i64) -> i64:
-        catch PythonSubjects::narrowed(caller, subject, case):
+        catch PythonSubjects::narrowed(goal, subject, case):
             number: number
             error _: -1
