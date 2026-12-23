@@ -24,6 +24,7 @@ last or the one before it, to a new file and leaves the damaged one alone. Compa
 you had to learn whether a transaction was lost.
 """
 include "../store_statuses.elisa.inc"
+include "../written.elisa.inc"
 include "../../storage/records.elisa.inc"
 include "../../storage/session_writes.elisa.inc"
 
@@ -40,14 +41,6 @@ module RecordInterface:
         def finite(value: f64) -> bool:
             value - value == 0.0
 
-        def given(value: view[u8], size: mutable view[i64], data: mutable view[u8]) -> i32 can[Abort.Panic]:
-            size[0] <- value.len.i64()
-            return Small if value.len > data.len
-            for place, byte in value.enumerate() |data|:
-                data[place] <- byte
-            Success
-
-        # The record of a reference, or no row.
         def rows_of(path: cstr, name: view[u8], reference: view[u8]) -> darray[RecordRow] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             found: RecordResult = try IndexedPages::read_records(path, RecordQuery{name: name, reference: reference, after: 0, limit: 1}, Budget, Room)
             found.rows
@@ -81,7 +74,7 @@ module RecordInterface:
         def read(path: cstr, name: view[u8], reference: view[u8], size: mutable view[i64], data: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if size.len != 1 or reference.len != ReferenceBytes
             catch rows_of(path, name, reference):
-                rows: given(rows[0].encoded[:], size, data) if rows.count > 0 else Absent
+                rows: Written::given(rows[0].encoded[:], size, data) if rows.count > 0 else Absent
                 error reason: StoreStatuses::of(reason)
 
         def payload(path: cstr, name: view[u8], reference: view[u8], size: mutable view[i64], data: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
@@ -89,7 +82,7 @@ module RecordInterface:
             catch (payload_of(path, name, reference) can Global{Read,Write}):
                 bytes:
                     value: darray[u8] = get bytes else return Absent
-                    given(value[:], size, data)
+                    Written::given(value[:], size, data)
                 error reason:
                     StoreStatuses::of(reason)
 

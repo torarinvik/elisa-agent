@@ -45,7 +45,8 @@ answer 21 and still tell its size.
 The `memory` calls keep an agent's working memory, in a store or without one, and are
 described in `memory.elisa.inc`. The `record` calls keep records with their sources in a store, and `store_check`
 and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says. The `history` calls write down in
-such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says.
+such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says,
+under keys that `history_key` makes, as `attempt_keys.elisa.inc` says.
 
 Learners, inquiries, relevance, scenes, sameness of structures and programs (`learner`, `inquiry`,
 `relevance`, `scene`, `structures` and `programs` calls) are described in `learner`, `inquiry`,
@@ -100,6 +101,7 @@ include "./store_statuses.elisa.inc"
 include "./storage/memory.elisa.inc"
 include "./storage/records.elisa.inc"
 include "./storage/histories.elisa.inc"
+include "./storage/attempt_keys.elisa.inc"
 include "./evidence/statistics.elisa.inc"
 include "./evidence/judgement.elisa.inc"
 include "./evidence/evaluations.elisa.inc"

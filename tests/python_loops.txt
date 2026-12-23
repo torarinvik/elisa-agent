@@ -25,7 +25,6 @@
 4 44 src/nca/evidence/explanations.py
 3 19 src/nca/evidence/grouped.py
 6 27 src/nca/evidence/redundancy.py
-9 38 src/nca/evidence/reference.py
 13 105 src/nca/evidence/risk.py
 5 17 src/nca/evidence/verification.py
 5 24 src/nca/exploring/allowance.py
@@ -38,7 +37,7 @@
 3 8 src/nca/index.py
 5 29 src/nca/kernel.py
 12 34 src/nca/ladder/__init__.py
-7 18 src/nca/ladder/attestations.py
+3 9 src/nca/ladder/attestations.py
 3 8 src/nca/ladder/budgets.py
 13 75 src/nca/ladder/engine.py
 9 43 src/nca/ladder/rungs.py
@@ -143,13 +142,12 @@
 7 84 src/nca/retention/ensembles.py
 5 37 src/nca/retention/eviction.py
 13 95 src/nca/retention/graph.py
-1 2 src/nca/retention/history.py
+2 8 src/nca/retention/history.py
 12 77 src/nca/retention/native.py
 2 61 src/nca/retention/native_acquisition.py
 7 33 src/nca/retention/native_sampled.py
-2 20 src/nca/retention/plasticity.py
+1 5 src/nca/retention/plasticity.py
 2 8 src/nca/retention/reasons.py
-21 64 src/nca/retention/reference.py
 41 252 src/nca/retention/routes.py
 15 58 src/nca/retention/sampled.py
 4 31 src/nca/retention/screening.py

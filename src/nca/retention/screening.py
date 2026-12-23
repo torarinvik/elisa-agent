@@ -18,7 +18,6 @@ from fractions import Fraction
 from typing import Any
 
 from nca.native import required
-from nca.retention.reference import kernel
 
 
 @dataclass(frozen=True)
@@ -103,7 +102,7 @@ class FeasibilityScreen:
             raise ValueError("screen decision indices must increase without reuse")
         level = self.confidence / ((index + 1) * (index + 2))
         self.decisions = index + 1
-        needed = kernel().contradictions_needed(n, _binary64(Fraction(tolerance), 1.0), _binary64(self.confidence, 0.0),
+        needed = required("retaining").contradictions_needed(n, _binary64(Fraction(tolerance), 1.0), _binary64(self.confidence, 0.0),
                                                index)
         threshold = None if needed < 0 else needed
         keys = [self.key(value) for value, _ in cases]

@@ -379,6 +379,12 @@ static void calibrated(void) {
     const double orders[4 * WIDTH] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1};
     ANSWERS(0, elisa_agent_rung_risks(other, ALL(logs), ALL(orders), WIDTH, ALL(classes), ALL(sizes), ALL(risks)));
     REQUIRE(NEAR(risks[0], shares[1]) && NEAR(risks[1], shares[0]) && NEAR(risks[2], shares[1]) && risks[3] == risks[0]);
+    /* Without weights the chances of all classes decide. */
+    double all[4 * WIDTH], decided[4];
+    ANSWERS(0, elisa_agent_rung_shares(other, ALL(logs), WIDTH, NULL, 0, NULL, 0, 0, ALL(all)));
+    ANSWERS(0, elisa_agent_rung_risks(other, ALL(logs), ALL(all), WIDTH, ALL(classes), ALL(sizes), ALL(decided)));
+    ANSWERS(0, elisa_agent_rung_risks(other, ALL(logs), NULL, 0, WIDTH, ALL(classes), ALL(sizes), ALL(risks)));
+    REQUIRE(memcmp(risks, decided, sizeof risks) == 0);
     /* What a small step of one log weight changes is what is carried back. */
     ANSWERS(0, elisa_agent_rung_shares_back(ALL(logs), WIDTH, ALL(classes), ALL(sizes), 2, ALL(wanted), 0, ALL(back)));
     moved = shares[0];
@@ -387,6 +393,20 @@ static void calibrated(void) {
     REQUIRE(fabs((shares[0] - moved) / 1e-6 - back[2]) < 1e-5 && back[WIDTH] == 0);
     ANSWERS(0, elisa_agent_rung_risks_back(ALL(logs), ALL(orders), WIDTH, ALL(classes), ALL(sizes), 2, wanted, 4, ALL(back)));
     REQUIRE(back[2] < 0 && back[1] > 0);
+    /* A claim, in the order of the classes, and a rung that believes one. */
+    static const char claim[] = "{\"temperatures\":[[null,1.5],[[[0,2],1],2.0]]}", other_order[] = "{\"temperatures\":[[[[0,2],1],2.0],[null,1.5]]}";
+    uint8_t text[sizeof claim];
+    int64_t size;
+    ANSWERS(0, elisa_agent_rung_state(plain, ALL(classes), ALL(sizes), 2));
+    ANSWERS(0, elisa_agent_rung_state(plain, NULL, 0, NULL, 0, 1.5));
+    ANSWERS(162, elisa_agent_rung_claim(plain, &size, 1, text, 3));
+    ANSWERS(0, elisa_agent_rung_claim(plain, &size, 1, ALL(text)));
+    REQUIRE(size == sizeof claim - 1 && memcmp(text, claim, size) == 0);
+    elisa_agent_rung_close(plain);
+    ANSWERS(SHAPE, elisa_agent_rung_claimed(text, 3, &plain, 1));
+    ANSWERS(0, elisa_agent_rung_claimed((const uint8_t *)other_order, sizeof other_order - 1, &plain, 1));
+    ANSWERS(0, elisa_agent_rung_temperature(plain, ALL(classes), ALL(sizes), &found, 1));
+    REQUIRE(found == 2);
     elisa_agent_rung_close(plain);
     elisa_agent_rung_close(fitted);
     elisa_agent_rung_close(other);

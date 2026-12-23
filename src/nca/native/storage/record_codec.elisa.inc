@@ -108,16 +108,6 @@ module RecordCodec:
             data <- data.push(34)
             data
 
-        def escape(byte: u8) -> u8:
-            when byte:
-                8 -> 98
-                9 -> 116
-                10 -> 110
-                12 -> 102
-                13 -> 114
-                34 | 92 -> byte
-                _ -> 0
-
         def escaped(data: mutable dstr, text: view[u8], budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
             for byte in text |data| -> data:
                 data <-
@@ -143,6 +133,17 @@ module RecordCodec:
             return false if reference.len != 71
             prefix: u8[7] = [115, 104, 97, 50, 53, 54, 58]
             not (any index in 0..<7 where reference[index] != prefix[index]) and lowercase_hex(reference[7:71])
+
+        # The letter that stands behind a backslash for a byte in JSON, or nought where there is none.
+        def escape(byte: u8) -> u8:
+            when byte:
+                8 -> 98
+                9 -> 116
+                10 -> 110
+                12 -> 102
+                13 -> 114
+                34 | 92 -> byte
+                _ -> 0
 
         def hex_digit(nibble: u8) -> u8:
             requires nibble < 16

@@ -6,6 +6,7 @@ refusals that were used last are known. Forgetting one costs another screen and 
 include "../storage/transactions.elisa.inc"
 include "./refusals.elisa.inc"
 include "./history_entries.elisa.inc"
+include "./attempt_keys.elisa.inc"
 
 # The channel a history is written to, and whose records of it are the history's.
 struct HistoryPlace:

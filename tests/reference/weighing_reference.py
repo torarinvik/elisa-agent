@@ -1,23 +1,16 @@
-"""The kernel's functions for competing explanations and for votes in Python alone, for ``NCA_NATIVE=0`` and for
-comparison with it.
+"""The kernel's functions for competing explanations and for votes in plain Python, for comparison
+with it.
 
 Explanations stand at places, the open one first.
 """
 from __future__ import annotations
 
 import math
-import sys
 from collections.abc import MutableSequence, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-from types import ModuleType
 
-from nca import native
-
-
-def kernel() -> ModuleType:
-    """The compiled functions, or these where there is no kernel."""
-    return native.load("stats") or sys.modules[__name__]
+from nca.evidence.redundancy import upper_float
 
 
 class ExplanationError(RuntimeError):
@@ -87,12 +80,6 @@ def explanations_lightest(kept: _Weighed) -> int:
 def explanations_drop(kept: _Weighed, place: int) -> None:
     kept.logs[0] = _log_sum([kept.logs[0], kept.logs.pop(place)])
     kept.best = _greatest(kept.logs) if kept.best == place else kept.best - (kept.best > place)
-
-
-def upper_float(bound: Fraction) -> float:
-    """The least double that is not below a rational."""
-    value = float(bound)
-    return math.nextafter(value, math.inf) if Fraction(value) < bound else value
 
 
 def vote_risk_independent(risks: Sequence[float]) -> float:

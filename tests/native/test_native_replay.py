@@ -24,6 +24,7 @@ from nca.retention.native import NativeReplay
 from nca.retention.native_sampled import NativeSampledGate
 from nca.retention.sampled import SampledGate, decision_level, required_cases
 from nca.stats import family_audit_alpha
+from retaining_reference import Xoshiro
 
 pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 KINDS = ("expert", "hesitant")
@@ -551,47 +552,36 @@ def test_pool_growth_preserves_membership_and_input(tmp_path: Path) -> None:
     assert gate.remaining(route) == 40
 
 
-@pytest.mark.parametrize("seed", [0, 17, -(2**97 + 3)])
-def test_pool_shuffle_consumes_only_fresh_draws(seed: int) -> None:
-    episodes = native.load("episodes")
-    assert episodes is not None
-    reference = random.Random(seed)
-    state = array("I", reference.getstate()[1])
-    owners = array("q", [1]) * 5000
-    membership = bytearray(625)
-    start = 0
-    for size in (0, 1, 2, 31, 32, 33, 623, 624, 625, 2048):
-        expected = list(range(start, start + size))
-        batch = array("q", [*range(min(start, 5)), *expected, *expected])
-        start += size
-        order = array("q", [-1]) * size
-        permutation_state = state[:]
-        assert episodes.sample_order(permutation_state, order)
-        reference.shuffle(expected)
-        assert [start - size + index for index in order] == expected
-        assert tuple(permutation_state) == reference.getstate()[1]
-        count = episodes.pool_cases(1, owners, membership, batch, state)
-        assert count == size and list(batch[:count]) == expected
-        assert tuple(state) == reference.getstate()[1]
+@pytest.mark.parametrize("seed", [0, 19, 2 ** 64 - 1])
+def test_only_fresh_cases_consume_draws(seed: int) -> None:
+    replay = NativeReplay(capacity=3, max_cases=5000)
+    route = replay.route(replay.library(Path("unused.so")))
+    expected: list[int] = []
+    stream = Xoshiro(seed)
+    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=seed)
+    for size in (0, 1, 2, 31, 624, 1025):
+        fresh = [replay.retain(route, b"x", b"y", passed=True) for _ in range(size)]
+        gate.add(route, [*expected[:5], *fresh, *fresh])
+        stream.shuffle(fresh)
+        expected.extend(fresh)
+        assert list(gate._pooled(route, drawn=False)) == expected
 
 
-def test_rejected_admission_preserves_shuffle_and_membership() -> None:
-    episodes = native.load("episodes")
-    assert episodes is not None
-    owners = array("q", [0, 0, 1])
-    initial = array("I", random.Random(7).getstate()[1])
-    bad = initial[:]
-    bad[-1] = 625
-    for state, last in ((initial[:-1], 1), (bad, 1), (initial, 2)):
-        membership = bytearray(1)
-        batch = array("q", [0, last])
-        before = state[:], membership[:], batch[:]
-        if state is not initial:
-            assert not episodes.sample_order(state, batch)
-            assert (state, membership, batch) == before
-        with pytest.raises(episodes.EpisodeError):
-            episodes.pool_cases(0, owners, membership, batch, state)
-        assert (state, membership, batch) == before
+def test_a_refused_batch_takes_no_draws() -> None:
+    replay = NativeReplay(capacity=3, max_cases=64)
+    library = replay.library(Path("unused.so"))
+    route, other = replay.route(library), replay.route(library)
+    foreign = replay.retain(other, b"x", b"y", passed=True)
+    cases = [replay.retain(route, b"x", b"y", passed=True) for _ in range(20)]
+    gates = [NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=7) for _ in range(2)]
+    with pytest.raises(ValueError, match="a retained case of its route"):
+        gates[0].add(route, [*cases[:3], foreign])
+    pools = []
+    for gate in gates:
+        assert not gate.unused(route)
+        gate.add(route, cases)
+        pools.append(list(gate._pooled(route, drawn=False)))
+    assert pools[0] == pools[1] and sorted(pools[0]) == cases
 
 
 def test_sampled_pool_growth_preserves_draws_and_caller_storage(libraries: dict[str, Path]) -> None:
@@ -810,46 +800,6 @@ def test_native_retained_column_checks_before_publishing_offsets() -> None:
         with pytest.raises(episodes.EpisodeError):
             episodes.pack_retained_slice([b"ab", b"c"], first, stop, offset, ends)
         assert list(ends) == [maximum - 1, maximum]
-
-
-@pytest.mark.parametrize("seed", [0, -19, 2**32 - 1, 2**32, 2**64 - 1, -2**64, 2**97 + 3, -(2**19968 + 7)],
-                         ids=lambda seed: f"{seed.bit_length()}-bits")
-def test_native_gate_initial_shuffle_state(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    expected = random.Random(seed).getstate()[1]
-    monkeypatch.setattr(random, "Random", lambda *_: pytest.fail("unexpected Python seed initialization"))
-    replay = NativeReplay(capacity=1, max_cases=1)
-    gate = NativeSampledGate(replay, tolerance=0.5, confidence=0.5, seed=seed)
-    assert tuple(gate._kernel.shuffle_state(gate._samples)) == expected
-
-
-def test_native_suffix_matches_explicit_admission_with_overlap() -> None:
-    episodes = native.load("episodes")
-    assert episodes is not None
-    owners = array("q", [0] * 5 + [1] * 1600)
-    state = array("I", random.Random(79).getstate()[1])
-    membership = bytearray((len(owners) + 7) // 8)
-    for size in (0, 1, 9, 9, 624, 1600):
-        explicit = array("q", range(len(owners) - size, len(owners)))
-        suffix = array("q", [-1]) * size
-        expected_state, expected_membership = state[:], membership[:]
-        count = episodes.pool_cases(1, owners, expected_membership, explicit, expected_state)
-        assert episodes.pool_suffix(1, owners, membership, suffix, state) == count
-        assert suffix[:count] == explicit[:count]
-        assert (membership, state) == (expected_membership, expected_state)
-
-
-def test_native_suffix_rejects_invalid_batches_before_writing() -> None:
-    episodes = native.load("episodes")
-    assert episodes is not None
-    owners = array("q", [0, 1, 1])
-    initial = array("I", random.Random(7).getstate()[1])
-    for length, capacity, state in ((4, 1, initial), (3, 1, initial), (2, 0, initial), (2, 1, initial[:-1])):
-        output = array("q", [-1]) * length
-        membership = bytearray(capacity)
-        before = output[:], membership[:], state[:]
-        with pytest.raises(episodes.EpisodeError):
-            episodes.pool_suffix(1, owners, membership, output, state)
-        assert (output, membership, state) == before
 
 
 def test_record_withdrawal_after_replay_growth(store: MemoryBackend, tmp_path: Path) -> None:
