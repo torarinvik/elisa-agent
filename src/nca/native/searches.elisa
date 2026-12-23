@@ -2,11 +2,7 @@ include "./searches/python_proposals.elisa.inc"
 include "./searches/python_walks.elisa.inc"
 include "./searches/attempts.elisa.inc"
 include "./searches/python_subjects.elisa.inc"
-
-handler static AskedSubjects(function: fn(i64, i64) -> i64) for SubjectCaller:
-    def ask(subject: i64, case: i64) -> i64:
-        answer: i64 = function(subject, case)
-        answer if PyErr_Occurred() == null else -1
+include "./searches/python_learners.elisa.inc"
 
 def attempt_limit(shared: SharedBudget&) -> i64:
     shared.limit
@@ -37,8 +33,8 @@ def choose_question(ends: view[i64], inputs: i64, evaluations: mutable view[i64]
     can AgreementCaller with AskedHypotheses(caller):
         return try Agreements::question(ends, inputs, evaluations)
 
-def rank_learners(learners: i64, cases: i64, every: i64, scores: mutable view[i64], function: fn(i64, i64) -> i64) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
-    can SubjectCaller with AskedSubjects(function):
+def rank_learners(learners: i64, cases: i64, every: i64, scores: mutable view[i64], caller: py::Object) -> darray[i64] error[SubjectError] can[Memory.Allocate, Abort.Panic]:
+    can SubjectCaller with AskedLearners(caller):
         return try Subjects::ranked(learners, cases, every, scores)
 
 export pymodule searches:

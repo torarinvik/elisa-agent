@@ -2,24 +2,22 @@
 
 from __future__ import annotations
 
-import json
 import math
 from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from itertools import islice, repeat
-from operator import eq
+from operator import attrgetter, eq
 from typing import Any
 
 from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
 from nca.effects import invoke_scoped
 from nca.learning.evaluation import invoke_unary
-from nca.objects import (Constructor, Json, Primitive, Ref, Store, canonical,
-                         contract_data, contract_from, digest)
+from nca.objects import Constructor, Json, Primitive, Ref, Store, contract_data, contract_from, digest
 from nca.packages import install
-from nca.value_codec import decode_value, encode_value
+from nca.value_codec import KINDS, REFUSED, decode_table, decode_value, encode_table, encode_value
 
 
 @dataclass(frozen=True)
@@ -76,12 +74,8 @@ def fit_decoder(contract: Contract, keys: Sequence[Hashable], labels: Sequence[H
         raise ValueError("decoder fitting needs aligned nonempty data and a unary slot-free contract")
     if not math.isfinite(cost) or cost < 0:
         raise ValueError("decoder cost must be finite and nonnegative")
-    kernel = native.load("decoders")
-    if kernel is None:
-        from nca.learning.references.discovery import fitted_labels
-        return Decoder(contract, *fitted_labels(keys, labels), cost)
     table: dict[Hashable, Hashable] = {}
-    fallback = kernel.fit_labels(tuple(keys), tuple(labels), table, {})
+    fallback = native.required("decoders").fit_labels(tuple(keys), tuple(labels), table, {})
     return Decoder(contract, table, labels[fallback], cost)
 
 
@@ -91,8 +85,7 @@ def _load_decoder(contract: Mapping[str, Any], table: list[list[Json]],
     parsed = contract_from(contract)
     if len(parsed.inputs) != 1 or parsed.slots:
         raise ValueError("a stored decoder needs one input and no slots")
-    result = Decoder(parsed, {decode_value(key): decode_value(value) for key, value in table},
-                     decode_value(fallback), cost)
+    result = Decoder(parsed, dict(zip(*decode_table(table), strict=True)), decode_value(fallback), cost)
     result.manifest = replace(result.manifest, module_id=module_id)
     return result
 
@@ -103,12 +96,9 @@ def decoder_object(decoder: Decoder, *, size: int) -> Primitive:
     Its constructors must be stored before admission. Size is declared resident
     bytes, excluding dependencies. This does not install or calibrate the head.
     """
-    table = [[encode_value(key), encode_value(value)] for key, value in decoder._table.items()]
-    _load_decoder(contract_data(decoder.manifest.contract), table,
-                  encode_value(decoder.fallback), decoder.manifest.cost)
-    table.sort(key=lambda pair: canonical(pair[0]))
-    arguments = {"contract": contract_data(decoder.manifest.contract), "table": table,
+    arguments = {"contract": contract_data(decoder.manifest.contract), "table": encode_table(decoder._table),
                  "fallback": encode_value(decoder.fallback), "cost": decoder.manifest.cost}
+    _load_decoder(**arguments)
     manifest = replace(decoder.manifest, module_id=f"learned-decoder/{digest(arguments)}")
     arguments["module_id"] = manifest.module_id
     return Primitive(manifest, "nca/decoder@1", arguments, size=size)
@@ -289,25 +279,12 @@ def factor_tree(tree: FeatureTree, *, encoding_cost: float, decoder_cost: float)
     """
     if any(not math.isfinite(cost) or cost < 0 for cost in (encoding_cost, decoder_cost)):
         raise ValueError("factorization costs must be finite and nonnegative")
-    records: dict[_Decision, bytes] = {}
-    pending = [tree.root]
-    while pending:
-        node = pending.pop()
-        if any(type(label) not in (str, int, float, bool, type(None)) for label, _ in node.counts):
-            raise TypeError("tree state factoring requires JSON scalar labels")
-        counts = sorted(node.counts, key=lambda item: canonical(item[0]))
-        records[node] = canonical({"counts": counts, "chosen": node.fallback})
-        pending.extend(node.children.values())
-    unique = sorted(set(records.values()))
-    positions = {record: index for index, record in enumerate(unique)}
-    meaning = canonical({"format": "empirical-node-counts-v1",
-                         "target": tree.manifest.contract.output,
-                         "states": [json.loads(record) for record in unique]}).decode()
+    kernel, codes = native.required("discovery"), {}
+    meaning = bytes(kernel.code_states(tree.root, tree.manifest.contract.output, codes, KINDS[:-1], (
+        (TypeError, "tree state factoring requires JSON scalar labels"), REFUSED["Infinite"], REFUSED["Deep"]))).decode()
     constructor = Constructor("learned-tree-states", "1", 0, meaning)
-    encoder = TreeStateEncoder(tree, constructor,
-                               {node: positions[record] for node, record in records.items()},
-                               encoding_cost)
-    table = {positions[record]: node.fallback for node, record in records.items()}
+    encoder = TreeStateEncoder(tree, constructor, codes, encoding_cost)
+    table = dict(zip(codes.values(), map(attrgetter("fallback"), codes), strict=True))
     decoder = Decoder(Contract((constructor.type(),), tree.manifest.contract.output),
                       table, tree.root.fallback, decoder_cost)
     return Proposal(Decoded(encoder, decoder, tree.manifest.contract), (constructor,))

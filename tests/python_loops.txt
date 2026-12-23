@@ -46,7 +46,7 @@
 13 38 src/nca/learning/apprentice.py
 3 7 src/nca/learning/behaviour_table.py
 26 63 src/nca/learning/correspondence.py
-40 175 src/nca/learning/discovery.py
+32 150 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
 34 91 src/nca/learning/exchange.py
 11 43 src/nca/learning/features.py
@@ -58,7 +58,7 @@
 12 49 src/nca/learning/native_search.py
 1 6 src/nca/learning/numeric.py
 5 30 src/nca/learning/passing.py
-3 34 src/nca/learning/portfolio.py
+3 24 src/nca/learning/portfolio.py
 7 23 src/nca/learning/product_version_space.py
 16 88 src/nca/learning/projections.py
 34 101 src/nca/learning/references/apprentice.py
@@ -159,5 +159,4 @@
 34 147 src/nca/selective.py
 2 7 src/nca/shares.py
 2 23 src/nca/thinking.py
-2 14 src/nca/value_codec.py
 3 28 src/nca/workspace.py
