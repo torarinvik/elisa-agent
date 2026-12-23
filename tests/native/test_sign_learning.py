@@ -59,22 +59,38 @@ class World:
                 learner.start(part), learner.share(part), learner.room(part[0]), learner.decides(part[0], sign),
                 learner.holds_at(part[0], sign), learner.leans(part, sign), learner.factor(part, sign), learner.foretold(part, sign)]
 
-    def run(self) -> list[object]:
+    def run(self, between: Callable[[Any], Any] = lambda learner: learner) -> list[object]:
+        """What it says while it learns, where ``between`` may put another learner in its place at any time."""
         log: list[object] = []
         for _ in range(self.source.randint(1, 4)):
+            self.learner = between(self.learner)
             log.append(self.learner.learn([self.case() for _ in range(self.source.choice((0, 1, 3, 8, 25)))]))
             if self.source.random() < .2:
                 log.append(self.learner.settle())
             log += [self.learner.hold, self.learner.prior, self.learner.chosen, self.learner.fit()]
             log += [{name: count for name, count in kept.items() if count}
                     for kept in (self.learner.part, self.learner.slot, self.learner.counted, self.learner.context)]
-            log += [{slot: set(kinds) for slot, kinds in self.learner.kinds.items() if kinds}, *self.asked(), *self.asked()]
+            log += [{slot: set(kinds) for slot, kinds in self.learner.kinds.items() if kinds}, *self.asked()]
+            self.learner = between(self.learner)
+            log += self.asked()
         return log
 
 
 def test_random_learners_believe_and_answer_as_the_reference_does() -> None:
     for seed in range(250):
         assert World(seed, Signed).run() == World(seed, Reference).run(), seed
+
+
+def settled(learner: Any) -> Any:
+    """The learner once it shared credit anew, also among the parts that were only asked about."""
+    learner.settle()
+    return learner
+
+
+def test_a_part_does_not_inherit_the_share_of_one_that_was_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nca.learning.signs._MOST_ASKED", 2)
+    for seed in range(60):
+        assert World(seed, Signed).run(settled) == World(seed, Reference).run(settled), seed
 
 
 def test_the_belief_in_each_way_offered_is_its_share_of_its_experts() -> None:
