@@ -34,8 +34,9 @@ module Readings:
             [log(mass) for mass in masses]
 
         # The same as shares of each position, or empty where a position has no weight.
-        def shared(rule: ReadingRule&, scores: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+        def shared(rule: ReadingRule&, scores: view[f64]) -> darray[f64] error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             masses: darray[f64] = grouped(rule, scores)
+            raise DecodingError.Malformed if any mass in masses where not (mass >= 0.0) or not finite(mass)
             totals: darray[f64] = [total_of(masses[k * rule.order.count:(k + 1) * rule.order.count]) for k in 0..<(masses.count / rule.order.count)]
             return [] if any total in totals where not (total > 0.0)
             [log(mass / totals[place / rule.order.count]) for place, mass in masses.enumerate()]
@@ -80,7 +81,7 @@ module Readings:
                     return if state.bands.count == 0
 
         def climbed(state: mutable TermReader&, scores: view[f64], k: i64) -> darray[i64] error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            row: darray[f64] = shared(&state.rule, row_of(state, scores, k))
+            row: darray[f64] = try shared(&state.rule, row_of(state, scores, k))
             if row.count == 0:
                 state.bands <- []
                 return []
@@ -106,10 +107,18 @@ module Readings:
             answer: BandAnswer = get found else return []
             answer.arities
 
-        def begin(state: mutable TermReader&, scores: view[f64]) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+        # Keep nothing that the next reading could build on.
+        def forget(state: mutable TermReader&) -> void can[Memory.Allocate, Abort.Panic]:
             state.cursors <- []
             state.bands <- []
             state.arities <- []
+
+        def refused(state: mutable TermReader&, reason: DecodingError) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            forget(state)
+            raise reason
+
+        def begin(state: mutable TermReader&, scores: view[f64]) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            forget(state)
             if state.rule.slack > 0.0:
                 try begin_banded(state, scores)
             else:
@@ -122,7 +131,7 @@ module Readings:
 
         def begin_banded(state: mutable TermReader&, scores: view[f64]) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             state.bands <- |state|
-                weights: darray[f64] = shared(&state.rule, scores)
+                weights: darray[f64] = try shared(&state.rule, scores)
                 return if weights.count == 0
                 [try BandCursors::opened(ReadRows{weights: weights[:], alphabet: state.rule.order[:]}, state.rule.slack)]
             state.arities <- named(try BandCursors::result(&state.bands[0], 0))
@@ -136,6 +145,19 @@ module Readings:
             try AutomatonDecoder::check(rows, automaton)
             best: darray[i64] = get (try AutomatonDecoder::best(rows, automaton)) else return []
             best
+
+        # Decide the arities for these scores. Whether there are any.
+        def attended(state: mutable TermReader&, scores: view[f64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            if state.automata.count > 0:
+                state.arities <- try accepted(state, scores)
+            elif not kept(state, scores):
+                try begin(state, scores)
+            elif state.rule.slack > 0.0:
+                try followed_banded(state, scores)
+            else:
+                try followed(state, scores)
+            state.scores <- scores.clone()
+            state.arities.count > 0
 
         def kept(state: TermReader&, scores: view[f64]) -> bool:
             state.scores.count == scores.len and (state.cursors.count > 0 or state.bands.count > 0)
@@ -181,13 +203,8 @@ module Readings:
         # reads its best class alone.
         def read(state: mutable TermReader&, scores: view[f64], ranks: view[f64], classes: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Shape if classes.len == 0 or scores.len != classes.len * state.rule.class_arities.count or not ranked(ranks, scores)
-            if state.automata.count > 0:
-                state.arities <- try accepted(state, scores)
-            elif not kept(state, scores):
-                try begin(state, scores)
-            elif state.rule.slack > 0.0:
-                try followed_banded(state, scores)
-            else:
-                try followed(state, scores)
-            state.scores <- scores.clone()
+            # Scores that are refused may have changed some rows already.
+            _: bool = catch (attended(state, scores)):
+                found: found
+                error reason: try refused(state, reason)
             choose(&state.rule, ranks if ranks.len > 0 else scores, state.arities[:], classes)

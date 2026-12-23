@@ -14,7 +14,7 @@ import torch
 from nca.abi import Manifest
 from nca.ladder import Decision, Distribution, RankedReading
 from nca.prefix import CorrectionState, PrefixEvaluator, RankedVocabulary
-from nca.priors import ArityPrior, height_prior
+from nca.priors import ArityPrior, format_sequence_risk, height_prior
 
 pytestmark = pytest.mark.skipif(os.getenv("NCA_NATIVE") == "0", reason="native execution disabled")
 
@@ -111,4 +111,19 @@ def test_reads_and_accounts_as_the_evaluator_does(library: ctypes.CDLL, slack: f
         assert (found is None) == (expected is None)
         if found is not None and expected is not None:
             assert found == pytest.approx(list(expected.values()), rel=1e-12, abs=1e-14)
+    reading.close()
+
+
+def test_a_long_sequence_is_accounted_for_without_keeping_every_sum(library: ctypes.CDLL) -> None:
+    generator, length = np.random.default_rng(3), 3001
+    vocabulary = RankedVocabulary(SYMBOLS, (1, 0, 2, 0, 1))
+    # A chain of branches that each close at once: 2 0 2 0 ... 0.
+    arities = [2, 0] * (length // 2) + [0]
+    log_rows = np.log(generator.dirichlet(np.ones(3), size=length) * 0.01 + 0.99 * np.eye(3)[arities])
+    reading = Reading(library, vocabulary, 0.0, None)
+    for _ in range(2):
+        expected = format_sequence_risk(log_rows, vocabulary.order, arities)
+        shares = reading.account(log_rows, arities, np.zeros(length))
+        assert shares is not None and math.fsum(shares) == pytest.approx(expected, rel=1e-9)
+        log_rows[7] = np.log(generator.dirichlet(np.ones(3)))
     reading.close()

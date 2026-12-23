@@ -307,6 +307,13 @@ static void read_as_terms(void) {
         const int k = (int)(uniform() * LENGTH);
         for (int c = 0; c < CLASSES; c++) scores[k * CLASSES + c] = uniform() * uniform();
         gathered(scores, rows);
+        /* Scores that are refused leave nothing behind that a later reading could mistake for its own. */
+        if (step % 10 == 0) {
+            double broken[SCORES];
+            for (int place = 0; place < SCORES; place++) broken[place] = uniform();
+            broken[SCORES - 1] = NAN;
+            for (int which = 0; which < 3; which++) ANSWERS(MALFORMED, elisa_agent_reader_read(readers[which], ALL(broken), NULL, 0, ALL(classes)));
+        }
         for (int which = 0; which < 3; which++) {
             const struct truth truth = counted(rows, which == 1 ? is_low : is_term);
             best_classes(scores, truth.arities, wanted);

@@ -18,6 +18,9 @@ struct TermCorrection:
 
 module Corrections:
     private:
+        # The most bytes that the sums before every position may take. Longer sequences are summed whole each time.
+        const MostKept: i64 = 67108864
+
         def rows_of(state: TermCorrection&) -> ReadRows:
             ReadRows{weights: state.rows[:], alphabet: state.order[:]}
 
@@ -63,7 +66,7 @@ module Corrections:
                 return false if row.count == 0
                 rows.extend(row[:])
             state.rows <- rows
-            state.partitions <- [PartitionCursors::opened(PriorShapes::automaton(&state.automata[0]))] if state.automata.count > 0 else counted(state)
+            state.partitions <- counted(state) if state.automata.count == 0 else kept_sums(PriorShapes::automaton(&state.automata[0]), length_of(state))
             if state.slack > 0.0:
                 state.bands <- [try BandCursors::opened(rows_of(state), state.slack)]
             state.given <- given.clone()
@@ -73,7 +76,11 @@ module Corrections:
         def counted(state: TermCorrection&) -> darray[PartitionCursor] can[Memory.Allocate, Abort.Panic]:
             shape: OwnedAutomaton = PriorShapes::counter(length_of(state))
             return [] if not Readings::equal(shape.alphabet[:], state.order[:])
-            [PartitionCursors::opened(PriorShapes::automaton(&shape))]
+            kept_sums(PriorShapes::automaton(&shape), length_of(state))
+
+        def kept_sums(automaton: Automaton, length: i64) -> darray[PartitionCursor] can[Memory.Allocate, Abort.Panic]:
+            return [] if automaton.final.len.i64() > MostKept / 8 / (length + 1)
+            [PartitionCursors::opened(automaton)]
 
         def forget(state: mutable TermCorrection&) -> void can[Memory.Allocate, Abort.Panic]:
             state.given <- []
@@ -93,7 +100,7 @@ module Corrections:
 
         def summed(state: mutable TermCorrection&, arities: view[i64]) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             if state.partitions.count == 0:
-                try SequenceRisk::of_format(rows_of(state), arities)
+                try risk_among(rows_of(state), automaton_of(state), arities)
             else:
                 try PartitionCursors::risk(&state.partitions[0], state.rows[:], arities)
 
@@ -172,7 +179,11 @@ module Corrections:
             raise DecodingError.Shape if arities.len == 0 or shares.len != arities.len or given.len != arities.len * state.order.count
             raise DecodingError.Malformed if not LogWeights::valid(given)
             raise DecodingError.Rejected if any arity in arities where Readings::place_in(state.order[:], arity) < 0
-            risk: f64 = get (try renewed(state, given, arities)) else return lost(state)
+            risk: f64 = |state|
+                attended: f64? = catch (renewed(state, given, arities)):
+                    found: found
+                    error reason: try refused(state, reason)
+                get attended else return lost(state)
             divided: darray[f64] = RiskShares::covering(risk, state.priorities[:])
             Rows::copied(divided[:], shares)
             risk
@@ -191,6 +202,11 @@ module Corrections:
             risk
 
     private:
+        # Rows that are refused may have changed some of what was kept already.
+        def refused(state: mutable TermCorrection&, reason: DecodingError) -> f64? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            forget(state)
+            raise reason
+
         # No account, and nothing kept that the next one could build on.
         def lost(state: mutable TermCorrection&) -> f64? can[Memory.Allocate, Abort.Panic]:
             forget(state)
