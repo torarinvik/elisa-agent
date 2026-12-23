@@ -55,6 +55,16 @@ def retain_columns(kept: mutable KeptStore&, route: i64, inputs: view[u8], input
 def store_sizes(kept: KeptStore&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
     [kept.state.routes.places.count.i64() / 2, kept.state.cases.owners.count.i64(), kept.state.versions.ends.count.i64(), kept.state.versions.used - kept.state.versions.unused, kept.state.versions.room.count.i64()]
 
+def route_count(kept: KeptStore&) -> i64:
+    kept.state.routes.places.count.i64() / 2
+
+def case_count(kept: KeptStore&) -> i64:
+    kept.state.cases.owners.count.i64()
+
+def current_version(kept: KeptStore&, route: i64) -> i64 error[StoreError] can[Abort.Panic]:
+    raise StoreError.Unknown if not StoreParts::is_route(&kept.state, route)
+    kept.state.routes.places[2 * route]
+
 # A case's route, whether the baseline was right on it, what is known of the current version (0 nothing, 1 wrong, 2
 # right), and how the last candidate did.
 def case_standing(kept: KeptStore&, case: i64) -> darray[i64] error[StoreError] can[Memory.Allocate, Abort.Panic]:
@@ -74,12 +84,14 @@ def route_standing(kept: KeptStore&, route: i64) -> darray[i64] error[StoreError
     first: usize = 4 * route.usize()
     [kept.state.routes.places[2 * route], kept.state.routes.places[2 * route + 1], kept.state.routes.tallies[first], kept.state.routes.tallies[first + 1], kept.state.routes.tallies[first + 2], kept.state.routes.tallies[first + 3]]
 
-# One row for each proposal, every route's candidate or -1. ENDS says where each proposal's routes end.
-def encode_proposals(kept: KeptStore&, ends: view[i64], routes: view[i64], versions: view[i64]) -> darray[i64] error[StoreError] can[Memory.Allocate, Abort.Panic]:
-    raise StoreError.Shape if versions.len != routes.len
-    raise StoreError.Unknown if (any route in routes where not StoreParts::is_route(&kept.state, route)) or (any version in versions where not StoreParts::is_version(&kept.state, version))
+# Write one row for each proposal, every route's candidate or -1. ENDS says where each proposal's routes end.
+def encode_proposals(kept: KeptStore&, ends: view[i64], routes: view[i64], versions: view[i64], rows: mutable view[i64]) -> void error[StoreError] can[Abort.Panic]:
     width: usize = kept.state.routes.places.count / 2
-    for proposal, stop in ends.enumerate() |rows: darray[i64] = [-1 for _ in 0..<width * ends.len], first: usize = 0| -> rows:
+    raise StoreError.Shape if versions.len != routes.len or rows.len != width * ends.len
+    raise StoreError.Unknown if (any route in routes where not StoreParts::is_route(&kept.state, route)) or (any version in versions where not StoreParts::is_version(&kept.state, version))
+    for place in 0..<rows.len |rows|:
+        rows[place] <- -1
+    for proposal, stop in ends.enumerate() |rows, first: usize = 0|:
         raise StoreError.Shape if stop < first.i64() or stop > routes.len.i64()
         for place in first..<stop.usize() |rows|:
             rows[width * proposal + routes[place].usize()] <- versions[place]
@@ -180,6 +192,9 @@ export pymodule replaying:
     fn pack_retained
     fn retain_columns
     fn store_sizes
+    fn route_count
+    fn case_count
+    fn current_version
     fn case_standing
     fn case_bytes
     fn route_standing

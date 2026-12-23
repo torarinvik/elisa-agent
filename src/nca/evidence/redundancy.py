@@ -23,24 +23,18 @@ from fractions import Fraction
 import math
 from typing import Any
 
+from nca import native
 from nca.abi import Message, Module, TypeId
-from nca.cache import value_digest
+from nca.evidence.alternatives import numbered
 from nca.evidence.reference import kernel, upper_float
-from nca.planner import Apply, Map, Plan, plan
+from nca.planner import Plan, plan
 from nca.runtime import BudgetExceeded, Resolver, UnresolvedRequest, execute
+from nca.runtime.columns import columns_of
 from nca.workspace import Workspace
 
 
 def _never(module: Module) -> bool:
     return False
-
-
-def _experts(node: Plan) -> list[Module]:
-    if isinstance(node, Apply):
-        return [node.module, *(m for arg in (*node.args, *node.slots) for m in _experts(arg))]
-    if isinstance(node, Map):
-        return [*_experts(node.body), *_experts(node.source)]
-    return []
 
 
 def disjoint_routes(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
@@ -55,7 +49,7 @@ def disjoint_routes(modules: Sequence[Module], available: Sequence[TypeId], goal
         if route is None:
             break
         routes.append(route)
-        used = {id(m) for m in _experts(route) if not shared(m)}
+        used = {id(m) for m in columns_of(route).modules if not shared(m)}
         if not used:
             break
         remaining = [m for m in remaining if id(m) not in used]
@@ -82,22 +76,15 @@ def vote(routes: Sequence[Plan], inputs: Mapping[TypeId, Message] | Sequence[Mes
     Abstentions remain in the denominator. Values without a canonical digest
     are compared by equality.
     """
-    tallies: list[tuple[Any, str | None, int]] = []
+    values: list[Any] = []
     for route in routes:
         try:
-            value = execute(route, inputs, Workspace(), budget, resolver).payload
+            values.append(execute(route, inputs, Workspace(), budget, resolver).payload)
         except (BudgetExceeded, UnresolvedRequest):
             continue
-        digest = value_digest(value)
-        for position, (seen, key, votes) in enumerate(tallies):
-            if (key == digest) if digest is not None and key is not None else seen == value:
-                tallies[position] = (seen, key, votes + 1)
-                break
-        else:
-            tallies.append((value, digest, 1))
-    best = max(tallies, key=lambda entry: entry[2], default=(None, None, 0))
-    winner = 2 * best[2] > len(routes)
-    return Vote(best[0] if winner else None, best[2] if winner else 0, len(routes))
+    distinct, numbers = numbered(values)
+    answer, agreeing = native.required("judging").majority_answer(numbers, len(routes))
+    return Vote(None if answer < 0 else distinct[answer], agreeing, len(routes))
 
 
 def vote_risk(risks: Sequence[float]) -> float:

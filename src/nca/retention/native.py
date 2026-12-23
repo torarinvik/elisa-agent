@@ -156,12 +156,12 @@ class NativeReplay:
         self._recorded: Recorded | None = None
 
     def __len__(self) -> int:
-        return self._kernel.store_sizes(self._store)[0]
+        return self._kernel.route_count(self._store)
 
     @property
     def cases(self) -> int:
         """How many cases are retained."""
-        return self._kernel.store_sizes(self._store)[1]
+        return self._kernel.case_count(self._store)
 
     def library(self, path: Path) -> int:
         """The index of a native library, registered once; versions and judges name libraries by it."""
@@ -296,10 +296,12 @@ class NativeReplay:
             routes.extend(candidates)
             versions.extend(candidates.values())
             ends.append(len(routes))
+        rows = array("q", [0]) * (len(self) * len(proposals))
         try:
-            return self._kernel.encode_proposals(self._store, ends, routes, versions)
+            self._kernel.encode_proposals(self._store, ends, routes, versions, rows)
         except self._kernel.StoreError as error:
             raise IndexError("a candidate names no route or no library") from error
+        return rows
 
     def gate(self, candidates: Mapping[int, int], *, max_losses: int = 0, install: bool = False) -> ReplayVerdict:
         """Replay a proposal giving routes candidate versions, by library index; installed if accepted and asked."""
@@ -369,11 +371,16 @@ class NativeReplay:
         recorded = self._recorded = self.record(chosen, route=route, into=self._recorded)
         fitted = distill(recorded)
         candidate = self.library(fitted) if isinstance(fitted, Path) else fitted
-        if not self._is_library(candidate):
+        if sampler is None and type(candidate) is int:
+            try:
+                return self._consolidated(len(chosen), self._kernel.consolidate_version(
+                    self._store, route, candidate, _losses(max_losses)))
+            except self._kernel.EpisodeError as error:
+                if error.variant != "InvalidContract":
+                    raise
+                raise IndexError("the fitter named no registered library") from error
+        if sampler is None or not self._is_library(candidate):
             raise IndexError("the fitter named no registered library")
-        if sampler is None:
-            return self._consolidated(len(chosen), self._kernel.consolidate_version(
-                self._store, route, candidate, _losses(max_losses)))
         verdict, retired = sampler.decide({route: candidate}), ()
         if verdict.accepted:
             replaced = self.install(route, candidate)
@@ -458,7 +465,10 @@ class NativeReplay:
 
     def current(self, route: int) -> int:
         """The library of a route's current version."""
-        return self._route_standing(route)[0]
+        try:
+            return self._kernel.current_version(self._store, route)
+        except self._kernel.StoreError as error:
+            raise IndexError("no route has this index") from error
 
     def _route_standing(self, route: int) -> Sequence[int]:
         try:

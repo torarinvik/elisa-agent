@@ -10,14 +10,15 @@ place of the route's charge ``c``; ``verifier_rates`` estimates ``m`` and
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Sequence
 from typing import Any
 
 from nca.abi import Module, TypeId
-from nca.evidence.alternatives import Choice
+from nca.evidence.alternatives import Choice, _charge
 from nca.cache import ResultCache
 from nca.compile import compile_route
-from nca.native import load
+from nca.native import load, required
 from nca.planner import Plan
 from nca.router import outcome_flags
 from nca.runtime import RiskLedger
@@ -66,12 +67,7 @@ def answer_verified(plan: Plan, available: Sequence[TypeId], rows: Sequence[tupl
     ledger counts as charge 1."""
     ledgers = [RiskLedger() if exact is None else RiskLedger(exact) for _ in rows]
     answers = compile_route(plan, available)(rows, cache=cache, ledgers=ledgers)
-    choices = []
-    for row, answer, ledger in zip(rows, answers, ledgers, strict=True):
-        if not verify(*row, answer):
-            choices.append(Choice(None, 1.0, 1))
-            continue
-        charge = min(1.0, ledger.charge) if ledger.certified else 1.0
-        bound = verified_bound(charge, miss, false_reject)
-        choices.append(Choice(answer if bound <= delta else None, bound, 1))
-    return choices
+    accepted = bytes(bool(verify(*row, answer)) for row, answer in zip(rows, answers, strict=True))
+    chosen = required("judging").verified_answers(accepted, array("d", map(_charge, ledgers)), miss, false_reject, delta)
+    return [Choice(None if place < 0 else answers[place], bound, 1)
+            for place, bound in zip(chosen["answers"], chosen["bounds"], strict=True)]

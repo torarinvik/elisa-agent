@@ -54,10 +54,11 @@ module EvidenceDecisions:
             return 1.0 if count == 0 or reported >= count.f64()
             reported / count.f64()
 
+    public:
+        # An upper bound on a rate of failures, wrong with at most this chance.
         def failure_rate(failures: u64, cases: u64, level: f64) -> f64:
             1.0 if failures >= cases else clopper_upper(failures.i64(), cases.i64(), level)
 
-    public:
         # Whether paired outcomes favour the candidate at this level.
         def sign_test(current: view[u8], candidate: view[u8], level: f64) -> (counts: PairedCounts, test: SignTest) error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
             raise EvidenceError.Shape if current.len != candidate.len

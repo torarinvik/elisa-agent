@@ -19,8 +19,6 @@ probability of a wrong answer (§31).
 
 from __future__ import annotations
 
-import os
-import warnings
 from array import array
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -35,9 +33,9 @@ from nca.objects import Attestation, Ref, Store
 from nca.packages import Export, Requirement, Upcast, charge
 from nca.optimize import slot_calls
 from nca.planner import Apply, Given, Map, Plan, output_type
-from nca.router import outcome_flags, sign_test
+from nca.router import outcome_flags
 from nca.runtime import Invocation, Resolver, RiskLedger, execute
-from nca.stats import clopper_pearson_upper, family_audit_alpha, poisson_binomial_upper_bound
+from nca.stats import clopper_pearson_upper, poisson_binomial_upper_bound
 from nca.workspace import Workspace
 from nca.evidence.risk import RiskProgram as RiskProgram, audit_levels
 from nca.evidence.attestations import (
@@ -78,54 +76,24 @@ def promote(modules: Sequence[Module], store: Store, bench: Ref, issuers: Issuer
     challenger the evidence supports, and the promotions made. Experts
     without an identity or without a trusted evaluation on ``bench`` are
     neither tested nor tested against."""
-    library = list(modules)
-    promotions: list[Promotion] = []
-    decided = set()
-    for i, incumbent in enumerate(library):
-        contract = incumbent.manifest.contract
-        if contract in decided:
-            continue
-        decided.add(contract)
-        base = _outcomes(incumbent, store, bench, issuers)
-        if base is None:
-            continue
-        challengers = [(j, m, found) for j, m in enumerate(library[i + 1:], i + 1)
-                       if m.manifest.contract == contract
-                       and (found := _outcomes(m, store, bench, issuers)) is not None]
-        if any(len(found) != len(base) for _, _, found in challengers):
-            raise ValueError(f"evaluations on {bench} have different lengths")
-        if not challengers:
-            continue
-        best = _supported(base, [found for _, _, found in challengers], alpha)
-        if best is None:
-            continue
-        chosen, p_value, level = best
-        j, challenger, found = challengers[chosen]
-        promotions.append(_promotion(incumbent, challenger, base, found, p_value, level))
-        library[i], library[j] = library[j], library[i]
-    return library, promotions
-
-
-def _supported(base: Sequence[bool], challengers: Sequence[Sequence[bool]],
-               alpha: float) -> tuple[int, float, float] | None:
-    """The best supported challenger's place, p-value and level, if any is supported."""
-    level = family_audit_alpha(alpha, len(challengers))
-    if _STATS is not None and base and alpha >= 1e-280:
-        best = _STATS.evidence_promotion(
-            outcome_flags(base), b"".join(map(outcome_flags, challengers)), alpha)
-        return None if best["challenger"] < 0 else (best["challenger"], best["chance"], best["level"])
-    tests = [sign_test(base, found, level) for found in challengers]
-    supported = [(p_value, place) for place, (accepted, p_value) in enumerate(tests) if accepted]
-    if not supported:
-        return None
-    p_value, place = min(supported)
-    return place, p_value, level
-
-
-def _promotion(incumbent: Module, challenger: Module, base: Sequence[bool],
-               found: Sequence[bool], p_value: float, level: float) -> Promotion:
-    return Promotion(incumbent, challenger, sum(c and not o for o, c in zip(base, found)),
-                     sum(o and not c for o, c in zip(base, found)), p_value, level)
+    library, numbers = list(modules), {}
+    contracts = array("q", (numbers.setdefault(module.manifest.contract, len(numbers)) for module in library))
+    evaluated = [_outcomes(module, store, bench, issuers) for module in library]
+    starts, lengths, flags = array("q"), array("q"), bytearray()
+    for found in evaluated:
+        starts.append(-1 if found is None else len(flags))
+        lengths.append(0 if found is None else len(found))
+        flags += b"" if found is None else outcome_flags(found)
+    kernel = native.required("judging")
+    try:
+        exchanged = kernel.exchange_experts(contracts, starts, lengths, flags, alpha)
+    except kernel.EvidenceError as error:
+        raise ValueError(f"evaluations on {bench} have different lengths" if error.variant == "Shape" else
+                         "requires 1e-280 <= alpha < 1") from error
+    made, chances = exchanged["made"], exchanged["chances"]
+    promotions = [Promotion(library[made[at]], library[made[at + 1]], made[at + 2], made[at + 3], *chances[at // 2:at // 2 + 2])
+                  for at in range(0, len(made), 4)]
+    return [library[place] for place in exchanged["order"]], promotions
 
 
 def _outcomes(module: Module, store: Store, bench: Ref,
@@ -271,29 +239,6 @@ def rates(bounds: Mapping[str, float], length: int = 1) -> Callable[[Module], fl
     return rate
 
 
-def _identities(plan: Plan) -> list[str]:
-    """The identities of the experts ``plan`` may invoke, inside exports too."""
-    found: list[str] = []
-
-    def visit(node: Plan) -> None:
-        if isinstance(node, Map):
-            visit(node.source)
-            visit(node.body)
-        elif isinstance(node, Apply):
-            module = node.module
-            if isinstance(module, Export):
-                visit(module.route)
-            elif not isinstance(module, (Upcast, Requirement)):
-                identity = getattr(module, "identity", None)
-                if identity is not None and identity not in found:
-                    found.append(identity)
-            for child in (*node.args, *node.slots):
-                visit(child)
-
-    visit(plan)
-    return found
-
-
 def route_bound(plan: Plan, store: Store, benches: Mapping[str, Ref], issuers: Issuers,
                 beta: float, length: int = 1) -> float | None:
     """A bound on ``plan``'s error holding with probability at least
@@ -303,30 +248,17 @@ def route_bound(plan: Plan, store: Store, benches: Mapping[str, Ref], issuers: I
     expert's rate bound comes from its trusted evaluation on
     ``benches[identity]``, its in-situ benchmark. ``None`` if an expert
     lacks one."""
-    program = None
-    if type(length) is int and 0 <= length < 2**63 and native.load("planning") is not None:
-        program = RiskProgram([plan])
-        identities = program.identities
-    else:
-        if os.getenv("NCA_NATIVE") != "0":
-            warnings.warn("route_bound is using Python charges for an unsupported length "
-                          "or missing planning extension", RuntimeWarning, stacklevel=2)
-        identities = tuple(_identities(plan))
-    audited = [i for i in identities if not _attested_exact(store, i, issuers)]
-    counts: dict[str, float] = {}
-    if program is not None and audited:
-        weights = dict(zip(identities, program.counts(length), strict=True))
-        counts = {i: weights[i] for i in audited}
-        if any(c < 0. for c in counts.values()):
-            return None
-    elif program is None:
-        for identity in audited:
-            count = route_risk(plan, lambda m: float(getattr(m, "identity", None) == identity), length)
-            if count is None:
-                return None
-            counts[identity] = count
+    if type(length) is not int or not 0 <= length < 2**63:
+        raise ValueError("a sequence's length is a nonnegative signed 64-bit integer")
+    program = RiskProgram([plan])
+    identities = program.identities
+    audited = [identity for identity in identities if not _attested_exact(store, identity, issuers)]
+    weights = dict(zip(identities, program.counts(length), strict=True)) if audited else {}
+    counts = {identity: weights[identity] for identity in audited}
+    if any(count < 0. for count in counts.values()):
+        return None
     levels = audit_levels(beta, tuple(counts.values()))
-    bounds = {i: 0.0 for i in identities if i not in counts}
+    bounds = {identity: 0.0 for identity in identities if identity not in counts}
     for identity, level in zip(counts, levels, strict=True):
         if not level:  # Never invoked: its rate is never charged.
             bounds[identity] = 0.0
@@ -336,8 +268,6 @@ def route_bound(plan: Plan, store: Store, benches: Mapping[str, Ref], issuers: I
         if bound is None:
             return None
         bounds[identity] = bound
-    if program is None:
-        return route_risk(plan, rates(bounds, length), length)
     charge = program.evaluate([length], program.pack(bounds))[0]
     return None if charge < 0. else charge
 
@@ -377,12 +307,19 @@ def refine_within(plan: Plan, inputs: Sequence[Message], delta: float,
         executions += 1
         if not ledger.certified or ledger.charge <= delta:
             return answer, ledger, executions
-        for module, values, _ in sorted(ledger.entries, key=lambda e: -e[2]):
+        for module, values in _most_charged(ledger):
             climb = getattr(module, "refine", None)
             if climb is not None and climb(*values):
                 break
         else:
             return None, ledger, executions
+
+
+def _most_charged(ledger: RiskLedger) -> list[tuple[Module, tuple[Any, ...]]]:
+    """The charged invocations' experts and inputs, those with the greatest reports first."""
+    entries = ledger.entries
+    order = native.required("judging").greatest_first(array("d", (report for _, _, report in entries)))
+    return [entries[place][:2] for place in order]
 
 
 def refine_batch(plan: Plan, available: Sequence[TypeId], rows: Sequence[tuple[Any, ...]],
@@ -413,7 +350,7 @@ def refine_batch(plan: Plan, available: Sequence[TypeId], rows: Sequence[tuple[A
             if ledger.charge <= delta:
                 answers[j] = output
                 continue
-            for module, values, _ in sorted(ledger.entries, key=lambda e: -e[2]):
+            for module, values in _most_charged(ledger):
                 climb = getattr(module, "refine", None)
                 if climb is None:
                     continue
@@ -489,11 +426,18 @@ def recalibrate(rung: Any, values: Sequence[Any], labels: Sequence[int], subject
 def hotspots(ledgers: Sequence[RiskLedger]) -> list[tuple[Module, float]]:
     """Each charged expert with its total report over ``ledgers``, largest
     first: where a better expert lowers the route's risk most (§36.1)."""
-    totals: dict[int, list[Any]] = {}
+    numbers: dict[int, int] = {}
+    experts: list[Module] = []
+    charged, reports = array("q"), array("d")
     for ledger in ledgers:
         for module, _, report in ledger.entries:
-            totals.setdefault(id(module), [module, 0.0])[1] += report
-    return sorted(((m, t) for m, t in totals.values()), key=lambda entry: -entry[1])
+            number = numbers.setdefault(id(module), len(experts))
+            if number == len(experts):
+                experts.append(module)
+            charged.append(number)
+            reports.append(report)
+    found = native.required("judging").charged_most(charged, reports)
+    return [(experts[number], total) for number, total in zip(found["experts"], found["totals"])]
 
 
 @dataclass(frozen=True)
@@ -523,8 +467,11 @@ def acquire(incumbent: Module, train: Callable[[Sequence[Any], Sequence[Any]], M
     held = list(zip(values[half:], labels[half:], strict=True))
     base = tuple(correct(invoke_scoped(incumbent, v), y) for v, y in held)
     found = tuple(correct(invoke_scoped(challenger, v), y) for v, y in held)
-    accepted, p_value = sign_test(base, found, alpha)
-    promotion = _promotion(incumbent, challenger, base, found, p_value, alpha) if accepted else None
+    if not 0 < alpha < 1:
+        raise ValueError("requires 0 < alpha < 1")
+    test = native.required("stats").evidence_sign_test(outcome_flags(base), outcome_flags(found), alpha)
+    promotion = (Promotion(incumbent, challenger, test["wins"], test["losses"], test["chance"], alpha)
+                 if test["accepted"] else None)
     return Acquisition(challenger, base, found, promotion)
 
 
@@ -537,9 +484,11 @@ def sample_invocations(ledgers: Sequence[RiskLedger], rate: float, seed: int = 0
 
     if not 0.0 <= rate <= 1.0:
         raise ValueError("the sampling rate must be a probability")
-    coins = random.Random(seed)
-    return [invocation for ledger in ledgers for invocation in ledger.invocations
-            if (select is None or select(invocation.expert)) and coins.random() < rate]
+    chosen = [invocation for ledger in ledgers for invocation in ledger.invocations
+              if select is None or select(invocation.expert)]
+    state = array("I", random.Random(seed).getstate()[1])
+    kept = native.required("judging").sampled_places(state, rate, len(chosen))
+    return [invocation for invocation, keep in zip(chosen, kept, strict=True) if keep]
 
 
 def audit_invocations(invocations: Sequence[Invocation], labels: Sequence[Any],
