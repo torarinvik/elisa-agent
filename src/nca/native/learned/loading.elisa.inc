@@ -1,10 +1,10 @@
 """
 Loads learned experts from the objects of a store (THEORY §36.11, §36.16, §36.34).
 
-An object says how an expert is made, and that is all that is taken from it. What the expert may do and costs follows from the
-experts that it is made of, whatever its manifest says.
+An object says how an expert is made. What the expert takes, gives, costs and may do follows from the experts that it is made of,
+and an object whose manifest says something else is refused.
 """
-include "./spellings.elisa.inc"
+include "./deriving.elisa.inc"
 
 struct LoadedExperts:
     # The expert of each object that was loaded, by its number in the store.
@@ -12,36 +12,6 @@ struct LoadedExperts:
 
 module LearnedLoading:
     private:
-        const enum LearnedEntry of i8:
-            Decoder = 0
-            Composition = 1
-            Joint = 2
-            Correction = 3
-            Regional = 4
-            Policy = 5
-            Tree = 6
-            Partition = 7
-            Regions = 8
-            Projection = 9
-            Polynomial = 10
-            Prototypes = 11
-
-        # What an entry makes, or null for one that makes no learned expert.
-        def entry_of(name: sview) -> LearnedEntry?:
-            return LearnedEntry.Decoder if name == "nca/decoder@1"
-            return LearnedEntry.Composition if name == "nca/composition@1"
-            return LearnedEntry.Joint if name == "nca/joint@1"
-            return LearnedEntry.Correction if name == "nca/correction@1"
-            return LearnedEntry.Regional if name == "nca/regional@1"
-            return LearnedEntry.Policy if name == "nca/regional-policy@1"
-            return LearnedEntry.Tree if name == "nca/tree@1"
-            return LearnedEntry.Partition if name == "nca/partition@1"
-            return LearnedEntry.Regions if name == "nca/regions@1"
-            return LearnedEntry.Projection if name == "nca/projection@1"
-            return LearnedEntry.Polynomial if name == "nca/polynomial@1"
-            return LearnedEntry.Prototypes if name == "nca/prototypes@1"
-            null
-
         def keyed(value: CanonicalValue) -> ValueKey error[LearnedObjectError] can[LearnedLoader]:
             get LearnedLoader.keyed(value) else raise LearnedObjectError.Value
 
@@ -116,8 +86,9 @@ module LearnedLoading:
         def encoding(entry: LearnedEntry, arguments: CanonicalValue&) -> LearnedWork error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             match entry:
                 LearnedEntry.Partition:
-                    boundary: CanonicalValue = try Spellings::field(arguments, "boundary")
-                    cuts: darray[f64] = [try Spellings::number(&boundary)]
+                    cuts: darray[f64] =
+                        boundary: CanonicalValue = try Spellings::field(arguments, "boundary")
+                        [try Spellings::number(&boundary)]
                     LearnedWork.Cuts(cuts)
                 LearnedEntry.Regions: LearnedWork.Cuts(try reals(arguments, "boundaries"))
                 LearnedEntry.Projection: LearnedWork.Projection(try reals(arguments, "direction"))
@@ -147,34 +118,53 @@ module LearnedLoading:
                 characters: darray[u8] = try Spellings::characters(&reference)
                 objects.push(get PackageStores::find(store, characters[:].sview()) else raise LearnedObjectError.Malformed)
 
-        def load_learned(loaded: mutable LoadedExperts&, learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, value: CanonicalValue&, entry: LearnedEntry) -> ExpertNumber error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
+        def load_learned(loaded: mutable LoadedExperts&, learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, object: usize, value: CanonicalValue&, entry: LearnedEntry) -> ExpertNumber error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
             arguments: CanonicalValue = try Spellings::field(value, "arguments")
-            parts: darray[ExpertNumber] =
-                for object in try dependencies(store, value) |parts: darray[ExpertNumber] = [], loaded, learned, catalog| -> parts:
-                    parts.push(try load(loaded, learned, catalog, store, object))
-            try only_experts(&arguments, parts.count)
-            catch LearnedExperts::add(learned, catalog, try made(entry, &arguments, parts[:]), Price.Parts):
-                expert: expert
+            expert: Learned = |loaded, learned, catalog|
+                objects: darray[usize] = try dependencies(store, value)
+                try only_experts(&arguments, objects.count)
+                parts: darray[ExpertNumber] =
+                    for part in objects |parts: darray[ExpertNumber] = [], loaded, learned, catalog| -> parts:
+                        parts.push(try load(loaded, learned, catalog, store, part))
+                expert: Learned = try made(entry, &arguments, parts[:])
+                try following(store, object, value, entry, &arguments, objects[:], expert)
+            cost: f64 =
+                manifest: CanonicalValue = try Spellings::field(value, "manifest")
+                try Declarations::cost(&manifest)
+            catch LearnedExperts::add(learned, catalog, expert, Price.Whole(cost)):
+                number: number
                 error reason: raise LearnedObjectError.Learned(reason)
+
+        # The expert, if the manifest of its object says what follows from the experts that it is made of.
+        def following(store: PackageStore&, object: usize, value: CanonicalValue&, entry: LearnedEntry, arguments: CanonicalValue&, parts: view[usize], expert: Learned) -> Learned error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            manifests: darray[CanonicalValue] = [try manifest_of(store, part) for part in parts]
+            raise LearnedObjectError.Declared(object) if not (try DerivedManifests::agrees(value, entry, arguments, manifests[:], expert))
+            expert
+
+        def manifest_of(store: PackageStore&, object: usize) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            value: CanonicalValue = CanonicalValue{spelling: PackageStores::encoding(store, object).clone()}
+            try Spellings::field(&value, "manifest")
 
     public:
         def nothing_loaded() -> LoadedExperts can[Memory.Allocate]:
             LoadedExperts{experts: NumberMaps::empty()}
 
         # Adds the expert that an object is, with all that it is made of, each once. Those that `loaded` knows are not added
-        # again. An error leaves the parts there that were added before.
+        # again. A run of it is one call at the cost that it declares, whatever happens inside. An error leaves the parts there
+        # that were added before.
         def load(loaded: mutable LoadedExperts&, learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, object: usize) -> ExpertNumber error[LearnedObjectError] can[LearnedLoader, Abort.Panic, Memory.Allocate]:
             raise LearnedObjectError.Unknown(object) if object >= PackageStores::count(store)
-            known: i64 = NumberMaps::found(&loaded.experts, object.i64(), -1)
-            return ExpertNumber{number: known} if known >= 0
-            value: CanonicalValue = CanonicalValue{spelling: PackageStores::encoding(store, object).clone()}
-            name: darray[u8] =
-                entry: CanonicalValue = get CanonicalValues::field(&value, "entry") else raise LearnedObjectError.Unknown(object)
-                try Spellings::characters(&entry)
-            expert: ExpertNumber = |loaded, learned, catalog|
-                if entry_of(name[:].sview()) is entry:
-                    try load_learned(loaded, learned, catalog, store, &value, entry)
-                else:
-                    get LearnedLoader.installed(object) else raise LearnedObjectError.Unknown(object)
-            NumberMaps::put(&loaded.experts, object.i64(), expert.number)
-            expert
+            if LearnedExperts::noted(&loaded.experts, object.i64()) is known:
+                ExpertNumber{number: known}
+            else:
+                value: CanonicalValue = CanonicalValue{spelling: PackageStores::encoding(store, object).clone()}
+                name: darray[u8] =
+                    entry: CanonicalValue = get CanonicalValues::field(&value, "entry") else raise LearnedObjectError.Unknown(object)
+                    try Spellings::characters(&entry)
+                expert: ExpertNumber = |loaded, learned, catalog|
+                    if LearnedEntries::of(name[:].sview()) is entry:
+                        try load_learned(loaded, learned, catalog, store, object, &value, entry)
+                    else:
+                        get LearnedLoader.installed(object) else raise LearnedObjectError.Unknown(object)
+                NumberMaps::put(&loaded.experts, object.i64(), expert.number)
+                expert

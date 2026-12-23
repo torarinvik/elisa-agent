@@ -4,6 +4,7 @@ import ctypes
 import os
 import random
 from collections.abc import Callable, Hashable, Sequence
+from dataclasses import replace
 from itertools import accumulate
 from pathlib import Path
 from typing import Any, TypeVar
@@ -11,7 +12,7 @@ from typing import Any, TypeVar
 import pytest
 
 from nca import native
-from nca.abi import Contract, Manifest, Module
+from nca.abi import Calls, Contract, Manifest, Module
 from nca.learning.discovery import Corrected, Decoded, Decoder, FeatureTree, JointFeature, TreeStateEncoder, _Decision, combined
 from nca.learning.numeric import RegionsEncoder
 from nca.learning.polynomial import PolynomialEncoder
@@ -19,7 +20,7 @@ from nca.learning.projections import ProjectionEncoder, PrototypeEncoder
 from nca.learning.regional import RegionalPolicy
 from nca.learning.retention.acquisition_objects import store_acquired_model, store_acquired_models
 from nca.learning.retention.tree_objects import tree_object
-from nca.objects import Constructor, Primitive, Ref, Store, canonical, contract_data, digest
+from nca.objects import Constructor, Primitive, Ref, Store, canonical, contract_data, digest, manifest_data
 from nca.packages import install
 from nca.value_codec import encode_value
 
@@ -201,12 +202,17 @@ class Graph:
         nodes, targets = [_Decision(self.label(width), ())], []
         for node in nodes:
             targets.append([])
-            if len(nodes) < 8 and self.random.random() < 0.8:
+            # A tree declares the effects of the features that it asks, and no store takes one that holds others with effects.
+            if len(nodes) < 8 and (self.random.random() < 0.8 or node is nodes[0] and features[0].manifest.effects != frozenset()):
                 node.feature = self.random.randrange(len(features))
                 for key in self.keys(features[node.feature]):
                     node.children[key] = _Decision(self.label(width), ())
                     targets[-1].append((key, len(nodes)))
                     nodes.append(node.children[key])
+        asked = sorted({node.feature for node in nodes if node.feature is not None}) or [0]
+        places, features = [places[place] for place in asked], [features[place] for place in asked]
+        for node in nodes:
+            node.feature = None if node.feature is None else asked.index(node.feature)
         self.learned.numbers += [5, len(places), *places, len(nodes)]
         for code, (node, children) in enumerate(zip(nodes, targets, strict=True)):
             self.learned.numbers += [-1 if node.feature is None else node.feature, int(coded)]
@@ -219,8 +225,8 @@ class Graph:
                 for key, target in children:
                     self.learned.key(key)
                     self.learned.numbers.append(target)
-        manifests = [feature.manifest for feature in features]
-        manifest = Manifest("learned-feature-tree", "1", Contract(("x",) * self.arity, f"v{width}"), **combined(manifests)
+        manifests = [feature.manifest for feature in features if nodes[0].feature is not None]
+        manifest = Manifest("learned-feature-tree", "1", Contract(("x",) * self.arity, f"v{width}"), **combined(manifests, slots=0)
                             | {"cost": self.overhead + dearest(features, nodes[0]), "expected_calls": None})
         tree = FeatureTree(features, nodes[0], manifest)
         if not coded:
@@ -280,14 +286,14 @@ def answering(tmp_path_factory: pytest.TempPathFactory) -> Any:
 
 
 def told(answering: Any, graph: Graph, references: Sequence[bytes] = (), source: Path | None = None,
-         target: Path | None = None) -> tuple[list[list[float]], int]:
-    """What the Elisa program says of each case, and how often it asked the host's experts."""
+         target: Path | None = None, loaded: Ref | None = None) -> tuple[list[list[float]], int] | int:
+    """What the Elisa program says of each case, and how often it asked the host's experts, or the number of its refusal."""
     learned = graph.experts[graph.count:]
     numbers = [graph.count, len(learned), len(graph.rows), graph.arity, *graph.hosted.numbers, *graph.learned.numbers]
     reals = [*(number for row in graph.rows for number in row), *graph.hosted.reals, *graph.learned.reals]
     declared = [canonical(said) for expert, overhead in zip(learned, graph.overheads, strict=True)
                 for said in (contract_data(expert.manifest.contract), overhead)]
-    texts = [*(references or [b""] * graph.count), *declared, *graph.learned.texts]
+    texts = [*(references or [b""] * graph.count), *declared, *graph.learned.texts, *([] if loaded is None else [loaded.encode()])]
     folders = [b"" if folder is None else str(folder).encode() for folder in (source, target)]
     answers, lengths, calls = (ctypes.c_double * 100000)(), (ctypes.c_int64 * len(graph.rows))(), ctypes.c_int64()
     size, ends = ctypes.c_size_t, list(accumulate(map(len, texts)))
@@ -296,7 +302,10 @@ def told(answering: Any, graph: Graph, references: Sequence[bytes] = (), source:
                          size(len(reals)), b"".join(texts), size(ends[-1]), (ctypes.c_int64 * len(ends))(*ends), size(len(ends)),
                          folders[0], size(len(folders[0])), folders[1], size(len(folders[1])),
                          answers, size(len(answers)), lengths, size(len(lengths)), ctypes.byref(calls))
+    if answered < 0:
+        return int(answered)
     assert answered == len(graph.rows)
+    assert not folders[0] or answers[len(answers) - 1] == graph.experts[-1].manifest.cost
     said, first = [], 0
     for length in lengths:
         said.append(answers[first:first + length])
@@ -344,3 +353,39 @@ def test_keeps_the_objects_that_python_keeps_and_loads_them(answering: Any, kind
         # Python's store also has experts that the last one is not made of.
         assert elisa.items() <= python.items(), seed
         assert any(reference.removeprefix("sha256:") in name for name in elisa), seed
+
+
+def altered(manifest: Manifest, tree: bool) -> list[Manifest]:
+    """Manifests that say something else than this one. What a tree costs besides its features is said nowhere else, so
+    only a cost below its dearest way is wrong."""
+    contract, effects = manifest.contract, manifest.effects
+    others = [replace(manifest, contract=replace(contract, inputs=(*contract.inputs, "x"))),
+              replace(manifest, calls=(Calls(3, 5),) if manifest.calls != (Calls(3, 5),) else ()),
+              replace(manifest, effects=None if effects is not None else frozenset()),
+              replace(manifest, effects=frozenset({"altered"}) | (effects or frozenset()))]
+    if tree:
+        return others + ([replace(manifest, cost=0.5)] if manifest.cost > 1.0 else [])
+    return [*others, replace(manifest, contract=replace(contract, output="other")), replace(manifest, cost=manifest.cost + 0.25)]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_refuses_an_object_whose_manifest_does_not_follow_from_its_parts(answering: Any, kind: str, tmp_path: Path) -> None:
+    refused = 0
+    for seed in range(6):
+        graph = grown(KeptGraph, kind, seed)
+        reference, _ = store_acquired_model(graph.store, graph.experts[-1], graph.bound, size=lambda expert: 8)
+        kept = graph.store.get(reference)
+        assert isinstance(kept, Primitive)
+        references = [graph.references[id(expert)].encode() for expert in graph.experts[:graph.count]]
+        graph.store.save(tmp_path / f"{seed}")
+        assert told(answering, graph, references, tmp_path / f"{seed}", loaded=reference) == expected(graph), seed
+        for number, manifest in enumerate(altered(kept.manifest, kind == "tree")):
+            arguments = kept.arguments | ({"manifest": manifest_data(manifest)} if "manifest" in kept.arguments else {})
+            try:
+                other = graph.store.put(replace(kept, manifest=manifest, arguments=arguments))
+            except ValueError:
+                continue  # Python's store takes no expert that declares less than its parts do.
+            graph.store.save(tmp_path / f"{seed}.{number}")
+            assert told(answering, graph, references, tmp_path / f"{seed}.{number}", loaded=other) == -10, (seed, manifest)
+            refused += 1
+    assert refused >= 18

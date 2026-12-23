@@ -192,6 +192,12 @@ module LearnedExperts:
                         experts.push(region.target)
                 Learned.Tree(features, nodes): features.clone()
 
+        # Whether every node of a tree but the first is the child of one before it, of that one alone, and asks a feature that there is.
+        def sound(nodes: view[DecisionNode], features: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            catch checked_nodes(nodes, features):
+                _: true
+                error _: false
+
         # What the dearest way from the first node on costs, where asking each feature costs so much. Children come after their
         # parents, as `add` checks.
         def tree_cost(features: view[f64], nodes: view[DecisionNode]) -> f64 can[Memory.Allocate, Abort.Panic]:
@@ -219,11 +225,16 @@ module LearnedExperts:
                     forget(&learned.state, before)
                     raise reason
 
+        # What was noted for a number, or null.
+        def noted(notes: NumberMap&, number: i64) -> i64? can[Abort.Panic]:
+            place: i64 = NumberMaps::found(notes, number, -1)
+            place if place >= 0 else null
+
         # How an expert is made, or null for one that was not added here.
         def made(learned: LearnedParts&, expert: ExpertNumber) -> Learned? can[Memory.Allocate, Abort.Panic]:
             requires expert.number >= 0
-            place: i64 = NumberMaps::found(&learned.state.places, expert.number, -1)
-            learned.state.made[place] if place >= 0 else null
+            place: i64 = get noted(&learned.state.places, expert.number) else return null
+            learned.state.made[place]
 
         # What the dearest way through an expert made of others would cost, and `overhead`: a price for `add`.
         def dearest(catalog: CatalogState&, made: Learned, overhead: f64) -> f64 error[LearnedError] can[Memory.Allocate, Abort.Panic]:

@@ -1,7 +1,7 @@
 """
 Keeps learned experts as objects of a store (THEORY §36.11, §36.16, §36.34).
 """
-include "./declaring.elisa.inc"
+include "./deriving.elisa.inc"
 
 # An object that others name.
 struct NamedObject:
@@ -63,9 +63,8 @@ module LearnedKeeping:
             for label in labels |keys: darray[darray[u8]] = [], pairs: darray[CanonicalValue] = []| -> CanonicalValues::list(pairs[:]):
                 key: CanonicalValue = try spelled(label.key)
                 place: usize = (count + (1 if Declarations::comes_before(known[:], key.spelling[:]) else 0) for known in keys with count: usize = 0)
-                pair: CanonicalValue = Spellings::pair(key, try spelled(label.target))
+                pairs <- inserted(pairs, place, Spellings::pair(key, try spelled(label.target)))
                 keys <- inserted(keys, place, key.spelling)
-                pairs <- inserted(pairs, place, pair)
 
         def inserted[T](items: darray[T], place: usize, item: T) -> darray[T] can[Abort.Panic, Memory.Allocate]:
             for at in 0..<items.count + 1 |longer: darray[T] = []| -> longer:
@@ -78,76 +77,74 @@ module LearnedKeeping:
             manifest: CanonicalValue = get CanonicalValues::field(&value, "manifest") else raise LearnedObjectError.Part(expert)
             NamedObject{object: object, reference: try Spellings::reference(&value), manifest: manifest}
 
+        # A manifest of an expert that has no part whose version it could take over.
+        def new_manifest(name: sview, fields: darray[CanonicalField]) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            named_fields: mutable darray[CanonicalField] = [CanonicalField{name: "module_id", value: try Spellings::text(name)}, CanonicalField{name: "version", value: try Spellings::text("1")}]
+            named_fields.extend(fields[:])
+            try Spellings::object(named_fields[:])
+
+        # The manifest of an expert that stands in for the first of its parts or goes on from it.
+        def taken_over(entry: LearnedEntry, arguments: CanonicalValue&, parts: view[NamedObject]) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            changes: darray[CanonicalField] =
+                declared: darray[CanonicalValue] = manifests(parts)
+                try DerivedManifests::derived(entry, arguments, declared[:])
+            try Spellings::changed(&parts[0].manifest, changes[:])
+
+        # Puts an expert under the name that follows from `identity`.
+        def put_named(store: mutable PackageStore&, entry: LearnedEntry, name: sview, identity: CanonicalValue, manifest: CanonicalValue, arguments: CanonicalValue, size: i64, parts: view[NamedObject]) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            known: CanonicalValue = try named(&manifest, try Spellings::identity(name, &identity))
+            try put_expert(store, known, LearnedEntries::name(entry), try with_manifest(arguments, known), size, parts)
+
         # A table that stands alone. Its input is of the type that `contract` says.
         def decoder(store: mutable PackageStore&, contract: CanonicalValue, declaration: LearnedDeclaration, labels: view[Keyed[ValueKey]], otherwise: ValueKey) -> usize error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
-            fields: darray[CanonicalField] = [
-                CanonicalField{name: "contract", value: contract}, CanonicalField{name: "table", value: try table(labels)},
-                CanonicalField{name: "fallback", value: try spelled(otherwise)}, CanonicalField{name: "cost", value: declaration.overhead}
-            ]
-            arguments: CanonicalValue = try Spellings::object(fields[:])
+            arguments: CanonicalValue =
+                fields: darray[CanonicalField] = [
+                    CanonicalField{name: "contract", value: contract}, CanonicalField{name: "table", value: try table(labels)},
+                    CanonicalField{name: "fallback", value: try spelled(otherwise)}, CanonicalField{name: "cost", value: declaration.overhead}
+                ]
+                try Spellings::object(fields[:])
             identity: CanonicalValue = try Spellings::identity("learned-decoder", &arguments)
-            nothing: darray[CanonicalValue] = []
-            declared: darray[CanonicalField] = [
-                CanonicalField{name: "module_id", value: identity}, CanonicalField{name: "version", value: try Spellings::text("1")},
-                CanonicalField{name: "contract", value: contract}, CanonicalField{name: "cost", value: declaration.overhead},
-                CanonicalField{name: "calls", value: CanonicalValues::list(nothing[:])}, CanonicalField{name: "expected_calls", value: CanonicalValues::nothing()},
-                CanonicalField{name: "effects", value: CanonicalValues::list(nothing[:])}
-            ]
-            changes: darray[CanonicalField] = [CanonicalField{name: "module_id", value: identity}]
-            none: darray[NamedObject] = []
-            try put_expert(store, try Spellings::object(declared[:]), "nca/decoder@1", try Spellings::changed(&arguments, changes[:]), declaration.size, none[:])
+            manifest: CanonicalValue =
+                none: darray[CanonicalValue] = []
+                try new_manifest("learned-decoder", try DerivedManifests::derived(LearnedEntry.Decoder, &arguments, none[:]))
+            parts: darray[NamedObject] = []
+            try put_expert(store, try named(&manifest, identity), LearnedEntries::name(LearnedEntry.Decoder), try named(&arguments, identity), declaration.size, parts[:])
 
         # A head on what a feature says.
         def composition(store: mutable PackageStore&, parts: view[NamedObject], size: i64) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            contract: CanonicalValue = try Declarations::giving(&parts[0].manifest, try Declarations::output(&parts[1].manifest))
-            manifest: CanonicalValue =
-                fields: darray[CanonicalField] = (try Declarations::combined(manifests(parts)[:], 0.0, true)).push(CanonicalField{name: "contract", value: contract})
-                try Spellings::changed(&parts[0].manifest, fields[:])
-            made: darray[CanonicalField] = [CanonicalField{name: "contract", value: contract}, CanonicalField{name: "indices", value: indices(parts)}, CanonicalField{name: "dependencies", value: references(parts)}]
-            whole: CanonicalValue = try Spellings::object(made[:])
-            known: CanonicalValue = try named(&manifest, try Spellings::identity("learned-composition", &whole))
-            arguments: darray[CanonicalField] = [CanonicalField{name: "manifest", value: known}, CanonicalField{name: "indices", value: indices(parts)}]
-            try put_expert(store, known, "nca/composition@1", try Spellings::object(arguments[:]), size, parts)
+            arguments: CanonicalValue =
+                own: darray[CanonicalField] = [CanonicalField{name: "indices", value: indices(parts)}]
+                try Spellings::object(own[:])
+            manifest: CanonicalValue = try taken_over(LearnedEntry.Composition, &arguments, parts)
+            identity: CanonicalValue =
+                made: darray[CanonicalField] = [CanonicalField{name: "contract", value: try Spellings::field(&manifest, "contract")}, CanonicalField{name: "indices", value: indices(parts)}, CanonicalField{name: "dependencies", value: references(parts)}]
+                try Spellings::object(made[:])
+            try put_named(store, LearnedEntry.Composition, "learned-composition", identity, manifest, arguments, size, parts)
 
         def joint(store: mutable PackageStore&, parts: view[NamedObject], declaration: LearnedDeclaration) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            fields: mutable darray[CanonicalField] = try Declarations::combined(manifests(parts)[:], try Spellings::number(&declaration.overhead), true)
-            output: CanonicalValue =
-                left: CanonicalValue = try Declarations::output(&parts[0].manifest)
-                right: CanonicalValue = try Declarations::output(&parts[1].manifest)
-                characters: mutable darray[u8] = "pair["[:].clone()
-                characters.extend((try Spellings::characters(&left))[:])
-                characters.push(','.u8())
-                characters.extend((try Spellings::characters(&right))[:])
-                characters.push(']'.u8())
-                try Spellings::text(characters[:].sview())
-            fields <- fields.push(CanonicalField{name: "contract", value: try Declarations::giving(&parts[0].manifest, output)}).push(CanonicalField{name: "version", value: try Spellings::text("1")})
-            made: darray[CanonicalField] = [CanonicalField{name: "pair_cost", value: declaration.overhead}, CanonicalField{name: "indices", value: indices(parts)}, CanonicalField{name: "dependencies", value: references(parts)}]
-            whole: CanonicalValue = try Spellings::object(made[:])
-            fields <- fields.push(CanonicalField{name: "module_id", value: try Spellings::identity("learned-joint", &whole)})
-            known: CanonicalValue = try Spellings::object(fields[:])
-            arguments: darray[CanonicalField] = [CanonicalField{name: "manifest", value: known}, CanonicalField{name: "indices", value: indices(parts)}, CanonicalField{name: "pair_cost", value: declaration.overhead}]
-            try put_expert(store, known, "nca/joint@1", try Spellings::object(arguments[:]), declaration.size, parts)
-
-        # An expert that asks the first of its parts or something else: `arguments` are its own, without the manifest.
-        def delegating(store: mutable PackageStore&, parts: view[NamedObject], declaration: LearnedDeclaration, name: sview, entry: sview, own: CanonicalField) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            fields: darray[CanonicalField] = [own, CanonicalField{name: "indices", value: indices(parts)}, CanonicalField{name: "cost", value: declaration.overhead}]
-            arguments: CanonicalValue = try Spellings::object(fields[:])
+            arguments: CanonicalValue =
+                own: darray[CanonicalField] = [CanonicalField{name: "indices", value: indices(parts)}, CanonicalField{name: "pair_cost", value: declaration.overhead}]
+                try Spellings::object(own[:])
             manifest: CanonicalValue =
-                combined: darray[CanonicalField] = try Declarations::combined(manifests(parts)[:], try Spellings::number(&declaration.overhead), false)
-                try Spellings::changed(&parts[0].manifest, combined[:])
-            whole: CanonicalValue = try identified("parameters", arguments, parts)
-            known: CanonicalValue = try named(&manifest, try Spellings::identity(name, &whole))
-            try put_expert(store, known, entry, try with_manifest(arguments, known), declaration.size, parts)
+                declared: darray[CanonicalValue] = manifests(parts)
+                try new_manifest("learned-joint", try DerivedManifests::derived(LearnedEntry.Joint, &arguments, declared[:]))
+            identity: CanonicalValue =
+                added: darray[CanonicalField] = [CanonicalField{name: "dependencies", value: references(parts)}]
+                try Spellings::changed(&arguments, added[:])
+            try put_named(store, LearnedEntry.Joint, "learned-joint", identity, manifest, arguments, declaration.size, parts)
 
-        # What code an expert gives that measures and then encodes: the name and the meaning of its type, and the entry and the
-        # parameters that make it.
+        # An expert that asks the first of its parts or something else. `own` is what it is given besides its parts and its cost.
+        def delegating(store: mutable PackageStore&, parts: view[NamedObject], declaration: LearnedDeclaration, name: sview, entry: LearnedEntry, own: CanonicalField) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            arguments: CanonicalValue =
+                fields: darray[CanonicalField] = [own, CanonicalField{name: "indices", value: indices(parts)}, CanonicalField{name: "cost", value: declaration.overhead}]
+                try Spellings::object(fields[:])
+            manifest: CanonicalValue = try taken_over(entry, &arguments, parts)
+            try put_named(store, entry, name, try identified("parameters", arguments, parts), manifest, arguments, declaration.size, parts)
+
+        # The entry of an expert that measures and then encodes, and the arguments that say how.
         struct EncoderForm:
-            name: sview
-            entry: sview
-            meaning: sview
+            entry: LearnedEntry
             parameters: darray[CanonicalField]
-            # Those parameters by which the type is known.
-            typed: darray[CanonicalField]
 
         def rows(numbers: view[f64], width: usize) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
             items: darray[CanonicalValue] = [try Spellings::reals(numbers[row * width:(row + 1) * width]) for row in 0..<numbers.len / width]
@@ -163,54 +160,34 @@ module LearnedKeeping:
                 LearnedWork.Table(labels, otherwise): raise LearnedObjectError.Formless(expert)
                 LearnedWork.Cuts(cuts):
                     fields: darray[CanonicalField] = [CanonicalField{name: "boundaries", value: try Spellings::reals(cuts[:])}]
-                    EncoderForm{name: "learned-numeric-regions", entry: "nca/regions@1", meaning: "code is the count of boundaries at or below the observation", parameters: fields, typed: fields}
+                    EncoderForm{entry: LearnedEntry.Regions, parameters: fields}
                 LearnedWork.Projection(direction):
                     fields: darray[CanonicalField] = [CanonicalField{name: "direction", value: try Spellings::reals(direction[:])}]
-                    EncoderForm{name: "learned-vector-projection", entry: "nca/projection@1", meaning: "dot product with direction", parameters: fields, typed: fields}
+                    EncoderForm{entry: LearnedEntry.Projection, parameters: fields}
                 LearnedWork.Nearest(dimension, centers):
                     fields: darray[CanonicalField] = [CanonicalField{name: "centers", value: try rows(centers[:], dimension)}]
-                    EncoderForm{name: "learned-prototype-partition", entry: "nca/prototypes@1", meaning: "nearest Euclidean center; first center breaks ties", parameters: fields, typed: fields}
+                    EncoderForm{entry: LearnedEntry.Prototypes, parameters: fields}
                 LearnedWork.Products(dimension, degree, most):
-                    typed: darray[CanonicalField] = [CanonicalField{name: "dimension", value: CanonicalValues::whole(dimension.i64())}, CanonicalField{name: "degree", value: CanonicalValues::whole(degree.i64())}]
-                    count: i64 = max(1, try product_count(dimension, degree, most))
-                    fields: darray[CanonicalField] = typed.clone().push(CanonicalField{name: "max_terms", value: CanonicalValues::whole(count)})
-                    EncoderForm{name: "polynomial-lift", entry: "nca/polynomial@1", meaning: "nonconstant monomials by degree then coordinate index", parameters: fields, typed: typed}
+                    fields: darray[CanonicalField] = [
+                        CanonicalField{name: "dimension", value: CanonicalValues::whole(dimension.i64())}, CanonicalField{name: "degree", value: CanonicalValues::whole(degree.i64())},
+                        CanonicalField{name: "max_terms", value: CanonicalValues::whole(max(1, try product_count(dimension, degree, most)))}
+                    ]
+                    EncoderForm{entry: LearnedEntry.Polynomial, parameters: fields}
 
-        # Puts the type of what an encoder gives, and answers its reference.
-        def put_type(store: mutable PackageStore&, form: EncoderForm, source: CanonicalValue) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            meaning: CanonicalValue =
-                added: darray[CanonicalField] = [CanonicalField{name: "source", value: source}, CanonicalField{name: "meaning", value: try Spellings::text(form.meaning)}]
-                whole: CanonicalValue = try Spellings::joined(form.typed[:], added[:])
-                try Spellings::text(whole.spelling[:].sview())
-            nothing: darray[CanonicalValue] = []
-            fields: darray[CanonicalField] = [
-                CanonicalField{name: "kind", value: try Spellings::text("constructor")}, CanonicalField{name: "name", value: try Spellings::text(form.name)},
-                CanonicalField{name: "version", value: try Spellings::text("1")}, CanonicalField{name: "arity", value: CanonicalValues::whole(0)},
-                CanonicalField{name: "meaning", value: meaning}, CanonicalField{name: "refines", value: CanonicalValues::list(nothing[:])}
-            ]
-            constructor: CanonicalValue = try Spellings::object(fields[:])
-            _ = |store|
-                try put(store, constructor)
-            try Spellings::reference(&constructor)
-
+        # An encoder on a measurement, after the type of what it gives.
         def encoder(store: mutable PackageStore&, measurement: view[NamedObject], form: EncoderForm, declaration: LearnedDeclaration) -> usize error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            constructor: CanonicalValue = try put_type(store, form, try Declarations::output(&measurement[0].manifest))
-            overhead: f64 = try Spellings::number(&declaration.overhead)
-            own: darray[CanonicalField] = [CanonicalField{name: "index", value: CanonicalValues::whole(0)}, CanonicalField{name: "cost", value: try Spellings::real(overhead)}]
-            arguments: CanonicalValue = try Spellings::joined(form.parameters[:], own[:])
-            manifest: CanonicalValue =
-                output: CanonicalValue =
-                    reference: darray[u8] = try Spellings::characters(&constructor)
-                    none: darray[sview] = []
-                    typed: darray[u8] = PackageObjects::type_of(reference[:].sview(), none[:])
-                    try Spellings::text(typed[:].sview())
-                cost: f64 = (try Declarations::cost(&measurement[0].manifest)) + overhead
-                changes: darray[CanonicalField] = [CanonicalField{name: "contract", value: try Declarations::giving(&measurement[0].manifest, output)}, CanonicalField{name: "cost", value: try Spellings::real(cost)}]
-                try Spellings::changed(&measurement[0].manifest, changes[:])
-            made: darray[CanonicalField] = [CanonicalField{name: "parameters", value: arguments}, CanonicalField{name: "measurement", value: measurement[0].reference}, CanonicalField{name: "constructor", value: constructor}]
-            whole: CanonicalValue = try Spellings::object(made[:])
-            known: CanonicalValue = try named(&manifest, try Spellings::identity("learned-numeric", &whole))
-            try put_expert(store, known, form.entry, try with_manifest(arguments, known), declaration.size, measurement)
+            arguments: CanonicalValue =
+                cost: CanonicalValue = try Spellings::real(try Spellings::number(&declaration.overhead))
+                own: darray[CanonicalField] = [CanonicalField{name: "index", value: CanonicalValues::whole(0)}, CanonicalField{name: "cost", value: cost}]
+                try Spellings::joined(form.parameters[:], own[:])
+            identity: CanonicalValue = |store|
+                constructor: CanonicalValue = try EncoderTypes::constructor(form.entry, &arguments, try Declarations::output(&measurement[0].manifest))
+                made: darray[CanonicalField] = [CanonicalField{name: "parameters", value: arguments}, CanonicalField{name: "measurement", value: measurement[0].reference}, CanonicalField{name: "constructor", value: try Spellings::reference(&constructor)}]
+                _ = |store|
+                    try put(store, constructor)
+                try Spellings::object(made[:])
+            manifest: CanonicalValue = try taken_over(form.entry, &arguments, measurement)
+            try put_named(store, form.entry, "learned-numeric", identity, manifest, arguments, declaration.size, measurement)
 
         def node_value(expert: ExpertNumber, node: DecisionNode) -> CanonicalValue error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
             children: darray[CanonicalValue] =
@@ -239,38 +216,27 @@ module LearnedKeeping:
                 NodeAnswer.Code(code): raise LearnedObjectError.Formless(expert)
 
         def tree(store: mutable PackageStore&, expert: ExpertNumber, features: view[NamedObject], nodes: view[DecisionNode], declaration: LearnedDeclaration) -> usize error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
-            cost: f64 =
-                costs: darray[f64] = [try Declarations::cost(&feature.manifest) for feature in features]
-                (try Spellings::number(&declaration.overhead)) + LearnedExperts::tree_cost(costs[:], nodes)
-            declared: mutable darray[CanonicalField] = [
-                CanonicalField{name: "module_id", value: try Spellings::text("learned-feature-tree")}, CanonicalField{name: "version", value: try Spellings::text("1")},
-                CanonicalField{name: "contract", value: declaration.contract}, CanonicalField{name: "cost", value: try Spellings::real(cost)}
-            ]
-            for field in try Declarations::combined(manifests(features)[:], 0.0, false) |declared|:
-                declared <- declared.push(field) if field.name != "cost" else declared
-            manifest: CanonicalValue = try Spellings::object(declared[:])
-            values: darray[CanonicalValue] = [try node_value(expert, node) for node in nodes]
-            own: darray[CanonicalField] = [CanonicalField{name: "manifest", value: manifest}, CanonicalField{name: "nodes", value: CanonicalValues::list(values[:])}, CanonicalField{name: "indices", value: indices(features)}]
-            arguments: CanonicalValue = try Spellings::object(own[:])
-            whole: CanonicalValue = try identified("model", arguments, features)
-            known: CanonicalValue = try named(&manifest, try Spellings::identity("learned-tree", &whole))
-            try put_expert(store, known, "nca/tree@1", try with_manifest(arguments, known), declaration.size, features)
-
-        # The contract of a head for what an expert gives.
-        def head_contract(source: CanonicalValue, output: CanonicalValue) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            inputs: darray[CanonicalValue] = [source]
-            nothing: darray[CanonicalValue] = []
-            fields: darray[CanonicalField] = [
-                CanonicalField{name: "inputs", value: CanonicalValues::list(inputs[:])}, CanonicalField{name: "output", value: output},
-                CanonicalField{name: "slots", value: CanonicalValues::list(nothing[:])}, CanonicalField{name: "relevant", value: CanonicalValues::list(nothing[:])}
-            ]
-            try Spellings::object(fields[:])
+            manifest: CanonicalValue =
+                declared: darray[CanonicalValue] = manifests(features)
+                cost: CanonicalValue =
+                    costs: darray[f64] = [try Declarations::cost(&feature) for feature in declared]
+                    try Spellings::real((try Spellings::number(&declaration.overhead)) + LearnedExperts::tree_cost(costs[:], nodes))
+                fields: mutable darray[CanonicalField] = [CanonicalField{name: "contract", value: declaration.contract}, CanonicalField{name: "cost", value: cost}]
+                fields.extend((try DerivedManifests::of_tree(declared[:], nodes))[:])
+                try new_manifest("learned-feature-tree", fields)
+            arguments: CanonicalValue =
+                values: darray[CanonicalValue] = [try node_value(expert, node) for node in nodes]
+                own: darray[CanonicalField] = [CanonicalField{name: "manifest", value: manifest}, CanonicalField{name: "nodes", value: CanonicalValues::list(values[:])}, CanonicalField{name: "indices", value: indices(features)}]
+                try Spellings::object(own[:])
+            try put_named(store, LearnedEntry.Tree, "learned-tree", try identified("model", arguments, features), manifest, arguments, declaration.size, features)
 
         def measured(store: mutable PackageStore&, expert: ExpertNumber, measurement: NamedObject, work: LearnedWork, declaration: LearnedDeclaration) -> usize error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
             if work is LearnedWork.Table(labels, otherwise):
-                contract: CanonicalValue = try head_contract(try Declarations::output(&measurement.manifest), try Spellings::field(&declaration.contract, "output"))
-                head: usize = try decoder(store, contract, declaration, labels[:], otherwise)
-                both: darray[NamedObject] = [measurement, try object_named(store, expert, head)]
+                both: darray[NamedObject] = |store|
+                    head: usize = |store|
+                        contract: CanonicalValue = try Declarations::for_one(try Declarations::output(&measurement.manifest), try Spellings::field(&declaration.contract, "output"))
+                        try decoder(store, contract, declaration, labels[:], otherwise)
+                    [measurement, try object_named(store, expert, head)]
                 try composition(store, both[:], declaration.size)
             else:
                 only: darray[NamedObject] = [measurement]
@@ -294,10 +260,10 @@ module LearnedKeeping:
                         raise LearnedObjectError.Formless(expert)
                 Learned.Joint(left, right): try joint(store, parts[:], declaration)
                 Learned.Corrected(incumbent, feature, labels):
-                    try delegating(store, parts[:], declaration, "learned-correction", "nca/correction@1", CanonicalField{name: "table", value: try table(labels[:])})
+                    try delegating(store, parts[:], declaration, "learned-correction", LearnedEntry.Correction, CanonicalField{name: "table", value: try table(labels[:])})
                 Learned.Regional(incumbent, feature, regions):
                     keys: darray[CanonicalValue] = [try spelled(region.key) for region in regions]
-                    try delegating(store, parts[:], declaration, "learned-regional", "nca/regional-policy@1", CanonicalField{name: "keys", value: CanonicalValues::list(keys[:])})
+                    try delegating(store, parts[:], declaration, "learned-regional", LearnedEntry.Policy, CanonicalField{name: "keys", value: CanonicalValues::list(keys[:])})
                 Learned.Tree(features, nodes): try tree(store, expert, parts[:], nodes[:], declaration)
 
     public:
@@ -308,12 +274,13 @@ module LearnedKeeping:
         # knows is not put again. An error leaves the parts there that were put before.
         def keep(kept: mutable KeptExperts&, learned: LearnedParts&, store: mutable PackageStore&, expert: ExpertNumber) -> usize error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
             requires expert.number >= 0
-            known: i64 = NumberMaps::found(&kept.objects, expert.number, -1)
-            return known.usize() if known >= 0
-            object: usize = |kept, store|
-                if LearnedExperts::made(learned, expert) is made:
-                    try keep_made(kept, learned, store, expert, made)
-                else:
-                    get LearnedKeeper.bound(expert) else raise LearnedObjectError.Part(expert)
-            NumberMaps::put(&kept.objects, expert.number, object.i64())
-            object
+            if LearnedExperts::noted(&kept.objects, expert.number) is known:
+                known.usize()
+            else:
+                object: usize = |kept, store|
+                    if LearnedExperts::made(learned, expert) is made:
+                        try keep_made(kept, learned, store, expert, made)
+                    else:
+                        get LearnedKeeper.bound(expert) else raise LearnedObjectError.Part(expert)
+                NumberMaps::put(&kept.objects, expert.number, object.i64())
+                object

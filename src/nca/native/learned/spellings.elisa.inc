@@ -42,6 +42,8 @@ error LearnedObjectError:
     Value
     # An object of a learned expert lacks something or holds it in another form.
     Malformed
+    # A manifest says something else than follows from the experts that its object is made of.
+    Declared(object: usize)
     Store(reason: PackageStoreError)
     Learned(reason: LearnedError)
 
@@ -82,8 +84,8 @@ module Spellings:
 
         # The same object with other values in some fields.
         def changed(value: CanonicalValue&, fields: view[CanonicalField]) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            names: darray[darray[u8]] = CanonicalValues::names(value)
             all_fields: darray[CanonicalField] =
+                names: darray[darray[u8]] = CanonicalValues::names(value)
                 for name in names |all_fields: darray[CanonicalField] = fields.clone()| -> all_fields:
                     continue if any field in fields where field.name == name[:].sview()
                     all_fields.push(CanonicalField{name: name[:].sview(), value: (try field(value, name[:].sview()))})
@@ -128,7 +130,8 @@ module Spellings:
 
         # `name/` and the reference of what a learned expert is made of, by which it is known.
         def identity(name: sview, value: CanonicalValue&) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
-            characters: mutable darray[u8] = name[:].clone()
-            characters.push('/'.u8())
-            characters.extend(PackageObjects::reference(value.spelling[:])[:])
+            characters: darray[u8] =
+                reference: darray[u8] = PackageObjects::reference(value.spelling[:])
+                pieces: view[u8][3] = [name[:], "/"[:], reference[:]]
+                [letter for piece in pieces[:] for letter in piece]
             try text(characters[:].sview())

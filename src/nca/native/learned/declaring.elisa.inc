@@ -11,9 +11,10 @@ module Declarations:
                 contract: CanonicalValue = try Spellings::field(manifest, "contract")
                 nothing: darray[sview] = []
                 [ManifestSlot{inputs: nothing, output: ""} for _ in (try Spellings::items(&contract, "slots"))]
-            cost: CanonicalValue = try Spellings::field(manifest, "cost")
-            expected: CanonicalValue = try Spellings::field(manifest, "expected_calls")
-            costs: ManifestCosts = ManifestCosts{cost: try Spellings::number(&cost), calls: try calls_of(try Spellings::items(manifest, "calls")), expected: null if CanonicalValues::shape(&expected) == CanonicalShape.Nothing else (try calls_of(CanonicalValues::items(&expected)))}
+            costs: ManifestCosts =
+                cost: CanonicalValue = try Spellings::field(manifest, "cost")
+                expected: CanonicalValue = try Spellings::field(manifest, "expected_calls")
+                ManifestCosts{cost: try Spellings::number(&cost), calls: try calls_of(try Spellings::items(manifest, "calls")), expected: null if CanonicalValues::shape(&expected) == CanonicalShape.Nothing else (try calls_of(CanonicalValues::items(&expected)))}
             inputs: darray[sview] = []
             entries: darray[sview] = []
             ExpertManifest{identity: "", version: "", contract: ManifestContract{inputs: inputs, output: "", slots: slots}, costs: costs, effects: null, entries: entries}
@@ -70,6 +71,16 @@ module Declarations:
             contract: CanonicalValue = try Spellings::field(manifest, "contract")
             changes: darray[CanonicalField] = [CanonicalField{name: "output", value: output}]
             try Spellings::changed(&contract, changes[:])
+
+        # The contract of an expert that takes one value and has no slots.
+        def for_one(source: CanonicalValue, output: CanonicalValue) -> CanonicalValue error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            inputs: darray[CanonicalValue] = [source]
+            nothing: darray[CanonicalValue] = []
+            fields: darray[CanonicalField] = [
+                CanonicalField{name: "inputs", value: CanonicalValues::list(inputs[:])}, CanonicalField{name: "output", value: output},
+                CanonicalField{name: "slots", value: CanonicalValues::list(nothing[:])}, CanonicalField{name: "relevant", value: CanonicalValues::list(nothing[:])}
+            ]
+            try Spellings::object(fields[:])
 
         # The fields of a manifest that say what an expert costs and does that runs each of these once and spends `overhead`
         # besides. Expected calls are left out where the whole asks only some of its parts.

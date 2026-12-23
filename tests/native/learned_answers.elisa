@@ -329,13 +329,11 @@ module Storing:
                 error _: return null
 
         # Adds the expert that a folder has under a reference.
-        def loaded(learned: mutable LearnedParts&, catalog: mutable CatalogState&, state: HostState&, description: Description, reference: view[u8], store: PackageStore&, host: StoredHost&) -> ExpertNumber? can[Abort.Panic, Memory.Allocate]:
-            object: usize = get PackageStores::find(store, reference.sview()) else return null
+        def loaded(learned: mutable LearnedParts&, catalog: mutable CatalogState&, state: HostState&, description: Description, reference: view[u8], store: PackageStore&, host: StoredHost&) -> ExpertNumber error[LearnedObjectError] can[Abort.Panic, Memory.Allocate]:
+            object: usize = get PackageStores::find(store, reference.sview()) else raise LearnedObjectError.Malformed
             experts: mutable LoadedExperts = LearnedLoading::nothing_loaded()
             can LearnedLoader with Loading(host, state):
-                catch LearnedLoading::load(&experts, learned, catalog, store, object):
-                    expert: return expert
-                    error _: return null
+                return try LearnedLoading::load(&experts, learned, catalog, store, object)
 
 module Answers:
     private:
@@ -398,8 +396,10 @@ module Answers:
     public:
         # Runs the last expert that is described on every case: how many experts the host has and how many are learned, how many
         # cases there are and how many values each has, these values, then the experts. The expert that runs is made anew: from
-        # what can be read back, or where there are folders from what was kept in `target` beside the objects of `source`. Gives
-        # how many cases were answered, or less than nought where something was refused.
+        # what can be read back, or where there are folders from what was kept in `target` beside the objects of `source`. With
+        # `source` alone the expert is the object there whose reference is the last text. Gives how many cases were answered, and
+        # as the last of the answers what the expert costs. Less than nought says that something was refused: -10 is a manifest
+        # that says something else than follows from the parts.
         def told(numbers: view[i64], reals: view[f64], texts: view[u8], ends: view[i64], source: view[u8], target: view[u8], answers: mutable view[f64], lengths: mutable view[i64], calls: mutable i64&) -> i64 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
             description: Description = Description{numbers: numbers, reals: reals, texts: texts, ends: ends}
             described: mutable DescribedExperts = DescribedExperts{state: HostState{values: [], keys: [], experts: [], numbers: [], calls: 0}, catalog: Catalogs::no_experts(), learned: LearnedExperts::none(), given: []}
@@ -412,17 +412,26 @@ module Answers:
                 if source.len == 0:
                     get read_back(&described, &again, &catalog, numbers[0], numbers[1]) else return -5
                 else:
-                    reference: darray[u8] = get Storing::saved(&described.learned, &described.state, description, ExpertNumber{number: numbers[0] + numbers[1] - 1}, source, target) else return -6
+                    reference: darray[u8] =
+                        if target.len == 0:
+                            texts[ends[ends.len - 2]:ends[ends.len - 1]].clone()
+                        else:
+                            get Storing::saved(&described.learned, &described.state, description, ExpertNumber{number: numbers[0] + numbers[1] - 1}, source, target) else return -6
                     opened: PackageStore =
-                        catch PackageStores::opened(target):
+                        catch PackageStores::opened(source if target.len == 0 else target):
                             opened: opened
                             error _: return -8
                     loading_host: StoredHost = get Storing::host_in(&opened, description) else return -9
-                    get Storing::loaded(&again, &catalog, &described.state, description, reference[:], &opened, &loading_host) else return -7
+                    catch Storing::loaded(&again, &catalog, &described.state, description, reference[:], &opened, &loading_host):
+                        expert: expert
+                        error reason: return -10 if reason is LearnedObjectError.Declared(object) else -7
             made: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in lengths]
             case_ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in lengths]
-            calls[0] <- ran(&again, &catalog, &described.state, described.given[:], expert, numbers[3], made[:], case_ends[:])
-            return -4 if calls[0] != described.state.calls
+            charged: i64 = ran(&again, &catalog, &described.state, described.given[:], expert, numbers[3], made[:], case_ends[:])
+            calls[0] <- described.state.calls
+            # A loaded expert is one call for each case, and one that is read back is as many as its parts.
+            return -4 if charged != (calls[0] if source.len == 0 else lengths.len.i64())
+            answers[answers.len - 1] <- catalog.experts[expert.number].cost
             written(&described.state, made[:], case_ends[:], answers, lengths)
 
 export fn learned_answers(numbers: view[i64], reals: view[f64], texts: view[u8], ends: view[i64], source: view[u8], target: view[u8], answers: mutable view[f64], lengths: mutable view[i64], calls: mutable i64&) -> i64 = Answers::told
