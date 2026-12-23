@@ -32,6 +32,7 @@ have eight. It holds the letters `NCAR` and a 1 of four bytes, then:
         an answer, those a router may write or -1, and how many experts a group offers or -1, and last the confidence at
         which an answer is taken.
 """
+include "../shared_libraries.elisa.inc"
 include "../../runner/common.elisa.inc"
 include "../../storage/directory.elisa.inc"
 include "../../runner/indexed.elisa.inc"
@@ -159,11 +160,14 @@ module BatchesInterface:
 
         def run(store: cstr, limit: i64, done: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if done.len != 1
+            LibraryTurns::begun() can Global{Read,Write}
             catch (Runner::run(store, limit) can Global{Read,Write}):
                 count:
+                    LibraryTurns::ended() can Global{Read,Write}
                     done[0] <- count
                     0
                 error reason:
+                    LibraryTurns::ended() can Global{Read,Write}
                     status(reason)
 
         def result(store: cstr, number: i64, counts: mutable view[i64], choices: mutable view[i64], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

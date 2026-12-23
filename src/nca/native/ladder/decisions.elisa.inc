@@ -1,5 +1,7 @@
 # What an expert's output is asked to decide (THEORY §20.1), and the shares and risks of its entries, for rows of log
 # weights in the classes' own order.
+include "std:collections.elisa"
+include "../decoding_parts/calibration.elisa.inc"
 include "../evidence/calibration.elisa.inc"
 
 # The classes of one entry after another, and how many each entry has. Without entries every class is one of its own.

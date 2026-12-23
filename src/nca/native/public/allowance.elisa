@@ -1,0 +1,10 @@
+# What a caller lets a run spend: so many invocations of experts, and so much of their declared costs. Null is no limit.
+struct Allowance:
+    calls: i64? = null
+    funds: f64? = null
+
+module Spending:
+    public:
+        # Neither limit is negative or no number, which is not at least nought either.
+        def sound(allowed: Allowance) -> bool:
+            (get allowed.calls else 0) >= 0 and (get allowed.funds else 0.0) >= 0.0

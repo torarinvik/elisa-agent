@@ -12,7 +12,7 @@ struct KeptRun:
 # Begin a run of at most CALLS invocations, whose costs FUNDS must cover unless it is negative.
 def open_run(nodes: view[i64], links: view[i64], experts: view[i64], costs: view[f64], root: i64, kinds: view[i64], calls: i64, funds: f64, cached: bool, checked: bool) -> KeptRun error[RunError] can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
-    state: mutable PlanRun = try PlanRuns::empty(calls, funds, funds >= 0.0, cached)
+    state: mutable PlanRun = try PlanRuns::empty(Allowance{calls: calls, funds: funds if funds >= 0.0 else null}, cached)
     try PlanRuns::opened(&state, PlanColumns{nodes: nodes, links: links, experts: experts, costs: costs}, root, kinds, checked)
     KeptRun{memory: move memory, state: state}
 

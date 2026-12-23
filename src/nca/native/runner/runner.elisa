@@ -11,6 +11,7 @@ runs at most BATCHES batches, all of those waiting when it is not given. It exit
 or with the place of the `RunnerError` it stopped with, counted from one.
 """
 
+include "../experts.elisa.inc"
 include "./common.elisa.inc"
 include "../storage/directory.elisa.inc"
 include "./indexed.elisa.inc"
