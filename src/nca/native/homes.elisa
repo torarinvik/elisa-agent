@@ -1,0 +1,70 @@
+"""Named agents, their locks, blobs and instances, for a Python caller. Paths and names come as bytes without a nought."""
+include "./homes/hosts.elisa.inc"
+include "./homes/blobs.elisa.inc"
+include "./homes/indexes.elisa.inc"
+
+# The version of the core, and the texts of the packages with where each ends.
+struct LockedPackages:
+    core: darray[u8]
+    texts: darray[u8]
+    ends: darray[i64]
+
+def listing_of(texts: view[u8], ends: view[i64]) -> PackageListing error[HomeError] can[Memory.Allocate, Abort.Panic]:
+    raise HomeError.Lock if ends.len.i64() % 4 != 0 or (any end in ends where end < 0 or end > texts.len.i64())
+    PackageListing{texts: texts.clone(), ends: ends.clone()}
+
+def read_lock(path: view[u8]) -> LockedPackages error[HomeError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    ended: darray[u8] = HomeFiles::ended(path)
+    listing: PackageListing = try AgentLocks::read(ended[:]) can Global{Read,Write}
+    LockedPackages{core: (try AgentLocks::core(ended[:]) can Global{Read,Write}), texts: listing.texts, ends: listing.ends}
+
+def lock_text(core: view[u8], version: view[u8], texts: view[u8], ends: view[i64]) -> darray[u8] error[HomeError] can[Memory.Allocate, Abort.Panic]:
+    listing: PackageListing = try listing_of(texts, ends)
+    try AgentLocks::spelled(core, version, &listing)
+
+def lock_differences(core: view[u8], wanted_core: view[u8], held_core: view[u8], wanted_texts: view[u8], wanted_ends: view[i64], held_texts: view[u8], held_ends: view[i64]) -> darray[u8] error[HomeError] can[Memory.Allocate, Abort.Panic]:
+    wanted: PackageListing = try listing_of(wanted_texts, wanted_ends)
+    held: PackageListing = try listing_of(held_texts, held_ends)
+    AgentLocks::differences(core, wanted_core, held_core, &wanted, &held)
+
+# Copies a file into a home, and answers its digest.
+@python_release_gil
+def admit_blob(home: view[u8], source: view[u8]) -> darray[u8] error[HomeError] can[Blocking.IO, Abort.Panic, Memory{Allocate,Release}, Unsafe.PointerCast]:
+    try HomeBlobs::admitted(home, HomeFiles::ended(source)[:])
+
+@python_release_gil
+def run_host(home: view[u8], name: view[u8], number: i64, arguments: view[u8]) -> i64 error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+    try AgentHosts::run(home, name, number, arguments)
+
+def record_problem(record: view[u8], local: bool) -> darray[u8] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    PackageRecords::problem(record, local) can Global{Read,Write}
+
+def source_address(source: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    PackageRecords::address(source) can Global{Read,Write}
+
+def find_record(index: view[u8], name: view[u8], version: view[u8], local: bool) -> FoundRecord error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+    try PackageIndexes::found(index, name, version, local) can Global{Read,Write}
+
+@python_release_gil
+def refresh_index(home: view[u8], location: view[u8]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+    try PackageIndexes::refreshed(home, location)
+
+def version_before(left: sview, right: sview) -> bool can[Abort.Panic]:
+    RecordTexts::before(left, right)
+
+export pymodule homes:
+    fn valid_name = AgentHomes::valid
+    fn agent_names = AgentHomes::names
+    fn lock_path = AgentHomes::lock
+    fn register = AgentHomes::registered
+    fn blob_path = HomeBlobs::path
+    fn read_lock
+    fn lock_text
+    fn lock_differences
+    fn admit_blob
+    fn run_host
+    fn record_problem
+    fn source_address
+    fn find_record
+    fn refresh_index
+    fn version_before

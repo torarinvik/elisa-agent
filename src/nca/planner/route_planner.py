@@ -7,7 +7,6 @@ and plans, which it returns as rows of numbers, become ``Plan`` objects.
 
 from __future__ import annotations
 
-import sys
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Sequence, Set
 from itertools import accumulate, chain, count, islice
@@ -23,9 +22,6 @@ MOST_STEPS = 1 << 24
 
 MOST_NESTED = 2000
 """How many goals may nest in one request. Each takes about 2 KB of the thread's stack."""
-
-_COMPENSATED = sys.version_info >= (3, 12)
-"""Whether Python's ``sum`` makes good what rounding loses, as the reference's prices then do."""
 
 _UNSUPPORTED = {"Malformed": "malformed request types", "Open": "open request types",
                 "Price": "a price is not a number or a length no count"}
@@ -255,7 +251,7 @@ class RoutePlanner:
         """The cheapest plan with its cost and 0. With each module's error rate, negative or not a number
         where it is unknown, every plan no other beats in cost and error bound, with both."""
         count = length if type(length) is int and length < 1 << 63 else -1
-        found = self._ask(self.kernel.priced, available, goal, fuel, required, count, expected, _COMPENSATED, errors)
+        found = self._ask(self.kernel.priced, available, goal, fuel, required, count, expected, errors)
         plans = self.decoded(found["nodes"])
         return [(plans[plan], cost, risk) for plan, cost, risk in zip(found["plans"], found["costs"], found["risks"])]
 
@@ -273,7 +269,7 @@ class RoutePlanner:
             raise ValueError("prices are not given for a module to call")
         return PlannedPrices(self, self.kernel.prices(
             self.native, requests.text, requests.inputs, fuel, requests.required, requests.required_ends, lengths,
-            rates, -1.0 if max_error is None else max_error, expected, _COMPENSATED), len(lengths))
+            rates, -1.0 if max_error is None else max_error, expected), len(lengths))
 
     def subset_prices(self, available: Sequence[TypeId], goal: TypeId, optional: Sequence[int],
                       masks: Sequence[int] | bytes | bytearray | memoryview, lengths: Sequence[int], fuel: int, *,
@@ -288,8 +284,7 @@ class RoutePlanner:
             raise ValueError("give a mask of the optional inputs for each length")
         if costs is None:
             costs = array("d", bytes(8 * len(lengths)))
-        self._ask(self.kernel.subset_prices, available, goal, fuel, required, optional, masks, lengths, expected,
-                  _COMPENSATED, costs)
+        self._ask(self.kernel.subset_prices, available, goal, fuel, required, optional, masks, lengths, expected, costs)
         return costs
 
     def gaps(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int], arity: int,

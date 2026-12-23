@@ -32,7 +32,6 @@ struct PriceQueries:
     rates: view[f64]
     limit: f64
     expected: bool
-    compensated: bool
 
 # A cell for each request and query, the queries changing fastest. Its plans end at `ends`, the cheapest first, and are
 # none where the request has none or was refused, which `statuses` tells for each request.
@@ -78,7 +77,7 @@ module RouteBatches:
 
         def pricing_of(queries: PriceQueries, query: usize) -> Pricing can[Abort.Panic]:
             rules: usize = queries.rates.len / queries.lengths.len
-            Pricing{length: queries.lengths[query], expected: queries.expected, compensated: queries.compensated, rates: queries.rates[query * rules:(query + 1) * rules]}
+            Pricing{length: queries.lengths[query], expected: queries.expected, rates: queries.rates[query * rules:(query + 1) * rules]}
 
         # Adds the plans that are wanted and ends their cell.
         def answer_price(answers: mutable PriceAnswers&, found: view[PricedPlan], limit: f64) -> void can[Memory.Allocate, Abort.Panic]:

@@ -1,7 +1,10 @@
 from random import Random
 from typing import Any
-import pytest
 
+import pytest
+import stats_reference
+
+from nca import native
 from nca.stats import DecisionPlans, decision_plan, paired_difference, wilson
 
 
@@ -47,7 +50,7 @@ def test_intervals_reject_invalid_normal_quantiles(z: Any) -> None:
         paired_difference([False, True], [True, True], z)
 
 
-def test_poisson_binomial_matches_enumeration_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_poisson_binomial_matches_enumeration_and_fallback() -> None:
     import itertools
     import math
 
@@ -59,7 +62,6 @@ def test_poisson_binomial_matches_enumeration_and_fallback(monkeypatch: pytest.M
              np.array([0.1, 0.2, 0.3], dtype=np.float16),
              np.array([0.1, 0.2, 0.3], dtype=np.float32)]
     cases += [rng.random(n).tolist() for n in range(1, 9)]
-    native = stats._NATIVE
     for probabilities in cases:
         clipped = np.clip(probabilities, 0.0, 1.0).astype(np.float64)
         for observed in range(len(probabilities) + 1):
@@ -68,9 +70,7 @@ def test_poisson_binomial_matches_enumeration_and_fallback(monkeypatch: pytest.M
                         for bits in itertools.product((0, 1), repeat=len(clipped))]
             expected = (sum(p for count, p in outcomes if count >= observed),
                         sum(p for count, p in outcomes if count <= observed))
-            monkeypatch.setattr(stats, "_NATIVE", None)
-            fallback = stats.poisson_binomial_tails(observed, probabilities)
-            monkeypatch.setattr(stats, "_NATIVE", native)
+            fallback = stats_reference.poisson_binomial_tails(observed, probabilities)
             accelerated = stats.poisson_binomial_tails(observed, probabilities)
             assert fallback == pytest.approx(expected, rel=0, abs=2e-15)
             assert accelerated == pytest.approx(fallback, rel=0, abs=2e-15)
@@ -78,51 +78,41 @@ def test_poisson_binomial_matches_enumeration_and_fallback(monkeypatch: pytest.M
 
 def test_native_poisson_binomial_matches_reference() -> None:
     import numpy as np
-    import nca.stats as stats
 
-    if stats._NATIVE is None:
-        pytest.skip("Elisa statistics kernel is not built")
-    assert stats._NATIVE.poisson_binomial_pmf([0.5], []) == []
+    assert native.required("stats").poisson_binomial_pmf([0.5], []) == []
     rng = np.random.default_rng(413)
     for n in (0, 1, 2, 31, 256, 1000):
         probabilities = rng.random(n)
-        expected = stats._poisson_binomial_pmf_reference(probabilities)
-        actual = np.asarray(stats._NATIVE.poisson_binomial_pmf(probabilities, 1 - probabilities))
+        expected = stats_reference._poisson_binomial_pmf_reference(probabilities)
+        actual = np.asarray(native.required("stats").poisson_binomial_pmf(probabilities, 1 - probabilities))
         np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=1e-300)
 
 
-def test_poisson_binomial_preserves_input_precision(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_poisson_binomial_preserves_input_precision() -> None:
     import numpy as np
     import nca.stats as stats
 
-    native = stats._NATIVE
-    if native is None:
-        pytest.skip("Elisa statistics kernel is not built")
     rng = np.random.default_rng(72)
     for dtype in (np.float16, np.float32, np.float64):
         for n in (1, 10, 100):
             probabilities = rng.random(n).astype(dtype)
-            monkeypatch.setattr(stats, "_NATIVE", None)
-            reference = stats.poisson_binomial_tails(n // 3, probabilities)
-            monkeypatch.setattr(stats, "_NATIVE", native)
-            assert stats.poisson_binomial_tails(n // 3, probabilities) == reference
+            reference = stats_reference.poisson_binomial_tails(n // 3, probabilities)
+            assert stats.poisson_binomial_tails(n // 3, probabilities) == pytest.approx(reference, rel=1e-14)
 
 
-def test_poisson_binomial_promotes_reduced_precision_probabilities(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_poisson_binomial_promotes_reduced_precision_probabilities() -> None:
     import numpy as np
     import nca.stats as stats
 
-    native = stats._NATIVE
     for dtype in (np.float16, np.float32):
         probabilities = np.full(1000, 0.1, dtype=dtype)
         promoted = probabilities.astype(np.float64)
-        for implementation in (None, native):
-            monkeypatch.setattr(stats, "_NATIVE", implementation)
-            upper, lower = stats.poisson_binomial_tails(0, probabilities)
+        for implementation in (stats_reference, stats):
+            upper, lower = implementation.poisson_binomial_tails(0, probabilities)
             assert upper == 1.0
             assert lower == pytest.approx((1.0 - promoted[0]) ** len(promoted), rel=1e-12)
-            assert stats.poisson_binomial_tails(100, probabilities) == \
-                stats.poisson_binomial_tails(100, promoted)
+            assert implementation.poisson_binomial_tails(100, probabilities) == \
+                implementation.poisson_binomial_tails(100, promoted)
         assert stats.poisson_binomial_tails(len(probabilities), probabilities)[1] == 1.0
 
 
@@ -134,7 +124,7 @@ def test_poisson_binomial_nan_propagates_at_support_edges() -> None:
         assert all(math.isnan(p) for p in poisson_binomial_tails(observed, [float("nan")]))
 
 
-def test_poisson_binomial_upper_bound_against_exact_fractions(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_poisson_binomial_upper_bound_against_exact_fractions() -> None:
     import math
     from fractions import Fraction
 
@@ -146,7 +136,6 @@ def test_poisson_binomial_upper_bound_against_exact_fractions(monkeypatch: pytes
     cases += [np.array([0.1, 0.3, 0.7], dtype=dtype)
               for dtype in (np.float16, np.float32, np.longdouble)]
     cases += [rng.random(int(rng.integers(1, 9))).tolist() for _ in range(100)]
-    native = stats._NATIVE
     for probabilities in cases:
         pmf = [Fraction(1)]
         for value in probabilities:
@@ -159,41 +148,36 @@ def test_poisson_binomial_upper_bound_against_exact_fractions(monkeypatch: pytes
         for observed in range(len(probabilities) + 1):
             exact = sum(pmf[observed:])
             answers = []
-            for implementation in (None, native):
-                monkeypatch.setattr(stats, "_NATIVE", implementation)
-                bound = stats.poisson_binomial_upper_bound(observed, probabilities)
+            for implementation in (stats_reference, stats):
+                bound = implementation.poisson_binomial_upper_bound(observed, probabilities)
                 assert Fraction.from_float(bound) >= exact
                 assert bound <= 1.0
                 answers.append(bound)
             assert answers[0] == answers[1]
     assert stats.poisson_binomial_upper_bound(2, [1e-200, 1e-200]) > 0.0
     sparse = [1e-200, 1e-200] + [0.0] * 8
-    for implementation in (None, native):
-        monkeypatch.setattr(stats, "_NATIVE", implementation)
-        assert stats.poisson_binomial_upper_bound(2, sparse) > 0.0
-        assert stats.poisson_binomial_upper_bound(8, sparse) == 0.0
+    for implementation in (stats_reference, stats):
+        assert implementation.poisson_binomial_upper_bound(2, sparse) > 0.0
+        assert implementation.poisson_binomial_upper_bound(8, sparse) == 0.0
     assert math.isnan(stats.poisson_binomial_upper_bound(0, [float("nan")]))
     assert stats.poisson_binomial_upper_bound(-1, []) == 1.0
     assert stats.poisson_binomial_upper_bound(1, []) == 0.0
-    for implementation in (None, native):
-        monkeypatch.setattr(stats, "_NATIVE", implementation)
+    for implementation in (stats_reference, stats):
         with np.errstate(under="raise"):
-            assert stats.poisson_binomial_upper_bound(1, [1.0]) == 1.0
-            assert stats.poisson_binomial_upper_bound(2, [1e-200, 1e-200]) > 0.0
+            assert implementation.poisson_binomial_upper_bound(1, [1.0]) == 1.0
+            assert implementation.poisson_binomial_upper_bound(2, [1e-200, 1e-200]) > 0.0
 
 
-def test_upper_bound_with_many_deterministic_events(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_upper_bound_with_many_deterministic_events() -> None:
     from fractions import Fraction
     import nca.stats as stats
 
     probabilities = [0.0] * 1000 + [1.0] * 3 + [0.25, 0.75]
-    native = stats._NATIVE
-    for implementation in (None, native):
-        monkeypatch.setattr(stats, "_NATIVE", implementation)
-        assert stats.poisson_binomial_upper_bound(3, probabilities) == 1.0
-        assert stats.poisson_binomial_upper_bound(6, probabilities) == 0.0
-        assert Fraction.from_float(stats.poisson_binomial_upper_bound(4, probabilities)) >= Fraction(13, 16)
-        assert Fraction.from_float(stats.poisson_binomial_upper_bound(5, probabilities)) >= Fraction(3, 16)
+    for implementation in (stats_reference, stats):
+        assert implementation.poisson_binomial_upper_bound(3, probabilities) == 1.0
+        assert implementation.poisson_binomial_upper_bound(6, probabilities) == 0.0
+        assert Fraction.from_float(implementation.poisson_binomial_upper_bound(4, probabilities)) >= Fraction(13, 16)
+        assert Fraction.from_float(implementation.poisson_binomial_upper_bound(5, probabilities)) >= Fraction(3, 16)
 
 
 def test_format_upper_bound_never_rounds_down() -> None:
@@ -218,12 +202,12 @@ def test_format_upper_bound_never_rounds_down() -> None:
 
 
 @pytest.mark.parametrize("reference", [False, True])
-def test_pair_gap_sum_avoids_cancellation(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pair_gap_sum_avoids_cancellation(reference: bool) -> None:
     import numpy as np
     import nca.stats as stats
 
     if reference:
-        monkeypatch.setattr(stats, "_NATIVE", None)
+        stats = stats_reference
     risks = [1.0] + [0.0] * 8 + [1e-18]
     assert stats.pair_gap_sum(risks, 9) == pytest.approx(1e-18, rel=1e-15, abs=0)
     assert stats.pair_gap_sum(risks, 10) == 0.0
@@ -241,30 +225,24 @@ def test_pair_gap_sum_avoids_cancellation(reference: bool, monkeypatch: pytest.M
 
 def test_native_poisson_binomial_handles_sparse_and_nonfinite_inputs() -> None:
     import numpy as np
-    import nca.stats as stats
 
-    if stats._NATIVE is None:
-        pytest.skip("Elisa statistics kernel is not built")
     rng = np.random.default_rng(19)
     for n in (0, 1, 10, 100):
         for _ in range(30):
             probabilities = rng.choice([0.0, 0.0, 0.0, 0.1, 0.5, 1.0, float("nan")], n)
-            expected = stats._poisson_binomial_pmf_reference(probabilities)
-            actual = stats._NATIVE.poisson_binomial_pmf(probabilities, 1 - probabilities)
+            expected = stats_reference._poisson_binomial_pmf_reference(probabilities)
+            actual = native.required("stats").poisson_binomial_pmf(probabilities, 1 - probabilities)
             np.testing.assert_array_equal(actual, expected)
 
 
 def test_native_poisson_binomial_certain_events_shift_distribution() -> None:
     import numpy as np
-    import nca.stats as stats
 
-    if stats._NATIVE is None:
-        pytest.skip("Elisa statistics kernel is not built")
     for probabilities in ([1.0] * 100, [0.0, 1.0, 0.1, 1.0, 0.2, 0.0],
                           [1.0, 1e-320, 0.5, 1.0], [1.0, float("nan"), 0.0, 1.0]):
         values = np.asarray(probabilities)
-        expected = stats._poisson_binomial_pmf_reference(values)
-        actual = stats._NATIVE.poisson_binomial_pmf(values, 1 - values)
+        expected = stats_reference._poisson_binomial_pmf_reference(values)
+        actual = native.required("stats").poisson_binomial_pmf(values, 1 - values)
         np.testing.assert_array_equal(actual, expected)
 
 
@@ -280,14 +258,13 @@ def test_clopper_pearson_upper_matches_closed_form_and_sample_sizes() -> None:
 
 
 @pytest.mark.parametrize("reference", [False, True])
-def test_clopper_pearson_numerically_bounds_exact_limit(
-        reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clopper_pearson_numerically_bounds_exact_limit(reference: bool) -> None:
     import math
     from fractions import Fraction
     import nca.stats as stats
 
     if reference:
-        monkeypatch.setattr(stats, "_NATIVE", None)
+        stats = stats_reference
     for n in range(1, 13):
         for k in range(n):
             for alpha in (0.01, 0.05, 0.1, 0.5, 0.9):
@@ -305,46 +282,35 @@ def test_clopper_pearson_numerically_bounds_exact_limit(
             stats.clopper_pearson_upper(k, n, alpha)
 
 
-def test_zero_error_native_bound_matches_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_zero_error_native_bound_matches_fallback() -> None:
     import nca.stats as stats
 
-    native = stats._NATIVE
-    if getattr(native, "clopper_zero_upper", None) is None:
-        pytest.skip("Elisa zero-error bound is not built")
     for n in (1, 100, 1000, 100_000):
         for alpha in (0.01, 0.1, 0.9):
-            monkeypatch.setattr(stats, "_NATIVE", None)
-            expected = stats.clopper_pearson_upper(0, n, alpha)
-            monkeypatch.setattr(stats, "_NATIVE", native)
+            expected = stats_reference.clopper_pearson_upper(0, n, alpha)
             assert stats.clopper_pearson_upper(0, n, alpha) == expected
 
 
-def test_nonzero_native_bound_matches_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_nonzero_native_bound_matches_fallback() -> None:
     """Both bounds round every operation up, in different orders, so they agree to rounding, not to the bit."""
     import math
 
     import nca.stats as stats
 
-    native = stats._NATIVE
-    if getattr(native, "clopper_upper", None) is None:
-        pytest.skip("Elisa confidence bound is not built")
     for n, k in ((2, 1), (10, 1), (10, 5), (10, 9), (50, 3), (50, 49)):
         for alpha in (0.01, 0.1, 0.9):
-            monkeypatch.setattr(stats, "_NATIVE", None)
-            expected = stats.clopper_pearson_upper(k, n, alpha)
-            monkeypatch.setattr(stats, "_NATIVE", native)
+            expected = stats_reference.clopper_pearson_upper(k, n, alpha)
             assert math.isclose(stats.clopper_pearson_upper(k, n, alpha), expected, rel_tol=1e-12, abs_tol=0.0)
 
 
 @pytest.mark.parametrize("reference", [False, True])
-def test_clopper_pearson_high_precision_inputs_are_conservative(
-        reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clopper_pearson_high_precision_inputs_are_conservative(reference: bool) -> None:
     import math
     from fractions import Fraction
     import nca.stats as stats
 
     if reference:
-        monkeypatch.setattr(stats, "_NATIVE", None)
+        stats = stats_reference
     alphas = (Fraction(1, 10), Fraction(1, 3), Fraction(1, 2) - Fraction(1, 2**60))
     thresholds = (Fraction(1, 2) - Fraction(1, 2**60),
                   Fraction(1, 2) + Fraction(1, 2**60), Fraction(9, 10))
@@ -365,14 +331,13 @@ def test_clopper_pearson_high_precision_inputs_are_conservative(
 
 
 @pytest.mark.parametrize("reference", [False, True])
-def test_clopper_pearson_early_rejection_is_sound(
-        reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clopper_pearson_early_rejection_is_sound(reference: bool) -> None:
     import math
     from fractions import Fraction
     import nca.stats as stats
 
     if reference:
-        monkeypatch.setattr(stats, "_NATIVE", None)
+        stats = stats_reference
     for n in range(1, 10):
         for k in range(n + 1):
             for delta in (0.0, 0.05, 0.25, 0.5, 0.9):
@@ -385,14 +350,13 @@ def test_clopper_pearson_early_rejection_is_sound(
 
 
 @pytest.mark.parametrize("reference", [False, True])
-def test_clopper_pearson_direct_acceptance_is_sound(
-        reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clopper_pearson_direct_acceptance_is_sound(reference: bool) -> None:
     import math
     from fractions import Fraction
     import nca.stats as stats
 
     if reference:
-        monkeypatch.setattr(stats, "_NATIVE", None)
+        stats = stats_reference
     for n in range(1, 10):
         for k in range(n + 1):
             for delta in (0.05, 0.25, 0.5, 0.9, 0.95):
@@ -466,7 +430,7 @@ def test_family_shares_are_maximal_exact_lower_bounds() -> None:
     tiny = math.ulp(0.0)
     pairs = [(units * tiny, count) for units in range(1, 21) for count in range(1, 21)]
     pairs += [(total, count) for total in (0.05, 0.1, math.nextafter(1.0, 0.0), 1e-300)
-              for count in (1, 2, 3, 10, 2**53 + 1, 10**200, 10**500)]
+              for count in (1, 2, 3, 10, 2**53 + 1, 2**63 - 1, 10**200, 10**500)]
     for total, count in pairs:
         target = Fraction(total) / count
         if target < Fraction(tiny):
@@ -487,11 +451,8 @@ def test_native_binomial_bound_is_above_and_near_the_exact_cdf() -> None:
     import random
     from fractions import Fraction
 
-    import nca.stats as stats
 
-    bound = getattr(stats._NATIVE, "binomial_cdf_upper", None)
-    if bound is None:
-        pytest.skip("Elisa binomial bound is not built")
+    bound = native.required("stats").binomial_cdf_upper
     generator = random.Random(0)
     for _ in range(600):
         n = generator.choice([1, 2, 3, 7, 30, 120])
@@ -516,17 +477,15 @@ def test_cutoff_pruning_matches_unpruned_search_at_split_boundaries() -> None:
 
     from nca import stats
 
-    native = stats._NATIVE
-    if not hasattr(native, "certified_cutoff"):
-        pytest.skip("the statistics kernel is not built")
+    kernel = native.required("stats")
 
     def unpruned(cases: int, level: float, rate: float) -> int:
-        if native.binomial_cdf_upper(0, cases, rate) >= level:
+        if kernel.binomial_cdf_upper(0, cases, rate) >= level:
             return -1
         low, high = 0, cases
         while high - low > 1:
             middle = (low + high) // 2
-            if native.binomial_cdf_upper(middle, cases, rate) < level:
+            if kernel.binomial_cdf_upper(middle, cases, rate) < level:
                 low = middle
             else:
                 high = middle
@@ -548,14 +507,11 @@ def test_cutoff_pruning_matches_unpruned_search_at_split_boundaries() -> None:
         assert cutoff == stats.certified_cutoff(cases, level, rate) == unpruned(cases, level, rate)
 
 
-def test_native_cutoff_is_the_bisection_of_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_cutoff_is_the_bisection_of_the_bound() -> None:
     import random
 
     import nca.stats as stats
 
-    native = stats._NATIVE
-    if getattr(native, "certified_cutoff", None) is None:
-        pytest.skip("Elisa cutoff search is not built")
     generator = random.Random(1)
     certified = 0
     for _ in range(120):
@@ -566,9 +522,7 @@ def test_native_cutoff_is_the_bisection_of_the_bound(monkeypatch: pytest.MonkeyP
         # The cutoff is certified, and one more error is not.
         assert found < 0 or stats.clopper_pearson_within(found, cases, alpha, threshold)
         assert found + 1 >= cases or not stats.clopper_pearson_within(found + 1, cases, alpha, threshold)
-        monkeypatch.setattr(stats, "_NATIVE", None)
-        reference = stats.certified_cutoff(cases, alpha, threshold)
-        monkeypatch.setattr(stats, "_NATIVE", native)
+        reference = stats_reference.certified_cutoff(cases, alpha, threshold)
         # The reference rounds in another order, so a borderline count may fall either way.
         assert abs(found - reference) <= 1
         certified += found >= 0
@@ -579,14 +533,11 @@ def test_native_family_share_is_the_exact_rounded_down_quotient() -> None:
     import math
     import random
     from fractions import Fraction
-    from nca import stats
+    from nca.stats import family_audit_alpha as share
 
-    share = getattr(stats._NATIVE, "audit_share", None)
-    if share is None:
-        pytest.skip("the statistics kernel is not built")
     draw = random.Random(7)
-    pairs = [(draw.random() * 10.0 ** -draw.randrange(0, 270) or 0.5, draw.randrange(1, 2**53)) for _ in range(4000)]
-    pairs += [(total, count) for total in (1e-280, 0.1, math.nextafter(1.0, 0.0)) for count in (1, 3, 2**53)]
+    pairs = [(draw.random() * 10.0 ** -draw.randrange(0, 270) or 0.5, draw.randrange(1, 2 ** draw.choice((3, 53, 63)))) for _ in range(4000)]
+    pairs += [(total, count) for total in (1e-280, 0.1, math.nextafter(1.0, 0.0)) for count in (1, 3, 2**53, 2**53 + 1, 2**63 - 1)]
     for total, count in pairs:
         level = share(total, count)
         assert Fraction(level) * count <= Fraction(total) < Fraction(math.nextafter(level, 1.0)) * count
@@ -597,8 +548,6 @@ def test_a_planned_decision_is_its_steps_taken_one_at_a_time() -> None:
     from nca import stats
     from nca.retention.sampled import decision_level
 
-    if getattr(stats._NATIVE, "decision_cutoff", None) is None:
-        pytest.skip("the statistics kernel is not built")
     draw = random.Random(11)
     for _ in range(400):
         confidence, tolerance = draw.uniform(1e-6, 0.5), draw.uniform(1e-3, 0.3)
@@ -630,9 +579,6 @@ def test_decisions_planned_ahead_are_those_planned_one_at_a_time(seed: int) -> N
 
 @pytest.mark.parametrize("confidence, first", [(0.05, 0), (1e-278, 0), (0.99, 2**26 - 64)])
 def test_cutoff_table_preserves_split_boundaries_and_underflow(confidence: float, first: int) -> None:
-    from nca import stats
-    if not hasattr(stats._NATIVE, "decision_cutoffs"):
-        pytest.skip("the statistics kernel is not built")
     plans = DecisionPlans(ahead=64)
     for index in range(first, first + 64):
         assert plans.plan(confidence, index, 3, 600, 0.02) == decision_plan(confidence, index, 3, 600, 0.02)

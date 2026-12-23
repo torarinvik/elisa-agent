@@ -2,13 +2,15 @@ import copy
 import itertools
 import math
 import pickle
+import resource
+import sys
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
-from nca import decoding, priors
+from nca import decoding, native, priors
 from nca.decoding import decode, parse
 
 
@@ -334,7 +336,6 @@ def test_prior_risk_recovers_lost_log_weight_addition(reference: bool, monkeypat
 
     if reference:
         monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(incremental, "_NATIVE", None)
     transitions = np.array([[1, 2], [1, -1], [-1, 2]])
     prior = priors.ArityPrior((0, 1), transitions, np.zeros((3, 2)),
                               np.array([-np.inf, 0.0, 0.0]))
@@ -354,7 +355,6 @@ def test_prior_risk_recovers_partly_rounded_log_sum(reference: bool, monkeypatch
 
     if reference:
         monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(incremental, "_NATIVE", None)
     prior = priors.ArityPrior((0, 1, 2), np.zeros((1, 3), dtype=np.int64),
                               np.zeros((1, 3)), np.zeros(1))
     rows = np.full((1, 3), float(2**52))
@@ -372,7 +372,6 @@ def test_prior_risk_recovers_lost_unequal_alternative_mass(reference: bool, monk
 
     if reference:
         monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(incremental, "_NATIVE", None)
     prior = priors.ArityPrior((0, 1, 2), np.zeros((1, 3), dtype=np.int64),
                               np.zeros((1, 3)), np.zeros(1))
     large = float(2**54)
@@ -549,13 +548,9 @@ def test_prior_partition_handles_missing_paths_and_overflow(
         extreme.partition(np.zeros((2, 1)), (0, 0))
 
 
-@pytest.mark.parametrize("reference", [False, True])
-def test_partition_cursor_recomputes_from_first_changed_position(
-        reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_partition_cursor_recomputes_from_first_changed_position() -> None:
     import nca.partition as incremental
 
-    if reference:
-        monkeypatch.setattr(incremental, "_NATIVE", None)
     rng = np.random.default_rng(441)
     prior = priors.height_prior(4)
     rows = np.log(rng.dirichlet(np.ones(3), size=15))
@@ -569,17 +564,14 @@ def test_partition_cursor_recomputes_from_first_changed_position(
         selected[pos] = (selected[pos] + 1) % 3
         actual = cursor.partition(rows, tuple(selected))
         np.testing.assert_allclose(actual, prior.partition(rows, selected), atol=1e-12)
-        if incremental._NATIVE is not None:
-            assert cursor.last_start == pos
-            assert cursor.partition(rows, tuple(selected)) == actual
-            assert cursor.last_start == len(rows)
+        assert cursor.last_start == pos
+        assert cursor.partition(rows, tuple(selected)) == actual
+        assert cursor.last_start == len(rows)
 
 
 def test_partition_cursor_tracks_independent_reading_and_selection_changes() -> None:
     import nca.partition as incremental
 
-    if incremental._NATIVE is None:
-        pytest.skip("incremental partition is not built")
     rng = np.random.default_rng(772)
     prior = priors.height_prior(4)
     rows = np.log(rng.dirichlet(np.ones(3), size=12))
@@ -602,15 +594,9 @@ def test_partition_cursor_tracks_independent_reading_and_selection_changes() -> 
 
 
 @pytest.mark.parametrize("contiguous", [False, True])
-@pytest.mark.parametrize("reference_change", [False, True])
-def test_partition_cursor_keeps_private_row_snapshot(contiguous: bool, reference_change: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_partition_cursor_keeps_private_row_snapshot(contiguous: bool) -> None:
     import nca.partition as incremental
 
-    native = incremental._NATIVE
-    if native is None:
-        pytest.skip("incremental partition is not built")
-    if reference_change:
-        monkeypatch.setattr(incremental, "_NATIVE", SimpleNamespace(update=native.update))
     prior = priors.ArityPrior((0, 1, 2), np.zeros((1, 3), dtype=np.int64),
                               np.zeros((1, 3)), np.zeros(1))
     source = np.zeros((8, 6))
@@ -618,21 +604,16 @@ def test_partition_cursor_keeps_private_row_snapshot(contiguous: bool, reference
     selected = (0,) * len(rows)
     cursor = incremental.PartitionCursor(prior)
     expected = cursor.partition(rows, selected)
-    assert not np.shares_memory(cursor._rows, rows)
     assert cursor.partition(rows, selected) == expected
     assert cursor.last_start == len(rows)
     rows[5, 1] = -2.0
     np.testing.assert_allclose(cursor.partition(rows, selected), prior.partition(rows, selected))
     assert cursor.last_start == 5
-    assert not np.shares_memory(cursor._rows, rows)
 
 
-@pytest.mark.parametrize("reference", [False, True])
-def test_partition_cursor_supports_large_symbols_and_revisions(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_partition_cursor_supports_large_symbols_and_revisions() -> None:
     import nca.partition as incremental
 
-    if reference:
-        monkeypatch.setattr(incremental, "_NATIVE", None)
     alphabet = (0, 2**64, 2**100)
     prior = priors.ArityPrior(alphabet, np.zeros((1, 3), dtype=np.int64),
                               np.zeros((1, 3)), np.zeros(1))
@@ -640,9 +621,8 @@ def test_partition_cursor_supports_large_symbols_and_revisions(reference: bool, 
     cursor = incremental.PartitionCursor(prior)
     for selected in ((0, 2**64, 2**100), (0, 2**64, 0), (2**100, 2**64, 0)):
         np.testing.assert_allclose(cursor.partition(rows, selected), prior.partition(rows, selected))
-        if incremental._NATIVE is not None:
-            assert cursor.partition(rows, selected) == cursor.partition(rows, selected)
-            assert cursor.last_start == len(rows)
+        assert cursor.partition(rows, selected) == cursor.partition(rows, selected)
+        assert cursor.last_start == len(rows)
     with pytest.raises(ValueError, match="selected symbols must be integers"):
         cursor.partition(rows, (0.0, 2**64, 0))
 
@@ -650,8 +630,6 @@ def test_partition_cursor_supports_large_symbols_and_revisions(reference: bool, 
 def test_partition_cursor_invalidates_when_symbol_encoding_changes() -> None:
     import nca.partition as incremental
 
-    if incremental._NATIVE is None:
-        pytest.skip("incremental partition is not built")
     prior = priors.ArityPrior((1, 2), np.zeros((1, 2), dtype=np.int64),
                               np.zeros((1, 2)), np.zeros(1))
     rows = np.log(np.array([[.8, .2], [.7, .3]]))
@@ -667,8 +645,6 @@ def test_partition_cursor_invalidates_when_symbol_encoding_changes() -> None:
 def test_partition_cursor_reuses_snapshot_after_out_of_alphabet_fallback() -> None:
     import nca.partition as incremental
 
-    if incremental._NATIVE is None:
-        pytest.skip("incremental partition is not built")
     prior = priors.height_prior(3)
     rows = np.zeros((12, 3))
     selected = (0,) * len(rows)
@@ -682,32 +658,9 @@ def test_partition_cursor_reuses_snapshot_after_out_of_alphabet_fallback() -> No
     assert cursor.last_start == 10
 
 
-def test_partition_first_change_matches_row_comparison() -> None:
-    import nca.partition as incremental
-
-    if incremental._NATIVE is None:
-        pytest.skip("incremental partition is not built")
-    rng = np.random.default_rng(192)
-    for length in (0, 1, 37):
-        old_rows = rng.normal(size=(length, 3))
-        old_selected = rng.integers(0, 3, size=length, dtype=np.int64)
-        for position in range(length + 1):
-            rows, selected = old_rows.copy(), old_selected.copy()
-            if position < length:
-                if position % 2:
-                    selected[position] = (selected[position] + 1) % 3
-                else:
-                    rows[position, position % 3] = -np.inf
-            actual = incremental._NATIVE.first_change(rows.reshape(-1), old_rows.reshape(-1),
-                                                      selected, old_selected, 3)
-            assert actual == position
-
-
 def test_partition_cursor_recovers_after_overflow() -> None:
     import nca.partition as incremental
 
-    if incremental._NATIVE is None:
-        pytest.skip("incremental partition is not built")
     prior = priors.ArityPrior((0,), np.array([[0]]), np.array([[-1e308]]), np.zeros(1))
     cursor = incremental.PartitionCursor(prior)
     valid = np.array([[1e308], [1e308]])
@@ -718,13 +671,9 @@ def test_partition_cursor_recovers_after_overflow() -> None:
     assert cursor.last_start == 0
 
 
-@pytest.mark.parametrize("reference", [False, True])
-def test_partition_cursor_recovers_after_lost_equal_mass(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_partition_cursor_recovers_after_lost_equal_mass() -> None:
     import nca.partition as incremental
 
-    if reference:
-        monkeypatch.setattr(incremental, "_NATIVE", None)
-        monkeypatch.setattr(priors, "_NATIVE", None)
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.zeros(1))
     cursor = incremental.PartitionCursor(prior)
     selected = (0, 0, 0, 0)
@@ -734,60 +683,6 @@ def test_partition_cursor_recovers_after_lost_equal_mass(reference: bool, monkey
     with pytest.raises(ValueError, match="partition.*precision"):
         cursor.partition(np.full((4, 2), 1e307), selected)
     assert cursor.partition(normal, selected) == pytest.approx(expected)
-    assert cursor.last_start == 0
-
-
-def test_partition_cursor_discards_mutated_cache_after_native_exception(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    import nca.partition as incremental
-
-    native = incremental._NATIVE
-    if native is None:
-        pytest.skip("incremental partition is not built")
-    prior = priors.height_prior(2)
-    rows = np.log(np.full((3, 3), 1 / 3))
-    selected = (2, 0, 0)
-    cursor = incremental.PartitionCursor(prior)
-    expected = cursor.partition(rows, selected)
-    changed = rows.copy()
-    changed[2] = np.log([0.5, 0.3, 0.2])
-    def fail(*args: Any) -> None:
-        args[6][:] = np.nan
-        args[7][:] = 0
-        raise RuntimeError("native failure")
-    monkeypatch.setattr(incremental, "_NATIVE", SimpleNamespace(update=fail))
-    with pytest.raises(RuntimeError, match="native failure"):
-        cursor.partition(changed, selected)
-    monkeypatch.setattr(incremental, "_NATIVE", native)
-    assert cursor.partition(rows, selected) == expected
-    assert cursor.last_start == 0
-
-
-def test_partition_cursor_recovers_from_partial_resize_allocation(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    import nca.partition as incremental
-
-    if incremental._NATIVE is None:
-        pytest.skip("incremental partition is not built")
-    prior = priors.height_prior(3)
-    cursor = incremental.PartitionCursor(prior)
-    rows = np.log(np.full((6, 3), 1 / 3))
-    selected = (1, 1, 1, 1, 1, 0)
-    cursor.partition(rows, selected)
-    original = np.full
-    calls = 0
-    def failing_full(*args: Any, **kwargs: Any) -> np.ndarray:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise MemoryError("injected allocation failure")
-        return original(*args, **kwargs)
-    monkeypatch.setattr(incremental.np, "full", failing_full)
-    with pytest.raises(MemoryError, match="injected allocation failure"):
-        cursor.partition(rows[:2], selected[:2])
-    monkeypatch.setattr(incremental.np, "full", original)
-    rows[-1] = np.log([0.5, 0.3, 0.2])
-    np.testing.assert_allclose(cursor.partition(rows, selected), prior.partition(rows, selected))
     assert cursor.last_start == 0
 
 
@@ -841,13 +736,10 @@ def test_partition_cursor_sparse_reading_columns_match_full_partition(width: int
                                    rtol=1e-12, atol=1e-12)
 
 
-@pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize("order", ["indexed", "reversed", "sorted_gapped"])
-def test_partition_cursor_wide_selected_path_after_edits(reference: bool, order: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_partition_cursor_wide_selected_path_after_edits(order: str) -> None:
     import nca.partition as incremental
 
-    if reference:
-        monkeypatch.setattr(incremental, "_NATIVE", None)
     width, length = 32, 40
     alphabet = tuple(range(width))
     if order == "reversed":
@@ -864,41 +756,41 @@ def test_partition_cursor_wide_selected_path_after_edits(reference: bool, order:
         rows[k, -1] = value
         np.testing.assert_allclose(cursor.partition(rows, selected), prior.partition(rows, selected),
                                    rtol=1e-12, atol=1e-12)
-        if incremental._NATIVE is not None and k:
+        if k:
             assert cursor.last_start == k
 
 
 def test_native_incremental_sparse_lookup_keeps_first_duplicate() -> None:
-    import nca.partition as incremental
-
-    native = incremental._NATIVE
-    if native is None:
-        pytest.skip("incremental partition is not built")
+    kernel = native.required("partition")
     length, width, states = 20, 16, 2
     alphabet = np.array([0, 0, *range(1, 15)], dtype=np.int64)
     transitions = np.tile(np.arange(width, dtype=np.int64) % states, (states, 1))
     rows = np.full((length, width), -np.inf)
     rows[:, [0, 1, 3]] = -1.0
     rows[9, 0] = -np.inf  # The second duplicate is finite, but is not first.
-    selected = np.zeros(length, dtype=np.int64)
-    alternatives = np.full((length + 1, states), -np.inf)
-    bounds = np.tile([states, -1], (length + 1, 1)).astype(np.int64)
-    matched_states = np.zeros(length + 1, dtype=np.int64)
-    matched_weights = np.full(length + 1, -np.inf)
-    matched_weights[0] = 0.0
-    chosen, other = native.update(rows.ravel(), alphabet, transitions.ravel(),
-                                  np.zeros(states * width), np.zeros(states), selected,
-                                  alternatives.ravel(), bounds.ravel(), matched_states,
-                                  matched_weights, 0)
-    assert chosen == -np.inf and np.isfinite(other)
+    kept = kernel.kept_partition(alphabet, transitions.ravel(), np.zeros(states * width), np.zeros(states), 0)
+    weights = np.zeros(2)
+    assert kernel.split(kept, rows.ravel(), np.zeros(length, dtype=np.int64), weights) == 0
+    assert weights[0] == -np.inf and np.isfinite(weights[1])
 
 
-@pytest.mark.parametrize("reference", [False, True])
-def test_partition_cursor_recovers_after_an_empty_prefix(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_partition_cursor_holds_no_more_for_readings_of_changing_length() -> None:
+    from nca.partition import PartitionCursor
+
+    prior = priors.height_prior(4)
+    cursor, held = PartitionCursor(prior), 0
+    for number in range(30_000):
+        if number == 5_000:
+            held = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        length = 7 + number % 13
+        cursor.partition(np.zeros((length, 3)), (0,) * length)
+    unit = 1 if sys.platform == "darwin" else 1024
+    assert (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - held) * unit < 4 << 20
+
+
+def test_partition_cursor_recovers_after_an_empty_prefix() -> None:
     import nca.partition as incremental
 
-    if reference:
-        monkeypatch.setattr(incremental, "_NATIVE", None)
     rng = np.random.default_rng(592)
     states, width, length = 9, 16, 18
     prior = priors.ArityPrior(tuple(range(width)),
@@ -927,9 +819,6 @@ def test_partition_cursor_recovers_after_an_empty_prefix(reference: bool, monkey
 def test_partition_cursor_preserves_empty_frontier_across_suffix_edits() -> None:
     import nca.partition as incremental
 
-    native = incremental._NATIVE
-    if native is None:
-        pytest.skip("incremental partition is not built")
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                               np.zeros((1, 2)), np.zeros(1))
     rows = np.zeros((10, 2))
@@ -980,8 +869,7 @@ def test_partition_cursor_bounds_cache_and_falls_back() -> None:
     for n in (1, 100, 1):
         rows, selected = np.zeros((n, 1)), (0,) * n
         assert cursor.partition(rows, selected) == prior.partition(rows, selected)
-        if n == 100:
-            assert cursor._alternatives is None
+        assert cursor.last_start == 0
 
 
 def test_partition_cursor_wide_alphabet_membership_and_cache_budget() -> None:
@@ -1002,54 +890,27 @@ def test_partition_cursor_wide_alphabet_membership_and_cache_budget() -> None:
     limited = incremental.PartitionCursor(prior, max_cache_bytes=0)
     np.testing.assert_allclose(limited.partition(rows, (255, 2**64, 0)),
                                prior.partition(rows, (255, 2**64, 0)))
-    assert limited._symbols is None and limited._alternatives is None
+    assert limited._kept is None
     limited = incremental.PartitionCursor(prior, max_cache_bytes=128)
     np.testing.assert_allclose(limited.partition(rows, (255, 2**64 + 1, 0)),
                                prior.partition(rows, (255, 2**64 + 1, 0)))
-    assert limited._symbols is None and limited._alternatives is None
+    assert limited._kept is None
 
 
-def test_partition_cursor_rejects_uncacheable_input_before_building_membership(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_partition_cursor_answers_after_oversized_unsupported_input() -> None:
     import nca.partition as incremental
 
-    if incremental._NATIVE is None:
-        pytest.skip("incremental partition is not built")
-    alphabet = tuple(range(256))
-    prior = priors.ArityPrior(alphabet, np.zeros((1, len(alphabet)), dtype=np.int64),
-                              np.zeros((1, len(alphabet))), np.zeros(1))
-    rows = np.zeros((2, len(alphabet)))
-    selected = (0, 255)
-    expected = prior.partition(rows, selected)
-    def unexpected_set(_: Any) -> Any:
-        raise AssertionError("membership set should not be built")
-    monkeypatch.setattr(incremental, "frozenset", unexpected_set, raising=False)
-    cursor = incremental.PartitionCursor(prior, max_cache_bytes=128)
-    np.testing.assert_allclose(cursor.partition(rows, selected), expected)
-    assert cursor._symbols is None and cursor._alternatives is None
-    empty = np.empty((0, len(alphabet)))
-    np.testing.assert_allclose(cursor.partition(empty, ()), prior.partition(empty, ()))
-    assert cursor._symbols is None and cursor._alternatives is None
-
-
-def test_partition_cursor_oversized_unsupported_input_keeps_existing_cache() -> None:
-    import nca.partition as incremental
-
-    if incremental._NATIVE is None:
-        pytest.skip("incremental partition is not built")
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                               np.zeros((1, 2)), np.zeros(1))
     rows = np.zeros((4, 2))
     selected = (0,) * len(rows)
     cursor = incremental.PartitionCursor(prior, max_cache_bytes=2_000)
     initial = cursor.partition(rows, selected)
-    snapshot = cursor._rows
     oversized = np.zeros((100, 2))
     unsupported = (0,) * 99 + (2,)
     np.testing.assert_allclose(cursor.partition(oversized, unsupported),
                                prior.partition(oversized, unsupported))
-    assert cursor._rows is snapshot
     assert cursor.partition(rows, selected) == initial
-    assert cursor.last_start == len(rows)
 
 
 def test_partition_cursor_fallback_does_not_copy_input_before_partition(

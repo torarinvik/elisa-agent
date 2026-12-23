@@ -152,6 +152,11 @@ Named agents are kept under `~/.elisapkg/agent` and managed with `elisa-agent`:
     uv run elisa-agent spawn demo -- python host.py
     uv run elisa-agent resume demo 1 -- python host.py
 
+The same command without Python, except for `add`, is built by
+`make -C src/nca/native/interface command` with the variables above. It finds
+packages in the package folders that `ELISA_AGENT_PACKAGES` names, separated by
+colons, and shares its home with the Python command.
+
 `add` installs a package's code at the commit its index record names and
 downloads its required weights and data, refusing bytes whose size or SHA-256
 differ from the record. When the record names a lock, a requirements file in
