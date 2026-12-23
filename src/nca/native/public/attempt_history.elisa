@@ -1,0 +1,79 @@
+"""
+Decisions whose spent levels and refusals outlast the process, kept as records in a file (THEORY §20.17, §43.8).
+
+An attempt is on disk before a case is drawn for it, so a crash spends its level and never gives it out again. A contract
+that a screen refused is refused again without a case. The caller names the contract and all that its decision rests on, such
+as the distribution, the loss and the terms, by a key of bytes: what differs in any of them needs another key. Several
+processes may use one history at once.
+
+`AttemptHistories::acquired` decides about what a learner makes. For votes, or anything else that takes an `AttemptLog`, use
+the handler `HistoryLog`.
+"""
+include "./channel_store.elisa"
+include "./internal_attempts.elisa"
+include "./certified_acquiring.elisa"
+
+struct AttemptHistory:
+    kept: mutable AcquisitionHistory
+
+# Where a decision is written down, and the attempt that it made.
+struct LoggedAttempt:
+    key: view[u8]
+    attempt: mutable darray[u8]
+    # Why the history could not be read or written, where the decision was stopped for it.
+    failure: mutable StoreError?
+
+handler static HistoryLog(history: mutable AttemptHistory&, logged: mutable LoggedAttempt&) for AttemptLog:
+    def reserve(decisions: i64) -> Reservation error[CertificationError]:
+        catch AcquisitionHistories::attempted(&history.kept, logged.key):
+            attempt:
+                logged.attempt <- attempt.reference.clone()
+                Reservation{decision: attempt.decision.i64(), logged: true}
+            error reason: raise AttemptHistories::stopped(logged, StoreRefusals::of(reason))
+
+    def refused(screen: FeasibilityScreen&) -> void error[CertificationError]:
+        level: darray[u8] = FeasibilityScreens::level_text(screen.confidence, screen.last.decision)
+        pairs: darray[u64] = [place.u64() for place in screen.last.pairs]
+        finding: ScreenFinding = ScreenFinding{cases: screen.last.cases.usize(), pairs: pairs[:], threshold: screen.last.threshold.usize(), level: level[:].sview()}
+        _ = |history, logged|
+            catch AcquisitionHistories::remembered(&history.kept, logged.key, logged.attempt[:], finding):
+                record: record.count
+                error reason: raise AttemptHistories::stopped(logged, StoreRefusals::of(reason))
+
+module AttemptHistories:
+    public:
+        # The most memory that a call may take for the file's directory, and for a page of records.
+        const Budget: usize = 67108864
+
+        # Make a file for histories whose records take at most `room` bytes. It never replaces a file.
+        def created(path: cstr, identity: u64, room: u64) -> void error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            requires identity > 0 and room <= ChannelStores::Largest
+            _ = catch IndexedPages::create_channels(path, identity, 1, room, Budget):
+                _: true
+                error reason: raise StoreRefusals::of(reason)
+
+        # The history that is the records of a type and a producer in a channel. It knows up to `entries` refusals, and reads as
+        # many records at once. The file is opened by each decision.
+        def opened(path: cstr, channel: sview, producer: sview, entries: i64, type_id: sview = "acquisition") -> AttemptHistory can[Memory.Allocate, Abort.Panic]:
+            requires entries > 0 and channel.len != 0 and producer.len != 0
+            AttemptHistory{kept: AcquisitionHistories::opened(path, channel, type_id, producer, entries, Budget, Budget)}
+
+        def begun(key: view[u8]) -> LoggedAttempt can[Memory.Allocate]:
+            LoggedAttempt{key: key, attempt: [], failure: null}
+
+        # `CertifiedAcquirers::acquired` with the history: no case is drawn for a contract that it knows to be refused.
+        def acquired(history: mutable AttemptHistory&, logged: mutable LoggedAttempt&, acquirer: mutable CertifiedAcquirer&, screen: mutable FeasibilityScreen&) -> Acquired error[CertificationError] can[Acquiring, Screening, Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            return CertifiedAcquirers::refused_before(acquirer) if try knows(history, logged) can Global{Read,Write}
+            can AttemptLog with HistoryLog(history, logged):
+                return try CertifiedAcquirers::acquired(acquirer, screen)
+
+        # Whether a screen refused the contract before.
+        def knows(history: mutable AttemptHistory&, logged: mutable LoggedAttempt&) -> bool error[CertificationError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            catch (AcquisitionHistories::refuses(&history.kept, logged.key) can Global{Read,Write}):
+                refuses: refuses
+                error reason: raise stopped(logged, StoreRefusals::of(reason))
+
+        # Keep why a decision was stopped, and give the error that stops it.
+        def stopped(logged: mutable LoggedAttempt&, reason: StoreError) -> CertificationError:
+            logged.failure <- reason
+            CertificationError.Stopped

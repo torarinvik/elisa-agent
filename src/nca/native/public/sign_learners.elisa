@@ -1,0 +1,103 @@
+"""
+Learning which ways of answering go with which signs, for programs written in Elisa (THEORY §82.16–82.23).
+
+A case shows signs, and for each case the program proposes ways to answer it. A way is made of parts, each a kind of
+something in a slot, and gives a value or none. From the right values alone the learner finds how much each part is believed,
+and which signs speak for it. Parts, signs and values are the program's, numbered from 0; `name_part` numbers the parts.
+
+A learner can be saved as bytes at any time. The one that is opened from them answers and learns on as it would have.
+"""
+include "./internal_learners.elisa"
+
+# A way of answering: its parts, and the value that it gives, or null where it gives none.
+struct AnswerWay:
+    parts: darray[i64]
+    value: i64?
+
+# What a program met: the signs that it shows, and the ways proposed for it.
+struct SignedCase:
+    signs: darray[i64]
+    ways: darray[AnswerWay]
+
+# A case with its right value, or null where that is none that a way could give.
+struct AnsweredCase:
+    met: SignedCase
+    right: i64?
+
+# What a part is.
+struct AnswerPart:
+    # One part of each slot is right in a case. A new slot has the next number.
+    slot: i64
+    # Within what the part is counted instead of being judged by signs, if anything. A new context has the next number.
+    context: i64? = null
+    # Whether it names the expert that its way belongs to. Ways that share these parts share the belief in them.
+    leads: bool = true
+
+error SignLearnerError:
+    # A setting lies outside its bounds.
+    Settings
+    # A slot or a context skips a number, or a case names a part that has none, a negative value or a negative sign.
+    Numbers
+
+module SignLearners:
+    public:
+        # The settings that serve where nothing speaks for others.
+        def usual_rule() -> SignRule:
+            SignRule{rounds: 8, most: 200, settled: 0.001, unseen: 0.000001, prior: 0.5, fitted: false, sample: 120}
+
+        # A learner that knows nothing. `holds` has how many cases a first guess may count for; of several the learner keeps
+        # the one that foretells best.
+        def opened(rule: SignRule, holds: view[f64], contexts: bool = false) -> SignLearner error[SignLearnerError] can[Memory.Allocate, Abort.Panic]:
+            try SignLearning::opened(rule, contexts, holds) else raise SignLearnerError.Settings
+
+        # Names a part, and answers its number.
+        def name_part(learner: mutable SignLearner&, part: AnswerPart) -> i64 error[SignLearnerError] can[Memory.Allocate, Abort.Panic]:
+            none: darray[i64] = []
+            catch SignLearning::add_part(learner, part.slot, get part.context else -1, part.leads, none[:]):
+                _: learner.names.slots.count.i64() - 1
+                error _: raise SignLearnerError.Numbers
+
+        # Learns from more cases, and answers in how many of them some way gave the right value.
+        def learn(learner: mutable SignLearner&, cases: view[AnsweredCase]) -> i64 error[SignLearnerError] can[Memory.Allocate, Abort.Panic]:
+            boards: SignBoards =
+                for one in cases |boards: mutable SignBoards = SignCase::no_boards()| -> boards:
+                    raise SignLearnerError.Numbers if any sign in one.met.signs where sign < 0
+                    raise SignLearnerError.Numbers if one.right is given and given < 0
+                    try add_board(&boards, one.met, get one.right else SignCase::Silent)
+            try SignLearning::learn(learner, &boards) else raise SignLearnerError.Numbers
+
+        # The way whose value is believed most, by its place, or null where none is proposed.
+        def say(learner: SignLearner&, met: SignedCase) -> usize? error[SignLearnerError] can[Memory.Allocate, Abort.Panic]:
+            boards: SignBoards = try asked(met)
+            way: i64 = try SignLearning::say(learner, &boards) else raise SignLearnerError.Numbers
+            way.usize() if way >= 0 else null
+
+        # How much each way is believed, by its place.
+        def beliefs(learner: SignLearner&, met: SignedCase) -> darray[f64] error[SignLearnerError] can[Memory.Allocate, Abort.Panic]:
+            boards: SignBoards = try asked(met)
+            try SignLearning::weights(learner, &boards, false) else raise SignLearnerError.Numbers
+
+        # The learner as bytes.
+        def saved(learner: SignLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            SignImage::saved(learner)
+
+        # The learner that such bytes hold. They are refused unless all of them are as they were written.
+        def resumed(bytes: view[u8]) -> SignLearner error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            try SignImage::resumed(bytes)
+
+    private:
+        def add_board(boards: mutable SignBoards&, met: SignedCase, right: i64) -> void error[SignLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SignLearnerError.Numbers if any way in met.ways where (get way.value else 0) < 0
+            Rows::add(&boards.signs, met.signs[:])
+            for way in met.ways |boards|:
+                Rows::add(&boards.ways, way.parts[:])
+                boards.values.push(get way.value else SignCase::Silent)
+            boards.ends.push(boards.values.count.i64())
+            boards.right.push(right)
+            boards.nothing.push(SignCase::Silent)
+
+        def asked(met: SignedCase) -> SignBoards error[SignLearnerError] can[Memory.Allocate, Abort.Panic]:
+            boards: mutable SignBoards = SignCase::no_boards()
+            _ = |boards|
+                try add_board(&boards, met, SignCase::Silent)
+            boards

@@ -1,0 +1,224 @@
+"""
+At what level a learned candidate is tested, and on how many fresh cases (THEORY §20.9, §20.18, §20.22, §45.6, §50.8).
+
+A budget of confidence is the greatest chance that anything is ever admitted that goes wrong more often than a tolerance. It
+is shared among the decisions that spend it, a decision's share among its tests, and nothing is spent twice. The plan of a
+test is made before any of its cases is drawn. Every rounding is taken on the side of more cases.
+
+`certified_acquiring.elisa` tests what a learner makes and `certified_votes.elisa` a vote over routes. Here stands what they
+share: the terms of a test, the screen that may refuse a contract before, and the log of what was spent. Without a log use
+`Unlogged`, and `attempt_history.elisa` for one that outlasts the process.
+"""
+include "./internal_certification.elisa"
+
+error CertificationError:
+    # A share outside nought to one, a size that is not positive, stages that do not rise, or an answer out of range.
+    Setting
+    # The share of a decision is less than any number above nought, or it needs more cases than can be counted.
+    Exhausted
+    # A screen was asked to spend the level of a decision again.
+    Reused
+    # Two cases were said to contradict each other, and then not to.
+    Impure
+    # The caller stopped the decision.
+    Stopped
+    # These are not the bytes of a saved form, or not all of them, or some have changed.
+    Damaged
+
+struct CertificationTerms:
+    # The rate of errors that is accepted, and the chance that all decisions together admit a higher one.
+    tolerance: f64
+    confidence: f64
+    # How many cases a test has that allows a certified number of errors, or nought for tests that allow none, whose size
+    # follows from the level.
+    validation_cases: i64
+    # The most cases to draw at once in a test, or nought.
+    batch_limit: i64
+    # How many decisions there will ever be, which get equal shares, or nought where that is not known.
+    known_decisions: i64
+
+struct TestPlan:
+    cases: i64
+    # The most errors that still certify, or less than nought where not even none does.
+    most: i64
+
+const enum TestVerdict of i64:
+    Rejected = 0
+    Admitted = 1
+    # Too few cases came to tell.
+    Short = 2
+
+const enum RefusalReason of i64:
+    # A screen had refused the contract before.
+    Known = 0
+    # All decisions were made that there were to be.
+    Spent = 1
+    # At this level not even a test without an error certifies anything.
+    Uncertifiable = 2
+    # Fewer cases came than were asked for, or more.
+    Short = 3
+    # The screen refuses the contract.
+    Contradicted = 4
+    # Nothing that the learner made passed.
+    Unlearned = 5
+    # The caller had no more to offer.
+    Unoffered = 6
+
+module Certification:
+    public:
+        def fits(terms: CertificationTerms) -> bool:
+            terms.tolerance > 0.0 and terms.tolerance < 1.0 and terms.confidence > 0.0 and terms.confidence < 1.0 and terms.validation_cases >= 0 and terms.batch_limit >= 0 and terms.known_decisions >= 0
+
+        # The largest number no greater than an equal share of a level among so many.
+        def shared(level: f64, parts: i64) -> f64 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+            raise CertificationError.Setting if parts < 1
+            return level if parts == 1
+            digits: u8[8] = [(parts.u64() >> (8 * place.u64()) & 255).u8() for place in 0..<8]
+            catch Counting::share(level, digits[:]):
+                share: share
+                error reason:
+                    match reason:
+                        CountingError.Range: raise CertificationError.Setting
+                        CountingError.Underflow: raise CertificationError.Exhausted
+
+        # What decision `index` may spend: δ / ((index + 1)(index + 2)), or an equal share where the decisions are known.
+        def level_of(terms: CertificationTerms, index: i64) -> f64 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+            raise CertificationError.Setting if index < 0
+            return try shared(terms.confidence, terms.known_decisions) if terms.known_decisions > 0
+            raise CertificationError.Exhausted if index > LastDecision
+            try shared(terms.confidence, (index + 1) * (index + 2))
+
+        # The test at a level, fixed before any case of it is drawn.
+        def planned(terms: CertificationTerms, level: f64) -> TestPlan error[CertificationError] can[Abort.Panic]:
+            raise CertificationError.Setting if not fits(terms) or not (level > 0.0 and level < 1.0)
+            if terms.validation_cases > 0:
+                TestPlan{cases: terms.validation_cases, most: certified_cutoff(terms.validation_cases, level, terms.tolerance)}
+            else:
+                cases: i64 = SampleSizes::required_cases(terms.tolerance, level)
+                raise CertificationError.Exhausted if cases < 0
+                TestPlan{cases: cases, most: 0}
+
+    private:
+        # The largest decision index whose share has a divisor below 2^63.
+        const LastDecision: i64 = 3037000497
+
+"""
+Whether any fixed rule can answer a contract at all, told from a few fresh cases before anything is fitted (THEORY §20.16,
+§43.8). Two cases with the same input whose labels no single answer can serve are a contradiction, and every rule errs on one
+of them. Where there are more of them, no case counted twice, than chance allows a rule that is good enough, the contract is
+refused. A screen has a budget of its own for refusing wrongly. That it refuses nothing does not say that anything can be
+learned.
+"""
+effect Screening:
+    # The number of a case's input: alike for equal inputs, apart for others, and none above the number of the case. The
+    # number of the first case with that input is one.
+    def kind(case: i64) -> i64 error[CertificationError]
+    # Whether no single answer is right for the labels of both cases.
+    def apart(earlier: i64, later: i64) -> bool error[CertificationError]
+
+# Without a screen.
+handler static Unscreened() for Screening:
+    def kind(case: i64) -> i64 error[CertificationError]:
+        case
+
+    def apart(earlier: i64, later: i64) -> bool error[CertificationError]:
+        false
+
+struct FeasibilityScreen:
+    # The most cases of a screening, or nought for none.
+    cases: i64
+    # The chance that any screening ever refuses a contract that a good enough rule serves.
+    confidence: f64
+    # The index of the next decision, and how many contracts were refused.
+    decisions: mutable i64
+    rejections: mutable i64
+    last: mutable ScreenResult
+
+struct ScreenResult:
+    # How many cases were screened, for which decision, and how many contradictions refuse, or -1 where none can.
+    cases: mutable i64
+    decision: mutable i64
+    threshold: mutable i64
+    # The two cases of each contradiction, one after another.
+    pairs: mutable darray[i64]
+
+module FeasibilityScreens:
+    public:
+        def none() -> FeasibilityScreen:
+            FeasibilityScreen{cases: 0, confidence: 0.5, decisions: 0, rejections: 0, last: nothing()}
+
+        # The result of no screening.
+        def nothing() -> ScreenResult:
+            ScreenResult{cases: 0, decision: 0, threshold: -1, pairs: []}
+
+        def opened(cases: i64, confidence: f64) -> FeasibilityScreen error[CertificationError]:
+            raise CertificationError.Setting if not fits(cases, confidence)
+            FeasibilityScreen{cases: cases, confidence: confidence, decisions: 0, rejections: 0, last: nothing()}
+
+        def fits(cases: i64, confidence: f64) -> bool:
+            cases >= 2 and confidence > 0.0 and confidence < 1.0
+
+        def refuses(result: ScreenResult&) -> bool:
+            result.threshold >= 0 and (result.pairs.count / 2).i64() >= result.threshold
+
+        # Whether the first cases of the caller refuse what they are cases of. Their number is chosen before any is seen, and
+        # `decision` was not screened for before; it may skip some.
+        def screened(screen: mutable FeasibilityScreen&, cases: i64, tolerance: f64, decision: i64) -> bool error[CertificationError] can[Screening, Memory.Allocate, Abort.Panic]:
+            raise CertificationError.Setting if cases < 2 or cases > screen.cases or not (tolerance > 0.0 and tolerance < 1.0)
+            raise CertificationError.Reused if decision < screen.decisions
+            screen.decisions <- decision + 1
+            screen.last.cases <- cases
+            screen.last.decision <- decision
+            screen.last.threshold <- SignTests::contradictions_needed(cases.u64(), tolerance, screen.confidence, decision.u64())
+            screen.last.pairs.resize(0)
+            screen.last.pairs.extend((try contradictions(cases))[:])
+            refused: bool = refuses(&screen.last)
+            screen.rejections <- screen.rejections + (1 if refused else 0)
+            refused
+
+        # What a screening may spend, δ / ((decision + 1)(decision + 2)), as an exact fraction in lowest terms such as `1/40`.
+        def level_text(confidence: f64, decision: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            requires confidence > 0.0 and confidence < 1.0 and decision >= 0
+            above, below =
+                digits, parts =
+                    part: Dyadic = Dyadics::taken_apart(confidence)
+                    # A chance below one has an exponent below nought.
+                    (BigInt(part.digits), (BigInt(decision.u64() + 1) * (decision.u64() + 2)) << (-part.exponent).u64())
+                divisor: BigInt = gcd(digits, parts)
+                (digits / divisor, parts / divisor)
+            text(above).push('/').extend(text(below)[:])
+
+    private:
+        # Pairs of the first cases that contradict each other, no case in two of them, and none left that could be paired.
+        def contradictions(cases: i64) -> darray[i64] error[CertificationError] can[Screening, Memory.Allocate, Abort.Panic]:
+            pairing: mutable Pairing =
+                kinds: darray[i64] = [try Screening.kind(case) for case in 0..<cases]
+                raise CertificationError.Setting if any case, kind in kinds.enumerate() where kind < 0 or kind > case.i64()
+                Pairings::begun(kinds[:])
+            Pairings::told(&pairing, false)
+            while not Pairings::finished(&pairing) |pairing|:
+                contradicts: bool = try Screening.apart(pairing.other, pairing.case)
+                Pairings::told(&pairing, contradicts)
+            # The pairs are what a refusal rests on, so each is asked about again.
+            for pair in 0..<pairing.pairs.count / 2:
+                raise CertificationError.Impure if not (try Screening.apart(pairing.pairs[2 * pair], pairing.pairs[2 * pair + 1]))
+            pairing.pairs.clone()
+
+effect AttemptLog:
+    # Spend a level before any case is drawn for it. `decisions` were made by this acquirer.
+    def reserve(decisions: i64) -> Reservation error[CertificationError]
+    # Keep that a screen refused the contract.
+    def refused(screen: FeasibilityScreen&) -> void error[CertificationError]
+
+# Levels that are counted in this process alone, and refusals that are not kept.
+handler static Unlogged() for AttemptLog:
+    def reserve(decisions: i64) -> Reservation error[CertificationError]:
+        Reservation{decision: decisions, logged: false}
+
+    def refused(screen: FeasibilityScreen&) -> void error[CertificationError]:
+        return
+
+struct Reservation:
+    decision: i64
+    # Whether the decision's number is from a log, and then also that of its screening.
+    logged: bool

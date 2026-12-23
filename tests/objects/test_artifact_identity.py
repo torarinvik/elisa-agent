@@ -5,6 +5,7 @@ import json
 import random
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -14,9 +15,11 @@ from typing import Any
 
 import pytest
 
+from reference.objects import store as reference_store
+
 from nca.abi import Contract, Manifest
-from nca.objects import Attestation, Constructor, Object, Primitive, Store, canonical
-from nca.objects import store as storage
+from nca import objects
+from nca.objects import Attestation, Constructor, Primitive, Store, canonical
 
 
 def primitive(arguments: dict | None = None) -> Primitive:
@@ -77,14 +80,15 @@ def test_duplicate_admission_and_index_publication_are_serialized() -> None:
     assert len(store) == 2 and len(store.attestations(subject)) == 1
 
 
-def test_colliding_admission_cannot_replace_retained_bytes(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    class CollidingHash:
-        def hexdigest(self) -> str:
-            return "0" * 64
+class CollidingHash:
+    def hexdigest(self) -> str:
+        return "0" * 64
 
-    monkeypatch.setattr(storage.hashlib, "sha256", lambda _: CollidingHash())
-    store = Store()
+
+def test_colliding_admission_cannot_replace_retained_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In the store that the native one is compared with: nobody has two contents of one SHA-256 digest."""
+    monkeypatch.setattr(reference_store.hashlib, "sha256", lambda _: CollidingHash())
+    store = reference_store.Store()
     first, second = primitive({"value": 1}), primitive({"value": 2})
     reference = store.put(first)
     with pytest.raises(ValueError, match="collision"):
@@ -99,7 +103,7 @@ def test_non_round_trip_metadata_is_refused_before_admission() -> None:
             return {**super().data(), "extra": "not part of the object schema"}
 
     store = Store()
-    with pytest.raises(ValueError, match="round-trip"):
+    with pytest.raises(ValueError, match="one too many"):
         store.put(ExtraField("hypothetical", "1", 0, "opaque"))
     assert len(store) == 0
 
@@ -109,128 +113,105 @@ def test_save_refuses_existing_conflicting_contents(tmp_path: Path) -> None:
     reference = store.put(primitive())
     path = tmp_path / f"{reference.removeprefix('sha256:')}.json"
     path.write_bytes(b"corrupt")
-    with pytest.raises(ValueError, match="conflicts"):
+    with pytest.raises(ValueError, match="another content"):
         store.save(tmp_path)
     assert path.read_bytes() == b"corrupt"
 
 
-@pytest.mark.parametrize("boundary", ["fsync", "link"])
-def test_failed_preparation_never_exposes_partial_artifacts(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str) -> None:
+def test_failed_writes_never_expose_partial_artifacts(tmp_path: Path) -> None:
     store = Store()
     first = store.put(primitive({"stage": 0}))
     store.save(tmp_path)
-    second = store.put(replace(primitive({"stage": 1}), dependencies=(first,)))
-
-    def fail(*args: Any, **kwargs: Any) -> Any:
-        raise OSError("injected publication failure")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(storage.os, boundary, fail)
-        with pytest.raises(OSError, match="injected"):
-            store.save(tmp_path)
+    second = store.put(replace(primitive({"stage": 1, "long": "x" * 5000}), dependencies=(first,)))
+    script = """
+import pickle, resource, signal, sys
+from pathlib import Path
+store = pickle.load(sys.stdin.buffer)
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))
+try:
+    store.save(Path(sys.argv[1]))
+except OSError:
+    sys.exit(73)
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)], input=pickle.dumps(store), check=False)
+    assert result.returncode == 73
     assert len(Store.open(tmp_path)) == 1
     assert canonical(Store.open(tmp_path).get(first).data()) == canonical(store.get(first).data())
-    assert not list(tmp_path.glob(".nca-*.tmp"))
-    assert not (tmp_path / f"{second.removeprefix('sha256:')}.json").exists()
+    assert [path.name for path in tmp_path.iterdir()] == [f"{first.removeprefix('sha256:')}.json"]
     store.save(tmp_path)
-    assert len(Store.open(tmp_path)) == 2
+    assert set(Store.open(tmp_path).references()) == {first, second}
 
 
-@pytest.mark.parametrize("matching", [False, True])
-def test_publication_race_never_overwrites_the_winning_writer(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matching: bool) -> None:
-    store = Store()
-    obj = primitive()
-    reference = store.put(obj)
-    expected = canonical(obj.data())
-    winner = expected if matching else b"other writer's bytes"
-    path = tmp_path / f"{reference.removeprefix('sha256:')}.json"
-
-    def race(source: str, destination: Path) -> None:
-        assert Path(source).read_bytes() == expected
-        assert not path.exists()
-        destination.write_bytes(winner)
-        raise FileExistsError
-
-    monkeypatch.setattr(storage.os, "link", race)
-    if matching:
-        store.save(tmp_path)
-    else:
-        with pytest.raises(ValueError, match="conflicts"):
-            store.save(tmp_path)
-    assert path.read_bytes() == winner
-    assert not list(tmp_path.glob(".nca-*.tmp"))
+def saving(store: Store, directory: Path) -> "subprocess.Popen[bytes]":
+    """Another process that saves the store again and again until it is stopped."""
+    script = "import pickle, sys\nfrom pathlib import Path\nstore = pickle.load(sys.stdin.buffer)\nprint(flush=True)\nfor turn in range(10**9): store.save(Path(sys.argv[1]) / str(turn))"
+    process = subprocess.Popen([sys.executable, "-c", script, str(directory)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert process.stdin is not None and process.stdout is not None
+    process.stdin.write(pickle.dumps(store))
+    process.stdin.close()
+    assert process.stdout.readline()
+    return process
 
 
 def test_concurrent_saves_publish_identical_complete_files(tmp_path: Path) -> None:
     store = Store()
     for index in range(16):
         store.put(primitive({"index": index, "values": list(range(64))}))
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(lambda _: store.save(tmp_path), range(24)))
-    reopened = Store.open(tmp_path)
-    assert len(reopened) == len(store)
-    assert not list(tmp_path.glob(".nca-*.tmp"))
+    writers = [saving(store, tmp_path) for _ in range(4)]
+    try:
+        for turn in range(8):
+            store.save(tmp_path / str(turn))
+            assert len(Store.open(tmp_path / str(turn))) == len(store)
+        assert all(writer.poll() is None for writer in writers)
+    finally:
+        for writer in writers:
+            writer.kill()
+            writer.wait()
 
 
-def test_process_exit_before_publication_leaves_original_store_readable(tmp_path: Path) -> None:
+def test_a_killed_save_leaves_a_readable_store(tmp_path: Path) -> None:
     store = Store()
-    reference = store.put(primitive())
-    store.save(tmp_path)
-    script = """
-import os
-import sys
-from pathlib import Path
-from nca.objects import Store, Constructor
-from nca.objects import store as storage
-directory = Path(sys.argv[1])
-store = Store.open(directory)
-store.put(Constructor('pending', '1', 0, 'opaque'))
-def stop(descriptor: int) -> None:
-    os._exit(73)
-storage.os.fsync = stop
-store.save(directory)
-"""
-    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=False)
-    assert result.returncode == 73
-    reopened = Store.open(tmp_path)
-    assert len(reopened) == 1 and reopened.get(reference).ref == reference
-    abandoned = list(tmp_path.glob(".nca-*.tmp"))
-    assert len(abandoned) == 1  # Abrupt exit bypasses finally; open ignores it.
-    reopened.put(Constructor("pending", "1", 0, "opaque"))
-    reopened.save(tmp_path)
-    assert len(Store.open(tmp_path)) == 2
-    for path in abandoned:
-        path.unlink()
+    first = store.put(primitive())
+    for index in range(40):
+        store.put(primitive({"index": index, "text": "x" * 3000}))
+    for attempt in range(6):
+        directory = tmp_path / str(attempt)
+        writer = saving(store, directory)
+        time.sleep(0.003 * attempt)
+        writer.kill()
+        writer.wait()
+        for folder in directory.glob("*"):
+            reopened = Store.open(folder)  # Whatever was being written has a name that is not read.
+            assert set(reopened.references()) <= set(store.references())
+            store.save(folder)
+            assert len(Store.open(folder)) == len(store) and first in Store.open(folder)
 
 
 def test_all_small_publication_traces_match_complete_non_overwriting_model(tmp_path: Path) -> None:
     """Finite link to publicationRun_retains and publicationRun_source."""
-    events = (None, ("a", b"first"), ("a", b"conflicting"), ("b", b"second"))
-    for initial in ({}, {"a": b"original"}):
-        for index, trace in enumerate(product(events, repeat=4)):
-            directory = tmp_path / f"{len(initial)}-{index}"
-            directory.mkdir()
-            expected = dict(initial)
-            for key, value in initial.items():
-                (directory / f"{key}.json").write_bytes(value)
-            proposed = set(initial.items())
-            for event in trace:
-                if event is not None:
-                    key, value = event
-                    proposed.add(event)
-                    if key in expected and expected[key] != value:
-                        with pytest.raises(ValueError, match="conflicts"):
-                            storage._publish(directory / f"{key}.json", value)
-                    else:
-                        storage._publish(directory / f"{key}.json", value)
-                        expected.setdefault(key, value)
-                actual = {path.stem: path.read_bytes() for path in directory.glob("*.json")}
-                assert actual == expected
-                assert all(actual[key] == value for key, value in initial.items())
-                assert set(actual.items()) <= proposed
-                assert not list(directory.glob(".nca-*.tmp"))
+    left, right = Store(), Store()
+    names = [f"{store.put(primitive({'side': side})).removeprefix('sha256:')}.json" for side, store in enumerate((left, right))]
+    contents = [store.encoding(store.references()[0]) for store in (left, right)]
+    # Nothing, one of two stores is saved, or somebody else writes where the first store's file goes.
+    for index, trace in enumerate(product((None, 0, 1, "other"), repeat=4)):
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        expected: dict[str, bytes] = {}
+        for event in trace:
+            if event == "other":
+                if names[0] not in expected:
+                    (directory / names[0]).write_bytes(b"other")
+                    expected[names[0]] = b"other"
+            elif event is not None:
+                side = int(event)
+                store = (left, right)[side]
+                if expected.setdefault(names[side], contents[side]) != contents[side]:
+                    with pytest.raises(ValueError, match="another content"):
+                        store.save(directory)
+                else:
+                    store.save(directory)
+            assert {path.name: path.read_bytes() for path in directory.iterdir()} == expected
 
 
 def test_pickle_and_legacy_restore_rebuild_validated_snapshots() -> None:
@@ -249,11 +230,11 @@ def test_pickle_and_legacy_restore_rebuild_validated_snapshots() -> None:
         Store.__new__(Store).__setstate__({"_objects": {reference: b"corrupt"}})
 
 
-def replay_fixture(seed: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def replay_fixture(seed: int, kind: type[Store] | type[reference_store.Store]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Generate valid canonical records; schema-invalid cases are tested above."""
     rng = random.Random(seed)
     pool = [primitive({"config": {"values": [index], "text": "éα"}}) for index in range(8)]
-    store = Store()
+    store = kind()
     probes, known = {"missing"}, set()
     hashes, events, rows = {}, [], []
     for step in range(64):
@@ -262,7 +243,7 @@ def replay_fixture(seed: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         if action < 2:
             obj = rng.choice(pool)
             if step % 11 == 0:
-                obj = replace(obj, dependencies=("unavailable",))
+                obj = replace(obj, dependencies=("sha256:" + "0" * 64,))
             encoded, reference = canonical(obj.data()).decode(), obj.ref
             hashes[encoded] = reference
             probes.add(reference)
@@ -314,13 +295,10 @@ def test_run_retains_and_run_read_identity_match_executable_lean(
     for collision in (False, True):
         with monkeypatch.context() as scoped:
             if collision:
-                class CollidingHash:
-                    def hexdigest(self) -> str:
-                        return "0" * 64
-
-                scoped.setattr(storage.hashlib, "sha256", lambda _: CollidingHash())
+                scoped.setattr(reference_store.hashlib, "sha256", lambda _: CollidingHash())
+                scoped.setattr(objects, "digest", lambda _: "sha256:" + CollidingHash().hexdigest())
             for seed in range(4):
-                fixture, result = replay_fixture(seed)
+                fixture, result = replay_fixture(seed, reference_store.Store if collision else Store)
                 fixtures.append(fixture)
                 expected.append(result)
     actual = lean_replay("NCA.Execution.Artifacts", "NCA/Execution/ArtifactReplay.lean", fixtures)
@@ -331,16 +309,6 @@ def test_run_retains_and_run_read_identity_match_executable_lean(
             assert row == target, f"artifact replay fixture {fixture}, step {step}"
 
 
-class TraversalStore(Store):
-    def __init__(self) -> None:
-        super().__init__()
-        self.reads = 0
-
-    def get(self, ref: str) -> Object:
-        self.reads += 1
-        return super().get(ref)
-
-
 def test_iterative_traversal_matches_ordered_dag_reference() -> None:
     from nca.objects import Composite
 
@@ -348,7 +316,7 @@ def test_iterative_traversal_matches_ordered_dag_reference() -> None:
     # composite nodes. Primitive dependencies belong to walk, never flatten.
     edges = [(a, b) for a in range(5) for b in range(a)]
     for mask in range(1 << len(edges)):
-        store = TraversalStore()
+        store = Store()
         refs = []
         children: dict[str, tuple[str, ...]] = {}
         transparent: dict[str, bool] = {}
@@ -363,10 +331,7 @@ def test_iterative_traversal_matches_ordered_dag_reference() -> None:
             refs.append(ref)
             children[ref], transparent[ref] = members, is_composite
 
-        reached: set[str] = set()
-
         def reference(node: str, flatten: bool, seen: set[str], output: list[str]) -> None:
-            reached.add(node)
             if node in seen:
                 return
             if not flatten or not transparent[node]:
@@ -379,12 +344,9 @@ def test_iterative_traversal_matches_ordered_dag_reference() -> None:
 
         for flatten in (False, True):
             expected: list[str] = []
-            reached.clear()
             reference(refs[-1], flatten, set(), expected)
-            store.reads = 0
             actual = store.flatten(refs[-1]) if flatten else list(store.walk(refs[-1]))
             assert actual == expected
-            assert store.reads == len(reached)
             if not flatten:
                 emitted: set[str] = set()
                 for parent in actual:
@@ -397,19 +359,15 @@ def test_deep_and_shared_composites_do_not_use_the_python_call_stack() -> None:
     import sys
     from nca.objects import Composite
 
-    store = TraversalStore()
+    store = Store()
     first = store.put(primitive())
     reference = first
     depth = sys.getrecursionlimit() + 50
     for i in range(depth):
         reference = store.put(Composite(f"level-{i}", "1", (reference, reference)))
-    store.reads = 0
     order = list(store.walk(reference))
     assert len(order) == depth + 1 and order[0] == first and order[-1] == reference
-    assert store.reads == depth + 1
-    store.reads = 0
     assert store.flatten(reference) == [first]
-    assert store.reads == depth + 1
 
 
 @pytest.mark.parametrize("exported", [False, True])

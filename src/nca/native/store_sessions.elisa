@@ -33,7 +33,7 @@ module SessionCalls:
                     grouped[row[0]].push(ChannelWrite{address: row[1].u64(), bytes: payload[start:row[2]], keyed: row[3] >= 0, key: payload[row[2]:stop]})
                     start <- stop
             for place, name in names.enumerate() |batches: darray[ChannelBatch] = []| -> batches:
-                writes: darray[ChannelWrite] = grouped[place]
+                writes: mutable darray[ChannelWrite] = grouped[place]
                 sort[ChannelWrite](writes, earlier)
                 batches.push(ChannelBatch{name: name[:], writes: writes, before: before[place]})
 

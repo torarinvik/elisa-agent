@@ -59,8 +59,10 @@ def test_dependencies_round_trip_share_wrappers_and_load_once(tmp_path: Path) ->
 
 def test_dependency_admission_checks_presence_effects_and_reserved_arguments() -> None:
     store = Store()
-    with pytest.raises(KeyError):
-        store.put(artifact("missing", dependencies=("sha256:absent",)))
+    with pytest.raises(KeyError, match="0, needed by sha256:"):
+        store.put(artifact("missing", dependencies=("sha256:" + "0" * 64,)))
+    with pytest.raises(ValueError, match="wrong kind"):
+        store.put(artifact("misspelled", dependencies=("sha256:absent",)))
     child = artifact("child", [["a", 1]])
     reference = store.put(child)
     impure = store.put(replace(child, manifest=replace(child.manifest, effects=frozenset({"io"}))))
@@ -69,7 +71,7 @@ def test_dependency_admission_checks_presence_effects_and_reserved_arguments() -
     note = store.put(Attestation(reference, "test", {}))
     with pytest.raises(ValueError, match="attestation"):
         store.put(artifact("not-executable", dependencies=(note,)))
-    with pytest.raises(ValueError, match="reserved"):
+    with pytest.raises(ValueError, match="wrong kind"):
         store.put(replace(artifact("bad", dependencies=(reference,)), arguments={"dependencies": []}))
     with pytest.raises(ValueError, match="resolver"):
         artifact("unresolved", dependencies=(reference,)).load()

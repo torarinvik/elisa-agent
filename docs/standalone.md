@@ -34,13 +34,15 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Learning what matters, what to look at and which parts of a whole were wrong, against a world too | Native; Python passes on the functions that read a probe | yes | `make -C src/nca/native/interface test`, `tests/learning` |
 | Learning programs from examples | Native; the Python calls still hold their own loop | yes | `make -C src/nca/native/interface test`, `tests/learning` |
 | Teaching and taking over a task, searches that ask their caller, credit for proposals, where to look, fitting decoders | Native; Python weighs the two readings of a takeover and runs exchanges between agents | yes | `make -C src/nca/native/interface test`, `tests/learning` |
-| Learning signs, composing learned parts | Native; Python calls it, C cannot yet | no | `tests/learning` |
+| Learning signs, credit and answers by their parts, and following blocks with few looks, each also from a file | Native; Python calls it, C cannot yet | no | `tests/learning`, `tests/native/saved` |
 | Learning value models from examples | Kernel or Python | no | `tests/learning` |
 | Retained cases, gates, readiness and surprises | Native; Python holds the routes, the graph and the loops of consolidation | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
 | Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; Python holds the loops of promotion and of walks over risks | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
 | Calibration, trust in signed claims, ladders and asking | Native, reading trusted evaluations from a store too | yes | `make -C src/nca/native/interface test`, `tests/evidence` |
 | Decoding symbols from readings, partitions, prefixes, priors, exact limits and tails of counts | Native; Python keeps sessions whose risk, meaning or evaluation is a function of the caller | yes | `make -C src/nca/native/interface test`, `tests/decoding` |
-| Finding, checking and opening installed packages | Native; Python calls it too, and writes packages itself | yes | `make -C src/nca/native/interface test`, `tests/objects` |
+| Finding, checking and opening installed packages | Native; Python calls it too | yes | `make -C src/nca/native/interface test`, `tests/objects` |
+| Making, checking and keeping the objects of packages, and saving them to a folder | Native; Python describes objects by classes of its own and holds the store by a handle, C cannot make any yet | no | `tests/native/packages`, `tests/objects` |
+| Writing and reading folders of packages | Native (`public/package_folders.elisa`); Python hands over its list, C reads such folders and writes none yet | no | `tests/native/packages` |
 | Named agents: their home, locks, blobs, instances and host programs | Native, also as the program `elisa-agent`; Python supplies the packages of its environment | yes | `make -C src/nca/native/interface test`, `tests/objects`, `tests/interface/test_command.py` |
 | Adding a package from an index | Native, by `elisa-agent add`, which starts `git`, `curl` and `uv` or `pip`. Installing Python code needs the interpreter it is for | no, a program | `tests/objects/test_catalog.py`, `test_catalog_lock.py`, `test_downloads.py` |
 | **Learn** | | | |

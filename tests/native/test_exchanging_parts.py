@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import pickle
 import random
 from collections.abc import Hashable, Mapping, Sequence
 from operator import eq
 from typing import Any
 
 import pytest
+from damaged import refused_when_damaged
 from reference import exchange as reference
 from repeated import growth
 
@@ -51,18 +53,26 @@ def one_of(given: Hashable, held: Hashable) -> bool:
     return given in held if isinstance(held, tuple) else given == held
 
 
+def as_it_is(rule: Table, place: Hashable) -> Table:
+    return rule
+
+
+def questions(rule: Table) -> int:
+    return len(rule.asks)
+
+
 class World:
     """Learners of made-up answers whose places turn on some of the numbers met, and everything they say."""
 
     def __init__(self, module: Any, seed: int) -> None:
         source = self.source = random.Random(seed)
-        self.width, self.module = source.randint(1, 3), module
+        self.width, self.exchange = source.randint(1, 3), module.exchange
         self.names = [source.choice((place, str(place), (place,))) for place in range(source.randint(1, 5))]
         self.kinds = [(source.randrange(self.width + 1), source.randrange(3)) for _ in self.names]
         self.right = source.choice((eq, one_of))
         self.stubborn = {name for name in self.names if source.random() < .1}
-        self.kept = module.Kept(lambda rule, place: rule, repr, lambda rule: len(rule.asks)) if source.random() < .5 else None
-        self.learners = [module.ByParts(self.fit, lambda rule: len(rule.asks), self.apart, self.together, self.cases(6), self.right,
+        self.kept = module.Kept(as_it_is, repr, questions) if source.random() < .5 else None
+        self.learners = [module.ByParts(self.fit, questions, self.apart, self.together, self.cases(6), self.right,
                                         self.kept if source.random() < .7 else None) for _ in range(source.randint(1, 4))]
         self.said: list[Any] = []
 
@@ -113,7 +123,7 @@ class World:
         elif chosen == 3:
             learner.challenged(name, [(met, dict(answer)[name]) for met, answer in self.cases(3)])
         else:
-            self.said.append(self.module.exchange(self.learners, source.randint(0, 3), source.choice((None, 0, 1, 2)),
+            self.said.append(self.exchange(self.learners, source.randint(0, 3), source.choice((None, 0, 1, 2)),
                                                   source.random() < .5, source.random() < .5))
         self.look(learner)
 
@@ -132,6 +142,31 @@ def test_learners_say_take_and_send_what_the_reference_does(seed: int) -> None:
         for world in worlds:
             world.step()
         assert worlds[0].said == worlds[1].said
+
+
+def test_learners_that_were_saved_go_on_as_the_reference_does() -> None:
+    for seed in range(150):
+        world, other = World(learning, seed), World(reference, seed)
+        for _ in range(6):
+            opened = pickle.loads(pickle.dumps(world))
+            assert [learner.__getstate__()["_learner"] for learner in opened.learners] == [
+                learner.__getstate__()["_learner"] for learner in world.learners]
+            world = opened
+            world.step()
+            other.step()
+            assert world.said == other.said, seed
+
+
+def test_damaged_learners_and_kept_rules_are_refused() -> None:
+    kernel, refused = native.required("parts"), [0, 0]
+    for seed in range(30):
+        world = World(learning, seed)
+        for _ in range(6):
+            world.step()
+        refused[0] += refused_when_damaged(world.learners[0].__getstate__()["_learner"], kernel.resumed, kernel.SavedLearnerError, 200)
+        if world.kept is not None and world.kept.rules:
+            refused[1] += refused_when_damaged(world.kept._order.__getstate__(), kernel.resumed_rules, kernel.SavedLearnerError, 200)
+    assert min(refused) > 0
 
 
 def test_what_a_callers_function_raises_reaches_the_caller_and_the_learner_goes_on() -> None:

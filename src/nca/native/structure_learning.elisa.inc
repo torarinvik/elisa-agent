@@ -170,23 +170,18 @@ module StructureLearning:
                 advance((batch * width).usize(), domains, children, ends, parents, installed.offsets[:], installed.concentrations[:], members, rows[batch * width:(batch + 1) * width], counts, weights, scores[:]) can Abort.Panic
 
     public:
-        permission ObservationInput:
-            includes Interventions
-
         # A row contains a value code for each variable. A negative code
         # -1-value marks a setting. Cells for a family are grouped by
         # parent context, with one extra total cell per context.
-        def observe(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> void error[CausalError] can[ObservationInput, Memory.Allocate, Abort.Panic]:
-            can Interventions as ObservationInput:
-                can Interventions with SignedValues():
-                    try assimilate(domains, children, ends, parents, members, rows, sample_size, counts, weights) can[Memory.Allocate, Abort.Panic]
+        def observe(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            can Interventions with SignedValues():
+                try assimilate(domains, children, ends, parents, members, rows, sample_size, counts, weights) can[Memory.Allocate, Abort.Panic]
 
         # Each nonnegative value has one parallel flag. A one marks a setting.
-        def observe_flagged(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], flags: view[u8], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> void error[CausalError] can[ObservationInput, Memory.Allocate, Abort.Panic]:
+        def observe_flagged(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], flags: view[u8], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
             raise CausalError.InvalidGraph if flags.len != rows.len
-            can Interventions as ObservationInput:
-                can Interventions with SeparateFlags(flags):
-                    try assimilate(domains, children, ends, parents, members, rows, sample_size, counts, weights) can[Memory.Allocate, Abort.Panic]
+            can Interventions with SeparateFlags(flags):
+                try assimilate(domains, children, ends, parents, members, rows, sample_size, counts, weights) can[Memory.Allocate, Abort.Panic]
 
         def posterior(weights: view[f64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
             probabilities: mutable darray[f64] = darray[f64](weights)
@@ -195,8 +190,8 @@ module StructureLearning:
             for index, value in probabilities.enumerate() |probabilities| -> probabilities:
                 probabilities[index] <- value / total
 
-        def learn(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> darray[f64] error[CausalError] can[ObservationInput, Memory.Allocate, Abort.Panic]:
-            try observe(domains, children, ends, parents, members, rows, sample_size, counts, weights) can[ObservationInput, Memory.Allocate, Abort.Panic]
+        def learn(domains: view[i64], children: view[i64], ends: view[i64], parents: view[i64], members: view[i64], rows: view[i64], sample_size: f64, counts: mutable view[i64], weights: mutable view[f64]) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            try observe(domains, children, ends, parents, members, rows, sample_size, counts, weights) can[Memory.Allocate, Abort.Panic]
             posterior(weights) can[Memory.Allocate, Abort.Panic]
 
         # Settings are rows of domain values with -1 for free variables.

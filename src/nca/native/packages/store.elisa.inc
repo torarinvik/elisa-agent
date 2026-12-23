@@ -68,8 +68,24 @@ module ArtifactStore:
             needs: darray[darray[usize]] =
                 for index in 0..<objects.count |needs: mutable darray[darray[usize]] = []| -> needs:
                     needs.push(try needed(stored, &objects[index]))
-            raise PackageError.Refused if any index in 0..<objects.count where not admissible(objects, index, needs[index])
+            for index in 0..<objects.count:
+                try may_join(objects, index, needs[index])
             try by_turns(&needs)
+
+        # Whether an object may name another as it does.
+        def joins(object: ArtifactObject&, other: ArtifactObject&) -> void error[PackageError] can[Abort.Panic, Memory.Allocate]:
+            return if object.kind == ObjectKind.Claim
+            if object.kind == ObjectKind.Constructor:
+                raise PackageError.Refused if other.kind != ObjectKind.Constructor
+                raise PackageError.Arity if arity(object) != arity(other)
+            else:
+                raise PackageError.Refused if other.kind == ObjectKind.Claim
+                raise PackageError.Effects if not ArtifactObjects::covers(object, other)
+
+        # Whether an object may be applied to so many arguments.
+        def applied(constructor: ArtifactObject&, arguments: i64) -> void error[PackageError] can[Abort.Panic, Memory.Allocate]:
+            raise PackageError.Refused if constructor.kind != ObjectKind.Constructor
+            raise PackageError.Arity if arity(constructor) != arguments.f64()
 
     private:
         # How many objects have digests before `digits`.
@@ -88,21 +104,13 @@ module ArtifactStore:
             for reference in references |places: mutable darray[usize] = []| -> places:
                 places.push(get place(stored, reference) else raise PackageError.Missing)
 
-        def admissible(objects: darray[ArtifactObject]&, index: usize, needs: darray[usize]) -> bool can[Abort.Panic, Memory.Allocate]:
+        def may_join(objects: darray[ArtifactObject]&, index: usize, needs: darray[usize]) -> void error[PackageError] can[Abort.Panic, Memory.Allocate]:
             uses: darray[ConstructorUse] = ArtifactObjects::constructors(&objects[index])
             named: usize = needs.count - uses.count
-            (all position in 0..<named where joins(&objects[index], &objects[needs[position]]))
-                and (all position in 0..<uses.count where applied(&objects[needs[named + position]], uses[position].arguments))
-
-        # Whether an object may name another as it does.
-        def joins(object: ArtifactObject&, other: ArtifactObject&) -> bool can[Abort.Panic, Memory.Allocate]:
-            match object.kind:
-                ObjectKind.Claim: true
-                ObjectKind.Constructor: other.kind == ObjectKind.Constructor and arity(object) == arity(other)
-                _: other.kind != ObjectKind.Claim and ArtifactObjects::covers(object, other)
-
-        def applied(constructor: ArtifactObject&, arguments: i64) -> bool can[Abort.Panic, Memory.Allocate]:
-            constructor.kind == ObjectKind.Constructor and arity(constructor) == arguments.f64()
+            for place in needs[0:named]:
+                try joins(&objects[index], &objects[place])
+            for position, use in uses.enumerate():
+                try applied(&objects[needs[named + position]], use.arguments)
 
         def arity(constructor: ArtifactObject&) -> f64 can[Abort.Panic, Memory.Allocate]:
             CanonicalJson::number(&constructor.document, ArtifactObjects::field(constructor, "arity"))

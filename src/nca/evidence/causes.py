@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import accumulate, product
-from math import exp, fsum, isclose, isfinite, log, prod
+from math import exp, fsum, isclose, isfinite, log
 from types import MappingProxyType
 
 from nca import native
@@ -382,7 +382,6 @@ class StructureBatch:
             raise ValueError("sample size must be finite and positive")
         self._kernel = kernel
         self._names = tuple(domains)
-        self._generated: object | None = None
         self._columns = {variable: index for index, variable in enumerate(self._names)}
         self._codes = {variable: {value: index for index, value in enumerate(domains[variable])}
                        for variable in self._names}
@@ -405,7 +404,7 @@ class StructureBatch:
         learner = cls.__new__(cls)
         learner._configure(domains, sample_size)
         try:
-            learner._generated = learner._kernel.generate_learner(
+            learner._learner = learner._kernel.generate_learner(
                 learner._sizes, min(most_parents, len(domains)), max_graphs, max_cells, sample_size)
         except learner._kernel.CausalError as error:
             raise ValueError("causal graph enumeration or count cells exceed the resource budget") from error
@@ -413,34 +412,23 @@ class StructureBatch:
 
     def __init__(self, source: Structures, max_cells: int | None) -> None:
         self._configure(source.domains, source.sample_size)
-        self._members, self._children, self._ends, self._parents = (array("q") for _ in range(4))
-        self._log = array("d", source._log)
-        layout: dict[tuple[Variable, tuple[Variable, ...]], tuple[int, int]] = {}
-        cells = 0
-        for graph in source.candidates:
+        graphs = array("q")
+        for candidate in source.candidates:
             for child in self._names:
-                parents = graph[child]
-                family = (child, parents)
-                if family not in layout:
-                    layout[family] = len(layout), cells
-                    self._children.append(self._columns[child])
-                    self._parents.extend(self._columns[parent] for parent in parents)
-                    self._ends.append(len(self._parents))
-                    cells += (len(self._codes[child]) + 1) * prod(len(self._codes[parent]) for parent in parents)
-                    if max_cells is not None and cells > max_cells:
-                        raise ValueError("structure counts exceed the cell budget")
-                self._members.append(layout[family][0])
-        self._counts = array("q", [0]) * cells
-        for (child, parents, parent_values), counts in source._counts.items():
-            context = 0
-            for parent, value in zip(parents, parent_values, strict=True):
-                domain = self._codes[parent]
-                context = context * len(domain) + domain[value]
-            codes = self._codes[child]
-            base = layout[child, parents][1] + (len(codes) + 1) * context
+                graphs.append(len(candidate[child]))
+                graphs.extend(map(self._columns.__getitem__, candidate[child]))
+        try:
+            self._learner = self._kernel.learner_among(self._sizes, graphs, array("d", source._log),
+                                                       (1 << 60) - 1 if max_cells is None else max_cells, source.sample_size)
+        except self._kernel.CausalError as error:
+            if error.code == 3:
+                raise ValueError("structure counts exceed the cell budget") from error
+            raise ValueError(f"invalid structure model: {error}") from error
+        for (child, parents, values), counts in source._counts.items():
+            columns = array("q", map(self._columns.__getitem__, parents))
+            codes = array("q", [self._codes[parent][value] for parent, value in zip(parents, values, strict=True)])
             for value, count in counts.items():
-                self._counts[base + codes[value]] = count
-            self._counts[base + len(codes)] = counts.total()
+                self._kernel.recall_learner(self._learner, self._columns[child], columns, codes, self._codes[child][value], count)
 
     def encode(self, observations: Iterable[tuple[Row, Iterable[Variable]]]) -> array[int]:
         """Snapshot labeled rows for repeated learning without updating any counts.
@@ -476,20 +464,14 @@ class StructureBatch:
     def learn_encoded(self, rows: Sequence[int]) -> list[float]:
         """Apply the same integer rows as apply_encoded and return the updated posterior."""
         try:
-            if self._generated is not None:
-                return self._kernel.update_learner(self._generated, rows)
-            weights = self._kernel.learn_structures(self._sizes, self._children, self._ends, self._parents,
-                                                    self._members, rows, self._sample_size, self._counts, self._log)
+            return self._kernel.update_learner(self._learner, rows)
         except self._kernel.CausalError as error:
             raise ValueError(f"invalid structure model or exhausted counter capacity: {error}") from error
-        return weights
 
     @property
     def candidate_count(self) -> int:
         """Number of structures represented by the posterior."""
-        if self._generated is not None:
-            return self._kernel.candidate_count(self._generated)
-        return len(self._log)
+        return self._kernel.candidate_count(self._learner)
 
     def apply_flagged(self, values: Sequence[int], flags: Sequence[int]) -> None:
         """Observe row-major domain indices and one intervention byte per value.
@@ -498,12 +480,7 @@ class StructureBatch:
         contiguous signed 64-bit values and unsigned bytes to avoid packing.
         """
         try:
-            if self._generated is not None:
-                self._kernel.observe_flagged_learner(self._generated, values, flags)
-                return
-            self._kernel.observe_flagged_structures(
-                self._sizes, self._children, self._ends, self._parents, self._members,
-                values, flags, self._sample_size, self._counts, self._log)
+            self._kernel.observe_flagged_learner(self._learner, values, flags)
         except self._kernel.CausalError as error:
             raise ValueError(f"invalid structure observations or exhausted counter capacity: {error}") from error
 
@@ -514,20 +491,13 @@ class StructureBatch:
         variable uses the negative code `-1 - value_code`.
         """
         try:
-            if self._generated is not None:
-                self._kernel.observe_learner(self._generated, rows)
-                return
-            self._kernel.observe_structures(self._sizes, self._children, self._ends, self._parents,
-                                           self._members, rows, self._sample_size, self._counts, self._log)
+            self._kernel.observe_learner(self._learner, rows)
         except self._kernel.CausalError as error:
             raise ValueError(f"invalid structure model or exhausted counter capacity: {error}") from error
 
     def weights(self) -> list[float]:
         """Return the posterior after the last successful batch."""
-        if self._generated is not None:
-            return self._kernel.learner_posterior(self._generated)
-        posterior: list[float] = self._kernel.structure_posterior(self._log)
-        return posterior
+        return self._kernel.learner_posterior(self._learner)
 
     def information(self, settings: Sequence[Row], *, max_outcomes: int = (1 << 63) - 1) -> list[float]:
         """Return expected information in nats for each intervention or observation."""
@@ -543,13 +513,8 @@ class StructureBatch:
         if not 1 <= max_outcomes < 1 << 63:
             raise ValueError("outcome budget must be a positive i64")
         try:
-            if self._generated is not None:
-                return self._kernel.learner_information(self._generated, requests, max_outcomes)
-            gains: list[float] = self._kernel.structure_telling(
-                self._sizes, self._children, self._ends, self._parents, self._members, requests,
-                self._sample_size, self._counts, self._log, max_outcomes)
+            return self._kernel.learner_information(self._learner, requests, max_outcomes)
         except self._kernel.CausalError as error:
             if error.code == 3:
                 raise ValueError("intervention exceeds its outcome budget") from error
             raise ValueError(f"invalid structure model or intervention: {error}") from error
-        return gains

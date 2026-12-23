@@ -41,6 +41,8 @@ module HomeFiles:
         # Nobody may write a file made so.
         const Sealed: u32 = 256
         const Written: u32 = 384
+        # Everybody may read a file made so.
+        const Readable: u32 = 420
 
         # A small hexadecimal digit.
         def digit(value: u32) -> u8:
@@ -81,13 +83,13 @@ module HomeFiles:
             raise HomeError.File if not there(path)
             false
 
-        # Makes a folder that only its owner may use, and those above it where they are missing.
-        def folder(path: view[u8]) -> void error[HomeError] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+        # Makes a folder, which only its owner may use unless `mode` says otherwise, and those above it where they are missing.
+        def folder(path: view[u8], mode: u32 = Private) -> void error[HomeError] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             return if there(path)
             for place in 1..<path.len:
                 if path[place] == 47:
                     _ = try made(ended(path[0:place])[:], Shared)
-            _ = try made(path, Private)
+            _ = try made(path, mode)
 
         # Removes a file, or a folder with all that it holds. What a link leads to stays.
         def removed(path: view[u8]) -> void can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
@@ -106,6 +108,32 @@ module HomeFiles:
             text: mutable darray[u8] = path.clone()
             text <- text.push(0)
             text
+
+        # Gives a new file its name once it is whole and on the drive. A file of that name stays as it is, and the answer is
+        # then whether it holds the same.
+        def published(path: view[u8], content: view[u8]) -> bool error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return try holds(path, content) if there(path)
+            return true if try linked(path, content)
+            raise HomeError.File if not there(path)
+            try holds(path, content)
+
+        # Whether a new file got the name: false where something of that name was there first.
+        def linked(path: view[u8], content: view[u8]) -> bool error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            staged: mutable darray[u8] = PosixFile::temporary_name(named(path))
+            defer block:
+                _ = unlink(&staged[0])
+            try filled((get PosixFile::create_temporary(staged[:]) else raise HomeError.File), content)
+            PosixFile::link_exclusive(named(staged[:]), named(path))
+
+        # Writes a new file until it is on the drive, and closes it in any case.
+        def filled(stream: mutable heap void&, content: view[u8]) -> void error[HomeError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            whole: bool = (content.len == 0 or fwrite((&content[0]).cast[void&], 1, content.len, stream) == content.len) and PosixFile::synchronize(stream)
+            raise HomeError.File if fclose(stream) != 0 or not whole
+
+        def holds(path: view[u8], content: view[u8]) -> bool error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            catch DigestFiles::contents(path):
+                found: found[:].sview() == content.sview()
+                error _: raise HomeError.File
 
         # Puts a file in place of any earlier one, whole.
         def written(path: view[u8], content: view[u8], mode: u32) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:

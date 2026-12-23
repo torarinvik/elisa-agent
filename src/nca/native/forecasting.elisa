@@ -1,33 +1,24 @@
-include "./forecasting.elisa.inc"
+include "./public/sealed_forecasts.elisa"
 
-# What models foretell of each action, sealed as the logs of their chances, and the logs of what the open explanation and
-# each model weigh so far.
-struct SealedForecasts:
+struct KeptForecasts:
     memory: owned region
-    actions: i64
-    outcomes: i64
-    broad: f64
-    share: f64
-    scores: darray[f64] @memory
-    weights: mutable darray[f64] @memory
-    work: mutable darray[f64] @memory
+    state: mutable SealedForecasts @memory
 
-def seal(actions: i64, outcomes: i64, probabilities: view[f64], least: f64, broad: f64, share: f64, weights: view[f64]) -> SealedForecasts error[ForecastError] can[Abort.Panic, Memory.Allocate]:
+def seal(actions: i64, outcomes: i64, probabilities: view[f64], least: f64, broad: f64, share: f64, weights: view[f64]) -> KeptForecasts error[ForecastError] can[Abort.Panic, Memory.Allocate]:
     region memory(4096)
-    scores: darray[f64] = try Forecasting::seal(probabilities, least)
-    SealedForecasts{memory: move memory, actions: actions, outcomes: outcomes, broad: broad, share: share, scores: scores.clone(), weights: weights.clone(), work: weights.clone()}
+    KeptForecasts{memory: move memory, state: try ForecastBooks::sealed(actions, outcomes, probabilities, weights, ForecastTerms{least: least, broad: broad, share: share})}
 
 # How much an episode surprises. A refused one leaves the weights as they were.
-def score(kept: mutable SealedForecasts&, rows: view[i64]) -> f64 error[ForecastError] can[Abort.Panic, Memory.Allocate]:
-    try Forecasting::score_with_workspace(kept.actions, kept.outcomes, kept.scores[:], rows, kept.broad, kept.share, kept.weights[:], kept.work[:])
+def score(kept: mutable KeptForecasts&, rows: view[i64]) -> f64 error[ForecastError] can[Abort.Panic]:
+    try ForecastBooks::scored(&kept.state, rows)
 
-def weights(kept: SealedForecasts&) -> darray[f64] can[Abort.Panic, Memory.Allocate]:
-    [exp(weight) for weight in kept.weights]
+def weights(kept: KeptForecasts&) -> darray[f64] can[Memory.Allocate]:
+    ForecastBooks::weights(&kept.state)
 
 include "./planning_parts/python_forecasts.elisa.inc"
 
 export pymodule forecasting:
-    class SealedForecasts = SealedForecasts
+    class Forecasts = KeptForecasts
     fn pack_episode
     fn score
     fn seal
