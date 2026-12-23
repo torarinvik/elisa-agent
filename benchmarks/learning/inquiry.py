@@ -106,7 +106,7 @@ def _looking(count: int, price: float, largest: int, keep: float) -> Inquiry:
     learner: Inquiry = Inquiry.__new__(Inquiry)
     learner.__setstate__({
         "probes": probes, "read": _reading, "turns": [probes[::-1]], "largest": largest, "keep": keep, "odds": False,
-        "price": price, "limit": None, "looked": {}, "_names": {code: code for code in range(3)}, "cases": cases,
+        "price": price, "limit": None, "looked": 0, "_names": {code: code for code in range(3)}, "cases": cases,
         "_codes": [row for row, _, _ in cases], "view": [1, 3, 4], "frames": {1: (0, 1)}, "same": {0: (1,)}, "pivot": {0: 2},
     })
     return learner
@@ -117,9 +117,14 @@ def _reading(row: tuple[int, ...], probe: int) -> int:
 
 
 def _image(row: tuple[int, ...], action: int) -> tuple[int, ...]:
-    """What the learner of ``_looking`` reads: action 1 is action 0 turned, and either way round counts as one."""
-    ways = (row, row[::-1]) if action in (0, 1) else (row,)
-    return min(([way[2], way[3], way[1], way[3], way[4]], way) for way in ways)[1]
+    """What the learner of ``_looking`` reads: action 1 is action 0 turned, and either way round counts as one.
+
+    Of two ways that read alike the first counts, as action 0 has it."""
+    if action not in (0, 1):
+        return row
+    turned = row[::-1]
+    ways = (turned, row) if action == 1 else (row, turned)
+    return min(ways, key=lambda way: [way[2], way[3], way[1], way[3], way[4]])
 
 
 def rebuilding() -> tuple[Callable[[], int], Callable[[], None]]:

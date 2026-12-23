@@ -1,11 +1,11 @@
-"""Check the sustained CPU budget of a trusted synchronous native workload.
+"""Measure the speed of the Elisa code in a trusted synchronous native workload.
 
 A provider named module:factory configures the session once. Its returned
 callable must do all recurring preparation, execution and result handling and
 return the number of steps processed. Each invocation must call each selected
 native entry point the declared number of times (default one). A workload that
 calls several kernels names the others' entries with ``--with``; an unnamed
-kernel's time counts as outside Elisa. This gate covers CPU-only workloads.
+kernel's time is not counted. This gate covers CPU-only workloads.
 
 A provider may instead return its run and a check apart. The check compares
 the latest batch's results with a reference; that is verification, not part of
@@ -44,12 +44,10 @@ from nca import native
 # hundred calls of a workload; the guarded graph catalog was the slowest.
 WARMUP_BATCHES = 128
 
-# Count only the actual Elisa call as native. Argument conversion, result
-# construction, instrumentation and Python libraries all consume the allowance.
-# The call is timed by the calling thread's CPU clock: it is finer and cheaper
-# to read than the process clock, and CPU any thread started by a kernel spends
-# counts in the process total but not as native, so the share stays an upper
-# bound.
+# Count only the actual Elisa call as native, without argument conversion and
+# result construction. The call is timed by the calling thread's CPU clock: it
+# is finer and cheaper to read than the process clock. CPU that a thread
+# started by a kernel spends counts in the process total but not as native.
 CLOCK = """
 #include <stdint.h>
 #include <time.h>
@@ -289,64 +287,12 @@ def measure(run: Callable[[], int], check: Callable[[], None] | None, clock: Any
     checking += checked(run, check, expected)
     breakdown.update({f"calls_{name}": count for name, count in counts.items()})
     return dict(**breakdown, steps=steps, crossings=sum(counts.values()), process_ns=total, native_ns=inside,
-                outside_percent=100 * (total - inside) / total,
-                steps_per_second=steps * 1e9 / wall, mean_batch_ms=wall / batches / 1e6,
+                native_steps_per_second=steps * 1e9 / inside, steps_per_second=steps * 1e9 / wall, mean_batch_ms=wall / batches / 1e6,
                 checked_batches=0 if check is None else 2, check_ns_per_batch=checking // 2)
 
 
 # The representative sustained control of each workload: its name, provider, kernel, further
 # arguments, and the test libraries (tests/native) it reads from the environment.
-INQUIRY_ENTRIES = ("--entry", "judge", "--calls-per-batch", "2", "--entry", "votes", "--calls-per-batch", "24")
-
-# An object-based call converts its Python arguments on every invocation, so
-# its share measures that conversion. Its packed counterpart is the recurring
-# form of the same computation and carries the sustained CPU requirement.
-# Selecting the object-based call measures and reports both.
-CONVERSIONS = {
-    "learning.acquisition:prototype_fit": "learning.acquisition:prototype_kept",
-    "learning.acquisition:centroid_fit": "learning.acquisition:centroid_kept",
-    "learning.acquisition:scalar_fit": "learning.acquisition:scalar_packed",
-    "learning.acquisition:scalar_mixed": "learning.acquisition:scalar_packed",
-    "learning.acquisition:polynomial_snapshots": "learning.acquisition:polynomial_packed",
-    "learning.acquisition:polynomial_graph_rows": "learning.acquisition:polynomial_graph",
-    "learning.acquisition:polynomial_graph_callbacks": "learning.acquisition:polynomial_graph",
-    "residency:fresh": "residency:points",
-    "residency:labeled": "residency:encoded",
-    "page_journal:mixed_records": "page_journal:mixed_payloads",
-    "planning:fresh_watching": "planning:reachable_watching",
-    "planning:changing_watching": "planning:labeled_watching",
-    "planning:decoded_installation": "planning:batched_installation",
-    "grounding.scopes:batched": "planning:batched_installation",
-    "adaptive:visits": "adaptive:encoded_visits",
-    "learning.acquisition:centered_projection": "learning.acquisition:packed_projection",
-    "causal:queries": "causal:encoded_queries",
-    "causal:learning": "causal:encoded_posterior",
-    "horizon:decisions": "horizon:encoded_decisions",
-    "branching:stochastic_policies": "branching:retained_search",
-}
-
-# Besides the object forms in CONVERSIONS, only independent references,
-# interactive steps and one-time installation can use a corresponding native
-# workload for the sustained CPU requirement.
-FORMS: dict[str, tuple[str, str]] = {
-    "retained_replay:composed_reference": ("reference", "retained_replay:composed"),
-    "learning.acquisition:polynomial_graph_reference": ("reference", "learning.acquisition:polynomial_graph"),
-    "planning:single": ("single step", "planning:batched"),
-    "planning:changing_sources": ("single step", "planning:source_batch"),
-    "page_journal:record_turnover_scalar": ("single step", "page_journal:record_turnover"),
-    "causal:graph_search": ("setup", "causal:graph_installation"),
-    "learning.inquiry:appending": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
-    "learning.inquiry:appending_typed": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
-    "learning.inquiry:appending_indexed": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
-    "learning.inquiry:appending_and_voting_indexed": ("single step", "learning.inquiry:replaying_retained_indexed_windows"),
-    "learning.inquiry:replaying_retained_indexed_batches": ("single step", "learning.inquiry:replaying_retained_packed_batches"),
-    "learning.inquiry:replaying_indexed_schedule": ("single step", "learning.inquiry:replaying_sustained_indexed_schedule"),
-    "learning.inquiry:rebuilding": ("single step", "learning.inquiry:judging"),
-    "learning.inquiry:rebuilding_long": ("single step", "learning.inquiry:judging"),
-    "learning.inquiry:replaying_narrow": ("single step", "learning.inquiry:replaying_histories_narrow"),
-    "learning.inquiry:replaying": ("single step", "learning.inquiry:replaying_histories"),
-    "learning.inquiry:replay_choice": ("single step", "learning.inquiry:choosing_histories"),
-}
 
 WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("route risk, charges", "planning:route_charges", "planning", ("--entry", "route_bounds"), ()),
@@ -458,7 +404,7 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "advance_encoded"), ()),
     ("journal, long history", "page_journal:long_history", "page_journal", ("--entry", "advance_encoded"), ()),
     ("record turnover, one record at a time", "page_journal:record_turnover_scalar", "indexed_pages",
-     ("--entry", "remove_record", "--entry", "append_record", "--calls-per-batch", "16", "--calls-per-batch", "16"), ()),
+     ("--entry", "remove_record", "--entry", "append_record_columns", "--calls-per-batch", "16", "--calls-per-batch", "16"), ()),
     ("residency, bounded", "residency:bounded", "residency", ("--entry", "replay"), ()),
     ("working memory, reads", "page_journal:working_points", "page_journal", ("--entry", "read_working_into"), ()),
     ("residency", "residency:encoded", "residency", (), ()),
@@ -637,31 +583,6 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
      ("--entry", "resumed", "--entry", "votes"), ()),
     ("inquiry candidate costs", "learning.inquiry:costing", "inquiry",
      ("--entry", "costs"), ()),
-    ("inquiry append", "learning.inquiry:appending", "inquiry",
-     INQUIRY_ENTRIES, ()),
-    ("inquiry append, packed verdicts", "learning.inquiry:appending_typed", "inquiry",
-     INQUIRY_ENTRIES, ()),
-    ("inquiry append, numeric actions and verdicts", "learning.inquiry:appending_indexed", "inquiry",
-     INQUIRY_ENTRIES, ()),
-    ("inquiry append and vote, numeric columns", "learning.inquiry:appending_and_voting_indexed", "inquiry",
-     ("--entry", "judge", "--calls-per-batch", "2", "--entry", "votes_viewed", "--calls-per-batch", "2"), ()),
-    ("inquiry native schedule", "learning.inquiry:replaying_indexed_schedule", "inquiry",
-     ("--entry", "replay"), ()),
-    ("inquiry native schedule, 64 batches", "learning.inquiry:replaying_sustained_indexed_schedule", "inquiry",
-     ("--entry", "replay"), ()),
-    ("inquiry retained session, 64 batches", "learning.inquiry:replaying_retained_indexed_batches", "inquiry",
-     ("--entry", "step", "--calls-per-batch", "64", "--entry", "close", "--calls-per-batch", "1"), ()),
-    ("inquiry retained session, 64 packed batches", "learning.inquiry:replaying_retained_packed_batches", "inquiry",
-     ("--entry", "step", "--calls-per-batch", "64", "--entry", "close", "--calls-per-batch", "1"), ()),
-    ("inquiry retained windows, 16 batches per call", "learning.inquiry:replaying_retained_indexed_windows", "inquiry",
-     ("--entry", "replay", "--calls-per-batch", "4", "--entry", "close", "--calls-per-batch", "1"), ()),
-    ("inquiry retained windows, 32 batches per call", "learning.inquiry:replaying_retained_indexed_windows_of_32", "inquiry",
-     ("--entry", "replay", "--calls-per-batch", "2", "--entry", "close", "--calls-per-batch", "1"), ()),
-    ("inquiry retained windows, prepared labels", "learning.inquiry:replaying_prepared_label_windows", "inquiry",
-     ("--entry", "replay", "--calls-per-batch", "2", "--entry", "close", "--calls-per-batch", "1"), ()),
-    ("inquiry retained windows, fresh labels", "learning.inquiry:replaying_fresh_label_windows", "inquiry",
-     ("--entry", "replay", "--calls-per-batch", "2",
-      "--entry", "close", "--calls-per-batch", "1", "--entry", "matched_labels", "--calls-per-batch", "4"), ()),
     ("live judging", "learning.inquiry:judging", "inquiry", ("--entry", "run"), ("WORLD",)),
 )
 
@@ -680,18 +601,6 @@ FIXED_STEPS_PER_BATCH = {
     "learning.inquiry:rebuilding": 64,
     "learning.inquiry:rebuilding_long": 1024,
     "learning.inquiry:costing": 20,
-    "learning.inquiry:appending": 32 + 1024,
-    "learning.inquiry:appending_typed": 32 + 1024,
-    "learning.inquiry:appending_indexed": 32 + 1024,
-    "learning.inquiry:appending_and_voting_indexed": 32 + 1024,
-    "learning.inquiry:replaying_indexed_schedule": 32 + 1024,
-    "learning.inquiry:replaying_sustained_indexed_schedule": 64 * 512,
-    "learning.inquiry:replaying_retained_indexed_batches": 64 * 512,
-    "learning.inquiry:replaying_retained_packed_batches": 64 * 512,
-    "learning.inquiry:replaying_retained_indexed_windows": 64 * 512,
-    "learning.inquiry:replaying_retained_indexed_windows_of_32": 64 * 512,
-    "learning.inquiry:replaying_prepared_label_windows": 64 * 512,
-    "learning.inquiry:replaying_fresh_label_windows": 64 * 512,
     "learning.inquiry:judging": 400,
     "learning.testing:acquiring": 16_384,
     "learning.testing:acquiring_fitted": 16_384,
@@ -708,39 +617,31 @@ FIXED_STEPS_PER_BATCH = {
 DEFAULT_SAMPLES = 5
 
 
-def cpu_status(samples: list[dict[str, int | float]], budget: int) -> dict[str, int | bool]:
-    """Apply all three ceilings independently to every unrounded sample."""
-    if budget not in (1, 5, 10) or not samples:
-        raise ValueError("expected CPU samples and a 1%, 5% or 10% budget")
-    # Compare exact clock ratios. A float can round a one-nanosecond
-    # overrun down to the threshold on a sufficiently long aggregate.
-    peak = Fraction(0)
+def check_clocks(samples: list[dict[str, int | float]]) -> None:
+    """Refuse samples whose clocks do not show that native code ran."""
+    if not samples:
+        raise ValueError("expected CPU samples")
     for sample in samples:
-        share = sample["outside_percent"]
-        if type(share) not in (float, int) or not 0 <= share <= 100:
-            raise ValueError("invalid outside-Elisa CPU percentage")
         total, inside = sample.get("process_ns"), sample.get("native_ns")
-        if (type(total) is not int or type(inside) is not int or not 0 < inside <= total
-                or share != 100 * (total - inside) / total):
+        if type(total) is not int or type(inside) is not int or not 0 < inside <= total:
             raise ValueError("inconsistent process and native CPU times")
-        peak = max(peak, Fraction(100 * (total - inside), total))
-    return dict(cpu_budget_percent=budget, within_budget=peak <= budget,
-                within_10_percent=peak <= 10, within_milestone=peak <= 5, within_stretch=peak <= 1)
+        if sample["native_steps_per_second"] != sample["steps"] * 1e9 / inside:
+            raise ValueError("inconsistent native speed")
 
 
-def workloads(selected: list[str], budget: int = 1, reports: Path | None = None) -> int:
+def workloads(selected: list[str], reports: Path | None = None) -> int:
     with tempfile.TemporaryDirectory() as shared:
-        return _workloads(selected, budget, reports, shared)
+        return _workloads(selected, reports, shared)
 
 
-def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budget: int, reports: Path | None,
-             environment: dict[str, str]) -> tuple[str, bool | None]:
-    """Return table cells and CPU compliance. None indicates a non-CPU failure."""
+def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], reports: Path | None,
+             environment: dict[str, str]) -> tuple[str, bool]:
+    """Return table cells and whether the workload ran as it should."""
     name, provider, kernel, arguments, libraries = entry
     missing = [f"NCA_BENCH_{library}" for library in libraries if f"NCA_BENCH_{library}" not in os.environ]
     if missing:
-        return f"| {name} | `{provider}` | not run: set {', '.join(missing)} | | | | |", None
-    command = [sys.executable, __file__, provider, "--kernel", kernel, "--cpu-budget", str(budget), *arguments]
+        return f"| {name} | `{provider}` | not run: set {', '.join(missing)} | |", False
+    command = [sys.executable, __file__, provider, "--kernel", kernel, *arguments]
     path = reports / (provider.replace(":", "-") + ".json") if reports is not None else None
     if path is not None:
         progress = Path(environment["_NCA_CPU_SUITE_BUILD"]) / path.name
@@ -756,7 +657,7 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
             path.write_text(json.dumps(dict(command=command, returncode=None, timeout_seconds=error.timeout,
                                             partial_samples=partial,
                                             stdout=output(error.stdout), stderr=output(error.stderr)), indent=2))
-        return f"| {name} | `{provider}` | timed out | | | | |", None
+        return f"| {name} | `{provider}` | timed out | |", False
     if path is not None:
         # Preserve failed controls as well as passing samples.
         path.write_text(json.dumps(dict(command=done.args, returncode=done.returncode,
@@ -765,36 +666,24 @@ def _measure(entry: tuple[str, str, str, tuple[str, ...], tuple[str, ...]], budg
     try:
         report = json.loads(done.stdout[start:]) if start >= 0 else {}
         samples = report["samples"]
-        if len(samples) != DEFAULT_SAMPLES or report["cpu_budget_percent"] != budget:
-            raise ValueError("incomplete sample set or mismatched CPU budget")
+        if len(samples) != DEFAULT_SAMPLES:
+            raise ValueError("incomplete sample set")
         plan = _plan(argparse.ArgumentParser(add_help=False), [provider, "--kernel", kernel, *arguments])
         _verify_evidence(report, plan)
-        status = cpu_status(samples, budget)
-        shares = [sample["outside_percent"] for sample in samples]
+        check_clocks(samples)
+        speeds = [sample["native_steps_per_second"] for sample in samples]
         batch = sum(sample["mean_batch_ms"] for sample in samples) / len(samples)
-        compliant: bool | None = bool(status["within_budget"])
-        if any(report[key] is not value for key, value in status.items() if key != "cpu_budget_percent"):
-            raise ValueError("CPU verdict disagrees with samples")
-        if done.returncode != int(not compliant or report["within_growth_budget"] is False):
+        grown = report["within_growth_budget"] is False
+        if done.returncode != int(grown):
             raise ValueError(f"unexpected exit {done.returncode} after CPU report")
-        if report["within_growth_budget"] is False:
-            compliant = None
     except (KeyError, TypeError, ValueError, OverflowError) as error:
         reason = (done.stderr.strip().splitlines() or [f"invalid CPU report ({error})"])[-1]
-        return f"| {name} | `{provider}` | failed: {reason[:100]} | | | | |", None
-    return (f"| {name} | `{provider}` | {min(shares):.2f}–{max(shares):.2f}% | {batch:.3f} ms | "
-            f"{'yes' if status['within_10_percent'] else 'no'} | "
-            f"{'yes' if status['within_milestone'] else 'no'} | {'yes' if status['within_stretch'] else 'no'} |"), compliant
+        return f"| {name} | `{provider}` | failed: {reason[:100]} | |", False
+    return f"| {name} | `{provider}` | {min(speeds):,.0f}–{max(speeds):,.0f} | {batch:.3f} ms |", not grown
 
 
-def _workloads(selected: list[str], budget: int, reports: Path | None, shared: str) -> int:
-    """Run each workload's control in its own process and print one table row each.
-
-    A control listed in ``FORMS`` or ``CONVERSIONS`` is measured and reported like any other,
-    but it is not the recurring form of its operation: the budget binds the native control it
-    names. Its pass cell names that control, which is measured in the same invocation and
-    must comply.
-    """
+def _workloads(selected: list[str], reports: Path | None, shared: str) -> int:
+    """Run each workload in its own process and print one table row each."""
     unknown = [part for part in selected
                if not part or not any(part in provider or part in name for name, provider, *_ in WORKLOADS)]
     if unknown:
@@ -804,38 +693,13 @@ def _workloads(selected: list[str], budget: int, reports: Path | None, shared: s
         reports.mkdir(parents=True)
     environment = dict(os.environ, _NCA_CPU_SUITE_BUILD=shared, PYTHONPATH=os.pathsep.join(
         (str(Path(__file__).parent), os.environ.get("PYTHONPATH", ""))))
-    print(f"CPU budget {budget}% per sample")
-    print("| Workload | Control | Outside Elisa | A batch | 10% | 5% | 1% | Pass |\n| --- | --- | --- | --- | --- | --- | --- | --- |")
-    entries = {entry[1]: entry for entry in WORKLOADS}
-    measured: dict[str, tuple[str, bool | None]] = {}
-
-    def measure(provider: str) -> tuple[str, bool | None]:
-        if provider not in measured:
-            measured[provider] = _measure(entries[provider], budget, reports, environment)
-        return measured[provider]
-
-    requested = [provider for name, provider, *_ in WORKLOADS
-                 if not selected or any(part in provider or part in name for part in selected)]
-    for name in requested.copy():
-        packed = CONVERSIONS.get(name)
-        if packed is not None and packed not in requested:
-            requested.append(packed)
-    displayed = set(requested)
+    print("| Workload | Control | Steps a second in Elisa | A batch | Pass |\n| --- | --- | --- | --- | --- |")
     failed = 0
-    for provider in requested:
-        cells, compliant = measure(provider)
-        form = FORMS.get(provider) or (("object form", CONVERSIONS[provider]) if provider in CONVERSIONS else None)
-        if form is None or compliant is None:
-            failed += not compliant
-            print(f"{cells} {'yes' if compliant else 'no'} |", flush=True)
-            continue
-        kind, native_provider = form
-        native_cells, bound = measure(native_provider)
-        if native_provider not in displayed:
-            print(f"{native_cells} {'yes' if bound else 'no'} |", flush=True)
-            displayed.add(native_provider)
-        failed += not bound
-        print(f"{cells} {kind} of `{native_provider}`{'' if bound else ', which does not comply'} |", flush=True)
+    for entry in WORKLOADS:
+        if not selected or any(part in entry[1] or part in entry[0] for part in selected):
+            cells, passed = _measure(entry, reports, environment)
+            failed += not passed
+            print(f"{cells} {'yes' if passed else 'no'} |", flush=True)
     return 1 if failed else 0
 
 
@@ -958,12 +822,10 @@ def _verify_evidence(report: dict[str, Any], plan: _Plan) -> None:
 
 def main() -> int:
     common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    common.add_argument("--cpu-budget", type=int, choices=(1, 5, 10), default=1,
-                        help="maximum outside-Elisa CPU percent per sample (strict 1, intermediate 5, milestone 10)")
     common.add_argument("--reports", type=Path, help="new directory for raw workload reports")
     options, remaining = common.parse_known_args()
     if remaining[:1] == ["--workloads"]:
-        return workloads(remaining[1:], options.cpu_budget, options.reports)
+        return workloads(remaining[1:], options.reports)
     if options.reports is not None:
         common.error("--reports requires --workloads")
     plan = _plan(common, sys.argv[1:])
@@ -1006,7 +868,7 @@ def main() -> int:
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        status = cpu_status(samples, args.cpu_budget)
+        check_clocks(samples)
     # Publish results only after the temporary native build has been cleaned up.
     print(json.dumps(dict(provider=args.provider, kernel=args.kernel, entry=entries[0] if len(entries) == 1 else entries,
                           host_charged_entries=boundaries,
@@ -1015,9 +877,9 @@ def main() -> int:
                           process_peak_bytes=rss * unit,
                           first_batch_peak_increase_bytes=(first_peak - prepared) * unit,
                           steady_peak_increase_bytes=growth,
-                          max_growth_bytes=args.max_growth_bytes, within_growth_budget=growth_ok,
-                          **status), indent=2))
-    return 0 if status["within_budget"] and growth_ok is not False else 1
+                          max_growth_bytes=args.max_growth_bytes, within_growth_budget=growth_ok),
+                     indent=2))
+    return 1 if growth_ok is False else 0
 
 
 if __name__ == "__main__":

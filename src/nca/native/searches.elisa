@@ -53,6 +53,8 @@ export pymodule searches:
     fn fit_hypotheses
     fn ask_hypotheses
     fn choose_question
+    fn hypothesis_products = Agreements::products
+    fn hypothesis_product = Agreements::product
     fn behaviour_of = Subjects::behaviour
     fn narrow_hypotheses
     fn rank_learners

@@ -113,6 +113,35 @@ def native_includes(source: str) -> set[str]:
     return names
 
 
+def private_includes(source: str) -> set[str]:
+    """The files that a source includes inside the private part of a module."""
+    names, private = set(), False
+    for line in source.splitlines():
+        if re.match(r"\S|\s+(public|private):\s*$", line):
+            private = line.strip() == "private:"
+        elif private:
+            names |= native_includes(line)
+    return names
+
+
+def test_private_includes() -> None:
+    source = """
+include "top.elisa"
+module Kept:
+    private:
+        include "private.elisa"
+
+    public:
+        include "public.elisa"
+
+    private:
+        const Two: usize = 2
+        include "last.elisa"
+include "after.elisa"
+"""
+    assert private_includes(source) == {"private.elisa", "last.elisa"}
+
+
 def test_native_include_spellings() -> None:
     source = """
 include "plain.elisa"
@@ -130,6 +159,7 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
     from nca.native import ABI, LEARN_INTERFACES, PUBLIC
 
     external = set()
+    owners: dict[Path, Path] = {}
     roots = (PACKAGE, ROOT / "tests", ROOT / "benchmarks")
     pending = {p for root in roots for p in root.rglob("*.elisa*") if p.name.endswith((".elisa", ".elisa.inc"))}
     seen = set()
@@ -147,9 +177,15 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
             if name.startswith(("./", "../")):
                 target = (path.parent / name).resolve()
                 assert target.is_file() and (target.is_relative_to(PACKAGE) or target.is_relative_to(root)), (path, name)
-                # What packages include brings nothing of the core with it that is not public itself.
-                if path.parent in (ABI, PUBLIC):
-                    assert target.parent in (ABI, PUBLIC), (path, name)
+                # What packages include keeps the internals it needs in the private part of its module. Those that
+                # several public modules need stand in one file, which says that they are no interface.
+                if path.parent in (ABI, PUBLIC) and target.parent not in (ABI, PUBLIC):
+                    assert path.parent == PUBLIC, (path, name)
+                    if path.name.startswith("internal_"):
+                        assert path.read_text().startswith('"""\nNot an interface: '), path
+                    else:
+                        assert name in private_includes(path.read_text()), (path, name, "not in a private part")
+                    assert owners.setdefault(target, path) == path, (path, name, "belongs to", owners[target])
                 pending.add(target)
             else:
                 offered = [folder / name for folder in (ABI, PUBLIC) if (folder / name).is_file()]

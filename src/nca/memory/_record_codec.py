@@ -10,18 +10,6 @@ from nca.memory.records import MemoryRecord
 from nca.objects import Ref
 
 
-def number_token(value: float | None) -> str:
-    if value is None:
-        return "null"
-    if type(value) is int or type(value) is float:
-        return repr(value)
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return int.__repr__(value)
-    return float.__repr__(value)
-
-
 def _number_value(token: bytes) -> float:
     if token in (b"true", b"false"):
         return token == b"true"
@@ -48,24 +36,14 @@ class Value(_Fields):
     payload: bytes
 
 
-class _Run(_Fields):
-    length: int
-
-
-class Replacement(TypedDict):
-    previous: bytes
+class Replayed(TypedDict):
+    position: int
+    reference: bytes
     value: Value
 
 
-def value(record: MemoryRecord) -> Value:
-    parents = record.parents
-    return {
-        "type_id": record.type_id.encode(), "payload": record.payload,
-        "producer": record.producer.encode(), "observed_at": number_token(record.observed_at).encode("ascii"),
-        "parents": [parent.encode() for parent in parents] if parents else (),
-        "confidence": number_token(record.confidence).encode("ascii"),
-        "supersedes": supersedes.encode() if (supersedes := record.supersedes) else b"",
-    }
+class _Run(_Fields):
+    length: int
 
 
 @dataclass(slots=True)

@@ -1,8 +1,8 @@
-from itertools import combinations, permutations
+from itertools import combinations, islice, permutations
 from random import Random
 
 import pytest
-from structure_references import reference_described, reference_may_be_alike, reference_renaming
+from structure_references import reference_described, reference_may_be_alike, reference_readings, reference_renaming
 
 from nca.learning.correspondence import Doubt, Structure, alike, described, may_be_alike, readings, renaming
 
@@ -116,6 +116,8 @@ def test_structures_are_told_apart_as_by_the_reference(seed: int) -> None:
     mine, theirs, most = _doubted(drawn, size), _doubted(drawn, len(second[0])), drawn.choice([2, 20_000])
     assert (may_be_alike(first, second, mine, theirs, most)
             == reference_may_be_alike(first, second, mine, theirs, most))
+    assert list(readings(first, mine)) == list(reference_readings(first, mine))
+    assert list(readings(first, [*mine, []])) == []
 
 
 def test_a_join_given_twice_is_one_join_and_a_malformed_one_is_always_refused() -> None:
@@ -127,6 +129,14 @@ def test_a_join_given_twice_is_one_join_and_a_malformed_one_is_always_refused() 
             may_be_alike(once, ((0,) * 3, [join]))
         with pytest.raises(ValueError):
             may_be_alike(once, once, [[[join]]])
+        with pytest.raises(ValueError):
+            next(readings(once, [[[join]]]))
+
+
+def test_readings_are_given_one_after_another_however_many_there_are() -> None:
+    doubts = [[[(0, 1)], [(1, 2)]]] * 80
+    first = list(islice(readings(((0,) * 3, []), doubts), 3))
+    assert [joins for _, joins in first] == [[(0, 1)], [(0, 1), (1, 2)], [(0, 1), (1, 2)]]
 
 
 def test_long_structures_are_paired_without_a_limit_on_their_parts() -> None:

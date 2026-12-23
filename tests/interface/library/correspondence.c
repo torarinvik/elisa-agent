@@ -2,6 +2,7 @@
  * and a structure read with doubts from what it may be. */
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 
 #include "elisa_agent.h"
@@ -67,6 +68,14 @@ static void doubted(void) {
     REQUIRE(found == 0);
     REQUIRE(elisa_agent_structures_may_match(MARKS, 4, read, 8, joins, 6, ways, 1, doubts, 1, MARKS, 4, line, 6, NULL, 0, NULL, 0, NULL, 0,
                                              100, &found, 1) == SHAPE);
+    /* The two readings: the run alone, and its halves. */
+    int64_t told[6], counts[2];
+    REQUIRE(elisa_agent_structures_read(MARKS, 4, read, 8, joins, 6, ways, 2, doubts, 1, 0, told, 6, counts, 2) == 0);
+    REQUIRE(counts[0] == 2 && counts[1] == 2 && told[0] == 0 && told[1] == 2 && told[2] == 2 && told[3] == 3);
+    REQUIRE(elisa_agent_structures_read(MARKS, 4, read, 8, joins, 6, ways, 2, doubts, 1, 1, told, 6, counts, 2) == 0);
+    REQUIRE(counts[1] == 3 && memcmp(told, line, sizeof line) == 0);
+    REQUIRE(elisa_agent_structures_read(MARKS, 4, read, 8, joins, 6, ways, 2, doubts, 1, 1, told, 4, counts, 2) == 7 && counts[1] == 3);
+    REQUIRE(elisa_agent_structures_read(MARKS, 4, read, 8, joins, 6, ways, 2, doubts, 1, 2, told, 6, counts, 2) == SHAPE);
 }
 
 int main(void) {

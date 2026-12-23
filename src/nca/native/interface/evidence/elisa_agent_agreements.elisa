@@ -16,6 +16,11 @@ to `kept`, which has room for all, and where each family then ends to `kept_ends
 `agreements_unite` asks each part for its answer on input 0 and gives status 210 where two of a family differ.
 `agreements_question` gives the first input whose commonest answer the fewest products of parts give, or -1 where every
 input has one answer from all. `evaluations` counts the answers asked for, and is not set back.
+
+There may be more products of parts than an int64_t counts. Their numbers are written in base 256, the lowest digit first.
+`agreements_products` writes how many there are to `digits` and how many digits that takes to `count`; with too little room
+it answers 7. `agreements_product` writes the part of each family in product `number`, counted from 0. The next number
+takes the next part of the last family.
 """
 include "std:elisacore_runtime_prelude.elisa"
 
@@ -24,6 +29,7 @@ include "../../searches/agreeing.elisa.inc"
 module AgreementInterface:
     private:
         const Success: i32 = 0
+        const Small: i32 = 7
         const Shape: i32 = 20
         const Malformed: i32 = 200
         const Stopped: i32 = 202
@@ -83,6 +89,28 @@ module AgreementInterface:
                     Success
                 error reason: status(reason)
 
+        def products(ends: view[i64], digits: mutable view[u8], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if count.len != 1
+            catch Agreements::products(ends):
+                told:
+                    count[0] <- told.count.i64()
+                    return Small if told.count > digits.len
+                    for at, digit in told.enumerate() |digits|:
+                        digits[at] <- digit
+                    Success
+                error reason: status(reason)
+
+        def product(ends: view[i64], number: view[u8], parts: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if parts.len != ends.len
+            catch Agreements::product(ends, number):
+                chosen:
+                    for at, part in chosen.enumerate() |parts|:
+                        parts[at] <- part
+                    Success
+                error reason: status(reason)
+
+export fn elisa_agent_agreements_products(ends: view[i64], digits: mutable view[u8], count: mutable view[i64]) -> i32 = AgreementInterface::products
+export fn elisa_agent_agreements_product(ends: view[i64], number: view[u8], parts: mutable view[i64]) -> i32 = AgreementInterface::product
 export fn elisa_agent_agreements_fit(ends: view[i64], cases: i64, ask: uintptr, context: uintptr, kept: mutable view[i64], kept_ends: mutable view[i64], evaluations: mutable view[i64]) -> i32 = AgreementInterface::fit
 export fn elisa_agent_agreements_unite(ends: view[i64], ask: uintptr, context: uintptr, evaluations: mutable view[i64]) -> i32 = AgreementInterface::unite
 export fn elisa_agent_agreements_question(ends: view[i64], inputs: i64, ask: uintptr, context: uintptr, input: mutable view[i64], evaluations: mutable view[i64]) -> i32 = AgreementInterface::question

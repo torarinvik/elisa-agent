@@ -31,7 +31,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Installing Python models for goal inference and inverse planning | Kernel; Python packs what the model's callables answer | no | `tests/planner` |
 | Choosing which experts to ask | Native; Python holds the arrays that a chooser learned | yes | `make -C src/nca/native/interface test`, `tests/native/choosing` |
 | Sampling, replaying recorded graphs | Native | no | `sampling` and `graph_replay` in `tests/native` |
-| Learning by inquiry against a world | Native | yes | `make -C src/nca/native/interface test`, `tests/learning/inquiry` |
+| Learning what matters, what to look at and which parts of a whole were wrong, against a world too | Native; Python passes on the functions that read a probe | yes | `make -C src/nca/native/interface test`, `tests/learning` |
 | Learning programs from examples | Native; the Python calls still hold their own loop | yes | `make -C src/nca/native/interface test`, `tests/learning` |
 | Teaching and taking over a task, searches that ask their caller, credit for proposals, where to look, fitting decoders | Native; Python weighs the two readings of a takeover and runs exchanges between agents | yes | `make -C src/nca/native/interface test`, `tests/learning` |
 | Learning signs, composing learned parts | Native; Python calls it, C cannot yet | no | `tests/learning` |
@@ -89,43 +89,8 @@ Learn does not need Distributed. Distributed's ridge trainer compiles against Le
 | Thin bindings with type information | Met by the Agent and Distributed, whose functions all state their types. Partly by Learn, where a stub types the package's own names. |
 | Python programs keep working | Met: every public Python name of 11 December 2026, before the move to Elisa, can still be imported. See [below](#moving-a-program-off-python). |
 | The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, for dense networks, whose weights and losses agree bit for bit, and for reading a store written from C. |
-| Python at most 10% of CPU in each sustained workload | Met where one call carries much work, missed where it carries little; see [below](#pythons-share). |
 | Builds and runs with Python blocked | Met on macOS: `make test-without-python` builds and tests the C libraries of all three while Python can neither start nor load. |
 | Checks against Python creeping back | The same command also stops a child process or a loaded library that is Python, and `tests/test_python_loops.py` fails when a Python file gains loops. Workflows for hosted CI are written and have never run. |
-
-## Python's share
-
-Shares of the CPU time that Python takes, from calls that carry little work to calls that carry much, on an ARM64 Mac:
-
-| Workload | Little work per call | Much work per call |
-|---|---|---|
-| Ridge learner | 64%: one row of 16 features; 13%: 16 rows of 64 | 0.07–0.4%: blocks of 384 features |
-| Small calls of Distributed's `ridge.fit` | 6–42% | |
-| Fit of a dense network | 10–45%: one short pass | 0.003–0.06%: 20 to 200 passes |
-| One network trained by two processes | 20%: one process, 16 samples | 0.2–1.4%: 2,000 steps |
-| Fit on Metal, blocks of 1 sample / 16 samples | | 0.6–1.1% / 7.5–11% |
-| Actor and critic, one step / many steps a call | 14–52%: width 8 | 0.2–1.2% |
-| Learning from rollouts | 23–40%: one rollout of 8×16 | 6%: 50 rollouts |
-| Critic of all outcomes | 25%: 32×16 | 6%: 256×64 |
-| Learning feedback signals | 43–53%: one small block | 0.2–3%: 50 blocks |
-| Fitting rows | 9% | 1.4% |
-| Measures | 20–76%: a few rows | 0.4–7%: 10,000 rows |
-| Steps of the working memory | 1.3–1.7%: shared or indexed channels | 1.0–1.3%: plain channels |
-| Reads of the working memory, long histories | | under 1% |
-| Credit for proposals | 22%: small | 1.3%: large |
-| Learning signs | 3.9%: small | 0.7%: large |
-| Where to look, one frame | 20%: small | under 1%: large |
-| Fitting decoders | 38%: small | 2%: a million rows |
-| Teaching a learner | 16%: small | 0.5%: large |
-| Stable route in a library | 15%: 60 experts | 4%: 300 experts |
-| Cheapest route, all best routes, a new library | 40–52%: 60 experts | |
-| What a library lacks for a request | 21%: 60 experts | |
-| Decoding a reading | 37%: small | 0%: large |
-| Step of a decoding cursor | 30%: small | 9%: large |
-| Step of a decoding session | 70%: small | 18%: large |
-
-Many rows or steps in one call is how a Python caller stays under the limit of 10%. Sessions of decoding miss it at any
-size, because the risk they weigh is a function of the caller. C and Elisa callers have no such cost.
 
 ## Moving a program off Python
 

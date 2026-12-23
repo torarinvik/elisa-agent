@@ -1,0 +1,31 @@
+"""Wholes judged by their parts (THEORY §57), for a Python caller with the parts and their learners."""
+include "std:elisacore_runtime_prelude.elisa"
+include "./learning/python_wholes.elisa.inc"
+
+# What speaks against each whole, two numbers to a whole: the parts judged bad, and how far the votes against all its
+# parts outweigh those for them.
+def against(names: view[i64], ends: view[i64], parts: py::Object) -> darray[f64] error[PartError] can[Memory.Allocate, Abort.Panic]:
+    can PartLearners with AskedParts(PythonParts{parts: parts, together: parts}):
+        found: darray[AgainstWhole] = try Wholes::against(LaidWholes{names: names, ends: ends})
+        return for whole in found |rows: darray[f64] = []| -> rows:
+            rows.extend([whole.parts.f64(), whole.weight])
+
+# The places of the least of several rows of numbers.
+def level(scores: view[f64], rows: i64) -> darray[i64] error[PartError] can[Memory.Allocate, Abort.Panic]:
+    raise PartError.Malformed if rows < 1 or scores.len % rows.usize() != 0
+    [place.i64() for place in Wholes::level(scores, rows.usize())]
+
+def correct(names: view[i64], ends: view[i64], parts: py::Object, together: py::Object) -> void error[PartError] can[Memory.Allocate, Abort.Panic]:
+    can PartLearners with AskedParts(PythonParts{parts: parts, together: together}):
+        try Wholes::correct(LaidWholes{names: names, ends: ends})
+
+def study(names: view[i64], ends: view[i64], parts: py::Object, right: i64) -> void error[PartError] can[Memory.Allocate, Abort.Panic]:
+    raise PartError.Malformed if right < 0
+    can PartLearners with AskedParts(PythonParts{parts: parts, together: parts}):
+        try Wholes::study(LaidWholes{names: names, ends: ends}, right.usize())
+
+export pymodule wholes:
+    fn against
+    fn level
+    fn correct
+    fn study
