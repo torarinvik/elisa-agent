@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import random
 import sys
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import MutableSequence, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -338,3 +338,38 @@ def contradictions_needed(cases: int, tolerance: float, confidence: float, index
     level, epsilon = Fraction(confidence) / ((index + 1) * (index + 2)), Fraction(tolerance)
     return next((count for count in range(1, cases // 2 + 1)
                  if math.comb(cases, count) * epsilon ** count <= level), -1)
+
+
+@dataclass
+class _Refusals:
+    most: int
+    records: OrderedDict[bytes, bytes] = field(default_factory=OrderedDict)
+
+
+def open_refusals(most: int) -> _Refusals:
+    return _Refusals(most)
+
+
+def note_refusal(kept: _Refusals, key: bytes, reference: bytes) -> None:
+    kept.records[key] = reference
+    kept.records.move_to_end(key)
+    if len(kept.records) > kept.most:
+        kept.records.popitem(last=False)
+
+
+def refusal_record(kept: _Refusals, key: bytes) -> bytes:
+    return kept.records.get(key, b"")
+
+
+def use_refusal(kept: _Refusals, key: bytes) -> bool:
+    if key in kept.records:
+        kept.records.move_to_end(key)
+    return key in kept.records
+
+
+def drop_refusal(kept: _Refusals, key: bytes) -> bool:
+    return kept.records.pop(key, None) is not None
+
+
+def refusal_keys(kept: _Refusals) -> list[bytes]:
+    return list(kept.records)

@@ -11,8 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict
 from fractions import Fraction
 
@@ -20,7 +19,36 @@ from nca.abi import Contract, TypeId
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.memory.indexed_records import _HistoryEvent
 from nca.objects import Ref, canonical
+from nca.retention.reference import kernel
 from nca.retention.screening import ScreenResult
+
+
+class _Refusals(Mapping[bytes, Ref]):
+    """The records of the refusals used last, at most a stated number, the one used longest ago first."""
+
+    def __init__(self, most: int) -> None:
+        self._kernel = kernel()
+        self._kept = self._kernel.open_refusals(most)
+
+    def note(self, key: bytes, reference: Ref) -> None:
+        self._kernel.note_refusal(self._kept, key, reference.encode("ascii"))
+
+    def use(self, key: bytes, present: bool) -> bool:
+        """Count a known refusal as used, or forget one whose record is gone, and say whether it stands."""
+        (self._kernel.use_refusal if present else self._kernel.drop_refusal)(self._kept, key)
+        return present
+
+    def __getitem__(self, key: bytes) -> Ref:
+        found = bytes(self._kernel.refusal_record(self._kept, key))
+        if not found:
+            raise KeyError(key)
+        return found.decode("ascii")
+
+    def __iter__(self) -> Iterator[bytes]:
+        return map(bytes, self._kernel.refusal_keys(self._kept))
+
+    def __len__(self) -> int:
+        return len(self._kernel.refusal_keys(self._kept))
 
 
 class AcquisitionHistory:
@@ -46,7 +74,7 @@ class AcquisitionHistory:
         self.type_id, self.producer, self.entries = type_id, producer, entries
         self._cursor = 0
         self._compatibility_reads = 0
-        self._index: OrderedDict[bytes, Ref] = OrderedDict()
+        self._index = _Refusals(entries)
 
     def key(self, contract: Contract, tolerance: float, confidence: float,
             screening: Fraction | None) -> bytes:
@@ -54,16 +82,10 @@ class AcquisitionHistory:
                           "tolerance": float(tolerance).hex(),
                           "confidence": float(confidence).hex(), "screening": str(screening)})
 
-    def _index_refusal(self, key: bytes, reference: Ref) -> None:
-        self._index[key] = reference
-        self._index.move_to_end(key)
-        while len(self._index) > self.entries:
-            self._index.popitem(last=False)
-
     def _read_payload(self, reference: Ref, payload: bytes) -> None:
         data = json.loads(payload)
         if data.get("kind") == "refusal":
-            self._index_refusal(bytes.fromhex(data["key"]), reference)
+            self._index.note(bytes.fromhex(data["key"]), reference)
 
     def _consume_history_events(self, events: Sequence[_HistoryEvent]) -> None:
         for event in events:
@@ -74,7 +96,7 @@ class AcquisitionHistory:
                     self._compatibility_reads += 1
                     self._read_payload(reference, event["value"])
                 else:
-                    self._index_refusal(event["value"], reference)
+                    self._index.note(event["value"], reference)
 
     def _refresh_index(self, key: bytes) -> bool | None:
         """Return a verified answer for an unchanged index, or None to check the updated index."""
@@ -86,11 +108,7 @@ class AcquisitionHistory:
                 events, retained = self.memory._refresh_history(
                     self.type_id, self.producer, cached, after=self._cursor, limit=self.entries)
                 if not events:
-                    if retained:
-                        self._index.move_to_end(key)
-                    else:
-                        del self._index[key]
-                    return retained
+                    return self._index.use(key, retained)
             self._consume_history_events(events)
             return None
         for position, reference in self.memory.scan(after=self._cursor, limit=self.entries):
@@ -116,10 +134,8 @@ class AcquisitionHistory:
         try:
             self.memory.get(cached)
         except KeyError:
-            del self._index[key]
-            return False
-        self._index.move_to_end(key)
-        return True
+            return self._index.use(key, False)
+        return self._index.use(key, True)
 
     def refused_many(self, keys: Sequence[bytes]) -> tuple[bool, ...]:
         """Refresh one history page, then verify the requested keys together when current."""
@@ -138,10 +154,7 @@ class AcquisitionHistory:
                     return (self._cached_refusal(requested[0]), *(self.refused(key) for key in requested[1:]))
                 retained = checked
             for key, present in zip(requested, retained, strict=True):
-                if present:
-                    self._index.move_to_end(key)
-                else:
-                    self._index.pop(key, None)
+                self._index.use(key, bool(present))
             return tuple(map(bool, retained))
         return tuple(self.refused(key) for key in requested)
 
@@ -160,5 +173,5 @@ class AcquisitionHistory:
                              "level": str(result.level)})
         reference = self.memory.append(MemoryRecord(
             self.type_id, payload, self.producer, 0.0, parents=(ticket,)))
-        self._index_refusal(key, reference)
+        self._index.note(key, reference)
         return reference

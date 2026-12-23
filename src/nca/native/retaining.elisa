@@ -7,6 +7,7 @@ include "./retention/pools.elisa.inc"
 include "./retention/plasticity.elisa.inc"
 include "./retention/reasons.elisa.inc"
 include "./retention/loss_tests.elisa.inc"
+include "./retention/refusals.elisa.inc"
 include "./evidence/contradictions.elisa.inc"
 
 struct KeptPools:
@@ -27,6 +28,10 @@ struct KeptDue:
 
 struct KeptTest:
     state: mutable LossTest
+
+struct KeptRefusals:
+    memory: owned region
+    state: mutable RefusalIndex @memory
 
 error RetainingError:
     # A share outside nought to one, thresholds out of order, or a length that does not fit.
@@ -145,7 +150,35 @@ def contradictions_needed(cases: u64, tolerance: f64, confidence: f64, index: u6
     raise RetainingError.Setting if not (tolerance > 0.0 and tolerance < 1.0 and confidence > 0.0 and confidence < 1.0)
     SignTests::contradictions_needed(cases, tolerance, confidence, index)
 
+def open_refusals(most: i64) -> KeptRefusals error[RetainingError] can[Memory.Allocate, Abort.Panic]:
+    raise RetainingError.Setting if most < 1
+    region memory(4096)
+    KeptRefusals{memory: move memory, state: RefusalIndexes::empty(most)}
+
+def note_refusal(kept: mutable KeptRefusals&, key: view[u8], reference: view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
+    RefusalIndexes::noted(&kept.state, key, reference)
+
+# The reference of the record of a refusal, empty where none is known.
+def refusal_record(kept: KeptRefusals&, key: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    RefusalIndexes::reference(&kept.state, key)
+
+def use_refusal(kept: mutable KeptRefusals&, key: view[u8]) -> bool can[Abort.Panic]:
+    RefusalIndexes::used(&kept.state, key)
+
+def drop_refusal(kept: mutable KeptRefusals&, key: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    RefusalIndexes::dropped(&kept.state, key)
+
+def refusal_keys(kept: KeptRefusals&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+    RefusalIndexes::in_order(&kept.state)
+
 export pymodule retaining:
+    class Refusals = KeptRefusals
+    fn open_refusals
+    fn note_refusal
+    fn refusal_record
+    fn use_refusal
+    fn drop_refusal
+    fn refusal_keys
     class Pools = KeptPools
     class Plasticity = KeptPlasticity
     class Cases = KeptCases

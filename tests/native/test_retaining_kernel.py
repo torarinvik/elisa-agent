@@ -84,6 +84,23 @@ def test_readiness_and_reasons_agree(seed: int) -> None:
 
 
 @pytest.mark.parametrize("seed", SEEDS)
+def test_refusals_are_forgotten_alike(seed: int) -> None:
+    draw = random.Random(seed)
+    most = draw.choice([1, 3, 10])
+    held = [(functions, functions.open_refusals(most)) for functions in (kernel, reference)]
+    for step in range(300):
+        key, choice = draw.randbytes(draw.randrange(2)) + bytes([draw.randrange(4)]), draw.random()
+        told = []
+        for functions, kept in held:
+            if choice < 0.5:
+                functions.note_refusal(kept, key, b"record %d" % step)
+            told.append([functions.use_refusal(kept, key) if choice > 0.8 else None,
+                         functions.drop_refusal(kept, key) if 0.7 < choice < 0.8 else None,
+                         bytes(functions.refusal_record(kept, key)), [bytes(name) for name in functions.refusal_keys(kept)]])
+        assert told[0] == told[1] and len(told[0][3]) <= most
+
+
+@pytest.mark.parametrize("seed", SEEDS)
 def test_explanations_weigh_the_same(seed: int) -> None:
     draw = random.Random(seed)
     logs = array("d", [math.log(0.25)] * 4)
