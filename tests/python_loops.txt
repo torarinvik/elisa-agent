@@ -77,7 +77,7 @@
 18 142 src/nca/learning/references/witness.py
 18 84 src/nca/learning/regional.py
 1 8 src/nca/learning/relations.py
-27 134 src/nca/learning/relevance.py
+26 83 src/nca/learning/relevance.py
 19 134 src/nca/learning/retention/acquisition_objects.py
 3 16 src/nca/learning/retention/export_objects.py
 7 57 src/nca/learning/retention/numeric_objects.py

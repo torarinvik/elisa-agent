@@ -35,22 +35,12 @@ class InquiryActionCatalog:
 
     def prepare(self, actions: Sequence[Hashable]) -> "PreparedInquiryActions":
         """Encode a reusable action column, raising KeyError for an unknown label."""
-        kernel = native.load("episodes") if type(actions) is tuple and actions else None
-        encode = getattr(kernel, "encode_catalog_actions", None)
-        text_labels = self._text_labels
-        match = getattr(kernel, "match_text_catalog_actions", None) if text_labels is not None else None
-        if encode is None:
-            codes = np.fromiter(map(self._indices.__getitem__, actions), dtype=np.int64)
-        else:
-            codes = np.empty(len(actions), dtype=np.int64)
-            # Identity runs no Python code; labels from the first miss on are looked up in order.
-            matched = match(actions, text_labels, codes) if match is not None else 0
-            if matched < 0:
-                raise ValueError("invalid inquiry action column")
-            if matched < len(actions):
-                rest = actions[matched:] if matched else actions
-                if not encode(rest, self._indices, codes[matched:]):
-                    raise ValueError("invalid inquiry action column")
+        kernel, labels, codes = native.required("inquiry"), tuple(actions), np.empty(len(actions), dtype=np.int64)
+        # Identity runs no Python code; labels from the first miss on are looked up in order.
+        known = self._text_labels
+        matched = kernel.matched_labels(labels, known, codes) if known is not None else 0
+        if matched < 0 or not kernel.encoded_labels(labels[matched:], self._indices, codes[matched:]):
+            raise ValueError("invalid inquiry action column")
         codes.flags.writeable = False
         return PreparedInquiryActions(self, codes)
 

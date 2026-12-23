@@ -83,25 +83,13 @@ from .indexed_inquiry import (
     PreparedInquiryActions,
     replay_indexed_inquiry,
 )
-from .relevance import _ActionCodes, _check_readings
+from .relevance import SelfCodes, _ActionCodes, _coded_rows
 
 __all__ = ["Case", "IndexedInquiryReplay", "IndexedInquiryRound", "IndexedInquiryScheduleError", "IndexedInquirySession",
            "Inquiry", "InquiryActionCatalog", "PreparedInquiryActions", "SelfCodes", "World", "WorldRun",
            "replay_indexed_inquiry"]
 
 Case = tuple[tuple[Hashable, ...], Hashable, bool]
-
-
-class SelfCodes(dict):
-    """Codes for readings that are already non-negative integers: each reading is its own code."""
-
-    def setdefault(self, reading: Hashable, default: int | None = None) -> int:
-        if type(reading) is not int or reading < 0:
-            raise ValueError(f"a coded learner reads non-negative integers, not {reading!r}")
-        return reading
-
-    def get(self, reading: Hashable, default: Any = None) -> Any:
-        return reading if type(reading) is int and reading >= 0 else default
 
 
 class _Rule(NamedTuple):
@@ -371,14 +359,10 @@ class Inquiry:
     def judge_rows(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool] | np.ndarray) -> None:
         """Judge coded readings, with one column per probe and one verdict per row."""
         self._expect_codes()
-        rows = np.asarray(rows)
-        if rows.ndim != 2 or rows.shape != (len(actions), len(self.probes)) or len(good) != len(actions):
-            raise ValueError(f"each situation is a row of {len(self.probes)} readings, one per judged action")
-        _check_readings(rows)
-        rows = np.array(rows, dtype=np.int64, order="C")
+        rows = _coded_rows(rows, len(self.probes))
         labels, flags = tuple(actions), bytes(map(bool, good))
         if len(labels) != len(rows) or len(flags) != len(rows):
-            raise ValueError("judgements changed during admission")
+            raise ValueError("each row of readings has one action and one verdict")
         numbers = np.fromiter(map(self._numbers.__getitem__, labels), dtype=np.int64, count=len(labels))
         self._judged(rows.ravel(), numbers, flags)
 

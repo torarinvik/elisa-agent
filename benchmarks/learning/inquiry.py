@@ -62,17 +62,17 @@ def _replaying(width: int, largest: int, *, choose: bool = False) -> tuple[Calla
 
     import numpy as np
 
-    from nca.learning.relevance import Relevance, ReplayedRelevance
+    from nca.learning.relevance import Relevance
 
     rng = Random(712)
-    rows = [tuple(rng.randrange(3) for _ in range(width)) for _ in range(64)]
-    actions = [i % 4 for i in range(len(rows))]
-    verdicts = [i % 3 == 0 for i in range(len(rows))]
-    codes = np.array(rows, dtype=np.int64)
-    pairs = [(rows[-1], action) for action in range(4)]
+    rows = np.array([[rng.randrange(3) for _ in range(width)] for _ in range(64)], dtype=np.int64)
+    actions = np.arange(64, dtype=np.int64) % 4
+    verdicts = np.arange(64) % 3 == 0
+    asked, about = np.tile(rows[-1], (4, 1)), np.arange(4, dtype=np.int64)
+    pairs = [(tuple(rows[-1].tolist()), action) for action in range(4)]
     reference = Relevance(width, largest=largest, apart=True, odds=True)
-    for row, action, good in zip(rows, actions, verdicts, strict=True):
-        reference.judge(row, action, good)
+    for row, action, good in zip(rows.tolist(), actions.tolist(), verdicts.tolist(), strict=True):
+        reference.judge(tuple(row), action, good)
     expected = np.array([reference.votes(*pair) for pair in pairs])
     latest = np.empty_like(expected)
     expected_index = reference.choose(pairs, Random(712))
@@ -80,12 +80,12 @@ def _replaying(width: int, largest: int, *, choose: bool = False) -> tuple[Calla
 
     def run() -> int:
         nonlocal latest, selected
-        learner = ReplayedRelevance(width, largest=largest, odds=True, values={i: i for i in range(3)})
-        learner.judge_coded(codes, actions, verdicts)
+        learner = Relevance(width, largest=largest, apart=True, odds=True, coded=True)
+        learner.judge_rows(rows, actions, verdicts)
         if choose:
             selected = learner.choose(pairs, Random(712))
         else:
-            latest = learner.votes_many(pairs)
+            latest = learner.votes_rows(asked, about)
         return len(rows)
 
     def check() -> None:

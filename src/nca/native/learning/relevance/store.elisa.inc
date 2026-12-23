@@ -41,7 +41,7 @@ module RelevanceStore:
             RelevanceState::Classes{keys: counted.keys[:], counts: counted.counts[:], used: counted.used[:]}
 
         def judged(rules: RelevanceState::Settings&, counted: mutable RelevanceCounts&, rows: RelevanceRows&) -> i64 can[Memory.Allocate, Abort.Panic]:
-            RelevanceState::judge_family(rules, records_of(counted, rows.contexts), classes_of(counted), counted.members[:], counted.ends[:], rows.codes, rows.actions, rows.good, false, rows.width.i64())
+            RelevanceState::judge_family(rules, records_of(counted, rows.contexts), classes_of(counted), counted.members[:], counted.ends[:], rows.codes, rows.actions, rows.good, rows.width)
 
         def widened(rules: RelevanceState::Settings&, counted: mutable RelevanceCounts&, slots: usize) -> void can[Memory.Allocate, Abort.Panic]:
             return if slots <= counted.counts.count / 2
@@ -102,11 +102,16 @@ module RelevanceStore:
         # The weight that judges each query good and the weight that judges it bad, two to a query. Rows are
         # `width` codes, and a single row serves all queries.
         def votes(rules: RelevanceState::Settings&, counted: mutable RelevanceCounts&, contexts: view[i64], width: usize, queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void can[Memory.Allocate, Abort.Panic]:
-            RelevanceState::votes_family(rules, records_of(counted, contexts), classes_of(counted), counted.members[:], counted.ends[:], queries, asked, tallies, width.i64())
+            RelevanceState::votes_family(rules, records_of(counted, contexts), classes_of(counted), counted.members[:], counted.ends[:], queries, asked, tallies, width)
 
         # Forget all judgements.
         def cleared(rules: RelevanceState::Settings&, counted: mutable RelevanceCounts&) -> void can[Memory.Allocate, Abort.Panic]:
             emptied(rules, counted, FirstSlots)
+            counted.alive.resize(0)
+
+        # Forget all judgements and make room for as many new ones, in the memory already held where it suffices.
+        def restarted(rules: RelevanceState::Settings&, counted: mutable RelevanceCounts&, rows: usize) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            emptied(rules, counted, try RelevanceState::table_slots(FirstSlots, 0, counted.ends.count - 1, rows, rules.largest))
             counted.alive.resize(0)
 
         # Count one judgement of an action in the class of what `members` read in `row`, apart from the sets of

@@ -4,6 +4,7 @@ extern sqrt(value: f64) -> f64
 include "./learning/inquiry_worlds.elisa.inc"
 include "./learning/inquiry_image.elisa.inc"
 include "./learning/indexed_inquiry.elisa.inc"
+include "./learning/python_catalog.elisa.inc"
 
 def described(probes: i64, largest: i64, keep: f64, price: f64, limit: i64, shortlist: i64, actions: i64, ways: InquiryWays) -> InquirySettings error[EpisodeError]:
     raise EpisodeError.InvalidContract if probes < 0 or largest < 0
@@ -172,3 +173,5 @@ export pymodule inquiry:
     fn keep_libraries
     fn step
     fn replay
+    fn encoded_labels = PythonCatalog::encoded
+    fn matched_labels = PythonCatalog::matched

@@ -34,16 +34,11 @@ too: the components one action's verdict depends on need not be another's
 finds which of them matter.
 """
 
-from array import array
-from collections.abc import Callable, Hashable, Iterable, Sequence
-from contextlib import nullcontext
-from functools import lru_cache, wraps
-from itertools import islice, pairwise
-from math import comb
+from collections.abc import Hashable, Iterable, Sequence
+from itertools import pairwise
 from random import Random
-from threading import Lock
 from types import ModuleType
-from typing import Any, Concatenate, ParamSpec, TypeVar
+from typing import Any
 
 import numpy as np
 
@@ -71,6 +66,21 @@ class _ActionCodes(dict[Hashable, int]):
         return code
 
 
+class SelfCodes(dict[Hashable, int]):
+    """Codes for readings that are already non-negative integers: each reading is its own code."""
+
+    def __missing__(self, reading: Hashable) -> int:
+        if type(reading) is not int or reading < 0:
+            raise ValueError(f"a coded learner reads non-negative integers, not {reading!r}")
+        return reading
+
+    def setdefault(self, reading: Hashable, default: int | None = None) -> int:
+        return self[reading]
+
+    def get(self, reading: Hashable, default: Any = None) -> Any:
+        return reading if type(reading) is int and reading >= 0 else default
+
+
 class Relevance:
     """Judged actions, carried to every observation that agrees on a set of components, weighted by its record.
 
@@ -81,10 +91,13 @@ class Relevance:
 
     def __init__(self, components: int, *, largest: int, always: Sequence[int] = (), keep: float = 0.0,
                  negligible: float = 1e-9, ordered: Sequence[int] = (), apart: bool = False,
-                 odds: bool = False) -> None:
+                 odds: bool = False, coded: bool = False) -> None:
         """``components`` per observation, sets of at most ``largest`` of them, ``always`` read as the context.
 
         The values of the ``ordered`` components can be compared with one another.
+
+        With ``coded``, readings and actions are non-negative integers, each its own code: rows of them may then be
+        judged and asked about as arrays (``judge_rows``, ``votes_rows``) with nothing to translate.
         """
         if type(components) is not int or type(largest) is not int or components < 0 or largest < 0:
             raise ValueError("counts of components are non-negative integers")
@@ -96,7 +109,8 @@ class Relevance:
             raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
         self.components, self.largest, self.always, self.ordered = components, largest, tuple(always), tuple(ordered)
         self.keep, self.negligible, self.apart, self.odds = keep, negligible, apart, odds
-        self._names, self._numbers = _ActionCodes(), _ActionCodes()
+        self._names: dict[Hashable, int] = SelfCodes() if coded else _ActionCodes()
+        self._numbers: dict[Hashable, int] = SelfCodes() if coded else _ActionCodes()
         kernel = native.required("relevance")
         self._take(kernel, kernel.create(components, largest, float(keep), float(negligible), bool(odds), bool(apart),
                                          self.always, self.ordered, 0))
@@ -108,16 +122,17 @@ class Relevance:
     def __getstate__(self) -> dict[str, Any]:
         """What is saved: the learner as bytes, and the caller's names for its codes."""
         kept = {name: value for name, value in self.__dict__.items() if name not in ("_kernel", "_learner", "_directions")}
-        return kept | {"_names": dict(self._names), "_numbers": dict(self._numbers),
+        return kept | {"_names": dict(self._names), "_numbers": dict(self._numbers), "coded": self.coded,
                        "learner": bytes(self._kernel.saved(self._learner))}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         if "learner" not in state:
             self._resume(state)
             return
-        image = state.pop("learner")
+        image, coded = state.pop("learner"), state.pop("coded", False)
         self.__dict__.update(state)
-        self._names, self._numbers = _ActionCodes(state["_names"]), _ActionCodes(state["_numbers"])
+        self._names, self._numbers = ((SelfCodes(), SelfCodes()) if coded else
+                                      (_ActionCodes(state["_names"]), _ActionCodes(state["_numbers"])))
         kernel = native.required("relevance")
         try:
             self._take(kernel, kernel.resumed(image))
@@ -133,6 +148,11 @@ class Relevance:
         against = [state["_against"][index, larger] for index in self.ordered for larger in (True, False)]
         self._kernel.restore(self._learner, against, state["preferences"])
         self._directions = self._kernel.directions(self._learner)
+
+    @property
+    def coded(self) -> bool:
+        """Whether readings and actions are their own codes."""
+        return isinstance(self._names, SelfCodes)
 
     @property
     def family(self) -> tuple[tuple[int, ...], ...]:
@@ -154,9 +174,12 @@ class Relevance:
     def history(self) -> list[Judgement]:
         """The verdicts in order, equal readings and actions as they were first named."""
         rows = self._kernel.judged(self._learner)
-        readings, actions = list(map(list(self._names).__getitem__, rows["codes"])), list(self._numbers)
-        return [(tuple(readings[place * self.components:(place + 1) * self.components]), actions[action], bool(good))
-                for place, (action, good) in enumerate(zip(rows["actions"], rows["good"], strict=True))]
+        readings, actions = rows["codes"], rows["actions"]
+        if not self.coded:
+            names, labels = list(self._names), list(self._numbers)
+            readings, actions = [names[code] for code in readings], [labels[number] for number in actions]
+        return [(tuple(readings[place * self.components:(place + 1) * self.components]), action, bool(good))
+                for place, (action, good) in enumerate(zip(actions, rows["good"], strict=True))]
 
     def _asked(self, pairs: Iterable[tuple[Observation, Hashable]]) -> tuple[list[int], list[int]]:
         """The codes of each pair, -1 where a reading or an action was never judged."""
@@ -168,9 +191,11 @@ class Relevance:
         return codes, actions
 
     def _whole(self, observation: Observation) -> Observation:
-        if len(observation) != self.components:
+        # What is counted is what is read, also of a sequence that tells another length.
+        readings = tuple(observation)
+        if len(readings) != self.components:
             raise ValueError(f"an observation has {self.components} components")
-        return observation
+        return readings
 
     def _judge(self, judged: Sequence[Judgement]) -> None:
         codes = [self._names[reading] for observation, _, _ in judged for reading in self._whole(observation)]
@@ -186,6 +211,30 @@ class Relevance:
         votes on nothing; it is not a measure of the others.
         """
         self._judge([(observation, action, good)])
+
+    def judge_rows(self, rows: np.ndarray, actions: np.ndarray, good: np.ndarray) -> None:
+        """``judge`` for each of many coded judgements in order: a row of readings, an int64 action and a boolean verdict."""
+        codes, actions, good = self._columns(rows, actions), np.ascontiguousarray(actions), np.asarray(good)
+        if good.shape != actions.shape or good.dtype != np.bool_:
+            raise ValueError("each judgement has a boolean verdict")
+        try:
+            self._kernel.judge(self._learner, codes, actions, np.ascontiguousarray(good).view(np.uint8))
+        except self._kernel.EpisodeError as error:
+            raise ValueError("a judgement has a non-negative action and a non-negative code for each component") from error
+
+    def votes_rows(self, rows: np.ndarray, actions: np.ndarray) -> np.ndarray:
+        """``votes`` for each of many coded questions: a row of readings and an int64 action."""
+        codes, tallies = self._columns(rows, actions), np.empty((len(actions), 2))
+        self._kernel.votes_into(self._learner, codes, np.ascontiguousarray(actions), tallies.ravel())
+        return tallies
+
+    def _columns(self, rows: np.ndarray, actions: np.ndarray) -> np.ndarray:
+        if not self.coded:
+            raise ValueError("only a coded learner is given rows of readings")
+        codes = _coded_rows(rows, self.components)
+        if np.asarray(actions).dtype != np.int64 or np.shape(actions) != (len(codes),):
+            raise ValueError("each row of readings has an int64 action")
+        return codes.ravel()
 
     def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:
         """The weight of the sets that judge ``action`` at ``observation`` good, and of those that judge it bad."""
@@ -235,268 +284,27 @@ class Relevance:
                 for index, order in zip(self.ordered, orders, strict=True)]
 
 
-def _check_readings(rows: np.ndarray) -> None:
-    kind = rows.dtype.kind
-    if kind not in "iu" or (kind == "i" and rows.size and rows.min() < 0):
+def _coded_rows(rows: np.ndarray, width: int) -> np.ndarray:
+    """A copy of rows of codes. A code beyond the range of int64 is below zero there, and refused like any other."""
+    rows = np.asarray(rows)
+    if rows.ndim != 2 or rows.shape[1] != width:
+        raise ValueError(f"coded judgements and questions are rows of {width} readings")
+    codes = np.array(rows, dtype=np.int64, order="C") if rows.dtype.kind in "iu" else None
+    if codes is None or (codes.size and codes.min() < 0):
         raise ValueError("a coded learner reads non-negative integers")
-    # Narrow unsigned types fit in a signed 64-bit reading by construction.
-    if kind == "u" and rows.dtype.itemsize >= 8 and rows.size and int(rows.max()) > np.iinfo(np.int64).max:
-        raise ValueError("coded readings must fit in signed 64-bit integers")
-
-
-@lru_cache
-def _replay_layout(components: int, largest: int) -> tuple[int, int]:
-    """Maximum members per key and number of records per action."""
-    members = min(largest, components)
-    return members, sum(comb(components, size) for size in range(members + 1))
-
-
-@lru_cache
-def _replay_table_slots(kernel: ModuleType, current: int, used: int, sets: int, rows: int, members: int) -> int:
-    return int(kernel.relevance_table_slots(current, used, sets, rows, members))
-
-
-_RelevanceArguments = ParamSpec("_RelevanceArguments")
-_RelevanceResult = TypeVar("_RelevanceResult")
-
-
-def _relevance_operation(
-    operation: Callable[Concatenate["ReplayedRelevance", _RelevanceArguments], _RelevanceResult],
-) -> Callable[Concatenate["ReplayedRelevance", _RelevanceArguments], _RelevanceResult]:
-    """Keep callbacks outside other operations on the same pending columns."""
-    @wraps(operation)
-    def run(learner: "ReplayedRelevance", /, *args: _RelevanceArguments.args,
-            **kwargs: _RelevanceArguments.kwargs) -> _RelevanceResult:
-        if learner._in_operation:
-            raise RuntimeError("relevance is already processing another operation")
-        learner._in_operation = True
-        try:
-            return operation(learner, *args, **kwargs)
-        finally:
-            learner._in_operation = False
-
-    return run
-
-
-class ReplayedRelevance:
-    """``Relevance`` with each action apart and no ordered or context components, counted in Elisa.
-
-    Readings and actions are coded in the order first seen. Judgements wait in a buffer and are counted
-    natively (``RelevanceState``) before the next votes: each action has a record per set of components,
-    and an open-addressed table holds every class's counts. Its votes equal ``Relevance``'s with ``apart``.
-    """
-
-    _JUDGED = 0
-
-    def __init__(self, components: int, *, largest: int, keep: float = 0.0, negligible: float = 1e-9,
-                 odds: bool = False, values: dict[Hashable, int] | None = None) -> None:
-        """``values`` codes the readings, shared with a caller that judges coded rows (``judge_coded``)."""
-        if type(components) is not int or type(largest) is not int or components < 0 or largest < 0:
-            raise ValueError("counts of components are non-negative integers")
-        if not 0 <= keep < 1 or not 0 < negligible < 1:
-            raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
-        module = native.load("episodes")
-        if module is None or not hasattr(module, "relevance_replay"):
-            raise RuntimeError("replayed relevance requires a compiled episodes extension with relevance_replay")
-        self._native, self.components, self.largest = module, components, largest
-        self.keep, self.negligible, self.odds = keep, negligible, odds
-        self._member_limit, self._sets = _replay_layout(components, largest)
-        self._values: dict[Hashable, int] = {} if values is None else values
-        self._actions = _ActionCodes()
-        self._judgements = 0
-        self._in_operation = False
-        self._pending: tuple[array, array, array] = (array("q"), array("q"), array("B"))
-        self._records: tuple[np.ndarray, ...] = ()
-        self._classes: tuple[np.ndarray, ...] = ()
-
-    @property
-    def judgements(self) -> int:
-        return self._judgements
-
-    def _record_arrays(self, actions: int) -> tuple[np.ndarray, ...]:
-        size = actions * self._sets
-        return (np.empty(size, np.uint8), np.empty(size, np.uint8), np.empty(size, np.int64),
-                np.empty(size, np.int64), np.empty(size, np.float64))
-
-    def _fresh_records(self, actions: int, previous: tuple[np.ndarray, ...] = ()) -> tuple[np.ndarray, ...]:
-        """Copy any published prefix and initialize the new action slots in place."""
-        records = self._record_arrays(actions)
-        self._native.relevance_expand_records(*records, self.odds, *(previous or ((),) * len(records)))
-        return records
-
-    def _fresh_classes(self, slots: int) -> tuple[np.ndarray, ...]:
-        return (np.full(slots * (2 + self._member_limit), -1, dtype=np.int64), np.zeros(2 * slots, dtype=np.int64),
-                np.zeros(1, dtype=np.int64))
-
-    def _coded(self, observation: Observation) -> list[int]:
-        # Check the readings we actually encode, even if a sequence changes during iteration.
-        if type(observation) is not tuple:
-            observation = tuple(islice(observation, self.components + 1))
-        if len(observation) != self.components:
-            raise ValueError(f"an observation has {self.components} components")
-        return [self._values.setdefault(reading, len(self._values)) for reading in observation]
-
-    @_relevance_operation
-    def judge(self, observation: Observation, action: Hashable, good: bool) -> None:
-        """Record that ``action`` at ``observation`` is good or bad."""
-        codes, actions, goods = self._pending
-        verdict = 1 if good else 0
-        row = self._coded(observation)
-        previous, known = len(goods), len(self._actions)
-        try:
-            index = self._actions.setdefault(action, known)
-            codes.extend(row)
-            actions.append(index)
-            goods.append(verdict)
-        except BaseException:
-            self._rollback(previous, known)
-            raise
-        self._judgements += 1
-
-    def _rollback(self, previous: int, known: int) -> None:
-        """Discard a partially appended judgement or batch and its new action IDs."""
-        codes, actions, goods = self._pending
-        del codes[previous * self.components:]
-        del actions[previous:]
-        del goods[previous:]
-        while len(self._actions) > known:
-            self._actions.popitem()
-
-    @_relevance_operation
-    def judge_coded(self, rows: np.ndarray, actions: Sequence[Hashable], good: Sequence[bool]) -> None:
-        """``judge`` for rows already coded by the shared ``values``, one row of components per action."""
-        # Replay stores every reading. Subclass reductions can ignore masked
-        # entries even though the buffer copied below includes those entries.
-        rows = np.asarray(rows)
-        count = len(actions)
-        if rows.shape != (count, self.components) or len(good) != count:
-            raise ValueError(f"each judgement is a coded row of {self.components} components")
-        if rows.size:
-            _check_readings(rows)
-        codes, judged, goods = self._pending
-        coded = self._actions
-        previous, known = len(goods), len(coded)
-        try:
-            if rows.size:
-                values = np.ascontiguousarray(rows, dtype=np.int64)
-                codes.frombytes(values.data.cast("B"))
-            numbered = array("q", [0]) * count
-            flags = array("B", [0]) * count
-            if not self._native.pack_judgements(tuple(actions), tuple(good), coded, numbered, flags):
-                raise ValueError("judgements changed while being coded")
-            if previous:
-                judged.extend(numbered)
-                goods.extend(flags)
-            else:
-                self._pending = codes, numbered, flags
-        except BaseException:
-            self._rollback(previous, known)
-            raise
-        self._judgements += count
-
-    def _reserve(self, rows: int, action_count: int) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
-        """Keep new storage private until Elisa has checked and initialized it."""
-        records, classes = self._records, self._classes
-        used = int(classes[2][0]) if classes else 0
-        held = len(classes[1]) // 2 if classes else 0
-        if 2 * (used + self._sets * rows) > held or not classes:
-            slots = _replay_table_slots(self._native, max(64, held), used, self._sets, rows, self._member_limit)
-            classes = (np.empty(slots * (2 + self._member_limit), np.int64), np.empty(2 * slots, np.int64),
-                       np.empty(1, np.int64))
-        if not records:
-            # The first native replay initializes every column after validation.
-            return self._record_arrays(action_count), classes
-        if len(records[0]) < action_count * self._sets:
-            records = self._fresh_records(action_count, records)
-        return records, classes
-
-    def votes_many(self, pairs: Sequence[tuple[Observation, Hashable]]) -> np.ndarray:
-        """For each pair, the weight judging its action good there and the weight judging it bad."""
-        if not self._judgements or (not pairs and not self._pending[2]):
-            return np.zeros((len(pairs), 2))
-        votes = np.empty((len(pairs), 2))
-        self._evaluate(pairs, votes.ravel(), None)
-        return votes
-
-    @_relevance_operation
-    def _evaluate(self, pairs: Sequence[tuple[Observation, Hashable]], tallies: np.ndarray,
-                  guesses: Random | None) -> int | None:
-        """Flush pending rows, fill tallies and optionally select an alternative."""
-        # Consecutive alternatives often share an immutable observation.
-        previous: Observation | None = None
-        row: list[int] = []
-        readings: list[int] | None = None
-        alternatives: list[int] = []
-        actions_by_name = self._actions
-        unknown = len(actions_by_name)
-        for observation, action in pairs:
-            if previous is None or observation is not previous:
-                if readings is None and alternatives:
-                    # Expand the common prefix only when a different row arrives.
-                    readings = row * len(alternatives)
-                row = self._coded(observation)
-                previous = observation if type(observation) is tuple else None
-            if readings is not None:
-                readings.extend(row)
-            alternatives.append(actions_by_name.get(action, unknown))
-        shared = readings is None and bool(alternatives)
-        queries = array("q", row if readings is None else readings)
-        asked = array("q", alternatives)
-        return self._evaluate_columns(queries, asked, tallies, shared=shared, guesses=guesses)
-
-    def _evaluate_columns(self, queries: array | np.ndarray, asked: array | np.ndarray, tallies: np.ndarray,
-                          *, shared: bool = False, guesses: Random | None = None) -> int | None:
-        codes, actions, goods = self._pending
-        settings = (self.components, self._member_limit, float(self.keep), float(self.negligible), bool(self.odds))
-        count = None
-        if goods:
-            records, classes = self._reserve(len(goods), len(self._actions))
-            batch = (*records, *classes, *settings, codes, actions, goods, queries, asked, tallies)
-            if self._classes and classes is not self._classes:
-                status = self._native.relevance_grow_replay(*self._classes, *batch, shared)
-            elif guesses is not None:
-                count = self._native.relevance_replay_choice(*batch, not self._classes, shared)
-                status = self._JUDGED
-            else:
-                status = self._native.relevance_replay(*batch, not self._classes, shared)
-            if status != self._JUDGED:
-                raise RuntimeError(f"reserved relevance storage rejected with status {status}")
-            self._records, self._classes = records, classes
-            del codes[:], actions[:], goods[:]
-        else:
-            self._native.relevance_votes(*self._records, *self._classes, *settings, queries, asked, tallies, shared)
-        if guesses is None:
-            return None
-        if count is None:
-            count = self._native.relevance_options(tallies, asked)
-        return asked[0] if not count else guesses.choice(memoryview(asked)[:count])
-
-    def votes(self, observation: Observation, action: Hashable) -> tuple[float, float]:
-        """The weight of the sets that judge ``action`` at ``observation`` good, and of those that judge it bad."""
-        good, bad = self.votes_many([(observation, action)])[0]
-        return float(good), float(bad)
-
-    def choose(self, pairs: Sequence[tuple[Observation, Hashable]], guesses: Random) -> int:
-        """The index of a pair believed good, the widest majority first; failing any, a guess avoiding bad ones."""
-        if not pairs:
-            raise ValueError("there is nothing to choose from")
-        if not self._judgements:
-            return guesses.choice(range(len(pairs)))
-        selected = self._evaluate(pairs, np.empty(2 * len(pairs)), guesses)
-        assert selected is not None
-        return selected
+    return codes
 
 
 class RelevanceReplayWorkspace:
-    """Reuse one native class table and record set across independent replay calls.
-
-    A different layout replaces the storage. Results own their arrays, and
-    calls sharing one workspace serialize access to its scratch buffers.
-    """
+    """The native memory of independent replays, kept from one call to the next that weighs the same way."""
 
     def __init__(self) -> None:
-        self._lock = Lock()
-        self._cache: tuple[tuple[object, ...], ModuleType, tuple[object, ...]] | None = None
+        self._replay: tuple[tuple[int, int, float, float, bool], Any] | None = None
+
+    def _for(self, *rule: Any) -> Any:
+        if self._replay is None or self._replay[0] != rule:
+            self._replay = rule, native.required("relevance").replay(*rule)
+        return self._replay[1]
 
 
 def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, queries: np.ndarray,
@@ -517,53 +325,34 @@ def replay_histories(rows: np.ndarray, actions: np.ndarray, good: np.ndarray, qu
     Fallback guesses use the native inquiry loop's SplitMix64 draw.
     Pass a workspace to retain storage between calls with the same layout.
     """
-    if type(action_count) is not int or action_count < 0:
-        raise ValueError("action_count must be a nonnegative integer")
+    if any(type(count) is not int or count < 0 for count in (action_count, largest)):
+        raise ValueError("counts of actions and components are non-negative integers")
+    if not 0 <= keep < 1 or not 0 < negligible < 1:
+        raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
     rows, actions, good, queries, asked = map(np.asarray, (rows, actions, good, queries, asked))
     if rows.ndim != 3 or not rows.shape[0] or rows.shape[:2] != actions.shape or good.shape != actions.shape:
         raise ValueError("expected one action and verdict per row in each history")
-    histories, steps, width = rows.shape
+    histories, _, width = rows.shape
     if asked.ndim != 2 or asked.shape[0] != histories:
         raise ValueError("expected one sequence of questions per history")
-    shared = queries.shape == (histories, width)
-    if not shared and queries.shape != (*asked.shape, width):
+    if queries.shape not in ((histories, width), (*asked.shape, width)):
         raise ValueError("expected one observation per history or per question")
     if good.dtype != np.bool_ or any(column.dtype != np.int64 for column in (rows, actions, queries, asked)):
         raise TypeError("expected int64 codes and boolean verdicts")
-    choices = None
-    if choice_seeds is not None:
-        seeds = np.asarray(choice_seeds)
-        if not asked.shape[1] or seeds.shape != (histories,):
+    if choice_seeds is None:
+        answers = np.empty((*asked.shape, 2))
+    else:
+        answers = np.array(choice_seeds)
+        if not asked.shape[1] or answers.shape != (histories,):
             raise ValueError("selection requires questions and one seed per history")
-        if seeds.dtype != np.int64:
+        if answers.dtype != np.int64:
             raise TypeError("expected int64 choice seeds")
-        choices = seeds.copy()
-    if type(largest) is not int or largest < 0:
-        raise ValueError("counts of components are non-negative integers")
-    if not 0 <= keep < 1 or not 0 < negligible < 1:
-        raise ValueError("a contradicted set keeps a share below one, and a negligible share is below one")
-    keep, negligible, odds = float(keep), float(negligible), bool(odds)
-    votes = np.empty((*asked.shape, 2) if choices is None else (asked.shape[1], 2), dtype=np.float64)
-    inputs = (rows.ravel(), actions.ravel(), good.view(np.uint8).ravel(), queries.ravel(), asked.ravel(), votes.ravel())
-    key = width, largest, steps, action_count
-    with workspace._lock if workspace is not None else nullcontext():
-        cached = workspace._cache if workspace is not None else None
-        if cached is None or cached[0] != key:
-            learner = ReplayedRelevance(width, largest=largest, keep=keep, negligible=negligible, odds=odds)
-            records, classes = learner._reserve(steps, action_count)
-            kernel, state = learner._native, (*records, *classes, width, learner._member_limit)
-            if workspace is not None:
-                workspace._cache = key, kernel, state
-        else:
-            _, kernel, state = cached
-        batch = (*state, keep, negligible, odds, *inputs)
-        try:
-            if choices is None:
-                status = kernel.relevance_replay(*batch, True, shared, histories)
-            else:
-                status = kernel.relevance_choices(*batch, choices, shared)
-        except kernel.EpisodeError as error:
-            raise ValueError("invalid coded replay history") from error
-    if status != ReplayedRelevance._JUDGED:
-        raise ValueError("judged action outside the reserved action range")
-    return votes if choices is None else choices
+    kernel = native.required("relevance")
+    replay = (workspace or RelevanceReplayWorkspace())._for(width, largest, float(keep), float(negligible), bool(odds))
+    answer = kernel.replayed_votes if choice_seeds is None else kernel.replayed_choices
+    try:
+        answer(replay, histories, action_count, rows.ravel(), actions.ravel(), good.view(np.uint8).ravel(), queries.ravel(),
+               asked.ravel(), answers.ravel())
+    except kernel.EpisodeError as error:
+        raise ValueError("a history has a reading below zero or an action outside the action range") from error
+    return answers

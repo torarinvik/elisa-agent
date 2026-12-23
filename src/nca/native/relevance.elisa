@@ -2,6 +2,7 @@ extern log(value: f64) -> f64
 extern pow(value: f64, exponent: f64) -> f64
 include "./experts.elisa.inc"
 include "./learning/relevance/image.elisa.inc"
+include "./learning/relevance/histories.elisa.inc"
 
 # A learner without judgements. `always` names the components that split the problem into contexts, and `ordered`
 # those whose values can be compared.
@@ -18,6 +19,10 @@ def votes(learner: mutable RelevanceLearner&, codes: view[i64], actions: view[i6
     tallies: mutable darray[f64] = [0.0 for _ in 0..<2 * actions.len]
     try Relevances::votes(&learner.state, codes, actions, tallies[:])
     tallies
+
+# The same into the caller's memory, two weights to an action.
+def votes_into(learner: mutable RelevanceLearner&, codes: view[i64], actions: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try Relevances::votes(&learner.state, codes, actions, tallies)
 
 def rivals(learner: mutable RelevanceLearner&, codes: view[i64], actions: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     try Relevances::rivals(&learner.state, codes, actions)
@@ -77,11 +82,28 @@ def saved(learner: RelevanceLearner&) -> darray[u8] can[Memory.Allocate, Abort.P
 def resumed(image: view[u8]) -> RelevanceLearner error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
     try RelevanceImage::resumed(image)
 
+# Room for replaying independent histories; see RelevanceReplays.
+def replay(components: i64, largest: i64, keep: f64, negligible: f64, odds: bool) -> RelevanceReplay error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    raise EpisodeError.InvalidContract if components < 0 or largest < 0
+    try RelevanceReplays::opened(components.usize(), largest.usize(), keep, negligible, odds)
+
+def histories_of(count: i64, kinds: i64, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64]) -> RelevanceHistories error[EpisodeError]:
+    raise EpisodeError.InvalidContract if count < 1 or kinds < 0
+    RelevanceHistories{count: count.usize(), kinds: kinds.usize(), codes: codes, actions: actions, good: good, queries: queries, asked: asked}
+
+def replayed_votes(replay: mutable RelevanceReplay&, count: i64, kinds: i64, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], tallies: mutable view[f64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try RelevanceReplays::votes(&replay.state, try histories_of(count, kinds, codes, actions, good, queries, asked), tallies)
+
+def replayed_choices(replay: mutable RelevanceReplay&, count: i64, kinds: i64, codes: view[i64], actions: view[i64], good: view[u8], queries: view[i64], asked: view[i64], seeds: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+    try RelevanceReplays::choices(&replay.state, try histories_of(count, kinds, codes, actions, good, queries, asked), seeds)
+
 export pymodule relevance:
     class RelevanceLearner = RelevanceLearner
+    class RelevanceReplay = RelevanceReplay
     fn create
     fn judge
     fn votes
+    fn votes_into
     fn rivals
     fn prefer
     fn directions
@@ -94,3 +116,6 @@ export pymodule relevance:
     fn room
     fn saved
     fn resumed
+    fn replay
+    fn replayed_votes
+    fn replayed_choices

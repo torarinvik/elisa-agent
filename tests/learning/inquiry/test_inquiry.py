@@ -303,7 +303,7 @@ def test_a_stable_view_counts_rows_after_single_judgements() -> None:
 def test_empty_coded_batch_and_out_of_range_readings_leave_history_unchanged() -> None:
     learner = Inquiry([0], lambda row, probe: row[probe], largest=1, coded=True)
     learner.judge_rows(np.empty((0, 1), dtype=np.int64), [], [])
-    with pytest.raises(ValueError, match="64-bit"):
+    with pytest.raises(ValueError, match="non-negative integers"):
         learner.judge_rows(np.array([[2**63]], dtype=np.uint64), ["a"], [True])
     assert learner.judgements == learner.studied == 0
 
@@ -499,11 +499,9 @@ def test_bulk_catalog_encoding_preserves_label_order_and_failure(
 ) -> None:
     from nca import native
 
-    kernel = native.load("episodes")
-    entry = "match_text_catalog_actions" if text_catalog else "encode_catalog_actions"
-    encode = getattr(kernel, entry, None)
-    if encode is None:
-        pytest.skip("requires the bulk catalog encoder")
+    kernel = native.required("inquiry")
+    entry = "matched_labels" if text_catalog else "encoded_labels"
+    encode = getattr(kernel, entry)
     calls = []
     lookups = []
 
@@ -823,17 +821,3 @@ def test_a_learner_saved_before_its_state_was_native_is_taken_up() -> None:
         for target in (learner, held):
             target.judge(situation, action, situation[1] == 0)
         assert (learner.view, learner.frames, learner.same, learner.pivot) == (held.view, held.frames, held.same, held.pivot)
-
-
-def test_judgement_packing_checks_lengths_before_writing() -> None:
-    from nca import native
-
-    episodes = native.load("episodes")
-    assert episodes is not None
-    actions = np.full(2, -1, dtype=np.int64)
-    good = np.full(2, 9, dtype=np.uint8)
-    for labels, flags in [(("a",), (True, True)), (("a", "b"), (True,))]:
-        assert not episodes.pack_judgements(labels, flags, {}, actions, good)
-    assert not episodes.pack_judgements(("a", "b"), (True, True), {}, actions, good[:1])
-    assert actions.tolist() == [-1, -1]
-    assert good.tolist() == [9, 9]

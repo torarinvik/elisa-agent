@@ -26,8 +26,6 @@ include "./learning/witness_rounds.elisa.inc"
 include "./learning/enumeration.elisa.inc"
 include "./searches/python_compositions.elisa.inc"
 include "./searches/python_targets.elisa.inc"
-include "./learning/relevance/state.elisa.inc"
-include "./learning/relevance/replay.elisa.inc"
 
 # The experts of `run`, `run_witness` and `plan` come packed as PackedExperts::unpacked reads them,
 # and `run` and `run_witness` leave a batch's counters as Outcomes::written does.
@@ -248,65 +246,7 @@ def least_squares(design: view[f64], targets: view[f64], columns: i64, cutoff: f
 # Python admission only. Immutable tuples keep borrowed items alive across callbacks.
 extern PyTuple_Size(items: py::Object) -> isize
 extern PyTuple_GetItem(items: py::Object, index: isize) -> py::Object?
-extern PyObject_GetItem(mapping: py::Object, key: py::Object) -> py::Object?
-extern PyObject_IsTrue(value: py::Object) -> i32
-extern PyLong_AsLongLong(value: py::Object) -> i64
 extern Py_DecRef(value: py::Object) -> void
-
-# Write unpublished history slots. Finish truth conversion before growing the action map.
-def pack_judgements(labels: py::Object, verdicts: py::Object, names: py::Object, actions: mutable view[i64], good: mutable view[u8]) -> bool can[Abort.Panic]:
-    return false if:
-        actions.len != good.len
-        PyTuple_Size(labels) != actions.len.isize()
-        PyTuple_Size(verdicts) != good.len.isize()
-    for index in 0..<good.len |good|:
-        truth: i32 =
-            value: py::Object = get PyTuple_GetItem(verdicts, index.isize()) else return false
-            PyObject_IsTrue(value)
-        return false if truth < 0
-        good[index] <- truth.u8()
-    pack_judgement_labels(labels, names, actions)
-
-# The host supplies the stable catalog and owns the unpublished output.
-def encode_catalog_actions(labels: py::Object, names: py::Object, actions: mutable view[i64]) -> bool can[Abort.Panic]:
-    return false if PyTuple_Size(labels) != actions.len.isize()
-    pack_judgement_labels(labels, names, actions)
-
-# Exact built-in catalog keys match by identity. The pass reads only the
-# pointers of the pinned tuples, so no Python code runs. It returns how many
-# leading labels matched; the caller encodes the rest by lookup, in order.
-def match_text_catalog_actions(labels: view[py::Object], known: view[py::Object], actions: mutable view[i64]) -> i64 can[Abort.Panic]:
-    return -1 if labels.len != actions.len
-    matched: usize =
-        for index, label in labels.enumerate() |first_miss: mutable usize = labels.len, actions| -> first_miss:
-            if catalog_position(label, known) is code:
-                actions[index] <- code.i64()
-            else:
-                first_miss <- index
-                break
-    matched.i64()
-
-def catalog_position(label: py::Object, known: view[py::Object]) -> usize?:
-    for position, key in known.enumerate():
-        return position if label == key
-    null
-
-@inline(always)
-def lookup_judgement_label(names: py::Object, label: py::Object) -> i64:
-    number: py::Object = get PyObject_GetItem(names, label) else return -1
-    defer block:
-        Py_DecRef(number)
-    PyLong_AsLongLong(number)
-
-@inline(always)
-def pack_judgement_labels(labels: py::Object, names: py::Object, actions: mutable view[i64]) -> bool can[Abort.Panic]:
-    for index in 0..<actions.len |actions|:
-        code: i64 =
-            label: py::Object = get PyTuple_GetItem(labels, index.isize()) else return false
-            lookup_judgement_label(names, label)
-        return false if code < 0
-        actions[index] <- code
-    true
 
 # Fits an affine map to packed examples and applies one to packed vectors (AffineMaps).
 def fit_affine(inputs: view[f64], outputs: view[f64], count: i64, width: i64, cutoff: f64, weights: mutable view[f64], design: mutable view[f64], work: mutable view[f64]) -> i64 error[EpisodeError] can[Abort.Panic]:
@@ -360,19 +300,6 @@ export pymodule episodes:
     fn grow_polynomial_mapped_graph
     fn project_polynomial_rows
     fn read_f64_observations
-    fn pack_judgements
-    fn encode_catalog_actions
-    fn match_text_catalog_actions
-    fn relevance_judge
-    fn relevance_replay
-    fn relevance_table_slots = RelevanceState::table_slots
-    fn relevance_replay_choice
-    fn relevance_choices
-    fn relevance_votes
-    fn relevance_options = RelevanceChoice::relevance_options
-    fn relevance_grow_replay
-    fn relevance_expand_records
-    fn relevance_regrow
     fn version_fit
     fn version_predict
     fn version_question
