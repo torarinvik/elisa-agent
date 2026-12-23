@@ -1,0 +1,99 @@
+"""
+An Elisa program that chooses among experts of its own, learns whom to ask, saves what it learned and takes it up again,
+without Python. `describer.so` in the current folder writes the description of a situation. It exits with the number of the
+first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/public/routed_choosing.elisa"
+
+# Expert nought copies the first byte. Expert one is sure where the second byte is great, and gives the first inverted.
+handler static Steps() for ExpertSteps:
+    def step(expert: i64, message: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable view[f64]) -> i64?:
+        return -1 if message.len < 2
+        confidence[0] <- 1.0 if expert == 0 else message[1].f64() / 255.0
+        output[0] <- message[0] if expert == 0 else message[0] ^ 255
+        1
+
+def chooser(cost: i64) -> RoutedChooser error[ChooserError] can[Memory.Allocate, Abort.Panic]:
+    made: mutable RoutedChooser =
+        path: u8[15] = [46, 47, 100, 101, 115, 99, 114, 105, 98, 101, 114, 46, 115, 111, 0]
+        signals: DoubtSignal[1] = [DoubtSignal.Seldom]
+        try RoutedChoosers::opened(ChooserLibrary{path: path[:], digest: "first"[:]}, ChooserSetting{width: 3, sharpness: 14.0, lasting: 50.0}, signals[:])
+    for place, name in ["copies"[:], "inverts"[:]].enumerate() |made|:
+        expert: ChooserExpert = ChooserExpert{step: ChooserStep.Program(name), input_type: "source"[:], output_type: "sink"[:], cost: cost + place.i64(), group: 0, leads_to: null}
+        # Near the first number of a description, and near the second.
+        key: f64[3] = [1.0 - place.f64(), place.f64(), 0.0]
+        _ = try RoutedChoosers::installed(&made, expert, key[:], key[0:0])
+    _ = |made|
+        groups: i64[1] = [0]
+        try RoutedChoosers::explored(&made, groups[:], ExploringTerms{rate: 0.25, cap: 1.0, start: 0.0, trust: 1.0, floor: 0.05, pace: 0.02, opportunities: 1.0})
+    made
+
+struct Answers:
+    outcome: ChoosingOutcome
+    output: u8[2]
+    choices: i64[2]
+
+# Two observations, the first like the key of the first expert and the second like that of the other.
+def answered(chooser: mutable RoutedChooser&) -> Answers error[ChoosingFailure] can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    payload: u8[6] = [255, 128, 128, 128, 255, 128]
+    ends: i64[2] = [3, 6]
+    feedback: f64[2] = [1.0, 0.0]
+    output: mutable u8[2] = [0 for _ in 0..<2]
+    lengths: mutable i64[2] = [0 for _ in 0..<2]
+    choices: mutable i64[2] = [0 for _ in 0..<2]
+    terms: ChoosingTerms = ChoosingTerms{input_type: "source"[:], output_type: "sink"[:], budget: 20, step_budget: null, confidence: 0.5, capacity: 1, situation_capacity: 1, offered: null}
+    can ExpertSteps with Steps():
+        outcome: ChoosingOutcome = try RoutedChoosers::chosen(chooser, ObservationBatch{payload: payload[:], ends: ends[:], feedback: feedback[:]}, terms, AnswerRoom{output: output[:], lengths: lengths[:], choices: choices[:]}) can Global{Read,Write}
+        return Answers{outcome: outcome, output: output, choices: choices}
+
+# The nearest expert answers each, and an answer that was paid nothing lowers how far its expert is believed.
+def learns(chooser: mutable RoutedChooser&) -> i32 error[ChoosingFailure] can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    _ = |chooser|
+        first: Answers = try answered(chooser) can Global{Read,Write}
+        return 1 if first.outcome.accepted != 2 or first.choices[0] != 0 or first.choices[1] != 1 or first.output[0] != 255 or first.output[1] != 127
+    2 if RoutedChoosers::belief(chooser, 0) != 1.0 or RoutedChoosers::belief(chooser, 1) != 0.5 else 0
+
+# What was learned goes to a new chooser as bytes, and to none with another cost.
+def continues(chooser: mutable RoutedChooser&) -> i32 error[ChooserError] can[Memory.Allocate, Abort.Panic]:
+    image: mutable darray[u8] =
+        state: ChooserState = RoutedChoosers::state(chooser)
+        ChooserStates::saved(&state)
+    _ =
+        saved: ChooserState = try ChooserStates::opened(image[:])
+        return 3 if not (try same_continues(&saved))
+        return 4 if not (try other_refuses(&saved))
+    image[40] <- image[40] ^ 1
+    catch ChooserStates::opened(image[:]):
+        _: 5
+        error _: 0
+
+def same_continues(saved: ChooserState&) -> bool error[ChooserError] can[Memory.Allocate, Abort.Panic]:
+    again: mutable RoutedChooser = try chooser(1)
+    try RoutedChoosers::restored(&again, saved)
+    there: ChooserState = RoutedChoosers::state(&again)
+    ChooserStates::alike(&there, saved) and RoutedChoosers::belief(&again, 1) == 0.5
+
+def other_refuses(saved: ChooserState&) -> bool error[ChooserError] can[Memory.Allocate, Abort.Panic]:
+    other: mutable RoutedChooser = try chooser(2)
+    catch RoutedChoosers::restored(&other, saved):
+        _: false
+        error _: RoutedChoosers::belief(&other, 1) == 1.0
+
+def checks(made: mutable RoutedChooser&) -> i32 can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    _ = |made|
+        failed: i32 =
+            catch (learns(made) can Global{Read,Write}):
+                failed: failed
+                error _: 20
+        return failed if failed != 0
+    catch continues(made):
+        failed: failed
+        error _: 30
+
+def main() -> i32 can[Global{Read,Write}, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    catch chooser(1):
+        opened:
+            made: mutable RoutedChooser = opened
+            checks(&made) can Global{Read,Write}
+        error _: 40

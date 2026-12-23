@@ -1,8 +1,9 @@
 """
 Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
 
-The arithmetic of tests on fresh cases, and the bytes of saved forms, as more than one public module needs them.
+The arithmetic of tests on fresh cases, as more than one public module needs them.
 """
+include "./internal_keeping.elisa"
 include "../counting.elisa.inc"
 include "../learning/bounds.elisa.inc"
 include "../retention/sample_sizes.elisa.inc"
@@ -10,5 +11,3 @@ include "../retention/loss_tests.elisa.inc"
 include "../retention/pairing.elisa.inc"
 include "../evidence/contradictions.elisa.inc"
 include "../evidence/choices.elisa.inc"
-include "../memory/keys.elisa.inc"
-include "../learning/learner_bytes.elisa.inc"

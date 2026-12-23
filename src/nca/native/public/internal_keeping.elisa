@@ -1,0 +1,7 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Names with numbers, and the bytes of saved forms, as more than one public module needs them.
+"""
+include "../memory/keys.elisa.inc"
+include "../learning/learner_bytes.elisa.inc"

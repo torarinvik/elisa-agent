@@ -41,8 +41,10 @@ actual router invocations across repeated passes. The external
 `nca-recogniser` package learns the description from the cases experts came with.
 
 `choosing.NativeChooser` (`src/nca/choosing/native.py`) runs the same choice
-for native experts in Elisa, a batch of observations per call (`run_routed`
-in the episodes kernel, `src/nca/native/choosing/`). Experts belong to numbered groups, and
+for native experts in Elisa, a batch of observations per call. It holds a
+`RoutedChooser` (`native/public/routed_choosing.elisa`), the value that an Elisa
+program uses by itself: `RoutedChoosers::{opened, installed, key_added, explored,
+chosen, state, restored}`. The search is in `src/nca/native/choosing/`. Experts belong to numbered groups, and
 each observation starts in group 0. The chooser validates the initial key,
 type names, cost, group numbers and signal values before assigning an expert
 slot. A native describer writes the
@@ -69,30 +71,30 @@ learned columns. Restore checks layout and configuration before copying.
 Native registrations can share snapshots when the ordered library paths, file digests,
 type names, costs, groups, keys, description settings and exploration
 parameters match. Hosted callbacks bind a snapshot to its original chooser.
-Snapshots without this information cannot be restored. Equality still
-compares learned values so independent implementations can be compared.
+A snapshot is the bytes that `ChooserStates::saved` writes, with the digest of
+the configuration, and bytes that changed are refused. Equality compares
+learned values so independent implementations can be compared.
 Registration reads each distinct native path once per chooser. Missing or
 unreadable files fail registration. Snapshot and restore reuse the recorded
 digests. Keep registered files immutable because a loaded handle can outlive
 a path replacement. For self-contained libraries, `agents.blob(agents.admit_blob(path))`
 provides a path named by content. Version external weights and dependencies
-separately. Older snapshots without library digests cannot establish compatibility.
+separately. Snapshots pickled by earlier versions cannot be read.
 
-Native callers can supply an expert for an empty library path by installing
-a static `Native::HostStep` handler around `Native::run_routed_controlled`.
+An Elisa program steps an expert itself by installing it as `ChooserStep.Program`
+and a static handler for `ExpertSteps` (`native/public/expert_steps.elisa`) around `RoutedChoosers::chosen`.
 The handler receives the expert index, message, previous answer, output
 buffer and one confidence slot. Return `null` for an unavailable expert,
 zero to abstain, or the number of output bytes written. Negative lengths,
 lengths beyond capacity and confidence outside [0, 1] fail the batch.
 The search owns the budget and publishes evidence only on success.
-`Native::run_routed` installs the library-only handler. The standalone
+`NoSteps` is the handler where all experts are libraries. The standalone
 [chooser test](tests/native/choosing.elisa) checks that a static host and
 the corresponding library produce the same answers, costs and exploration state.
 
 An installed `episodes.HostedExpert` is a Python expert with an empty path
-(§93.5): `run_routed_hosted` gives Elisa the chooser's `_host`, a callable
-through which Elisa calls the expert's step with its index, its views lent as
-copies by the compiler's callable parameters. It is chosen, asked and charged
+(§93.5): the handler `CallerSteps` calls the caller's function with its index
+and copies of what a library's step is lent. It is chosen, asked and charged
 its cost in Elisa as a library is; a step that raises or returns no length
 answers -1, so the batch fails, nothing is published, and the run raises what
 the step raised.
@@ -103,8 +105,8 @@ each expert, or how seldom or how long ago it was asked, counting every
 asking), proposes within the allowance, admits a waiting proposal only while
 the allowance still covers it, commits it when its expert is asked, credits
 the way to the accepted answer and pays each explored expert by the
-observation's feedback. The allowances, trusts and asking counts live in
-host arrays and, like the records, are published only when the batch
+observation's feedback. The allowances, trusts and asking counts are
+the chooser's and, like the records, are published only when the batch
 succeeds; `snapshot` and `restore` copy them. `tests/native/test_native_choosing.py`
 compares it with `Chooser`, `Keys`, `Records`, `Router`, `Exploring`,
 `Counts` and `thinking.think` over random libraries, including routers that
@@ -730,6 +732,7 @@ are internal: they move and change without notice, and no package includes them.
   `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back,
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
+  `routed_choosing.elisa`, which experts to ask about an observation, learned from what their answers were paid,
   `certified_votes.elisa`, the same for a vote over routes, `certification.elisa`, which both include, and
   `attempt_history.elisa`, their spent levels and refusals kept in a file.
 
@@ -2086,7 +2089,7 @@ map of four items feeds a summary that joins a second input: seven
 applications per observation. The control checks accounting and the
 exact output bytes; planning, preparation and input construction are
 setup.
-`choosing:routed --kernel episodes --entry run_routed` chooses among 32 keyed
+`choosing:routed --kernel episodes --entry choose_experts` chooses among 32 keyed
 experts for 256 observations of 16 bytes, about 2.5 askings each, paying
 every accepted answer. `choosing:routers` puts the same experts in three
 groups behind three routers, about 4.7 askings each. They need
@@ -3914,7 +3917,7 @@ correctness of interactions between mechanisms.
 | [91.1–91.4](theory/causes/91-watching-doing-and-what-would-have-been.md) | `watching_is_doing` (91.1), `watching_cannot_tell_direction` (91.2), `unchanged_is_what_was` (91.3), `doing_does_not_settle` (91.4), `counterfactual_mass`, `fully_intervened_row`, `information_cell`, `cyclic_prefix_prunes` in `Causes/Rungs.lean` | `native/causal.elisa.inc`: `Causal::infer`; `native/structure_learning.elisa.inc`: `StructureLearning::observe`, `StructureLearning::telling`; `native/causal_graphs.elisa.inc`: `CausalGraphs::enumerate`, `CausalGraphs::compile`; `evidence/causes.py`: `Causal`, `CausalBatch`, `Mechanism`, `Structures`, `StructureBatch`, `structures` | The named results concern the mathematical model. Standalone and differential tests cover the native computations and distinguish interventional evidence from observations. |
 | [92.1–92.3](theory/agency/92-what-others-want.md) | `shift_says_nothing` (92.1), `favouring_moves_raise` (92.2), `gradient_is_expectation` (92.3), `goal_update_scale`, `stochastic_action_derivative`, `log_policy_derivative` in `Agency/Wanting.lean` | `native/acting/watching.elisa.inc`: `Watchers`; `planner/wanting.py`: `Watching`, `MaximumEntropy`; `native/inverse.elisa.inc`: `Inverse::solve`; `planner/agency.py`: `Plans` with `along` | One stochastic action derivative step for fixed transitions and differentiable suffixes, and the log policy derivative for differentiable scores, proved over the reals. Floating-point recursion checked by finite differences and differential tests. |
 | [93.1](theory/interface/93-manifests-in-expert-libraries.md) | `manifest_read_iff` (93.1), `manifest_lawful`, `manifest_refuses_version`, `read_eq_some_iff`, `versioned_refuses` in `Execution/Manifest.lean` | `native/abi/manifest.elisa`: `Manifests::written`, `Manifests::read`, `Manifests::checked`; `native/libraries/manifests.elisa.inc`: `LibraryManifests::written`; `native/manifests.py`: `read`, `decoded`, `discovered` | Proved of the model, whose words are unbounded; the writer checks that every text byte length and list count fits in four bytes before conversion. The reader borrows bounded slices of the input without pointer casts. The Elisa codec and the Python decoder are tested, not proved: `tests/interface/codec.elisa` round-trips manifests and checks every refusal of the reader and every condition of §93.3, and `tests/interface/test_manifests.py` reads libraries through the core. |
-| [93.5](theory/interface/93-manifests-in-expert-libraries.md) | `batch_congr`, `batch_fails` (93.5) in `Execution/Manifest.lean` | `native/choosing/routing.elisa.inc`: `Native::HostStep`, `Native::run_routed_controlled`, `Native::run_routed_hosted`, `stepped`, `reply_of`; `episodes.HostedExpert`; `choosing.NativeChooser.install`, `_host` | Proved of a batch as a fold that may fail, with the experts' steps behind `next`. The kernel is tested, not proved: `tests/native/test_native_choosing.py` runs eight seeds with Python twins of the test libraries standing for some of them and checks the same choices, answers, spending and saved state, a raising or lengthless step publishing nothing, and the cost charged on each asking. |
+| [93.5](theory/interface/93-manifests-in-expert-libraries.md) | `batch_congr`, `batch_fails` (93.5) in `Execution/Manifest.lean` | `native/choosing/routing.elisa.inc`: `ExpertSteps`, `Native::run_routed_controlled`, `CallerSteps`, `stepped`, `reply_of`; `episodes.HostedExpert`; `choosing.NativeChooser.install`, `_host` | Proved of a batch as a fold that may fail, with the experts' steps behind `next`. The kernel is tested, not proved: `tests/native/test_native_choosing.py` runs eight seeds with Python twins of the test libraries standing for some of them and checks the same choices, answers, spending and saved state, a raising or lengthless step publishing nothing, and the cost charged on each asking. |
 
 ### Additional theorem declarations
 
