@@ -71,6 +71,7 @@ ignore = ["ANN401"]
 [tool.pytest.ini_options]
 # Preserve fixture-module identities across subsystem test directories.
 pythonpath = [
+    "tests/reference",
     "tests/planner",
     "tests/runtime",
     "tests/objects",

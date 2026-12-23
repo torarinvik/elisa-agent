@@ -249,6 +249,10 @@ module AgentInterface:
                 202: "the caller ended the search, or answered what was not asked"
                 203: "the questions do not fit within the limit"
                 207: "an attempt reports less than it had spent, more than it was allowed, or without being asked"
+                280: "a state, a goal, a move, a weight or a number of steps is out of range, or the world leads nowhere"
+                281: "the world could not say where a move leads or what a state is worth"
+                282: "what a move is worth is not a finite number"
+                283: "no goal still weighed gives the moves seen a chance"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
