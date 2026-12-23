@@ -1,0 +1,205 @@
+"""
+Adds experts that are made of others to a catalog, as composites (THEORY §36).
+"""
+include "./steps.elisa.inc"
+include "./work.elisa.inc"
+
+module LearnedExperts:
+    private:
+        struct Extent:
+            operations: usize
+            tables: usize
+            numbers: usize
+            bases: usize
+
+        def extent(state: LearnedState&) -> Extent:
+            Extent{operations: state.operations.count, tables: state.tables.count, numbers: state.numbers.count, bases: state.bases.count}
+
+        # Forgets what was kept since.
+        def forget(state: mutable LearnedState&, before: Extent) -> void can[Memory.Allocate, Abort.Panic]:
+            while state.operations.count > before.operations |state|:
+                _ = state.operations.pop()
+            while state.tables.count > before.tables |state|:
+                _ = state.tables.pop()
+            while state.bases.count > before.bases |state|:
+                _ = state.bases.pop()
+            state.numbers.resize(before.numbers)
+
+        def operation(state: mutable LearnedState&, work: LearnedOperation) -> OperationNumber can[Memory.Allocate]:
+            state.operations.push(work)
+            OperationNumber{number: state.operations.count.i64() - 1}
+
+        # Keeps where keys lead, and gives the place of the table.
+        def table(state: mutable LearnedState&, keys: view[ValueKey], targets: view[usize]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            requires keys.len == targets.len
+            _ = |state|
+                map: mutable NumberMap = NumberMaps::empty()
+                for place, key in keys.enumerate() |map|:
+                    raise LearnedError.Twice(key) if NumberMaps::holds(&map, key.number.i64())
+                    NumberMaps::put(&map, key.number.i64(), targets[place].i64())
+                state.tables.push(map)
+            state.tables.count - 1
+
+        def label_table(state: mutable LearnedState&, labels: view[Keyed[ValueKey]]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            keys: darray[ValueKey] = [label.key for label in labels]
+            targets: darray[usize] = [label.target.number for label in labels]
+            try table(state, keys[:], targets[:])
+
+        # A table of ways from one on, in the order of the keys.
+        def way_table(state: mutable LearnedState&, keys: view[ValueKey]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            ways: darray[usize] = [place + 1 for place in 0..<keys.len]
+            try table(state, keys, ways[:])
+
+        # Keeps finite numbers and gives where they begin.
+        def numbers(state: mutable LearnedState&, values: view[f64]) -> usize error[LearnedError] can[Memory.Allocate]:
+            raise LearnedError.Numbers if not Vectors::finite(values)
+            first: usize = state.numbers.count
+            state.numbers.extend(values)
+            first
+
+        def rising(cuts: view[f64]) -> bool can[Abort.Panic]:
+            all place in 1..<cuts.len where cuts[place - 1] < cuts[place]
+
+        def products(state: mutable LearnedState&, dimension: usize, degree: usize, most: usize) -> LearnedOperation error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            raise LearnedError.Numbers if degree == 0 or most == 0
+            catch MonomialBases::upto(dimension, degree, most):
+                basis: state.bases.push(basis)
+                error _: raise LearnedError.Numbers
+            LearnedOperation.Products(dimension, state.bases.count - 1)
+
+        def kept_work(state: mutable LearnedState&, work: LearnedWork) -> LearnedOperation error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            match work:
+                LearnedWork.Table(labels, otherwise): LearnedOperation.Table((try label_table(state, labels[:])), otherwise)
+                LearnedWork.Products(dimension, degree, most): try products(state, dimension, degree, most)
+                LearnedWork.Projection(direction): LearnedOperation.Projection((try numbers(state, direction[:])), direction.count)
+                LearnedWork.Cuts(cuts):
+                    raise LearnedError.Numbers if not rising(cuts[:])
+                    LearnedOperation.Cuts((try numbers(state, cuts[:])), cuts.count)
+                LearnedWork.Nearest(dimension, centers):
+                    raise LearnedError.Numbers if dimension == 0 or centers.count == 0 or centers.count % dimension != 0
+                    LearnedOperation.Nearest(dimension, (try numbers(state, centers[:])), centers.count)
+
+        # Every node but the first is the child of one before it, and of that one alone.
+        def checked_nodes(nodes: view[DecisionNode], features: usize) -> void error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            raise LearnedError.Node(0) if nodes.len == 0
+            for place, node in nodes.enumerate() |led: mutable darray[bool] = [first == 0 for first in 0..<nodes.len]|:
+                raise LearnedError.Node(place) if not led[place]
+                if node is DecisionNode.Asks(feature, answer, children):
+                    raise LearnedError.Node(place) if feature >= features
+                    for child in children |led|:
+                        raise LearnedError.Node(place) if child.target <= place or child.target >= nodes.len or led[child.target]
+                        led[child.target] <- true
+
+        def node_steps(state: mutable LearnedState&, node: DecisionNode) -> TreeSteps error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            match node:
+                DecisionNode.Asks(feature, answer, children):
+                    choice: OperationNumber = |state|
+                        keys: darray[ValueKey] = [child.key for child in children]
+                        operation(state, LearnedOperation.Way(try way_table(state, keys[:])))
+                    places: darray[usize] = [child.target for child in children]
+                    TreeSteps.Asks(feature, choice, operation(state, LearnedOperation.Answer(answer)), places)
+                DecisionNode.Gives(answer): TreeSteps.Gives(operation(state, LearnedOperation.Answer(answer)))
+
+        # The steps of an expert, whose tables and numbers are kept.
+        def written(state: mutable LearnedState&, arity: i64, expert: Learned) -> WrittenSteps error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            match expert:
+                Learned.Decoded(feature, head): LearnedSteps::decoded(arity, feature, head)
+                Learned.Measured(measurement, work): LearnedSteps::measured(arity, measurement, operation(state, (try kept_work(state, work))))
+                Learned.Joint(left, right): LearnedSteps::joint(arity, left, right, operation(state, LearnedOperation.Pair))
+                Learned.Corrected(incumbent, feature, labels):
+                    labelled: usize = try label_table(state, labels[:])
+                    known: OperationNumber = operation(state, LearnedOperation.Known(labelled))
+                    LearnedSteps::corrected(arity, incumbent, feature, known, operation(state, LearnedOperation.Found(labelled)))
+                Learned.Regional(incumbent, feature, regions):
+                    keys: darray[ValueKey] = [region.key for region in regions]
+                    specialists: darray[ExpertNumber] = [region.target for region in regions]
+                    LearnedSteps::regional(arity, incumbent, feature, specialists[:], operation(state, LearnedOperation.Way(try way_table(state, keys[:]))))
+                Learned.Tree(features, nodes):
+                    try checked_nodes(nodes[:], features.count)
+                    steps: darray[TreeSteps] = [try node_steps(state, node) for node in nodes]
+                    LearnedSteps::tree(arity, features[:], steps[:])
+
+        # The experts that one is made of.
+        def parts(expert: Learned) -> darray[ExpertNumber] can[Memory.Allocate]:
+            match expert:
+                Learned.Decoded(feature, head): [feature, head]
+                Learned.Measured(measurement, work): [measurement]
+                Learned.Joint(left, right): [left, right]
+                Learned.Corrected(incumbent, feature, labels): [feature, incumbent]
+                Learned.Regional(incumbent, feature, regions):
+                    for region in regions |experts: darray[ExpertNumber] = [feature, incumbent]| -> experts:
+                        experts.push(region.target)
+                Learned.Tree(features, nodes): features.clone()
+
+        # How many values an expert takes. A tree without features takes none.
+        def arity_of(catalog: CatalogState&, experts: view[ExpertNumber]) -> i64 can[Abort.Panic]:
+            catalog.experts[experts[0].number].arity if experts.len > 0 else 0
+
+        # Whether all of these say what they do.
+        def all_known(catalog: CatalogState&, experts: view[ExpertNumber]) -> bool can[Abort.Panic]:
+            all expert in experts where catalog.experts[expert.number].known
+
+        # What any of these may do, each effect once.
+        def effects_of(catalog: CatalogState&, experts: view[ExpertNumber]) -> darray[EffectNumber] can[Memory.Allocate, Abort.Panic]:
+            for expert in experts |effects: darray[EffectNumber] = []| -> effects:
+                entry: InstalledExpert = catalog.experts[expert.number]
+                for effect_number in catalog.effects[entry.first_effect:entry.first_effect + entry.effects] |effects|:
+                    effects.push(effect_number) if not (any kept in effects where kept.number == effect_number.number)
+
+        # What the dearest way through an expert costs.
+        def cost_of(catalog: CatalogState&, expert: ExpertNumber) -> f64 can[Abort.Panic]:
+            catalog.experts[expert.number].most_funds
+
+        # What the dearest way from the first node on costs. Children come after their parents.
+        def tree_cost(catalog: CatalogState&, features: view[ExpertNumber], nodes: view[DecisionNode]) -> f64 can[Memory.Allocate, Abort.Panic]:
+            costs: darray[f64] =
+                for back in 0..<nodes.len |costs: darray[f64] = [0.0 for _ in nodes]| -> costs:
+                    place: usize = nodes.len - 1 - back
+                    if nodes[place] is DecisionNode.Asks(feature, answer, children):
+                        costs[place] <- cost_of(catalog, features[feature]) + (max(most, costs[child.target]) for child in children with most: f64 = 0.0)
+            costs[0]
+
+        def known(catalog: CatalogState&, experts: view[ExpertNumber]) -> void error[LearnedError] can[Abort.Panic]:
+            for expert in experts:
+                raise LearnedError.Refused(CatalogError.Unknown(expert)) if not Catalogs::has(catalog, expert)
+
+        def composed(state: mutable LearnedState&, catalog: mutable CatalogState&, made: Learned, price: Price) -> ExpertNumber error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            experts: darray[ExpertNumber] = parts(made)
+            try known(catalog, experts[:])
+            arity: i64 = arity_of(catalog, experts[:])
+            steps: WrittenSteps = try written(state, arity, made)
+            effects: darray[EffectNumber] = effects_of(catalog, experts[:])
+            declared: DeclaredEffects = DeclaredEffects{known: all_known(catalog, experts[:]), effects: effects[:]}
+            catch Catalogs::compose(catalog, arity, steps.steps[:], steps.operands[:], steps.targets[:], declared, price):
+                number: number
+                error reason: raise LearnedError.Refused(reason)
+
+    public:
+        def none() -> LearnedParts can[Memory.Allocate]:
+            region memory(4096)
+            LearnedParts{memory: move memory, state: LearnedState{operations: [], tables: [], numbers: [], bases: []}}
+
+        # Adds an expert made of others that the catalog has, or changes nothing where it is refused. It takes what its parts
+        # take and may do what any of them may; where one does not say what it does, neither does it.
+        def add(learned: mutable LearnedParts&, catalog: mutable CatalogState&, made: Learned, price: Price) -> ExpertNumber error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            before: Extent = extent(&learned.state)
+            catch composed(&learned.state, catalog, made, price):
+                number: number
+                error reason:
+                    forget(&learned.state, before)
+                    raise reason
+
+        # What the dearest way through an expert made of others would cost, and `overhead`: a price for `add`.
+        def dearest(catalog: CatalogState&, made: Learned, overhead: f64) -> f64 error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            cost: f64 =
+                experts: darray[ExpertNumber] = parts(made)
+                try known(catalog, experts[:])
+                match made:
+                    Learned.Corrected(incumbent, feature, labels): cost_of(catalog, feature) + cost_of(catalog, incumbent)
+                    Learned.Regional(incumbent, feature, regions):
+                        cost_of(catalog, feature) + (max(most, cost_of(catalog, region.target)) for region in regions with most: f64 = cost_of(catalog, incumbent))
+                    Learned.Tree(features, nodes):
+                        try checked_nodes(nodes[:], features.count)
+                        tree_cost(catalog, features[:], nodes[:])
+                    _: (total + cost_of(catalog, expert) for expert in experts with total: f64 = 0.0)
+            overhead + cost

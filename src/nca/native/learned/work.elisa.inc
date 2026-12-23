@@ -1,0 +1,113 @@
+"""
+The learned work of composites (THEORY §36): what tables, directions, cuts and centers make of the host's values.
+"""
+include "./types.elisa.inc"
+include "../planner/rows.elisa.inc"
+include "../vectors/directions.elisa.inc"
+include "estimation/polynomial.elisa"
+
+# What one operation of a step does. Tables and bases go by their places, numbers by where they stand.
+enum LearnedOperation:
+    Table(table: usize, otherwise: ValueKey)
+    # The label of a key that has one, as `Known` told.
+    Found(table: usize)
+    Known(table: usize)
+    # The way for a key, from one on, or nought.
+    Way(table: usize)
+    Answer(answer: NodeAnswer)
+    Pair
+    Projection(first: usize, count: usize)
+    Cuts(first: usize, count: usize)
+    Nearest(dimension: usize, first: usize, count: usize)
+    Products(dimension: usize, basis: usize)
+
+struct LearnedState:
+    operations: mutable darray[LearnedOperation]
+    tables: mutable darray[NumberMap]
+    numbers: mutable darray[f64]
+    bases: mutable darray[Monomials]
+
+struct LearnedParts:
+    memory: owned region
+    state: mutable LearnedState @memory
+
+module LearnedWorks:
+    private:
+        # Where a key leads in a table. A value without a key is in none.
+        def target(state: LearnedState&, table: usize, value: ValueNumber) -> i64? can[LearnedHost, Abort.Panic]:
+            found: i64 =
+                key: ValueKey = get LearnedHost.key(value) else return null
+                NumberMaps::found(&state.tables[table], key.number.i64(), -1)
+            found if found >= 0 else null
+
+        def labelled(state: LearnedState&, table: usize, value: ValueNumber, otherwise: ValueKey?) -> ValueNumber? can[LearnedHost, Abort.Panic]:
+            if target(state, table, value) is label:
+                LearnedHost.labelled(ValueKey{number: label.usize()})
+            elif otherwise is label:
+                LearnedHost.labelled(label)
+            else:
+                null
+
+        def answered(answer: NodeAnswer) -> ValueNumber? can[LearnedHost]:
+            match answer:
+                NodeAnswer.Label(label): LearnedHost.labelled(label)
+                NodeAnswer.Code(code): LearnedHost.code(code)
+
+        # Reads the finite numbers of a value, of which there must be so many.
+        def read(value: ValueNumber, count: usize, numbers: mutable darray[f64]&) -> bool can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            numbers.clear()
+            found: usize = get LearnedHost.read(value, numbers) else return false
+            found == count and numbers.count == count and Vectors::finite(numbers[:])
+
+        def projected(vector: view[f64], direction: view[f64]) -> ValueNumber? can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            catch Directions::score(vector, direction):
+                score: LearnedHost.number(score)
+                error _: null
+
+        def nearest(vector: view[f64], centers: view[f64]) -> ValueNumber? can[LearnedHost, Abort.Panic]:
+            catch VectorPrototypes::nearest(vector, centers):
+                place: LearnedHost.code(place.usize())
+                error _: null
+
+        def multiplied(vector: view[f64], basis: Monomials&) -> ValueNumber? can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            products: darray[f64] = Polynomial::monomials(vector, basis.offsets[:], basis.indices[:])
+            LearnedHost.vector(products[:]) if Vectors::finite(products[:]) else null
+
+        # What an operation makes of the values of one case, or null where the case stops.
+        def made(state: LearnedState&, operation: LearnedOperation, given: view[ValueNumber], numbers: mutable darray[f64]&) -> ValueNumber? can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            match operation:
+                LearnedOperation.Table(table, otherwise): labelled(state, table, given[0], otherwise)
+                LearnedOperation.Found(table): labelled(state, table, given[0], null)
+                LearnedOperation.Answer(answer): answered(answer)
+                LearnedOperation.Pair: LearnedHost.pair(given[0], given[1])
+                LearnedOperation.Projection(first, count):
+                    projected(numbers[:], state.numbers[first:first + count]) if read(given[0], count, numbers) else null
+                LearnedOperation.Cuts(first, count):
+                    LearnedHost.code(Intervals::interval_of(state.numbers[first:first + count], numbers[0]).usize()) if read(given[0], 1, numbers) else null
+                LearnedOperation.Nearest(dimension, first, count):
+                    nearest(numbers[:], state.numbers[first:first + count]) if read(given[0], dimension, numbers) else null
+                LearnedOperation.Products(dimension, basis):
+                    multiplied(numbers[:], &state.bases[basis]) if read(given[0], dimension, numbers) else null
+                LearnedOperation.Known(table): null
+                LearnedOperation.Way(table): null
+
+        def way(state: LearnedState&, operation: LearnedOperation, value: ValueNumber) -> i64? can[LearnedHost, Abort.Panic]:
+            match operation:
+                LearnedOperation.Known(table): 1 if target(state, table, value) != null else 0
+                LearnedOperation.Way(table): get target(state, table, value) else 0
+                _: null
+
+    public:
+        # For `ExpertHost.work`: writes what the operation makes of each case, and says how many cases it has done.
+        def work(learned: LearnedParts&, operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64 can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            requires answers.len.i64() == cases.count
+            for case in 0..<cases.count |numbers: darray[f64] = []|:
+                answers[case] <- get made(&learned.state, learned.state.operations[operation.number], cases.values[case * cases.arity:(case + 1) * cases.arity], &numbers) else return case
+            cases.count
+
+        # The same for `ExpertHost.choose`.
+        def choose(learned: LearnedParts&, operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64 can[LearnedHost, Abort.Panic]:
+            requires choices.len.i64() == cases.count and cases.arity == 1
+            for case in 0..<cases.count:
+                choices[case] <- get way(&learned.state, learned.state.operations[operation.number], cases.values[case]) else return case
+            cases.count
