@@ -1,8 +1,10 @@
 """
 Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
 
-The host for experts in libraries, as more than one public module needs it. Catalogs of composites and running them over many
-cases are public: `dispatching.elisa`.
+The library of a `Kernel` and the host for experts in libraries, as more than one public module needs them. Catalogs of
+composites and running them over many cases are public: `dispatching.elisa`.
 """
+include "./kernel_types.elisa"
 include "./internal_experts.elisa"
 include "../runtime/port_host.elisa.inc"
+include "../runtime/kernel_library.elisa.inc"

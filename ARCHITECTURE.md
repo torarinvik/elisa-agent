@@ -520,6 +520,15 @@ libraries. A program that does composites' own work beside libraries handles the
 the libraries, as `tests/native/library_work.elisa` does. C programs pass a function (`elisa_agent_dispatch.elisa`).
 Public modules reach the host for native libraries through `public/internal_dispatching.elisa`.
 
+A `Kernel` ([`public/kernel.elisa`](src/nca/native/public/kernel.elisa)) joins the planner and a run for an Elisa program:
+it installs the libraries of a folder, finds the plan for a goal among types, and runs it on bytes.
+[`runtime/plan_programs.elisa.inc`](src/nca/native/runtime/plan_programs.elisa.inc) turns the planner's nodes into the
+columns of a run. [`runtime/hosted_runs.elisa.inc`](src/nca/native/runtime/hosted_runs.elisa.inc) follows a run for a host
+that keeps the messages, which handles the effect `MessageHost`, and
+[`runtime/byte_messages.elisa.inc`](src/nca/native/runtime/byte_messages.elisa.inc) is the host that keeps bytes.
+Every expert's effects are checked before any is asked. Experts with slots and experts that ask questions are refused when
+they are installed. `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
+
 **Routes that change without harm.** `Routes` in [`runtime/routes.elisa.inc`](src/nca/native/runtime/routes.elisa.inc)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
 proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
@@ -759,6 +768,7 @@ are internal: they move and change without notice, and no package includes them.
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
   `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
   many cases,
+  `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
   `causal_structures.elisa`, causal structures weighed by the rows seen, which go to bytes,
   `competing_explanations.elisa`, explanations weighed by the evidence, whose weights and history go to bytes,
