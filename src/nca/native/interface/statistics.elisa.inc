@@ -9,8 +9,16 @@ the rate of `failures`, wrong with at most the chance `level`, and `rates_cutoff
 still prove a rate of at most `tolerance` at that level, or -1 where not even none does.
 
 `counts_tails` takes the chances of independent events. `tails` receives how likely it is that `observed` or more happen, that
-`observed` or fewer do, and a bound on the first that holds in spite of rounding.
+`observed` or fewer do, and a bound on the first that holds in spite of rounding. `counts_above` bounds the first
+where each chance is only known to lie between two numbers, and `counts_most` gives the chance of at most `count` among
+`cases` events of one chance, to rounding.
+
+`rates_exceeds` and `rates_within` answer whether the limit that `rates_upper` gives is proved to lie above a rate, or at or
+below it, which holds in spite of rounding. `audits_share` gives the greatest number that is no more than an equal share of a
+total chance of error among so many audits.
 """
+include "../counting.elisa.inc"
+
 module StatisticsInterface:
     private:
         const Success: i32 = 0
@@ -22,6 +30,10 @@ module StatisticsInterface:
 
         def width(deviations: f64) -> bool:
             deviations >= 0.0 and deviations - deviations == 0.0
+
+        def told(verdict: bool, proved: mutable view[u32]) -> i32 can[Abort.Panic]:
+            proved[0] <- 1 if verdict else 0
+            Success
 
         def ends(found: Interval, interval: mutable view[f64]) -> i32 can[Abort.Panic]:
             interval[0] <- found.low
@@ -53,6 +65,38 @@ module StatisticsInterface:
             failures[0] <- certified_cutoff(cases.i64(), level, tolerance)
             Success
 
+        def most(count: i64, cases: i64, chance: f64, probability: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if probability.len != 1
+            return Setting if chance != chance
+            probability[0] <- try Counting::most(count, cases, chance) else return Setting
+            Success
+
+        def above(observed: i64, low: view[f64], high: view[f64], bound: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if bound.len != 1 or low.len != high.len
+            return Setting if any place in 0..<low.len where not (low[place] >= 0.0 and low[place] <= high[place] and high[place] <= 1.0)
+            bound[0] <- try Counting::above(observed, low, high) else return Setting
+            Success
+
+        def exceeds(failures: i64, cases: i64, level: f64, rate: f64, proved: mutable view[u32]) -> i32 can[Abort.Panic]:
+            return Shape if proved.len != 1
+            return Setting if rate != rate
+            catch Counting::exceeds(failures, cases, level, rate):
+                verdict: told(verdict, proved)
+                error _: Setting
+
+        def within(failures: i64, cases: i64, level: f64, rate: f64, proved: mutable view[u32]) -> i32 can[Abort.Panic]:
+            return Shape if proved.len != 1
+            return Setting if rate != rate
+            catch Counting::within(failures, cases, level, rate):
+                verdict: told(verdict, proved)
+                error _: Setting
+
+        def audit_share(total: f64, audits: u64, share: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if share.len != 1
+            digits: darray[u8] = [((audits >> (8 * place)) & 255).u8() for place in 0..<8]
+            share[0] <- try Counting::share(total, digits[:]) else return Setting
+            Success
+
         def tails(observed: i64, chances: view[f64], tails: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if tails.len != 3
             return Setting if any chance in chances where not (chance >= 0.0 and chance <= 1.0)
@@ -67,3 +111,8 @@ export fn elisa_agent_rates_difference(first: view[u8], second: view[u8], deviat
 export fn elisa_agent_rates_upper(failures: u64, cases: u64, level: f64, rate: mutable view[f64]) -> i32 = StatisticsInterface::upper
 export fn elisa_agent_rates_cutoff(cases: u64, level: f64, tolerance: f64, failures: mutable view[i64]) -> i32 = StatisticsInterface::cutoff
 export fn elisa_agent_counts_tails(observed: i64, chances: view[f64], tails: mutable view[f64]) -> i32 = StatisticsInterface::tails
+export fn elisa_agent_counts_most(count: i64, cases: i64, chance: f64, probability: mutable view[f64]) -> i32 = StatisticsInterface::most
+export fn elisa_agent_counts_above(observed: i64, low: view[f64], high: view[f64], bound: mutable view[f64]) -> i32 = StatisticsInterface::above
+export fn elisa_agent_rates_exceeds(failures: i64, cases: i64, level: f64, rate: f64, proved: mutable view[u32]) -> i32 = StatisticsInterface::exceeds
+export fn elisa_agent_rates_within(failures: i64, cases: i64, level: f64, rate: f64, proved: mutable view[u32]) -> i32 = StatisticsInterface::within
+export fn elisa_agent_audits_share(total: f64, audits: u64, share: mutable view[f64]) -> i32 = StatisticsInterface::audit_share
