@@ -1,0 +1,108 @@
+"""Learning which of the ways proposed for a case are believed (THEORY §82.9–82.15), for a Python caller that proposes them."""
+include "./credit/numbering.elisa.inc"
+include "./credit/reading.elisa.inc"
+
+# Cases to learn from or to judge a peer's table on.
+struct ProposedCases:
+    memory: owned region
+    table: mutable CaseTable @memory
+
+# The credit of ways at places and the cases seen at each place.
+struct CreditRows:
+    memory: owned region
+    table: mutable CreditTable @memory
+
+def credit_learner(weight: f64, rounds: i64, chance: f64, parted: bool, hold: f64, trusts: view[f64]) -> CreditLearner error[CreditError] can[Memory.Allocate, Abort.Panic]:
+    try CreditLearning::opened(CreditRule{weight: weight, rounds: rounds, chance: chance, parted: parted, hold: hold}, trusts)
+
+# A list of cases with the ways that the caller proposes for them.
+def proposed_cases(given: py::Object, propose: py::Object, places: py::Object, ways: py::Object, ordered: bool, number_place: fn(py::Object) -> i64, name_ways: fn(py::Object) -> i64) -> ProposedCases error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    cases: mutable CaseTable = Cases::empty()
+    _ = |cases|
+        try Proposals::add_cases(&cases, given, ProposingCaller{propose: propose, places: places, ways: ways, number_place: number_place, name_ways: name_ways}, ordered)
+    region memory(4096)
+    ProposedCases{memory: move memory, table: CaseTable{places: cases.places[:].clone(), values: cases.values[:].clone(), proposals: NumberRows{values: cases.proposals.values[:].clone(), ends: cases.proposals.ends[:].clone()}}}
+
+def learn_cases(learner: mutable CreditLearner&, cases: ProposedCases&) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:
+    try CreditLearning::learn(learner, &cases.table)
+
+def take_credit(learner: mutable CreditLearner&, places: view[i64], counts: view[f64], row_places: view[i64], row_ways: view[i64], shares: view[f64], cases: ProposedCases&, refused: mutable view[i64]) -> i64 error[CreditError] can[Memory.Allocate, Abort.Panic]:
+    try Taking::take(learner, OfferedCredit{places: places, counts: counts, row_places: row_places, row_ways: row_ways, shares: shares}, &cases.table, refused)
+
+def credit_rows() -> CreditRows can[Memory.Allocate]:
+    region memory(4096)
+    CreditRows{memory: move memory, table: Credits::empty()}
+
+def believed(learner: CreditLearner&, place: i64, way: i64, fewer: i64) -> f64 error[CreditError] can[Abort.Panic]:
+    raise CreditError.Malformed if not CreditLearning::named(learner, place, way)
+    Believing::believed(&learner.beliefs, &learner.names, &learner.rule, place, way, fewer)
+
+def guessed(learner: CreditLearner&, way: i64) -> f64 error[CreditError] can[Abort.Panic]:
+    raise CreditError.Malformed if not CreditLearning::named(learner, 0, way)
+    Believing::guess(&learner.beliefs, &learner.names, &learner.rule, way)
+
+def credit_trust(learner: CreditLearner&) -> f64:
+    learner.beliefs.trust
+
+# The ways that have votes, and how many each has.
+def voted_ways(learner: CreditLearner&) -> darray[i64] can[Memory.Allocate]:
+    learner.beliefs.votes.voted.clone()
+
+def way_votes(learner: CreditLearner&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+    [learner.beliefs.votes.votes[way] for way in learner.beliefs.votes.voted]
+
+def row_places(rows: CreditRows&) -> darray[i64] can[Memory.Allocate]:
+    rows.table.places.clone()
+
+def row_ways(rows: CreditRows&) -> darray[i64] can[Memory.Allocate]:
+    rows.table.ways.clone()
+
+def row_shares(rows: CreditRows&) -> darray[f64] can[Memory.Allocate]:
+    rows.table.shares.clone()
+
+def seen_places(rows: CreditRows&) -> darray[i64] can[Memory.Allocate]:
+    rows.table.seen_places.clone()
+
+def seen_counts(rows: CreditRows&) -> darray[f64] can[Memory.Allocate]:
+    rows.table.counts.clone()
+
+# Adds what the learner believes to rows.
+def add_credit(rows: mutable CreditRows&, learner: CreditLearner&, own: bool, given: bool) -> void can[Memory.Allocate, Abort.Panic]:
+    Taking::add_table(&rows.table, learner, own, given)
+
+# The places in a tuple of inputs of those to ask of the world, given a tuple of the inputs met. Two dictionaries, empty at
+# first, number the readings and what they are readings of.
+def least_met(pool: py::Object, met: py::Object, read: py::Object, where: py::Object, readings: py::Object, things: py::Object, count: i64) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    inputs: mutable ReadInputs = CallerReadings::nothing()
+    _ = |inputs|
+        caller: ReadingCaller = ReadingCaller{read: read, where: where, readings: readings, things: things}
+        try CallerReadings::add_inputs(&inputs, caller, met, true)
+        try CallerReadings::add_inputs(&inputs, caller, pool, false)
+    UnmetReadings::chosen(InputReadings{readings: inputs.readings[:], ends: inputs.ends[:], things: inputs.things[:] if Py_IsNone(where) == 0 else inputs.things[0:0]}, inputs.met[:], count)
+
+export pymodule credit:
+    class CreditLearner = CreditLearner
+    class ProposedCases = ProposedCases
+    class CreditRows = CreditRows
+    fn credit_learner
+    fn add_places = CreditLearning::add_places
+    fn add_part = CreditLearning::add_part
+    fn add_way = CreditLearning::add_way
+    fn forget_names = CreditLearning::forget
+    fn proposed_cases
+    fn learn_cases
+    fn write_case = Proposals::written
+    fn take_credit
+    fn believed
+    fn guessed
+    fn credit_trust
+    fn voted_ways
+    fn way_votes
+    fn credit_rows
+    fn add_credit
+    fn row_places
+    fn row_ways
+    fn row_shares
+    fn seen_places
+    fn seen_counts
+    fn least_met

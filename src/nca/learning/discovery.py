@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from itertools import combinations
 from typing import Any
 
+from nca import native
 from nca.abi import Calls, Contract, Manifest, Module
 from nca.effects import invoke_scoped
 from nca.learning.evaluation import invoke_unary
@@ -74,11 +75,13 @@ def fit_decoder(contract: Contract, keys: Sequence[Hashable], labels: Sequence[H
         raise ValueError("decoder fitting needs aligned nonempty data and a unary slot-free contract")
     if not math.isfinite(cost) or cost < 0:
         raise ValueError("decoder cost must be finite and nonnegative")
-    counts: dict[Hashable, Counter[Hashable]] = {}
-    for key, label in zip(keys, labels, strict=True):
-        counts.setdefault(key, Counter())[label] += 1
-    table = {key: count.most_common(1)[0][0] for key, count in counts.items()}
-    return Decoder(contract, table, Counter(labels).most_common(1)[0][0], cost)
+    kernel = native.load("decoders")
+    if kernel is None:
+        from nca.learning.references.discovery import fitted_labels
+        return Decoder(contract, *fitted_labels(keys, labels), cost)
+    table: dict[Hashable, Hashable] = {}
+    fallback = kernel.fit_labels(tuple(keys), tuple(labels), table, {})
+    return Decoder(contract, table, labels[fallback], cost)
 
 
 def _load_decoder(contract: Mapping[str, Any], table: list[list[Json]],

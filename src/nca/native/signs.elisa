@@ -1,0 +1,146 @@
+"""Learning which ways of answering go with which signs (THEORY §82.16–82.23), for a Python caller that proposes the ways."""
+include "./signs/numbering.elisa.inc"
+
+# Cases to learn from, or one that is asked about.
+struct ProposedSigns:
+    memory: owned region
+    boards: SignBoards @memory
+
+def copied_rows(rows: NumberRows&) -> NumberRows can[Memory.Allocate]:
+    NumberRows{values: rows.values[:].clone(), ends: rows.ends[:].clone()}
+
+def finished(boards: SignBoards&) -> ProposedSigns can[Memory.Allocate]:
+    region memory(4096)
+    ProposedSigns{memory: move memory, boards: SignBoards{signs: copied_rows(&boards.signs), ways: copied_rows(&boards.ways), values: boards.values[:].clone(), ends: boards.ends[:].clone(), right: boards.right[:].clone(), nothing: boards.nothing[:].clone()}}
+
+def sign_learner(rounds: i64, most: i64, settled: f64, unseen: f64, prior: f64, fitted: bool, sample: i64, contexts: bool, holds: view[f64]) -> SignLearner error[SignError] can[Memory.Allocate, Abort.Panic]:
+    try SignLearning::opened(SignRule{rounds: rounds, most: most, settled: settled, unseen: unseen, prior: prior, fitted: fitted, sample: sample}, contexts, holds)
+
+# A list of cases with the ways and the signs that the caller gives for them.
+def proposed_signs(given: py::Object, propose: py::Object, signs: py::Object, part_numbers: py::Object, sign_numbers: py::Object, number_part: fn(py::Object) -> i64, number_sign: fn(py::Object) -> i64) -> ProposedSigns error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    boards: mutable SignBoards = SignCase::no_boards()
+    _ = |boards|
+        try SignReading::add_cases(&boards, given, propose, signs, SignNumbers{parts: part_numbers, signs: sign_numbers, number_part: number_part}, number_sign)
+    finished(&boards)
+
+# A case that is asked about, by the ways proposed for it and the signs it shows.
+def asked_signs(found: py::Object, shown: py::Object, part_numbers: py::Object, sign_numbers: py::Object, number_part: fn(py::Object) -> i64) -> ProposedSigns error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    boards: mutable SignBoards = SignCase::no_boards()
+    _ = |boards|
+        try SignReading::add_asked(&boards, found, shown, SignNumbers{parts: part_numbers, signs: sign_numbers, number_part: number_part})
+    finished(&boards)
+
+def learn_signs(learner: mutable SignLearner&, cases: ProposedSigns&) -> i64 error[SignError] can[Memory.Allocate, Abort.Panic]:
+    try SignLearning::learn(learner, &cases.boards)
+
+def say_signs(learner: SignLearner&, asked: ProposedSigns&) -> i64 error[SignError] can[Memory.Allocate, Abort.Panic]:
+    try SignLearning::say(learner, &asked.boards)
+
+def way_beliefs(learner: SignLearner&, asked: ProposedSigns&) -> darray[f64] error[SignError] can[Memory.Allocate, Abort.Panic]:
+    try SignLearning::weights(learner, &asked.boards, false)
+
+def part_beliefs(learner: SignLearner&, parts: view[i64], signs: view[i64]) -> darray[f64] error[SignError] can[Memory.Allocate, Abort.Panic]:
+    raise SignError.Malformed if any part in parts where not SignLearning::named(learner, part)
+    [SignLearning::belief(learner, part, signs) for part in parts]
+
+# The parts that were right in some case, slot after slot.
+def right_parts(learner: SignLearner&) -> darray[i64] can[Memory.Allocate]:
+    learner.mind.ledger.kinds.rows.values[:].clone()
+
+# The belief in each of these parts in a case showing some signs, summing to one within a slot together with what is left
+# for a part not yet seen.
+def slot_beliefs(learner: SignLearner&, signs: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+    totals: darray[f64] = [Signing::total(Rounds::state(&learner.mind), &learner.mind.ledger, &learner.names, &learner.rule, learner.mind.hold, slot, signs) for slot in 0..<learner.mind.ledger.kinds.counts.count.i64()]
+    [SignLearning::belief(learner, part, signs) / totals[learner.names.slots[part]] for part in learner.mind.ledger.kinds.rows.values]
+
+def part_start(learner: SignLearner&, part: i64) -> f64 can[Abort.Panic]:
+    Signing::start(&Rounds::state(&learner.mind).credit, &learner.mind.ledger, &learner.names, learner.mind.hold, part)
+
+def part_share(learner: SignLearner&, part: i64) -> f64 can[Abort.Panic]:
+    Signing::believed_share(Rounds::state(&learner.mind), &learner.mind.ledger, &learner.names, learner.mind.hold, part)
+
+def slot_room(learner: SignLearner&, slot: i64) -> f64 can[Abort.Panic]:
+    Signing::room(Rounds::state(&learner.mind), &learner.mind.ledger, learner.mind.hold, slot)
+
+# How much a sign settles a slot.
+def sign_decides(learner: SignLearner&, slot: i64, sign: i64) -> f64 can[Abort.Panic]:
+    key: i64 = Ledgers::key(&learner.mind.ledger, slot, sign)
+    Rounds::state(&learner.mind).factors.decided[key] if key >= 0 else 0.0
+
+def sign_factor(learner: SignLearner&, part: i64, sign: i64) -> f64 can[Abort.Panic]:
+    Signing::factor(Rounds::state(&learner.mind), &learner.mind.ledger, &learner.names, &learner.rule, learner.mind.hold, part, sign)
+
+# The factor of a sign that only leans.
+def sign_leans(learner: SignLearner&, part: i64, sign: i64) -> f64 can[Abort.Panic]:
+    pair: i64 = Ledgers::pair(&learner.mind.ledger, part, sign)
+    Rounds::state(&learner.mind).factors.leans[pair] if pair >= 0 else Signing::leaning(&Rounds::state(&learner.mind).credit, &learner.mind.ledger, learner.mind.hold, part, sign, sign_decides(learner, learner.names.slots[part], sign), 0.0)
+
+# The chance that a sign holds one part of a slot.
+def sign_holds(learner: SignLearner&, slot: i64, sign: i64) -> f64 can[Abort.Panic]:
+    key: i64 = Ledgers::key(&learner.mind.ledger, slot, sign)
+    prior: f64 = Rounds::state(&learner.mind).credit.prior
+    return prior if key < 0 or Rounds::state(&learner.mind).factors.wholes[key] <= 0.0
+    Signing::holding(prior, Rounds::state(&learner.mind).factors.tops[key], Rounds::state(&learner.mind).factors.wholes[key])
+
+# The log of how much likelier a part made the answers of the cases showing a sign.
+def sign_foretold(learner: SignLearner&, part: i64, sign: i64) -> f64 can[Abort.Panic]:
+    pair: i64 = Ledgers::pair(&learner.mind.ledger, part, sign)
+    Signing::foretold(Rounds::state(&learner.mind), &learner.mind.ledger, learner.rule.unseen, pair) if pair >= 0 else 0.0
+
+def answers_foretold(learner: SignLearner&) -> f64 can[Memory.Allocate, Abort.Panic]:
+    Settling::fit(&learner.mind, &learner.names, &learner.cases, &learner.rule)
+
+def sign_hold(learner: SignLearner&) -> f64:
+    learner.mind.hold
+
+def sign_prior(learner: SignLearner&) -> f64:
+    Rounds::state(&learner.mind).credit.prior
+
+def hold_chosen(learner: SignLearner&) -> i64:
+    learner.chosen
+
+# The credit of each part, of each slot, of each part under a context and of each context.
+def part_credit(learner: SignLearner&) -> darray[f64] can[Memory.Allocate]:
+    Rounds::state(&learner.mind).credit.parts[:].clone()
+
+def slot_credit(learner: SignLearner&) -> darray[f64] can[Memory.Allocate]:
+    Rounds::state(&learner.mind).credit.slots[:].clone()
+
+def counted_credit(learner: SignLearner&) -> darray[f64] can[Memory.Allocate]:
+    Rounds::state(&learner.mind).credit.counted[:].clone()
+
+def context_credit(learner: SignLearner&) -> darray[f64] can[Memory.Allocate]:
+    Rounds::state(&learner.mind).credit.contexts[:].clone()
+
+export pymodule signs:
+    class SignLearner = SignLearner
+    class ProposedSigns = ProposedSigns
+    fn sign_learner
+    fn add_piece = SignLearning::add_piece
+    fn add_part = SignLearning::add_part
+    fn forget_parts = SignLearning::forget
+    fn proposed_signs
+    fn asked_signs
+    fn learn_signs
+    fn settle_signs = SignLearning::settle
+    fn say_signs
+    fn way_beliefs
+    fn part_beliefs
+    fn right_parts
+    fn slot_beliefs
+    fn part_start
+    fn part_share
+    fn slot_room
+    fn sign_decides
+    fn sign_factor
+    fn sign_leans
+    fn sign_holds
+    fn sign_foretold
+    fn answers_foretold
+    fn sign_hold
+    fn sign_prior
+    fn hold_chosen
+    fn part_credit
+    fn slot_credit
+    fn counted_credit
+    fn context_credit

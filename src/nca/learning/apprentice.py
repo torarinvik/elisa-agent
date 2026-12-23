@@ -14,14 +14,23 @@ The learner is fed episodes as they happen, so the teacher may be a person.
 The machine is a proposal. Admission needs fresh episodes of its own.
 """
 
-from collections import Counter
-from collections.abc import Hashable, Iterator, Sequence
+from __future__ import annotations
+
+from array import array
+from collections.abc import Sequence
 from typing import Any
 
-from nca.learning.state_machine import Machine, Word
-from nca.learning.takeover import UNLABELLED, Judged, _Evidence, _merge
+from nca import native
+from nca.learning.state_machine import UNBOUNDED, Machine, Word
+from nca.learning.takeover import Numbers
 
-Marks = dict[Word, frozenset[Any]]
+
+def _kernel() -> Any:
+    kernel = native.load("teaching")
+    if kernel is None:
+        from nca.learning.references import apprentice as reference
+        return reference
+    return kernel
 
 
 class Apprentice:
@@ -37,21 +46,32 @@ class Apprentice:
         if any(type(count) is not int or count < 1 for count in (unjudged, needed, rounds)) or not 0 <= share < 1:
             raise ValueError("positive counts and a share below one are required")
         self.unjudged, self.needed, self.share, self.rounds = unjudged, needed, share, rounds
-        self.machine = Machine({}, (UNLABELLED,))
-        self.takeovers = 0
-        self._episodes: list[Word] = []
-        self._good: dict[Word, Counter[Any]] = {}
-        self._marks: dict[Word, Counter[Any]] = {}
-        self._believed: Marks = {}
+        self._native, self._numbers = _kernel(), Numbers()
+        self._learner = self._native.apprenticeship(*self._settings)
+        self._machine: Machine | None = None
+
+    @property
+    def _settings(self) -> tuple[int, int, float, int]:
+        return (min(self.unjudged, UNBOUNDED), min(self.needed, UNBOUNDED), float(self.share),
+                min(self.rounds, UNBOUNDED))
+
+    @property
+    def takeovers(self) -> int:
+        """How many episodes the teacher took over."""
+        return self._native.apprentice_takeovers(self._learner)
+
+    @property
+    def machine(self) -> Machine:
+        """The machine as learned so far."""
+        if self._machine is None:
+            self._machine = self._numbers.machine(self._native.apprentice_moves(self._learner),
+                                                  self._native.apprentice_answers(self._learner))
+        return self._machine
 
     def action(self, seen: Word) -> Any:
         """The machine's action after the observations so far, or ``UNLABELLED`` where it has none."""
-        state: int | None = 0
-        for symbol in seen:
-            state = self.machine.transitions.get((state, symbol))
-            if state is None:
-                return UNLABELLED
-        return self.machine.outputs[state]
+        return self._numbers.actions[self._native.apprentice_action(self._learner, self._numbers.symbol_numbers,
+                                                                    seen)]
 
     def taken_over(self, seen: Word, played: Sequence[Any], shown: Sequence[Any | None], *, asked: bool = False,
                    late: int = 0) -> None:
@@ -67,62 +87,43 @@ class Apprentice:
         """
         if len(played) + len(shown) != len(seen) or type(late) is not int or late < 0:
             raise ValueError("every observation is answered once, and the teacher's lateness is a count")
-        self.takeovers += 1
-        self._episodes.append(seen)
-        blamed = len(played) - 1 - late
-        for step in range(blamed + 1 - self.unjudged):
-            self._good.setdefault(seen[:step + 1], Counter())[played[step]] += 1
-        for offset, action in enumerate(shown):
-            if action is not None:
-                self._good.setdefault(seen[:len(played) + offset + 1], Counter())[action] += 1
-        if blamed >= 0 and not asked:
-            self._marks.setdefault(seen[:blamed + 1], Counter())[played[blamed]] += 1
-        for history, marks in self._marks.items():
-            for action in set(marks) & set(self._good.get(history, ())):
-                del marks[action]
-        for attempt in range(self.rounds):
-            believed = self._judge()
-            if attempt and believed == self._believed:
-                break
-            self._believed = believed
-            self.machine = _merge(self._judged())
+        symbols = array("q", [self._numbers.symbol(symbol) for symbol in seen])
+        actions = array("q", [self._numbers.action(action) for action in played])
+        actions.extend([-1 if action is None else self._numbers.action(action) for action in shown])
+        self._machine = None
+        self._native.taken_over(self._learner, symbols, actions, len(played), asked, min(late, UNBOUNDED))
 
-    def _judge(self) -> Marks:
-        """The marks believed on the current machine."""
-        good: Counter[tuple[int, Hashable, Any]] = Counter()
-        bad: Counter[tuple[int, Hashable, Any]] = Counter()
-        placed: list[tuple[Word, Any, tuple[int, Hashable, Any]]] = []
-        visited: set[Word] = set()
-        for seen in self._episodes:
-            state: int | None = 0
-            for step, symbol in enumerate(seen):
-                history, before = seen[:step + 1], state
-                state = self.machine.transitions.get((before, symbol))
-                if history not in visited:
-                    visited.add(history)
-                    for action, count in self._good.get(history, {}).items():
-                        good[before, symbol, action] += count
-                    for action, count in self._marks.get(history, {}).items():
-                        bad[before, symbol, action] += count
-                        placed.append((history, action, (before, symbol, action)))
-                if state is None:
-                    break
-        believed: dict[Word, set[Any]] = {}
-        for history, action, key in placed:
-            if self._marks[history][action] >= self.needed or (
-                    bad[key] >= self.needed and bad[key] > self.share * (bad[key] + good[key])):
-                believed.setdefault(history, set()).add(action)
-        return {history: frozenset(actions) for history, actions in believed.items()}
+    def __getstate__(self) -> dict[str, Any]:
+        return {"unjudged": self.unjudged, "needed": self.needed, "share": self.share, "rounds": self.rounds,
+                "symbols": self._numbers.symbols, "actions": self._numbers.actions,
+                "learned": array("q", self._native.write_apprenticeship(self._learner))}
 
-    def _judged(self) -> Iterator[Judged]:
-        """The episodes with what is known after each history, each history given once."""
-        visited: set[Word] = set()
-        for seen in self._episodes:
-            steps: list[_Evidence | None] = []
-            for step in range(len(seen)):
-                history = seen[:step + 1]
-                known, marked = self._good.get(history), self._believed.get(history, frozenset())
-                fresh = history not in visited and (known is not None or bool(marked))
-                visited.add(history)
-                steps.append(_Evidence(good=Counter(known or ()), bad=marked) if fresh else None)
-            yield seen, tuple(steps)
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        if "learned" not in state:
+            state = _renumbered(state)
+        self.unjudged, self.needed, self.share, self.rounds = (state[name] for name in
+                                                               ("unjudged", "needed", "share", "rounds"))
+        self._native, self._numbers = _kernel(), Numbers(state["symbols"], state["actions"])
+        self._learner = self._native.apprenticeship(*self._settings)
+        self._native.read_apprenticeship(self._learner, state["learned"])
+        self._machine = None
+
+
+def _renumbered(state: dict[str, Any]) -> dict[str, Any]:
+    """The state of an apprentice saved when it kept its histories itself, as it is saved now."""
+    numbers = Numbers()
+    nodes: dict[Word, int] = {(): 0}
+    learned = array("q", [state["takeovers"], len(state["_episodes"])])
+    for seen in state["_episodes"]:
+        learned.append(len(seen))
+        learned.extend([numbers.symbol(symbol) for symbol in seen])
+        for step in range(len(seen)):
+            nodes.setdefault(seen[:step + 1], len(nodes))
+    for judgements, believed in ((state["_good"], None), (state["_marks"], state["_believed"])):
+        kept = [(nodes[history], numbers.action(action), count, action in (believed or {}).get(history, ()))
+                for history, counts in judgements.items() for action, count in counts.items()]
+        learned.append(len(kept))
+        for *judgement, held in kept:
+            learned.extend(judgement if believed is None else [*judgement, held])
+    return {**{name: state[name] for name in ("unjudged", "needed", "share", "rounds")},
+            "symbols": numbers.symbols, "actions": numbers.actions, "learned": learned}

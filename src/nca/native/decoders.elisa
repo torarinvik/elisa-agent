@@ -1,0 +1,32 @@
+"""Fitting decoders to labelled data (THEORY §36.3), for a Python caller with the keys and labels."""
+include "./decoders/fitting.elisa.inc"
+include "./credit/values.elisa.inc"
+
+module LabelledData:
+    private:
+        # Numbers the items of a tuple in the order in which they first come.
+        def numbered(values: py::Object, known: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            for place in 0..<PyTuple_Size(values) |numbers: darray[i64] = []| -> numbers:
+                numbers.push(try PythonValues::value_number((try PythonValues::item(values, place)), known, PyDict_Size(known).i64()))
+
+        # Gives each key its label in place of its number.
+        def write(table: py::Object, keys: py::Object, numbers: view[i64], labels: py::Object, places: view[i64]) -> void error[NumberingError] can[Abort.Panic]:
+            for place, key in numbers.enumerate() |next: i64 = 0|:
+                continue if key != next
+                raise NumberingError.Raised if PyDict_SetItem(table, (try PythonValues::item(keys, place.isize())), (try PythonValues::item(labels, places[key].isize()))) != 0
+                next <- next + 1
+
+        def fill(table: py::Object, keys: py::Object, labels: py::Object, numbers: view[i64], count: i64) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            key_numbers: darray[i64] = try numbered(keys, table)
+            raise NumberingError.Malformed if not Decoders::fits(key_numbers[:], numbers, PyDict_Size(table).i64(), count)
+            try write(table, keys, key_numbers[:], labels, Decoders::labelled(key_numbers[:], numbers, PyDict_Size(table).i64(), count)[:])
+
+    public:
+        # Fills an empty dictionary with the label of each key, and gives the place of the label for any other key.
+        def fit(keys: py::Object, labels: py::Object, table: py::Object, known: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            numbers: darray[i64] = try numbered(labels, known)
+            try fill(table, keys, labels, numbers[:], PyDict_Size(known).i64())
+            Decoders::fallback(numbers[:], PyDict_Size(known).i64())
+
+export pymodule decoders:
+    fn fit_labels = LabelledData::fit

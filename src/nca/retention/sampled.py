@@ -232,8 +232,8 @@ class SampledGate:
         routes = []
         for identity, (records, right) in drawn.items():
             losses = 0
-            for reference, bit in zip(records, right, strict=True):
-                lost = loss(identity, self._memory.get(reference), bool(bit))
+            for record, bit in zip(records, right, strict=True):
+                lost = loss(identity, self._memory.get(record), bool(bit))
                 if type(lost) is not bool:
                     raise TypeError("sampled loss must be a boolean")
                 losses += lost

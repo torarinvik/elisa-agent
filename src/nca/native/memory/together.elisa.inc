@@ -43,6 +43,14 @@ module Together:
                 taken[chosen] <- true
                 best.push(counts[chosen])
 
+        # Count one more use beside this partner.
+        def noted(partners: mutable darray[PartnerCount]&, partner: PartnerCount) -> void can[Memory.Allocate, Abort.Panic]:
+            place: usize = place_of(partners[:], partner)
+            if place < partners.count:
+                partners[place].count <- partners[place].count + 1
+            else:
+                partners.push(PartnerCount{channel: partner.channel, address: partner.address, count: 1})
+
         # Count one item's use beside the others.
         def used(table: mutable TogetherTable&, item: PartnerCount, items: view[PartnerCount], limits: TogetherLimits) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
             row: i64 =
@@ -52,12 +60,7 @@ module Together:
             if row == table.partners.count.i64():
                 table.partners.push([])
             for other in items |table|:
-                if not same(other, item):
-                    place: usize = place_of(table.partners[row][:], other)
-                    if place < table.partners[row].count:
-                        table.partners[row][place].count <- table.partners[row][place].count + 1
-                    else:
-                        table.partners[row].push(PartnerCount{channel: other.channel, address: other.address, count: 1})
+                noted(&table.partners[row], other) if not same(other, item)
             if table.partners[row].count.i64() > 4 * limits.partners:
                 kept: usize = shortened(table, row, 2 * limits.partners)
                 while table.partners[row].count > kept |table|:

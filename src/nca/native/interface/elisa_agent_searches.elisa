@@ -1,0 +1,17 @@
+"""
+The C interface of the agent core's searches and learners over what a caller runs itself, from which the compiler also
+generates `elisa_agent_searches.h`. It is part of the same library as `elisa_agent.elisa`, whose rules on ownership,
+errors, threads and compatibility hold here too, and whose `elisa_agent_status_text` describes these calls' statuses.
+What an `open` call makes takes one call at a time and is kept until its `close`.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+
+extern calloc(count: usize, size: usize) -> uintptr
+
+include "./proposals.elisa.inc"
+include "./questions.elisa.inc"
+include "./teaching.elisa.inc"
+include "./attempts.elisa.inc"
+include "./credit.elisa.inc"
+include "./gaze.elisa.inc"
+include "./decoders.elisa.inc"

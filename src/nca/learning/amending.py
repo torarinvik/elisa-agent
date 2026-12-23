@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from nca.learning.state_machine import UNBOUNDED, Delegate, Helper, Machine, Word
-from nca.learning.takeover import UNLABELLED, Judged, Start, Taught, Teacher, _Evidence, _merge, _watch
+from nca.learning.takeover import UNLABELLED, Choices, Start, Taught, Teacher, merge_choices, practise
 
 UNJUDGED = ("unjudged",)
 """Stands for the right action at a step about which nothing was shown."""
@@ -44,7 +44,7 @@ class Amendable:
     _answers: dict[Word, Any] = field(init=False, default_factory=dict)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "machine", _merge(map(self._judged, self.shown)))
+        object.__setattr__(self, "machine", merge_choices(map(self._judged, self.shown)))
 
     def _helped(self, history: Word) -> list[Any]:
         answers = []
@@ -55,17 +55,16 @@ class Amendable:
                 answers.append(UNJUDGED)
         return answers
 
-    def _judged(self, episode: Shown) -> Judged:
+    def _judged(self, episode: Shown) -> tuple[Word, list[Choices | None]]:
         seen, right = episode
-        evidence: list[_Evidence | None] = []
+        evidence: list[Choices | None] = []
         for step, action in enumerate(right):
             if action == UNJUDGED:
                 evidence.append(None)
                 continue
             helped = self._helped(seen[:step + 1])
-            evidence.append(_Evidence(frozenset((action, *(Delegate(position) for position, answer in enumerate(helped)
-                                                           if answer == action)))))
-        return seen, tuple(evidence)
+            evidence.append((action, *(Delegate(position) for position, answer in enumerate(helped) if answer == action)))
+        return seen, evidence
 
     def choice(self, history: Word) -> Any:
         """What the state after a history holds: a fixed action, a ``Delegate``, or ``UNLABELLED``."""
@@ -135,12 +134,9 @@ def teach_amendable(start: Start, teacher: Teacher, *, clean: int, max_episodes:
     learner = learner or Amendable(helpers=tuple(helpers))
     takeovers = demonstrated = episodes = run = 0
     while run < clean and episodes < max_episodes and takeovers < max_takeovers:
-        watched = _watch(start, teacher, learner.machine, learner.helpers, None, 0, None)
-        episodes += 1
-        if watched.clean:
-            run += 1
-            continue
-        run, takeovers = 0, takeovers + 1
-        demonstrated += len(watched.seen) - (watched.taken or 0)
-        learner = learner.amended((watched.seen, watched.right))
+        done = practise(start, teacher, learner.machine, learner.helpers, clean=clean, max_episodes=max_episodes - episodes)
+        episodes, run = episodes + done.clean, done.clean
+        if done.shown is not None:
+            episodes, run, takeovers, demonstrated = episodes + 1, 0, takeovers + 1, demonstrated + done.demonstrated
+            learner = learner.amended(done.shown)
     return learner, Taught(learner.machine, run >= clean, takeovers, demonstrated, 0, episodes)

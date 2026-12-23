@@ -175,6 +175,19 @@ module TypeTerms:
                 text <- text.push(TypeBytes::Close)
                 text
 
+        # Adds a type's words: the number of its root and then the words of its arguments, or -1 - k for variable k.
+        def spell(types: TypeTable&, term: i64, words: mutable darray[i64]&) -> void can[Memory.Allocate, Abort.Panic]:
+            if is_variable(types, term):
+                words.push(-1 - variable_of(types, term))
+            else:
+                words.push(types.root_of[term])
+                for place in 0..<arity(types, term) |words|:
+                    spell(types, argument(types, term, place), words)
+
+        # How many arguments each root takes.
+        def arities(types: TypeTable&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [WordTables::entry(&types.roots, root)[1] for root in 0..<WordTables::count(&types.roots)]
+
         # The text of every type from number `first` on, each ended by a space. A variable is a question mark.
         def names_from(types: TypeTable&, first: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for term in first..<types.spans.count.i64() |text: darray[u8] = []| -> text:

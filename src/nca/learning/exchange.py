@@ -28,11 +28,13 @@ of belief is taken from a peer place by place under the same check
 What a case, a place, a rule, a way and a question are is the caller's.
 """
 
+from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from math import inf, log
 from operator import eq
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
+
+from nca import native
 
 X = TypeVar("X")
 Y = TypeVar("Y")
@@ -220,6 +222,12 @@ Seen = Mapping[Hashable, float]
 Credit = Mapping[tuple[Hashable, Hashable], float]
 
 
+_MOST_ASKED = 65536
+"""How many names of what was only asked about are held at once."""
+_UNNAMED = -2
+"""The kernel's answer where a place or a way proposed has no number yet."""
+
+
 class Proposed(Generic[X]):
     """Ways of writing an answer proposed for the case at hand, and how much each is believed (§82.9).
 
@@ -241,184 +249,152 @@ class Proposed(Generic[X]):
     ``first`` counting for ``hold`` parts a slot (§82.15).
     """
 
+    def __new__(cls, *_arguments: Any, **_options: Any) -> Any:
+        if native.load("credit") is None:
+            from nca.learning.references.exchange import Proposed as Reference
+            return Reference(*_arguments, **_options)
+        return super().__new__(cls)
+
     def __init__(self, propose: Callable[[Hashable, X], Iterable[tuple[Hashable, ...]]],
                  first: Callable[[Hashable], float], weight: float = 3.0, rounds: int = 3,
                  chance: float = 1.0, wider: Callable[[Hashable], Iterable[Hashable]] = lambda place: (),
                  parts: Callable[[Hashable], Iterable[tuple[Hashable, Hashable]]] | None = None,
                  hold: float = 10.0, trust: float | Sequence[float] | None = None) -> None:
-        self.propose, self.first, self.weight, self.rounds, self.chance = propose, first, weight, rounds, chance
-        self.wider, self.parts, self.hold = wider, parts, hold
-        self.trusts: tuple[float, ...] = () if trust is None else (
-            (float(trust),) if isinstance(trust, int | float) else tuple(trust))
-        self.trust = self.trusts[0] if self.trusts else 0.0
+        self.propose, self.first, self.wider, self.parts = propose, first, wider, parts
+        self._native = native.load("credit")
+        trusts = () if trust is None else (trust,) if isinstance(trust, int | float) else trust
+        try:
+            self._learner = self._native.credit_learner(weight, rounds, chance, parts is not None, hold, array("d", trusts))
+        except self._native.CreditError:
+            raise ValueError("the weight, the hold and every trust must be positive, and the rounds not negative") from None
         self.cases: list[tuple[Hashable, X, Hashable]] = []
-        self.found: list[list[tuple[Hashable, Hashable, int]]] = []
-        self.credit: dict[tuple[Hashable, Hashable], float] = {}
-        self.seen: dict[Hashable, float] = {}
-        self.given: tuple[dict[tuple[Hashable, Hashable], float], dict[Hashable, float]] = ({}, {})
-        self.votes: dict[Hashable, float] = {}
-        self.apart: dict[Hashable, tuple[dict[Hashable, float], int]] = {}
-        self.places = 0
-        self.shares: tuple[dict[tuple[Hashable, Hashable], float], dict[Hashable, float]] = ({}, {})
-        self.guessed: dict[Hashable, float] = {}
-        self.fitted = (0, 0)
+        self._places: dict[Hashable, int] = {None: 0}
+        self._ways: dict[Hashable, int] = {}
+        self._kinds: dict[Hashable, int] = {}
+        self._slots: dict[Hashable, int] = {}
+        self._learned = (1, 0, 0, 0)
 
-    def proposed(self, place: Hashable, met: X) -> list[tuple[Hashable, Hashable, int]]:
-        """The ways proposed for a case, each with its value and how many times fewer the case
-        bore it out than the most borne out among them."""
-        found = [(one[0], one[1], one[2] if len(one) > 2 else 0) for one in self.propose(place, met)]
-        most = max((borne for _, _, borne in found), default=0)
-        return [(way, written, most - borne) for way, written, borne in found]
+    def _place(self, place: Hashable) -> int:
+        """The kernel's number for a place, which it and the places it lies in get when first met."""
+        if place not in self._places:
+            fresh = {place: len(self._places)}
+            rows, ends, queue = array("q"), array("q"), [place]
+            for one in queue:
+                for wide in self.wider(one):
+                    if wide not in self._places and wide not in fresh:
+                        fresh[wide] = len(self._places) + len(fresh)
+                        queue.append(wide)
+                    rows.append(fresh[wide] if wide in fresh else self._places[wide])
+                ends.append(len(rows))
+            self._native.add_places(self._learner, rows, ends)
+            self._places |= fresh
+        return self._places[place]
+
+    def _way(self, way: Hashable) -> int:
+        """The kernel's number for a way, which is asked for its first guess or its parts when first met."""
+        if way not in self._ways:
+            first, parts = (self.first(way), ()) if self.parts is None else (0.0, map(self._part, self.parts(way)))
+            self._native.add_way(self._learner, first, array("q", parts))
+            self._ways[way] = len(self._ways)
+        return self._ways[way]
+
+    def _part(self, part: tuple[Hashable, Hashable]) -> int:
+        if part not in self._kinds:
+            slot = self._slots.get(part[0], len(self._slots))
+            self._native.add_part(self._learner, slot, self.first(part))
+            self._slots.setdefault(part[0], slot)
+            self._kinds[part] = len(self._kinds)
+        return self._kinds[part]
+
+    def _name(self, found: Sequence[tuple[Hashable, ...]], at: int = 0) -> int:
+        """Number the ways that proposals or rows hold."""
+        return len([self._way(way) for way in dict.fromkeys([one[at] for one in found]) if way not in self._ways])
+
+    def _proposed(self, cases: list[tuple[Hashable, X, Hashable]], ordered: bool) -> Any:
+        """The kernel's table of cases with the ways proposed for them."""
+        return self._native.proposed_cases(cases, self.propose, self._places, self._ways, ordered, self._place, self._name)
+
+    def _keep_names(self) -> None:
+        """Keep the names given so far, which the kernel's tables may now hold."""
+        self._learned = (len(self._places), len(self._ways), len(self._kinds), len(self._slots))
+
+    def _forget_names(self) -> None:
+        """Forget the names of what was only asked about once these are many, so that long use takes no more memory."""
+        if len(self._places) + len(self._ways) > self._learned[0] + self._learned[1] + _MOST_ASKED:
+            named = (self._places, self._ways, self._kinds, self._slots)
+            self._native.forget_names(self._learner, *self._learned[:3])
+            for names, count in zip(named, self._learned, strict=True):
+                while len(names) > count:
+                    names.popitem()
+
+    def learn(self, cases: Iterable[tuple[Hashable, X, Hashable]]) -> None:
+        """Add cases (a place, what was met, the right value) and share the credit of every
+        case held anew: one unit a case among the ways that wrote its value, each by its belief."""
+        fresh = list(cases)
+        self._native.learn_cases(self._learner, self._proposed(fresh, False))
+        self.cases += fresh
+        self._keep_names()
 
     def guess(self, way: Hashable) -> float:
         """What a way is believed before any case: ``first`` of it, or with ``parts`` the product
         of its parts' shares, a part's share being its credit among the parts of its slot drawn
         towards ``first`` of the part (§82.15)."""
-        if self.parts is None:
-            return self.first(way)
-        if way not in self.guessed:
-            credit, slots = self.shares
-            belief = 1.0
-            for part in self.parts(way):
-                belief *= (credit.get(part, 0.0) + self.hold * self.first(part)) / (slots.get(part[0], 0.0) + self.hold)
-            self.guessed[way] = belief
-        return self.guessed[way]
-
-    def group(self, place: Hashable) -> Hashable:
-        """The widest place a place lies in, or the place itself."""
-        return [place, *self.wider(place)][-1]
-
-    def anywhere(self, way: Hashable, fewer: int = 0, without: Hashable = None, trust: float | None = None) -> float:
-        """The belief in a way where no place speaks. Without ``trust`` it is the way's share of
-        all cases, drawn towards the first guess. With it every place has one vote, split among
-        its ways by their credit there, and the first guess counts for ``trust`` places (§82.14);
-        ``without`` leaves the votes of one group of places out."""
-        guess = self.guess(way) * self.chance ** fewer
-        if not self.trusts:
-            credit, seen = self.given
-            return ((self.credit.get((None, way), 0.0) + credit.get((None, way), 0.0) + self.weight * guess)
-                    / (self.seen.get(None, 0.0) + seen.get(None, 0.0) + self.weight))
-        trust = self.trust if trust is None else trust
-        votes, places = self.votes.get(way, 0.0), self.places
-        if without in self.apart:
-            votes, places = votes - self.apart[without][0].get(way, 0.0), places - self.apart[without][1]
-        return (votes + trust * guess) / (places + trust)
+        self._forget_names()
+        return self._native.guessed(self._learner, self._way(way))
 
     def believed(self, place: Hashable, way: Hashable, fewer: int = 0) -> float:
         """The belief in a way at a place: its credit there, drawn towards its credit at each
         wider place and then anywhere while few cases were seen, and that towards what it was
         believed at first, which is less by ``chance`` for each of the ``fewer`` times the case
         bore it out."""
-        credit, seen = self.given
-        belief = self.anywhere(way, fewer)
-        for at in reversed([place, *self.wider(place)]):
-            belief = ((self.credit.get((at, way), 0.0) + credit.get((at, way), 0.0) + self.weight * belief)
-                      / (self.seen.get(at, 0.0) + seen.get(at, 0.0) + self.weight))
-        return belief
-
-    def _tally(self) -> None:
-        """Count the votes of the places that lie in no other place met, and pass what is
-        believed anywhere on to the parts of the ways."""
-        credit, seen = self.given
-        met = {place for place in (*self.seen, *seen) if place is not None}
-        inner = met - {outer for place in met for outer in self.wider(place)}
-        self.votes, self.apart, self.places = {}, {}, len(inner)
-        for place in inner:
-            votes, count = self.apart.get(self.group(place), ({}, 0))
-            self.apart[self.group(place)] = (votes, count + 1)
-        for at, way in {*self.credit, *credit}:
-            cases = self.seen.get(at, 0.0) + seen.get(at, 0.0)
-            if at in inner and cases > 0:
-                vote = (self.credit.get((at, way), 0.0) + credit.get((at, way), 0.0)) / cases
-                self.votes[way] = self.votes.get(way, 0.0) + vote
-                mine = self.apart[self.group(at)][0]
-                mine[way] = mine.get(way, 0.0) + vote
-        self.guessed = {}
-        if self.parts is not None:
-            held = self.votes if self.trusts else {
-                way: self.credit.get((None, way), 0.0) + credit.get((None, way), 0.0)
-                for at, way in {*self.credit, *credit} if at is None}
-            shares: dict[tuple[Hashable, Hashable], float] = {}
-            slots: dict[Hashable, float] = {}
-            for way, share in held.items():
-                for part in self.parts(way):
-                    shares[part] = shares.get(part, 0.0) + share
-                    slots[part[0]] = slots.get(part[0], 0.0) + share
-            self.shares = (shares, slots)
-
-    def _fit(self) -> None:
-        """Keep, of the trusts offered, the one under which the right ways of the cases held
-        would have been believed most among those proposed, each case judged with the votes of
-        its own group left out; anew when a group is new or the cases grew by three tenths. The
-        trust held stays unless another is likelier."""
-        groups, cases = self.fitted
-        if len(self.trusts) < 2 or len(self.apart) < 2 or (len(self.apart) == groups and 10 * len(self.cases) < 13 * cases):
-            return
-        self.fitted = (len(self.apart), len(self.cases))
-        best, kept = -inf, self.trust
-        for trust in sorted(self.trusts, key=lambda one: one != self.trust):
-            likely = 0.0
-            for (place, _, value), ways in zip(self.cases, self.found, strict=True):
-                group = self.group(place)
-                held = [(self.anywhere(way, fewer, group, trust), written == value) for way, written, fewer in ways]
-                right, every = sum(belief for belief, good in held if good), sum(belief for belief, _ in held)
-                if right > 0 and every > 0:
-                    likely += log(right / every)
-            if best == -inf or likely > best + 1e-9 * abs(best):
-                best, kept = likely, trust
-        self.trust = kept
-
-    def learn(self, cases: Iterable[tuple[Hashable, X, Hashable]]) -> None:
-        """Add cases (a place, what was met, the right value) and share the credit of every
-        case held anew: one unit a case among the ways that wrote its value, each by its belief."""
-        self.cases += list(cases)
-        self.found += [self.proposed(place, met) for place, met, _ in self.cases[len(self.found):]]
-        right = [(place, [(way, fewer) for way, written, fewer in ways if written == value])
-                 for (place, _, value), ways in zip(self.cases, self.found, strict=True)]
-        for _ in range(self.rounds):
-            credit: dict[tuple[Hashable, Hashable], float] = {}
-            seen: dict[Hashable, float] = {}
-            for place, ways in right:
-                held = [self.believed(place, way, fewer) for way, fewer in ways]
-                if not ways or sum(held) <= 0:
-                    continue
-                within = (place, *self.wider(place), None)
-                for (way, _), belief in zip(ways, held, strict=True):
-                    for at in within:
-                        credit[at, way] = credit.get((at, way), 0.0) + belief / sum(held)
-                for at in within:
-                    seen[at] = seen.get(at, 0.0) + 1
-            self.credit, self.seen = credit, seen
-            if self.trusts or self.parts is not None:
-                self._tally()
-        self._fit()
+        self._forget_names()
+        return self._native.believed(self._learner, self._place(place), self._way(way), fewer)
 
     def writes(self, place: Hashable, met: X) -> Hashable | None:
         """The value with the most belief behind it among the ways proposed, or ``None`` where
         none is proposed."""
-        behind: dict[Hashable, float] = {}
-        for way, written, fewer in self.proposed(place, met):
-            behind[written] = behind.get(written, 0.0) + self.believed(place, way, fewer)
-        return max(behind, key=lambda written: (behind[written], repr(written))) if behind else None
+        found = tuple(self.propose(place, met))
+        best = self._native.write_case(self._learner, place, found, self._places, self._ways)
+        if best == _UNNAMED:
+            self._forget_names()
+            self._place(place)
+            self._name(found)
+            best = self._native.write_case(self._learner, place, found, self._places, self._ways)
+        return found[best][1] if best >= 0 else None
+
+    @property
+    def trust(self) -> float:
+        """For how many places the first guess counts, or 0 where belief anywhere counts cases."""
+        return self._native.credit_trust(self._learner)
+
+    @property
+    def votes(self) -> dict[Hashable, float]:
+        """The votes that each way has of the places met."""
+        ways = list(self._ways)
+        return {ways[way]: vote for way, vote in zip(self._native.voted_ways(self._learner), self._native.way_votes(self._learner), strict=True)}
+
+    @property
+    def credit(self) -> dict[tuple[Hashable, Hashable], float]:
+        """The credit of each way at each place by the cases held."""
+        return self._table(True, False)[1]
+
+    @property
+    def seen(self) -> dict[Hashable, float]:
+        """The cases held that some way wrote right, at each place and anywhere."""
+        return self._table(True, False)[0]
 
     def table(self) -> tuple[Seen, Credit]:
         """What this learner believes, its own and what it was given, for a peer to take: the
         cases seen at each place and anywhere, and the credit of each way there."""
-        credit, seen = dict(self.given[0]), dict(self.given[1])
-        for key, share in self.credit.items():
-            credit[key] = credit.get(key, 0.0) + share
-        for place, count in self.seen.items():
-            seen[place] = seen.get(place, 0.0) + count
-        return seen, credit
+        return self._table(True, True)
 
-    def _alone(self, rows: Credit, seen: Seen, cases: list[int]) -> set[int]:
-        """Which of the held cases (by their number) a table writes right standing by itself on
-        the first guess."""
-        judge: Proposed[X] = Proposed(self.propose, self.first, self.weight, self.rounds, self.chance, self.wider,
-                                      self.parts, self.hold, self.trust if self.trusts else None)
-        judge.given = (dict(rows), dict(seen))
-        judge._tally()
-        return {at for at in cases if judge.writes(self.cases[at][0], self.cases[at][1]) == self.cases[at][2]}
+    def _table(self, own: bool, given: bool) -> tuple[dict[Hashable, float], dict[tuple[Hashable, Hashable], float]]:
+        rows, kernel = self._native.credit_rows(), self._native
+        kernel.add_credit(rows, self._learner, own, given)
+        places, ways = list(self._places), list(self._ways)
+        seen = {places[place]: count for place, count in zip(kernel.seen_places(rows), kernel.seen_counts(rows), strict=True)}
+        return seen, {(places[place], ways[way]): share for place, way, share in zip(
+            kernel.row_places(rows), kernel.row_ways(rows), kernel.row_shares(rows), strict=True)}
 
     def take(self, seen: Seen, credit: Credit) -> tuple[Hashable, ...]:
         """Take a peer's table place by place, anywhere first. A place's rows are left out if,
@@ -427,36 +403,22 @@ class Proposed(Generic[X]):
         written wrong. If more of the places with cases held failed standing alone than stood,
         on at least two different cases, nothing of the table is taken. Gives the places left
         out. What is taken stays through later learning."""
-        refused: list[Hashable] = []
-        before_all, judged, failed = (dict(self.given[0]), dict(self.given[1])), 0, 0
-        witnesses: set[int] = set()
-        for place in sorted(seen, key=lambda one: (one is not None, repr(one))):
-            rows = {key: share for key, share in credit.items() if key[0] == place}
-            held = [at for at, case in enumerate(self.cases)
-                    if place is None or place == case[0] or place in self.wider(case[0])]
-            judged += bool(held)
-            alone, guess = self._alone(rows, {place: seen[place]}, held), self._alone({}, {}, held)
-            if len(alone) < len(guess):
-                refused.append(place)
-                failed += 1
-                witnesses |= guess - alone
-                continue
-            before = [self.writes(at, met) == value for at, met, value in self.cases]
-            kept = (dict(self.given[0]), dict(self.given[1]))
-            self.given[1][place] = self.given[1].get(place, 0.0) + seen[place]
-            for (at, way), share in credit.items():
-                if at == place:
-                    self.given[0][at, way] = self.given[0].get((at, way), 0.0) + share
-            self._tally()
-            if any(was and self.writes(at, met) != value for was, (at, met, value) in zip(before, self.cases, strict=True)):
-                self.given = kept
-                self._tally()
-                refused.append(place)
-        if 2 * failed > judged and len(witnesses) >= 2:
-            self.given = before_all
-            self._tally()
-            return tuple(sorted(seen, key=lambda one: (one is not None, repr(one))))
-        return tuple(refused)
+        if not seen:
+            return ()
+        places = sorted(seen, key=lambda one: (one is not None, repr(one)))
+        rows = [key for key in credit if key[0] in seen]
+        proposed = self._proposed(self.cases, True)
+        for place in places:
+            self._place(place)
+        self._name(rows, 1)
+        refused = array("q", bytes(8 * len(places)))
+        left = self._native.take_credit(
+            self._learner, array("q", [self._places[place] for place in places]), array("d", [seen[place] for place in places]),
+            array("q", [self._places[place] for place, _ in rows]), array("q", [self._ways[way] for _, way in rows]),
+            array("d", [credit[key] for key in rows]), proposed, refused)
+        self._keep_names()
+        names = list(self._places)
+        return tuple([names[place] for place in refused[:left]])
 
 
 def exchange(learners: Sequence[ByParts[X, Y]], most: int = 2, rounds: int | None = None,
@@ -530,17 +492,8 @@ def least_met(pool: Sequence[X], met: Iterable[X], read: Callable[[X], Iterable[
     says what a reading is a reading of, an input whose unmet readings are all of one thing
     is chosen before any other, so that what the answer changes can be laid to that thing.
     """
-    seen: set[Hashable] = set()
-    for one in met:
-        seen.update(read(one))
-    chosen: list[X] = []
-    left = list(pool)
-    while left and len(chosen) < count:
-        news = [set(read(one)) - seen for one in left]
-        if not any(news):
-            break
-        of_one = [where is None or len({where(reading) for reading in new}) == 1 for new in news]
-        best = max(range(len(left)), key=lambda at: (bool(news[at]) and of_one[at], len(news[at])))
-        seen.update(read(left[best]))
-        chosen.append(left.pop(best))
-    return chosen
+    kernel = native.load("credit")
+    if kernel is None:
+        from nca.learning.references.exchange import least_met as reference
+        return reference(pool, met, read, count, where)
+    return [pool[place] for place in kernel.least_met(tuple(pool), tuple(met), read, where, {}, {}, count)]

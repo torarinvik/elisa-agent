@@ -1,0 +1,84 @@
+"""Looking at a scene within a budget (THEORY §54.7), for a Python caller that has the scene."""
+include "./gaze/numbering.elisa.inc"
+
+# Asks a Python function and numbers what it sees in a dictionary. What it raises ends the frame.
+handler static AskedLook(function: py::Object, names: py::Object) for LookCaller:
+    def look(position: view[i64]) -> i64:
+        catch LookNumbers::seen(function, names, position):
+            number: number
+            error _: -2
+
+# What a gaze over a scene of so many axes starts from.
+def new_gaze(axes: usize) -> Gazed can[Memory.Allocate]:
+    GazeMemories::finished(&GazeMemories::empty(axes), &GazeMemories::no_frame())
+
+def prepare_gaze(scene: mutable GazeScene&, last: Gazed&) -> void error[GazeError] can[Memory.Allocate, Abort.Panic]:
+    try Gazing::prepare(scene, &last.kept)
+
+def look_at_frame(scene: GazeScene&, last: Gazed&, budget: i64, spare: i64, idle: f64, function: py::Object, names: py::Object) -> Gazed error[GazeError] can[Memory.Allocate, Abort.Panic]:
+    can LookCaller with AskedLook(function, names):
+        return try Gazing::look(scene, &last.kept, GazeRule{budget: budget, spare: spare, idle: idle})
+
+# What is remembered of each value, as rows of numbers that begin with it: 0 its place in the last frame, 1 how it moved
+# last, 2 its first corner and its strides, 3 its side, 4 nothing more for one found before, 5 for one given up.
+def gaze_rows(last: Gazed&, kind: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    GazeReading::rows(&last.kept, kind)
+
+def gaze_frames(last: Gazed&) -> i64:
+    last.kept.counts.frames
+
+def gaze_looks(last: Gazed&) -> i64:
+    last.kept.counts.looks
+
+def close_frame(last: mutable Gazed&, looks: i64) -> void:
+    last.kept.counts.looks <- last.kept.counts.looks + looks
+
+# The value at a position that the frame has shown, -1 for nothing there, or -2 where it was not looked at.
+def seen_at(frame: Gazed&, position: view[i64]) -> i64 can[Abort.Panic]:
+    GazeReading::seen(&frame.frame, position)
+
+# Notes a look at a position, which is one of the budget or belongs to a study.
+def note_look(frame: mutable Gazed&, position: view[i64], value: i64, studied: bool) -> void can[Memory.Allocate, Abort.Panic]:
+    GazeReading::note(&frame.frame, position, value, studied)
+
+# Looks at the positions that the frame has not shown, in the scene's order. New values are numbered from `first` on.
+def look_at_rest(frame: Gazed&, scene: GazeScene&, function: py::Object, names: py::Object, first: i64) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    try LookNumbers::rest(&frame.frame, scene, function, names, first)
+
+# Notes the values at all positions that the frame had not shown, and gives those of the whole scene in its order.
+def study_frame(frame: mutable Gazed&, scene: GazeScene&, values: view[i64]) -> darray[i64] error[GazeError] can[Memory.Allocate, Abort.Panic]:
+    try GazeReading::study(&frame.frame, scene, values)
+    GazeReading::values(&frame.frame, scene)
+
+def frame_looks(frame: Gazed&) -> i64:
+    frame.frame.looks
+
+def frame_studied(frame: Gazed&) -> i64:
+    frame.frame.studied
+
+# The positions looked at, one after the other, and the value of each.
+def frame_positions(frame: Gazed&) -> darray[i64] can[Memory.Allocate]:
+    frame.frame.seen.words[:].clone()
+
+def frame_values(frame: Gazed&) -> darray[i64] can[Memory.Allocate]:
+    frame.frame.values[:].clone()
+
+export pymodule gaze:
+    class GazeScene = GazeScene
+    class Gazed = Gazed
+    fn gaze_scene = GazeScenes::opened
+    fn new_gaze
+    fn prepare_gaze
+    fn look_at_frame
+    fn gaze_rows
+    fn gaze_frames
+    fn gaze_looks
+    fn close_frame
+    fn seen_at
+    fn note_look
+    fn look_at_rest
+    fn study_frame
+    fn frame_looks
+    fn frame_studied
+    fn frame_positions
+    fn frame_values

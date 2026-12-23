@@ -32,11 +32,15 @@ unless an action is known good at one and known bad at the other
 The taught machine is a proposal. Admission needs fresh episodes of its own.
 """
 
-from collections import Counter
+from __future__ import annotations
+
+from array import array
 from collections.abc import Callable, Hashable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from itertools import accumulate
 from typing import Any, Protocol
 
+from nca import native
 from nca.learning.state_machine import UNBOUNDED, Delegate, Helper, Machine, Word
 
 UNLABELLED = ("unlabelled",)
@@ -79,6 +83,42 @@ class Taught:
     """Wrong actions of the learner that took effect, which only a late teacher allows."""
 
 
+Choices = Iterable[Any]
+"""The answers that explain one action: the action itself and a ``Delegate`` for each helper that gave it."""
+
+
+class Numbers:
+    """The kernel's numbers for a caller's observations and actions: equal ones have the same, ``UNLABELLED`` has 0."""
+
+    def __init__(self, symbols: Iterable[Hashable] = (), actions: Iterable[Any] = (UNLABELLED,)) -> None:
+        self.symbols = list(symbols)
+        self.actions = list(actions)
+        self.symbol_numbers = {symbol: number for number, symbol in enumerate(self.symbols)}
+        self.action_numbers = {action: number for number, action in enumerate(self.actions)}
+
+    def symbol(self, symbol: Hashable) -> int:
+        number = self.symbol_numbers.setdefault(symbol, len(self.symbols))
+        if number == len(self.symbols):
+            self.symbols.append(symbol)
+        return number
+
+    def action(self, action: Any) -> int:
+        number = self.action_numbers.setdefault(action, len(self.actions))
+        if number == len(self.actions):
+            self.actions.append(action)
+        return number
+
+    def choice(self, choice: Any) -> int:
+        return -1 - choice.helper if isinstance(choice, Delegate) else self.action(choice)
+
+    def machine(self, moves: Sequence[int], answers: Sequence[int]) -> Machine:
+        """The machine that the kernel's numbers describe."""
+        numbers = iter(moves)
+        return Machine({(state, self.symbols[symbol]): following
+                        for state, symbol, following in zip(numbers, numbers, numbers, strict=True)},
+                       tuple([self.actions[answer] if answer >= 0 else Delegate(-1 - answer) for answer in answers]))
+
+
 def merge_states(episodes: Iterable[Episode]) -> Machine:
     """The machine left by greedily merging the states of the histories given.
 
@@ -86,267 +126,119 @@ def merge_states(episodes: Iterable[Episode]) -> Machine:
     actions never contradict its own on anything seen. A state with no action
     seen answers ``UNLABELLED``; a history leaving what was seen has no transition.
     """
-    return _merge((seen, tuple(_Evidence(frozenset((action,))) for action in actions)) for seen, actions in episodes)
-
-
-Choices = frozenset[Any]
-"""The answers that explain one action: the action itself and each helper that gave it."""
-
-
-@dataclass(frozen=True)
-class _Evidence:
-    """What is established about the action after one history, or after all the histories of one state.
-
-    ``only`` holds the choices that can still be right when the teacher shows
-    the one right action; ``None`` puts no such limit. ``good`` counts the
-    choices seen to be good and ``bad`` holds those seen to be bad, for a
-    teacher who judges.
-    """
-
-    only: Choices | None = None
-    good: Counter[Any] = field(default_factory=Counter)
-    bad: Choices = frozenset()
-
-    def joined(self, other: "_Evidence") -> "_Evidence | None":
-        """The evidence of both, or ``None`` where they cannot belong to one state."""
-        only = self.only if other.only is None else other.only if self.only is None else self.only & other.only
-        if only is not None and not only:
-            return None
-        if any(choice in other.bad for choice in self.good) or any(choice in self.bad for choice in other.good):
-            return None
-        return _Evidence(only, self.good + other.good, self.bad | other.bad)
-
-    def chosen(self) -> Any:
-        """One answer: a fixed action before a helper, and among those seen good the one seen most."""
-        if self.only is not None:
-            fixed = [choice for choice in self.only if not isinstance(choice, Delegate)]
-            return fixed[0] if fixed else min(self.only, key=lambda choice: choice.helper)
-        if not self.good:
-            return UNLABELLED
-        return max(self.good, key=lambda choice: (self.good[choice], not isinstance(choice, Delegate),
-                                                  -choice.helper if isinstance(choice, Delegate) else 0))
-
-
-Judged = tuple[Word, tuple[_Evidence | None, ...]]
-"""An episode's observations with the evidence about the action after each; ``None`` where it is unjudged."""
-
-
-def _merge(episodes: Iterable[Judged]) -> Machine:
-    """As ``merge_states``, on evidence that may name several choices: histories share a state while it agrees."""
-    children: list[dict[Hashable, int]] = [{}]
-    label: list[_Evidence | None] = [None]
-    rank: list[tuple[int, ...]] = [()]
-    for seen, steps in episodes:
-        node = 0
-        for symbol, evidence in zip(seen, steps, strict=True):
-            following = children[node].get(symbol)
-            if following is None:
-                following = len(children)
-                children[node][symbol] = following
-                children.append({})
-                label.append(None)
-                rank.append((*rank[node], len(children[node])))
-            node = following
-            known = label[node]
-            if evidence is not None:
-                label[node] = evidence if known is None else known.joined(evidence) or _Evidence(frozenset())
-
-    def fold(kept: int, merged: int, undo: list[tuple[int, Hashable | None, _Evidence | None]]) -> bool:
-        mine, theirs = label[kept], label[merged]
-        if theirs is not None:
-            both = theirs if mine is None else mine.joined(theirs)
-            if both is None or both.only == frozenset():
-                return False
-            undo.append((kept, None, mine))
-            label[kept] = both
-        for symbol, child in children[merged].items():
-            existing = children[kept].get(symbol)
-            if existing is None:
-                children[kept][symbol] = child
-                undo.append((kept, symbol, None))
-            elif not fold(existing, child, undo):
-                return False
-        return True
-
-    states, is_state = [0], {0}
-    while True:
-        pending = [(len(rank[child]), rank[child], parent, symbol, child) for parent in states
-                   for symbol, child in children[parent].items() if child not in is_state]
-        if not pending:
-            break
-        _, _, parent, symbol, candidate = min(pending, key=lambda item: item[:2])
-        for state in states:
-            undo: list[tuple[int, Hashable | None, _Evidence | None]] = []
-            children[parent][symbol] = state
-            if fold(state, candidate, undo):
-                break
-            children[parent][symbol] = candidate
-            for node, added, before in reversed(undo):
-                if added is None:
-                    label[node] = before
-                else:
-                    del children[node][added]
-        else:
-            states.append(candidate)
-            is_state.add(candidate)
-    index = {state: position for position, state in enumerate(states)}
-
-    def answer(state: int) -> Any:
-        evidence = label[state]
-        return UNLABELLED if evidence is None or evidence.only == frozenset() else evidence.chosen()
-
-    return Machine({(index[state], symbol): index[child] for state in states
-                    for symbol, child in children[state].items()}, tuple(answer(state) for state in states))
-
-
-class _Stopped(Exception):
-    """The table reached its state limit or its answers contradict each other."""
-
-
-class _Table:
-    """An observation table filled by a teacher who answers any history."""
-
-    def __init__(self, ask: Teacher, max_states: int) -> None:
-        self.ask_teacher, self.max_states = ask, max_states
-        self.known: dict[Word, Any] = {(): UNLABELLED}
-        self.questions = 0
-        self.alphabet: list[Hashable] = []
-        self.access: list[Word] = [()]
-        self.suffixes: list[Word] = [()]
-
-    def record(self, episode: Episode) -> None:
-        seen, actions = episode
-        for step, action in enumerate(actions):
-            self.known.setdefault(seen[:step + 1], action)
-        self.alphabet.extend(symbol for symbol in dict.fromkeys(seen) if symbol not in self.alphabet)
-
-    def ask(self, word: Word) -> Any:
-        if word not in self.known:
-            self.known[word] = self.ask_teacher(word)
-            self.questions += 1
-        return self.known[word]
-
-    def row(self, word: Word) -> tuple[Any, ...]:
-        return tuple(self.ask(word + suffix) for suffix in self.suffixes)
-
-    def conjecture(self) -> Machine:
-        index = {self.row(word): position for position, word in enumerate(self.access)}
-        pending = list(self.access)
-        while pending:
-            word = pending.pop()
-            for symbol in self.alphabet:
-                extended = (*word, symbol)
-                if self.row(extended) not in index:
-                    if len(self.access) >= self.max_states:
-                        raise _Stopped
-                    index[self.row(extended)] = len(self.access)
-                    self.access.append(extended)
-                    pending.append(extended)
-        return Machine({(position, symbol): index[self.row((*word, symbol))]
-                        for position, word in enumerate(self.access) for symbol in self.alphabet},
-                       tuple(self.ask(word) for word in self.access))
-
-    def repair(self, machine: Machine, word: Word) -> None:
-        """Add the suffix of Theorem 52.1, found by bisection over the cuts of a history answered wrongly."""
-        states = [0]
-        for symbol in word:
-            states.append(machine.transitions[states[-1], symbol])
-        low, high = 0, len(word)
-        first = self.ask(self.access[states[0]] + word)
-        while high - low > 1:
-            middle = (low + high) // 2
-            if self.ask(self.access[states[middle]] + word[middle:]) != first:
-                high = middle
-            else:
-                low = middle
-        if word[low + 1:] in self.suffixes:
-            raise _Stopped
-        self.suffixes.append(word[low + 1:])
-
-
-_REFUSED = object()
-
-
-def _helped(helper: Helper, history: Word) -> Any:
+    kernel = native.load("teaching")
+    if kernel is None:
+        return merge_choices((seen, [(action,) for action in actions]) for seen, actions in episodes)
+    numbers = Numbers()
     try:
-        return helper(history)
-    except ValueError:
-        return _REFUSED
+        merged = kernel.merge_episodes(episodes, numbers.symbol_numbers, numbers.action_numbers, numbers.symbol,
+                                       numbers.choice)
+    except kernel.TeachingError:
+        raise ValueError("an episode has observations and as many actions") from None
+    return numbers.machine(kernel.taught_moves(merged), kernel.taught_answers(merged))
 
 
-@dataclass(frozen=True)
-class _Watched:
-    """One episode as the teacher saw it."""
+def merge_choices(episodes: Iterable[tuple[Word, Sequence[Choices | None]]]) -> Machine:
+    """As ``merge_states``, where several choices may explain an action, or ``None`` leaves it unjudged.
 
-    seen: Word
-    right: tuple[Any, ...]
-    """The teacher's action at each step where it gave one; with a judging teacher, only from the takeover on."""
-    judged: tuple[_Evidence | None, ...]
-    taken: int | None
-    """The step from which the teacher acted, if it took over."""
-    clean: bool
-    mistakes: int
-
-
-def _watch(start: Start, teacher: Teacher, machine: Machine, helpers: Sequence[Helper],
-           delay: Callable[[], int] | None, unjudged: int, accepts: Callable[[Word, Any], bool] | None) -> _Watched:
-    """Let the machine act until the teacher takes over, and record what the teacher's actions establish.
-
-    With no delay the teacher corrects the first wrong action before it takes
-    effect. With one, wrong actions take effect and the teacher acts from
-    ``delay()`` steps after the first. A refusal is a request and is answered
-    at once. With ``accepts`` an action is wrong when the teacher does not let
-    it stand, and the teacher is asked for an action only once it has taken over.
+    Histories share a state while some choice explains all of it.
     """
-    session, seen, right, evidence = start(), [], [], []
-    state: int | None = 0
-    taken = wrong = None
-    due = mistakes = 0
-    while (symbol := session.observation()) is not None:
-        seen.append(symbol)
-        history = tuple(seen)
-        helped = [_helped(helper, history) for helper in helpers]
+    kernel = native.load("teaching")
+    if kernel is None:
+        from nca.learning.references import takeover as reference
+        return reference.merge((seen, tuple([None if choices is None else reference.Evidence(frozenset(choices))
+                                             for choices in steps])) for seen, steps in episodes)
+    numbers = Numbers()
+    seen_numbers, ends, rows = array("q"), array("q"), []
+    for seen, steps in episodes:
+        for symbol, choices in zip(seen, steps, strict=True):
+            seen_numbers.append(numbers.symbol(symbol))
+            rows.append([] if choices is None else [1, len(told := [numbers.choice(each) for each in choices]), 0, *told])
+        ends.append(len(seen_numbers))
+    merged = kernel.merge_histories(seen_numbers, ends, array("q", [word for row in rows for word in row]),
+                                    array("q", accumulate(map(len, rows))))
+    return numbers.machine(kernel.taught_moves(merged), kernel.taught_answers(merged))
 
-        def explains(action: Any, helped: list[Any] = helped) -> Choices:
-            return frozenset((action, *(Delegate(position) for position, answer in enumerate(helped)
-                                        if answer is not _REFUSED and answer == action)))
 
-        correct = teacher(history) if accepts is None else None
-        rejected = None
-        if taken is None and wrong is not None and len(seen) - 1 - wrong >= due:
-            taken = len(seen) - 1
-        if taken is None:
-            state = None if state is None else machine.transitions.get((state, symbol))
-            mine = UNLABELLED if state is None else machine.outputs[state]
-            if isinstance(mine, Delegate):
-                mine = helped[mine.helper]
-            asked = mine is _REFUSED or mine == UNLABELLED
-            stands = not asked and (mine == correct if accepts is None else accepts(history, mine))
-            if asked or (not stands and delay is None):
-                taken = len(seen) - 1
-                rejected = None if asked or accepts is None else mine
-            else:
-                if not stands:
-                    mistakes += 1
-                    if wrong is None:
-                        wrong, due = len(seen) - 1, delay()  # type: ignore[misc]
-                evidence.append(_Evidence(explains(correct)) if accepts is None
-                                else _Evidence(good=Counter(explains(mine))))
-                right.append(correct)
-                session.act(mine)
-                continue
-        if accepts is None:
-            evidence.append(_Evidence(explains(correct)))
-        else:
-            correct = teacher(history)
-            evidence.append(_Evidence(good=Counter(explains(correct)),
-                                      bad=frozenset() if rejected is None else explains(rejected)))
-        right.append(correct)
-        session.act(correct)
-    settled = (len(seen) if taken is None else taken) - (unjudged if delay is not None else 0)
-    judged = tuple(found if taken is not None and step >= taken or step < settled else None
-                   for step, found in enumerate(evidence))
-    return _Watched(tuple(seen), tuple(right), judged, taken, taken is None and wrong is None, mistakes)
+_OVER, _REFUSED, _UNLIKE = -1, -2, -3
+
+
+class _Classroom:
+    """What native teaching asks of its caller: the episodes, the teacher and the helpers."""
+
+    def __init__(self, start: Start, teacher: Teacher, ask: Teacher | None, helpers: Sequence[Helper],
+                 delay: Callable[[], int] | None, accepts: Callable[[Word, Any], bool] | None) -> None:
+        self.start, self.teacher, self.asked, self.helpers = start, teacher, ask, helpers
+        self.delay, self.accepts = delay, accepts
+        self.numbers = Numbers()
+        self.session: Session | None = None
+        self.seen: Word = ()
+        self.helped: list[Any] = []
+        self.shown: Any = None
+        self.right: list[Any] = []
+        self.answers = (self._begin, self._observe, self._help, self._show, self._judge, self._late, self._act,
+                        self._follow, self._answer)
+
+    def ask(self, question: int, number: int, history: memoryview) -> int:
+        return self.answers[question](number, history)
+
+    def _chosen(self, choice: int) -> Any:
+        return self.numbers.actions[choice] if choice >= 0 else self.helped[-1 - choice]
+
+    def _begin(self, number: int, history: memoryview) -> int:
+        self.session, self.seen, self.right = self.start(), (), []
+        return 0
+
+    def _observe(self, number: int, history: memoryview) -> int:
+        assert self.session is not None
+        symbol = self.session.observation()
+        if symbol is None:
+            return _OVER
+        self.seen = (*self.seen, symbol)
+        self.helped = []
+        return self.numbers.symbol(symbol)
+
+    def _help(self, number: int, history: memoryview) -> int:
+        try:
+            answer = self.helpers[number](self.seen)
+        except ValueError:
+            self.helped.append(None)
+            return _REFUSED
+        self.helped.append(answer)
+        try:
+            return self.numbers.action(answer)
+        except TypeError:  # what cannot be hashed is no action
+            return _UNLIKE
+
+    def _show(self, number: int, history: memoryview) -> int:
+        self.shown = self.teacher(self.seen)
+        self.right.append(self.shown)
+        return self.numbers.action(self.shown)
+
+    def _judge(self, number: int, history: memoryview) -> int:
+        assert self.accepts is not None
+        action = self._chosen(number)
+        stands = bool(self.accepts(self.seen, action))
+        self.numbers.action(action)
+        return stands
+
+    def _late(self, number: int, history: memoryview) -> int:
+        assert self.delay is not None
+        return max(0, min(self.delay(), UNBOUNDED))
+
+    def _act(self, number: int, history: memoryview) -> int:
+        assert self.session is not None
+        self.session.act(self._chosen(number))
+        return 0
+
+    def _follow(self, number: int, history: memoryview) -> int:
+        assert self.session is not None
+        self.session.act(self.shown)
+        return 0
+
+    def _answer(self, number: int, history: memoryview) -> int:
+        assert self.asked is not None
+        return self.numbers.action(self.asked(tuple([self.numbers.symbols[symbol] for symbol in history])))
 
 
 def teach(start: Start, teacher: Teacher, *, clean: int, max_episodes: int, ask: Teacher | None = None,
@@ -384,34 +276,44 @@ def teach(start: Start, teacher: Teacher, *, clean: int, max_episodes: int, ask:
         raise ValueError("unjudged actions are a count that applies to a late teacher")
     if accepts is not None and (ask is not None or delay is not None):
         raise ValueError("a judging teacher applies to immediate teaching by demonstration only")
-    table = _Table(ask, max_states) if ask is not None else None
-    kept: list[Judged] = []
-    machine = Machine({}, (UNLABELLED,))
-    takeovers = demonstrated = episodes = run = mistakes = 0
-    try:
-        while run < clean and episodes < max_episodes and takeovers < max_takeovers:
-            watched = _watch(start, teacher, machine, helpers, delay, unjudged, accepts)
-            episodes += 1
-            mistakes += watched.mistakes
-            if table is not None:
-                fresh = any(symbol not in table.alphabet for symbol in watched.seen)
-                table.record((watched.seen, watched.right))
-            if watched.clean:
-                run += 1
-                continue
-            run, takeovers = 0, takeovers + 1
-            if watched.taken is not None:
-                demonstrated += len(watched.seen) - watched.taken
-            if table is None:
-                kept.append((watched.seen, watched.judged))
-                machine = _merge(kept)
-                if len(machine.outputs) > max_states:
-                    break
-            else:
-                if not fresh and watched.taken is not None:
-                    table.repair(machine, watched.seen[:watched.taken + 1])
-                machine = table.conjecture()
-    except _Stopped:
-        pass
-    return Taught(machine, run >= clean, takeovers, demonstrated, 0 if table is None else table.questions, episodes,
-                  mistakes)
+    kernel = native.load("teaching")
+    if kernel is None:
+        from nca.learning.references import takeover as reference
+        return reference.teach(start, teacher, clean=clean, max_episodes=max_episodes, ask=ask, max_states=max_states,
+                               helpers=helpers, delay=delay, unjudged=unjudged, max_takeovers=max_takeovers,
+                               accepts=accepts)
+    caller, counts = _Classroom(start, teacher, ask, helpers, delay, accepts), array("q", bytes(48))
+    limits = [min(limit, UNBOUNDED) for limit in (clean, max_episodes, max_takeovers, max_states)]
+    taught = kernel.teach(*limits, len(helpers), min(unjudged, UNBOUNDED), ask is not None, delay is not None,
+                          accepts is not None, counts, caller.ask)
+    run, takeovers, demonstrated, questions, episodes, mistakes = counts
+    return Taught(caller.numbers.machine(kernel.taught_moves(taught), kernel.taught_answers(taught)), run >= clean,
+                  takeovers, demonstrated, questions, episodes, mistakes)
+
+
+@dataclass(frozen=True)
+class Practice:
+    """How a machine did until the teacher took over once, or none was needed for long enough."""
+
+    clean: int
+    """The episodes that needed no takeover; one more had it if ``shown`` is there."""
+    shown: Episode | None
+    """The observations of the episode that the teacher took over and the right action after each."""
+    demonstrated: int
+    """How many of them the teacher made take effect."""
+
+
+def practise(start: Start, teacher: Teacher, machine: Machine, helpers: Sequence[Helper], *, clean: int,
+             max_episodes: int) -> Practice:
+    """Let a machine act until the teacher corrects it once, or for ``clean`` episodes, or ``max_episodes`` if fewer."""
+    kernel = native.load("teaching")
+    if kernel is None:
+        from nca.learning.references import takeover as reference
+        return reference.practise(start, teacher, machine, helpers, clean=clean, max_episodes=max_episodes)
+    caller, counts = _Classroom(start, teacher, None, helpers, None, None), array("q", bytes(48))
+    moves = [number for (state, symbol), following in machine.transitions.items()
+             for number in (state, caller.numbers.symbol(symbol), following)]
+    kernel.practise(array("q", moves), array("q", map(caller.numbers.choice, machine.outputs)), min(clean, UNBOUNDED),
+                    min(max_episodes, UNBOUNDED), len(helpers), counts, caller.ask)
+    _, takeovers, demonstrated, _, episodes, _ = counts
+    return Practice(episodes - takeovers, (caller.seen, tuple(caller.right)) if takeovers else None, demonstrated)

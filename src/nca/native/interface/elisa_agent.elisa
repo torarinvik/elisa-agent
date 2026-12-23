@@ -56,7 +56,8 @@ the library's forecasts, plans and inference of goals, `elisa_agent_decoding.h`
 its decoding of sequences and priors over them, `elisa_agent_causes.h` its
 causal models, `elisa_agent_choosing.h` which experts to ask in what order, and
 `elisa_agent_retention.h` what governs whether something may change; `elisa_agent_batches.h` runs routed batches
-that a store keeps, and `elisa_agent_blocks.h` keeps blocks and vectors in folders.
+that a store keeps, `elisa_agent_blocks.h` keeps blocks and vectors in folders, and
+`elisa_agent_searches.h` declares searches that ask their caller.
 
 Ownership. The library keeps memory between calls only for what was opened, such as a memory or a
 learner, until it is closed, and for expert libraries it has loaded,
@@ -243,6 +244,11 @@ module AgentInterface:
                 181: "a configured expert is not in the folder, or cannot be asked for this"
                 182: "what the store learned belongs to another configuration, or its numbers do not follow"
                 183: "a batch failed: an expert was not available or broke its contract"
+                200: "a contract, a type or a request is not written as the search reads it, a limit is not positive, or numbers do not fit together"
+                201: "goals nest deeper than the search may"
+                202: "the caller ended the search, or answered what was not asked"
+                203: "the questions do not fit within the limit"
+                207: "an attempt reports less than it had spent, more than it was allowed, or without being asked"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
