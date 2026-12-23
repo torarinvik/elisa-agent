@@ -706,11 +706,12 @@ A library opens the first time a call needs it and is found again by its
 path. A call may use any number of libraries; when it ends, the least
 recently used close until at most the limit stay open, so no library closes
 while a call still holds it. A failure to close is reported as a release
-failure of the call that ended. `nca.native` sets the limit to
-`RESIDENT_LIBRARIES` (64) when it loads the kernel, and
-`nca.native.keep_libraries(limit)` changes it, closes those past it at once
-and returns how many are open; with nought, each library closes when the call
-that opened it ends. A file replaced at an open library's path runs only once
+failure of the call that ended. The limit is 64 until `keep_libraries(limit)`
+of Elisa or Python, or `elisa_agent_experts_keep` of C, changes it, closes those
+past it at once and tells how many are open; with nought, each library closes
+when the call that opened it ends. The system's loader keeps some memory for
+every opening (0.24 KB for an empty library on macOS), so a program that runs
+for long keeps at least the libraries that its calls use open. A file replaced at an open library's path runs only once
 that library has closed. The table is a module global holding its own copy of
 each path, so a caller may free a path once its call returns, and the
 handles as plain values; every function that may open or close a library

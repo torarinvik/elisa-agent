@@ -99,14 +99,15 @@ int main(int count, char **arguments) {
     REQUIRE(count == 2);
     lend(arguments[1]);
     examples();
-    searched();
-    suggested();
+    /* A program that runs for weeks searches as often as this and more, and holds no more for it. */
     int64_t held = 0;
-    for (int turn = 0; turn < 5000; turn++) {
+    for (int turn = 0; turn < 10000; turn++) {
+        searched();
+        suggested();
         refused();
-        if (turn == 500) held = most_held();
+        if (turn == 1000) held = most_held();
     }
-    REQUIRE(most_held() < held + held / 4);
+    REQUIRE(most_held() < held + (256 << 10));
     lend("/missing.so");
     int64_t blamed, routes[16], route_ends[TARGETS], counters[5 * TARGETS];
     uintptr_t compositions;
