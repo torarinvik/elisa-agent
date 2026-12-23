@@ -18,8 +18,9 @@ def built(name: str, output: Path) -> Path:
     return output
 
 
-def test_a_program_decodes_and_reads_on(tmp_path: Path) -> None:
-    assert subprocess.run([built("sequences", tmp_path / "sequences")], check=False, timeout=30).returncode == 0
+@pytest.mark.parametrize("name", ["sequences", "evaluation"])
+def test_a_program_reads_sequences_and_evaluates_them(name: str, tmp_path: Path) -> None:
+    assert subprocess.run([built(name, tmp_path / name)], check=False, timeout=30).returncode == 0
 
 
 def test_a_program_keeps_a_choice_among_priors(tmp_path: Path) -> None:

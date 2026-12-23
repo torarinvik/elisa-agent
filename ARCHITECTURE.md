@@ -284,7 +284,11 @@ The Python packages `decoding` and `priors` check and convert what they are
 given and call the kernel. Independent versions in NumPy stand in
 `tests/reference`, where the tests compare the kernel with them. Elisa programs
 decode with `native/public/decoding.elisa` and choose among priors with
-`native/public/prior_selection.elisa`, whose state can be saved.
+`native/public/prior_selection.elisa`, whose state can be saved. They evaluate
+terms and account for their risk with `native/public/term_evaluation.elisa`,
+which asks for risks, chances and meanings by effects; `prefix.PrefixEvaluator`
+is its Python handle. What an evaluation keeps between readings only saves time,
+so it has no saved form.
 
 `decoding.cursors` holds the incremental `Split` and `CertifiedSplit` cursors
 of the kernel. `prefix.vocabulary`
