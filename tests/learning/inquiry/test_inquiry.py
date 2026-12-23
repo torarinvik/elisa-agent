@@ -619,7 +619,7 @@ def test_indexed_session_retains_native_state_and_returns_owned_results() -> Non
     expected = replay_indexed_inquiry(rows, actions, good, ends, queries, asked, query_ends, **settings)
 
     with IndexedInquirySession(rows.shape[1], **settings) as learner:
-        assert getrefcount(learner._handle) <= 2
+        holders = getrefcount(learner._handle)
         with pytest.raises(TypeError):
             copy(learner)
         first = learner.step(rows[:9], actions[:9], good[:9], queries[:6], asked[:6])
@@ -635,6 +635,8 @@ def test_indexed_session_retains_native_state_and_returns_owned_results() -> Non
         np.testing.assert_array_equal(second.votes, expected.votes[6:])
         assert np.all(first.votes == -1)
         assert np.all(first.view == -1)
+        # What was answered holds on to nothing of the learner.
+        assert getrefcount(learner._handle) == holders
 
     learner.close()
     with pytest.raises(RuntimeError, match="closed"):
