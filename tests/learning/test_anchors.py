@@ -3,7 +3,7 @@ from itertools import product
 from random import Random
 
 import pytest
-from structure_references import reference_anchors
+from structure_references import reference_anchors, reference_pool, reference_turns
 
 from nca import native
 from nca.learning.anchors import Scene, at, beside, pool, read, toward, turns
@@ -106,3 +106,27 @@ def test_a_scene_may_be_empty_and_its_positions_have_the_same_axes() -> None:
     assert Scene({}).where("a") is None and Scene({(): "a"}).where("a") == ()
     with pytest.raises(ValueError):
         Scene({(0, 0): "a", (1,): "a"}).where("a")
+
+
+def test_pools_and_their_turns_are_those_of_the_reference() -> None:
+    for seed in range(300):
+        rng = Random(seed)
+        dimensions, reach = rng.randrange(4), rng.randrange(-1, 2)
+        values = rng.sample(["a", 1, None, ("b",)], rng.randrange(4))
+        probes = pool(values, reach, dimensions)
+        assert probes == reference_pool(values, reach, dimensions)
+        some = rng.sample(probes, min(len(probes), rng.randrange(12)))
+        some += [at(tuple(rng.randrange(-2, 3) for _ in range(dimensions))) for _ in range(rng.randrange(3))]
+        some += rng.choices(some, k=2) if some and seed % 3 == 0 else []
+        assert turns(some, dimensions) == reference_turns(some, dimensions)
+
+
+def test_turns_are_found_for_at_most_six_axes_and_for_probes_that_fit() -> None:
+    assert len(turns(pool("ab", 0, 6), 6)) == 2 ** 6 * 720
+    with pytest.raises(ValueError, match="at most 6 axes"):
+        turns(pool("ab", 0, 7), 7)
+    with pytest.raises(ValueError, match="at most 6 axes"):
+        pool("ab", 1 << 40, 2)
+    for wrong in (beside("a", (1,)), toward("a", "b", 2), ("near", "a"), beside("a", (1 << 70, 0)), beside("a", (-(1 << 63), 0))):
+        with pytest.raises(ValueError, match="fit the number of axes"):
+            turns([wrong], 2)

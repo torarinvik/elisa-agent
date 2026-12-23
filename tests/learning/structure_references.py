@@ -3,10 +3,12 @@ judged by their parts (§57) as plain Python, which the native forms are compare
 
 from collections import Counter
 from collections.abc import Hashable, Mapping, Sequence
+from itertools import permutations, product
 from math import prod
 from random import Random
 from typing import Any
 
+from nca.learning.anchors import Probe, beside, toward
 from nca.learning.correspondence import Doubt, Structure, readings
 from nca.learning.wholes import Whole
 
@@ -158,3 +160,32 @@ class ReferenceWhole(Whole):
                 good, bad = self.learners[part[0]].votes(part[1], action)
                 if not bad > good:
                     self.learners[part[0]].judge(part[1], action, False)
+
+
+def reference_pool(values: Sequence[Hashable], reach: int, dimensions: int) -> tuple[Probe, ...]:
+    """What ``nca.learning.anchors.pool`` gives (§54.6)."""
+    offsets = [offset for offset in product(range(-reach, reach + 1), repeat=dimensions) if any(offset)]
+    return (*(beside(value, offset) for value in values for offset in offsets),
+            *(toward(origin, goal, axis) for origin, goal in permutations(values, 2) for axis in range(dimensions)))
+
+
+def reference_turns(probes: Sequence[Probe], dimensions: int) -> tuple[tuple[int, ...], ...]:
+    """What ``nca.learning.anchors.turns`` gives (§54.8)."""
+    index = {probe: place for place, probe in enumerate(probes)}
+    found = []
+    for axes in permutations(range(dimensions)):
+        for signs in product((1, -1), repeat=dimensions):
+            def turned(probe: Probe, axes: tuple[int, ...] = axes, signs: tuple[int, ...] = signs) -> Probe:
+                if probe[0] == "beside":
+                    offset = [0] * dimensions
+                    for axis, step in enumerate(probe[2]):
+                        offset[axes[axis]] = signs[axis] * step
+                    return beside(probe[1], tuple(offset))
+                if probe[0] == "toward":
+                    ends = probe[1:3] if signs[probe[3]] > 0 else probe[2:0:-1]
+                    return toward(*ends, axes[probe[3]])
+                return probe
+            places = [index.get(turned(probe)) for probe in probes]
+            if None not in places:
+                found.append(tuple(places))
+    return tuple(sorted(found, key=lambda places: places != tuple(range(len(probes)))))
