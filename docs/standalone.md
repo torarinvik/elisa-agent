@@ -67,7 +67,11 @@ Learn does not need Distributed. Distributed's ridge trainer compiles against Le
 | Agent's event loop without Python in each turn | Met from C and Elisa, and for the conversation's reasoner, learner and driver. |
 | Learn trains, infers, scores, saves and resumes natively | Met for ridge models, dense networks, policies, predictors, exploration, estimation and experts on the CPU and, for networks trained in blocks, on Metal. Open for policies and predictors on a GPU, and for objectives, which have no C functions. |
 | Distributed recovers from lost workers natively | Met for ridge models on one machine. A network's group stops when it loses a process, and resumes from a checkpoint. Tested with up to 8 containers that have an address each, and on Windows 11 in a virtual machine, not with separate computers. |
-| Versioned C interface with a generated header | Met for the rows marked *yes*. |
+| Versioned C interface with a generated header | Met for the rows marked *yes*. `elisa_agent_abi_version`, `elisa_learn_abi_version` and `elisa_distributed_abi_version` change when a caller would break. |
+| Ownership, borrowed buffers, cancelling, errors, threads and teardown are defined | Met: the comment that opens `src/nca/native/interface/elisa_agent.elisa`, Learn's `src/interface/elisa_learn.elisa` and Distributed's `src/native/group.elisa` is the contract. |
+| No memory is lost, or touched outside a caller's arrays | Met on macOS as far as it is watched: the C callers of all three end without a leak under `leaks --atExit`, and without a fault with `DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib`, which ends every array from `malloc` at unreadable memory, give or take 15 bytes. Most of the Agent's callers keep their arrays on the stack, where nothing watches. |
+| Thin bindings with type information | Met: the three Python packages carry their types. |
+| Python programs keep working | Met: every public Python name of 11 December 2026, before the move to Elisa, can still be imported. See [below](#moving-a-program-off-python). |
 | The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, for dense networks, whose weights and losses agree bit for bit, and for reading a store written from C. |
 | Python at most 10% of CPU in each sustained workload | Met where one call carries much work, missed where it carries little; see [below](#pythons-share). |
 | Builds and runs with Python blocked | Met on macOS: `make test-without-python` builds and tests the C libraries of all three while Python can neither start nor load. |
@@ -99,3 +103,30 @@ Shares of the CPU time that Python takes, from calls that carry little work to c
 
 Many rows or steps in one call is how a Python caller stays under the limit of 10%. Sessions of decoding miss it at any
 size, because the risk they weigh is a function of the caller. C and Elisa callers have no such cost.
+
+## Moving a program off Python
+
+A Python program need not change: its imports and calls are the same, and more of the work behind them runs in
+Elisa. Build the kernels first, since what has not been built falls back to slower Python or is refused.
+`NCA_NATIVE=required` makes the Agent refuse every such fallback.
+
+To leave Python, build the libraries (`make library` in Learn, `make native ridge-library population blocks` in
+Distributed and `make -C src/nca/native/interface library` here), include the headers that this writes, and replace the
+calls:
+
+| In Python | In C | Header |
+|---|---|---|
+| `nca.memory.IndexedStore` | `elisa_agent_store_create`, `_inspect`, `_read`, `_write`, `_compact` | `elisa_agent.h` |
+| `nca.planner.RoutePlanner` | `elisa_agent_planner_open`, `_add`, `_route`, `_routes`, `_close` | `elisa_agent_planning.h` |
+| `nca.decoding` | `elisa_agent_reader_open`, `_read`, `elisa_agent_automaton_decode` and others | `elisa_agent_decoding.h` |
+| Experts stepped in a loop of your own | `elisa_agent_loop_open`, `_step`, `_run`, `_reset` | `elisa_agent.h` |
+| `elisa_learn.estimation.RidgeLearner` | `elisa_learn_ridge_begin`, `_observe`, `_solve`, `_predict` | `elisa_learn.h` |
+| `elisa_learn.networks.DenseNetwork` | `elisa_learn_network_begin`, `_fit`, `_predict`, `_save` | `elisa_learn_networks.h` |
+| `elisa_learn.networks.BlockLearner` | `elisa_learn_blocks_begin`, `_train`, `_save` | `elisa_learn_networks.h` |
+| Policies and rollouts | `elisa_learn_actor_*`, `_policy_*`, `_rollout_*` | `elisa_learn_policies.h` |
+| Distributed's `ridge.fit` | `elisa_ridge_fit` | `elisa_ridge.h` |
+| Distributed's populations and shared networks | `elisa_population_fit`, `elisa_blocks_train` | `elisa_population.h`, `elisa_blocks.h` |
+
+Files carry over: a store, a ridge learner and a dense network saved by one language are read by the others. An
+Elisa program can call the same modules without the C interface. The C callers under each project's `tests` are complete
+examples, and `docs/library.md` in Learn and Distributed's README describe their functions.
