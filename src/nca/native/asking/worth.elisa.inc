@@ -90,7 +90,7 @@ module AskingWorth:
 
         # KEYS' places sorted by key, equals in their order.
         def grouping(keys: view[i64], kinds: usize) -> Grouping can[Abort.Panic, Memory.Allocate]:
-            starts: darray[i64] = for key in keys |starts: mutable darray[i64] = [0 for _ in 0..<kinds + 1]| -> starts:
+            starts: mutable darray[i64] = for key in keys |starts: mutable darray[i64] = [0 for _ in 0..<kinds + 1]| -> starts:
                 starts[key.usize() + 1] <- starts[key.usize() + 1] + 1
             for kind in 0..<kinds |starts|:
                 starts[kind + 1] <- starts[kind + 1] + starts[kind]

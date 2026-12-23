@@ -54,7 +54,7 @@ module AskedDecisions:
             left < right
 
         def distinct(classes: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
-            sorted: darray[i64] = classes.clone()
+            sorted: mutable darray[i64] = classes.clone()
             sort[i64](sorted, ascending)
             not (any place in 1..<sorted.count where sorted[place] == sorted[place - 1])
 
