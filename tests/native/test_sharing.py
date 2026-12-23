@@ -1,12 +1,12 @@
 """Native budget sharing, behaviour tables and learner ranking against their Python references, call by call."""
 
 import random
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
 from reference import hypotheses as reference
+from without_kernel import without_kernel
 
 from nca import native
 from nca.abi import Contract, Manifest, Module
@@ -17,13 +17,6 @@ from nca.runtime import BudgetExceeded, UnresolvedRequest
 
 pytestmark = pytest.mark.skipif(native.load("searches") is None, reason="needs the native searches kernel")
 CONTRACT = Contract(("input",), "output")
-
-
-@contextmanager
-def the_reference() -> Iterator[None]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(native, "load", lambda name: None)
-        yield
 
 
 def guarded(run: Callable[[], object]) -> object:
@@ -65,7 +58,7 @@ def shared(seed: int) -> list[object]:
 def test_attempts_are_asked_as_the_reference_asks_them() -> None:
     for seed in range(1500):
         mine = shared(seed)
-        with the_reference():
+        with without_kernel("searches"):
             assert shared(seed) == mine, seed
 
 
@@ -177,5 +170,5 @@ def ranked(seed: int) -> list[object]:
 def test_learners_are_ranked_as_the_reference_ranks_them() -> None:
     for seed in range(1000):
         mine = ranked(seed)
-        with the_reference():
+        with without_kernel("searches"):
             assert ranked(seed) == mine, seed

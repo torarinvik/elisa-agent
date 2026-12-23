@@ -5,13 +5,13 @@ import random
 import sys
 from array import array
 from collections import Counter
-from collections.abc import Hashable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Hashable, Sequence
 from typing import Any
 
 import pytest
 from reference import amending as reference
 from repeated import growth
+from without_kernel import without_kernel
 
 from nca import native
 from nca.learning import amending
@@ -22,13 +22,6 @@ from nca.learning.takeover import UNLABELLED, Taught, merge_states, teach
 pytestmark = pytest.mark.skipif(native.load("teaching") is None, reason="needs the native teaching kernel")
 ALPHABETS: tuple[tuple[Hashable, ...], ...] = (("a", "b", "c"), (0, 1), (("x", 1), "y", 2.5, None))
 ACTIONS: tuple[tuple[Any, ...], ...] = (("left", "right", "stay"), (0, 1), ("go", ("turn", 2), None))
-
-
-@contextmanager
-def the_reference() -> Iterator[None]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(native, "load", lambda name: None)
-        yield
 
 
 class School:
@@ -132,7 +125,7 @@ def test_teaching_asks_and_learns_what_the_reference_does(mode: str) -> None:
     for seed in range(250):
         ours, theirs = School(seed, mode), School(seed, mode)
         mine = outcome(ours)
-        with the_reference():
+        with without_kernel("teaching"):
             assert outcome(theirs) == mine, seed
         assert ours.log == theirs.log, seed
         found["broken" if len(ours.log) == ours.breaks_at else "whole"] += 1
@@ -259,7 +252,7 @@ def test_merged_machines_match() -> None:
     for seed in range(1500):
         shown = episodes(random.Random(seed))
         mine = moves_of(merge_states(shown))
-        with the_reference():
+        with without_kernel("teaching"):
             assert moves_of(merge_states(shown)) == mine, seed
     with pytest.raises(ValueError, match="as many actions"):
         merge_states([((0, 1), ("left",))])
@@ -283,7 +276,7 @@ def trained(seed: int, times: int, learner: Apprentice | None = None) -> tuple[A
 def test_an_apprentice_judges_marks_as_the_reference_does() -> None:
     for seed in range(300):
         _, mine = trained(seed, 8)
-        with the_reference():
+        with without_kernel("teaching"):
             assert trained(seed, 8)[1] == mine, seed
 
 
@@ -292,7 +285,7 @@ def test_a_saved_apprentice_goes_on_as_it_was() -> None:
         learner, _ = trained(seed, 5)
         restored = pickle.loads(pickle.dumps(learner))
         assert moves_of(restored.machine) == moves_of(learner.machine)
-        with the_reference():
+        with without_kernel("teaching"):
             other = pickle.loads(pickle.dumps(learner))
         assert trained(seed + 1, 4, learner)[1] == trained(seed + 1, 4, restored)[1] == trained(seed + 1, 4, other)[1]
 
@@ -328,7 +321,7 @@ def test_none_is_bad_where_a_judging_teacher_refuses_it() -> None:
         return teach(school.start, good, clean=20, max_episodes=200, accepts=lambda history, action: action == good(history))
     result = taught()
     assert result.passed and set(result.machine.outputs) >= {None, "go"}
-    with the_reference():
+    with without_kernel("teaching"):
         assert moves_of(taught().machine) == moves_of(result.machine)
 
 
