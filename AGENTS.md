@@ -53,14 +53,23 @@ The core is everything under `src/nca/`, including its native kernels. It must w
 
 ## Native computation
 
-The runtime must be usable directly from Elisa without CPython. Elisa owns
-agent algorithms, persistent state and recurring control flow, including
-expert dispatch. Reuse public native Elisa Learn interfaces for shared
-learning algorithms. Keep experts independently installable. Lean specifies
-semantics and proves invariants. Document which guarantees extend to the
-implementation and which depend on assumptions or differential tests.
-Python provides the public API, configuration, package discovery, experiments,
-visualization, debugging and lightweight orchestration.
+Everything is native Elisa, and the runtime must be usable directly from
+Elisa without CPython. Elisa owns agent algorithms, persistent state and all
+control flow, including expert dispatch. It also owns what runs once or
+seldom: configuration, package discovery and installation, command line tools,
+inspection, visualization and reading old files. That something runs rarely is
+no reason to write it in Python. Reuse public native Elisa Learn interfaces for
+shared learning algorithms. Keep experts independently installable. Lean
+specifies semantics and proves invariants. Document which guarantees extend to
+the implementation and which depend on assumptions or differential tests.
+
+Python only calls this through the public API and its bindings. A binding may
+check and convert arguments, call, build the result, hold a handle and pass on
+a function that the caller wrote. It holds no algorithm, no loop over the work
+and no state of its own. Without the native code it says what to build and
+computes nothing itself. Python under `src` that does more is unfinished work:
+replace it, and do not add to it. Tests and experiments may be Python programs
+that use the API. Reference implementations in Python belong to the tests.
 
 Python must consume at most 1% of agent CPU time **in each** representative
 sustained workload. Check reasoning, inference, routing, expert execution,
@@ -73,15 +82,15 @@ synchronization, I/O waits and external processes separately.
 
 Provide reproducible regression checks. Report throughput, latency, memory,
 allocations and language crossings alongside CPU shares. Verify which backend
-actually ran. Missing native capabilities and Python fallback must be visible
-and cannot pass a native gate. Native libraries may supply primitives. Do not
-transfer algorithms to Python library calls, pad native work or exclude
-expensive paths to meet the budget.
+actually ran. Missing native capabilities must be visible and cannot pass a
+native gate, and Python is no fallback. Native libraries may supply
+primitives. Do not transfer algorithms to Python library calls, pad native
+work or exclude expensive paths to meet the budget.
 
-Interactive single steps dominated by crossing overhead, debugging, inspection,
-visualization, configuration, installation, explicit research prototypes and
-independent verification references are exempt. Provide an efficient native
-form for every recurring operation and use it in sustained workloads.
+Exempt from this budget, though not from being native, are interactive single
+steps dominated by crossing overhead, debugging, inspection, visualization,
+configuration and installation. Provide an efficient native form for every
+recurring operation and use it in sustained workloads.
 
 ## Elisa code
 
