@@ -12,7 +12,7 @@ that its types fit, for example with `RouteKernel`. The table checks the number 
 """
 include "./dispatching.elisa"
 include "./kept_cases.elisa"
-include "./internal_routes.elisa"
+include "./internal/routes.elisa"
 
 struct RouteNumber:
     number: i64
