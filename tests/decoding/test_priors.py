@@ -4,20 +4,24 @@ import math
 import pickle
 import resource
 import sys
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
+from stand_in import use_reference
+from reference import formats
+from reference import priors as weighted
 
 from nca import decoding, native, priors
 from nca.decoding import decode, parse
+
+KERNEL: Any = native.load("decoding")
 
 
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_supports_general_integer_arities(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = (0, 1, 3)
     prior = priors.ArityPrior(alphabet, np.zeros((1, 3), dtype=np.int64),
                               np.zeros((1, 3)), np.zeros(1))
@@ -38,7 +42,7 @@ def test_prior_supports_general_integer_arities(reference: bool, monkeypatch: py
 def test_prior_supports_arities_beyond_native_integer_range(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     big = 10**100
     alphabet = (0, 1, big)
     prior = priors.ArityPrior(alphabet, np.zeros((1, 3), dtype=np.int64),
@@ -62,7 +66,7 @@ def test_prior_supports_arities_beyond_native_integer_range(
 def test_sequence_weight_does_not_wrap_unsigned_unknown_symbols(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     selected = np.array([2**64 - 1], dtype=np.uint64)
     assert priors.sequence_log_weight(np.zeros((1, 2)), (-1, 0), selected) == -np.inf
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
@@ -73,7 +77,7 @@ def test_sequence_weight_does_not_wrap_unsigned_unknown_symbols(
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_distinguishes_large_labels(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     big = 10**100
     alphabet = (big, big + 1)
     prior = priors.ArityPrior(alphabet, np.zeros((1, 2), dtype=np.int64),
@@ -87,7 +91,7 @@ def test_prior_distinguishes_large_labels(reference: bool, monkeypatch: pytest.M
 def test_large_label_prior_matches_explicit_relabelling(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(260)
     big = 10**100
     alphabet = (big, 0, big + 1)
@@ -111,7 +115,7 @@ def test_large_label_prior_matches_explicit_relabelling(
 def test_general_arity_prefix_prior_matches_format_decoder(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = (0, 1, 3)
     m = 7
     transitions = np.full((m + 2, len(alphabet)), -1, dtype=np.int64)
@@ -124,7 +128,7 @@ def test_general_arity_prefix_prior_matches_format_decoder(
     final[0] = 0.0
     prior = priors.ArityPrior(alphabet, transitions, np.zeros_like(transitions), final, 1)
     rows = np.log(np.random.default_rng(259).dirichlet(np.ones(3), size=m))
-    actual, expected = prior.decode(rows), decoding.decode_reference(rows, alphabet)
+    actual, expected = prior.decode(rows), formats.decode(rows, alphabet)
     assert actual is not None and expected is not None
     assert actual.log_z == pytest.approx(expected.log_z, abs=1e-12)
     np.testing.assert_allclose(actual.marginals, expected.marginals, atol=1e-12)
@@ -137,8 +141,7 @@ def test_general_arity_prefix_prior_matches_format_decoder(
 def test_prior_and_format_risks_reject_noninteger_selection(
         reference: bool, selected: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.log(np.full((2, 3), 1 / 3))
     prior = priors.ArityPrior((0, 1, 3), np.zeros((1, 3), dtype=np.int64),
                               np.zeros((1, 3)), np.zeros(1))
@@ -192,7 +195,7 @@ def test_native_alphabet_buffer_is_shared_without_becoming_writeable() -> None:
 def test_decoded_risk_preserves_tiny_probabilities_and_rejects_nan(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     assert priors.risk_from_log_weight(-1e-18, 0.0) == pytest.approx(1e-18, rel=1e-15)
     assert priors.risk_from_log_weight(-np.inf, 0.0) == 1.0
     with pytest.raises(ValueError, match="sequence risk"):
@@ -210,7 +213,7 @@ def test_decoded_risk_preserves_tiny_probabilities_and_rejects_nan(
 def test_prior_normalizer_preserves_tiny_alternative_probability(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.zeros(1))
     rows = np.array([[0.0, -40.0]])
     decoded = prior.decode(rows)
@@ -224,7 +227,7 @@ def test_prior_normalizer_preserves_tiny_alternative_probability(
 def test_prior_partition_matches_exhaustive_paths(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(42)
     alphabet = (0, 1, 2)
     for _ in range(100):
@@ -252,7 +255,7 @@ def test_prior_partition_matches_exhaustive_paths(
 @pytest.mark.parametrize("order", ["indexed", "reversed", "sorted_gapped"])
 def test_prior_partition_wide_alphabet_selected_path(reference: bool, order: str, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     width, length = 32, 20
     alphabet = tuple(range(width))
     if order == "reversed":
@@ -273,7 +276,7 @@ def test_prior_partition_wide_alphabet_selected_path(reference: bool, order: str
 
 
 def test_native_symbol_membership_preserves_arbitrary_integer_values() -> None:
-    native = getattr(priors._NATIVE, "symbols_in_alphabet", None)
+    native = getattr(KERNEL, "symbols_in_alphabet", None)
     if native is None:
         pytest.skip("native symbol membership is not built")
     rng = np.random.default_rng(827)
@@ -290,7 +293,7 @@ def test_native_symbol_membership_preserves_arbitrary_integer_values() -> None:
 
 
 def test_native_symbol_membership_sorted_boundaries_and_duplicates() -> None:
-    native = getattr(priors._NATIVE, "symbols_in_alphabet", None)
+    native = getattr(KERNEL, "symbols_in_alphabet", None)
     if native is None:
         pytest.skip("native symbol membership is not built")
     minimum, maximum = np.iinfo(np.int64).min, np.iinfo(np.int64).max
@@ -304,16 +307,11 @@ def test_native_symbol_membership_sorted_boundaries_and_duplicates() -> None:
 
 
 @pytest.mark.parametrize("selected", [(0, 2**64, 1), (0, 2**64 + 1, 1), ()])
-def test_prior_partition_membership_matches_legacy_fallback(selected: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    native = priors._NATIVE
-    if getattr(native, "symbols_in_alphabet", None) is None:
-        pytest.skip("native symbol membership is not built")
-    prior = priors.ArityPrior((0, 1, 2**64), np.zeros((1, 3), dtype=np.int64),
-                              np.zeros((1, 3)), np.zeros(1))
+def test_prior_partition_membership_matches_the_reference(selected: Any) -> None:
+    tables = (0, 1, 2**64), np.zeros((1, 3), dtype=np.int64), np.zeros((1, 3)), np.zeros(1)
     rows = np.zeros((len(selected), 3))
-    actual = prior.partition(rows, selected)
-    monkeypatch.setattr(native, "symbols_in_alphabet", None)
-    expected = prior.partition(rows, selected)
+    actual = priors.ArityPrior(*tables).partition(rows, selected)
+    expected = weighted.ArityPrior(*tables).partition(rows, selected)
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
 
@@ -323,7 +321,7 @@ def test_prior_partition_membership_matches_legacy_fallback(selected: Any, monke
 def test_prior_risk_preserves_tiny_alternative_mass(
         reference: bool, rows: np.ndarray, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.zeros(1))
     decoded = prior.decode(rows)
     assert decoded is not None
@@ -335,7 +333,7 @@ def test_prior_risk_recovers_lost_log_weight_addition(reference: bool, monkeypat
     import nca.partition as incremental
 
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     transitions = np.array([[1, 2], [1, -1], [-1, 2]])
     prior = priors.ArityPrior((0, 1), transitions, np.zeros((3, 2)),
                               np.array([-np.inf, 0.0, 0.0]))
@@ -354,7 +352,7 @@ def test_prior_risk_recovers_partly_rounded_log_sum(reference: bool, monkeypatch
     import nca.partition as incremental
 
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1, 2), np.zeros((1, 3), dtype=np.int64),
                               np.zeros((1, 3)), np.zeros(1))
     rows = np.full((1, 3), float(2**52))
@@ -371,7 +369,7 @@ def test_prior_risk_recovers_lost_unequal_alternative_mass(reference: bool, monk
     import nca.partition as incremental
 
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1, 2), np.zeros((1, 3), dtype=np.int64),
                               np.zeros((1, 3)), np.zeros(1))
     large = float(2**54)
@@ -387,7 +385,7 @@ def test_prior_risk_recovers_lost_unequal_alternative_mass(reference: bool, monk
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_risk_recovers_lost_equal_alternative_mass(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.zeros(1))
     rows = np.full((4, 2), 1e307)
     # All 16 sequences have equal weight, so the true risk is 15/16.
@@ -404,7 +402,7 @@ def test_prior_risk_recovers_lost_equal_alternative_mass(reference: bool, monkey
 ])
 def test_prior_risk_cancels_unrepresentable_common_offsets(reference: bool, edge: float, final: float, offsets: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]),
                               np.full((1, 2), edge), np.array([final]))
     rows = np.repeat(np.array(offsets)[:, None], 2, axis=1)
@@ -416,7 +414,7 @@ def test_prior_risk_cancels_unrepresentable_common_offsets(reference: bool, edge
 @pytest.mark.parametrize("reference", [False, True])
 def test_evidence_cancels_unrepresentable_prior_offset(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     transitions = np.array([[0, -1]])
     ordinary = priors.ArityPrior((0, 1), transitions, np.zeros((1, 2)), np.zeros(1))
     shifted = priors.ArityPrior((0, 1), transitions, np.array([[1e308, 0.0]]),
@@ -436,7 +434,7 @@ def test_evidence_cancels_unrepresentable_prior_offset(reference: bool, monkeypa
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_risk_preserves_error_when_centering_is_unsafe(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1, 2), np.zeros((1, 3), dtype=np.int64),
                               np.zeros((1, 3)), np.zeros(1))
     rows = np.array([[1e308, 1e308, -1e308], [1.0, 0.0, -np.inf]])
@@ -447,7 +445,7 @@ def test_prior_risk_preserves_error_when_centering_is_unsafe(reference: bool, mo
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_risk_centered_retry_matches_small_weights(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(874)
     for _ in range(30):
         transitions = rng.integers(-1, 3, size=(3, 2))
@@ -462,7 +460,7 @@ def test_prior_risk_centered_retry_matches_small_weights(reference: bool, monkey
 @pytest.mark.parametrize("reference", [False, True])
 def test_weighted_prior_retry_restores_edge_and_final_scale(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                               np.full((1, 2), 1e306), np.array([1e306]))
     rows = np.full((2, 2), 1e306)
@@ -476,7 +474,7 @@ def test_weighted_prior_retry_restores_edge_and_final_scale(reference: bool, mon
 @pytest.mark.parametrize("reference", [False, True])
 def test_weighted_prior_centered_retry_matches_enumeration(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(913)
     candidates = list(itertools.product((0, 1), repeat=4))
     for _ in range(30):
@@ -503,7 +501,7 @@ def test_weighted_prior_centered_retry_matches_enumeration(reference: bool, monk
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_risk_centers_weighted_prior(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                               np.array([[0.1, -0.2]]), np.zeros(1))
     assert prior.sequence_risk(np.full((1, 2), float(2**52)), (0,)) == pytest.approx(
@@ -513,7 +511,7 @@ def test_prior_risk_centers_weighted_prior(reference: bool, monkeypatch: pytest.
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_risk_preserves_error_for_unsafe_edge_shift(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                               np.array([[1e308, -1e308]]), np.zeros(1))
     with pytest.raises(ValueError, match="partition.*precision"):
@@ -523,7 +521,7 @@ def test_prior_risk_preserves_error_for_unsafe_edge_shift(reference: bool, monke
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_risk_preserves_error_for_unsafe_final_shift(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 1], [0, 1]]), np.zeros((2, 2)),
                               np.array([1e308, -1e308]))
     with pytest.raises(ValueError, match="partition.*precision"):
@@ -534,7 +532,7 @@ def test_prior_risk_preserves_error_for_unsafe_final_shift(reference: bool, monk
 def test_prior_partition_handles_missing_paths_and_overflow(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0,), np.array([[0]]), np.zeros((1, 1)), np.zeros(1))
     rows = np.zeros((1, 1))
     assert prior.partition(rows, (1,)) == (-np.inf, 0.0)
@@ -949,7 +947,7 @@ def test_restored_prior_preserves_immutable_arrays(restore: Any) -> None:
 @pytest.mark.parametrize("reference", [False, True])
 def test_sequence_log_weight_detects_loss_but_preserves_zero_mass(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     with pytest.raises(ValueError, match="sequence log weight.*precision"):
         priors.sequence_log_weight(np.array([[float(2**54)], [1.0]]), (0,), (0, 0))
     with pytest.raises(ValueError, match="sequence log weight.*finite"):
@@ -963,7 +961,7 @@ def test_sequence_log_weight_detects_loss_but_preserves_zero_mass(reference: boo
 @pytest.mark.parametrize("reference", [False, True])
 def test_decoded_combines_weights_safely(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
 
     def decoded(edge: Any, length: Any=1) -> Any:
         prior = priors.ArityPrior((0,), np.array([[0]]), np.array([[edge]]), np.zeros(1))
@@ -987,7 +985,7 @@ def test_decoded_combines_weights_safely(reference: bool, monkeypatch: pytest.Mo
 def test_sequence_log_weight_rejects_invalid_inputs_even_on_zero_paths(
         reference: bool, invalid: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]),
                               np.full((1, 2), -np.inf), np.zeros(1))
     decoded = priors.Decoded((0, 0), 0.0, np.full((2, 2), 0.5), prior)
@@ -1000,11 +998,8 @@ def test_sequence_log_weight_rejects_invalid_inputs_even_on_zero_paths(
             decoded.log_weight(rows, (0, 1), selected)
 
 
-@pytest.mark.parametrize("reference", [False, True])
 @pytest.mark.parametrize("dtype", [np.int32, np.int64, np.uint64, object])
-def test_native_format_symbols_preserves_inputs_and_large_integers(reference: bool, dtype: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+def test_native_format_symbols_preserves_inputs_and_large_integers(dtype: Any) -> None:
     values = np.arange(64, dtype=dtype)
     if dtype in (np.int32, np.int64):
         values[0] = -5
@@ -1026,7 +1021,7 @@ def test_native_format_symbols_preserves_inputs_and_large_integers(reference: bo
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_log_weight_supports_dense_and_reordered_alphabets(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     transitions = np.array([[0, 0, 0]])
     weights = np.array([[1.0, 2.0, 3.0]])
     for alphabet, selected, expected in (((0, 1, 2), (2, 0), 4.0),
@@ -1041,7 +1036,7 @@ def test_prior_log_weight_supports_dense_and_reordered_alphabets(reference: bool
 @pytest.mark.parametrize("reverse", [False, True])
 def test_prior_log_weight_wide_gapped_alphabet(reference: bool, reverse: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = tuple(1000 + k * 100 for k in range(32))
     if reverse:
         alphabet = alphabet[::-1]
@@ -1056,7 +1051,7 @@ def test_prior_log_weight_wide_gapped_alphabet(reference: bool, reverse: bool, m
 
 
 def test_native_prior_log_weight_sorted_duplicates_use_first_column() -> None:
-    native = getattr(priors._NATIVE, "prior_log_weight", None)
+    native = getattr(KERNEL, "prior_log_weight", None)
     if native is None:
         pytest.skip("native prior path scorer is not built")
     alphabet = np.array([*range(16), 15, 100], dtype=np.int64)
@@ -1069,7 +1064,7 @@ def test_native_prior_log_weight_sorted_duplicates_use_first_column() -> None:
 @pytest.mark.parametrize("reference", [False, True])
 def test_sequence_log_weight_symbol_lookup_preserves_general_alphabets(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rows = np.array([[2.0, 3.0, 4.0], [5.0, 6.0, 7.0]])
     assert priors.sequence_log_weight(rows, (0, 1, 2), (2, 1)) == 10.0
     assert priors.sequence_log_weight(rows, (2, 0, 2), (2, 0)) == 8.0
@@ -1081,7 +1076,7 @@ def test_sequence_log_weight_symbol_lookup_preserves_general_alphabets(reference
 @pytest.mark.parametrize("large", [False, True])
 def test_sequence_log_weight_wide_alphabet_preserves_arbitrary_symbols(reference: bool, large: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     extra = 2**64 + 1 if large else 2**62
     alphabet = tuple(range(31, -1, -1)) + (-7, 2**63 - 1, extra, 2, -7)
     selected = (2, -7, 2**63 - 1, extra, 31, 0)
@@ -1094,7 +1089,7 @@ def test_sequence_log_weight_wide_alphabet_preserves_arbitrary_symbols(reference
 @pytest.mark.parametrize("reference", [False, True])
 def test_sequence_log_weight_sorted_alphabet_uses_first_duplicate(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     minimum, maximum = np.iinfo(np.int64).min, np.iinfo(np.int64).max
     alphabet = (minimum, *range(-10, 10), 9, maximum)
     selected = (minimum, -10, 0, 9, maximum) * 5
@@ -1108,7 +1103,7 @@ def test_sequence_log_weight_sorted_alphabet_uses_first_duplicate(reference: boo
 @pytest.mark.parametrize("outside", [2**63, 2**64 - 1])
 def test_mixed_signed_and_large_symbols_do_not_alias(reference: bool, outside: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = (-1, 2**63 - 1)
     selected = (-1, 2**63 - 1, outside)
     rows = np.zeros((3, 2))
@@ -1119,8 +1114,7 @@ def test_mixed_signed_and_large_symbols_do_not_alias(reference: bool, outside: A
 @pytest.mark.parametrize("reference", [False, True])
 def test_sequence_log_weight(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(31)
     alphabet = (7, 2, 9)
     rows = np.log(rng.dirichlet(np.ones(3), size=575))
@@ -1140,7 +1134,7 @@ def test_sequence_log_weight(reference: bool, monkeypatch: pytest.MonkeyPatch) -
                                          ([np.inf, 0.0], False)])
 def test_decoded_checks_marginal_rows(reference: bool, row: Any, valid: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     if valid:
         priors.Decoded((0,), 0.0, np.array([row]))
     else:
@@ -1149,9 +1143,9 @@ def test_decoded_checks_marginal_rows(reference: bool, row: Any, valid: bool, mo
 
 
 def test_native_posterior_validation(monkeypatch: pytest.MonkeyPatch) -> None:
-    if priors._NATIVE is None:
+    if KERNEL is None:
         pytest.skip("requires the native decoder")
-    check = priors._NATIVE.posterior_rows_valid
+    check = KERNEL.posterior_rows_valid
     assert not check(np.ones(3), 2)
     assert not check(np.ones(1), 0)
     assert not check(np.ones(1), -1)
@@ -1173,7 +1167,7 @@ def test_native_posterior_validation(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("reference", [False, True])
 def test_decoded_checks_marginal_shape(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.zeros(1))
     for arities, marginals, chosen_prior in (
             ((0,), np.array([0.5, 0.5]), None),
@@ -1188,7 +1182,7 @@ def test_decoded_checks_marginal_shape(reference: bool, monkeypatch: pytest.Monk
 @pytest.mark.parametrize("reference", [False, True])
 def test_unit_prior_decode_recovers_marginals_from_precision_loss(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.zeros(1))
     rows = np.full((4, 2), 1e307)
     result = prior.decode(rows)
@@ -1200,7 +1194,7 @@ def test_unit_prior_decode_recovers_marginals_from_precision_loss(reference: boo
 @pytest.mark.parametrize("reference", [False, True])
 def test_weighted_prior_decode_recovers_precision(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                               np.array([[0.1, -0.2]]), np.zeros(1))
     rows = np.full((1, 2), float(2**52))
@@ -1214,7 +1208,7 @@ def test_weighted_prior_decode_recovers_precision(reference: bool, monkeypatch: 
 @pytest.mark.parametrize("reference", [False, True])
 def test_weighted_prior_decode_recovers_normalized_but_inaccurate_marginals(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     weights = np.array([[2.5583011308519303, 0.7653156869269757, 1.1481474912947576]])
     prior = priors.ArityPrior((0, 1, 2), np.zeros((1, 3), dtype=np.int64), weights, np.zeros(1))
     shifted = prior.decode(np.full((1, 3), float(2**40)))
@@ -1228,7 +1222,7 @@ def test_weighted_prior_decode_recovers_normalized_but_inaccurate_marginals(refe
 def test_prior_decode_rejects_unnormalized_marginals_from_precision_loss(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.zeros(1))
     rows = np.array([[1e292, -1e308], [0.0, 0.0], [1e308, 1e308], [0.0, 0.0]])
     with pytest.raises(ValueError, match="marginals are not normalized|loses precision|decoding unavailable"):
@@ -1239,8 +1233,7 @@ def test_prior_decode_rejects_unnormalized_marginals_from_precision_loss(
 def test_weighted_prior_decode_matches_exhaustive_sequences(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(53)
     alphabet = (2, 0, 1)
     transitions = rng.integers(-1, 4, size=(4, 3))
@@ -1283,8 +1276,7 @@ def test_weighted_prior_decode_matches_exhaustive_sequences(
 def test_weighted_prior_empty_support_and_validation(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0,), np.array([[0]]), np.zeros((1, 1)), np.array([-np.inf]))
     assert prior.decode(np.zeros((3, 1))) is None
     assert prior.decode(np.empty((0, 1))) is None
@@ -1305,7 +1297,7 @@ def test_weighted_prior_empty_support_and_validation(
 def test_weighted_prior_empty_sequence(
         reference: bool, final: float, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.array([final]))
     rows = np.empty((0, 2))
     assert prior.log_weight(()) == final
@@ -1320,7 +1312,7 @@ def test_weighted_prior_empty_sequence(
 
 
 def test_native_empty_sequence_uses_start_final_weight() -> None:
-    native = priors._NATIVE
+    native = KERNEL
     if native is None:
         pytest.skip("native prior decoder is not built")
     args = (np.empty(0, dtype=np.float64), np.array([0], dtype=np.int64),
@@ -1332,8 +1324,7 @@ def test_native_empty_sequence_uses_start_final_weight() -> None:
 def test_counter_prior_matches_format_decoder(reference: bool,
                                               monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(59)
     alphabet = (2, 0, 1)
     for size in (1, 3, 9, 35):
@@ -1385,8 +1376,7 @@ def test_complete_prior_accepts_exactly_complete_shapes() -> None:
 def test_complete_prior_posterior_matches_enumerated_shapes(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(67)
     for depth in range(4):
         shapes = complete_shapes(depth)
@@ -1409,8 +1399,7 @@ def test_complete_prior_posterior_matches_enumerated_shapes(
 def test_unreachable_prior_states_do_not_change_posteriors(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     transitions = np.array([[0, 1, -1], [1, -1, 0]])
     base = priors.ArityPrior((0, 1, 2), transitions, np.zeros((2, 3)),
                               np.array([0.0, -np.inf]))
@@ -1453,7 +1442,7 @@ def test_prior_decoder_handles_gaps_and_moving_state_envelopes() -> None:
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_log_weight_detects_loss_but_preserves_zero_mass(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1, 2), np.array([[0, 0, -1]]),
                               np.array([[float(2**54), 1.0, 0.0]]), np.zeros(1))
     with pytest.raises(ValueError, match="prior log weight.*precision"):
@@ -1473,21 +1462,13 @@ def test_prior_log_weight_detects_loss_but_preserves_zero_mass(reference: bool, 
     assert zero_final.log_weight((0, 0, 1)) == -np.inf
 
 
-def test_native_prior_log_weight_matches_reference_for_all_short_sequences(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(priors._NATIVE, "prior_log_weight", None) is None:
-        pytest.skip("native prior scoring kernel is not built")
-    native = decoding._NATIVE
-    prior = priors.ArityPrior((2, 0, 1), np.array([[1, 0, -1], [0, -1, 1]]),
-        np.array([[0.3, -0.7, 0.0], [-np.inf, 0.8, 1.2]]), np.array([-0.2, -np.inf]))
+def test_native_prior_log_weight_matches_reference_for_all_short_sequences() -> None:
+    tables = ((2, 0, 1), np.array([[1, 0, -1], [0, -1, 1]]),
+              np.array([[0.3, -0.7, 0.0], [-np.inf, 0.8, 1.2]]), np.array([-0.2, -np.inf]))
+    prior, reference = priors.ArityPrior(*tables), weighted.ArityPrior(*tables)
     for size in range(6):
         for selected in itertools.product((-1, 0, 1, 2, 3), repeat=size):
-            monkeypatch.setattr(priors, "_NATIVE", None)
-            monkeypatch.setattr(decoding, "_NATIVE", None)
-            expected = prior.log_weight(selected)
-            monkeypatch.setattr(priors, "_NATIVE", native)
-            monkeypatch.setattr(decoding, "_NATIVE", native)
-            assert prior.log_weight(selected) == expected
+            assert prior.log_weight(selected) == reference.log_weight(selected)
     # Empty input retains the initial state's final weight; source arrays are read-only.
     assert prior.log_weight(()) == -0.2
 
@@ -1517,8 +1498,7 @@ def test_height_prior_accepts_exactly_bounded_shapes() -> None:
 def test_height_prior_posterior_matches_enumerated_shapes(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(89)
     prior = priors.height_prior(2)
     shapes = bounded_shapes(2)
@@ -1537,7 +1517,7 @@ def test_height_prior_posterior_matches_enumerated_shapes(
 @pytest.mark.parametrize("location", ["edge", "final"])
 def test_prior_best_recovers_lost_weight_preference(reference: bool, location: str, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     if location == "edge":
         prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                                   np.array([[-0.2, 0.1]]), np.zeros(1))
@@ -1550,7 +1530,7 @@ def test_prior_best_recovers_lost_weight_preference(reference: bool, location: s
 
 
 def test_native_prior_best_reports_unrecoverable_precision_loss() -> None:
-    if getattr(priors._NATIVE, "prior_best", None) is None:
+    if getattr(KERNEL, "prior_best", None) is None:
         pytest.skip("native prior maximum is not built")
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                               np.array([[1e308, -1e308]]), np.zeros(1))
@@ -1562,8 +1542,7 @@ def test_native_prior_best_reports_unrecoverable_precision_loss() -> None:
 def test_prior_best_matches_full_decoder_ties_and_zero_support(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
-        monkeypatch.setattr(decoding, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((2, 0, 1), np.array([[0, 1, -1], [1, 0, 2], [2, 2, 1]]),
                                 np.zeros((3, 3)), np.zeros(3))
     for size in (1, 2, 5, 31):
@@ -1579,7 +1558,7 @@ def test_prior_best_matches_full_decoder_ties_and_zero_support(
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_decode_preserves_sparse_wide_marginals_and_ties(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     width = 64
     prior = priors.ArityPrior(tuple(range(width)), np.zeros((1, width), dtype=np.int64),
                               np.zeros((1, width)), np.zeros(1))
@@ -1604,7 +1583,7 @@ def test_prior_decode_preserves_sparse_wide_marginals_and_ties(reference: bool, 
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_best_preserves_sparse_wide_ties(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     alphabet = tuple(reversed(range(64)))
     prior = priors.ArityPrior(alphabet, np.zeros((1, 64), dtype=np.int64),
                               np.zeros((1, 64)), np.zeros(1))
@@ -1621,7 +1600,7 @@ def test_prior_best_preserves_sparse_wide_ties(reference: bool, monkeypatch: pyt
 
 def test_native_prior_best_does_not_compute_unused_posteriors(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(priors._NATIVE, "prior_best", None) is None:
+    if getattr(KERNEL, "prior_best", None) is None:
         pytest.skip("native prior maximum is not built")
 
     def no_decode(*args: Any) -> Any:
@@ -1653,7 +1632,7 @@ def test_normalizer_matches_full_decoder_for_sparse_weighted_automata() -> None:
 @pytest.mark.parametrize("reference", [False, True])
 def test_normalizer_handles_changing_sparse_symbol_support(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(914)
     states, width = 7, 12
     prior = priors.ArityPrior(tuple(range(width)), rng.integers(-1, states, size=(states, width)),
@@ -1671,7 +1650,7 @@ def test_normalizer_handles_changing_sparse_symbol_support(reference: bool, monk
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_partition_handles_sparse_wide_symbol_rows(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     width = 64
     prior = priors.ArityPrior(tuple(range(width)), np.zeros((1, width), dtype=np.int64),
                               np.zeros((1, width)), np.zeros(1))
@@ -1688,7 +1667,7 @@ def test_prior_partition_handles_sparse_wide_symbol_rows(reference: bool, monkey
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_partition_stops_only_when_both_parts_are_absent(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]), np.zeros((1, 2)), np.zeros(1))
     rows = np.array([[0.0, -np.inf], [0.0, 0.0], [0.0, 0.0]])
     chosen, other = prior.partition(rows, (0, 0, 0))
@@ -1704,7 +1683,7 @@ def test_prior_partition_stops_only_when_both_parts_are_absent(reference: bool, 
 @pytest.mark.parametrize("reference", [False, True])
 def test_normalizer_stops_after_empty_support_without_hiding_earlier_failure(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, -1]]),
                               np.array([[1e308, 0.0]]), np.zeros(1))
     empty_row = np.array([[-np.inf, -np.inf], [1e308, 0.0]])
@@ -1720,7 +1699,7 @@ def test_normalizer_stops_after_empty_support_without_hiding_earlier_failure(ref
 def test_normalizer_rejects_finite_negative_overflow(
         reference: bool, location: str, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     weight = -1e308 if location in ("edge", "sequence") else 0.0
     final = -1e308 if location == "final" else 0.0
     rows = np.full((2 if location == "sequence" else 1, 1),
@@ -1737,20 +1716,11 @@ def test_normalizer_rejects_finite_negative_overflow(
         assert operation(np.full_like(rows, -np.inf)) is None
 
 
-def test_older_native_decoder_without_normalizer_can_return_no_result(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(priors, "_NATIVE", SimpleNamespace(
-        prior_best=lambda *args: [], decode_prior=lambda *args: None))
-    prior = priors.ArityPrior((0,), np.array([[0]]), np.zeros((1, 1)), np.zeros(1))
-    rows = np.full((1, 1), -np.inf)
-    assert prior.best(rows) is None and prior.decode(rows) is None
-
-
 @pytest.mark.parametrize("reference", [False, True])
 def test_prior_decoders_reject_overflow_even_when_other_paths_exist(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]),
                               np.array([[1e308, 0.0]]), np.zeros(1))
     for operation in (prior.best, prior.decode):
@@ -1762,7 +1732,7 @@ def test_prior_decoders_reject_overflow_even_when_other_paths_exist(
 def test_prior_decoder_rejects_overflowing_backward_sums(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0,), np.array([[1], [2], [2]]),
                               np.array([[-1e308], [1e308], [1e308]]), np.zeros(3))
     rows = np.zeros((3, 1))
@@ -1802,7 +1772,7 @@ def test_prior_passes_reuse_shrinking_and_gapped_state_ranges() -> None:
 
 def test_prior_partition_handles_shrinking_gapped_envelopes(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(priors._NATIVE, "prior_partition", None) is None:
+    if getattr(KERNEL, "prior_partition", None) is None:
         pytest.skip("native partition is not built")
     transitions = np.full((257, 3), -1, dtype=np.int64)
     transitions[128] = [1, 255, 128]
@@ -1815,7 +1785,7 @@ def test_prior_partition_handles_shrinking_gapped_envelopes(
     rows = np.log(np.random.default_rng(73).dirichlet(np.ones(3), size=17))
     selected = (2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0)
     actual = [prior.partition(rows[:n], selected[:n]) for n in range(18)]
-    monkeypatch.setattr(priors, "_NATIVE", None)
+    use_reference(monkeypatch, globals())
     expected = [prior.partition(rows[:n], selected[:n]) for n in range(18)]
     np.testing.assert_allclose(actual, expected, atol=1e-12)
 
@@ -1824,7 +1794,7 @@ def test_prior_partition_handles_shrinking_gapped_envelopes(
 def test_symbol_tilts_preserve_support_and_weighted_decoding(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(1705)
     prior = priors.ArityPrior((2, 0, 1), np.array([[1, 0, -1], [0, 1, 2], [2, 0, 1]]),
                               np.array([[0., -1, 0], [1, 0, -np.inf], [-1, 1, 0]]),
@@ -1864,31 +1834,30 @@ def test_symbol_tilt_validation_and_identity() -> None:
 
 
 def test_native_tilt_distinguishes_overflow_from_rounding_loss() -> None:
-    native = getattr(priors._NATIVE, "tilt_weights_checked", None)
-    if native is None:
-        pytest.skip("native tilt constructor is not built")
     output = np.zeros(1)
-    assert native(np.array([1e308]), np.array([1e308]), output) == 1
-    assert native(np.array([1e16]), np.array([1.0]), output) == 2
-    assert native(np.array([1e16]), np.array([-1e16]), output) == 0
+    with pytest.raises(KERNEL.DecodingError) as refused:
+        KERNEL.tilt_weights(np.array([1e308]), np.array([1e308]), output)
+    assert refused.value.variant == "Overflow"
+    with pytest.raises(KERNEL.DecodingError) as refused:
+        KERNEL.tilt_weights(np.array([1e16]), np.array([1.0]), output)
+    assert refused.value.variant == "Partition"
+    KERNEL.tilt_weights(np.array([1e16]), np.array([-1e16]), output)
     assert output[0] == 0.0
-    assert native(np.array([-np.inf]), np.array([1e308]), output) == 0
+    KERNEL.tilt_weights(np.array([-np.inf]), np.array([1e308]), output)
     assert output[0] == -np.inf
 
 
 def test_native_tilt_validation_rejects_invalid_dimensions() -> None:
-    native = getattr(priors._NATIVE, "tilt_weights_checked", None)
-    if native is None:
-        pytest.skip("native tilt constructor is not built")
-    assert native(np.zeros(1), np.empty(0), np.zeros(1)) == 3
-    assert native(np.zeros(3), np.zeros(2), np.zeros(3)) == 3
-    assert native(np.zeros(2), np.zeros(1), np.zeros(1)) == 3
+    for weights, factors, room in ((1, 0, 1), (3, 2, 3), (2, 1, 1)):
+        with pytest.raises(KERNEL.DecodingError) as refused:
+            KERNEL.tilt_weights(np.zeros(weights), np.zeros(factors), np.zeros(room))
+        assert refused.value.variant == "Shape"
 
 
 @pytest.mark.parametrize("reference", [False, True])
 def test_symbol_tilt_rejects_lost_finite_adjustments(reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     prior = priors.ArityPrior((0, 1), np.array([[0, 0]]),
                               np.array([[float(2**54), -np.inf]]), np.zeros(1))
     with pytest.raises(ValueError, match="lose precision"):
@@ -1901,7 +1870,7 @@ def test_symbol_tilt_rejects_lost_finite_adjustments(reference: bool, monkeypatc
 @pytest.mark.parametrize("reverse", [False, True])
 def test_symbol_tilt_prioritizes_overflow_over_precision_loss(reference: bool, reverse: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     weights = [float(2**54), 1e308]
     factors = [1.0, 1e308]
     if reverse:
@@ -1933,7 +1902,7 @@ def test_complete_prior_unary_tilts_cancel_at_fixed_length() -> None:
 
 
 def test_native_prior_passes_accept_unaligned_readonly_weights() -> None:
-    if getattr(priors._NATIVE, "decode_prior", None) is None:
+    if getattr(KERNEL, "decode_prior", None) is None:
         pytest.skip("requires native prior decoding")
     storage = bytearray(1 + 9 * np.dtype(np.float64).itemsize)
     rows = np.ndarray((3, 3), dtype=np.float64, buffer=storage, offset=1)
@@ -1960,7 +1929,7 @@ def test_native_prior_passes_accept_unaligned_readonly_weights() -> None:
 def test_leaf_and_binary_tilts_have_identical_bounded_posteriors(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     if reference:
-        monkeypatch.setattr(priors, "_NATIVE", None)
+        use_reference(monkeypatch, globals())
     rng = np.random.default_rng(2714)
     prior = priors.height_prior(4)
     for size in range(1, 12):

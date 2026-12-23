@@ -9,8 +9,8 @@ from operator import itemgetter
 
 import numpy as np
 
-from nca import decoding as _api
 from nca.decoding.cursors import CertifiedSplit, Split
+from reference import formats as _api
 
 
 class SplitReference(Split):

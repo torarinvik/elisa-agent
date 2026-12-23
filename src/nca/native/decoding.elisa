@@ -70,8 +70,12 @@ export pymodule decoding:
     fn format_partition = Packed::format_partition
     fn prior_log_weight = Packed::prior_log_weight
     fn prior_normalizer = Packed::prior_normalizer
-    fn prior_partition = Packed::prior_partition
-    fn tilt_weights_checked = Packed::tilted
+    fn prior_partition = Whole::partition
+    fn tilt_weights = Automata::tilted_into
+    fn excluded_changes = Whole::excluded
+    fn weight_risk = SequenceRisk::from_log_weight
+    fn partition_risk = SequenceRisk::from_partition
+    fn log_product = partition_log_product
     fn parse_tree = PrefixTerms::binary
     fn parse_tree_generic = PrefixTerms::children
     fn valid_prefix = PrefixTerms::valid

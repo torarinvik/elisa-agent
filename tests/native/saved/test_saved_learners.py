@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import subprocess
+import sys
 import sysconfig
 from pathlib import Path
 
@@ -16,7 +17,8 @@ def built(name: str, output: Path, kind: str) -> Path:
     if not compiler:
         pytest.skip("set ELISA_STAGE1 to build the native test program")
     subprocess.run([compiler, *native.compile_flags(), "-O2", "-emit", kind, "-o", output,
-                    Path(__file__).with_name(f"{name}.elisa")], check=True, timeout=180)
+                    Path(__file__).with_name(f"{name}.elisa")], check=True, timeout=180,
+                   env=dict(os.environ, PYTHON_BIN=sys.executable))
     return output
 
 

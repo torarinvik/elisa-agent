@@ -91,8 +91,8 @@ module LogEvidence:
         # The automaton that weighs evidence as AUTOMATON does. Common weights cancel in a ratio of fixed length, and
         # are taken off where they are large.
         def prepared(base: ReadRows, automaton: Automaton) -> OwnedAutomaton error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            return PriorShapes::owned(automaton) if moderate(automaton, Rows::length(base))
-            _: CentredRows = get Centring::of_rows(base.weights, Rows::width(base)) else return try refused(base, automaton)
+            return PriorShapes::owned(automaton) if moderate(automaton, SequenceRows::length(base))
+            _: CentredRows = get Centring::of_rows(base.weights, SequenceRows::width(base)) else return try refused(base, automaton)
             centred: CentredAutomaton = get AutomatonCentring::of(automaton) else return try refused(base, automaton)
             PriorShapes::owned(AutomatonCentring::view_of(automaton, &centred))
 
@@ -224,7 +224,7 @@ module EvidenceSelections:
             raise DecodingError.Shape if reading.len % state.base.count != 0
             raise DecodingError.Malformed if not LogEvidence::normalized(reading, state.base[:])
             if state.reading.count == reading.len:
-                Rows::copied(reading, state.reading[:])
+                SequenceRows::copied(reading, state.reading[:])
             else:
                 state.reading <- reading.clone()
             state.count += 1
