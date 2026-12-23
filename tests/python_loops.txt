@@ -41,10 +41,10 @@
 13 38 src/nca/learning/apprentice.py
 3 7 src/nca/learning/behaviour_table.py
 16 21 src/nca/learning/correspondence.py
-32 150 src/nca/learning/discovery.py
+24 142 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
 34 91 src/nca/learning/exchange.py
-11 43 src/nca/learning/features.py
+8 41 src/nca/learning/features.py
 8 40 src/nca/learning/gaze.py
 2 9 src/nca/learning/indexed_inquiry.py
 44 128 src/nca/learning/inquiry.py
@@ -64,7 +64,7 @@
 7 18 src/nca/learning/references/subjects.py
 33 185 src/nca/learning/references/takeover.py
 18 142 src/nca/learning/references/witness.py
-18 84 src/nca/learning/regional.py
+15 83 src/nca/learning/regional.py
 1 8 src/nca/learning/relations.py
 26 83 src/nca/learning/relevance.py
 9 84 src/nca/learning/retention/acquisition_objects.py
