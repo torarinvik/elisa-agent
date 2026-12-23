@@ -71,6 +71,16 @@ computes nothing itself. Python under `src` that does more is unfinished work:
 replace it, and do not add to it. Tests and experiments may be Python programs
 that use the API. Reference implementations in Python belong to the tests.
 
+Elisa comes first. Design every interface for Elisa callers, with Elisa's types,
+enums, error unions, views, generics and effects. The C interface wraps it, and
+the Python API is a convenience on top for people who do not use Elisa. What C
+or Python needs never changes the shape of the Elisa code. Code that handles
+Python objects stays in the binding layer; an algorithm asks its caller through
+static effect handlers. Do not copy a habit of Python, such as its random draws,
+its rounding or the equality of `1` and `True`, unless it is right for Elisa
+too. Comparing with an earlier Python version tests a port and does not define
+the result.
+
 Python must consume at most 1% of agent CPU time **in each** representative
 sustained workload. Check reasoning, inference, routing, expert execution,
 planning and search, working and long-term memory, training, representation
