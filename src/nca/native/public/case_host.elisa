@@ -1,0 +1,8 @@
+"""
+What running a plan on many cases asks of a program beside `MessageHost`, which it also handles.
+"""
+include "./message_host.elisa"
+
+effect CaseHost:
+    # Asks an expert about cases of its inputs and writes what came of each. Only experts without effects are asked so.
+    def invoke_all(expert: ExpertNumber, cases: CaseTable, answers: mutable view[Asked]) -> void
