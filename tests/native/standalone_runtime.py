@@ -10,6 +10,9 @@ import pytest
 
 from nca import native
 
+# Stage0's objects hold fixed addresses on Linux, so a program of them is linked as Stage0 links its own.
+STAGE0_PROGRAM = () if sys.platform == "darwin" else ("-no-pie",)
+
 
 def embedded_runtime(directory: Path, level: str) -> Path:
     if level == "-O2":
