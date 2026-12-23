@@ -2838,8 +2838,9 @@ This measurement excludes Python tuple conversion and Python callbacks.
 The standalone planner tests run branching, horizon, adaptive, causal,
 delayed feedback, policy versions, rolling prefixes, goal-model, repair and
 integrated planning programs at `-O0` and `-O2`. Both compilers run those
-that Stage0 can parse. It cannot parse the sources of the causal, the repair
-and the integrated planning programs, which Stage1 alone runs. The causal fixture
+that Stage0 can parse. Stage1 alone runs the causal, repair and integrated
+planning programs, whose sources Stage0 cannot parse, and delayed feedback,
+whose invariants it cannot prove. The causal fixture
 uses `ELISA_LEARN_SOURCES` as an include root. The test rejects missing
 local effect grants.
 For Stage0 programs with an embedded collection runtime, set
