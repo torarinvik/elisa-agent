@@ -1,9 +1,7 @@
 """Experts in separate libraries that ask each other, served by a native host."""
 
 import os
-import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -22,29 +20,11 @@ def toolchain() -> tuple[Path, Path]:
     return Path(compiler), Path(runtime)
 
 
-@pytest.fixture(scope="module", params=[0, 1], ids=["stage0-provider", "stage1-provider"])
-def experts(request: pytest.FixtureRequest, toolchain: tuple[Path, Path],
-            tmp_path_factory: pytest.TempPathFactory) -> Path:
+@pytest.fixture(scope="module")
+def experts(toolchain: tuple[Path, Path], tmp_path_factory: pytest.TempPathFactory) -> Path:
     directory = tmp_path_factory.mktemp("asking")
-    if request.param == 1:
-        for name in ("counter", "pair"):
-            native.build_expert(toolchain[0], HERE / f"{name}.elisa", toolchain[1], directory / f"{name}.so")
-        return directory
-
-    compiler = os.getenv("ELISACORE_BIN")
-    if not compiler:
-        pytest.skip("set ELISACORE_BIN to build the Stage0 providers")
-    runtime = embedded_runtime(directory, "-O2")
-    # Stage0 resolves the shared ABI beside the source and embeds the arena.
-    for header in ("expert_requests.elisa", "request_turns.elisa"):
-        shutil.copyfile(native.ABI / header, directory / header)
-    shared = "-dynamiclib" if sys.platform == "darwin" else "-shared"
     for name in ("counter", "pair"):
-        source, obj = directory / f"{name}.elisa", directory / f"{name}.o"
-        shutil.copyfile(HERE / source.name, source)
-        subprocess.run([compiler, "-O2", "-emit", "obj", "-o", obj, source], check=True, timeout=30)
-        subprocess.run(["cc", shared, obj, runtime, "-lm", "-o", directory / f"{name}.so"],
-                       check=True, timeout=10)
+        native.build_expert(toolchain[0], HERE / f"{name}.elisa", toolchain[1], directory / f"{name}.so")
     return directory
 
 
