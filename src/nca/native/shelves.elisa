@@ -47,11 +47,19 @@ def shelf_register(kept: mutable KeptShelf&, expert: view[u8], reads: view[u8], 
 def shelf_forget(kept: mutable KeptShelf&, expert: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     try (Shelves::forgotten(&kept.state, expert) can Global{Read,Write})
 
-def shelf_ask(kept: mutable KeptShelf&, name: view[u8]) -> Asked error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
-    try (Shelves::asked(&kept.state, name) can Global{Read,Write})
+# What was asked for, whether it is held already, and the numbers to let go for it.
+struct Granted:
+    number: i64
+    held: bool
+    gone: darray[i64]
 
-def shelf_keep(kept: mutable KeptShelf&, name: view[u8]) -> Asked can[Abort.Panic, Memory.Allocate]:
-    Shelves::kept(&kept.state, name)
+def shelf_ask(kept: mutable KeptShelf&, name: view[u8]) -> Granted error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    asked: Asked = try (Shelves::asked(&kept.state, name) can Global{Read,Write})
+    Granted{number: asked.number, held: asked.held, gone: kept.state.gone[:].clone()}
+
+def shelf_keep(kept: mutable KeptShelf&, name: view[u8]) -> Granted can[Abort.Panic, Memory.Allocate]:
+    asked: Asked = Shelves::kept(&kept.state, name)
+    Granted{number: asked.number, held: asked.held, gone: kept.state.gone[:].clone()}
 
 def shelf_release(kept: mutable KeptShelf&, number: i64) -> void can[Abort.Panic, Memory.Allocate]:
     Shelves::released(&kept.state, number)

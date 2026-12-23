@@ -53,12 +53,14 @@ struct Shelf:
     # How many may be held, and how often one was asked for that was not.
     room: i64
     loads: mutable i64
+    # The numbers to let go for what was asked for last. The array is filled again, since the shelf's memory gives
+    # nothing back while the shelf lasts.
+    gone: mutable darray[i64]
 
-# What was asked for, whether it is held already, and the numbers to let go for it.
+# What was asked for, and whether it is held already.
 struct Asked:
     number: i64
     held: bool
-    gone: darray[i64]
 
 struct ShelfNames:
     # Names one after another, and where each ends.
@@ -70,7 +72,7 @@ module Shelves:
         def empty(folder: view[u8], ending: sview, room: i64, logged: bool) -> Shelf can[Abort.Panic, Memory.Allocate]:
             requires room > 0
             path: darray[u8] = inside(folder, "index.log"[:])
-            Shelf{folder: folder.clone(), ending: darray[u8](ending[:]), log: LineLogs::at(path[:]), logged: logged, names: KeyTables::empty(), rows: [], came: 0, held: PageLedgers::empty(), room: room, loads: 0}
+            Shelf{folder: folder.clone(), ending: darray[u8](ending[:]), log: LineLogs::at(path[:]), logged: logged, names: KeyTables::empty(), rows: [], came: 0, held: PageLedgers::empty(), room: room, loads: 0, gone: []}
 
         # Read what others added to the log.
         def refreshed(shelf: mutable Shelf&) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
@@ -291,6 +293,7 @@ module Shelves:
             KeyTables::removed(&shelf.names, expert)
 
         def taken(shelf: mutable Shelf&, number: i64) -> Asked can[Abort.Panic, Memory.Allocate]:
+            shelf.gone.clear()
             held: bool = |shelf|
                 row: i64 = PageLedgers::held_row(&shelf.held, 0, number)
                 if row >= 0:
@@ -299,9 +302,9 @@ module Shelves:
                     _ = PageLedgers::hold(&shelf.held, 0, number, 0)
                     shelf.loads <- shelf.loads + 1
                 row >= 0
-            while PageLedgers::exceeds(&shelf.held, -1, shelf.room) |shelf, gone: mutable darray[i64] = []| -> Asked{number: number, held: held, gone: gone}:
-                gone.push(shelf.held.rows[shelf.held.held.first].address)
-                released(shelf, gone[gone.count - 1])
+            while PageLedgers::exceeds(&shelf.held, -1, shelf.room) |shelf| -> Asked{number: number, held: held}:
+                shelf.gone.push(shelf.held.rows[shelf.held.held.first].address)
+                released(shelf, shelf.gone[shelf.gone.count - 1])
 
         def recorded(shelf: mutable Shelf&, stream: mutable void&, line: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
             try LineLogs::added(&shelf.log, stream, line) else raise ShelfError.File
