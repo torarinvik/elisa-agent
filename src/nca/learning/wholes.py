@@ -14,7 +14,10 @@ from itertools import accumulate
 from random import Random
 from typing import Any, Protocol
 
+import numpy as np
+
 from nca import native
+from nca.learning.inquiry import Inquiry
 
 Parts = Mapping[Hashable, tuple[Hashable, Any]]
 """What is seen of each named part of a situation, with the part's sort."""
@@ -83,6 +86,47 @@ def _level(scores: Sequence[float], rows: int) -> list[int]:
         return kernel.level(scores, rows)
     except kernel.PartError as error:
         raise ValueError("a choice is among candidates, each with as many numbers against it") from error
+
+
+class CodedWhole:
+    """Wholes given as rows of codes whose parts one coded learner serves, each call one step into native code.
+
+    Wholes lie end to end: ``rows`` has a row of readings for each part, ``names`` a number for its name, which no
+    other part of its whole has, and ``ends`` tells after which row each whole ends."""
+
+    def __init__(self, learner: Inquiry, together: int = 1) -> None:
+        learner._expect_codes()
+        self.learner, self.together = learner, together
+
+    def _asked(self, function: str, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, *rest: Any) -> None:
+        kernel = self.learner._kernel
+        if rows.dtype != np.int64 or rows.ndim != 2 or rows.shape[1] != len(self.learner.probes):
+            raise ValueError(f"the parts are int64 rows of {len(self.learner.probes)} readings")
+        try:
+            getattr(kernel, function)(self.learner._learner, np.ascontiguousarray(names, dtype=np.int64),
+                                      np.ascontiguousarray(ends, dtype=np.int64), np.ascontiguousarray(rows).ravel(), *rest)
+        except kernel.PartError as error:
+            raise ValueError("the parts, their codes and names and the ends of the wholes do not fit") from error
+
+    def against(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, actions: Sequence[Hashable]) -> np.ndarray:
+        """For each whole the two numbers of ``Whole.against``, in a row."""
+        numbers = np.fromiter(map(self.learner._numbers.__getitem__, actions), dtype=np.int64, count=len(actions))
+        against = np.zeros((len(numbers), 2))
+        self._asked("wholes_weigh", rows, names, ends, numbers, against.ravel())
+        return against
+
+    def correct(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, action: Hashable) -> None:
+        """``Whole.correct`` of two wholes, the one proposed and the right one."""
+        self._taught("wholes_correct", rows, names, ends, self.learner._numbers[action], self.together)
+
+    def study(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, right: int, action: Hashable) -> None:
+        self._taught("wholes_study", rows, names, ends, right, self.learner._numbers[action])
+
+    def _taught(self, function: str, *asked: Any) -> None:
+        try:
+            self._asked(function, *asked)
+        finally:
+            self.learner._ask_anew()
 
 
 class Chooser(Protocol):
