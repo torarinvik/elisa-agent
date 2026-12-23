@@ -6,6 +6,7 @@ from array import array
 from random import Random
 
 import pytest
+from reference.evidence.structures import structures as reference_structures
 
 from nca import native
 from nca.evidence.causes import Causal, CausalQuery, Mechanism, StructureBatch, Structures, structures
@@ -61,7 +62,7 @@ def test_structures_are_every_choice_of_parents_without_a_cycle() -> None:
 
 
 @pytest.mark.parametrize(("nodes", "cap"), [(0, 0), (4, 0), (4, 1), (4, 2), (4, 9), (5, 2)])
-def test_native_graph_search_preserves_reference_order(nodes: int, cap: int, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_graph_search_preserves_reference_order(nodes: int, cap: int) -> None:
     if native.load("causal") is None:
         pytest.skip("requires the native causal extension")
     variables = tuple(("node", n) for n in reversed(range(nodes)))
@@ -70,8 +71,7 @@ def test_native_graph_search_preserves_reference_order(nodes: int, cap: int, mon
     if len(generated) > 1:
         with pytest.raises(ValueError, match="resource budget"):
             structures(variables, cap, max_graphs=len(generated) - 1)
-    monkeypatch.setenv("NCA_NATIVE", "0")
-    assert structures(variables, cap) == generated
+    assert reference_structures(variables, cap) == generated
 
 
 def test_graphs_install_directly_into_native_learner() -> None:

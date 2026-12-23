@@ -9,8 +9,8 @@ the sorts are the caller's.
 leave candidates level (§60.5).
 """
 
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from itertools import accumulate
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from operator import attrgetter
 from random import Random
 from typing import Any, Protocol
 
@@ -35,7 +35,7 @@ class Whole:
     """Chooses the whole with the fewest parts judged bad, and is corrected part by part.
 
     The learners may be any Python objects, and every part they are asked about crosses into Python and back. With
-    cheap learners that is about 30 % slower than a loop in Python. Where one coded ``Inquiry`` serves all parts,
+    cheap learners that takes about as long as a loop in Python. Where one coded ``Inquiry`` serves all parts,
     ``CodedWhole`` makes three to five times as many rounds as such a loop; a sustained run belongs in Elisa
     (``InquiredWholes``) or C (``elisa_agent_wholes_weigh`` and its kin).
     """
@@ -44,25 +44,19 @@ class Whole:
         """``together`` is how many readings at once may mark a part as showing what no good part has."""
         self.parts, self.learners, self.together = parts, learners, together
 
-    def _laid(self, pairs: Iterable[tuple[Any, Hashable]]) -> tuple[list[int], list[int], list[tuple[Any, ...]]]:
-        """The parts of each situation, a number for the name of each, and where the parts of each situation end."""
-        calls = {sort: (learner.votes, learner.judge, learner.unmet) for sort, learner in self.learners.items()}
-        numbers: dict[Hashable, int] = {}
-        split = [(self.parts(situation), action) for situation, action in pairs]
-        return ([numbers.setdefault(name, len(numbers)) for parts, _ in split for name in parts],
-                list(accumulate(len(parts) for parts, _ in split)),
-                [(part, *calls[part[0]], part[1], action) for parts, action in split for part in parts.values()])
-
-    def _against(self, pairs: Sequence[tuple[Any, Hashable]]) -> list[float]:
-        return native.required("wholes").against(*self._laid(pairs))
+    @property
+    def _held(self) -> tuple[Any, ...]:
+        """What the kernel asks, in the order in which it reads it (`WholeHeld`)."""
+        return self.parts, self.learners, self.together, "votes", "judge", "unmet"
 
     def against(self, situation: Any, action: Hashable) -> tuple[int, float]:
         """The parts judged bad, and how far the votes against all the parts outweigh those for them."""
-        count, weight = self._against([(situation, action)])
+        count, weight = native.required("wholes").against(self._held, situation, action, [])
         return int(count), weight
 
     def choose(self, pairs: Sequence[tuple[Any, Hashable]], guesses: Random) -> int:
-        return guesses.choice(_level(self._against(pairs), len(pairs)))
+        """The place of a pair whose whole the least speaks against, one of those held level at random."""
+        return guesses.choice(_places("least", self._held, tuple(map(tuple, pairs)), []))
 
     def correct(self, proposed: Any, right: Any, action: Hashable) -> None:
         """Record a takeover: every part of ``right`` is good, and of the parts ``proposed`` has otherwise, the
@@ -73,7 +67,7 @@ class Whole:
         the lowest are judged bad. Where nothing tells the differing parts apart, all of them are.
         A part that only one of the two has is not judged: what differs there is that the part is present.
         """
-        native.required("wholes").correct(*self._laid([(proposed, action), (right, action)]), self.together)
+        native.required("wholes").correct(self._held, (proposed, right), action, [], {})
 
     def study(self, wholes: Sequence[Any], right: int, action: Hashable) -> None:
         """Record what every whole offered tells once the right one is known (§57.5).
@@ -82,14 +76,14 @@ class Whole:
         part any other whole has otherwise is bad. Only what the votes do not already give is recorded. A
         part that only one of the two has is not judged.
         """
-        native.required("wholes").study(*self._laid((whole, action) for whole in wholes), range(len(wholes))[right])
+        native.required("wholes").study(self._held, tuple(wholes), range(len(wholes))[right], action, [], {})
 
 
-def _level(scores: Sequence[float], rows: int) -> list[int]:
-    """The places of the least of several rows of numbers."""
+def _places(function: str, *asked: Any) -> list[int]:
+    """The places of the candidates that the kernel leaves level."""
     kernel = native.required("wholes")
     try:
-        return kernel.level(scores, rows)
+        return getattr(kernel, function)(*asked)
     except kernel.PartError as error:
         raise ValueError("a choice is among candidates, each with as many numbers against it") from error
 
@@ -149,12 +143,16 @@ class InTurn:
     def __init__(self, *choosers: Chooser) -> None:
         self.choosers = choosers
 
+    @property
+    def _heard(self) -> tuple[Callable[..., tuple[float, ...]], ...]:
+        return tuple(map(attrgetter("against"), self.choosers))
+
     def against(self, situation: Any, action: Hashable) -> tuple[float, ...]:
         """What each chooser holds against the candidate, the earlier chooser's first."""
-        return tuple(held for chooser in self.choosers for held in chooser.against(situation, action))
+        held: list[float] = []
+        native.required("wholes").hear(self._heard, (situation, action), held)
+        return tuple(held)
 
     def choose(self, pairs: Sequence[tuple[Any, Hashable]], guesses: Random) -> int:
-        scores = [self.against(situation, action) for situation, action in pairs]
-        if len(set(map(len, scores))) > 1:
-            raise ValueError("the choosers hold as many numbers against each candidate")
-        return guesses.choice(_level([float(held) for score in scores for held in score], len(scores)))
+        """The place of a pair that the choosers hold least against, one of those held level at random."""
+        return guesses.choice(_places("least_in_turn", self._heard, tuple(map(tuple, pairs))))

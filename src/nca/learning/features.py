@@ -9,7 +9,7 @@ from typing import Any
 from nca import native
 from nca.abi import Contract, Module, TypeId
 from nca.effects import invoke_scoped
-from nca.learning.discovery import Decoded, _total_calls
+from nca.learning.discovery import Decoded, combined
 
 _MOST = 1 << 62
 """More than any count, for limits beyond the kernel's numbers."""
@@ -34,14 +34,9 @@ class AppliedFeature:
                        for f in self.features)):
             raise ValueError("feature arguments must match ordered head inputs and external signature")
         manifests = tuple(f.manifest for f in self.features)
-        all_manifests = (*manifests, head)
-        effects = (None if any(m.effects is None for m in all_manifests)
-                   else frozenset().union(*(m.effects for m in all_manifests)))
         self.manifest = replace(head,
             module_id=f"apply({head.ref};{','.join(m.ref for m in manifests)})",
-            contract=replace(source, output=head.contract.output),
-            cost=sum(m.cost for m in all_manifests), effects=effects,
-            calls=_total_calls(manifests), expected_calls=_total_calls(manifests, True) or None)
+            contract=replace(source, output=head.contract.output), **combined((*manifests, head)))
 
     def invoke(self, *inputs: Any) -> Any:
         return invoke_scoped(self.transform, *(invoke_scoped(feature, *inputs) for feature in self.features))

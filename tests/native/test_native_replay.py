@@ -245,7 +245,7 @@ def test_libraries_stay_open_up_to_the_limit(libraries: dict[str, Path]) -> None
         assert [replay.gate(proposal, max_losses=100) for _ in range(3)] == [expected] * 3
         assert native.keep_libraries(1, "replaying") == 1
     finally:
-        native.keep_libraries(native.RESIDENT_LIBRARIES, "replaying")
+        native.keep_libraries(64, "replaying")
 
 
 def test_known_answers_are_not_asked_again(libraries: dict[str, Path]) -> None:

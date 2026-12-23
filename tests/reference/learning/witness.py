@@ -4,8 +4,9 @@ from collections.abc import Callable, Iterable, Sequence
 from itertools import chain, product
 from typing import Any
 
+from reference.learning.questions import value_key
+
 from nca.abi import Contract, Message, Module, TypeId
-from nca.learning.references.questions import value_key
 from nca.learning.witness import QuerySession, Request, SearchStats, Specification, decompositions
 from nca.planner import Apply, Given, Plan, uses
 from nca.router import infer
