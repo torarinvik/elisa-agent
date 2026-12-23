@@ -1,3 +1,7 @@
+import math
+
+import pytest
+
 from nca.learning.behaviour_table import BehaviourTable, budget_shares
 
 
@@ -22,6 +26,25 @@ def test_narrowing_uses_a_goals_own_cases_and_stops_early() -> None:
     assert (found.hypothesis, found.labels, found.evaluations) == (2, 1, 3)
     missing = built.narrow([(1, 9), (5, 10)], lambda factor, item: factor * item)
     assert (missing.hypothesis, missing.labels, missing.evaluations) == (None, 1, 3)
+
+
+def test_answers_are_compared_by_their_keys_as_python_compares_them() -> None:
+    nothing = math.nan
+    built: BehaviourTable[str] = BehaviourTable((0,), lambda value: value)
+    for name, output in (("whole", 1), ("nothing", nothing), ("other", 2)):
+        built.add(name, (output,))
+    built.key = lambda value: [value]  # type: ignore[assignment,return-value]
+    assert built.narrow([(0, 1.0)], lambda name, item: {"whole": 1, "nothing": 5, "other": 2}[name]).hypothesis == "whole"
+    built.key = lambda value: value
+    assert built.narrow([(0, nothing)], lambda name, item: nothing).hypothesis is None
+
+
+def test_what_running_a_hypothesis_raises_is_raised() -> None:
+    def run(name: str, item: int) -> int:
+        raise LookupError(name)
+
+    with pytest.raises(LookupError, match="a"):
+        table().narrow([(0, 0)], run)
 
 
 def test_budget_shares_follow_the_root_of_goal_counts() -> None:

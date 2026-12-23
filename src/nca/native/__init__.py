@@ -114,8 +114,9 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
     if mode == "required" and not isinstance(getattr(module.__spec__, "loader", None),
                                              importlib.machinery.ExtensionFileLoader):
         raise ImportError(f"{qualified} is not a compiled extension")
-    if module is not resident and hasattr(module, "keep_libraries"):
-        module.keep_libraries(RESIDENT_LIBRARIES)
+    if module is not resident:
+        if hasattr(module, "keep_libraries"):
+            module.keep_libraries(RESIDENT_LIBRARIES)
         _KEPT[qualified] = module
     return module
 
