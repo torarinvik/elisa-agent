@@ -135,6 +135,7 @@ export pymodule parts:
     fn by_parts = PartLearning::by_parts
     fn answer_parts = PartsBinding::answer_parts
     fn failing_cases = PartsObjects::failing
+    fn tell_apart = PartsObjects::tell_apart
     fn keep = PartsBinding::keep
     fn times = PartsBinding::times
     fn tried = PartsBinding::tried
