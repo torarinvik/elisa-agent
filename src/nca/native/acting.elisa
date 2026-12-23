@@ -3,6 +3,7 @@ include "./acting/watching.elisa.inc"
 include "./acting/choices.elisa.inc"
 include "./acting/python.elisa.inc"
 include "./acting/python_floors.elisa.inc"
+include "./acting/looking.elisa.inc"
 
 # The number of a state of the caller's. What Python raised is left as it is.
 def numbered(asked: AskedObjects, state: py::Object) -> i64 error[ActingError]:
@@ -109,6 +110,19 @@ def least_price(options: py::Object, floors: py::Object, slack: f64) -> f64 erro
     actions: FlooredActions = try weighed(options, floors, slack)
     Floors::least_price(&actions)
 
+# The worths of all actions are rows over the worlds, and a look's chances rows over its outcomes, a row for each world.
+def acting_worth(belief: view[f64], worths: view[f64]) -> f64 error[LookingError] can[Memory.Allocate, Abort.Panic]:
+    found = try Looking::best(belief, worths)
+    found.worth
+
+def best_action(belief: view[f64], worths: view[f64]) -> i64 error[LookingError] can[Memory.Allocate, Abort.Panic]:
+    found = try Looking::best(belief, worths)
+    found.act
+
+def look_gain(belief: view[f64], worths: view[f64], chances: view[f64], outcomes: i64, price: f64, opportunities: i64) -> f64 error[LookingError] can[Memory.Allocate, Abort.Panic]:
+    raise LookingError.Shape if outcomes < 0
+    try Looking::gain(belief, worths, WorldLook{chances: chances, outcomes: outcomes.usize(), price: price}, opportunities)
+
 export pymodule acting:
     class WatchedGoals = WatchedGoals
     fn watched_goals = Watchers::opened
@@ -128,3 +142,8 @@ export pymodule acting:
     fn floored
     fn priced
     fn least_price
+    fn acting_worth
+    fn best_action
+    fn look_gain
+    fn best_look = Looking::chosen
+    fn after_look = Looking::after

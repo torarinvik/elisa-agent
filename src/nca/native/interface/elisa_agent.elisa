@@ -255,6 +255,10 @@ module AgentInterface:
                 283: "no goal still weighed gives the moves seen a chance"
                 284: "no way that the predictions support leads to the goal"
                 285: "the search would keep more states than allowed"
+                286: "a cost is not a number from nought on"
+                287: "a chance or a risk does not lie between nought and one"
+                288: "an opinion has no chance, or not one for each hypothesis"
+                289: "chances are no distribution, a price is not a number from nought on, or a count is below nought"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

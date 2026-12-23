@@ -164,7 +164,29 @@ static void test_floors(void) {
     ANSWERS(SHAPE, elisa_agent_floors_weigh(levels, 11, floors, 3, 1e-9, totals, 4, shortfalls, 4, &best, 1, &price, 1));
 }
 
+static void test_looks(void) {
+    const double belief[] = {0.5, 0.5}, worths[] = {1, 0, /**/ 0, 1}, tells[] = {1, 0, /**/ 0, 1}, broken[] = {1, 0, /**/ 0, 2};
+    const double both[] = {1, 1, /**/ 1, 0, 0, 1}, prices[] = {0, 0.1}, first[] = {1, 0}, never[] = {0, 0};
+    const int64_t outcomes[] = {1, 2};
+    int64_t action, look;
+    double worth, gain, left[2];
+    ANSWERS(0, elisa_agent_action_best(belief, 2, worths, 4, &action, 1, &worth, 1));
+    REQUIRE(action == 0 && worth == 0.5);
+    ANSWERS(0, elisa_agent_look_gain(belief, 2, worths, 4, tells, 4, 0.1, 3, &gain, 1));
+    REQUIRE(close_to(gain, 3 * 0.5 - 0.1));
+    ANSWERS(289, elisa_agent_look_gain(belief, 2, worths, 4, broken, 4, 0.1, 3, &gain, 1));
+    ANSWERS(SHAPE, elisa_agent_look_gain(belief, 2, worths, 3, tells, 4, 0.1, 3, &gain, 1));
+    ANSWERS(0, elisa_agent_look_best(belief, 2, worths, 4, both, 6, outcomes, 2, prices, 2, 1, &look, 1));
+    REQUIRE(look == 1);
+    ANSWERS(0, elisa_agent_look_best(belief, 2, worths, 4, both, 2, outcomes, 1, prices, 1, 1, &look, 1));
+    REQUIRE(look == -1);
+    ANSWERS(0, elisa_agent_look_after(belief, 2, first, 2, left, 2));
+    REQUIRE(left[0] == 1 && left[1] == 0);
+    ANSWERS(92, elisa_agent_look_after(belief, 2, never, 2, left, 2));
+}
+
 int main(void) {
+    test_looks();
     test_floors();
     test_prospects();
     test_watching();

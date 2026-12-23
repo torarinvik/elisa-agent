@@ -87,9 +87,7 @@ class ContingentModel(Generic[A, O]):
 
     def _configure(self, pairs: Sequence[tuple[Hashable, Hashable]], actions: Sequence[A],
                    leaves: Mapping[tuple[Hashable, Hashable], float], discount: float) -> None:
-        kernel = native.load("branching")
-        if kernel is None:
-            raise RuntimeError("installed contingent planning requires the native branching extension")
+        kernel = native.required("branching")
         self._kernel = kernel
         self._pairs = {pair: index for index, pair in enumerate(pairs)}
         self._actions = tuple(actions)

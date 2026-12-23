@@ -7,8 +7,10 @@ from collections.abc import Mapping
 from random import Random
 
 import acting_reference as reference
+import looking_reference
 import pytest
 
+from nca.planner import looking
 from nca.planner.agency import Plans, floored, least_price, meaningful_choice, priced, reachable, shortfall
 from nca.planner.wanting import Watching
 
@@ -105,6 +107,43 @@ def test_floors_and_prices_match_the_reference(seed: int) -> None:
         assert priced(levels, floors, 3., .01) == reference.priced(levels, floors, 3., .01)
     with pytest.raises(KeyError, match="missing"):
         floored(options, floors | {"missing": 0.})
+
+
+@pytest.mark.parametrize("seed", range(80))
+def test_looks_match_the_reference(seed: int) -> None:
+    random = Random(4000 + seed)
+
+    def distribution(count: int) -> list[float]:
+        parts = [random.choice((0., 1., random.random())) for _ in range(count - 1)] + [random.random()]
+        return [part / math.fsum(parts) for part in parts]
+
+    worlds = random.randint(1, 5)
+    belief = distribution(worlds)
+    values = {f"action {i}": [random.choice((0., 1., random.uniform(-2., 2.))) for _ in range(worlds)]
+              for i in range(random.randint(1, 4))}
+    looks = []
+    for name in range(random.randint(0, 4)):
+        outcomes = random.randint(1, 4)
+        looks.append(looking.Look(name, [distribution(outcomes) for _ in range(worlds)], random.choice((0., .01, .5))))
+    opportunities = random.randint(0, 3)
+    asked = (belief, values)
+    assert looking.best(*asked) == looking_reference.best(*asked)
+    assert looking.acting(*asked) == looking_reference.acting(*asked)
+    assert looking.where_to_look(*asked, looks, opportunities) is looking_reference.where_to_look(*asked, looks, opportunities)
+    for action in values:
+        assert looking.worth(*asked, action) == looking_reference.worth(*asked, action)
+    for look in looks:
+        assert looking.look_worth(*asked, look, opportunities) == looking_reference.look_worth(*asked, look, opportunities)
+        for outcome in range(len(look.chances[0])):
+            if any(weight * row[outcome] for weight, row in zip(belief, look.chances, strict=True)):
+                assert looking.after(belief, look, outcome) == looking_reference.after(belief, look, outcome)
+            else:
+                with pytest.raises(ValueError, match="no chance"):
+                    looking.after(belief, look, outcome)
+    with pytest.raises(ValueError):
+        looking.look_worth(belief, values, looking.Look("broken", [[.5, .6]] * worlds))
+    with pytest.raises(ValueError):
+        looking.look_worth(belief, values, looking.Look("ragged", [[1.]] * (worlds + 1)))
 
 
 def test_the_model_is_asked_once_for_each_state_and_move() -> None:
