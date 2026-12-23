@@ -43,7 +43,7 @@
 16 21 src/nca/learning/correspondence.py
 32 150 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
-34 91 src/nca/learning/exchange.py
+33 86 src/nca/learning/exchange.py
 11 43 src/nca/learning/features.py
 2 18 src/nca/learning/foresight.py
 8 40 src/nca/learning/gaze.py
