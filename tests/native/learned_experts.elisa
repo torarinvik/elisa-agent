@@ -1,0 +1,313 @@
+"""
+Experts that are learned, added, kept in a folder, loaded from it and run with no Python in the process (THEORY §36). The folder
+`learned-experts` is made where the program runs.
+"""
+include "../../src/nca/native/public/learned_keeping.elisa"
+include "../../src/nca/native/public/learned_loading.elisa"
+include "../../src/nca/native/public/learned_fitting.elisa"
+
+struct Values:
+    kept: mutable darray[darray[f64]]
+
+def keep(values: mutable Values&, numbers: view[f64]) -> ValueNumber can[Memory.Allocate]:
+    values.kept.push(numbers.clone())
+    ValueNumber{number: values.kept.count.i64() - 1}
+
+handler static HeldValues(values: mutable Values&) for LearnedHost:
+    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
+        for case in 0..<cases.count:
+            answers[case] <- said(values, expert.number, cases.values[case * cases.arity:(case + 1) * cases.arity])
+        cases.count
+    def key(value: ValueNumber) -> ValueKey?:
+        ValueKey{number: values.kept[value.number][0].usize()} if values.kept[value.number].count == 1 else null
+    def labelled(key: ValueKey) -> ValueNumber?:
+        made: f64[1] = [key.number.f64()]
+        keep(values, made[:])
+    def read(value: ValueNumber, numbers: mutable darray[f64]&) -> usize?:
+        numbers.extend(values.kept[value.number][:])
+        values.kept[value.number].count
+    def number(made: f64) -> ValueNumber?:
+        held: f64[1] = [made]
+        keep(values, held[:])
+    def vector(made: view[f64]) -> ValueNumber?:
+        keep(values, made)
+    def code(made: usize) -> ValueNumber?:
+        held: f64[1] = [made.f64()]
+        keep(values, held[:])
+    def pair(left: ValueNumber, right: ValueNumber) -> ValueNumber?:
+        both: darray[f64] = [values.kept[left.number][0], values.kept[right.number][0]]
+        keep(values, both[:])
+
+# Expert 0 gives its first value, 1 the second, 2 the first times ten, 3 both.
+def said(values: mutable Values&, expert: i64, given: view[ValueNumber]) -> ValueNumber can[Memory.Allocate, Abort.Panic]:
+    first: f64 = values.kept[given[0].number][0]
+    second: f64 = values.kept[given[1].number][0] if given.len > 1 else 0.0
+    made: darray[f64] = [first, second] if expert == 3 else [first * 10.0 if expert == 2 else (second if expert == 1 else first)]
+    keep(values, made[:])
+
+handler static Host(learned: LearnedParts&, values: mutable Values&) for ExpertHost:
+    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
+        can LearnedHost with HeldValues(values):
+            return LearnedHost.run(expert, cases, answers, asks)
+    def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64:
+        can LearnedHost with HeldValues(values):
+            return LearnedExperts::work(learned, operation, cases, answers)
+    def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64:
+        can LearnedHost with HeldValues(values):
+            return LearnedExperts::choose(learned, operation, cases, choices)
+
+# Whether an expert answers the cases (1, 2), (3, 4) and (5, 0) so, at this cost in all.
+def answers_so(learned: mutable LearnedParts&, catalog: mutable CatalogState&, made: Learned, expected: view[f64], cost: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+    expert: ExpertNumber =
+        catch LearnedExperts::add(learned, catalog, made, Price.Parts):
+            number: number
+            error _: return false
+    values: mutable Values = Values{kept: [[1.0], [2.0], [3.0], [4.0], [5.0], [0.0]]}
+    given: darray[ValueNumber] = [ValueNumber{number: place} for place in 0..<6]
+    answers: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in 0..<3]
+    ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in 0..<3]
+    no_effects: EffectNumber[1] = [EffectNumber{number: 0}]
+    can ExpertHost with Host(learned, &values):
+        catch Dispatch::run(catalog, catalog.revision, expert, DeclaredEffects{known: true, effects: no_effects[0:0]}, Allowance{calls: 1000}, CaseTable{values: given[:], arity: 2, count: 3}, answers[:], ends[:]):
+            report: return report.answered == 3 and report.cost == cost and (all case in 0..<3 where values.kept[answers[case].number][0] == expected[case])
+            error _: return false
+
+# Whether an expert is refused, and nothing of it stays.
+def refused_so(learned: mutable LearnedParts&, catalog: mutable CatalogState&, made: Learned) -> bool can[Memory.Allocate, Abort.Panic]:
+    before: usize = learned.state.operations.count + learned.state.tables.count + learned.state.numbers.count + learned.state.bases.count + catalog.experts.count + catalog.steps.count
+    catch LearnedExperts::add(learned, catalog, made, Price.Parts):
+        number: false
+        error _: before == learned.state.operations.count + learned.state.tables.count + learned.state.numbers.count + learned.state.bases.count + catalog.experts.count + catalog.steps.count
+
+def dearest_so(catalog: CatalogState&, made: Learned, cost: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch LearnedExperts::dearest(catalog, made, 0.5):
+        found: found == cost
+        error _: false
+
+def added(state: mutable CatalogState&, arity: i64, cost: f64) -> void can[Memory.Allocate, Abort.Panic]:
+    nothing: EffectNumber[1] = [EffectNumber{number: 0}]
+    catch Catalogs::add(state, arity, DeclaredEffects{known: true, effects: nothing[0:0]}, cost):
+        made: return
+        error _: panic("refused")
+
+def key(number: usize) -> ValueKey:
+    ValueKey{number: number}
+
+def expert(number: i64) -> ExpertNumber:
+    ExpertNumber{number: number}
+
+# What an expert says of these cases, of two values each.
+def asked(learned: LearnedParts&, catalog: CatalogState&, values: mutable Values&, given: view[ValueNumber], expert: ExpertNumber) -> darray[ValueNumber] can[Memory.Allocate, Abort.Panic]:
+    answers: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in 0..<given.len / 2]
+    ends: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in answers]
+    nothing: EffectNumber[1] = [EffectNumber{number: 0}]
+    can ExpertHost with Host(learned, values):
+        catch Dispatch::run(catalog, catalog.revision, expert, DeclaredEffects{known: true, effects: nothing[0:0]}, Allowance{calls: 1000}, CaseTable{values: given, arity: 2, count: answers.count.i64()}, answers[:], ends[:]):
+            report: return answers
+            error _: return []
+
+def keys_of(values: Values&, answers: view[ValueNumber]) -> darray[ValueKey] can[Memory.Allocate, Abort.Panic]:
+    [key(values.kept[answer.number][0].usize()) for answer in answers]
+
+# How many cases an expert answers with their label once it is added.
+def right_once_added(learned: mutable LearnedParts&, catalog: mutable CatalogState&, values: mutable Values&, given: view[ValueNumber], labels: view[ValueKey], made: Learned) -> i64 can[Memory.Allocate, Abort.Panic]:
+    added_expert: ExpertNumber =
+        catch LearnedExperts::add(learned, catalog, made, Price.Parts):
+            number: number
+            error _: return -1
+    answers: darray[ValueNumber] = asked(learned, catalog, values, given, added_expert)
+    return -2 if answers.count != labels.len
+    for case, answer in answers.enumerate() |right: i64 = 0| -> right:
+        right <- right + (1 if values.kept[answer.number][0] == labels[case].number.f64() else 0)
+
+# Learns from what two experts say of sixteen cases, whose label is the second value where the first is 2, and otherwise 9.
+def learns() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    catalog: mutable CatalogState = Catalogs::no_experts()
+    learned: mutable LearnedParts = LearnedExperts::none()
+    values: mutable Values = Values{kept: []}
+    added(&catalog, 2, 1.0)
+    added(&catalog, 2, 2.0)
+    given: darray[ValueNumber] =
+        for case in 0..<16 |given: darray[ValueNumber] = [], values| -> given:
+            row: f64[2] = [(case / 4).f64(), (case % 4).f64()]
+            given.push(keep(&values, row[0:1]))
+            given.push(keep(&values, row[1:2]))
+    labels: darray[ValueKey] = [key(case % 4 if case / 4 == 2 else 9) for case in 0..<16]
+    first: darray[ValueNumber] = asked(&learned, &catalog, &values, given[:], expert(0))
+    second: darray[ValueNumber] = asked(&learned, &catalog, &values, given[:], expert(1))
+    first_keys: darray[ValueKey] = keys_of(&values, first[:])
+    said: mutable darray[ValueKey] = keys_of(&values, first[:])
+    said.extend(keys_of(&values, second[:])[:])
+    features: ExpertNumber[2] = [expert(0), expert(1)]
+    costs: f64[2] = [1.0, 2.0]
+    tree: Learned =
+        catch LearnedFitting::tree(FeatureAnswers{features: features[:], costs: costs[:], said: said[:], labels: labels[:]}, TreeGrowth{nodes: 20}):
+            tree: tree
+            error _: return 31
+    return 32 if right_once_added(&learned, &catalog, &values, given[:], labels[:], tree) != 16
+    # The tree is the third expert of the catalog.
+    kept: i32 = kept_and_loaded(&learned, &values, given[:], labels[:], expert(2))
+    return kept if kept != 0
+    # Where the first value is 2 the label that comes first stands, as all are as common.
+    table: LearnedWork =
+        catch LearnedFitting::table(first_keys[:], labels[:]):
+            table: table
+            error _: return 33
+    return 34 if right_once_added(&learned, &catalog, &values, given[:], labels[:], Learned.Measured(expert(0), table)) != 13
+    code: LearnedCode = get intervals_of(&values, first[:], first_keys[:]) else return 35
+    return 36 if not (code.code is LearnedWork.Cuts(cuts) and cuts.count == 2)
+    # Three intervals tell four kinds of cases apart but for one.
+    catch LearnedExperts::add(&learned, &catalog, Learned.Measured(expert(0), code.code), Price.Parts):
+        coded: return 0 if right_once_added(&learned, &catalog, &values, given[:], first_keys[:], Learned.Measured(coded, code.head)) == 12 else 37
+        error _: return 38
+
+# The object of an expert of the host's, which names the place of the value that it gives.
+def host_object(place: i64) -> PackageObject error[CanonicalValueError] can[Memory.Allocate, Abort.Panic]:
+    inputs: darray[sview] = ["example.number", "example.number"]
+    slots: darray[ManifestSlot] = []
+    relevant: darray[darray[i64]] = []
+    calls: darray[ObjectCalls] = []
+    effects: darray[sview] = []
+    dependencies: darray[sview] = []
+    fields: darray[CanonicalField] = [CanonicalField{name: "place", value: CanonicalValues::whole(place)}]
+    arguments: CanonicalValue = try CanonicalValues::object(fields[:])
+    PackageObject.Expert(ExpertObject{
+        manifest: ObjectManifest{
+            identity: "example.first" if place == 0 else "example.second", version: "1",
+            contract: ObjectContract{signature: ManifestContract{inputs: inputs, output: "example.number", slots: slots}, relevant: relevant},
+            costs: ObjectCosts{cost: ObjectNumber.Real(1.0 + place.f64()), calls: calls, expected: null}, effects: effects, witness: null
+        },
+        entry: "example:value", arguments: arguments, weights: null, size: 8, dependencies: dependencies, accounts_inside: false
+    })
+
+# Where the host's experts stand in a store.
+struct StoredHost:
+    objects: darray[usize]
+    contract: CanonicalValue
+
+handler static Keeping(host: StoredHost&) for LearnedKeeper:
+    def bound(expert: ExpertNumber) -> usize?:
+        host.objects[expert.number]
+    def declared(expert: ExpertNumber) -> LearnedDeclaration:
+        LearnedDeclaration{contract: host.contract, overhead: CanonicalValues::whole(0), size: 100}
+    def spelled(key: ValueKey) -> CanonicalValue?:
+        CanonicalValues::whole(key.number.i64())
+
+handler static Loading(host: StoredHost&) for LearnedLoader:
+    def installed(object: usize) -> ExpertNumber?:
+        expert(0) if object == host.objects[0] else (expert(1) if object == host.objects[1] else null)
+    def keyed(value: CanonicalValue) -> ValueKey?:
+        number: i64 = get CanonicalValues::small(&value) else return null
+        key(number.usize())
+
+# The host's experts in a store, by what they are.
+def host_in(store: mutable PackageStore&) -> StoredHost? can[Memory.Allocate, Abort.Panic]:
+    objects: darray[usize] =
+        for place in 0..<2 |objects: darray[usize] = [], store| -> objects:
+            object: PackageObject =
+                catch host_object(place):
+                    object: object
+                    error _: return null
+            catch PackageStores::put(store, object):
+                number: objects.push(number)
+                error _: return null
+    first: CanonicalValue = CanonicalValue{spelling: PackageStores::encoding(store, objects[0]).clone()}
+    manifest: CanonicalValue = get CanonicalValues::field(&first, "manifest") else return null
+    contract: CanonicalValue = get CanonicalValues::field(&manifest, "contract") else return null
+    StoredHost{objects: objects, contract: contract}
+
+# Keeps an expert in the folder and gives its reference.
+def kept_in_folder(learned: LearnedParts&, store: mutable PackageStore&, host: StoredHost&, wanted: ExpertNumber) -> darray[u8]? can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    kept: mutable KeptExperts = LearnedKeeping::nothing_kept()
+    can LearnedKeeper with Keeping(host):
+        catch LearnedKeeping::keep(&kept, learned, store, wanted):
+            object:
+                catch PackageStores::saved(store, "learned-experts"[:]):
+                    _: return PackageStores::reference(store, object)
+                    error _: return null
+            error _: return null
+
+def loaded_from(learned: mutable LearnedParts&, catalog: mutable CatalogState&, store: PackageStore&, host: StoredHost&, reference: view[u8]) -> ExpertNumber? can[Memory.Allocate, Abort.Panic]:
+    object: usize = get PackageStores::find(store, reference.sview()) else return null
+    loaded: mutable LoadedExperts = LearnedLoading::nothing_loaded()
+    can LearnedLoader with Loading(host):
+        catch LearnedLoading::load(&loaded, learned, catalog, store, object):
+            expert: return expert
+            error _: return null
+
+# Whether an expert that was kept and loaded by a program that knows nothing but its reference still gives every label.
+def kept_and_loaded(learned: LearnedParts&, values: mutable Values&, given: view[ValueNumber], labels: view[ValueKey], wanted: ExpertNumber) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    reference: darray[u8] =
+        store: mutable PackageStore = PackageStores::empty()
+        host: StoredHost = get host_in(&store) else return 40
+        get kept_in_folder(learned, &store, &host, wanted) else return 41
+    store: mutable PackageStore =
+        catch PackageStores::opened("learned-experts"[:]):
+            store: store
+            error _: return 42
+    host: StoredHost = get host_in(&store) else return 43
+    # The two experts of the host's and the tree.
+    return 44 if PackageStores::count(&store) != 3
+    catalog: mutable CatalogState = Catalogs::no_experts()
+    again: mutable LearnedParts = LearnedExperts::none()
+    added(&catalog, 2, 1.0)
+    added(&catalog, 2, 2.0)
+    found: ExpertNumber = get loaded_from(&again, &catalog, &store, &host, reference[:]) else return 45
+    answers: darray[ValueNumber] = asked(&again, &catalog, values, given, found)
+    return 46 if answers.count != labels.len
+    0 if (all case in 0..<labels.len where values.kept[answers[case].number][0] == labels[case].number.f64()) else 47
+
+# At most three intervals of what an expert measured.
+def intervals_of(values: mutable Values&, answers: view[ValueNumber], labels: view[ValueKey]) -> LearnedCode? can[Memory.Allocate, Abort.Panic]:
+    measured: darray[f64] = [values.kept[answer.number][0] for answer in answers]
+    can LearnedHost with HeldValues(values):
+        catch LearnedFitting::intervals(measured[:], labels, 3):
+            code: return code
+            error _: return null
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    catalog: mutable CatalogState = Catalogs::no_experts()
+    learned: mutable LearnedParts = LearnedExperts::none()
+    added(&catalog, 2, 1.0)
+    added(&catalog, 2, 2.0)
+    added(&catalog, 1, 4.0)
+    added(&catalog, 2, 8.0)
+    decoded: f64[3] = [10.0, 30.0, 50.0]
+    return 1 if not answers_so(&learned, &catalog, Learned.Decoded(expert(0), expert(2)), decoded[:], 15.0)
+    table: f64[3] = [7.0, 9.0, 9.0]
+    return 2 if not answers_so(&learned, &catalog, Learned.Measured(expert(0), LearnedWork.Table([Keyed[ValueKey]{key: key(1), target: key(7)}], key(9))), table[:], 3.0)
+    projected: f64[3] = [5.0, 11.0, 5.0]
+    return 3 if not answers_so(&learned, &catalog, Learned.Measured(expert(3), LearnedWork.Projection([1.0, 2.0])), projected[:], 24.0)
+    cut: f64[3] = [0.0, 1.0, 2.0]
+    return 4 if not answers_so(&learned, &catalog, Learned.Measured(expert(0), LearnedWork.Cuts([3.0, 4.0])), cut[:], 3.0)
+    near: f64[3] = [1.0, 0.0, 0.0]
+    return 5 if not answers_so(&learned, &catalog, Learned.Measured(expert(3), LearnedWork.Nearest(2, [4.0, 3.0, 0.0, 2.0])), near[:], 24.0)
+    corrected: f64[3] = [2.0, 6.0, 0.0]
+    return 6 if not answers_so(&learned, &catalog, Learned.Corrected(expert(1), expert(0), [Keyed[ValueKey]{key: key(3), target: key(6)}]), corrected[:], 7.0)
+    regional: f64[3] = [1.0, 4.0, 5.0]
+    return 7 if not answers_so(&learned, &catalog, Learned.Regional(expert(0), expert(1), [Keyed[ExpertNumber]{key: key(4), target: expert(1)}]), regional[:], 10.0)
+    joint: f64[3] = [1.0, 3.0, 5.0]
+    return 8 if not answers_so(&learned, &catalog, Learned.Joint(expert(0), expert(1)), joint[:], 9.0)
+    nodes: darray[DecisionNode] = [
+        DecisionNode.Asks(0, NodeAnswer.Label(key(20)), [Keyed[usize]{key: key(1), target: 1}, Keyed[usize]{key: key(3), target: 2}]),
+        DecisionNode.Asks(1, NodeAnswer.Label(key(21)), [Keyed[usize]{key: key(2), target: 3}]),
+        DecisionNode.Gives(NodeAnswer.Label(key(22))),
+        DecisionNode.Gives(NodeAnswer.Code(5))]
+    tree: f64[3] = [5.0, 22.0, 20.0]
+    return 9 if not answers_so(&learned, &catalog, Learned.Tree([expert(0), expert(1)], nodes), tree[:], 5.0)
+    products: f64[3] = [1.0, 3.0, 5.0]
+    return 10 if not answers_so(&learned, &catalog, Learned.Measured(expert(3), LearnedWork.Products(2, 2, 5)), products[:], 24.0)
+    return 11 if not refused_so(&learned, &catalog, Learned.Corrected(expert(1), expert(0), [Keyed[ValueKey]{key: key(3), target: key(6)}, Keyed[ValueKey]{key: key(3), target: key(7)}]))
+    return 12 if not refused_so(&learned, &catalog, Learned.Measured(expert(0), LearnedWork.Cuts([4.0, 3.0])))
+    return 13 if not refused_so(&learned, &catalog, Learned.Joint(expert(0), expert(99)))
+    # The head takes one value, and the feature must take as many as the whole.
+    return 14 if not refused_so(&learned, &catalog, Learned.Joint(expert(0), expert(2)))
+    return 15 if not refused_so(&learned, &catalog, Learned.Measured(expert(3), LearnedWork.Products(2, 2, 4)))
+    return 16 if not refused_so(&learned, &catalog, Learned.Tree([expert(0)], [DecisionNode.Asks(0, NodeAnswer.Code(0), [Keyed[usize]{key: key(1), target: 0}])]))
+    return 18 if not dearest_so(&catalog, Learned.Regional(expert(0), expert(1), [Keyed[ExpertNumber]{key: key(4), target: expert(3)}]), 10.5)
+    return 19 if not dearest_so(&catalog, Learned.Tree([expert(0), expert(1)], [DecisionNode.Asks(0, NodeAnswer.Code(0), [Keyed[usize]{key: key(1), target: 1}]), DecisionNode.Asks(1, NodeAnswer.Code(1), [])]), 3.5)
+    return 20 if not dearest_so(&catalog, Learned.Joint(expert(0), expert(3)), 9.5)
+    # A learned expert is a part like any other: expert 4 is the decoded one.
+    nested: f64[3] = [10.0, 30.0, 60.0]
+    return 17 if not answers_so(&learned, &catalog, Learned.Corrected(expert(4), expert(0), [Keyed[ValueKey]{key: key(5), target: key(60)}]), nested[:], 13.0)
+    learns()
