@@ -87,7 +87,7 @@ module FormatTail:
         # The mass off a reference, summed in blocks as a cursor keeps it, so that both decide alike.
         def of_sequence(rows: ReadRows, reference: view[i64]) -> TailMass? can[Memory.Allocate, Abort.Panic]:
             requires reference.len > 0 and rows.alphabet.len > 0
-            size: i64 = block_size(reference.len.i64(), Rows::width(rows))
+            size: i64 = block_size(reference.len.i64(), SequenceRows::width(rows))
             blocks: mutable darray[f64] = [0.0 for _ in 0..<(2 * blocks_for(reference.len.i64(), size))]
             block_summary(rows.weights, reference, blocks[:], size, -1)
 

@@ -75,10 +75,10 @@ module FormatCursors:
         # The rows of a band summed from both ends. The rows must hold log weights over arities.
         def opened(rows: ReadRows, limits: BandLimits) -> CursorState error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             alphabet: darray[i64] =
-                length: i64 = Rows::length(rows)
+                length: i64 = SequenceRows::length(rows)
                 [arity if arity <= length else length for arity in rows.alphabet]
             order: darray[i64] = RaggedCursor::ascending(alphabet[:])
-            try summed(CursorState{weights: rows.weights.clone(), alphabet: alphabet, order: order, band: begun(limits), place: CursorPlace{ahead: 0, behind: Rows::length(rows), swept: 0}})
+            try summed(CursorState{weights: rows.weights.clone(), alphabet: alphabet, order: order, band: begun(limits), place: CursorPlace{ahead: 0, behind: SequenceRows::length(rows), swept: 0}})
 
         # Give the cursor another band, and sum its rows from both ends.
         def rebanded(state: mutable CursorState&, limits: BandLimits) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:

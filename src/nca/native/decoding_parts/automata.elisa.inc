@@ -22,9 +22,9 @@ module Automata:
         def small_arithmetic(rows: ReadRows, automaton: Automaton, length: i64) -> bool can[Abort.Panic]:
             readings: f64 =
                 for k in 0..<length |total: f64 = 0.0| -> total:
-                    total += peak(rows.weights[k * Rows::width(rows):(k + 1) * Rows::width(rows)])
+                    total += peak(rows.weights[k * SequenceRows::width(rows):(k + 1) * SequenceRows::width(rows)])
             # The extra factor of four leaves room for split subtraction and rounding.
-            readings + length.f64() * (peak(automaton.weights) + log(Rows::width(rows).f64())) + peak(automaton.final) < 16777216.0
+            readings + length.f64() * (peak(automaton.weights) + log(SequenceRows::width(rows).f64())) + peak(automaton.final) < 16777216.0
 
         @inline(always)
         def product(a: f64, b: f64, small: bool) -> f64:
@@ -87,18 +87,18 @@ module Automata:
             sweep, best =
                 for k in 0..<length |sweep: AutomatonPass = begun(automaton.final.len.i64(), automaton.start, length, small_arithmetic(rows, automaton, length)), best: RollingStates = Rolling::begun(automaton.final.len.i64(), automaton.start), active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> (sweep, best):
                     return null if sweep.bounds[2 * k] > sweep.bounds[2 * k + 1]
-                    count: i64 = Rows::active_classes(rows, k, active[:])
+                    count: i64 = SequenceRows::active_classes(rows, k, active[:])
                     return null if count == 0
                     Rolling::clear(&best, k + 1)
                     for state in sweep.bounds[2 * k]..<(sweep.bounds[2 * k + 1] + 1) |sweep, best|:
                         mass: f64 = sweep.masses[k * sweep.states + state]
                         continue if mass == UNREACHABLE
                         for position in 0..<count |sweep, best|:
-                            edge: i64 = state * Rows::width(rows) + active[position]
+                            edge: i64 = state * SequenceRows::width(rows) + active[position]
                             target: i64 = automaton.transitions[edge]
                             continue if target < 0 or automaton.weights[edge] == UNREACHABLE
                             candidate: f64 = |sweep|
-                                weight: f64 = product(rows.weights[k * Rows::width(rows) + active[position]], automaton.weights[edge], sweep.small)
+                                weight: f64 = product(rows.weights[k * SequenceRows::width(rows) + active[position]], automaton.weights[edge], sweep.small)
                                 return null if not adds(&sweep, k + 1, target, product(mass, weight, sweep.small))
                                 product(Rolling::mass(&best, k, state), weight, sweep.small)
                             return null if candidate != candidate
@@ -124,7 +124,7 @@ module Automata:
         def shares(rows: ReadRows, automaton: Automaton, sweep: AutomatonPass&, log_z: f64, length: i64) -> darray[f64]? can[Memory.Allocate, Abort.Panic]:
             for back in 0..<length |marginals: darray[f64] = [0.0 for _ in rows.weights], backward: darray[f64] = [automaton.final[place % sweep.states] if place / sweep.states == length % 2 and mass_at(sweep, length, place % sweep.states) != UNREACHABLE else UNREACHABLE for place in 0..<(2 * sweep.states)], active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> marginals:
                 k: i64 = length - 1 - back
-                count: i64 = Rows::active_classes(rows, k, active[:])
+                count: i64 = SequenceRows::active_classes(rows, k, active[:])
                 here: i64 = (k % 2) * sweep.states
                 # The reused row contains only support from position k + 2.
                 if k + 2 <= length:
@@ -134,9 +134,9 @@ module Automata:
                     prefix: f64 = mass_at(sweep, k, state)
                     continue if prefix == UNREACHABLE
                     for position in 0..<count |backward, marginals|:
-                        cell: i64 = k * Rows::width(rows) + active[position]
+                        cell: i64 = k * SequenceRows::width(rows) + active[position]
                         carried: (share: f64, onward: f64) =
-                            edge: i64 = state * Rows::width(rows) + active[position]
+                            edge: i64 = state * SequenceRows::width(rows) + active[position]
                             suffix: f64 = backward[((k + 1) % 2) * sweep.states + automaton.transitions[edge]] if automaton.transitions[edge] >= 0 else UNREACHABLE
                             if suffix == UNREACHABLE or automaton.weights[edge] == UNREACHABLE:
                                 (UNREACHABLE, UNREACHABLE)
@@ -160,34 +160,34 @@ module Automata:
         def supports(rows: ReadRows, automaton: Automaton) -> bool can[Memory.Allocate, Abort.Panic]:
             states: i64 = automaton.final.len.i64()
             reached: darray[bool] =
-                for k in 0..<Rows::length(rows) |reached: darray[bool] = [state == automaton.start for state in 0..<(2 * states)]| -> reached:
+                for k in 0..<SequenceRows::length(rows) |reached: darray[bool] = [state == automaton.start for state in 0..<(2 * states)]| -> reached:
                     for state in 0..<states |reached|:
                         reached[((k + 1) % 2) * states + state] <- false
                     for edge in 0..<automaton.transitions.len.i64() |reached|:
-                        continue if automaton.transitions[edge] < 0 or automaton.weights[edge] == UNREACHABLE or not reached[(k % 2) * states + edge / Rows::width(rows)]
-                        if rows.weights[k * Rows::width(rows) + edge % Rows::width(rows)] != UNREACHABLE:
+                        continue if automaton.transitions[edge] < 0 or automaton.weights[edge] == UNREACHABLE or not reached[(k % 2) * states + edge / SequenceRows::width(rows)]
+                        if rows.weights[k * SequenceRows::width(rows) + edge % SequenceRows::width(rows)] != UNREACHABLE:
                             reached[((k + 1) % 2) * states + automaton.transitions[edge]] <- true
-            any state in 0..<states where reached[(Rows::length(rows) % 2) * states + state] and automaton.final[state] != UNREACHABLE
+            any state in 0..<states where reached[(SequenceRows::length(rows) % 2) * states + state] and automaton.final[state] != UNREACHABLE
 
         # The log of all accepted weight, keeping two rows of states. Not a number where finite weights have no
         # finite sum.
         def normalizer(rows: ReadRows, automaton: Automaton) -> f64 can[Memory.Allocate, Abort.Panic]:
-            length: i64 = Rows::length(rows)
+            length: i64 = SequenceRows::length(rows)
             return automaton.final[automaton.start] if length == 0
             rolling: RollingStates =
                 for k in 0..<length |rolling: RollingStates = Rolling::begun(automaton.final.len.i64(), automaton.start), active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> rolling:
                     return UNREACHABLE if Rolling::first(&rolling, k) > Rolling::last(&rolling, k)
-                    count: i64 = Rows::active_classes(rows, k, active[:])
+                    count: i64 = SequenceRows::active_classes(rows, k, active[:])
                     return UNREACHABLE if count == 0
                     Rolling::clear(&rolling, k + 1)
                     for state in Rolling::first(&rolling, k)..<(Rolling::last(&rolling, k) + 1) |rolling|:
                         source: f64 = Rolling::mass(&rolling, k, state)
                         continue if source == UNREACHABLE
                         for position in 0..<count |rolling|:
-                            edge: i64 = state * Rows::width(rows) + active[position]
+                            edge: i64 = state * SequenceRows::width(rows) + active[position]
                             continue if automaton.transitions[edge] < 0 or automaton.weights[edge] == UNREACHABLE
                             through: f64 =
-                                weight: f64 = rows.weights[k * Rows::width(rows) + active[position]] + automaton.weights[edge]
+                                weight: f64 = rows.weights[k * SequenceRows::width(rows) + active[position]] + automaton.weights[edge]
                                 return log(-1.0) if not finite(weight)
                                 source + weight
                             return log(-1.0) if not finite(through)
@@ -203,32 +203,32 @@ module Automata:
         def best(rows: ReadRows, automaton: Automaton) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
             terminal, choices =
                 rolling, choices =
-                    for k in 0..<Rows::length(rows) |rolling: RollingStates = Rolling::begun(automaton.final.len.i64(), automaton.start), choices: darray[i64] = [-1 for _ in 0..<((Rows::length(rows) + 1) * automaton.final.len.i64())], active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> (rolling, choices):
+                    for k in 0..<SequenceRows::length(rows) |rolling: RollingStates = Rolling::begun(automaton.final.len.i64(), automaton.start), choices: darray[i64] = [-1 for _ in 0..<((SequenceRows::length(rows) + 1) * automaton.final.len.i64())], active: mutable darray[i64] = [0 for _ in automaton.alphabet]| -> (rolling, choices):
                         return null if Rolling::first(&rolling, k) > Rolling::last(&rolling, k)
-                        count: i64 = Rows::active_classes(rows, k, active[:])
+                        count: i64 = SequenceRows::active_classes(rows, k, active[:])
                         return null if count == 0
                         Rolling::clear(&rolling, k + 1)
                         for state in Rolling::first(&rolling, k)..<(Rolling::last(&rolling, k) + 1) |rolling, choices|:
                             source: f64 = Rolling::mass(&rolling, k, state)
                             continue if source == UNREACHABLE
                             for position in 0..<count |rolling, choices|:
-                                edge: i64 = state * Rows::width(rows) + active[position]
+                                edge: i64 = state * SequenceRows::width(rows) + active[position]
                                 target: i64 = automaton.transitions[edge]
                                 continue if target < 0 or automaton.weights[edge] == UNREACHABLE
-                                candidate: f64 = partition_log_product(source, partition_log_product(rows.weights[k * Rows::width(rows) + active[position]], automaton.weights[edge]))
+                                candidate: f64 = partition_log_product(source, partition_log_product(rows.weights[k * SequenceRows::width(rows) + active[position]], automaton.weights[edge]))
                                 return null if candidate != candidate
                                 if candidate > Rolling::mass(&rolling, k + 1, target):
                                     Rolling::put(&rolling, k + 1, target, candidate)
                                     choices[(k + 1) * automaton.final.len.i64() + target] <- edge
-                terminal: i64 = get best_ending(automaton, &rolling, Rows::length(rows)) else return null
+                terminal: i64 = get best_ending(automaton, &rolling, SequenceRows::length(rows)) else return null
                 (terminal, choices)
             return null if terminal < 0
-            traced(automaton, choices[:], terminal, Rows::length(rows))
+            traced(automaton, choices[:], terminal, SequenceRows::length(rows))
 
         # Sum, maximize and share the weight of the accepted sequences. Null where a sum loses precision or nothing is
         # accepted, which `normalizer` tells apart.
         def decoded(rows: ReadRows, automaton: Automaton) -> Decoding? can[Memory.Allocate, Abort.Panic]:
-            length: i64 = Rows::length(rows)
+            length: i64 = SequenceRows::length(rows)
             if length == 0:
                 return null if automaton.final[automaton.start] == UNREACHABLE
                 return Decoding{log_z: automaton.final[automaton.start], symbols: [], marginals: []}

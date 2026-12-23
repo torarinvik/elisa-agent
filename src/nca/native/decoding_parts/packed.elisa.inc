@@ -20,14 +20,14 @@ module Packed:
             found: Decoding =
                 rows: ReadRows = ReadRows{weights: log_probs, alphabet: alphabet}
                 return [FLOOR] if not formed(rows)
-                get LinearFormat::decoded(rows, Rows::length(rows)) else return [FLOOR]
+                get LinearFormat::decoded(rows, SequenceRows::length(rows)) else return [FLOOR]
             decoding(found)
 
         # Empty where no term has weight, and one entry that is no number where finite weights have no finite sum.
         def format_log(log_probs: view[f64], alphabet: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
             rows: ReadRows = ReadRows{weights: log_probs, alphabet: alphabet}
             return [] if not formed(rows)
-            catch (LogFormat::decoded(rows, Rows::length(rows))):
+            catch (LogFormat::decoded(rows, SequenceRows::length(rows))):
                 found: decoding(found)
                 error _: [log(-1.0)]
 

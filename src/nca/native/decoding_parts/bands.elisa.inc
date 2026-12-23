@@ -37,7 +37,7 @@ module BandShapes:
 
         # The likeliest class at each position, the first where several are.
         def reference(rows: ReadRows) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            Decisions::row_argmax(rows.weights, Rows::width(rows))
+            Decisions::row_argmax(rows.weights, SequenceRows::width(rows))
 
         def around(rows: ReadRows, reference: view[i64]) -> BandShape can[Memory.Allocate, Abort.Panic]:
             centre: darray[i64] =
@@ -58,7 +58,7 @@ module BandShapes:
 
         # Whether rows hold log probabilities whose sum is at most one.
         def probable(rows: ReadRows) -> bool can[Abort.Panic]:
-            all k in 0..<Rows::length(rows) where probable_row(rows.weights[k * Rows::width(rows):(k + 1) * Rows::width(rows)])
+            all k in 0..<SequenceRows::length(rows) where probable_row(rows.weights[k * SequenceRows::width(rows):(k + 1) * SequenceRows::width(rows)])
 
         def probable_row(row: view[f64]) -> bool can[Abort.Panic]:
             total: f64 =
@@ -128,7 +128,7 @@ module BandDecoder:
                 reference: darray[i64] = BandShapes::reference(rows)
                 mass: TailMass = get FormatTail::of_sequence(rows, reference[:]) else raise DecodingError.Shape
                 (BandShapes::around(rows, reference[:]), mass)
-            for changes in (try initial(mass, slack, Rows::length(rows)))..<(Rows::length(rows) + 2) |answer: BandAnswer? = null| -> answer:
-                log_tail: f64 = try tail_weight(mass, &shape, changes, Rows::length(rows))
+            for changes in (try initial(mass, slack, SequenceRows::length(rows)))..<(SequenceRows::length(rows) + 2) |answer: BandAnswer? = null| -> answer:
+                log_tail: f64 = try tail_weight(mass, &shape, changes, SequenceRows::length(rows))
                 answer <- try within(rows, &shape, log_tail, slack, changes)
                 break if answer != null or log_tail == UNREACHABLE

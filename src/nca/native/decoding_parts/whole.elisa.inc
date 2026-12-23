@@ -34,8 +34,8 @@ module Whole:
 
         def written(result: Decoding?, symbols: mutable view[i64], shares: mutable view[f64]) -> f64? can[Abort.Panic]:
             found: Decoding = get result else return null
-            Rows::copied(found.symbols[:], symbols)
-            Rows::copied(found.marginals[:], shares)
+            SequenceRows::copied(found.symbols[:], symbols)
+            SequenceRows::copied(found.marginals[:], shares)
             found.log_z
 
         def certified(result: BandAnswer?) -> CertifiedTerm?:
@@ -91,7 +91,7 @@ module Whole:
         def best_weighed(log_weights: view[f64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, symbols: mutable view[i64]) -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             raise DecodingError.Shape if log_weights.len != symbols.len * alphabet.len
             found: darray[i64] = get (try AutomatonDecoder::best(rows_of(log_weights, alphabet), automaton_of(alphabet, transitions, edges, final, start))) else return false
-            Rows::copied(found[:], symbols)
+            SequenceRows::copied(found[:], symbols)
             true
 
         def weighed_risk(log_weights: view[f64], alphabet: view[i64], transitions: view[i64], edges: view[f64], final: view[f64], start: i64, selected: view[i64]) -> f64 error[DecodingError] can[Memory.Allocate, Abort.Panic]:

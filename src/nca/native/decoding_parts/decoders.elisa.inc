@@ -32,7 +32,7 @@ module FormatDecoder:
 
         # Whether the rows hold log weights over an alphabet of distinct arities.
         def check(rows: ReadRows, length: i64) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            raise DecodingError.Shape if rows.alphabet.len == 0 or rows.weights.len.i64() / Rows::width(rows) != length or rows.weights.len % rows.alphabet.len != 0
+            raise DecodingError.Shape if rows.alphabet.len == 0 or rows.weights.len.i64() / SequenceRows::width(rows) != length or rows.weights.len % rows.alphabet.len != 0
             raise DecodingError.Malformed if not LogWeights::valid(rows.weights) or any arity in rows.alphabet where arity < 0
             raise DecodingError.Malformed if not Columns::distinct(rows.alphabet)
 
@@ -67,7 +67,7 @@ module AutomatonDecoder:
 
         # What centring gives, or the first failure where it cannot help.
         def centred(rows: ReadRows, automaton: Automaton, failure: DecodingError) -> Decoding error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            weights: CentredRows = get Centring::of_rows(rows.weights, Rows::width(rows)) else raise failure
+            weights: CentredRows = get Centring::of_rows(rows.weights, SequenceRows::width(rows)) else raise failure
             edges: CentredAutomaton = get AutomatonCentring::of(automaton) else raise failure
             raise failure if not finite(AutomatonCentring::restored(&weights, &edges, 0.0)) or (Centring::idle(&weights) and edges.edge_offset == 0.0 and edges.final_offset == 0.0)
             catch (attempted(ReadRows{weights: weights.weights[:], alphabet: rows.alphabet}, AutomatonCentring::view_of(automaton, &edges))):
@@ -82,7 +82,7 @@ module AutomatonDecoder:
         def centred_best(rows: ReadRows, automaton: Automaton) -> darray[i64]? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             return null if not try weighted(rows, automaton)
             found: darray[i64] =
-                weights: CentredRows = get Centring::of_rows(rows.weights, Rows::width(rows)) else raise DecodingError.Unavailable
+                weights: CentredRows = get Centring::of_rows(rows.weights, SequenceRows::width(rows)) else raise DecodingError.Unavailable
                 edges: CentredAutomaton = get AutomatonCentring::of(automaton) else raise DecodingError.Unavailable
                 raise DecodingError.Unavailable if not finite(AutomatonCentring::restored(&weights, &edges, 0.0))
                 get Automata::best(ReadRows{weights: weights.weights[:], alphabet: rows.alphabet}, AutomatonCentring::view_of(automaton, &edges)) else raise DecodingError.Unavailable

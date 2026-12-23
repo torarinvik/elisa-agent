@@ -1,0 +1,7 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Decoding of sequences from log weights, as more than one public module needs it.
+"""
+include "../../decoding_parts/library.elisa.inc"
+include "../../decoding_parts/selection_image.elisa.inc"

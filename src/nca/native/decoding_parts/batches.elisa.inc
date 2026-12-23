@@ -20,8 +20,8 @@ module FormatBatch:
         def kept(found: Decoding?, log_z: mutable view[f64], arities: mutable view[i64], marginals: mutable view[f64]) -> BatchStatus can[Abort.Panic]:
             decoding: Decoding = get found else return BatchStatus.Unparseable
             log_z[0] <- decoding.log_z
-            Rows::copied(decoding.symbols[:], arities)
-            Rows::copied(decoding.marginals[:], marginals)
+            SequenceRows::copied(decoding.symbols[:], arities)
+            SequenceRows::copied(decoding.marginals[:], marginals)
             BatchStatus.Decoded
 
         def decoded_into(weights: view[f64], alphabet: view[i64], log_z: mutable view[f64], arities: mutable view[i64], marginals: mutable view[f64]) -> BatchStatus can[Memory.Allocate, Abort.Panic]:

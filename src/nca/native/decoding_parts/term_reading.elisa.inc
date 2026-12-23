@@ -90,12 +90,12 @@ module Readings:
         # Each position's best class of its arity, or without arities its best class of all. Whether there were arities.
         def choose(rule: ReadingRule&, ranks: view[f64], arities: view[i64], classes: mutable view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
             chosen: darray[i64] = Decisions::row_argmax(ranks, width_of(rule)) if arities.len == 0 else Decisions::grouped_argmax(ranks, rule.class_arities[:], arities)
-            Rows::copied(chosen[:], classes)
+            SequenceRows::copied(chosen[:], classes)
             arities.len > 0
 
         # The likeliest sequence among terms, or among what the automaton accepts. Empty for none.
         def likeliest(rows: ReadRows, automaton: Automaton?) -> darray[i64] error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            accepting: Automaton = get automaton else return symbols_of(try FormatDecoder::decoded(rows.weights, rows.alphabet, Rows::length(rows)))
+            accepting: Automaton = get automaton else return symbols_of(try FormatDecoder::decoded(rows.weights, rows.alphabet, SequenceRows::length(rows)))
             raise DecodingError.Malformed if not equal(accepting.alphabet, rows.alphabet)
             try best_accepted(rows, accepting)
 
