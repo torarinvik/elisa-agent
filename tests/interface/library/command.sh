@@ -25,8 +25,14 @@ says() {
 ends 2 "$program"
 ends 2 "$program" create
 ends 2 "$program" resume worker first -- true
+ends 2 "$program" add reader --with
 ends 0 "$program" --help
 says "resume NAME INSTANCE"
+says "add NAME[@VERSION]"
+ends 1 env ELISA_AGENT_INDEX=/no/such/index "$program" add reader
+says "git clone failed: "
+ends 1 env ELISA_AGENT_HOME= ELISAPKG_HOME= HOME= "$program" list
+says "state the agent home in ELISA_AGENT_HOME"
 ends 0 "$program" list
 ends 0 "$program" packages
 says "example  None 1  sha256:"
@@ -59,5 +65,5 @@ says "does not exist"
 ELISA_AGENT_PACKAGES= ends 1 "$program" spawn worker -- true
 says "package example (None 1) is not installed"
 ELISA_AGENT_PACKAGES=/no/such/folder ends 1 "$program" packages
-says "is not a sound folder of packages"
+says "what is offered is not a sound folder of packages"
 rm -rf "$ELISA_AGENT_HOME" "$ELISA_AGENT_HOME.said" "$ELISA_AGENT_HOME.lock"

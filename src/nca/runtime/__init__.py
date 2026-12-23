@@ -76,7 +76,7 @@ from math import isfinite
 from typing import Any, Mapping, Protocol
 
 from nca.abi import Demand, Manifest, Message, Module, Request, TypeId
-from nca.cache import ResultCache, value_digest
+from nca.cache import ResultCache, ResultKey, value_digest
 from nca.planner import Plan
 from nca.workspace import Workspace
 from nca.runtime.ledger import (
@@ -156,7 +156,7 @@ class Pending:
 
 
 def result_key(cache: ResultCache | None, ledger: RiskLedger | None, module: Module,
-               values: Sequence[Any]) -> tuple[Any, ...] | None:
+               values: Sequence[Any]) -> ResultKey | None:
     """The cache key of ``module``'s invocation on ``values``, or ``None`` if
     it is not cached. A disabled cache does not inspect expert metadata."""
     if cache is None:
@@ -167,7 +167,7 @@ def result_key(cache: ResultCache | None, ledger: RiskLedger | None, module: Mod
         return None
     if identity is None or module.manifest.effects != frozenset():
         return None
-    if binding in cache.refuted:
+    if binding is not None and cache.refutes(binding):
         return None
     digests = tuple(value_digest(value) for value in values)
     return None if None in digests else (identity, digests)

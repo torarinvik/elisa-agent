@@ -4,6 +4,11 @@ What an agent consists of: the core and, for each package, its name, distributio
 """
 include "./files.elisa.inc"
 
+# The version of the core and the packages that a lock names.
+struct AgentLock:
+    core: darray[u8]
+    packages: PackageListing
+
 module AgentLocks:
     private:
         def unit(output: mutable darray[u8], value: u32) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
@@ -75,10 +80,19 @@ module AgentLocks:
         def same(wanted: PackageListing&, place: usize, held: PackageListing&, other: usize, column: usize) -> bool can[Abort.Panic]:
             PackageListings::text(wanted, place, column).sview() == PackageListings::text(held, other, column).sview()
 
-        def place_of(held: PackageListing&, wanted: PackageListing&, place: usize) -> usize? can[Abort.Panic]:
-            for back in 1..=PackageListings::count(held):
-                return PackageListings::count(held) - back if same(wanted, place, held, PackageListings::count(held) - back, 0)
-            null
+        struct NamedPlace:
+            name: view[u8]
+            place: usize
+
+        # By name, and of one name the later first, since that is the one that counts.
+        def earlier(left: NamedPlace, right: NamedPlace) -> bool can[Abort.Panic]:
+            return left.place > right.place if left.name.sview() == right.name.sview()
+            CanonicalJson::before(left.name, right.name)
+
+        def by_name(listing: PackageListing&) -> darray[NamedPlace] can[Memory.Allocate, Abort.Panic]:
+            named: mutable darray[NamedPlace] = [NamedPlace{name: PackageListings::text(listing, place, 0), place: place} for place in 0..<PackageListings::count(listing)]
+            sort[NamedPlace](named, earlier)
+            named
 
         # Whether a package held has the distribution and the version that a lock wants.
         def released(wanted: PackageListing&, place: usize, held: PackageListing&, other: usize) -> bool can[Abort.Panic]:
@@ -109,20 +123,25 @@ module AgentLocks:
             output <- output.extend(") is not installed\n"[:])
             output
 
-        def difference(output: mutable darray[u8], wanted: PackageListing&, place: usize, held: PackageListing&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            if place_of(held, wanted, place) is other:
-                return output if released(wanted, place, held, other) and same(wanted, place, held, other, 3)
-                output <- differing(output, wanted, place, held, other)
-            else:
-                output <- absent(output, wanted, place)
-            output
+        # Where a name is held.
+        def place_of(held: PackageListing&, named: darray[NamedPlace], name: view[u8]) -> usize? can[Abort.Panic]:
+            found: usize = lower_bound[NamedPlace](named, NamedPlace{name: name, place: PackageListings::count(held)}, earlier)
+            named[found].place if found < named.count and named[found].name.sview() == name.sview() else null
 
-        def core_of[@r](text: sview) -> darray[u8] error[HomeError] can[Abort.Panic, Memory.Allocate, Global{Read,Write}]:
+        def difference(output: mutable darray[u8], wanted: PackageListing&, place: usize, held: PackageListing&, named: darray[NamedPlace]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            other: usize = get place_of(held, named, PackageListings::text(wanted, place, 0)) else return absent(output, wanted, place)
+            return output if released(wanted, place, held, other) and same(wanted, place, held, other, 3)
+            differing(output, wanted, place, held, other)
+
+        def lock_of[@r](text: sview) -> AgentLock error[HomeError] can[Abort.Panic, Memory.Allocate, Global{Read,Write}]:
             document: JsonParseResult[r] = json_parse_checked[r](text) can Global{Read,Write}
             raise HomeError.Lock if document.code != JsonErrorCode.OK
-            catch versioned(json_handle_from_result(document)):
-                version: version
+            catch taken(json_handle_from_result(document)):
+                lock: lock
                 error _: raise HomeError.Lock
+
+        def taken[@r](document: JsonValueHandle[r]) -> AgentLock error[JsonAccessError] can[Abort.Panic, Memory.Allocate]:
+            AgentLock{core: try versioned(document), packages: try PackageListings::listed(document)}
 
         def versioned[@r](lock: JsonValueHandle[r]) -> darray[u8] error[JsonAccessError] can[Abort.Panic, Memory.Allocate]:
             version: sview = try json_handle_as_string(try json_handle_get((try json_handle_get(lock, "core")), "version"))
@@ -142,15 +161,11 @@ module AgentLocks:
             output <- output.extend("]\n}\n"[:] if PackageListings::count(listing) == 0 else "\n  ]\n}\n"[:])
             output
 
-        def read(path: view[u8]) -> PackageListing error[HomeError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
-            raise HomeError.File if not HomeFiles::there(path)
-            try (PackageListings::read(path) can Global{Read,Write}) else raise HomeError.Lock
-
-        # The version of the core that the lock at a path names.
-        def core(path: view[u8]) -> darray[u8] error[HomeError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        # The lock in the file at a path with its nought.
+        def read(path: view[u8]) -> AgentLock error[HomeError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
             bytes: darray[u8] = try DigestFiles::contents(path) else raise HomeError.File
             raise HomeError.Lock if not Utf8::valid(bytes[:])
-            try (core_of(bytes[:].sview()) can Global{Read,Write})
+            try (lock_of(bytes[:].sview()) can Global{Read,Write})
 
         # Why the packages held cannot run what a lock wants, a line for each reason. Those beyond the lock are none.
         def differences(core: view[u8], wanted_core: view[u8], held_core: view[u8], wanted: PackageListing&, held: PackageListing&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
@@ -159,6 +174,6 @@ module AgentLocks:
                 parts: darray[sview] = ["core ", core.sview(), " is ", held_core.sview(), ", the lock needs ", wanted_core.sview(), "\n"]
                 for part in parts |output|:
                     output <- output.extend(part[:])
-            for place in 0..<PackageListings::count(wanted) |output|:
-                output <- difference(output, wanted, place, held)
-            output
+            named: darray[NamedPlace] = by_name(held)
+            for place in 0..<PackageListings::count(wanted) |output| -> output:
+                output <- difference(output, wanted, place, held, named)

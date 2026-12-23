@@ -7,6 +7,7 @@ include "../packages/folders.elisa.inc"
 extern mkdir(path: cstr, mode: u32) -> i32 can[Blocking.IO]
 extern chmod(path: cstr, mode: u32) -> i32 can[Blocking.IO]
 extern access(path: cstr, mode: i32) -> i32 can[Blocking.IO]
+extern rmdir(path: cstr) -> i32 can[Blocking.IO]
 
 error HomeError:
     # A name is not one that an agent may have.
@@ -29,6 +30,8 @@ error HomeError:
     Lock
     # A folder of packages lacks something, or holds what it should not.
     Packages
+    # Something that a text beside the error tells.
+    Refused
 
 module HomeFiles:
     public:
@@ -63,6 +66,7 @@ module HomeFiles:
                 HomeError.Changed: "changed while it was admitted"
                 HomeError.Lock: "is not an elisa-agent lock of version 1"
                 HomeError.Packages: "is not a sound folder of packages"
+                HomeError.Refused: "was refused"
 
         def named(path: view[u8]) -> cstr can[Unsafe.PointerCast]:
             requires path.len > 0
@@ -84,6 +88,18 @@ module HomeFiles:
                 if path[place] == 47:
                     _ = try made(ended(path[0:place])[:], Shared)
             _ = try made(path, Private)
+
+        # Removes a file, or a folder with all that it holds. What a link leads to stays.
+        def removed(path: view[u8]) -> void can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return if unlink(&path[0]) == 0
+            _ =
+                directory: Directory = try Directories::open(named(path)) else return
+                defer block:
+                    _ = Directories::close(directory)
+                while true:
+                    name: sview = get Directories::next(directory) else break
+                    removed(DigestFiles::joined(path[:path.len - 1], name[:])[:])
+            _ = rmdir(named(path))
 
         # A path with its nought.
         def ended(path: view[u8]) -> darray[u8] can[Memory.Allocate]:

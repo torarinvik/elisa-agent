@@ -41,6 +41,7 @@ module HomesInterface:
                 HomeError.Changed: 300
                 HomeError.Lock: 301
                 HomeError.Packages: 302
+                HomeError.Refused: 304
 
         def given(bytes: view[u8], output: mutable view[u8], size: mutable view[u64], whole: i32) -> i32 can[Abort.Panic]:
             size[0] <- bytes.len.u64()
