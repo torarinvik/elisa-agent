@@ -64,8 +64,8 @@ def _kernel(prior: ArityPrior | None) -> Any:
 
 def _read_at_once(readings: Sequence[Sequence[float]], vocabulary: RankedVocabulary,
                   prior: ArityPrior | None) -> list[int] | None:
-    """Each position's class as one native call decodes it. ``None`` without the kernel, where the
-    readings have another form, and where it finds no sequence or refuses them."""
+    """Each position's class as one native call decodes it, or none where no sequence has any weight.
+    ``None`` without the kernel, and where it cannot take the readings or refuses them."""
     kernel = _kernel(prior)
     native = getattr(kernel, "read_terms" if prior is None else "read_weighed", None)
     if native is None or not len(readings):
@@ -80,13 +80,13 @@ def _read_at_once(readings: Sequence[Sequence[float]], vocabulary: RankedVocabul
                        *(() if prior is None else prior._tables()), classes)
     except kernel.DecodingError:
         return None
-    return classes.tolist() if found else None
+    return classes.tolist() if found else []
 
 
 def _account_at_once(log_probs: np.ndarray, order: tuple[int, ...], prior: ArityPrior | None,
                      arities: Sequence[int]) -> list[float] | None:
-    """Each position's share of the chance that ``arities`` are wrong, from one native call. ``None``
-    without the kernel, and where it finds no sequence or refuses the rows."""
+    """Each position's share of the chance that ``arities`` are wrong, from one native call, or none where
+    no sequence has any weight. ``None`` without the kernel, and where it refuses the rows."""
     kernel = _kernel(prior)
     native = getattr(kernel, "account_terms" if prior is None else "account_weighed", None)
     if native is None:
@@ -98,7 +98,7 @@ def _account_at_once(log_probs: np.ndarray, order: tuple[int, ...], prior: Arity
                       np.asarray(arities, dtype=np.int64), shares)
     except kernel.DecodingError:
         return None
-    return None if risk is None else shares.tolist()
+    return [] if risk is None else shares.tolist()
 
 
 DETECTION = ("none", "markov", "pairs")
@@ -285,7 +285,7 @@ class PrefixEvaluator:
             if self.prior is None or prior is not None:
                 classes = _read_at_once(readings, vocabulary, prior)
                 if classes is not None:
-                    return [vocabulary.symbols[c] for c in classes]
+                    return [vocabulary.symbols[c] for c in classes] or most_likely(readings, vocabulary)
             masses = arity_masses(readings, vocabulary)
             with np.errstate(divide="ignore"):
                 if self.prior is None:
@@ -461,6 +461,8 @@ class PrefixEvaluator:
                 shares = allocate_risk(posterior.risk(log_probs, order, arities),
                                        [max(0.0, 1.0 - posterior.marginals[k, order.index(a)])
                                         for k, a in enumerate(arities)])
+            if not shares:
+                return None
         elif self.prior is not None:
             prior = _prior if _prior is not None else self._arity_prior(n)
             if prior is None:
