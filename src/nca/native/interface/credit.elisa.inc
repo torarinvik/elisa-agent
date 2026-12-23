@@ -19,8 +19,14 @@ believed alike the largest is written, and -1 is the right value of a case for w
 `credit_sizes` told how many rows of credit and how many places that is. `credit_take` takes a peer's table in the order
 of its places, which are named once each. Its `values`, `proposals` and `ends` are of the cases held, as the learner
 would propose for them now. `refused` receives the places left out, and `count` how many these are.
+
+`credit_unmet` tells which inputs to ask of the world, each time the one in which most is read that was never met. It
+takes `every` readings, numbered from 0 on: those of each input, each once, up to its entry of `ends`, those that were
+`met`, and in `things` what each is a reading of, or nothing. With `things`, an input whose unmet readings are all of one
+thing comes before any other. `chosen` receives as many inputs as it has room for, and `count` how many were chosen.
 """
 include "../credit/taking.elisa.inc"
+include "../credit/unmet.elisa.inc"
 
 struct ElisaAgentCreditRule repr(C):
     weight: f64
@@ -82,6 +88,15 @@ module CreditInterface:
                 Cases::add(&cases, place, Cases::Nothing, proposals)
                 raise CreditError.Malformed if not Cases::named(&cases, &learner.names)
             CreditLearning::written(learner, place, cases.proposals.values[:])
+
+        def write_unmet(inputs: InputReadings, every: usize, met: view[i64], chosen: mutable view[i64]) -> usize can[Memory.Allocate, Abort.Panic]:
+            flags: mutable darray[bool] = [false for _ in 0..<every]
+            _ = |flags|
+                for reading in met |flags|:
+                    flags[reading] <- true
+            for input in UnmetReadings::chosen(inputs, flags[:], chosen.len.i64()) |chosen, place: usize = 0| -> place:
+                chosen[place] <- input
+                place <- place + 1
 
     public:
         def open(rule: ElisaAgentCreditRule&, trusts: view[f64], handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -164,6 +179,13 @@ module CreditInterface:
                     Success
                 error _: Malformed
 
+        def unmet(readings: view[i64], ends: view[i64], things: view[i64], every: usize, met: view[i64], chosen: mutable view[i64], count: mutable view[usize]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if count.len != 1
+            inputs: InputReadings = InputReadings{readings: readings, ends: ends, things: things}
+            return Malformed if not UnmetReadings::fits(inputs, every) or any reading in met where reading < 0 or reading >= every.i64()
+            count[0] <- write_unmet(inputs, every, met, chosen)
+            Success
+
 export fn elisa_agent_credit_open(rule: ElisaAgentCreditRule&, trusts: view[f64], learner: mutable view[uintptr]) -> i32 = CreditInterface::open
 export fn elisa_agent_credit_close(learner: uintptr) -> void = CreditInterface::close
 export fn elisa_agent_credit_places(learner: uintptr, wider: view[i64], ends: view[i64]) -> i32 = CreditInterface::places
@@ -175,3 +197,4 @@ export fn elisa_agent_credit_believed(learner: uintptr, place: i64, way: i64, fe
 export fn elisa_agent_credit_sizes(learner: uintptr, which: u32, sizes: mutable view[usize]) -> i32 = CreditInterface::sizes
 export fn elisa_agent_credit_table(learner: uintptr, which: u32, places: mutable view[i64], ways: mutable view[i64], shares: mutable view[f64], seen: mutable view[i64], counts: mutable view[f64]) -> i32 = CreditInterface::table
 export fn elisa_agent_credit_take(learner: uintptr, seen: view[i64], counts: view[f64], places: view[i64], ways: view[i64], shares: view[f64], values: view[i64], proposals: view[i64], ends: view[i64], refused: mutable view[i64], count: mutable view[usize]) -> i32 = CreditInterface::take
+export fn elisa_agent_credit_unmet(readings: view[i64], ends: view[i64], things: view[i64], every: usize, met: view[i64], chosen: mutable view[i64], count: mutable view[usize]) -> i32 = CreditInterface::unmet

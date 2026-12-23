@@ -10,12 +10,14 @@ extern PySequence_Tuple(value: py::Object) -> py::Object?
 extern PyTuple_Size(value: py::Object) -> isize
 extern PyTuple_GetItem(value: py::Object, index: isize) -> py::Object?
 extern PyTuple_GetSlice(value: py::Object, low: isize, high: isize) -> py::Object?
+extern PyObject_CallOneArg(function: py::Object, argument: py::Object) -> py::Object?
 extern PyObject_CallObject(function: py::Object, arguments: py::Object) -> py::Object?
 extern PyList_New(size: isize) -> py::Object?
 extern PyList_Size(value: py::Object) -> isize
 extern PyList_GetItem(value: py::Object, index: isize) -> py::Object?
 extern PyList_Append(value: py::Object, item: py::Object) -> i32
 extern PyDict_New() -> py::Object?
+extern PyDict_Size(value: py::Object) -> isize
 extern PyDict_GetItemWithError(value: py::Object, key: py::Object) -> py::Object?
 extern PyDict_SetItem(value: py::Object, key: py::Object, item: py::Object) -> i32
 extern PyLong_AsLongLong(value: py::Object) -> i64

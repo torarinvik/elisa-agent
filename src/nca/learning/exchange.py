@@ -492,17 +492,8 @@ def least_met(pool: Sequence[X], met: Iterable[X], read: Callable[[X], Iterable[
     says what a reading is a reading of, an input whose unmet readings are all of one thing
     is chosen before any other, so that what the answer changes can be laid to that thing.
     """
-    seen: set[Hashable] = set()
-    for one in met:
-        seen.update(read(one))
-    chosen: list[X] = []
-    left = list(pool)
-    while left and len(chosen) < count:
-        news = [set(read(one)) - seen for one in left]
-        if not any(news):
-            break
-        of_one = [where is None or len({where(reading) for reading in new}) == 1 for new in news]
-        best = max(range(len(left)), key=lambda at: (bool(news[at]) and of_one[at], len(news[at])))
-        seen.update(read(left[best]))
-        chosen.append(left.pop(best))
-    return chosen
+    kernel = native.load("credit")
+    if kernel is None:
+        from nca.learning.references.exchange import least_met as reference
+        return reference(pool, met, read, count, where)
+    return [pool[place] for place in kernel.least_met(tuple(pool), tuple(met), read, where, {}, {}, count)]

@@ -136,8 +136,29 @@ static void refusals(void) {
     elisa_agent_credit_close(learner);
 }
 
+/* Of nine inputs, each of one of three letters and one of three digits, that with letter 0 and digit 0 was met. */
+static void unmet(void) {
+    int64_t readings[18], ends[9], chosen[6];
+    const int64_t things[] = {0, 0, 0, 1, 1, 1}, met[] = {0, 3}, unknown[] = {6};
+    size_t count;
+    for (int input = 0; input < 9; input++) {
+        readings[2 * input] = input / 3;
+        readings[2 * input + 1] = 3 + input % 3;
+        ends[input] = 2 * (input + 1);
+    }
+    REQUIRE(elisa_agent_credit_unmet(readings, 18, ends, 9, NULL, 0, 6, met, 2, chosen, 6, &count, 1) == 0);
+    REQUIRE(count == 2 && chosen[0] == 4 && chosen[1] == 8);
+    REQUIRE(elisa_agent_credit_unmet(readings, 18, ends, 9, things, 6, 6, met, 2, chosen, 6, &count, 1) == 0);
+    REQUIRE(count == 4 && chosen[0] == 1 && chosen[1] == 2 && chosen[2] == 3 && chosen[3] == 6);
+    REQUIRE(elisa_agent_credit_unmet(readings, 18, ends, 9, things, 6, 6, met, 2, chosen, 3, &count, 1) == 0 && count == 3);
+    ANSWERS(MALFORMED, elisa_agent_credit_unmet(readings, 18, ends, 9, NULL, 0, 6, unknown, 1, chosen, 6, &count, 1));
+    ANSWERS(MALFORMED, elisa_agent_credit_unmet(readings, 18, ends, 9, NULL, 0, 5, met, 2, chosen, 6, &count, 1));
+    ANSWERS(MALFORMED, elisa_agent_credit_unmet(readings, 17, ends, 9, NULL, 0, 6, met, 2, chosen, 6, &count, 1));
+}
+
 int main(void) {
     learning();
+    unmet();
     taking();
     refusals();
     return 0;

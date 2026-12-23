@@ -1,5 +1,6 @@
 """Learning which of the ways proposed for a case are believed (THEORY §82.9–82.15), for a Python caller that proposes them."""
 include "./credit/numbering.elisa.inc"
+include "./credit/reading.elisa.inc"
 
 # Cases to learn from or to judge a peer's table on.
 struct ProposedCases:
@@ -69,6 +70,16 @@ def seen_counts(rows: CreditRows&) -> darray[f64] can[Memory.Allocate]:
 def add_credit(rows: mutable CreditRows&, learner: CreditLearner&, own: bool, given: bool) -> void can[Memory.Allocate, Abort.Panic]:
     Taking::add_table(&rows.table, learner, own, given)
 
+# The places in a tuple of inputs of those to ask of the world, given a tuple of the inputs met. Two dictionaries, empty at
+# first, number the readings and what they are readings of.
+def least_met(pool: py::Object, met: py::Object, read: py::Object, where: py::Object, readings: py::Object, things: py::Object, count: i64) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    inputs: mutable ReadInputs = CallerReadings::nothing()
+    _ = |inputs|
+        caller: ReadingCaller = ReadingCaller{read: read, where: where, readings: readings, things: things}
+        try CallerReadings::add_inputs(&inputs, caller, met, true)
+        try CallerReadings::add_inputs(&inputs, caller, pool, false)
+    UnmetReadings::chosen(InputReadings{readings: inputs.readings[:], ends: inputs.ends[:], things: inputs.things[:] if Py_IsNone(where) == 0 else inputs.things[0:0]}, inputs.met[:], count)
+
 export pymodule credit:
     class CreditLearner = CreditLearner
     class ProposedCases = ProposedCases
@@ -94,3 +105,4 @@ export pymodule credit:
     fn row_shares
     fn seen_places
     fn seen_counts
+    fn least_met

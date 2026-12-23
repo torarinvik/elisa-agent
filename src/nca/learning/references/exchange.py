@@ -1,4 +1,4 @@
-"""The Python reference of native credit for proposed ways (``nca.learning.exchange.Proposed``)."""
+"""The Python references of the native parts of ``nca.learning.exchange``."""
 
 from __future__ import annotations
 
@@ -230,3 +230,22 @@ class Proposed(Generic[X]):
             self._tally()
             return tuple(sorted(seen, key=lambda one: (one is not None, repr(one))))
         return tuple(refused)
+
+
+def least_met(pool: Sequence[X], met: Iterable[X], read: Callable[[X], Iterable[Hashable]], count: int,
+              where: Callable[[Hashable], Hashable] | None = None) -> list[X]:
+    """``nca.learning.exchange.least_met`` in Python."""
+    seen: set[Hashable] = set()
+    for one in met:
+        seen.update(read(one))
+    chosen: list[X] = []
+    left = list(pool)
+    while left and len(chosen) < count:
+        news = [set(read(one)) - seen for one in left]
+        if not any(news):
+            break
+        of_one = [where is None or len({where(reading) for reading in new}) == 1 for new in news]
+        best = max(range(len(left)), key=lambda at: (bool(news[at]) and of_one[at], len(news[at])))
+        seen.update(read(left[best]))
+        chosen.append(left.pop(best))
+    return chosen

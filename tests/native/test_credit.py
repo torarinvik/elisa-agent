@@ -12,8 +12,9 @@ import pytest
 from repeated import growth
 
 from nca import native
-from nca.learning.exchange import Proposed
+from nca.learning.exchange import Proposed, least_met
 from nca.learning.references.exchange import Proposed as Reference
+from nca.learning.references.exchange import least_met as reference_least_met
 
 pytestmark = pytest.mark.skipif(native.load("credit") is None, reason="needs the native credit kernel")
 VALUES: tuple[Hashable, ...] = (0, 1, "a", (1, 2), None, 2.5, "b", -3)
@@ -123,6 +124,26 @@ def test_a_failing_proposal_teaches_nothing_and_settings_that_leave_no_belief_ar
     for wrong in ({"weight": 0.0}, {"trust": 0.0}, {"trust": (1.0, -1.0)}, {"rounds": -1}, {"hold": 0.0, "parts": lambda way: ()}):
         with pytest.raises(ValueError, match="must be positive"):
             Proposed(propose, lambda way: .5, **wrong)
+
+
+def test_the_inputs_least_met_are_those_the_reference_chooses() -> None:
+    for seed in range(1000):
+        source = random.Random(seed)
+        kinds, values = source.randint(1, 4), ("a", 1, 1.0, True, ("b", 2), *range(source.randint(1, 8)))
+
+        def drawn(count: int, source: random.Random = source, kinds: int = kinds,
+                  values: tuple[Hashable, ...] = values) -> list[tuple[int, list[tuple[int, Hashable]]]]:
+            return [(name, [(source.randrange(kinds), source.choice(values)) for _ in range(source.randint(0, 5))]) for name in range(count)]
+        pool, met = drawn(source.randint(0, 25)), drawn(source.randint(0, 4))
+        where = source.choice((None, lambda reading: reading[0], lambda reading: reading[1]))
+        count = source.randint(0, 12)
+        chosen = least_met(pool, iter(met), lambda one: iter(one[1]), count, where)
+        assert chosen == reference_least_met(pool, iter(met), lambda one: iter(one[1]), count, where), seed
+
+    def read(one: int) -> list[int]:
+        raise LookupError(one)
+    with pytest.raises(LookupError):
+        least_met([1], [], read, 1)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="reads the process's memory")

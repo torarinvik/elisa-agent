@@ -4,8 +4,6 @@ include "../credit/values.elisa.inc"
 
 extern PyTuple_New(size: isize) -> py::Object?
 extern PyTuple_SetItem(value: py::Object, index: isize, item: py::Object) -> i32
-extern PyObject_CallOneArg(function: py::Object, argument: py::Object) -> py::Object?
-extern PyDict_Size(value: py::Object) -> isize
 
 module LookNumbers:
     private:
