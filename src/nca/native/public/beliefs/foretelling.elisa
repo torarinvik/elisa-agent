@@ -13,7 +13,7 @@ change. `ForetellingImages` keeps the beliefs, what was foretold and the record 
 """
 include "./competing_explanations.elisa"
 include "./sealed_forecasts.elisa"
-include "./internal/keeping.elisa"
+include "../internal/keeping.elisa"
 
 effect Foreseeing:
     # Write how likely the model finds each outcome of the action. False where it cannot say.

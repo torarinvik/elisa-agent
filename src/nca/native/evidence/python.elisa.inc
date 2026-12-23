@@ -3,7 +3,7 @@ include "./decisions.elisa.inc"
 include "./signatures.elisa.inc"
 include "./signing.elisa.inc"
 include "./calibration.elisa.inc"
-include "../public/competing_explanations.elisa"
+include "../public/beliefs/competing_explanations.elisa"
 include "./voting.elisa.inc"
 
 struct TestedPair:

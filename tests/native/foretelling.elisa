@@ -3,7 +3,7 @@ An Elisa program that lets two models foretell the weather, believes the one tha
 from them, without Python. It exits with the number of the first check that fails.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "../../src/nca/native/public/foretelling.elisa"
+include "../../src/nca/native/public/beliefs/foretelling.elisa"
 
 const Sun: i64 = 0
 const Rain: i64 = 1
