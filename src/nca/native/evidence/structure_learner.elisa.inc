@@ -1,5 +1,5 @@
 # Structures weighed by the rows seen, for callers in other languages, who hold them between calls.
-include "../public/causal_structures.elisa"
+include "../public/beliefs/causal_structures.elisa"
 
 struct StructureLearner:
     memory: owned region

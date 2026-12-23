@@ -25,7 +25,7 @@ of `contexts` from a belief of its own, and learns in `visits` and `losses` how 
 searching. It writes one action, depth, worth and number of steps for each. Where every row has one certain
 edge, `ends` and `chances` may be empty there.
 """
-include "../../public/sealed_forecasts.elisa"
+include "../../public/beliefs/sealed_forecasts.elisa"
 include "../../causal.elisa.inc"
 include "../../adaptive.elisa.inc"
 

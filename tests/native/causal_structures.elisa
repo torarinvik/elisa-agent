@@ -3,7 +3,7 @@ An Elisa program that learns which of two variables is made from the other by se
 goes on from them, without Python. It exits with the number of the first check that fails.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "../../src/nca/native/public/causal_structures.elisa"
+include "../../src/nca/native/public/beliefs/causal_structures.elisa"
 
 # Two variables of two values each: the second is made from the first, or the first from the second, or neither.
 def opened() -> CausalStructures error[CausalError] can[Memory.Allocate, Abort.Panic]:

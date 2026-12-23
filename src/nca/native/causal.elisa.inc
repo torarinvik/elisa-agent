@@ -1,7 +1,7 @@
 include "estimation/softmax.elisa"
 include "estimation/log_weights.elisa"
 
-include "./public/causal_errors.elisa"
+include "./public/beliefs/causal_errors.elisa"
 
 struct Enumeration:
     cases: i64

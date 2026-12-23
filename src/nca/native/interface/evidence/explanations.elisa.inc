@@ -10,7 +10,7 @@ explanation's weight, and `explanations_drop` lets one go, whose weight goes to 
 Where the open explanation weighs much, look for a new one.
 """
 include "../handles.elisa.inc"
-include "../../public/competing_explanations.elisa"
+include "../../public/beliefs/competing_explanations.elisa"
 
 struct HostExplanations:
     memory: owned region

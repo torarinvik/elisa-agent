@@ -3,7 +3,7 @@ An Elisa program that learns how far to trust each alternative of an expert, kee
 Python. It exits with the number of the first check that fails.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "../../src/nca/native/public/alternative_answers.elisa"
+include "../../src/nca/native/public/beliefs/alternative_answers.elisa"
 
 # An expert that offers twice a case's number and that number plus one. The first is right for even cases, the second for odd
 # ones, which is the stratum. Doubling is certain, and for case three nothing bounds the risk of what went before.
