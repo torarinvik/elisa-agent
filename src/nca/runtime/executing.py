@@ -213,7 +213,7 @@ class _Run:
     def invoke(self, expert: int, node: int, chain: int, demand: int, decision: int, *args: int) -> _Answer:
         manifest, given = self.manifests[expert], [self.messages[number].payload for number in args]
         kept, self.kept = self.kept, None
-        self.workspace.spent += manifest.cost
+        self.workspace.spend(manifest.cost)
         payload = effect_call(manifest.effects, self.modules[expert].invoke,
                               *self._fillings(manifest, node, chain, demand), *given)
         if isinstance(payload, Generator):

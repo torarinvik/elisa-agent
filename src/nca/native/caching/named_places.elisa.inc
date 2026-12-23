@@ -2,6 +2,7 @@
 Places for names, which are any bytes. A place is a number from nought on, and is given out again after its name left. Whoever
 keeps something by such places keeps rows beside them.
 """
+include "std:collections.elisa"
 include "std:elisacore_runtime_string_hash.elisa"
 
 struct NamedPlaces:
@@ -43,7 +44,7 @@ module Places:
         def count(places: NamedPlaces&) -> i64:
             (places.names.count - places.vacant.count).i64()
 
-        def name(places: NamedPlaces&, place: i64) -> view[u8] can[Abort.Panic]:
+        def name[@storage](places: NamedPlaces& @storage, place: i64) -> view[u8] @storage can[Abort.Panic]:
             places.names[place][:]
 
         # The place of a name, or below nought if it has none.
