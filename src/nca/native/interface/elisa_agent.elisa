@@ -224,7 +224,7 @@ module AgentInterface:
                 129: "no sequence of this length has any weight"
                 130: "the sums are too large to be compared"
                 131: "the weights are too large, and what they share cannot be taken off exactly"
-                200: "a contract, a type or a request is not written as the search reads it, or a limit is not positive"
+                200: "a contract, a type or a request is not written as the search reads it, a limit is not positive, or numbers do not fit together"
                 201: "goals nest deeper than the search may"
                 202: "the caller ended the search, or answered what was not asked"
                 203: "the questions do not fit within the limit"

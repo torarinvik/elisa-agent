@@ -1,0 +1,62 @@
+"""Learning machines from a teacher who takes over (THEORY §52), for a Python caller with the episodes and the teacher."""
+include "./teaching/numbering.elisa.inc"
+
+# Asks a Python function, which gets the history's numbers for the length of the call. What it raises ends the teaching.
+handler static AskedTeacher(function: fn(i64, i64, view[i64]) -> i64) for TeachingCaller:
+    def ask(question: i64, number: i64, history: view[i64]) -> i64:
+        answer: i64 = function(question, number, history)
+        answer if PyErr_Occurred() == null else TeachingAnswers::Stopped
+
+def taught_by(teaching: mutable Teaching&, rule: TeachingRule, function: fn(i64, i64, view[i64]) -> i64) -> TeachingCounts error[TeachingError] can[Memory.Allocate, Abort.Panic]:
+    can TeachingCaller with AskedTeacher(function):
+        return try Lessons::taught(teaching, rule)
+
+# Teaches a machine and writes the clean episodes at the end, the takeovers, the actions demonstrated, the questions, the
+# episodes and the mistakes.
+def teach(clean: i64, episodes: i64, takeovers: i64, states: i64, helpers: i64, unjudged: i64, answering: bool, delayed: bool, judging: bool, counts: mutable view[i64], function: fn(i64, i64, view[i64]) -> i64) -> FinishedMachine error[TeachingError] can[Memory.Allocate, Abort.Panic]:
+    raise TeachingError.Malformed if counts.len != 6
+    teaching: mutable Teaching = Lessons::opened()
+    _ = |teaching, counts|
+        row: i64[6] =
+            told: TeachingCounts = try taught_by(&teaching, TeachingRule{clean: clean, episodes: episodes, takeovers: takeovers, states: states, helpers: helpers, unjudged: unjudged, answering: answering, delayed: delayed, judging: judging}, function)
+            [told.run, told.takeovers, told.demonstrated, teaching.table.questions, told.episodes, told.mistakes]
+        for place, count in row.enumerate() |counts|:
+            counts[place] <- count
+    Machines::finished(&teaching.machine)
+
+# The machine's moves, three numbers each: a state, an observation and the state it leads to.
+def taught_moves(machine: FinishedMachine&) -> darray[i64] can[Memory.Allocate]:
+    machine.moves.clone()
+
+# The choice of each state.
+def taught_answers(machine: FinishedMachine&) -> darray[i64] can[Memory.Allocate]:
+    machine.answers.clone()
+
+def apprenticeship(unjudged: i64, needed: i64, share: f64, rounds: i64) -> Apprenticeship error[ApprenticeError] can[Memory.Allocate, Abort.Panic]:
+    try Apprentices::opened(ApprenticeRule{unjudged: unjudged, needed: needed, share: share, rounds: rounds})
+
+def apprentice_takeovers(learner: Apprenticeship&) -> i64:
+    learner.takeovers
+
+def apprentice_moves(learner: Apprenticeship&) -> darray[i64] can[Memory.Allocate]:
+    learner.machine.moves.clone()
+
+def apprentice_answers(learner: Apprenticeship&) -> darray[i64] can[Memory.Allocate]:
+    learner.machine.answers.clone()
+
+export pymodule teaching:
+    class FinishedMachine = FinishedMachine
+    fn teach
+    fn merge_histories = Lessons::merged
+    fn merge_episodes = Numbering::merged
+    fn taught_moves
+    fn taught_answers
+    class Apprenticeship = Apprenticeship
+    fn apprenticeship
+    fn read_apprenticeship = Apprentices::read
+    fn write_apprenticeship = Apprentices::written
+    fn taken_over = Apprentices::taken_over
+    fn apprentice_takeovers
+    fn apprentice_action = Numbering::action
+    fn apprentice_moves
+    fn apprentice_answers

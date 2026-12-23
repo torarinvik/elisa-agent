@@ -85,6 +85,12 @@ module NumberMaps:
             requires key >= 0
             map.keys[slot_of(map.keys[:], key)] == key
 
+        # Forgets every key, and keeps the room.
+        def clear(map: mutable NumberMap&) -> void can[Abort.Panic]:
+            for place in 0..<map.keys.count |map|:
+                map.keys[place] <- -1
+            map.used <- 0
+
         def put(map: mutable NumberMap&, key: i64, value: i64) -> void can[Memory.Allocate, Abort.Panic]:
             requires key >= 0
             widened(map) if 2 * (map.used + 1) > map.keys.count
