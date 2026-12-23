@@ -1844,8 +1844,9 @@ priors. `LogMixture::add_information` accumulates joint probability
 times log likelihood ratio against the predictive mixture in nats. Pass `max_outcomes` to bound the
 enumeration for each setting. `information_cell` proves the equivalence
 between this likelihood-ratio contribution and the change in log
-belief for a positive joint cell. The original single-row reference
-methods still run in Python.
+belief for a positive joint cell. `Structures` asks and teaches the same value
+one labeled row at a time; the earlier Python version is a reference of the
+tests.
 
 `structures(variables, most_parents)` uses native candidate search when
 the causal extension is available. It preserves the cardinality-then-
@@ -1857,7 +1858,9 @@ most_parents)` generates the same candidates with uniform prior weights
 and installs their shared numeric family tables directly. An Elisa
 `CausalStructures` holds the tables, domain sizes, counts and log weights,
 whether its graphs were generated or given, and `StructureImages` keeps it
-as bytes. Python keeps the label mapping and a handle to it. Observations borrow it for the duration of an update.
+as bytes. Up to `StructureLimits.whole` counts are held for all combinations of
+parents' values; where there would be more, only those of combinations that
+occurred are held, up to `cells` counts. Python keeps the label mapping and a handle to it. Observations borrow it for the duration of an update.
 The public `structures` function projects labeled graphs for inspection. Both
 paths accept a graph count budget, and learner generation also accepts
 a count cell budget. The standalone causal test feeds the generated
