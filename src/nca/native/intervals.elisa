@@ -19,6 +19,12 @@ def number_labels(labels: py::Object, numbers: py::Object, output: mutable view[
     for at in 0..<output.len |output|:
         output[at] <- try PythonValues::value_number((try PythonCalls::listed(labels, at.i64())), numbers, PyDict_Size(numbers).i64())
 
+# The interval that a number measured by an expert lies in, among those that increasing boundaries cut.
+def interval_of(boundaries: view[f64], measured: py::Object, float: py::Object) -> i64 error[IntervalError] can[Abort.Panic]:
+    number: mutable f64 = 0.0
+    raise IntervalError.Unmeasured if (try PythonIntervals::measured_in(float, measured, &number)) != 0 or number - number != 0.0
+    Intervals::interval_of(boundaries, number)
+
 export pymodule intervals:
     fn measure_cases
     fn number_labels
@@ -26,4 +32,4 @@ export pymodule intervals:
     fn fit_intervals
     fn cut_purity = Intervals::cut_purity
     fn middle = Intervals::middle
-    fn interval_of = Intervals::interval_of
+    fn interval_of

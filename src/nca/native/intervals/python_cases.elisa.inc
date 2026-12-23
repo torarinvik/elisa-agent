@@ -50,6 +50,12 @@ module PythonIntervals:
             output <- PyFloat_AsDouble(value)
             0
 
+        # The same for one who is told of intervals alone. Python has the error of what stopped.
+        def measured_in(float: py::Object, value: py::Object, output: mutable f64&) -> i64 error[IntervalError]:
+            catch float_of(float, value, output):
+                answer: answer
+                error _: raise IntervalError.Stopped
+
         def measure(caller: py::Object, row: i64, measured: mutable f64&) -> i64 error[NumberingError]:
             given: py::Object =
                 invoke: py::Object = try held(caller, FittingHeld.Invoke)

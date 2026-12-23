@@ -15,7 +15,6 @@
 30 255 src/nca/decoding/__init__.py
 17 132 src/nca/decoding/cursor_reference.py
 5 28 src/nca/decoding/cursors.py
-1 8 src/nca/effects.py
 14 144 src/nca/episodes.py
 44 218 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
@@ -42,7 +41,6 @@
 7 78 src/nca/ladder/budgets.py
 27 228 src/nca/ladder/engine.py
 23 297 src/nca/ladder/rungs.py
-5 15 src/nca/learning/affine.py
 4 25 src/nca/learning/amending.py
 14 46 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py
@@ -58,12 +56,11 @@
 57 398 src/nca/learning/inquiry.py
 3 62 src/nca/learning/interfaces.py
 12 49 src/nca/learning/native_search.py
-8 23 src/nca/learning/numeric.py
+1 6 src/nca/learning/numeric.py
 5 30 src/nca/learning/passing.py
-5 11 src/nca/learning/polynomial.py
 3 34 src/nca/learning/portfolio.py
 7 23 src/nca/learning/product_version_space.py
-55 309 src/nca/learning/projections.py
+16 88 src/nca/learning/projections.py
 34 101 src/nca/learning/references/apprentice.py
 2 5 src/nca/learning/references/discovery.py
 42 145 src/nca/learning/references/exchange.py
@@ -86,7 +83,6 @@
 13 46 src/nca/learning/signs.py
 5 25 src/nca/learning/state_machine.py
 18 62 src/nca/learning/takeover.py
-8 31 src/nca/learning/vector.py
 3 22 src/nca/learning/version_space.py
 16 44 src/nca/learning/wholes.py
 10 46 src/nca/learning/witness.py

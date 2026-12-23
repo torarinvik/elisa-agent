@@ -6,7 +6,7 @@ Effect identifiers are supplied by contributors; the kernel defines none.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TypeVar
@@ -107,17 +107,7 @@ def check_snapshot(module: Module, contract: Contract) -> None:
         raise EffectDenied("snapshot reuse requires an unchanged contract, empty effects and no slots")
 
 
-def snapshot_results(module: Module, contract: Contract, rows: Iterable[tuple[Any, ...]]) -> Iterator[Any]:
-    """Callers assert determinism. Check every invocation and the final declaration.
-
-    Resolve argument iterators before admission. End each callback's expert
-    scope before yielding, including when the consumer suspends iteration.
-    """
-    for row in rows:
-        arguments = row if type(row) is tuple else tuple(row)
-        check_snapshot(module, contract)
-        if same_effect_scope(_PURE):
-            yield module.invoke(*arguments)
-        else:
-            yield effect_call(_PURE, module.invoke, *arguments)
+def invoke_snapshot(contract: Contract, module: Module, *arguments: Any) -> Any:
+    """Run a measurement whose results are kept, after rechecking that it still declares no effects."""
     check_snapshot(module, contract)
+    return effect_call(_PURE, module.invoke, *arguments)

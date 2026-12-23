@@ -4,23 +4,15 @@ import math
 from array import array
 from dataclasses import replace
 from functools import cached_property
-from itertools import combinations_with_replacement
 from typing import Any
 
+from nca import native
 from nca.abi import Module
 from nca.effects import invoke_scoped
 from nca.learning.numeric import _PRECISION
-from nca.learning.vector import _vector
+from nca.learning.observed import FLOATS, MOST, called
 from nca.native import load
 from nca.objects import Constructor, canonical
-
-
-_NATIVE = load("polynomial")
-
-
-def _polynomial_reference(value: tuple[float, ...],
-                          terms: tuple[tuple[int, ...], ...]) -> tuple[float, ...]:
-    return tuple(math.prod(value[i] for i in term) for term in terms)
 
 
 class PolynomialEncoder:
@@ -33,7 +25,8 @@ class PolynomialEncoder:
             raise ValueError("invalid polynomial dimensions, degree or term budget")
         if not math.isfinite(cost) or cost < 0:
             raise ValueError("polynomial cost must be finite and nonnegative")
-        if math.comb(dimension + degree, degree) - 1 > max_terms:
+        self._basis = min(dimension, MOST), min(degree, MOST), min(max_terms, MOST)
+        if not native.required("vectors").products_fit(*self._basis):
             raise ValueError("polynomial term budget exceeded")
         self.measurement, self.dimension, self.degree = measurement, dimension, degree
         self.constructor = Constructor("polynomial-lift", "1", 0,
@@ -48,35 +41,23 @@ class PolynomialEncoder:
 
     @cached_property
     def terms(self) -> tuple[tuple[int, ...], ...]:
-        powers = range(1, self.degree + 1) if self.dimension else ()
-        return tuple(term for power in powers
-                     for term in combinations_with_replacement(range(self.dimension), power))
+        """The coordinates that each monomial multiplies."""
+        factors: list[tuple[int, ...]] = []
+        native.required("vectors").product_factors(*self._basis, factors)
+        return tuple(factors)
 
     @cached_property
     def _packed_basis(self) -> tuple[array, array]:
-        offsets, indices = array("q", [0]), array("q")
-        for term in self.terms:
-            indices.extend(term)
-            offsets.append(len(indices))
-        return offsets, indices
+        kernel = native.required("vectors")
+        return array("q", kernel.product_offsets(*self._basis)), array("q", kernel.product_indices(*self._basis))
 
     def invoke(self, *inputs: Any) -> tuple[float, ...]:
         return self.encode(invoke_scoped(self.measurement, *inputs))
 
     def encode(self, value: tuple[float, ...]) -> tuple[float, ...]:
-        """Evaluate a training snapshot using the same validated polynomial path."""
-        value = _vector(value)
-        if len(value) != self.dimension:
-            raise ValueError("polynomial input dimension differs from training")
-        if _NATIVE is None:
-            result = _polynomial_reference(value, self.terms)
-        else:
-            offsets, indices = self._packed_basis
-            result = tuple(_NATIVE.monomials(array("d", value), offsets, indices))
-            if len(result) != len(self.terms):
-                raise RuntimeError("native polynomial evaluator returned an invalid term count")
-        return _vector(result)
-
+        """The monomials of what the measurement gave for one case."""
+        return tuple(called(native.required("vectors").multiply_vector, value, self.dimension, *self._packed_basis, *FLOATS,
+                            Uneven="polynomial input dimension differs from training"))
 
     def fit_packed(self, observations: array | memoryview, feedback: array | memoryview,
                    max_error: float) -> tuple[tuple[float, ...], bool]:
@@ -87,7 +68,7 @@ class PolynomialEncoder:
         if module is None or not hasattr(module, "fit_polynomial_projection"):
             raise RuntimeError("packed polynomial fit requires the compiled episodes kernel")
         offsets, indices = self._packed_basis
-        weights = array("d", bytes(8 * len(self.terms)))
+        weights = array("d", bytes(8 * (len(offsets) - 1)))
         cutoff = _PRECISION * max(len(feedback), len(weights))
         try:
             within = module.fit_polynomial_projection(observations, self.dimension, feedback,
