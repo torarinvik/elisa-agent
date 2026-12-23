@@ -25,15 +25,19 @@ connect every other type into it, pass after pass, until a pass adds none.
 from __future__ import annotations
 
 from collections import deque
-from itertools import combinations_with_replacement
+from itertools import combinations_with_replacement, starmap
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import math
+import os
 from typing import Any
+import warnings
 
-from nca.abi import Contract, Manifest, Module, TypeId
+from nca.abi import Contract, Manifest, Module, TypeId, variables_of
+from nca.index import ProducerIndex
 from nca.objects import Constructor
-from nca.planner import Plan, plan
+from nca.planner import Plan, native_planner, plan, plan_indexed
+from nca.planner.specialize import UnsupportedContract
 
 Acquire = Callable[[Contract], Module | Sequence[Module] | None]
 """Returns an expert with the given contract, or ``None`` if it cannot. It may
@@ -121,9 +125,7 @@ def producible(modules: Sequence[Module], available: Sequence[TypeId]) -> list[T
         changed = False
         for module in modules:
             contract = module.manifest.contract
-            if contract.slots or contract.output in known or not set(contract.inputs) <= known:
-                continue
-            if any(t.startswith("?") for t in (*contract.inputs, contract.output)):
+            if not _ground(contract) or contract.output in known or not set(contract.inputs) <= known:
                 continue
             found.append(contract.output)
             known.add(contract.output)
@@ -144,11 +146,37 @@ def gaps(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
     The scorer must not mutate the library or perform acquisition. ``required``
     restricts returned routes to those using the specified input positions;
     the set-based Horn theorem does not establish positional completeness."""
+    return _gaps(ProducerIndex(modules), available, goal, fuel, arity, priority, required)
+
+
+def _gaps(index: ProducerIndex, available: Sequence[TypeId], goal: TypeId, fuel: int, arity: int,
+          priority: Callable[[Contract], float] | None, required: frozenset[int]) -> list[Gap]:
+    found = None
+    if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
+        return []
+    if os.getenv("NCA_NATIVE") != "0":
+        try:
+            found = list(starmap(Gap, native_planner(index).gaps(available, goal, fuel, required, arity, _Missing)))
+        except UnsupportedContract as error:
+            warnings.warn(f"gaps is using Python search ({error})", RuntimeWarning, stacklevel=3)
+    if found is None:
+        found = _reference_gaps(index.modules, available, goal, fuel, arity, required)
+    if priority is not None:
+        scores = [float(priority(gap.contract)) for gap in found]
+        if not all(math.isfinite(score) for score in scores):
+            raise ValueError("gap priorities must be finite")
+        found = [gap for _, gap in sorted(zip(scores, found), key=lambda item: item[0],
+                                         reverse=True)]
+    return found
+
+
+def _reference_gaps(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
+                    fuel: int, arity: int, required: frozenset[int]) -> list[Gap]:
     if plan(modules, available, goal, fuel, required) is not None:
         return []
     sources = producible(modules, available)
     consumed = dict.fromkeys(t for m in modules for t in m.manifest.contract.inputs
-                             if not t.startswith("?"))
+                             if not variables_of(t))
     targets = [t for t in (goal, *consumed) if t not in sources or required]
     found = []
     for target in dict.fromkeys(targets):
@@ -161,18 +189,11 @@ def gaps(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
                 if route is not None:
                     found.append(Gap(contract, route))
     found.sort(key=lambda gap: len(gap.contract.inputs))
-    if priority is not None:
-        scores = [float(priority(gap.contract)) for gap in found]
-        if not all(math.isfinite(score) for score in scores):
-            raise ValueError("gap priorities must be finite")
-        found = [gap for _, gap in sorted(zip(scores, found), key=lambda item: item[0],
-                                         reverse=True)]
     return found
 
 
 def _ground(contract: Contract) -> bool:
-    return not contract.slots and not any(
-        t.startswith("?") for t in (*contract.inputs, contract.output))
+    return not contract.slots and not contract.variables
 
 
 def fewest_missing(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
@@ -184,6 +205,21 @@ def fewest_missing(modules: Sequence[Module], available: Sequence[TypeId], goal:
     A 0-1 breadth-first search over types: an installed ground expert steps
     from one of its inputs at no cost once its other inputs are producible,
     and a missing connector steps between any two types at cost one."""
+    return _fewest_missing(ProducerIndex(modules), available, goal, missing, refused)
+
+
+def _fewest_missing(index: ProducerIndex, available: Sequence[TypeId], goal: TypeId, missing: int,
+                    refused: frozenset[tuple[TypeId, TypeId]]) -> list[tuple[TypeId, TypeId]] | None:
+    if os.getenv("NCA_NATIVE") != "0":
+        try:
+            return native_planner(index).connectors(available, goal, missing, refused)
+        except UnsupportedContract as error:
+            warnings.warn(f"fewest_missing is using Python search ({error})", RuntimeWarning, stacklevel=3)
+    return _reference_fewest_missing(index.modules, available, goal, missing, refused)
+
+
+def _reference_fewest_missing(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId, missing: int,
+                              refused: frozenset[tuple[TypeId, TypeId]]) -> list[tuple[TypeId, TypeId]] | None:
     known = set(producible(modules, available))
     universe = list(dict.fromkeys([*available, goal, *(
         t for m in modules if _ground(m.manifest.contract)
@@ -245,25 +281,25 @@ def repair(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
         raise ValueError("required positions need single-gap repair without media")
     acquired: list[Module] = []
     requests = 0
-    if media is not None and plan(modules, available, goal, fuel) is None:
+    index = ProducerIndex(modules)
+    if media is not None and plan_indexed(index, available, goal, fuel) is None:
         existing = {m.hub for m in modules if isinstance(m, Founder)}
-        if not any(plan(modules, (hub,), goal, fuel) for hub in existing):
+        if not any(plan_indexed(index, (hub,), goal, fuel) for hub in existing):
             constructor, into, out = medium(goal)
             grown, requests = grow((*modules, into, out), constructor.type(), media, acquire)
             acquired += [into, out, *grown]
+            index.extend(acquired)
     refused: set[Contract] = set()
     while True:
-        library = (*modules, *acquired)
-        route = plan(library, available, goal, fuel, required)
+        route = plan_indexed(index, available, goal, fuel, required)
         if route is not None:
             return Repaired(tuple(acquired), route, requests)
         unary = frozenset((c.inputs[0], c.output) for c in refused if len(c.inputs) == 1)
         single_search = missing == 1 and (arity > 1 or priority is not None or required)
-        path = [] if single_search else [Contract((a,), b) for a, b in fewest_missing(
-            library, available, goal, missing, unary) or ()]
+        path = [] if single_search else [Contract((a,), b) for a, b in _fewest_missing(
+            index, available, goal, missing, unary) or ()]
         if not path and (arity > 1 or priority is not None or required):
-            path = next(([gap.contract] for gap in gaps(library, available, goal, fuel, arity,
-                                                       priority=priority, required=required)
+            path = next(([gap.contract] for gap in _gaps(index, available, goal, fuel, arity, priority, required)
                          if gap.contract not in refused), [])
         if not path:
             return None
@@ -279,3 +315,4 @@ def repair(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
             if not supplied or supplied[0].manifest.contract != contract:
                 raise ValueError("the acquired expert does not have the requested contract")
             acquired += supplied
+            index.extend(supplied)

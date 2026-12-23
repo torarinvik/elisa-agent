@@ -7,7 +7,7 @@ $(if $(BUILD),,$(error set BUILD to a folder outside the source tree))
 $(if $(ELISA_LEARN_SOURCES),,$(error set ELISA_LEARN_SOURCES to the src folder of Elisa Learn))
 TESTS := ../../../../tests/interface/library
 FLAGS := -Wnever-leak=strict -fstrict-fp -O2 -I ../abi -I "$(ELISA_LEARN_SOURCES)"
-SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../planning_parts/*.elisa.inc)
+SOURCES := $(wildcard *.elisa.inc ../storage/*.elisa.inc ../*.elisa.inc ../abi/*.elisa ../evidence/*.elisa.inc ../ladder/*.elisa.inc ../asking/*.elisa.inc ../learning/*.elisa.inc ../packages/*.elisa.inc ../libraries/*.elisa.inc ../retention/*.elisa.inc ../live/*.elisa.inc ../planning_parts/*.elisa.inc ../planner/*.elisa.inc)
 SYSTEM := $(shell uname -s 2>/dev/null)
 OBJECTS := $(BUILD)/elisa_agent.o $(BUILD)/elisa_agent_planning.o
 HEADERS := $(OBJECTS:.o=.h)
@@ -31,7 +31,7 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer packages learner inquiry programs agent plans follow goals)
+PROGRAMS := $(addprefix $(BUILD)/,consumer packages learner inquiry programs agent plans follow goals planner)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -66,6 +66,7 @@ test: library $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/plans"
 	"$(BUILD)/goals"
 	"$(BUILD)/follow" "$(BUILD)/routes"
+	"$(BUILD)/planner" "$(BUILD)/routes"
 	for file in "$(LIBRARY)" $(PROGRAMS); do \
 		$(LINKED) "$$file" > "$(BUILD)/linked" || exit 1; \
 		if grep -i 'libpython\|Python\.framework' "$(BUILD)/linked"; then echo "$$file needs Python" >&2; exit 1; fi; \

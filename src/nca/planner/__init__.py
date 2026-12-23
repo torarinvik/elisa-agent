@@ -28,28 +28,22 @@ import warnings
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
-from types import ModuleType
 from typing import Sequence, Union
 
-from nca import native
 from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, Var, VarName, elem_type, format_type,
                      parse_type, resolve, seq_type, type_variables, variables_of, unify)
 from nca.index import ProducerIndex, rename_apart
-from nca.planner.ground import DEFAULT_FRONTIER_BYTES, GroundPlanner, UnsupportedContract, grounded
+from nca.planner.route_planner import RoutePlanner
 from nca.planner.scoped_batch import (
     plan_batch as plan_batch,
     ScopedPlans as ScopedPlans,
     ScopedRequests as ScopedRequests,
 )
 from nca.planner.specialize import (
-    DEFAULT_SPECIALIZATION_BYTES,
     CoverageBatch as CoverageBatch,
-    FirstMap,
     MapBatch as MapBatch,
     MapPlanner as MapPlanner,
-    map_witness,
-    PatternSearch,
-    specialize as _specialize,
+    UnsupportedContract,
 )
 from nca.planner.terms import (
     assignments as assignments,
@@ -491,63 +485,6 @@ def _shallow(index: ProducerIndex, limit: int, available: Sequence[TypeId], goal
     return None
 
 
-def _request_kernel(available: Sequence[TypeId], goal: TypeId) -> ModuleType:
-    kernel = native.load("planning")
-    if kernel is None:
-        raise UnsupportedContract("missing planning extension")
-    if any(variables_of(t) for t in (*available, goal)):
-        raise UnsupportedContract("open request types")
-    return kernel
-
-
-def _native_shallow(modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId,
-                    fuel: int, required: frozenset[int]) -> Plan | None:
-    kernel = _request_kernel(available, goal)
-    try:
-        prepared = None
-        if (not required and any(m.manifest.contract.variables for m in modules)
-                and grounded(modules, available, (goal,))):
-            prepared = _specialize(kernel, modules, available, (goal,), fuel, DEFAULT_SPECIALIZATION_BYTES)
-            if isinstance(prepared, FirstMap):
-                try:
-                    route = map_witness(kernel, modules, available, goal, prepared,
-                                        DEFAULT_FRONTIER_BYTES // 8)
-                except kernel.PlanningError as error:
-                    if error.code != 5:  # Repeated arguments need position expansion.
-                        raise
-                else:
-                    if route is None and prepared.depth < fuel:
-                        raise UnsupportedContract(f"map source needs additional scopes beyond depth {prepared.depth}")
-                    return route
-        planner = GroundPlanner(modules, available, goals=(goal,), required=required,
-                                specialization_fuel=fuel, _probe=True, _prepared=prepared)
-        depth = planner._depth_limit if planner._depth_limit is not None else fuel
-        route = planner.shallow(goal, fuel=depth)
-        complete = depth - int(planner._priority_probe)
-        if route is None and complete < fuel:
-            raise UnsupportedContract(f"map source needs additional scopes beyond depth {complete}")
-        return route
-    except UnsupportedContract as grounding_error:
-        if required:
-            raise
-        if any(m.manifest.contract.free for m in modules):
-            try:
-                search = PatternSearch(kernel, modules, available, goal)
-                search.run(fuel)
-                return search.result(0)
-            except UnsupportedContract as error:
-                raise UnsupportedContract(f"{grounding_error}. Pattern search unavailable ({error})") from error
-        try:
-            batch = MapBatch(modules, [(available, goal, fuel)])
-        except ValueError as error:
-            raise UnsupportedContract(f"{grounding_error}. Map search unavailable ({error})") from error
-        try:
-            batch.run()
-            return batch.result(0)
-        except UnsupportedContract as error:
-            raise UnsupportedContract(f"{grounding_error}. Map search failed ({error})") from error
-
-
 def plan(
     modules: Sequence[Module],
     available: Sequence[TypeId],
@@ -562,16 +499,25 @@ def plan(
     modules are tried in installation order. A sequence goal with no producing
     module is planned by mapping an elementwise plan over a source sequence.
     """
+    return plan_indexed(ProducerIndex(modules), available, goal, fuel, required)
+
+
+def plan_indexed(
+    index: ProducerIndex,
+    available: Sequence[TypeId],
+    goal: TypeId,
+    fuel: int = 8,
+    required: frozenset[int] = frozenset(),
+) -> Plan | None:
+    """``plan`` over an index that is kept, to which modules may be added between requests."""
     if fuel <= 0 or any(not 0 <= i < len(available) for i in required):
         return None
     if os.getenv("NCA_NATIVE") != "0":
         try:
-            return _native_shallow(modules, available, goal, fuel, required)
-        except (UnsupportedContract, MemoryError) as error:
-            warnings.warn(f"plan is using Python search ({error}). "
-                          "Use GroundPlanner.shallow for native-only search.",
-                          RuntimeWarning, stacklevel=2)
-    return _shallow(ProducerIndex(modules), len(modules), available, goal, fuel, required)
+            return native_planner(index).shallow(available, goal, fuel, required)
+        except UnsupportedContract as error:
+            warnings.warn(f"plan is using Python search ({error})", RuntimeWarning, stacklevel=3)
+    return _shallow(index, index.size, available, goal, fuel, required)
 
 
 def plan_task(
@@ -599,7 +545,11 @@ def plan_stable(
 
 
 def _witness_prefix(index: ProducerIndex, witness: Plan) -> int:
-    """An upper bound on the first prefix that admits this witness."""
+    """The shortest prefix with every module of the witness.
+
+    It mostly admits a route as well, but need not. Which elements a map may
+    run over, and what a free variable may stand for, can come from the
+    contract of a later module that the witness does not use."""
     positions = {id(index.modules[i]): i + 1 for i in range(index.size - 1, -1, -1)}
     limit = 0
     pending = [witness]
@@ -609,12 +559,16 @@ def _witness_prefix(index: ProducerIndex, witness: Plan) -> int:
             limit = max(limit, positions[id(node.module)])
             pending.extend((*node.args, *node.slots))
         elif isinstance(node, Map):
-            # A map can produce an intermediate sequence whose type only
-            # enters the source catalog through a later, unused declaration.
-            if isinstance(node.source, Map):
-                return index.size
             pending.extend((node.source, node.body))
     return limit
+
+
+def native_planner(index: ProducerIndex) -> RoutePlanner:
+    """The Elisa planner over the modules of ``index``, which keeps it."""
+    if index.native is None:
+        index.native = RoutePlanner.available()
+    index.native.install(index.modules[len(index.native.modules):])
+    return index.native
 
 
 def plan_stable_indexed(
@@ -626,7 +580,7 @@ def plan_stable_indexed(
 ) -> Plan | None:
     """Find the least feasible prefix, then its shallowest witness.
 
-    In the reference search a shallow witness bounds the upper prefix before testing
+    A shallow witness bounds the upper prefix before testing
     earlier prefixes at full depth. An earlier prefix can still win with a
     deeper plan because success is monotone in the prefix (``NCA.plan_prefix_mono``).
     A route found earlier on the same index is returned as it is: installing
@@ -640,26 +594,16 @@ def plan_stable_indexed(
         return None
     if os.getenv("NCA_NATIVE") != "0":
         try:
-            _request_kernel(available, goal)
-            planner = GroundPlanner(index.modules, available, goals=(goal,), required=required,
-                                    specialization_fuel=fuel)
-            selected = planner.stable(goal, fuel=fuel)
-        except (UnsupportedContract, MemoryError) as error:
-            warnings.warn(f"plan_stable is using Python search ({error}). "
-                          "Use GroundPlanner.stable for native-only search.",
-                          RuntimeWarning, stacklevel=2)
-        else:
-            if selected is None:
-                index.routes[key] = (index.size, None)
-                return None
-            prefix, depth, answer = selected
-            index.memo(prefix)[tuple(available), goal, depth, required] = answer
-            index.routes[key] = (prefix, answer)
-            return answer
+            index.routes[key] = found = native_planner(index).stable(available, goal, fuel, required)
+            return found[1]
+        except UnsupportedContract as error:
+            warnings.warn(f"plan_stable is using Python search ({error})", RuntimeWarning, stacklevel=2)
     route = None
     witness = _shallow(index, index.size, available, goal, fuel, required)
     if witness is not None:
         low, high = 0, _witness_prefix(index, witness)
+        if _plan(index, high, available, goal, fuel, required=required) is None:
+            low, high = high + 1, index.size
         while low < high:
             middle = (low + high) // 2
             if _plan(index, middle, available, goal, fuel, required=required) is None:

@@ -1,6 +1,5 @@
 """Native scoped grounding of declarations whose slots their inputs determine."""
 
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from random import Random
@@ -100,9 +99,8 @@ def test_slot_plans_stay_native_and_match_python_search(monkeypatch: pytest.Monk
         available = tuple(rng.sample(("a", "b", "seq[b]"), rng.randint(1, 2)))
         for goal in GOALS:
             for fuel in (2, 3):
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error")
-                    found = plan(modules, available, goal, fuel=fuel)
+                planner = GroundPlanner(modules, available, goals=(goal,), specialization_fuel=fuel)
+                found = planner.shallow(goal, fuel=fuel)
                 assert found == _shallow(ProducerIndex(modules), len(modules), available, goal,
                                          fuel, frozenset())
     assert calls

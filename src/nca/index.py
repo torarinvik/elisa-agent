@@ -1,5 +1,7 @@
-"""The planner's index of installed modules and its closure oracles.
+"""The planner's index of installed modules and the closure oracles of its reference search.
 
+The index keeps the modules, the routes found for them and the native planner that
+finds routes. The rest is the reference search's, made when it is first asked.
 Modules are indexed by output type, by the root constructor of their output,
 and by the types they consume, in installation order. Forward closures over
 the first ``k`` modules (``NCA.Closure``) serve as sound reachability oracles
@@ -12,13 +14,14 @@ from __future__ import annotations
 import heapq
 import itertools
 from collections.abc import Collection, Iterator, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from nca.abi import (Binding, Contract, Module, ScopedName, Term, TypeId, Var, elem_type, format_type,
                      match_type, parse_type, substitute, type_variables, variables_of, unify)
 
 if TYPE_CHECKING:
     from nca.planner import Memo, Plan
+    from nca.planner.route_planner import RoutePlanner
 
 _MAX_BINDINGS = 1024
 """Beyond this many bindings of an eliminator's inputs, its contributions are
@@ -34,10 +37,34 @@ class ProducerIndex:
     """
 
     def __init__(self, modules: Sequence[Module] = ()) -> None:
-        self.size = 0
+        self.modules: list[Module] = list(modules)
+        self.routes: dict[tuple[tuple[TypeId, ...], TypeId, int, frozenset[int]], tuple[int, Plan | None]] = {}
+        """Stable routes found so far, each with the length of the shortest
+        prefix it is planned with, or ``None`` with the library size at which
+        there was none."""
+        self.native: RoutePlanner | None = None
+        """The native planner, once asked, with some of the first modules installed."""
+
+    @property
+    def size(self) -> int:
+        return len(self.modules)
+
+    @property
+    def _tabulated(self) -> bool:
+        return "outputs" in self.__dict__
+
+    def __getattr__(self, name: str) -> Any:
+        """The reference search's tables, made for every module when one of them is first read."""
+        if name.startswith("__") or self._tabulated:
+            raise AttributeError(name)
+        self._tabulate()
+        self._enter_from(0)
+        return getattr(self, name)
+
+    def _tabulate(self) -> None:
+        """Start the reference search's tables without any module."""
         self.outputs: list[TypeId] = []
         self.producers: dict[TypeId, list[tuple[int, Module]]] = {}
-        self.modules: list[Module] = []
         self.generic: list[tuple[int, Module]] = []
         """Producers with polymorphic contracts, which may produce any instance."""
         self.sequence_outputs: list[tuple[int, TypeId]] = []
@@ -60,18 +87,25 @@ class ProducerIndex:
         self._total_cache: dict[tuple[tuple[TypeId, ...], int], bool] = {}
         self._depth_cache: dict[tuple[tuple[TypeId, ...], int], dict[TypeId, int] | None] = {}
         self._in_progress: set[tuple[tuple[TypeId, ...], int]] = set()
-        self.routes: dict[tuple[tuple[TypeId, ...], TypeId, int, frozenset[int]], tuple[int, Plan | None]] = {}
-        """Stable routes found so far, each with the length of the shortest
-        prefix it is planned with, or ``None`` with the library size at which
-        there was none."""
-        for module in modules:
-            self.append(module)
 
     def append(self, module: Module) -> None:
         """Index a newly installed module after the others. Every cached result
         is keyed by a library prefix and stays valid (THEORY §12, Theorem 12.18)."""
-        position = self.size
-        self.size += 1
+        self.extend((module,))
+
+    def extend(self, modules: Sequence[Module]) -> None:
+        """Index newly installed modules, in this order after the others."""
+        first = self.size
+        self.modules += modules
+        if self._tabulated:
+            self._enter_from(first)
+
+    def _enter_from(self, first: int) -> None:
+        """Enter the modules from position ``first`` on in the tables."""
+        for position in range(first, self.size):
+            self._enter(position, self.modules[position])
+
+    def _enter(self, position: int, module: Module) -> None:
         contract = module.manifest.contract
         self.outputs.append(contract.output)
         output = parse_type(contract.output)
@@ -84,7 +118,6 @@ class ProducerIndex:
         needs = frozenset(i for i in contract.inputs
                           if elem_type(i) is None and not variables_of(i))
         self.needs.append(needs)
-        self.modules.append(module)
         if contract.polymorphic:
             self.polymorphic.add(position)
             self.generic.append((position, module))
@@ -104,11 +137,14 @@ class ProducerIndex:
         if old.manifest.contract != module.manifest.contract:
             raise ValueError(f"contract mismatch replacing {old.manifest.module_id}")
         self.modules[position] = module
+        self.native = None
+        self.routes.clear()
+        if not self._tabulated:
+            return
         entries = (self.generic if position in self.polymorphic
                    else self.producers[old.manifest.contract.output])
         entries[:] = [(p, module if p == position else m) for p, m in entries]
         self._memos.clear()
-        self.routes.clear()
 
     def without(self, positions: Collection[int]) -> ProducerIndex:
         """An index of the modules other than those at ``positions``. Every
@@ -118,9 +154,16 @@ class ProducerIndex:
         the route, and a goal without one still has none, since removing
         modules never makes a goal derivable."""
         first = min(positions, default=self.size)
-        index = ProducerIndex()
-        index.size = first
-        for name in ("outputs", "modules", "needs", "head_of"):
+        removed = set(positions)
+        index = ProducerIndex([m for p, m in enumerate(self.modules) if p not in removed])
+        index.routes = {key: (length, route) for key, (length, route) in self.routes.items()
+                        if route is not None and length <= first}
+        index.routes.update((key, (index.size, None)) for key, (size, route) in self.routes.items()
+                            if route is None and size == self.size)
+        if not self._tabulated:
+            return index
+        index._tabulate()
+        for name in ("outputs", "needs", "head_of"):
             setattr(index, name, getattr(self, name)[:first])
         for name in ("generic", "sequence_outputs"):
             setattr(index, name, [e for e in getattr(self, name) if e[0] < first])
@@ -144,14 +187,7 @@ class ProducerIndex:
             kept.update((key, value) for key, value in cache.items() if key[1] <= first)
         index._memos = {limit: dict(memo) for limit, memo in self._memos.items()
                         if limit <= first}
-        index.routes = {key: (length, route) for key, (length, route) in self.routes.items()
-                        if route is not None and length <= first}
-        removed = set(positions)
-        for position in range(first, self.size):
-            if position not in removed:
-                index.append(self.modules[position])
-        index.routes.update((key, (index.size, None)) for key, (size, route) in self.routes.items()
-                            if route is None and size == self.size)
+        index._enter_from(first)
         return index
 
     def memo(self, limit: int) -> Memo:
@@ -322,8 +358,8 @@ class ProducerIndex:
         queue = list(available)
         remaining: dict[int, int] = {}
         if any(p < limit and self.head_of[p] is not None for p, _ in self.generic):
-            for t in self.consumers:
-                if t not in reach and self.covered(t, limit):
+            for t, positions in self.consumers.items():
+                if positions[0] < limit and t not in reach and self.covered(t, limit):
                     reach.add(t)
                     queue.append(t)
 
@@ -385,7 +421,8 @@ class ProducerIndex:
         current: list[TypeId] = []
         seeds = list(available) + [self.outputs[p] for p in self.unconditional if p < limit]
         if any(p < limit and self.head_of[p] is not None for p, _ in self.generic):
-            seeds += [t for t in self.consumers if self.covered(t, limit)]
+            seeds += [t for t, positions in self.consumers.items()
+                      if positions[0] < limit and self.covered(t, limit)]
         for t in seeds:
             if t not in level:
                 level[t] = 0

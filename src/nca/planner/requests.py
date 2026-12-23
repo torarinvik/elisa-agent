@@ -3,13 +3,16 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+import os
 from typing import overload
+import warnings
 
 from nca.abi import (Contract, Message, Module, Request, Term, Var, VarName, format_type,
                      match_type, parse_type, substitute, type_variables)
 
 from nca.index import ProducerIndex
-from nca.planner import Apply, Given, plan_stable_indexed
+from nca.planner import Apply, Given, Plan, native_planner, plan_stable_indexed
+from nca.planner.specialize import UnsupportedContract
 
 
 class ProviderGroup(Sequence[Module]):
@@ -132,8 +135,20 @@ def _bindings(contract: Contract, messages: Sequence[Message], terms: Sequence[T
 
 
 def bound_route(module: Module, inputs: tuple[str, ...], output: str, index: ProducerIndex | None,
-                fuel: int) -> Apply | None:
-    """Type-check a provider call on its explicitly bound operands and plan its slots."""
+                fuel: int) -> Plan | None:
+    """Type-check a provider call on its explicitly bound operands and plan its slots.
+
+    ``index`` has the modules that slots may use, ``module`` among them. Without slots it is not needed."""
+    if index is not None and os.getenv("NCA_NATIVE") != "0":
+        try:
+            return native_planner(index).bound(module, inputs, output, fuel)
+        except UnsupportedContract as error:
+            warnings.warn(f"bound_route is using Python search ({error})", RuntimeWarning, stacklevel=2)
+    return _reference_bound_route(module, inputs, output, index, fuel)
+
+
+def _reference_bound_route(module: Module, inputs: tuple[str, ...], output: str, index: ProducerIndex | None,
+                           fuel: int) -> Plan | None:
     contract = module.manifest.contract
     if len(inputs) != len(contract.inputs) or fuel < 1:
         return None

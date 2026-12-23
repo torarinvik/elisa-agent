@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from nca.abi import Contract, Manifest, Message
-from nca.planner import Apply, Given, Map, plan, plan_stable, plan_stable_indexed
+from nca.planner import Apply, Given, Map, _shallow, plan, plan_stable, plan_stable_indexed
 from nca.registry import Registry
 from nca.router import infer
 from nca.runtime import BudgetExceeded, execute
@@ -182,6 +182,7 @@ def test_stable_planning_bounds_deep_search_by_a_shallow_witness(monkeypatch: py
         return original(index, limit, available, goal, fuel, memo, required)
 
     monkeypatch.setattr(planner, "_plan", recorded)
+    monkeypatch.setenv("NCA_NATIVE", "0")
     route = plan_stable_indexed(
         registry.index, ("sample", "note"), "result", fuel=8, required=frozenset({0, 1})
     )
@@ -441,13 +442,15 @@ def test_uninstalling_keeps_plans_for_earlier_modules() -> None:
     registry = Registry()
     for k in range(3):
         registry.install(fn(f"m{k}", [f"t{k}.v1"], f"t{k + 1}.v1", lambda x: x))
-    assert plan_stable_indexed(registry.index, ("t0.v1",), "t2.v1") is not None
-    cached = dict(registry.index.memo(2))
-    assert cached
+    route = plan_stable_indexed(registry.index, ("t0.v1",), "t2.v1")
+    assert route is not None
+    assert _shallow(registry.index, 2, ("t0.v1",), "t2.v1", 8) == route
+    routes, cached = dict(registry.index.routes), dict(registry.index.memo(2))
+    assert routes and cached
     registry.uninstall("m2")
-    assert registry.index.memo(2) == cached
+    assert registry.index.routes == routes and registry.index.memo(2) == cached
     registry.uninstall("m0")
-    assert not registry.index.memo(2)
+    assert not registry.index.routes and not registry.index.memo(2)
     assert plan_stable_indexed(registry.index, ("t0.v1",), "t2.v1") is None
 
 

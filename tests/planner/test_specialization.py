@@ -2,6 +2,7 @@
 
 from array import array
 from dataclasses import dataclass
+from functools import partial
 from random import Random
 
 import pytest
@@ -150,7 +151,7 @@ def test_specialization_limits_are_enforced_before_search() -> None:
     with pytest.raises(ValueError, match="specialization_fuel"):
         planner.frontiers([1], "a", {}, fuel=4)
     with pytest.raises(MemoryError, match="max_specialization_bytes"):
-        plan_min([module], available, "a", 1, fuel=10, max_specialization_bytes=128)
+        GroundPlanner([module], available, goals=("a",), specialization_fuel=10, max_specialization_bytes=128)
     sources = GroundPlanner([module], ("seq[a]",), goals=("seq[b]", "seq[a]"), specialization_fuel=3)
     for goal in ("seq[b]", "seq[a]"):
         assert sources.shallow(goal, fuel=3) == _shallow(ProducerIndex([module]), 1, ("seq[a]",),
@@ -216,9 +217,10 @@ def test_free_join_depth_dependent_order_and_exhaustion() -> None:
         assert result[0].binding == (("a", expected),)
         assert planner.frontiers([1], "goal", {}, fuel=fuel).result(0) == _reference_pareto(
             modules, (), "goal", 1, {}, fuel)
-    assert plan_min(modules[:1], ("x[a]",), "goal", 1, max_specialization_bytes=80)
+    limited = partial(GroundPlanner, modules[:1], ("x[a]",), goals=("goal",), specialization_fuel=8)
+    assert limited(max_specialization_bytes=80).minimum("goal", 1, fuel=8)
     with pytest.raises(MemoryError, match="max_specialization_bytes"):
-        plan_min(modules[:1], ("x[a]",), "goal", 1, max_specialization_bytes=79)
+        limited(max_specialization_bytes=79)
     kernel = native.load("planning")
     assert kernel is not None
     for program, ends, available in [
