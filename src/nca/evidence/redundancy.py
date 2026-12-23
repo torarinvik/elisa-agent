@@ -16,6 +16,7 @@ uses marginal bounds without assuming independence.
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
@@ -24,6 +25,7 @@ from typing import Any
 
 from nca.abi import Message, Module, TypeId
 from nca.cache import value_digest
+from nca.evidence.reference import kernel, upper_float
 from nca.planner import Apply, Map, Plan, plan
 from nca.runtime import BudgetExceeded, Resolver, UnresolvedRequest, execute
 from nca.workspace import Workspace
@@ -102,27 +104,16 @@ def vote_risk(risks: Sequence[float]) -> float:
     """A bound on the probability that a vote over routes with these
     independent risks is wrong or abstains: ``e_t(risks)`` for
     ``t = threshold(len(risks))``, capped at 1."""
-    values = _risk_values(risks)
-    t = threshold(len(values))
-    if t == 0:
-        return 1.0
-    sums = [Fraction(1)] + [Fraction(0)] * t
-    for risk in values:
-        for size in range(t, 0, -1):
-            sums[size] += sums[size - 1] * risk
-    return _upper_float(min(Fraction(1), sums[t]))
+    return float(kernel().vote_risk_independent(_risk_values(risks)))
 
 
-def _risk_values(risks: Sequence[float]) -> tuple[Fraction, ...]:
-    values = tuple(risks)
-    if any(not math.isfinite(p) or not 0 <= p <= 1 for p in values):
+def _risk_values(risks: Sequence[float]) -> array[float]:
+    """The risks as doubles, a rational that is none rounded up."""
+    values = array("d", (risk if type(risk) is float else upper_float(Fraction(risk)) if math.isfinite(risk) else math.nan
+                         for risk in risks))
+    if any(not 0 <= value <= 1 for value in values):
         raise ValueError("route risks must be finite and between zero and one")
-    return tuple(Fraction(p) for p in values)
-
-
-def _upper_float(bound: Fraction) -> float:
-    value = float(bound)
-    return math.nextafter(value, math.inf) if Fraction(value) < bound else value
+    return values
 
 
 def dependent_vote_risk(risks: Sequence[float]) -> float:
@@ -135,13 +126,4 @@ def dependent_vote_risk(risks: Sequence[float]) -> float:
     the bound for the supplied floating-point risks. No amplification from
     independent failures is claimed. Empty votes always abstain.
     """
-    values = sorted(_risk_values(risks), reverse=True)
-    t = threshold(len(values))
-    if t == 0:
-        return 1.0
-    remaining = sum(values, Fraction(0))
-    bound = Fraction(1)
-    for omitted in range(t):
-        bound = min(bound, remaining / (t - omitted))
-        remaining -= values[omitted]
-    return _upper_float(bound)
+    return float(kernel().vote_risk_dependent(_risk_values(risks)))

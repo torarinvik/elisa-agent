@@ -3,6 +3,7 @@ include "./decisions.elisa.inc"
 include "./signatures.elisa.inc"
 include "./calibration.elisa.inc"
 include "./explanations.elisa.inc"
+include "./voting.elisa.inc"
 
 struct TestedPair:
     accepted: bool
@@ -54,6 +55,14 @@ def evidence_verifier_rates(accepted: view[u8], correct: view[u8], level: f64) -
 
 def evidence_verified_risk(risk: f64, miss: f64, false_reject: f64) -> f64:
     EvidenceDecisions::verified_risk(risk, VerifierRates{miss: miss, false_reject: false_reject})
+
+def vote_risk_independent(risks: view[f64]) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    raise EvidenceError.Setting if not VoteRisks::fit(risks)
+    VoteRisks::independent(risks)
+
+def vote_risk_dependent(risks: view[f64]) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    raise EvidenceError.Setting if not VoteRisks::fit(risks)
+    VoteRisks::dependent(risks)
 
 struct FittedReading:
     matched: i64

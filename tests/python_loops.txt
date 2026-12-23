@@ -24,8 +24,8 @@
 10 32 src/nca/evidence/experiments.py
 4 44 src/nca/evidence/explanations.py
 3 19 src/nca/evidence/grouped.py
-12 60 src/nca/evidence/redundancy.py
-6 19 src/nca/evidence/reference.py
+9 39 src/nca/evidence/redundancy.py
+9 38 src/nca/evidence/reference.py
 13 103 src/nca/evidence/risk.py
 4 23 src/nca/evidence/verification.py
 5 24 src/nca/exploring/allowance.py
@@ -142,7 +142,7 @@
 7 84 src/nca/retention/ensembles.py
 5 37 src/nca/retention/eviction.py
 12 97 src/nca/retention/graph.py
-8 51 src/nca/retention/history.py
+7 41 src/nca/retention/history.py
 21 174 src/nca/retention/native.py
 2 61 src/nca/retention/native_acquisition.py
 14 121 src/nca/retention/native_sampled.py

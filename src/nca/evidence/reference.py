@@ -1,4 +1,5 @@
-"""The kernel's functions for competing explanations in Python alone, for ``NCA_NATIVE=0`` and for comparison with it.
+"""The kernel's functions for competing explanations and for votes in Python alone, for ``NCA_NATIVE=0`` and for
+comparison with it.
 
 Explanations stand at places, the open one first.
 """
@@ -8,6 +9,7 @@ import math
 import sys
 from collections.abc import MutableSequence, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from types import ModuleType
 
 from nca import native
@@ -81,3 +83,32 @@ def explanations_lightest(kept: _Weighed) -> int:
 def explanations_drop(kept: _Weighed, place: int) -> None:
     kept.logs[0] = _log_sum([kept.logs[0], kept.logs.pop(place)])
     kept.best = _greatest(kept.logs) if kept.best == place else kept.best - (kept.best > place)
+
+
+def upper_float(bound: Fraction) -> float:
+    """The least double that is not below a rational."""
+    value = float(bound)
+    return math.nextafter(value, math.inf) if Fraction(value) < bound else value
+
+
+def vote_risk_independent(risks: Sequence[float]) -> float:
+    failing = (len(risks) + 1) // 2
+    if failing == 0:
+        return 1.0
+    sums = [Fraction(1)] + [Fraction(0)] * failing
+    for risk in map(Fraction, risks):
+        for size in range(failing, 0, -1):
+            sums[size] += sums[size - 1] * risk
+    return upper_float(min(Fraction(1), sums[failing]))
+
+
+def vote_risk_dependent(risks: Sequence[float]) -> float:
+    values = sorted(map(Fraction, risks), reverse=True)
+    failing = (len(values) + 1) // 2
+    if failing == 0:
+        return 1.0
+    remaining, bound = sum(values, Fraction(0)), Fraction(1)
+    for omitted in range(failing):
+        bound = min(bound, remaining / (failing - omitted))
+        remaining -= values[omitted]
+    return upper_float(bound)
