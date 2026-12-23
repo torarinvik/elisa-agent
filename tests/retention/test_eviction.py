@@ -1,5 +1,6 @@
 """Evidence-preserving eviction and record removal (§43.11)."""
 
+import random
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +15,7 @@ from nca.planner import Apply, Given
 from nca.retention.eviction import candidates, evict, protected
 from nca.retention.routes import ProtectedRoute, RouteCatalog
 from nca.retention.sampled import SampledGate
+from reference import eviction as earlier
 from test_consolidation import Incumbent, correct, decode
 
 Memory = tuple[MemoryBackend, tuple[str, ...]]
@@ -99,7 +101,7 @@ def test_native_eviction_carries_remaining_target_across_pages(memory: Memory) -
 
 
 def catalog_and_gate(refs: tuple[str, ...]) -> tuple[RouteCatalog, tuple[Attestation, ...]]:
-    claims = (evaluation("root", benchmark(refs[:20]), [True] * 20, "lab", records=refs[:20]),)
+    claims = (evaluation("root", benchmark(refs[:20]), [True] * len(refs[:20]), "lab", records=refs[:20]),)
     route = ProtectedRoute("root", ("key",), Apply(Incumbent(), (Given("key", 0),)), decode,
                            correct)
     return RouteCatalog((route,), claims), claims
@@ -221,3 +223,47 @@ def test_evicted_drawn_cases_leave_the_pool_and_pending_records_are_kept(
     assert candidates(store, protected(sampler=gate), gate)[0] == refs[20]
     kept = evict(store, refs[20:25], sampler=gate, pending=refs[20:25])
     assert kept.removed == () and set(kept.kept) == set(refs[20:25])
+
+
+class Pool:
+    """Evidence of one route, some of it drawn, that notes what is withdrawn."""
+
+    def __init__(self, drawn: list[str], unused: list[str]) -> None:
+        self.pools = {True: drawn, False: unused}
+        self.gone: list[frozenset[str]] = []
+
+    def record_refs(self, *, drawn: bool) -> list[str]:
+        return self.pools[drawn]
+
+    def withdraw_records(self, references: frozenset[str]) -> dict[str, int]:
+        self.gone.append(references)
+        lost = len(references.intersection(self.pools[False]))
+        return {"route": lost} if lost else {}
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_eviction_does_what_the_earlier_version_did(tmp_path: Path, seed: int) -> None:
+    chance = random.Random(seed)
+    with effect_scope(SCOPE), expert_scope(SCOPE):
+        stores, answers = [open_store(tmp_path / name) for name in ("one", "other")], []
+        refs: list[str] = []
+        for place in range(12):
+            parents = tuple(chance.sample(refs, 1)) if refs and chance.random() < 0.3 else ()
+            record = MemoryRecord("case", bytes(chance.randrange(40)), "src", place, parents=parents)
+            refs.append([store.append(record) for store in stores][0])
+        drawn, unused, pending = (chance.sample(refs, chance.randrange(5)) for _ in range(3))
+        wanted = chance.choices([*refs, "absent"] if chance.random() < 0.3 else refs, k=chance.randrange(16))
+        needed = chance.choice([None, -3, 0, 1, 300, 900])
+        catalog = catalog_and_gate(tuple(refs[3:]))[0] if chance.random() < 0.5 else None
+        for store, module in zip(stores, (earlier, None), strict=True):
+            pool = Pool(drawn, unused)
+            remove, order = (evict, candidates) if module is None else (module.evict, module.candidates)
+            told: list[object] = [order(store, protected(sampler=pool, pending=pending), pool, page=5)]
+            try:
+                done = remove(store, wanted, catalog=catalog, sampler=pool, forced=seed % 2 == 0, needed=needed, pending=pending)
+                told.append((done.removed, done.freed, done.kept, dict(done.withdrawn), done.unprotected))
+            except KeyError as error:
+                told.append(error.args)
+            answers.append((told, pool.gone, store.usage(), store.scan(limit=100)))
+            store.close()
+    assert answers[0] == answers[1]

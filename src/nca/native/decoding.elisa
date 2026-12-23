@@ -8,6 +8,7 @@ include "./decoding_parts/packed.elisa.inc"
 include "./decoding_parts/whole.elisa.inc"
 include "./decoding_parts/python_terms.elisa.inc"
 include "./ladder/reading.elisa.inc"
+include "./ladder/python_climbs.elisa.inc"
 
 export pymodule decoding:
     class Rung = KeptRung
@@ -22,6 +23,8 @@ export pymodule decoding:
     fn evaluation_floor = TermBinding::floor
     fn evaluation_valued = TermBinding::valued
     fn evaluation_forget = TermBinding::forget
+    fn climbed = ClimbBinding::climbed
+    fn chosen_reads = ClimbBinding::chosen
     fn decode_terms = Whole::terms
     fn decode_terms_banded = Whole::banded
     fn terms_risk = Whole::risk

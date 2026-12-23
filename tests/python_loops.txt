@@ -33,7 +33,7 @@
 12 34 src/nca/ladder/__init__.py
 3 9 src/nca/ladder/attestations.py
 3 8 src/nca/ladder/budgets.py
-13 75 src/nca/ladder/engine.py
+10 46 src/nca/ladder/engine.py
 9 43 src/nca/ladder/rungs.py
 4 25 src/nca/learning/amending.py
 7 34 src/nca/learning/anchors.py
@@ -72,7 +72,7 @@
 13 59 src/nca/memory/blocks.py
 7 37 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py
-20 148 src/nca/memory/indexed_records.py
+20 143 src/nca/memory/indexed_records.py
 8 29 src/nca/memory/keeping.py
 3 16 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
@@ -111,7 +111,7 @@
 2 23 src/nca/retention/certification.py
 3 27 src/nca/retention/consolidation.py
 5 37 src/nca/retention/ensembles.py
-5 37 src/nca/retention/eviction.py
+1 8 src/nca/retention/eviction.py
 13 95 src/nca/retention/graph.py
 2 8 src/nca/retention/history.py
 12 77 src/nca/retention/native.py
@@ -129,7 +129,7 @@
 22 150 src/nca/runtime/executing.py
 2 21 src/nca/runtime/process.py
 9 121 src/nca/runtime/slots.py
-34 147 src/nca/selective.py
+28 135 src/nca/selective.py
 1 5 src/nca/shares.py
 2 23 src/nca/thinking.py
 1 11 src/nca/workspace.py

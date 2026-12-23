@@ -3,7 +3,7 @@ Budgeted refinement over ladders of calibrated experts (THEORY §20, §22), with
 `Climbing` decides what is read next; this reads, charges what was read and keeps it. Every reading stays, so an earlier state
 is told by the rungs that its items had.
 """
-include "./climbing.elisa.inc"
+include "./climbs.elisa.inc"
 include "./rungs.elisa.inc"
 
 # The ladder of an item: `height` rungs from `first` on, cheapest first. Items may share one.
@@ -23,12 +23,6 @@ struct RefinementRule:
     early: bool
     # What the experts said chooses a decision's entry; otherwise the chances that the rungs make of it do.
     ranked: bool
-
-struct RefinementState:
-    bound: f64
-    spent: f64
-    # The charges of the items that can still climb.
-    open: f64
 
 error RefinementError:
     # Ladders, rungs, costs and decisions do not belong together, or there is no target or policy.
@@ -50,26 +44,6 @@ struct SeenReadings:
     weights: mutable darray[f64]
     logs: mutable darray[f64]
     chances: mutable darray[f64]
-
-# Items charged by the host, each at most once.
-struct HostAccount:
-    items: mutable darray[i64]
-    charges: mutable darray[f64]
-
-enum AccountState:
-    Settled
-    # The readings determine no answer yet.
-    Undetermined
-    # The item's rung cannot tell the risk of a decision that the account rests on.
-    Unavailable(item: i64)
-
-# A state that an answer rests on: the rung that each item was read with last, the charges and the costs.
-struct RefinementAnswer:
-    levels: darray[i64]
-    state: RefinementState
-    # Whether the charges have a sum, and whether it misses the target.
-    available: bool
-    abstained: bool
 
 struct Refinement:
     seen: SeenReadings
@@ -146,41 +120,16 @@ module Refining:
             own: darray[f64] = [-1.0 if item.i64() == missing else charge for item, charge in charges.enumerate()]
             try Climbing::account(climb, ClimbAccount{items: items[:], charges: own[:], settled: false})
 
-        # The answers so far. Those that are not `taken` rest on no state yet.
-        struct KeptAnswers:
-            answers: mutable darray[RefinementAnswer]
-            taken: mutable darray[bool]
-
-        # Whether the charges have a sum that meets the target.
-        def meets(step: ClimbStep, target: f64) -> bool:
-            available(step) and step.bound <= target
-
-        # Lets answers rest on this state: those whose target it meets, or all that are open where it is the `last`.
-        def kept(earlier: mutable KeptAnswers, targets: view[f64], stopping: bool, step: ClimbStep, seen: SeenReadings&, last: bool) -> KeptAnswers can[Memory.Allocate, Abort.Panic]:
-            for place in 0..<earlier.answers.count |earlier| -> earlier:
-                target: f64 = targets[0 if stopping else place]
-                if not earlier.taken[place] and (last or (not stopping and meets(step, target))):
-                    rest(&earlier, place, target, step, seen)
-
-        def rest(kept: mutable KeptAnswers&, place: usize, target: f64, step: ClimbStep, seen: SeenReadings&) -> void can[Memory.Allocate, Abort.Panic]:
-            kept.answers[place] <- RefinementAnswer{levels: seen.levels.clone(), state: state_of(step), available: available(step), abstained: not meets(step, target)}
-            kept.taken[place] <- true
-
         # Asks the policies that have not stopped, and says whether all have.
-        def all_stopped(kept: mutable KeptAnswers&, target: f64, step: ClimbStep, seen: SeenReadings&) -> bool can[RefinementHost, Memory.Allocate, Abort.Panic]:
+        def all_stopped(climb: Climb, kept: mutable KeptAnswers&, target: f64, step: ClimbStep) -> bool error[ClimbError] can[RefinementHost, Memory.Allocate, Abort.Panic]:
             for policy in 0..<kept.answers.count |kept|:
-                if not kept.taken[policy] and RefinementHost.stops(policy.i64(), state_of(step)):
-                    rest(kept, policy, target, step, seen)
+                if not kept.taken[policy] and RefinementHost.stops(policy.i64(), ClimbAnswers::state_of(step)):
+                    try ClimbAnswers::rest(kept, policy, target, step, climb)
             all taken in kept.taken where taken
 
-        def none_kept(count: usize) -> KeptAnswers can[Memory.Allocate]:
-            KeptAnswers{
-                answers: [RefinementAnswer{levels: [], state: RefinementState{bound: 0.0, spent: 0.0, open: 0.0}, available: false, abstained: true} for _ in 0..<count],
-                taken: [false for _ in 0..<count]}
-
         # Tells the climb whether to stop.
-        def stopped(climb: Climb, step: ClimbStep, target: f64, kept: mutable KeptAnswers&, seen: SeenReadings&) -> ClimbStep error[ClimbError] can[RefinementHost, Memory.Allocate, Abort.Panic]:
-            answer: f64[1] = [1.0 if all_stopped(kept, target, step, seen) else 0.0]
+        def stopped(climb: Climb, step: ClimbStep, target: f64, kept: mutable KeptAnswers&) -> ClimbStep error[ClimbError] can[RefinementHost, Memory.Allocate, Abort.Panic]:
+            answer: f64[1] = [1.0 if (try all_stopped(climb, kept, target, step)) else 0.0]
             try Climbing::advance(climb, answer[:])
 
         # Answers what the climb asks for other than a reading and whether to stop.
@@ -193,12 +142,6 @@ module Refining:
                 else:
                     [RefinementHost.score(candidate) for candidate in (try Climbing::candidates(climb))]
             try Climbing::advance(climb, answers[:])
-
-        def state_of(step: ClimbStep) -> RefinementState:
-            RefinementState{bound: step.bound, spent: step.spent, open: step.open}
-
-        def available(step: ClimbStep) -> bool:
-            step.bound - step.bound == 0.0
 
         def begun(climb: Climb, ladders: view[LadderPlace], costs: view[f64], targets: view[f64], stopping: bool, rule: RefinementRule) -> void error[ClimbError] can[Memory.Allocate, Abort.Panic]:
             heights: darray[i64] = [ladder.height for ladder in ladders]
@@ -259,15 +202,15 @@ module Refining:
             for item, last in (try Climbing::rungs(climb)).enumerate() |seen, charges|:
                 for level in 0..<last + 1 |seen, charges|:
                     charges[item] <- try read(&seen, ladders[item], rungs, item.i64(), level, decisions[item])
-            answers: mutable KeptAnswers = none_kept(count)
+            answers: mutable KeptAnswers = ClimbAnswers::none(count)
             step: mutable ClimbStep = try charged(climb, rule, &seen, ladders, rungs, charges[:], -1)
             while step.state != ClimbState.Answered and step.state != ClimbState.Abstained |seen, charges, answers, step|:
                 if step.state == ClimbState.Reading:
-                    answers <- kept(answers, targets, stopping, step, &seen, false)
+                    answers <- try ClimbAnswers::keep(answers, targets, stopping, step, climb, false)
                     charges[step.item] <- try read(&seen, ladders[step.item], rungs, step.item.i64(), step.rung.i64(), decisions[step.item])
                     step <- try charged(climb, rule, &seen, ladders, rungs, charges[:], step.item.i64())
                 elif step.state == ClimbState.Stop:
-                    step <- try stopped(climb, step, targets[0], &answers, &seen)
+                    step <- try stopped(climb, step, targets[0], &answers)
                 else:
                     step <- try answered(climb, step, &seen, ladders, rungs)
-            Refinement{seen: seen, answers: kept(answers, targets, stopping, step, &seen, true).answers}
+            Refinement{seen: seen, answers: (try ClimbAnswers::keep(answers, targets, stopping, step, climb, true)).answers}

@@ -1,0 +1,81 @@
+"""
+An Elisa program that makes room in a memory of its own, without Python. It exits with the number of the first check that
+fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../../src/nca/native/public/memory/eviction.elisa"
+
+# Five records of ten bytes, "a" to "e". Record "b" is a parent, and the store fails at the record "?".
+struct SmallShelf:
+    there: mutable bool[5]
+    withdrawn: mutable usize
+
+handler static Shelf(shelf: mutable SmallShelf&) for RecordShelf:
+    def remove(records: view[sview], guarded: view[bool], needed: u64?, charges: mutable view[u64]) -> usize error[EvictionError]:
+        for place, record in records.enumerate() |shelf, charges, freed: u64 = 0|:
+            return place if freed >= (get needed else 0xffffffffffffffff)
+            raise EvictionError.Store if record == "?"
+            found: usize = record[0].usize() - 97
+            raise EvictionError.Unknown(place) if found >= 5 or not shelf.there[found]
+            if not guarded[place] and found != 1:
+                shelf.there[found] <- false
+                charges[place] <- 10
+                freed <- freed + 10
+        records.len
+
+    def withdraw(gone: view[sview]) -> void error[EvictionError]:
+        shelf.withdrawn <- shelf.withdrawn + gone.len
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    shelf: mutable SmallShelf = SmallShelf{there: [true for _ in 0..<5], withdrawn: 0}
+    run(&shelf)
+
+def run(shelf: mutable SmallShelf&) -> i32 can[Memory.Allocate, Abort.Panic]:
+    can RecordShelf with Shelf(shelf):
+        catch checked():
+            failed: return failed if failed != 0 else left(shelf)
+            error _: return 9
+
+# "a", "d" and "e" are gone, and the evidence was told of each.
+def left(shelf: SmallShelf&) -> i32:
+    0 if shelf.withdrawn == 3 and not shelf.there[0] and shelf.there[1] and shelf.there[2] and not shelf.there[3] and not shelf.there[4] else 10
+
+def checked() -> i32 error[EvictionError] can[RecordShelf, Memory.Allocate, Abort.Panic]:
+    return 1 if not ordered()
+    return 2 if not (try room_made())
+    return 3 if not (try forced())
+    0 if stopped() else 4
+
+def ordered() -> bool can[Memory.Allocate, Abort.Panic]:
+    names: sview[5] = ["a", "b", "c", "d", "e"]
+    drawn: sview[2] = ["d", "d"]
+    guard: sview[1] = ["c"]
+    order: darray[sview] = Evictions::candidates(drawn[:], names[:], guard[:])
+    order.count == 4 and order[0] == "d" and order[1] == "a" and order[2] == "b" and order[3] == "e"
+
+# Route 0 has evidence in "c", and route 1 in "d" and "c".
+def evicted(wanted: view[sview], guard: view[sview], rule: EvictionRule, needed: u64?) -> Eviction error[EvictionError] can[RecordShelf, Memory.Allocate, Abort.Panic]:
+    ends: usize[2] = [1, 3]
+    held: sview[3] = ["c", "d", "c"]
+    try Evictions::evicted(wanted, guard, RouteEvidence{ends: ends[:], records: held[:]}, rule, needed)
+
+# A guarded record and a parent stay, and "e" is no longer needed.
+def room_made() -> bool error[EvictionError] can[RecordShelf, Memory.Allocate, Abort.Panic]:
+    done: Eviction =
+        wanted: sview[5] = ["c", "b", "a", "a", "e"]
+        guard: sview[1] = ["c"]
+        try evicted(wanted[:], guard[:], EvictionRule.KeepGuarded, 10)
+    done.freed == 10 and done.removed.count == 1 and done.removed[0] == 2 and done.kept.count == 2 and done.kept[1] == 1 and done.unprotected.count == 0
+
+def forced() -> bool error[EvictionError] can[RecordShelf, Memory.Allocate, Abort.Panic]:
+    done: Eviction =
+        wanted: sview[1] = ["d"]
+        try evicted(wanted[:], wanted[:], EvictionRule.Forced, null)
+    done.freed == 10 and done.unprotected.count == 1 and done.unprotected[0] == 1
+
+# What went before a failure is withdrawn.
+def stopped() -> bool can[RecordShelf, Memory.Allocate, Abort.Panic]:
+    wanted: sview[2] = ["e", "?"]
+    catch evicted(wanted[:], wanted[0:0], EvictionRule.KeepGuarded, null):
+        _: false
+        error _: true

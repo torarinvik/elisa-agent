@@ -1,6 +1,8 @@
 """Structural interface for host-provisioned episodic storage backends."""
 from __future__ import annotations
 
+from array import array
+from collections.abc import Sequence
 from typing import Protocol
 
 from nca.memory.records import MemoryRecord
@@ -47,6 +49,15 @@ class MemoryBackend(Protocol):
     def remove(self, reference: Ref) -> int:
         """Atomically delete a record that no record names as a parent, freeing
         and returning its logical byte charge."""
+        ...
+
+    def evict_into(self, references: Sequence[Ref], guarded: bytes, needed: int, freed: array[int]) -> int:
+        """Remove distinct records in order until ``needed`` bytes are free, all of them if it is negative.
+
+        A record whose flag in ``guarded`` is set stays, and so does one that is a parent. ``freed`` holds a zero for
+        each record and takes the bytes that its removal frees, also of the removals before a failure, which last.
+        Return how many records were come to; a missing one raises KeyError.
+        """
         ...
 
     def usage(self) -> tuple[int, int]:

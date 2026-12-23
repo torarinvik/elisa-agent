@@ -348,12 +348,11 @@ def test_borrowed_eviction_stops_at_missing_text_after_published_prefix(
     first, second = (MemoryRecord("item", bytes([i]), "source", i) for i in range(2))
     with expert_scope(BOTH):
         channel.append_many([first, second])
-        removed: list[str] = []
+        freed = array("Q", [0]) * 3
         with pytest.raises(KeyError) as failure:
-            channel.evict_ordered_into([first.ref, missing, second.ref], frozenset(), removed,
-                                       forced=True, needed=None)
+            channel.evict_into([first.ref, missing, second.ref], bytes(3), -1, freed)
         assert failure.value.args == (missing,)
-        assert removed == [first.ref]
+        assert list(freed) == [len(first.encode()) + len(first.ref), 0, 0]
         assert [ref for _, ref, _ in channel.replay(limit=3)] == [second.ref]
 
 
@@ -368,8 +367,7 @@ def test_fixed_eviction_does_not_redirect_a_string_subclass(store: IndexedStore)
 
     with expert_scope(BOTH):
         channel.append_many([first, second])
-        removed, _, _ = channel.evict_ordered([Reference(first.ref)], frozenset(), forced=True, needed=1)
-        assert removed == (first.ref,)
+        assert channel.evict_into([Reference(first.ref)], bytes(1), 1, array("Q", [0])) == 1
         assert [ref for _, ref, _ in channel.replay(limit=3)] == [second.ref]
 
 
@@ -381,17 +379,15 @@ def test_repeated_eviction_rechecks_protection_order_and_authority(store: Indexe
     with expert_scope(BOTH):
         for guard, expected in ((first, second), (first, second), (second, first)):
             channel.append_many(items)
-            removed: list[str] = []
-            _, kept = channel.evict_ordered_into(refs, frozenset({guard}), removed, forced=False, needed=1)
-            assert removed == [expected]
-            assert kept == ((first,) if guard == first else ())
+            freed = array("Q", [0, 0])
+            assert channel.evict_into(refs, bytes([first == guard, second == guard]), 1, freed) == (2 if guard == first else 1)
+            assert [ref for ref, charge in zip(refs, freed, strict=True) if charge] == [expected]
         for order in (refs, refs[::-1]):
             channel.append_many(items)
-            removed = []
-            channel.evict_ordered_into(order, frozenset(), removed, forced=True, needed=1)
-            assert removed == order[:1]
+            freed = array("Q", [0, 0])
+            assert channel.evict_into(order, bytes(2), 1, freed) == 1 and freed[0] and not freed[1]
     with pytest.raises(EffectDenied):
-        channel.evict_ordered_into(refs[::-1], frozenset(), [], forced=True, needed=1)
+        channel.evict_into(refs[::-1], bytes(2), 1, array("Q", [0, 0]))
 
 
 def test_append_receipts_keep_input_order_across_duplicates(store: IndexedStore) -> None:
@@ -1292,7 +1288,7 @@ def test_closed_during_packing_does_not_publish(store: IndexedStore, operation: 
             if operation == "remove":
                 channel.remove(key)
             else:
-                channel.evict_ordered([key, "short"], frozenset(), forced=True, needed=1)
+                channel.evict_into([key, "short"], bytes(2), 1, array("Q", [0, 0]))
         assert store.inspect() == before
         assert records(store).get(first.ref) == first
 
