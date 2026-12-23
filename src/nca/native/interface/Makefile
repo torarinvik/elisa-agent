@@ -41,7 +41,7 @@ $(LIBRARY): $(OBJECTS)
 
 PROGRAMS := $(addprefix $(BUILD)/,consumer memory records histories packages learner inquiry relevance correspondence scene wholes programs agent plans follow goals planner decoding causes choosing retention batches blocks)
 PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders runs judging gating parts machines agreements discovery)
-PROGRAMS += $(addprefix $(BUILD)/,amending relations probes intervals regions features policies hypotheses prototypes vectors acquiring acting branches ways thinking askers graphs signs compositions passing homes dispatch)
+PROGRAMS += $(addprefix $(BUILD)/,amending relations probes intervals regions features policies hypotheses prototypes vectors acquiring acting branches ways thinking askers graphs signs passing homes dispatch)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
 $(PROGRAMS): $(BUILD)/%: $(TESTS)/%.c $(BUILD)/libelisa_agent.a $(HEADERS)
 	$(CC) -Wall -Wextra -Werror -O2 -I"$(BUILD)" -o "$@" $(filter %.c %.a,$^) -lm -lpthread
@@ -78,7 +78,6 @@ test: library command $(PROGRAMS) $(EXPERTS)
 	sh $(TESTS)/command.sh "$(BUILD)/elisa-agent" "$(BUILD)/installed" "$(BUILD)/homes.managed"
 	"$(BUILD)/packages" "$(BUILD)/installed"
 	"$(BUILD)/programs" "$(BUILD)/experts/ports.so"
-	"$(BUILD)/compositions" "$(BUILD)/experts/ports.so"
 	"$(BUILD)/dispatch" "$(BUILD)/experts/ports.so"
 	"$(BUILD)/inquiry" "$(BUILD)/experts/inquiry_world.so"
 	"$(BUILD)/relevance"
