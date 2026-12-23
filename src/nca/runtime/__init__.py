@@ -75,7 +75,6 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any, Mapping, Protocol
 
-from nca import native
 from nca.abi import Demand, Manifest, Message, Module, Request, TypeId
 from nca.cache import ResultCache, value_digest
 from nca.planner import Plan
@@ -246,8 +245,5 @@ def attempt(
         return None
 
 
-if native.load("execution") is not None:
-    from nca.runtime.executing import run_plan
-else:
-    from nca.runtime.reference import run_plan
+from nca.runtime.executing import run_plan
 from nca.runtime.process import Process as Process

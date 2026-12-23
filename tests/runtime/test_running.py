@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+import plan_reference
 import pytest
 
 from nca import native, runtime
@@ -14,10 +15,10 @@ from nca.abi import NOTHING, Contract, Manifest, Message, Module, Request, Seque
 from nca.abi.types import seq_type
 from nca.cache import ResultCache
 from nca.planner import Apply, Given, Map, Plan, output_type
-from nca.runtime import BudgetExceeded, Filling, InlineExpert, RiskLedger, execute, reference
+from nca.runtime import BudgetExceeded, Filling, InlineExpert, RiskLedger, execute
 from nca.workspace import Workspace
 
-needs_native = pytest.mark.skipif(native.load("execution") is None, reason="needs the execution kernel")
+pytestmark = pytest.mark.skipif(native.load("execution") is None, reason="needs the execution kernel")
 KINDS = ("a", "b")
 PURE: frozenset[str] = frozenset()
 
@@ -150,14 +151,13 @@ def ran(seed: int, runner: Callable[..., Message], monkeypatch: pytest.MonkeyPat
     return seen, messages, workspace.spent, ledger.charge, ledger.uncertified, world.calls
 
 
-@needs_native
 def test_both_runners_ask_the_same_and_answer_the_same(monkeypatch: pytest.MonkeyPatch) -> None:
     from nca.runtime import executing
 
     kinds: set[str] = set()
     for seed in range(400):
         steered = ran(seed, executing.run_plan, monkeypatch)
-        assert steered == ran(seed, reference.run_plan, monkeypatch), seed
+        assert steered == ran(seed, plan_reference.run_plan, monkeypatch), seed
         if steered is not None:
             kinds.update(call[0] for call in steered[-1])
             kinds.update(outcome[0] for outcome in steered[0] if len(outcome) == 2)

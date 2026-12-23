@@ -38,6 +38,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 from weakref import WeakValueDictionary
 
 # Expert libraries a kernel keeps open between calls: past it, the least recently used close when a call ends.
@@ -117,6 +118,15 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
         module.keep_libraries(RESIDENT_LIBRARIES)
         _KEPT[qualified] = module
     return module
+
+
+def required(name: str) -> Any:
+    """The kernel of this name, or an error that says how to build it."""
+    kernel = load(name)
+    if kernel is None:
+        raise RuntimeError(f"this needs the native kernel {name}: build it with `python -m nca.native {name}`, and do "
+                           "not set NCA_NATIVE=0")
+    return kernel
 
 
 def keep_libraries(limit: int, kernel: str = "episodes") -> int:

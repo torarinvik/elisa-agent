@@ -22,7 +22,6 @@ from nca.runtime.columns import PlanColumns, columns_of
 from nca.runtime.ledger import RiskLedger, charge
 from nca.workspace import Workspace
 
-_NATIVE: Any = native.load("execution")
 _EVERYTHING, _NOTHING = 0, 1
 # What came of an invocation: a value, a question in its place, or one in its course.
 _VALUE, _QUESTION, _ASKING = 0, 1, 2
@@ -76,11 +75,12 @@ class _Run:
         self.open: list[_Served | _Program] = []
         self.kept: tuple[Any, Any, bool] | None = None
         self.question: Pending | None = None
+        self.native = native.required("execution")
         columns, *described = self._part(plan)
         kinds = array("q", [columns.kind(message.type_id) for message in given])
-        self.kernel = _NATIVE.open_run(*described, columns.root, kinds, min(budget, 2**63 - 1),
-                                       -1.0 if cost_budget is None else float(cost_budget), cache is not None,
-                                       _GRANTED.get() is not None)
+        self.kernel = self.native.open_run(*described, columns.root, kinds, min(budget, 2**63 - 1),
+                                           -1.0 if cost_budget is None else float(cost_budget), cache is not None,
+                                           _GRANTED.get() is not None)
 
     def _part(self, plan: Plan) -> tuple[PlanColumns, array[int], array[int], array[int], array[float]]:
         """A plan's columns, with what its experts declare now."""
@@ -121,7 +121,7 @@ class _Run:
 
     def followed(self) -> Message:
         """Do what Elisa says until the run, or the slot's call entered last, has its message."""
-        advance, kernel, does = _NATIVE.continue_run, self.kernel, _DOES
+        advance, kernel, does = self.native.continue_run, self.kernel, _DOES
         opened, answer = len(self.open), _NO_ANSWER
         try:
             while True:
@@ -136,8 +136,8 @@ class _Run:
                 while len(self.open) > opened:
                     self.open.pop().close()
             finally:
-                _NATIVE.leave_run(kernel)
-            if isinstance(error, _NATIVE.RunError):
+                self.native.leave_run(kernel)
+            if isinstance(error, self.native.RunError):
                 self._refuse(error)
             raise
 
@@ -153,8 +153,8 @@ class _Run:
 
     def spend(self) -> None:
         try:
-            _NATIVE.charge_run(self.kernel)
-        except _NATIVE.RunError as error:
+            self.native.charge_run(self.kernel)
+        except self.native.RunError as error:
             self._refuse(error)
 
     def check(self, expert: int) -> _Answer:
@@ -248,7 +248,7 @@ class _Run:
             env = [Message(type_id, value, ref) for type_id, value in zip(taken, values, strict=True)]
             for message in env:
                 self.workspace.post(message)
-            _NATIVE.enter_run(self.kernel, body, kinds, chain, self._demand(demand), _GRANTED.get() is not None)
+            self.native.enter_run(self.kernel, body, kinds, chain, self._demand(demand), _GRANTED.get() is not None)
             self.messages += env
             return self.followed().payload
 
@@ -325,7 +325,7 @@ class _Run:
             self._arrived(Message(type_id, value, pending.ref, (record.message_id,)))
         columns, *described = self._part(plan)
         kinds = array("q", [columns.kind(type_id) for type_id, _ in request.inputs])
-        _NATIVE.supply_run(self.kernel, *described, columns.root, kinds, _GRANTED.get() is not None)
+        self.native.supply_run(self.kernel, *described, columns.root, kinds, _GRANTED.get() is not None)
         return _NO_ANSWER
 
     def deliver(self, _: int, answer: int) -> _Answer:

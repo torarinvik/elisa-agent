@@ -1,4 +1,4 @@
-"""Running a plan in plain Python: what tests hold the native runner to, and what ``NCA_NATIVE=0`` uses."""
+"""Running a plan in plain Python, for comparison with the native runner."""
 
 from __future__ import annotations
 
