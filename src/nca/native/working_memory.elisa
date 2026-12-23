@@ -5,6 +5,7 @@ to that: a call that reads or writes the store lets other threads run meanwhile.
 """
 include "./memory/batches.elisa.inc"
 include "./memory/notes.elisa.inc"
+include "./memory/together.elisa.inc"
 
 struct KeptMemory:
     memory: owned region
@@ -13,6 +14,10 @@ struct KeptMemory:
 struct KeptNotes:
     memory: owned region
     state: mutable NoteTable @memory
+
+struct KeptGroups:
+    memory: owned region
+    state: mutable TogetherTable @memory
 
 # What a memory's pages take, and what reading them has cost.
 struct MemoryPaging:
@@ -202,6 +207,22 @@ def read_encoded_into(kept: mutable KeptMemory&, points: view[i64], rows: mutabl
 def read_and_replay_into(kept: mutable KeptMemory&, points: view[i64], rows: mutable view[i64], payload: mutable view[u8], entries: i64, budgets: view[i64], misses: mutable view[i64]) -> darray[i64] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast, Global.Read, Global.Write]:
     MemoryCalls::receipt_columns(try MemoryBatches::replayed_into(&kept.state, points, rows, payload, entries, budgets, misses) can Global{Read,Write})
 
+def open_groups() -> KeptGroups can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    KeptGroups{memory: move memory, state: Together::empty()}
+
+# Count items by their numbers. Of one use the first MOST count, and ITEMS keep their counts.
+def count_together(kept: mutable KeptGroups&, numbers: view[i64], partners: i64, items: i64, most: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    used: darray[ReadPage] = [ReadPage{channel: 0, address: number} for number in numbers]
+    Together::counted(&kept.state, used[:], TogetherLimits{partners: partners, share: 0.0, least: 0, items: items, most: most})
+
+def partners_of(kept: KeptGroups&, number: i64, partners: i64, share: f64, least: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    [partner.address for partner in Together::partners_of(&kept.state, 0, number, TogetherLimits{partners: partners, share: share, least: least, items: 0, most: 0})]
+
+# The numbers of the items that have counts and of their partners, some more than once.
+def grouped_items(kept: KeptGroups&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    [item.address for item in Together::known(&kept.state)]
+
 def open_notes(capacity: i64) -> KeptNotes can[Memory.Allocate, Abort.Panic]:
     region memory(1024)
     KeptNotes{memory: move memory, state: Notes::empty(capacity)}
@@ -232,6 +253,7 @@ def advance_notes(kept: mutable KeptNotes&, step: i64) -> darray[i64] can[Memory
 export pymodule working_memory:
     class WorkingMemory = KeptMemory
     class Scratchpad = KeptNotes
+    class Groups = KeptGroups
     fn open_memory
     fn open_stored
     fn close_store
@@ -271,6 +293,10 @@ export pymodule working_memory:
     fn step_reads
     fn read_encoded_into
     fn read_and_replay_into
+    fn open_groups
+    fn count_together
+    fn partners_of
+    fn grouped_items
     fn open_notes
     fn write_note
     fn note

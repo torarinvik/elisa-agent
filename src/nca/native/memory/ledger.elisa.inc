@@ -16,6 +16,11 @@ struct PageUse:
     # `RecalledReads` of them. A Python class can only hold an array whose length is a literal.
     last: i64[4]
 
+# A page by its channel and step.
+struct ReadPage:
+    channel: i64
+    address: i64
+
 # Which order a row is in.
 const enum LedgerPlace of u8:
     Vacant = 0

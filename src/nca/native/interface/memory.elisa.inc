@@ -24,9 +24,15 @@ channel's bytes and key at each step, or -1 where there is none. One process may
 but not another memory: whoever loses the race is answered 3.
 
 `memory_rule` says which pages leave when they take too much: 0 those touched longest ago, 1 those read longest ago, 2
-those the host scores highest, as the ones that will wait longest to be read. With rule 2, call `memory_owed` after each call that reads, writes or advances: while it
-gives a count that is not -1, `memory_candidates` fills 9 numbers for each page (channel, step, step written, reads,
-reads recalled and the steps of the last four), and `memory_score` takes the scores in that order.
+those the host scores highest, as the ones that will wait longest to be read. With rule 2, call `memory_owed` after
+each call that reads, writes or advances: while it gives a count that is not -1, `memory_candidates` fills 9 numbers for
+each page (channel, step, step written, reads, reads recalled and the steps of the last four), and `memory_score` takes
+the scores in that order.
+
+`memory_ahead` has a page that is missed fetched together with up to `partners` pages of its channel which were read in
+the same steps as it, in at least `share` of its uses and `least` times. That is counted for the `items` pages read
+last, and of a step for its first `most` reads; 8, 0.5, 2, 65536 and 16 are fair choices, and no partners turn it off.
+No rule changes what is read, only what it costs.
 
 `memory_note` leaves a note under a name for `life` steps, or with -1 for good, in place of the one before it.
 `memory_recall` reads it with its age in steps. `memory_paging` tells the bytes and pages held, the reads of the store,
@@ -108,6 +114,9 @@ module MemoryInterface:
         def rule(handle: uintptr, rule: u32) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Shape if handle == 0 else HostMemories::rule(at(handle), rule)
 
+        def ahead(handle: uintptr, partners: i64, share: f64, least: i64, items: i64, most: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            Shape if handle == 0 else HostMemories::fetch_ahead(at(handle), TogetherLimits{partners: partners, share: share, least: least, items: items, most: most})
+
         def owed(handle: uintptr, count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Shape if handle == 0 else HostMemories::owed(at(handle), count)
 
@@ -143,6 +152,7 @@ export fn elisa_agent_memory_flush(memory: uintptr) -> i32 = MemoryInterface::fl
 export fn elisa_agent_memory_advance(memory: uintptr, step: mutable view[i64]) -> i32 = MemoryInterface::advance
 export fn elisa_agent_memory_steps(memory: uintptr, sizes: view[i64], payload: view[u8], step: mutable view[i64]) -> i32 = MemoryInterface::steps
 export fn elisa_agent_memory_rule(memory: uintptr, rule: u32) -> i32 = MemoryInterface::rule
+export fn elisa_agent_memory_ahead(memory: uintptr, partners: i64, share: f64, least: i64, items: i64, most: i64) -> i32 = MemoryInterface::ahead
 export fn elisa_agent_memory_owed(memory: uintptr, count: mutable view[i64]) -> i32 = MemoryInterface::owed
 export fn elisa_agent_memory_candidates(memory: uintptr, pages: mutable view[i64]) -> i32 = MemoryInterface::candidates
 export fn elisa_agent_memory_score(memory: uintptr, scores: view[f64]) -> i32 = MemoryInterface::score

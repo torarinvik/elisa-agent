@@ -5,6 +5,7 @@ handle. Each call answers with a status of the C interface.
 include "../interface/store_statuses.elisa.inc"
 include "./batches.elisa.inc"
 include "./notes.elisa.inc"
+include "./together.elisa.inc"
 
 struct HostMemory:
     memory: owned region
@@ -12,6 +13,9 @@ struct HostMemory:
     notes: mutable NoteTable @memory
     # What the notes say, each under its number.
     sayings: mutable EntryTable @memory
+    # Which pages were read together, and how many of them to fetch with one that is missed: none unless asked for.
+    together: mutable TogetherTable @memory
+    ahead: mutable TogetherLimits
 
 module HostMemories:
     private:
@@ -25,7 +29,7 @@ module HostMemories:
 
         def made(path: cstr, limits: CacheLimits, notes: i64) -> HostMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             region memory(4096)
-            HostMemory{memory: move memory, state: WorkingMemories::empty(limits) if path[:].len == 0 else try WorkingMemories::opened(path, false, Budget, limits), notes: Notes::empty(notes), sayings: Entries::empty()}
+            HostMemory{memory: move memory, state: WorkingMemories::empty(limits) if path[:].len == 0 else try WorkingMemories::opened(path, false, Budget, limits), notes: Notes::empty(notes), sayings: Entries::empty(), together: Together::empty(), ahead: TogetherLimits{partners: 0, share: 0.0, least: 0, items: 0, most: 0}}
 
         def noted(output: mutable view[i64], value: i64) -> i32 can[Abort.Panic]:
             output[0] <- value
@@ -62,8 +66,19 @@ module HostMemories:
         def entries_of(state: WorkingState&, channel: i64, first: i64) -> darray[StepPage] can[Memory.Allocate, Abort.Panic]:
             [StepPage{step: state.entries.ledger.rows[row].address, bytes: Entries::item(&state.entries, row).clone()} for row in Entries::between(&state.entries, channel, first, state.step)]
 
-        # The steps are over: let go of the notes that are as old as their lives.
+        # Read a page, and where it is missed also those of its channel that it was read together with.
+        def read_with_others(memory: mutable HostMemory&, channel: i64, written: i64) -> darray[u8]? error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            others: darray[i64] =
+                if memory.ahead.partners > 0 and (try WorkingMemories::absent(&memory.state, channel, written)):
+                    [page.address for page in Together::partners_of(&memory.together, channel, written, memory.ahead) if page.channel == channel]
+                else:
+                    []
+            try WorkingMemories::page_at(&memory.state, channel, written, others[:])
+
+        # The steps are over: count what the last one read, and let go of the notes that are as old as their lives.
         def stepped(memory: mutable HostMemory&, output: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            if memory.ahead.partners > 0:
+                Together::counted(&memory.together, WorkingMemories::step_reads(&memory.state)[:], memory.ahead)
             for number in Notes::advanced(&memory.notes, memory.state.step) |memory|:
                 unsaid(memory, number)
             noted(output, memory.state.step)
@@ -127,8 +142,7 @@ module HostMemories:
             if not memory.state.shapes[channel].paged:
                 row: i64 = Entries::number(&memory.state.entries, channel, written)
                 return copied(Entries::item(&memory.state.entries, row), size, data) if row >= 0 else Absent
-            nothing: darray[i64] = []
-            catch WorkingMemories::page_at(&memory.state, channel, written, nothing[:]):
+            catch read_with_others(memory, channel, written):
                 found:
                     page: darray[u8] = get found else return Absent
                     copied(page[:], size, data)
@@ -189,6 +203,12 @@ module HostMemories:
         def rule(memory: mutable HostMemory&, rule: u32) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if rule > 2
             memory.state.rule <- KeepingRule.Oldest if rule == 0 else KeepingRule.Recent if rule == 1 else KeepingRule.Asked
+            Success
+
+        def fetch_ahead(memory: mutable HostMemory&, limits: TogetherLimits) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if limits.partners < 0 or limits.partners > 1024 or not (limits.share >= 0.0 and limits.share <= 1.0) or limits.least < 0 or limits.items < 0 or limits.most < 0
+            memory.ahead <- limits
+            memory.state.listening <- limits.partners > 0
             Success
 
         def owed(memory: mutable HostMemory&, count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:

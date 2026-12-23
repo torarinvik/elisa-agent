@@ -17,8 +17,8 @@ import pytest
 
 from nca import native
 from nca.effects import effect_scope, expert_scope
-from nca.memory import Codec, Guarded, IndexedStore, MemoryFull, MemoryRecord, Recent, Store, StoreConflict, Use, WorkingMemory
-from nca.memory.working_reference import WorkingMemoryReference
+from nca.memory import Codec, Groups, Guarded, IndexedStore, MemoryFull, MemoryRecord, Recent, Store, StoreConflict, Use, WorkingMemory
+from nca.memory.working_reference import GroupsReference, WorkingMemoryReference
 
 pytestmark = pytest.mark.skipif(native.load("working_memory") is None, reason="needs the working memory's kernel")
 JSON = Codec(lambda item: json.dumps(item).encode(), json.loads)
@@ -129,6 +129,22 @@ def test_random_runs_agree_with_the_reference(tmp_path: Path, seed: int) -> None
         assert len({tuple(store.read(name, 0)) for store in stores}) == 1
     for store in stores:
         store.close()
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_groups_agree_with_the_reference(seed: int) -> None:
+    random_ = random.Random(seed)
+    limits = {"partners": random_.randint(0, 4), "share": random_.choice([0.0, 0.3, 0.5, 1.0]), "least": random_.randint(0, 3),
+              "items": random_.choice([0, 3, 10, 10**6]), "together": random_.choice([0, 2, 5, 16])}
+    groups: list[Groups[object]] = [Groups(**limits), GroupsReference(**limits)]
+    assert [type(counts) for counts in groups] == [Groups, GroupsReference]
+    items = [*range(12), *(("page", number) for number in range(random_.choice([5, 3000])))]
+    for _ in range(600):
+        used = random_.choices(items, k=random_.randint(0, 9))
+        for counts in groups:
+            counts.together(used)
+        assert groups[0].of(used[0] if used else None) == groups[1].of(used[0] if used else None)
+    assert [groups[0].of(item) for item in items] == [groups[1].of(item) for item in items]
 
 
 def test_many_steps_at_once_leave_the_file_that_one_at_a_time_leaves(tmp_path: Path) -> None:

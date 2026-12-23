@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import time
 from array import array
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 from nca.memory.channels import IndexedChannels, Store
 from nca.memory.indexed import CachedPageReadResult, ChannelState, IndexedStore
 from nca.memory.journal import PageJournal
-from nca.memory.keeping import Access, Ahead, Guarded, Keeping, Key, Use
+from nca.memory.keeping import Access, Ahead, Groups, Guarded, Item, Keeping, Key, Use
 from nca.memory.replay import ResidencyReport
 from nca.memory.store import Store as SQLiteStore
 from nca.memory.working import Codec, Entry, Paging, Scratchpad, WorkingMemory
@@ -566,3 +566,32 @@ class WorkingMemoryReference(WorkingMemory):
                 self._expire(channel, step)
         elif self._pinned[channel].pop(step, None) is not None and step not in self._held[channel]:
             self._unindex(channel, step)
+
+
+class GroupsReference(Groups[Item]):
+    """``Groups`` in Python alone, which the kernel's counts are compared with."""
+
+    def _open(self) -> None:
+        self._uses: OrderedDict[Item, int] = OrderedDict()
+        self._with: dict[Item, Counter[Item]] = {}
+
+    def together(self, items: Sequence[Item]) -> None:
+        """Count items used together. Only the first few of a long run are counted with each other."""
+        items = tuple(dict.fromkeys(items))[:self.most]
+        for item in items:
+            self._uses[item] = self._uses.pop(item, 0) + 1
+            if len(items) > 1:
+                counts = self._with.setdefault(item, Counter())
+                counts.update(other for other in items if other != item)
+                if len(counts) > 4 * self.partners:
+                    self._with[item] = Counter(dict(counts.most_common(2 * self.partners)))
+        while len(self._uses) > self.items:
+            self._with.pop(self._uses.popitem(last=False)[0], None)
+
+    def of(self, item: Item) -> tuple[Item, ...]:
+        """The partners of an item."""
+        uses, counts = self._uses.get(item, 0), self._with.get(item)
+        if counts is None:
+            return ()
+        floor = max(self.least, self.share * uses)
+        return tuple(other for other, count in counts.most_common(self.partners) if count >= floor)

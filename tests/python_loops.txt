@@ -86,7 +86,7 @@
 1 11 src/nca/memory/indexed.py
 29 200 src/nca/memory/indexed_records.py
 3 27 src/nca/memory/journal.py
-11 41 src/nca/memory/keeping.py
+8 30 src/nca/memory/keeping.py
 16 148 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
 6 57 src/nca/memory/replay.py
@@ -112,7 +112,6 @@
 12 49 src/nca/planner/horizon.py
 4 79 src/nca/planner/inverse.py
 5 17 src/nca/planner/looking.py
-4 23 src/nca/planner/positions.py
 14 73 src/nca/planner/requests.py
 18 49 src/nca/planner/route_planner.py
 21 109 src/nca/planner/scoped.py

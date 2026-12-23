@@ -147,6 +147,29 @@ static void ruled(const char *path) {
     elisa_agent_memory_close(memory);
 }
 
+/* Pages that are read in the same steps are fetched together. */
+static void fetched_ahead(const char *path) {
+    int64_t misses[2], counts[6];
+    for (int turn = 0; turn < 2; turn++) {
+        uintptr_t memory = opened(path, 8, 0);
+        int64_t kept = channel(memory, turn ? "fetched" : "alone", 0, 1), first = now(memory);
+        ANSWERS(SHAPE, elisa_agent_memory_ahead(memory, 8, 1.5, 2, 100, 16));
+        ANSWERS(0, elisa_agent_memory_ahead(memory, turn ? 8 : 0, 0.5, 2, 100, 16));
+        for (int64_t step = first; step < first + 200; step++) {
+            write_number(memory, kept, step);
+            if (step >= first + 40 && step % 20 == 0)
+                for (int64_t old = 3; old < 18; old += 7)
+                    REQUIRE(read_number(memory, kept, first + old) == first + old);
+            advanced(memory);
+        }
+        ANSWERS(0, elisa_agent_memory_paging(memory, counts, 6));
+        misses[turn] = counts[3];
+        REQUIRE((counts[4] > 0) == turn);
+        elisa_agent_memory_close(memory);
+    }
+    REQUIRE(misses[0] == 24 && misses[1] == 12);
+}
+
 /* Many whole steps go in one transaction. */
 static void stepped(const char *path) {
     uintptr_t memory = opened(path, 4, 0);
@@ -268,6 +291,9 @@ int main(int count, char **words) {
     created(path);
     ruled(path);
     stepped(path);
+    REQUIRE(snprintf(path, sizeof path, "%s.ahead", words[1]) < (int)sizeof path);
+    created(path);
+    fetched_ahead(path);
     REQUIRE(snprintf(path, sizeof path, "%s.killed", words[1]) < (int)sizeof path);
     killed(path);
     REQUIRE(snprintf(path, sizeof path, "%s.crowded", words[1]) < (int)sizeof path);

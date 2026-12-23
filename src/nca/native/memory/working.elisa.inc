@@ -55,10 +55,6 @@ struct PagingCounts:
     # When the last read of the store began.
     began: mutable u64
 
-struct ReadPage:
-    channel: i64
-    address: i64
-
 struct WorkingState:
     step: mutable i64
     names: mutable KeyTable
