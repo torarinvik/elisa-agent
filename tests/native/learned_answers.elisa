@@ -342,7 +342,8 @@ module Answers:
             for _ in 0..<description.numbers[0] |described, at|:
                 return -1 if not Descriptions::hosted(description, at, &described.state, &described.catalog)
             for _ in 0..<description.numbers[1] |described, at|:
-                return -2 if not learned(described, Descriptions::learned(description, at, &described.state))
+                parts: mutable LearnedParts& = &described.learned
+                return -2 if not learned(parts, &described.catalog, Descriptions::learned(description, at, &described.state))
             0
 
         # Adds the host's experts again.
@@ -362,8 +363,8 @@ module Answers:
                     error _: return null
             ExpertNumber{number: hosted + learned - 1}
 
-        def learned(described: mutable DescribedExperts&, made: Learned) -> bool can[Memory.Allocate, Abort.Panic]:
-            catch LearnedExperts::add(&described.learned, &described.catalog, made, Price.Parts):
+        def learned(learned: mutable LearnedParts&, catalog: mutable CatalogState&, made: Learned) -> bool can[Memory.Allocate, Abort.Panic]:
+            catch LearnedExperts::add(learned, catalog, made, Price.Parts):
                 expert: true
                 error _: false
 
