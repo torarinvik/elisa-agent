@@ -135,9 +135,9 @@ extend IndexedPages:
                 _ = fclose(stream)
             try loaded_extent(stream, item, budget)
 
-        def read_into(path: cstr, points: darray[PageLookup]&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def read_into(path: cstr, points: darray[PageLookup]&, ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Exhausted if points.count > ends.len
-            requested = LookupKeys::structured(points) can[Global.Read, Global.Write, Memory.Allocate, Abort.Panic]
+            requested = LookupKeys::structured(points)
             try read_requests(path, &requested, ends, output, budget) can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]
 
         def read_encoded_into(path: cstr, pairs: view[u64], ends: mutable view[i64], output: mutable view[u8], budget: usize) -> PageReceipt error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

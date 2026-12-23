@@ -1,0 +1,69 @@
+"""
+Copies memory stores of the earlier format, SQLite databases, into present ones, for Python. This unit alone links with
+SQLite for it.
+"""
+include "./legacy/copying.elisa.inc"
+
+struct KeptOldStore:
+    memory: owned region
+    state: mutable OldStore @memory
+    open: mutable bool
+
+struct OldSummary:
+    clock: i64
+    # The store's own page, and how many pages there are with it.
+    header: darray[u8]
+    pages: i64
+    entries: i64
+
+struct RunnerSummary:
+    # What keeps the store from being a runner's: 0 for nothing, then channels, protected pages, configuration, checkpoint.
+    fault: i64
+    identity: u64
+    old_checkpoint: bool
+
+def begun(database: JournalDatabase) -> KeptOldStore error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    region memory(4096)
+    state: mutable OldStore = try OldPages::begun(database)
+    KeptOldStore{memory: move memory, state: state, open: true}
+
+# Open a store and keep it as it is now until it is closed.
+def open_old(uri: cstr) -> KeptOldStore error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    database: JournalDatabase = try OldRows::opened(uri)
+    catch begun(database):
+        kept: kept
+        error reason:
+            _ = sqlite3_close(database)
+            raise reason
+
+def close_old(kept: mutable KeptOldStore&) -> void can[Blocking.IO]:
+    if kept.open:
+        kept.open <- false
+        _ = sqlite3_close(kept.state.database)
+
+# Read and check all of the store. The other functions need it.
+def check_old(kept: mutable KeptOldStore&) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    raise RootError.Storage if not kept.open or kept.state.pages != 0
+    try OldPages::sealed(&kept.state)
+
+def old_summary(kept: KeptOldStore&) -> OldSummary can[Memory.Allocate]:
+    OldSummary{clock: kept.state.totals.clock, header: kept.state.header[:].clone(), pages: kept.state.pages, entries: kept.state.totals.entries}
+
+def runner_summary(kept: KeptOldStore&) -> RunnerSummary error[RootError] can[Blocking.IO, Abort.Panic]:
+    raise RootError.Storage if not kept.open
+    RunnerSummary{fault: (try RunnerPages::fault(&kept.state)).i64(), identity: RunnerPages::identity(&kept.state), old_checkpoint: try RunnerPages::is_old(&kept.state)}
+
+# Compare a present store with the old one, and with EXTEND add the pages it does not have yet.
+def copy_old(kept: KeptOldStore&, path: cstr, runner: bool, extend: bool, batch: i64, budget: usize) -> PageReceipt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    raise RootError.Storage if not kept.open or kept.state.pages == 0 or batch < 1
+    terms: CopyTerms = CopyTerms{batch: batch, total: (kept.state.totals.entries if runner else kept.state.pages), budget: budget, extend: extend}
+    try PageCopies::runner(path, &kept.state, terms) if runner else try PageCopies::store(path, &kept.state, terms)
+
+export pymodule old_stores:
+    class Snapshot = KeptOldStore
+    fn open_old
+    fn close_old
+    fn check_old
+    fn old_summary
+    fn runner_summary
+    fn copy_old

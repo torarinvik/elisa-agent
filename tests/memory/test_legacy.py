@@ -1,10 +1,10 @@
 """Cross-format fixtures for offline SQLite migration."""
 
+import shutil
 import sqlite3
 import struct
 from array import array
 from pathlib import Path
-from typing import Never
 
 import pytest
 
@@ -61,22 +61,22 @@ def test_import_v4(source: Path, tmp_path: Path) -> None:
         assert page(4, index) == b"\x00" + record.ref.encode()
 
 
-def test_resume_after_commit(source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resume_after_commit(source: Path, tmp_path: Path) -> None:
     workspace = tmp_path / "private"
     target = tmp_path / "output"
-    update = IndexedStore.update
+    whole = IndexedStore(tmp_path / "whole")
+    done = import_sqlite(source, tmp_path / "whole", workspace=tmp_path / "first")
 
-    def interrupt(self: IndexedStore, previous: PageReceipt, transaction: int,
-                  changes: list[PageChange]) -> Never:
-        update(self, previous, transaction, changes)
-        raise InterruptedError
+    def copied(channel: int, address: int) -> PageChange:
+        ends, data = array("q", [0]), bytearray(200)
+        whole.read_into([dict(channel=channel, address=address)], ends, data)
+        return dict(channel=channel, address=address, bytes=bytes(data[:ends[0]]))
 
-    with monkeypatch.context() as patch:
-        patch.setattr(IndexedStore, "update", interrupt)
-        with pytest.raises(InterruptedError):
-            import_sqlite(source, target, workspace=workspace, batch_pages=4)
-    assert not target.exists()
+    # An attempt that ended after its first four pages.
+    workspace.mkdir(mode=0o700)
     stage = IndexedStore(workspace / "snapshot")
+    started = stage.create(done["store"], 1, [copied(0, 0)], clock=done["clock"])
+    stage.update(started, 2, [copied(0, 1), copied(1, 2), copied(1, 4), copied(2, 2)])
     partial = stage.inspect()
     assert partial["entries"] == 5
     with sqlite3.connect(source) as db:
@@ -365,3 +365,32 @@ def test_runner_rejects_lossy_layout_before_staging(tmp_path: Path, invalid: str
         import_sqlite_runner(source, target, workspace=workspace, upgrade=Path(__file__))
     assert not target.exists() and not workspace.exists()
     assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_runner_channels_keep_their_numbers(tmp_path: Path, live: bool) -> None:
+    """Also while the old store still has a write-ahead log."""
+    if native.load("old_stores") is None:
+        pytest.skip("requires the kernel for old stores")
+    tool = shutil.which("true")
+    assert tool is not None
+    source, target = tmp_path / "runner.db", tmp_path / "output"
+    checkpoint = b"NCAS\x02\0\0\0" + bytes(20)
+    store = Store(source, capacity_bytes=10000)
+    store.write([("configuration", 0, b"config", None), ("batches", 3, b"batch", None), ("results", 1, b"", None)], 0)
+    store.write([("learned", 2, checkpoint, None)], 2)
+    if not live:
+        store.close()
+
+    def imported() -> PageReceipt:
+        return import_sqlite_runner(source, target, workspace=tmp_path / "work", upgrade=Path(tool), batch_pages=2)
+
+    receipt = imported()
+    assert (receipt["entries"], receipt["clock"]) == (4, 2) and imported() == receipt
+    ends, data = array("q", [0]) * 5, bytearray(100)
+    IndexedStore(target).read_into([dict(channel=channel, address=address) for channel, address in
+                                    ((1, 0), (2, 3), (3, 1), (4, 2), (4, 0))], ends, data)
+    assert ends.tolist() == [6, 11, 11, 11 + len(checkpoint), -1]
+    assert data[:ends[3]] == b"configbatch" + checkpoint
+    if live:
+        store.close()

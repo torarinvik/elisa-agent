@@ -99,7 +99,7 @@
 26 180 src/nca/memory/indexed_records.py
 3 27 src/nca/memory/journal.py
 8 30 src/nca/memory/keeping.py
-16 148 src/nca/memory/legacy.py
+2 6 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
 6 57 src/nca/memory/replay.py
 15 79 src/nca/memory/shelf_reference.py

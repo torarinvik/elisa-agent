@@ -63,7 +63,7 @@ LEARN_INTERFACES = (
     "estimation/temperature.elisa",
     "objectives/grouping.elisa",
 )
-_SQLITE_JOURNAL = Path(__file__).with_name("page_journal.elisa").resolve()
+_SQLITE_KERNELS = frozenset(Path(__file__).with_name(name).resolve() for name in ("page_journal.elisa", "old_stores.elisa"))
 
 
 ABI = Path(__file__).with_name("abi")
@@ -173,7 +173,7 @@ def build(compiler: Path, sources: list[Path], learn: Path | None = None) -> Non
 
 def link_flags(source: Path) -> tuple[str, ...]:
     """Platform library dependencies of core kernels."""
-    if source.resolve() == _SQLITE_JOURNAL:
+    if source.resolve() in _SQLITE_KERNELS:
         return ("-l", "sqlite3")
     return ()
 
@@ -276,7 +276,7 @@ def main() -> None:
         if missing:
             parser.error(f"unknown kernels: {', '.join(sorted(missing))}")
     else:
-        selected = [source for source in sources if source.resolve() != _SQLITE_JOURNAL]
+        selected = [source for source in sources if source.resolve() not in _SQLITE_KERNELS]
     experts = sorted(source for source in selected if role(source) == "expert")
     if experts and args.runtime is None:
         parser.error("building standalone experts needs --runtime or ELISA_RUNTIME_OBJ")
