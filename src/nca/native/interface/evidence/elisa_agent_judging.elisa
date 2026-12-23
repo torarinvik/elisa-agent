@@ -13,6 +13,9 @@ are experts, and `count` tells how many there were.
 `charge_experts` adds up the risks that each expert reported, and puts the greatest sums first; `experts` and `totals` are
 as long as `reports`, and `count` tells how many experts there were.
 
+`sampled_places` keeps each of `total` places with a chance of `rate`, by coins that `seed` alone decides, and writes
+those kept to `kept`, which has room for all; `count` tells how many.
+
 `supported_answers` takes for each case the answers that its alternatives lead to, whose ends `ends` gives, how likely each
 alternative is, what its route was charged and what was charged before. A negative charge is one that nothing bounds. It
 gives each case's best supported answer, or -1 where its bound is above `limit`, and the bound. `verified_answers` does it
@@ -66,6 +69,16 @@ module JudgingInterface:
                 found:
                     count[0] <- listed(&found, made, chances, order)
                     0
+                error reason: status(reason)
+
+        def sample(seed: u64, rate: f64, total: u64, kept: mutable view[i64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+            return Shape if kept.len != total.usize() or count.len != 1
+            generator: mutable Xoshiro256 = xoshiro256_new(seed)
+            catch ExpertChoices::sampled(&generator, rate, total.usize()):
+                found:
+                    count[0] <- found.count.i64()
+                    for place, one in found.enumerate() |kept| -> 0:
+                        kept[place] <- one.i64()
                 error reason: status(reason)
 
         def charge(experts: view[i64], reports: view[f64], charged: mutable view[i64], totals: mutable view[f64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -131,6 +144,7 @@ module JudgingInterface:
 
 export fn elisa_agent_exchange_experts(contracts: view[i64], starts: view[i64], lengths: view[i64], outcomes: view[u8], level: f64, made: mutable view[i64], chances: mutable view[f64], order: mutable view[i64], count: mutable view[i64]) -> i32 = JudgingInterface::exchange
 export fn elisa_agent_charge_experts(experts: view[i64], reports: view[f64], charged: mutable view[i64], totals: mutable view[f64], count: mutable view[i64]) -> i32 = JudgingInterface::charge
+export fn elisa_agent_sampled_places(seed: u64, rate: f64, total: u64, kept: mutable view[i64], count: mutable view[i64]) -> i32 = JudgingInterface::sample
 export fn elisa_agent_supported_answers(ends: view[i64], answers: view[i64], weights: view[f64], charges: view[f64], before: view[f64], limit: f64, chosen: mutable view[i64], bounds: mutable view[f64]) -> i32 = JudgingInterface::supported
 export fn elisa_agent_verified_answers(accepted: view[u8], charges: view[f64], miss: f64, false_reject: f64, limit: f64, chosen: mutable view[i64], bounds: mutable view[f64]) -> i32 = JudgingInterface::verified
 export fn elisa_agent_majority_answer(answers: view[i64], routes: i64, answer: mutable view[i64], agreeing: mutable view[i64]) -> i32 = JudgingInterface::majority

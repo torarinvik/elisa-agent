@@ -23,7 +23,8 @@ static int64_t run(uintptr_t attempts, const Attempt *all, size_t count, uint32_
     int64_t attempt, limit, spent[8], total = 0;
     while (elisa_agent_attempts_next(attempts, &attempt, 1, &limit, 1) == 0 && attempt >= 0) {
         uint32_t done;
-        REQUIRE(elisa_agent_attempts_report(attempts, used(&all[attempt], limit, &done), done) == 0);
+        const int64_t spends = used(&all[attempt], limit, &done);
+        REQUIRE(elisa_agent_attempts_report(attempts, spends, done) == 0);
         if (done) finished[attempt] = 1;
     }
     REQUIRE(elisa_agent_attempts_spent(attempts, spent, count) == 0);

@@ -1,80 +1,65 @@
-"""Bounded, context-scoped acquisition history over host-provisioned memory.
+"""Bounded, context-scoped acquisition history in a channel of a native store.
 
 The host must reserve this producer/type pair for trusted history writers.
 Context identifiers version the distribution, loss/agreement, key semantics
 and deterministic predictor family; Python cannot verify that meaning.
-Eviction may lose optimization, but never resets the backend's spending clock.
-Store durability and fresh UUIDs are backend/identity assumptions.
+Eviction may lose optimization, but never resets the store's spending clock.
+Store durability and fresh nonces are identity assumptions.
 """
 
 from __future__ import annotations
 
-import json
-import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from array import array
+from collections.abc import Sequence
 from dataclasses import asdict
 from fractions import Fraction
+from itertools import accumulate, chain
+from typing import NoReturn
 
-from nca.abi import Contract, TypeId
-from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
-from nca.memory.indexed_records import _HistoryEvent
-from nca.native import required
+from nca.abi import Contract, TypeId, canonical_type
+from nca.memory import IndexedRecords, MemoryBackend
 from nca.objects import Ref, canonical
 from nca.retention.screening import ScreenResult
 
 
-class _Refusals(Mapping[bytes, Ref]):
-    """The records of the refusals used last, at most a stated number, the one used longest ago first."""
-
-    def __init__(self, most: int) -> None:
-        self._kernel = required("indexed_pages")
-        self.kept = self._kernel.open_refusals(most)
-
-    def note(self, key: bytes, reference: Ref) -> None:
-        self._kernel.note_refusal(self.kept, key, reference.encode("ascii"))
-
-    def use(self, key: bytes, present: bool) -> bool:
-        """Count a known refusal as used, or forget one whose record is gone, and say whether it stands."""
-        (self._kernel.use_refusal if present else self._kernel.drop_refusal)(self.kept, key)
-        return present
-
-    def __getitem__(self, key: bytes) -> Ref:
-        found = bytes(self._kernel.refusal_record(self.kept, key))
-        if not found:
-            raise KeyError(key)
-        return found.decode("ascii")
-
-    def __iter__(self) -> Iterator[bytes]:
-        return map(bytes, self._kernel.refusal_keys(self.kept))
-
-    def __len__(self) -> int:
-        return len(self._kernel.refusal_keys(self.kept))
-
-
 class AcquisitionHistory:
-    """Serialized host history with a bounded incremental refusal index.
+    """Serialized host history with a bounded incremental refusal index, which Elisa keeps.
 
-    Each lookup scans at most ``entries`` new records and caches at most that
-    many refusals. A lagging or evicted index can miss a refusal and retry;
-    retries always reserve fresh spending positions. No implementation or
-    training failure is remembered as an impossible contract. Never restore
-    an older database snapshot into the same statistical experiment. All tests
-    in one confidence family must share one non-rewinding backend; a new
-    database starts a new budget. Contexts also version any implicit slot
-    bindings or other inputs affecting the task distribution.
+    Each lookup reads at most ``entries`` new records for each key asked and
+    knows at most that many refusals. A lagging or evicted index can miss a
+    refusal and retry; retries always reserve fresh spending positions. No
+    implementation or training failure is remembered as an impossible contract.
+    Never restore an older snapshot into the same statistical experiment. All
+    tests in one confidence family must share one non-rewinding store; a new
+    store starts a new budget. Contexts also version any implicit slot bindings
+    or other inputs affecting the task distribution.
     """
 
     def __init__(self, memory: MemoryBackend, *, context: str, type_id: TypeId,
                  producer: str, entries: int) -> None:
+        if not isinstance(memory, IndexedRecords):
+            raise TypeError("an acquisition history is kept in the records of a native store")
         if not context or not producer:
             raise ValueError("history needs nonempty context and producer identifiers")
         if isinstance(entries, bool) or not isinstance(entries, int) or entries < 1:
             raise ValueError("history index capacity must be a positive integer")
+        if canonical_type(type_id) != type_id:
+            raise ValueError("memory type identifier must be canonical")
         self.memory, self.context = memory, context
         self.type_id, self.producer, self.entries = type_id, producer, entries
-        self._cursor = 0
-        self._compatibility_reads = 0
-        self._index = _Refusals(entries)
+        self._kernel = memory.store._kernel
+        self._kept = self._kernel.open_history(memory.store._path, memory.channel, type_id, producer, entries,
+                                               memory.store._budget, memory._budget)
+
+    @property
+    def position(self) -> int:
+        """The position of the last record that was read."""
+        return int(self._kernel.history_position(self._kept))
+
+    @property
+    def refusals(self) -> dict[bytes, Ref]:
+        """The records of the refusals that are known, the one used longest ago first."""
+        return {row["key"]: row["reference"].decode("ascii") for row in self._kernel.history_known(self._kept)}
 
     def key(self, contract: Contract, tolerance: float, confidence: float,
             screening: Fraction | None) -> bytes:
@@ -82,80 +67,45 @@ class AcquisitionHistory:
                           "tolerance": float(tolerance).hex(),
                           "confidence": float(confidence).hex(), "screening": str(screening)})
 
-    def _read_payload(self, reference: Ref, payload: bytes) -> None:
-        data = json.loads(payload)
-        if data.get("kind") == "refusal":
-            self._index.note(bytes.fromhex(data["key"]), reference)
-
-    def _consume_history_events(self, events: Sequence[_HistoryEvent]) -> None:
-        for event in events:
-            self._cursor = event["position"]
-            if event["reference"]:
-                reference = event["reference"].decode("ascii")
-                if event["needs_decode"]:
-                    self._compatibility_reads += 1
-                    self._read_payload(reference, event["value"])
-                else:
-                    self._index.note(event["value"], reference)
-
-    def _scan(self) -> None:
-        """Read the next page of a memory that has no index of its own."""
-        for position, reference in self.memory.scan(after=self._cursor, limit=self.entries):
-            self._cursor = position
-            try:
-                record = self.memory.get(reference)
-            except KeyError:  # Concurrent eviction can only lose an optimization.
-                continue
-            if record.type_id == self.type_id and record.producer == self.producer:
-                self._read_payload(reference, record.payload)
+    def _failed(self, error: Exception) -> NoReturn:
+        self.memory.store._raise(error.variant)  # type: ignore[attr-defined]
+        raise error
 
     def refused(self, key: bytes) -> bool:
-        if isinstance(self.memory, IndexedRecords):
-            return self.refused_many((key,))[0]
-        self._scan()
-        return self._cached_refusal(key)
-
-    def _cached_refusal(self, key: bytes) -> bool:
-        cached = self._index.get(key)
-        if cached is None:
-            return False
+        """Whether a refusal of the key stands, after a look at one page of new records."""
+        self.memory._check_reader()
         try:
-            self.memory.get(cached)
-        except KeyError:
-            return self._index.use(key, False)
-        return self._index.use(key, True)
+            return bool(self._kernel.history_refuses(self._kept, key))
+        except self._kernel.RootError as error:
+            self._failed(error)
 
     def refused_many(self, keys: Sequence[bytes]) -> tuple[bool, ...]:
-        """Refresh one history page, then verify the requested keys together when current."""
-        requested, memory, kept = tuple(keys), self.memory, self._index.kept
-        if not requested or not isinstance(memory, IndexedRecords):
-            return tuple(map(self.refused, requested))
-        step, answers = memory._refresh_refusals(kept, self.type_id, self.producer, requested,
-                                                 after=self._cursor, limit=self.entries)
-        self._cursor, current = step["position"], answers if step["answered"] else None
-        if step["foreign"]:
-            self._consume_history_events(memory._history_events(self.type_id, self.producer, after=self._cursor,
-                                                                limit=self.entries))
-            current = memory._standing_refusals(kept, requested, after=self._cursor)
-        if current is None:
-            # The first key has already consumed its page. Later keys each advance at their own position in the request.
-            return (self._cached_refusal(requested[0]), *map(self.refused, requested[1:]))
-        return tuple(map(bool, current))
+        """Whether each key's refusal stands, all in one snapshot, after a look at up to one page of new records a key."""
+        self.memory._check_reader()
+        answers = bytearray(len(keys))
+        try:
+            self._kernel.history_refused(self._kept, b"".join(keys), array("q", accumulate(map(len, keys))), answers)
+        except self._kernel.RootError as error:
+            self._failed(error)
+        return tuple(map(bool, answers))
 
     def reserve(self, key: bytes) -> tuple[int, Ref]:
         """Commit before sampling: a crash consumes, rather than reuses, a level."""
-        payload = canonical({"kind": "attempt", "key": key.hex(), "nonce": uuid.uuid4().hex})
-        position, reference = self.memory.append_position(
-            MemoryRecord(self.type_id, payload, self.producer, 0.0))
-        return position - 1, reference
+        self.memory._check_writer()
+        try:
+            attempt = self._kernel.history_attempt(self._kept, key)
+        except self._kernel.RootError as error:
+            self._failed(error)
+        return attempt["decision"], attempt["reference"].decode("ascii")
 
     def remember(self, key: bytes, ticket: Ref, result: ScreenResult) -> Ref:
         if not result.rejected:
             raise ValueError("only a rejecting screen can establish a refusal")
-        payload = canonical({"kind": "refusal", "key": key.hex(), "cases": result.cases,
-                             "pairs": result.pairs, "threshold": result.threshold,
-                             "level": str(result.level)})
-        reference = self.memory.append(MemoryRecord(
-            self.type_id, payload, self.producer, 0.0, parents=(ticket,)))
-        self._index.note(key, reference)
-        return reference
+        self.memory._check_writer()
+        finding = dict(cases=result.cases, pairs=array("Q", chain.from_iterable(result.pairs)),
+                       threshold=result.threshold, level=str(result.level))
+        try:
+            reference: bytes = self._kernel.history_remember(self._kept, key, ticket, finding)
+        except self._kernel.RootError as error:
+            self._failed(error)
+        return reference.decode("ascii")

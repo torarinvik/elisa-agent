@@ -3,7 +3,8 @@
 ``Practice`` gives the next thing to practise: one not yet measured, else the one whose scores are moving
 fastest for its cost, and at every so many turns the one longest unpractised, so that nothing is set aside
 for good (87.4). What a thing is and what a score means are the host's. ``Windows`` measures progress from
-scores alone; any object with its two methods serves in its place.
+scores alone; any object with its two methods serves in its place. Things are told apart as keys of a dictionary,
+so ``1`` and ``True`` are one.
 """
 from __future__ import annotations
 

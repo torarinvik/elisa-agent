@@ -484,3 +484,5 @@ class IndexedStore:
             raise ValueError("superseded record has a different type")
         if variant == "Refused":
             raise ValueError("invalid page channel or duplicate address")
+        if variant == "Unreadable":
+            raise ValueError("a record of the history is not written as its writers write")

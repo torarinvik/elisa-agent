@@ -57,30 +57,6 @@ module RoundedSums:
                     after[risks.len - place - 1] <- upper_add(after[risks.len - place], risks[risks.len - place - 1])
             [upper_product(upper_product(risk, upper_add(before[place], after[place + 1])), 0.5) for place, risk in risks.enumerate()]
 
-# The logarithms of what experts gave as weights.
-module Observations:
-    private:
-        # Weights are finite and not negative, and one at least is positive.
-        def valid(values: view[f64]) -> bool can[Abort.Panic]:
-            (all value in values where value >= 0.0 and value != -UNREACHABLE) and (any value in values where value > 0.0)
-
-        @inline(always)
-        def floored(value: f64) -> f64:
-            log(value if value > 0.0 else nextafter(0.0, 1.0))
-
-    public:
-        # Validate nonnegative finite weights and produce their floored logarithms.
-        # An empty result signals an invalid vector (including an all-zero vector).
-        def logs(values: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-            return [] if not valid(values)
-            [floored(value) for value in values]
-
-        def logs_into(values: view[f64], output: mutable view[f64]) -> i64 can[Abort.Panic]:
-            return -1 if output.len != values.len or not valid(values)
-            for place, value in values.enumerate() |output|:
-                output[place] <- floored(value)
-            0
-
 # Arities and rows as callers give them.
 module FormatSymbols:
     public:

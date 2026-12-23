@@ -50,18 +50,18 @@ and ``attested`` reads one back into a rung (§28.4).
 
 from __future__ import annotations
 
-import math
-from numbers import Integral
+from array import array
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import lru_cache
+from numbers import Integral
 from typing import Any
 
 import numpy as np
 import torch
 
 from nca.abi import Contract, Module
-from nca.effects import invoke_scoped
+from nca.native import required
 from nca.refinement.policies import (
     INFLATIONS as INFLATIONS,
     ClimbPriority as ClimbPriority,
@@ -75,28 +75,10 @@ from nca.refinement.policies import (
     charge_per_cost as charge_per_cost,
     stopping_rule as stopping_rule,
 )
-from nca.native import load
-
-_NATIVE = load("decoding")
-_STATS = load("stats")
-_FLOAT32_TINY = torch.finfo(torch.float32).tiny
-_FLOAT32_MAX = torch.finfo(torch.float32).max
 
 
 class MissingCalibrationError(ValueError):
     """A decision lacks the held-out labels needed to fit its temperature."""
-
-
-class _UnavailableCalibration(Exception):
-    def __init__(self, index: int) -> None:
-        self.index = index
-
-
-class _MissingCalibration:
-    """Cache marker for a decision with no matching held-out labels."""
-
-
-_MISSING_CALIBRATION = _MissingCalibration()
 
 
 Decision = Sequence[int | Sequence[int]] | None
@@ -153,60 +135,76 @@ def _fixed_decision(decision: Decision) -> bool:
 
 
 @lru_cache(maxsize=128)
-def _layout(key: tuple[int | tuple[int, ...], ...]) -> tuple[list[int], list[list[int]]]:
-    """The classes a decision ranges over, and each entry's positions among them."""
-    parts = [[e] if isinstance(e, int) else list(e) for e in key]
-    union = [c for part in parts for c in part]
-    if (not parts or any(not part for part in parts)
-            or any(isinstance(c, bool) or not isinstance(c, int) or c < 0 for c in union)
-            or len(set(union)) != len(union)):
-        raise ValueError("decision groups must form a nonempty partition of nonnegative class indices")
-    positions = []
-    offset = 0
-    for part in parts:
-        positions.append(list(range(offset, offset + len(part))))
-        offset += len(part)
-    return union, positions
+def _packed(key: DecisionKey) -> tuple[array[int], array[int]]:
+    """A decision's classes, and how many each entry has. A class by itself is an entry of one."""
+    entries = () if key is None else key
+    return (array("q", (c for entry in entries for c in ((entry,) if isinstance(entry, int) else entry))),
+            array("q", (1 if isinstance(entry, int) else len(entry) for entry in entries)) or
+            array("q", [0] * (key is not None)))
 
 
-@lru_cache(maxsize=128)
-def _group_ids(key: tuple[int | tuple[int, ...], ...]) -> np.ndarray:
-    """Read-only native group metadata for a partitioned decision."""
-    union, positions = _layout(key)
-    native = getattr(_NATIVE, "partition_group_ids", None)
-    if native is not None:
-        lengths = np.fromiter((len(part) for part in positions), dtype=np.int64,
-                              count=len(positions))
-        groups = np.asarray(native(lengths, len(union)), dtype=np.int64)
-    else:
-        groups = np.empty(len(union), dtype=np.int64)
-        for entry, part in enumerate(positions):
-            groups[part] = entry
-    groups.setflags(write=False)
-    return groups
+_NO_MASS = "calibrated decision requires finite log weights with positive mass"
+_REFUSALS: dict[str, tuple[type[Exception], str]] = {
+    "Shape": (ValueError, "the numbers do not belong together"),
+    "Partition": (ValueError, "decision groups must form a nonempty partition of nonnegative class indices"),
+    "Column": (IndexError, "decision column outside the score matrix"),
+    "Temperature": (ValueError, "a decision requires a positive finite temperature"),
+    "Mass": (ValueError, _NO_MASS),
+    "Weight": (ValueError, "weights that decide must be finite and nonnegative, with positive mass"),
+    "Output": (ValueError, "expert output must contain finite nonnegative weights with positive mass"),
+    "Label": (ValueError, "calibration labels must be valid class indices"),
+    "Unmatched": (MissingCalibrationError, "cannot fit decision temperature without matching held-out labels"),
+}
 
 
-@lru_cache(maxsize=128)
-def _native_indices(key: tuple[int | tuple[int, ...], ...]) -> np.ndarray:
-    """Read-only class indices for native restricted decisions."""
-    indices = np.asarray(_layout(key)[0], dtype=np.int64)
-    indices.setflags(write=False)
-    return indices
+_kernel = lru_cache(maxsize=None)(required)
 
 
-class SecondLook:
-    """An expert reading its input and ``views`` of it, averaging the readings."""
+def _ask(name: str, *arguments: Any) -> Any:
+    """Call a function of the kernel ``decoding``, whose refusals are errors of Python's."""
+    kernel = _kernel("decoding")
+    try:
+        return getattr(kernel, name)(*arguments)
+    except kernel.RungError as error:
+        kind, text = _REFUSALS[error.variant]
+        raise kind(text) from error
 
-    def __init__(self, module: Module, views: Callable[[Any], list[Any]], count: int) -> None:
-        self.module = module
-        self.views = views
-        self.manifest = replace(module.manifest,
-                                module_id=f"{module.manifest.module_id}.second-look",
-                                cost=module.manifest.cost * (count + 1))
 
-    def invoke(self, value: Any) -> tuple[float, ...]:
-        readings = [invoke_scoped(self.module, v) for v in (value, *self.views(value))]
-        return tuple(np.mean(readings, axis=0).tolist())
+def _flat(values: torch.Tensor, dtype: torch.dtype) -> np.ndarray:
+    values = values.detach()
+    if values.dtype != dtype or values.device.type != "cpu":
+        values = values.cpu().to(dtype)
+    return np.ascontiguousarray(values.numpy()).reshape(-1)
+
+
+def _whole(values: torch.Tensor) -> np.ndarray:
+    """Whole numbers in 64 bits, those without a sign by the same bits."""
+    if values.dtype == torch.uint64:
+        return values.detach().cpu().contiguous().numpy().reshape(-1).view(np.int64)
+    return _flat(values, torch.int64)
+
+
+def _check_real(values: torch.Tensor, name: str) -> None:
+    if values.is_complex() or values.is_quantized:
+        raise ValueError(f"{name} must be real numeric values, finite and nonnegative")
+
+
+def _logs(log: torch.Tensor, key: DecisionKey) -> np.ndarray:
+    """Log weights as binary64 numbers. Whole ones keep their differences among the decision's classes."""
+    if log.is_floating_point():
+        return _flat(log, torch.float64)
+    shifted = np.empty(log.numel())
+    _ask("whole_logs", _whole(log), log.shape[-1], log.dtype == torch.uint64, *_packed(key), shifted)
+    return shifted
+
+
+def _choosers(weights: torch.Tensor, key: DecisionKey) -> np.ndarray:
+    """Binary64 weights that choose as these do. Whole ones may lie closer together than binary64 tells apart."""
+    if weights.is_floating_point():
+        return _flat(weights, torch.float64)
+    marks = np.empty(weights.numel())
+    _ask("whole_marks", _whole(weights), weights.shape[-1], weights.dtype == torch.uint64, *_packed(key), marks)
+    return marks
 
 
 @dataclass(frozen=True)
@@ -225,66 +223,17 @@ class RankedObservation:
         return _ranked_top(self.weights, classes)
 
 
-def _ranked_index_array(indices: tuple) -> np.ndarray | None:
-    if any(type(index) is not int for index in indices):
-        return None
-    try:
-        result = np.asarray(indices, dtype=np.int64)
-    except OverflowError as exc:
-        raise ValueError("classes must contain valid class indices") from exc
-    result.setflags(write=False)
-    return result
-
-
-@lru_cache(maxsize=128)
-def _immutable_ranked_indices(identity: int, indices: tuple) -> np.ndarray | None:
-    """Cache integer tuples without aliasing equal non-integer tuples."""
-    return _ranked_index_array(indices)
-
-
-def _ranked_top(weights: tuple[float, ...], classes: Sequence[int] | None) -> int:
-    indices = None if classes is None else tuple(classes)
-    indexed_native = getattr(_NATIVE, "ranked_argmax_indices_checked", None)
-    if (indexed_native is not None and indices is not None and len(indices) >= 16
-            and len(indices) * 4 >= len(weights)):
-        if type(classes) is tuple:
-            try:
-                native_indices = _immutable_ranked_indices(id(classes), classes)
-            except TypeError:
-                native_indices = None
-        else:
-            native_indices = _ranked_index_array(indices)
-        if native_indices is not None:
-            try:
-                native_weights = np.ascontiguousarray(weights, dtype=np.float64)
-            except (TypeError, ValueError, OverflowError):
-                # Unselected weights need not be convertible to binary64.
-                native_weights = None
-            if native_weights is not None:
-                top = int(indexed_native(native_weights, native_indices))
-                if top == -1:
-                    raise ValueError("classes must contain valid class indices")
-                if top == -2:
-                    raise ValueError("ranked weights must be finite and nonnegative")
-                return top
-    if (len(weights) == 0 or (indices is not None and
-            (not indices or any(isinstance(i, bool) or not isinstance(i, Integral)
-                                or not 0 <= i < len(weights) for i in indices)))):
+def _ranked_top(weights: Sequence[float], classes: Sequence[int] | None) -> int:
+    if classes is not None and any(isinstance(i, bool) or not isinstance(i, Integral) or not 0 <= i < len(weights)
+                                   for i in classes):
         raise ValueError("classes must contain valid class indices")
-    native = getattr(_NATIVE, "ranked_argmax_checked", None)
-    if native is not None:
-        values = (np.ascontiguousarray(weights, dtype=np.float64) if indices is None else
-                  np.fromiter((weights[i] for i in indices), dtype=np.float64,
-                              count=len(indices)))
-        top = int(native(values))
-        if top < 0:
-            raise ValueError("ranked weights must be finite and nonnegative")
-        return top if indices is None else int(indices[top])
-    if indices is None:
-        indices = tuple(range(len(weights)))
-    if any(not math.isfinite(weights[i]) or weights[i] < 0 for i in indices):
-        raise ValueError("ranked weights must be finite and nonnegative")
-    return int(max(indices, key=weights.__getitem__))
+    # The weights of other classes need not be numbers that binary64 can hold.
+    top = _kernel("decoding").ranked_argmax_checked(
+        np.asarray(weights if classes is None else [weights[i] for i in classes], dtype=np.float64))
+    if top < 0:
+        raise ValueError("classes must contain valid class indices" if top == -1 else
+                         "ranked weights must be finite and nonnegative")
+    return int(top if classes is None else classes[top])
 
 
 @dataclass(frozen=True)
@@ -307,198 +256,22 @@ class RankedReading(Sequence[float]):
         return list(self.probabilities)
 
 
-def _temperature_scores(log: torch.Tensor, temperature: float) -> torch.Tensor:
-    if ((temperature < _FLOAT32_TINY or temperature > _FLOAT32_MAX)
-            and log.device.type == "mps"):
-        return _temperature_scores(log.cpu(), temperature).to(device=log.device, dtype=torch.float32)
-    if not log.is_floating_point():
-        if log.is_complex() or log.is_quantized:
-            raise ValueError("log weights must be real numeric values")
-        rows = log.ndim > 1 and log.numel() != log.shape[-1]
-        native = getattr(_NATIVE, "shifted_integer_rows_into" if rows else "shifted_integer_logits_into", None)
-        if native is not None and log.device.type == "cpu" and log.numel():
-            unsigned = log.dtype == torch.uint64
-            values = (log.contiguous().numpy().view(np.int64) if unsigned else
-                      log.to(torch.int64).contiguous().numpy())
-            shifted = np.empty(values.size, dtype=np.float64)
-            if rows:
-                native(values.reshape(-1), shifted, log.shape[-1], unsigned)
-            else:
-                native(values.reshape(-1), shifted, unsigned)
-            return torch.from_numpy(shifted).reshape(log.shape) / temperature
-        if log.dtype == torch.uint64:
-            values = log.detach().cpu().numpy()
-            maximum = np.max(values, axis=-1, keepdims=True) if rows else np.max(values)
-            offsets = maximum - values
-            differences = torch.from_numpy(offsets.astype(np.float64)).to(
-                device=log.device, dtype=torch.float32 if log.device.type == "mps" else torch.float64)
-            return -differences / temperature
-        values = log.to(torch.int64)
-        maximum = values.max(dim=-1, keepdim=True).values if rows else values.max()
-        difference = values - maximum
-        floating = difference.to(torch.float64 if log.device.type != "mps" else torch.float32)
-        # A positive difference indicates signed subtraction wrapped below i64 minimum.
-        if bool((difference > 0).any()):
-            wide = values.to(floating.dtype) - maximum.to(floating.dtype)
-            floating = torch.where(difference > 0, wide, floating)
-        return floating / temperature
-    # Keep a positive binary64 temperature representable for lower-precision inputs.
-    if (log.dtype != torch.float64
-            and (0 < temperature < torch.finfo(log.dtype).tiny
-                 or temperature > torch.finfo(log.dtype).max)):
-        log = log.float() if log.device.type == "mps" else log.double()
-    if log.ndim > 1 and log.numel() != log.shape[-1]:
-        native = getattr(_NATIVE, "scaled_logit_rows_into", None)
-        if (native is not None and log.device.type == "cpu" and log.dtype == torch.float64
-                and not log.requires_grad and 0 < log.numel() <= 512):
-            values = log.contiguous().numpy()
-            scaled = np.empty(values.size, dtype=np.float64)
-            try:
-                native(values.reshape(-1), scaled, log.shape[-1], temperature)
-            except _NATIVE.LogitRowError as error:
-                raise ValueError("calibrated decision requires finite log weights with positive mass") from error
-            return torch.from_numpy(scaled).reshape(log.shape)
-        maximum = log.amax(dim=-1, keepdim=True)
-        if not bool(torch.isfinite(maximum).all()):
-            raise ValueError("calibrated decision requires finite log weights with positive mass")
-        difference = log - maximum
-        if temperature > 1:
-            return torch.where(torch.isneginf(difference) & torch.isfinite(log),
-                               log / temperature - maximum / temperature,
-                               difference / temperature)
-        return difference / temperature
-    maximum = log.max()
-    maximum_value = maximum.item()
-    if not math.isfinite(maximum_value):
-        raise ValueError("calibrated decision requires finite log weights with positive mass")
-    difference = log - maximum
-    # Below half an ulp at the finite limit, adding the maximum to even the
-    # most negative finite value cannot round the difference to infinity.
-    if (temperature > 1 and maximum_value > 0 and
-            (not log.is_floating_point() or maximum_value >
-             torch.finfo(log.dtype).max * torch.finfo(log.dtype).eps / 4)):
-        # A finite difference can overflow before a large divisor rescales it.
-        return torch.where(torch.isneginf(difference) & torch.isfinite(log),
-                           log / temperature - maximum / temperature,
-                           difference / temperature)
-    return difference / temperature
-
-
-def _selected_logits(log: torch.Tensor, indices: Sequence[int] | None) -> torch.Tensor:
-    """Select before shifting integers, retaining differences inside the decision."""
-    if log.is_floating_point():
-        return log if indices is None else log[..., list(indices)]
-    if log.is_complex() or log.is_quantized:
-        raise ValueError("log weights must be real numeric values")
-    if indices is not None:
-        if log.dtype == torch.uint64:
-            values = log.detach().cpu().numpy()[..., list(indices)]
-            log = torch.from_numpy(np.ascontiguousarray(values)).to(log.device)
-        else:
-            log = log[..., list(indices)]
-    return _temperature_scores(log, 1.0)
-
-
-def _binary64_logits(log: torch.Tensor) -> torch.Tensor:
-    return log.cpu().double() if log.device.type == "mps" else log.double()
-
-
-def _grouped_batch(log: torch.Tensor, key: DecisionKey, temperature: float, *, logarithmic: bool) -> torch.Tensor:
-    union, positions = _layout(key)
-    output_dtype = torch.float64 if logarithmic else (
-        log.dtype if log.is_floating_point() else torch.get_default_dtype())
-    shape = (*log.shape[:-1], len(positions))
-    native = getattr(_NATIVE, "calibrated_group_rows_into", None)
-    entry = "calibrated_columns_f32_into" if log.dtype == torch.float32 else "calibrated_columns_into"
-    direct = log.dtype == torch.float32 and not logarithmic
-    gather = getattr(_NATIVE, "calibrated_probabilities_f32_into" if direct else entry, None)
-    if native is not None and log.device.type == "cpu" and not log.requires_grad:
-        groups = _group_ids(key)
-        if gather is not None and log.dtype in (torch.float32, torch.float64) and log.is_contiguous():
-            if max(union) >= log.shape[-1]:
-                raise IndexError("decision column outside the score matrix")
-            output = np.empty(math.prod(shape), dtype=np.float32 if direct else np.float64)
-            values = log.numpy().reshape(-1)
-            indices = _native_indices(key)
-            if direct:
-                status = gather(values, log.shape[-1], indices, groups, output, len(positions), temperature)
-            else:
-                status = gather(values, log.shape[-1], indices, groups, output, len(positions), temperature, logarithmic)
-        else:
-            output = np.empty(math.prod(shape), dtype=np.float64)
-            values = _selected_logits(log, union).double().contiguous().numpy()
-            status = native(values.reshape(-1), groups, output, len(positions), temperature, logarithmic)
-        if status != 0:
-            raise ValueError("calibrated decision requires finite log weights with positive mass")
-        result = torch.from_numpy(output.reshape(shape))
-        return result if result.dtype == output_dtype else result.to(output_dtype)
-    selected = (_selected_logits(log[..., union].cpu(), None)
-                if logarithmic and log.device.type == "mps" else _selected_logits(log, union))
-    if logarithmic:
-        scores = _temperature_scores(_binary64_logits(selected), temperature)
-        normalizer = torch.logsumexp(scores, dim=-1)
-        return torch.stack([torch.logsumexp(scores[..., part], dim=-1) - normalizer
-                            for part in positions], dim=-1)
-    reading = torch.softmax(_temperature_scores(selected, temperature), dim=-1).to(output_dtype)
-    return torch.stack([reading[..., part].sum(dim=-1) for part in positions], dim=-1)
-
-
-def _checked_calibrated_risk(value: float) -> float:
-    if not math.isfinite(value):
-        raise ValueError("calibrated decision requires finite log weights with positive mass "
-                         "and a finite nonnegative reading")
-    return value
-
-
 def ladder(modules: Sequence[Module], contract: Contract) -> list[Rung]:
     """Rungs for every module with ``contract``, cheapest first."""
     found = [m for m in modules if m.manifest.contract == contract]
-    return [Rung(m) for m in sorted(found, key=lambda m: m.manifest.cost)]
+    order = required("judging").greatest_first(array("d", (-m.manifest.cost for m in found)))
+    return [Rung(found[place]) for place in order]
 
 
-def risk(reading: torch.Tensor, classes: Decision = None, *, _top: int | None = None) -> float:
+def risk(reading: torch.Tensor, classes: Decision = None) -> float:
     """Error probability of the decision over ``classes`` (all if ``None``):
     the share outside the entry holding the most probable class listed."""
     if reading.ndim != 1 or not len(reading):
         raise ValueError("decision weights must be a nonempty vector")
-    if reading.is_complex() or reading.is_quantized:
-        raise ValueError("decision weights must be real numeric values")
+    _check_real(reading, "decision weights")
     key = decision_key(classes)
-    native_key = key if key is not None else tuple(range(len(reading)))
-    union, positions = _layout(native_key)
-    mass = reading if key is None else reading[union]
-    top = None if _top is None else union.index(_top)
-    if top is None and not mass.is_floating_point():
-        # Choose before conversion: adjacent large integers can tie in binary64.
-        top = (int(mass.detach().cpu().numpy().argmax()) if mass.dtype == torch.uint64 else
-               int(mass.to(torch.int64).argmax()))
-    native = getattr(_NATIVE, "weighted_decision_risk", None)
-    if native is not None and mass.device.type == "cpu" and not mass.requires_grad:
-        value = float(native(mass.double().contiguous().numpy(), _group_ids(native_key),
-                             len(positions), -1 if top is None else top))
-        if value < 0:
-            raise ValueError("decision weights must be finite, nonnegative and have positive mass")
-        return value
-    mass = mass.to(torch.float32 if mass.device.type == "mps" else torch.float64)
-    if not bool(torch.isfinite(mass).all()) or bool((mass < 0).any()):
-        raise ValueError("decision weights must be finite, nonnegative and have positive mass")
-    largest = mass.max()
-    if not bool(largest > 0):
-        raise ValueError("decision weights must be finite, nonnegative and have positive mass")
-    top = int(mass.argmax()) if top is None else top
-    chosen = next(part for part in positions if top in part)
-    selected = set(chosen)
-    outside = [i for i in range(len(union)) if i not in selected]
-    outside_mass, total = mass[outside].sum(), mass.sum()
-    outside_value, total_value = outside_mass.item(), total.item()
-    if math.isfinite(total_value):
-        value = outside_value / total_value
-    else:
-        scaled = mass / largest
-        scaled_total = scaled.sum().item()
-        value = ((outside_value / largest.item()) / scaled_total if math.isfinite(outside_value)
-                 else scaled[outside].sum().item() / scaled_total)
-    return math.nextafter(0.0, 1.0) if value == 0.0 and outside_value > 0.0 else value
+    found: float = _ask("weights_risk", _flat(reading, torch.float64), _choosers(reading, key), *_packed(key))
+    return found
 
 
 @dataclass(frozen=True)
@@ -550,6 +323,7 @@ CALIBRATION = "calibration"
 
 from nca.ladder.rungs import (
     Rung as Rung,
+    SecondLook as SecondLook,
 )
 
 from nca.ladder.engine import (

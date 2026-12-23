@@ -17,3 +17,4 @@ module StoreStatuses:
                 RootError.DigestMismatch: 10
                 RootError.SupersessionType: 11
                 RootError.Refused: 160
+                RootError.Unreadable: 248

@@ -1,0 +1,17 @@
+include "./learning/correspondence.elisa.inc"
+
+def described(marks: view[i64], ends: view[i64], joins: view[i64], join_ends: view[i64]) -> darray[i64] error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+    try Correspondence::described(marks, ends, joins, join_ends)
+
+# 1 and then the partner of each part, or 0 where no pairing keeps marks and joins.
+def renaming(marks: view[i64], joins: view[i64], other_marks: view[i64], other_joins: view[i64]) -> darray[i64] error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+    partners: darray[i64] = get (try Correspondence::renaming(GivenStructure{marks: marks, joins: joins}, GivenStructure{marks: other_marks, joins: other_joins})) else return [0]
+    [1, ...partners]
+
+def may_be_alike(marks: view[i64], joins: view[i64], other_marks: view[i64], other_joins: view[i64], doubted: view[i64], ways: view[i64], doubts: view[i64], other_doubted: view[i64], other_ways: view[i64], other_doubts: view[i64], most: i64) -> bool error[StructureError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+    try Correspondence::may_be_alike(GivenStructure{marks: marks, joins: joins}, GivenStructure{marks: other_marks, joins: other_joins}, StructureDoubts{joins: doubted, ways: ways, doubts: doubts}, StructureDoubts{joins: other_doubted, ways: other_ways, doubts: other_doubts}, most)
+
+export pymodule correspondence:
+    fn described
+    fn renaming
+    fn may_be_alike

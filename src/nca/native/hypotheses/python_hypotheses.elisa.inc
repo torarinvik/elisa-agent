@@ -1,6 +1,7 @@
 """
-Hypotheses of a Python caller (THEORY §87.4 to §87.6), whose tests, outcomes and names have the numbers that dictionaries of
-the caller hold. A rule is a dictionary of outcomes by tests.
+Hypotheses of a Python caller (THEORY §87.4 to §87.6). A rule is a dictionary of outcomes by tests, so tests, outcomes and names
+have the numbers that dictionaries of the caller hold, and those that Python calls equal, such as `1`, `1.0` and `True`, are one.
+This is so for Python alone: `written.elisa.inc` numbers values by what they are written as, which tells them apart.
 """
 include "./entries.elisa.inc"
 include "./testing.elisa.inc"
@@ -224,7 +225,7 @@ module PythonHypotheses:
 
         # Keeps a hypothesis that a caller made up, if nothing shown denies it and its name is new, and then lists the name.
         def consider(book: mutable HypothesisBook&, caller: py::Object, given: py::Object, names: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            pair: py::Object = try PythonPairs::unpacked(given, (try refusal(caller, 4)))
+            pair: py::Object = try PythonPairs::unpacked(given, (try refusal(caller, 3)))
             defer block:
                 Py_DecRef(pair)
             rule: py::Object = try copied(try PythonValues::item(pair, 1))
@@ -242,8 +243,7 @@ module PythonHypotheses:
             catch ReadValues::value(&entry.document, place, nothing):
                 value: value
                 error reason:
-                    if reason == ValueTextError.Unsupported:
-                        try PythonRefusals::refuse(try refusal(caller, 3))
+                    raise NumberingError.Malformed if reason == ValueTextError.Unsupported
                     raise NumberingError.Raised
 
         # Adds the pairs of an entry to a dictionary.
@@ -272,14 +272,20 @@ module PythonHypotheses:
                 Py_DecRef(name)
             try take_rule(book, caller, name, pairs[:])
 
-        def read_entry(book: mutable HypothesisBook&, caller: py::Object, bytes: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        # 0 for an entry that was taken in, 1 for one that is that of no hypothesis and 2 for one too deep to be read.
+        def read_entry(book: mutable HypothesisBook&, caller: py::Object, bytes: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             text: view[u8] =
                 address: uintptr = PyBytes_AsString(bytes)
                 raise NumberingError.Raised if address == 0
                 DynArrayView{data: address.cast[u8&], len: PyBytes_Size(bytes).usize()} can Unsafe.PointerCast
             catch HypothesisEntries::read(text):
-                entry: try take_entry(book, caller, &entry)
-                error _: try PythonRefusals::refuse(try refusal(caller, 3))
+                entry:
+                    catch take_entry(book, caller, &entry):
+                        _: 0
+                        error reason:
+                            raise reason if reason == NumberingError.Raised
+                            1
+                error reason: 2 if reason == CanonicalError.TooDeep else 1
 
         def add_rule(book: HypothesisBook&, caller: py::Object, rule: i64, rules: py::Object) -> void error[NumberingError] can[Abort.Panic]:
             outcomes: py::Object = try paired(caller, Rows::row(&book.spoken, rule), Rows::row(&book.foretold, rule))
@@ -296,8 +302,9 @@ module PythonHypotheses:
         def test_number(caller: py::Object, test: py::Object) -> i64 error[NumberingError]:
             try number(caller, KeepingHeld.Tests, test)
 
-        # Takes in entries that were kept before, of which an iterable gives the address and the bytes.
-        def read(book: mutable HypothesisBook&, caller: py::Object, entries: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        # Takes in entries that were kept before, of which an iterable gives the address and the bytes. At one that cannot be
+        # read it ends and gives its address and why (`read_entry`), and otherwise nothing.
+        def read(book: mutable HypothesisBook&, caller: py::Object, entries: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             walk: py::Object = get PyObject_GetIter(entries) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(walk)
@@ -305,9 +312,13 @@ module PythonHypotheses:
                 given: py::Object = get PyIter_Next(walk) else break
                 defer block:
                     Py_DecRef(given)
-                try read_entry(book, caller, (try PythonValues::item(given, 1)))
-                book.following <- (try PythonValues::whole(try PythonValues::item(given, 0))) + 1
+                address: i64 = try PythonValues::whole(try PythonValues::item(given, 0))
+                _ = |book|
+                    fault: i64 = try read_entry(book, caller, (try PythonValues::item(given, 1)))
+                    return [address, fault] if fault != 0
+                book.following <- address + 1
             raise NumberingError.Raised if PyErr_Occurred() != null
+            []
 
         # Keeps what a test showed: 1, or 0 where that was kept before, or -1 where another outcome was.
         def show(book: mutable HypothesisBook&, caller: py::Object, test: py::Object, outcome: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

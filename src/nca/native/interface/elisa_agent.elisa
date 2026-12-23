@@ -44,10 +44,12 @@ answer 21 and still tell its size.
 
 The `memory` calls keep an agent's working memory, in a store or without one, and are
 described in `memory.elisa.inc`. The `record` calls keep records with their sources in a store, and `store_check`
-and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says.
+and `store_recover` tell what a damaged one still holds, as `records.elisa.inc` says. The `history` calls write down in
+such records what an acquirer attempted and what a screen refused, as `histories.elisa.inc` says.
 
-Learners, inquiries and programs (`learner`, `inquiry` and `programs` calls) are
-described in the files of those names beside this one, and statistics for
+Learners, inquiries, relevance, scenes, sameness of structures and programs (`learner`, `inquiry`,
+`relevance`, `scene`, `structures` and `programs` calls) are described in `learner`, `inquiry`,
+`relevance`, `scene`, `correspondence` and `programs` in the folder `learning`, and statistics for
 reports (`rates` and `counts` calls) in `statistics.elisa.inc`.
 
 The `loop` calls run an agent and the `route` calls find and follow routes, as
@@ -97,6 +99,7 @@ include "../evidence/decisions.elisa.inc"
 include "./store_statuses.elisa.inc"
 include "./storage/memory.elisa.inc"
 include "./storage/records.elisa.inc"
+include "./storage/histories.elisa.inc"
 include "./evidence/statistics.elisa.inc"
 include "./evidence/judgement.elisa.inc"
 include "./evidence/evaluations.elisa.inc"
@@ -105,6 +108,9 @@ include "./evidence/asking.elisa.inc"
 include "../packages/interface.elisa.inc"
 include "./learning/learner.elisa.inc"
 include "./learning/inquiry.elisa.inc"
+include "./learning/relevance.elisa.inc"
+include "./learning/correspondence.elisa.inc"
+include "./learning/scene.elisa.inc"
 include "./learning/programs.elisa.inc"
 include "./running/loop.elisa.inc"
 include "./running/routes.elisa.inc"
@@ -270,12 +276,16 @@ module AgentInterface:
                 224: "a number that a case measures, or one worked out of these, is not finite"
                 225: "there are more prototypes, or more products of numbers, than allowed"
                 226: "no finite solution of least squares was found"
+                227: "a name is that of another hypothesis, or a test showed another outcome before"
                 240: "no invocation is left to the run"
                 241: "what is left to the run does not pay for the expert"
                 242: "the plan reads an input that is not there"
                 243: "an evaluation names a record twice"
                 244: "two evaluations differ about a record"
                 245: "there are more cases than allowed"
+                246: "a score is no number"
+                247: "the decision ranges over the right class of no observation"
+                248: "a record of the history is not written as its writers write"
                 280: "a state, a goal, a move, a weight or a number of steps is out of range, or the world leads nowhere"
                 281: "the world could not say where a move leads or what a state is worth"
                 282: "what a move is worth is not a finite number"
@@ -300,6 +310,11 @@ module AgentInterface:
                 301: "the lock is damaged or of another version"
                 302: "a folder of packages lacks something, or holds what it should not"
                 303: "the folders do not offer what the lock names"
+                304: "a program that was needed refused or failed"
+                305: "inputs that must be used go with a single missing expert and no medium"
+                306: "a worth is no number, or there is not one for each contract"
+                307: "the expert has another contract than the one asked for"
+                308: "nothing was asked that this answers"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

@@ -1,8 +1,9 @@
 """
 Running plans for Python, which keeps the messages and asks the experts: `continue_run` says what to do next, as a number
-of `PlanRuns` and those that go with it.
+of `PlanRuns` and those that go with it. A log says which messages there are and what each came from.
 """
 include "./runtime/executing.elisa.inc"
+include "./runtime/message_logs.elisa.inc"
 
 struct KeptRun:
     memory: owned region
@@ -31,7 +32,47 @@ def leave_run(kept: mutable KeptRun&) -> void error[RunError] can[Memory.Allocat
 def charge_run(kept: mutable KeptRun&) -> void error[RunError]:
     try PlanRuns::charged(&kept.state)
 
+struct KeptLog:
+    memory: owned region
+    state: mutable MessageLog @memory
+
+def open_log() -> KeptLog can[Memory.Allocate]:
+    region memory(4096)
+    KeptLog{memory: move memory, state: MessageLogs::none()}
+
+# The numbers of the messages with these names, below nought where there is none.
+def message_numbers(kept: KeptLog&, names: darray[sview]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    [MessageLogs::of(&kept.state, name[:]) for name in names]
+
+def message_number(kept: KeptLog&, name: sview) -> i64 can[Abort.Panic]:
+    MessageLogs::of(&kept.state, name[:])
+
+# Admits a message that comes from those with the numbers `parents`.
+def post_message(kept: mutable KeptLog&, name: sview, parents: view[i64]) -> i64 error[LogError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try MessageLogs::posted(&kept.state, name[:], parents) can Global{Read,Write}
+
+def message_provenance(kept: KeptLog&, number: i64) -> darray[i64] error[LogError] can[Memory.Allocate, Abort.Panic]:
+    try MessageLogs::provenance(&kept.state, number)
+
+def cut_log(kept: mutable KeptLog&, messages: i64) -> void error[LogError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try MessageLogs::cut(&kept.state, messages) can Global{Read,Write}
+
+def spent_in(kept: KeptLog&) -> f64:
+    kept.state.spent
+
+def spend_in(kept: mutable KeptLog&, cost: f64) -> void:
+    kept.state.spent <- kept.state.spent + cost
+
 export pymodule execution:
+    class KeptLog = KeptLog
+    fn open_log
+    fn message_numbers
+    fn message_number
+    fn post_message
+    fn message_provenance
+    fn cut_log
+    fn spent_in
+    fn spend_in
     class KeptRun = KeptRun
     fn open_run
     fn continue_run

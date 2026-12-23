@@ -1,10 +1,12 @@
+from collections.abc import Callable, Hashable
 from itertools import product
 from random import Random
 
 import pytest
+from learner_references import reference_composed, reference_learned
 
 from nca.abi import Contract
-from nca.learning.state_machine import (DifferenceLearner, MachineExpert, MachineLearner, SummingExpert, Word,
+from nca.learning.state_machine import (DifferenceLearner, Machine, MachineExpert, MachineLearner, SummingExpert, Word,
                                         composed, learn_machine)
 
 SEQUENCE, ANSWER = "seq[sha256:" + "0" * 64 + "]", "sha256:" + "1" * 64
@@ -163,3 +165,71 @@ def test_no_machine_is_composed_where_a_longer_sequence_takes_answers_apart() ->
     paid = [(word, side(word)) for length in (1, 2, 3) for word in product((1, -1), repeat=length)]
     assert composed(paid) is None
     assert composed([(("turn",), "odd"), (("keep",), "even"), (("turn", "turn"), "even")], budget=1) is None
+
+
+@pytest.mark.parametrize("seed", range(150))
+def test_composing_finds_the_machine_the_reference_finds(seed: int) -> None:
+    """Random targets, some answers wrong, some refused and small budgets: the same moves in the same order, or none."""
+    rng = Random(seed)
+    symbols: list[Hashable] = rng.choice([["a", "b"], [0, 1, 2], [None, ("a", 1), "b", 2.5]])
+    answers = "pqrst"[:rng.randrange(1, 6)]
+    move = {(state, symbol): rng.choice(answers) for state in ("", *answers) for symbol in symbols}
+
+    def answer(word: Word) -> str:
+        state = ""
+        for symbol in word:
+            state = move[state, symbol]
+        return state or "q"
+
+    def words(count: int, longest: int) -> list[Word]:
+        return [tuple(rng.choice(symbols) for _ in range(rng.randint(0, longest))) for _ in range(count)]
+
+    paid = [(word, answer(word) if rng.random() < 0.98 else "s") for word in words(rng.randrange(20), 6)]
+    refused = [(word, name) for word in words(rng.randrange(4), 4) for name in answers if name != answer(word)]
+    budget = rng.choice([0, 1, 7, 20000])
+    found, expected = composed(paid, refused, budget=budget), reference_composed(paid, refused, budget=budget)
+    assert found == expected
+    if found is not None and expected is not None:
+        assert list(found.transitions) == list(expected.transitions)
+
+
+def test_a_long_sequence_is_composed() -> None:
+    word = tuple(range(3000))
+    machine = composed([(word, "end"), (word[:-1], "before")], budget=10**6)
+    assert machine is not None and machine.run(word) == "end" and machine.run(word[:-1]) == "before"
+
+
+@pytest.mark.parametrize("seed", range(150))
+def test_learning_asks_and_answers_as_the_reference(seed: int) -> None:
+    """Random targets, some without a small machine, some answers wrong, and tight limits: the same questions in the
+    same order, the same draws and the same machine, or none."""
+    rng = Random(seed)
+    symbols: list[Hashable] = rng.choice([["a", "b"], [0, 1, 2], [None, ("a", 1)], ["z"], ["b", "a", "b"]])
+    size = rng.randrange(1, 10)
+    move = {(state, symbol): rng.randrange(size) for state in range(size) for symbol in symbols}
+    held = [rng.choice("pqr") for _ in range(size)]
+    counted, wrong = rng.random() < 0.15, rng.choice([0, 0, 0.03])
+
+    def answer(word: Word) -> Hashable:
+        state = 0
+        for symbol in word:
+            state = move[state, symbol]
+        return len(word) if counted else held[state]
+
+    sample = [(word, answer(word)) for word in (tuple(rng.choice(symbols) for _ in range(rng.randrange(7))) for _ in range(rng.randrange(15)))]
+    sample += [((*word, "never seen"), "p") for word, _ in sample[:1]]
+    limits = {"max_length": rng.choice([0, 9]), "max_queries": rng.choice([1, 30, 9999]), "max_states": rng.choice([1, 4, 30]),
+              "checks": rng.choice([0, 40])}
+    shared = {word: label for word, label in sample[1:4]} if seed % 3 == 0 else None
+
+    def told(learn: Callable[..., Machine | None]) -> tuple[Machine | None, list[Word], object, float]:
+        asked: list[Word] = []
+        mistakes, guesses, known = Random(seed), Random(seed), None if shared is None else dict(shared)
+
+        def query(word: Word) -> Hashable:
+            asked.append(word)
+            return "wrong" if mistakes.random() < wrong else answer(word)
+
+        return learn(query, symbols, sample, rng=guesses, answers=known, **limits), asked, known, guesses.random()
+
+    assert told(learn_machine) == told(reference_learned)

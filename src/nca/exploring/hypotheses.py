@@ -22,7 +22,8 @@ Rule = Mapping[Hashable, Hashable]
 Maker = Callable[[Mapping[Hashable, Hashable]], Iterable[tuple[str, Rule]]]
 """Given what was shown, hypotheses to propose, each under a name."""
 _END = 2**62
-_REFUSED = ((ValueError, "an entry of the channel is that of no hypothesis"), (ValueError, "a hypothesis is made as a name and a rule"))
+_REFUSED = ((ValueError, "a hypothesis is made as a name and a rule"),)
+_UNREADABLE = "", "it is that of no hypothesis", "its values lie in one another more than 256 levels deep, and each tuple takes two"
 _UNPAIRED = ValueError, "the risk of a test is a chance and a harm"
 
 
@@ -42,7 +43,10 @@ def _keep(store: Store, channel: str, address: int, entry: bytes) -> None:
 
 
 class Hypotheses:
-    """What was shown and what was proposed, in the channel ``channel`` of ``store``."""
+    """What was shown and what was proposed, in the channel ``channel`` of ``store``.
+
+    Tests and outcomes that Python calls equal, such as ``1``, ``1.0`` and ``True``, are one here, since rules are
+    dictionaries; the first met is given back. A store with an entry that cannot be read is not opened, and is left as it is."""
 
     def __init__(self, store: Store, channel: str = "hypotheses") -> None:
         self._kernel = native.required("hypotheses")
@@ -51,7 +55,9 @@ class Hypotheses:
         self._tests: list[Hashable] = []
         # In the order in which the kernel reads it (`KeepingHeld`).
         self._caller = ({}, self._tests, {}, [], self._names, [], KINDS, (*REFUSED.values(), *_REFUSED), partial(_keep, store, channel), None)
-        self._kernel.read_entries(self._book, self._caller, store.read(channel, 0, _END))
+        if fault := self._kernel.read_entries(self._book, self._caller, store.read(channel, 0, _END)):
+            address, reason = fault
+            raise ValueError(f"entry {address} of the channel {channel!r} cannot be read: {_UNREADABLE[reason]}")
 
     @property
     def shown(self) -> Mapping[Hashable, Hashable]:

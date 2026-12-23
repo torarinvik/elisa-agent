@@ -182,13 +182,15 @@ def test_standalone_expert_uses_explicit_learn_before_environment(
     monkeypatch.setattr(sys, "argv", ["native", "--compiler", "compiler", "--runtime", "runtime.o",
                                       "--expert", "expert.elisa", "--output", str(output), "--learn", str(learn)])
 
-    def run(command: list[str], *, check: bool) -> None:
+    def run(command: list[str], *, check: bool, env: dict[str, str] | None = None) -> None:
         assert check
         if command[0] == "cc":
             Path(command[-1]).touch()
         else:
             includes = [command[i + 1] for i, flag in enumerate(command) if flag == "-I"]
-            assert includes == [str(native.ABI), str(learn.resolve())]
+            assert includes == [str(native.ABI), str(native.PUBLIC), str(learn.resolve())]
+            # Without this, Linux on x86-64 refuses to link the object into a shared library.
+            assert env is not None and env["ELISA_STAGE1_PIC"] == "1"
 
     monkeypatch.setattr(native.subprocess, "run", run)
     native.main()
@@ -208,7 +210,7 @@ def test_build_searches_elisa_learn_sources_for_shared_algorithms(
     monkeypatch.delenv(native.LEARN_SOURCES, raising=False)
     native.build(tmp_path / "compiler", [tmp_path / "kernel.elisa"], learn)
     flags = calls[0]
-    assert [flags[i + 1] for i, flag in enumerate(flags) if flag == "-I"] == [str(native.ABI), str(learn.resolve())]
+    assert [flags[i + 1] for i, flag in enumerate(flags) if flag == "-I"] == [str(native.ABI), str(native.PUBLIC), str(learn.resolve())]
     monkeypatch.setenv(native.LEARN_SOURCES, str(learn))
     assert native.compile_flags()[-2:] == ("-I", str(learn.resolve()))
     (learn / "objectives/grouping.elisa").unlink()
@@ -217,7 +219,7 @@ def test_build_searches_elisa_learn_sources_for_shared_algorithms(
     with pytest.raises(ValueError, match="source folder"):
         native.compile_flags(tmp_path)
     monkeypatch.delenv(native.LEARN_SOURCES)
-    assert native.compile_flags()[-2:] == ("-I", str(native.ABI))
+    assert native.compile_flags()[-2:] == ("-I", str(native.PUBLIC))
 
 
 def test_native_integer_record_selection_matches_exhaustive_reference() -> None:
@@ -305,7 +307,7 @@ def test_failed_link_preserves_installed_expert(tmp_path: Path,
     target = tmp_path / "example.so"
     target.write_bytes(b"existing")
 
-    def run(command: list[str], *, check: bool) -> None:
+    def run(command: list[str], *, check: bool, env: dict[str, str] | None = None) -> None:
         assert check
         if command[0] == "cc":
             Path(command[-1]).write_bytes(b"partial")

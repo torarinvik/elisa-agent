@@ -3,7 +3,6 @@ include "./storage/channel_writes.elisa.inc"
 include "./storage/channel_points.elisa.inc"
 include "./storage/records.elisa.inc"
 include "./storage/columns.elisa.inc"
-include "./storage/history.elisa.inc"
 include "./retention/refusal_history.elisa.inc"
 include "./retention/indexed_graph_replay_binding.elisa.inc"
 
@@ -135,11 +134,6 @@ def replay_payloads(path: cstr, query: RecordQuery, type_id: sview, source: svie
     try IndexedPages::replay_payloads(path, query, type_id, source, budget, payload_bytes)
 
 @python_release_gil
-def replay_history(path: cstr, query: RecordQuery, type_id: sview, source: sview, budget: usize, payload_bytes: usize) -> darray[HistoryEvent] error[RootError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    rows = try IndexedPages::replay_payloads(path, query, type_id, source, budget, payload_bytes)
-    RecordCodec::history_events(&rows) can Global{Read,Write}
-
-@python_release_gil
 def lookup_records(path: cstr, name: view[u8], references: darray[darray[u8]], budget: usize, payload_bytes: usize) -> RecordBatch error[RootError] can[Global.Read, Global.Write, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::lookup_records(path, name, &references, budget, payload_bytes) can Global{Read,Write}
 
@@ -212,51 +206,52 @@ def remove_record(path: cstr, name: view[u8], reference: view[u8], transaction: 
 def append_record(path: cstr, name: view[u8], transaction: u64, value: RecordValue, budget: usize, payload_bytes: usize) -> RecordAppend error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
     try IndexedPages::append_record(path, name, transaction, &value, budget, payload_bytes)
 
-struct KeptRefusals:
+struct KeptHistory:
     memory: owned region
-    state: mutable RefusalIndex @memory
+    state: mutable AcquisitionHistory @memory
 
-def open_refusals(most: i64) -> KeptRefusals error[RootError] can[Memory.Allocate, Abort.Panic]:
-    raise RootError.Capacity if most < 1
+def open_history(path: cstr, channel: sview, type_id: sview, producer: sview, entries: i64, directory_bytes: usize, page_bytes: usize) -> KeptHistory error[RootError] can[Memory.Allocate, Abort.Panic]:
+    raise RootError.Conflict if entries < 1 or producer.len == 0 or not Manifests::canonical_type(type_id)
     region memory(4096)
-    KeptRefusals{memory: move memory, state: RefusalIndexes::empty(most)}
+    KeptHistory{memory: move memory, state: AcquisitionHistories::opened(path, channel, type_id, producer, entries, directory_bytes, page_bytes)}
 
-def note_refusal(kept: mutable KeptRefusals&, key: view[u8], reference: view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
-    RefusalIndexes::noted(&kept.state, key, reference)
+def history_refuses(kept: mutable KeptHistory&, key: view[u8]) -> bool error[RootError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try AcquisitionHistories::refuses(&kept.state, key) can Global{Read,Write}
 
-# The reference of the record of a refusal, empty where none is known.
-def refusal_record(kept: KeptRefusals&, key: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-    RefusalIndexes::reference(&kept.state, key)
+# Answer each key with 1 where its refusal stands. The keys come one after another, with where each ends.
+def history_refused(kept: mutable KeptHistory&, keys: view[u8], ends: view[i64], answers: mutable view[u8]) -> void error[RootError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    raise RootError.Conflict if answers.len != ends.len or not HistoryKeys::fit(keys, ends)
+    region asked_memory(4096):
+        asked: darray[view[u8]] = HistoryKeys::each(keys, ends)
+        try AcquisitionHistories::refused(&kept.state, asked[:], answers) can Global{Read,Write}
 
-def use_refusal(kept: mutable KeptRefusals&, key: view[u8]) -> bool can[Abort.Panic]:
-    RefusalIndexes::used(&kept.state, key)
+def history_attempt(kept: KeptHistory&, key: view[u8]) -> Attempt error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try AcquisitionHistories::attempted(&kept.state, key)
 
-def drop_refusal(kept: mutable KeptRefusals&, key: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
-    RefusalIndexes::dropped(&kept.state, key)
+def history_remember(kept: mutable KeptHistory&, key: view[u8], attempt: sview, finding: ScreenFinding) -> darray[u8] error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    try AcquisitionHistories::remembered(&kept.state, key, attempt, finding)
 
-def refusal_keys(kept: KeptRefusals&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
-    RefusalIndexes::in_order(&kept.state)
+# The position of the last record that was read.
+def history_position(kept: KeptHistory&) -> u64:
+    kept.state.position
 
-# Take the refusals of the next page of records, and answer the keys if there are no more: 1 where a refusal stands.
-def refresh_refusals(kept: mutable KeptRefusals&, path: cstr, query: RecordQuery, type_id: sview, source: sview, asked: RefusalKeys, answers: mutable view[u8], budget: usize, payload_bytes: usize) -> HistoryStep error[RootError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    raise RootError.Conflict if not RefusalHistory::fits(asked, answers.len)
-    try RefusalHistory::read(&kept.state, path, query, type_id, source, asked, answers, budget, payload_bytes) can Global{Read,Write}
+struct KnownRefusal:
+    key: darray[u8]
+    reference: darray[u8]
 
-# Answer the keys, unless there are records after AFTER.
-def standing_refusals(kept: mutable KeptRefusals&, path: cstr, name: view[u8], after: u64, asked: RefusalKeys, answers: mutable view[u8], budget: usize, payload_bytes: usize) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-    raise RootError.Conflict if not RefusalHistory::fits(asked, answers.len)
-    try RefusalHistory::standing(&kept.state, path, name, after, asked, answers, budget, payload_bytes)
+# The refusals that are known, the one used longest ago first.
+def history_known(kept: KeptHistory&) -> darray[KnownRefusal] can[Memory.Allocate, Abort.Panic]:
+    [KnownRefusal{key: key, reference: RefusalIndexes::record(&kept.state.refusals, key[:]).clone()} for key in RefusalIndexes::in_order(&kept.state.refusals)]
 
 export pymodule indexed_pages:
-    class Refusals = KeptRefusals
-    fn open_refusals
-    fn note_refusal
-    fn refusal_record
-    fn use_refusal
-    fn drop_refusal
-    fn refusal_keys
-    fn refresh_refusals
-    fn standing_refusals
+    class AttemptHistory = KeptHistory
+    fn open_history
+    fn history_refuses
+    fn history_refused
+    fn history_attempt
+    fn history_remember
+    fn history_position
+    fn history_known
     fn keep_libraries
     fn replay_indexed_graphs
     fn admit_indexed_graph
@@ -279,7 +274,6 @@ export pymodule indexed_pages:
     fn lookup_columns
     fn replay_records
     fn replay_payloads
-    fn replay_history
     fn replay_records_into
     fn decode_record
     fn encode_record

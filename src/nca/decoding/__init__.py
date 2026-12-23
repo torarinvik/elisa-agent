@@ -361,12 +361,6 @@ def _initial_band_changes(log_off: float, slack: float, length: int, log_factor:
         j = int(native(log_off, log_factor, log_slack, length))
         if j < 0:
             raise ValueError("band tail arithmetic is not finite")
-        # libm lgamma and Python's implementation can round boundary cases
-        # differently. Preserve the reference decision at the crossing.
-        while j > 1 and _band_log_tail(log_off, j - 1, log_factor) <= log_slack:
-            j -= 1
-        while j <= length and _band_log_tail(log_off, j, log_factor) > log_slack:
-            j += 1
         return j
     j = 1
     while j <= length and _band_log_tail(log_off, j, log_factor) > log_slack:

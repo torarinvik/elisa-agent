@@ -68,6 +68,8 @@ _SQLITE_KERNELS = frozenset(Path(__file__).with_name(name).resolve() for name in
 
 ABI = Path(__file__).with_name("abi")
 """The folder of `expert_abi.elisa`, which experts and kernels include for the slot calls of ABI version 3."""
+PUBLIC = Path(__file__).with_name("public")
+"""The folder of Elisa sources that packages compile into programs of their own."""
 
 
 def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
@@ -81,7 +83,14 @@ def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
         missing = [name for name in LEARN_INTERFACES if not Path(folder, name).is_file()]
         if missing:
             raise ValueError(f"Incomplete Elisa Learn source folder {folder}, missing {', '.join(missing)}")
-    return ("-Wnever-leak=strict", "-fstrict-fp", "-I", str(ABI), *(("-I", str(Path(folder).resolve())) if folder else ()))
+    return ("-Wnever-leak=strict", "-fstrict-fp", "-I", str(ABI), "-I", str(PUBLIC),
+            *(("-I", str(Path(folder).resolve())) if folder else ()))
+
+
+def object_environment() -> dict[str, str]:
+    """The environment in which the compiler emits an object that every system's linker takes into a shared library
+    or a program. Linux loads both wherever there is room, so their code must not hold fixed addresses."""
+    return dict(os.environ, ELISA_STAGE1_PIC="1")
 
 
 def library_path(library: Path) -> bytes:
@@ -200,7 +209,7 @@ def _stage_expert(staging: ExitStack, compiler: Path, source: Path, runtime: Pat
     obj = Path(directory) / "expert.o"
     library = Path(directory) / output.name
     subprocess.run([str(compiler), *compile_flags(learn), "-O2", "-emit", "obj",
-                    "-o", str(obj), str(source)], check=True)
+                    "-o", str(obj), str(source)], check=True, env=object_environment())
     flags = (["-dynamiclib", "-install_name", f"@rpath/{output.name}"]
              if sys.platform == "darwin" else ["-shared", "-Wl,-z,defs"])
     subprocess.run(["cc", *flags, str(obj), str(runtime), "-ldl", "-lm", "-o", str(library)],

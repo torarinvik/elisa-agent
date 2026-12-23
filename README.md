@@ -126,6 +126,20 @@ Measurements, including negative results, are in the dated research diary.
     uv sync
     uv run pytest
 
+The tests of native code are skipped until they find an Elisa compiler, its
+runtime object and Elisa Learn's sources, and the kernels that this builds:
+
+    export ELISA_STAGE1=path/to/elisac-stage1 ELISA_RUNTIME_OBJ=path/to/elisacore_runtime.o
+    export ELISA_LEARN_SOURCES=path/to/elisa-learn/src
+    uv run python -m nca.native
+    uv run python -m nca.native page_journal
+
+The last kernel needs SQLite, whose headers and library are in the package
+`libsqlite3-dev` on Debian and Ubuntu.
+
+To run several test processes side by side, name an empty folder in
+`ELISA_AGENT_LIBRARY`: they then build the C library once, in it.
+
 `tests/python_loops.txt` lists the Python that still loops, and a test fails
 when it grows: recurring work belongs in Elisa. `tests/published_interface.txt`
 lists the C functions that were published, and a test fails when one is lost or
@@ -134,6 +148,10 @@ tested where Python can neither start nor load by
 
     make -C src/nca/native/interface test-without-python \
         ELISA_LEARN_SOURCES=path/to/elisa-learn/src BUILD=/tmp/elisa-agent
+
+On Debian and Ubuntu `python-free-build` does so as root in a folder that holds
+no Python at all, and `python-free-run` runs there what was built outside,
+without any compiler.
 
 A released core is installed from `requirements.lock`, which pins every
 dependency and the build backend by hash. It is generated from `uv.lock`, and
@@ -152,10 +170,12 @@ Named agents are kept under `~/.elisapkg/agent` and managed with `elisa-agent`:
     uv run elisa-agent spawn demo -- python host.py
     uv run elisa-agent resume demo 1 -- python host.py
 
-The same command without Python, except for `add`, is built by
+The same command without Python is built by
 `make -C src/nca/native/interface command` with the variables above. It finds
 packages in the package folders that `ELISA_AGENT_PACKAGES` names, separated by
-colons, and shares its home with the Python command.
+colons, and shares its home with the Python command. Its `add` installs for
+`python3` or for the interpreter that `--python` names. `add` needs `git`, and
+`curl` for weights and data.
 
 `add` installs a package's code at the commit its index record names and
 downloads its required weights and data, refusing bytes whose size or SHA-256

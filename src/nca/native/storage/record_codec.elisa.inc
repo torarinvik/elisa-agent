@@ -148,6 +148,15 @@ module RecordCodec:
             requires nibble < 16
             nibble + 48 if nibble < 10 else nibble + 87
 
+        # Two lowercase digits a byte.
+        def hexadecimal(bytes: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            [hex_digit(bytes[place / 2] >> 4 if place % 2 == 0 else bytes[place / 2] & 15) for place in 0..<(2 * bytes.len)]
+
+        # The bytes that `hexadecimal` writes so, or nothing for any other text.
+        def from_hexadecimal(text: view[u8]) -> darray[u8]? can[Abort.Panic, Memory.Allocate]:
+            return null if text.len % 2 != 0 or not lowercase_hex(text)
+            [pair(text[2 * place], text[2 * place + 1]) for place in 0..<(text.len / 2)]
+
         def encode(value: RecordValue&, budget: usize) -> dstr error[RootError] can[Abort.Panic, Memory.Allocate]:
             try encode_fields(value.type_id.as_sview(), value.payload[:], value.producer.as_sview(), value.observed_at.as_sview(), &value.parents, value.confidence.as_sview(), value.supersedes[:], budget)
 

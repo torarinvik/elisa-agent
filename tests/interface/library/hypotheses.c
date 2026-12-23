@@ -54,8 +54,40 @@ static void chosen(uintptr_t book, const int64_t *tests) {
     ANSWERS(STOPPED, CHOOSE(1));
 }
 
+/* Values are told apart by what they are written as. */
+static void written(void) {
+    const char *outcomes[] = {"1", "1.0", "true"};
+    uintptr_t book, values;
+    int64_t number, rule;
+    ANSWERS(0, elisa_agent_hypotheses_open(&book, 1));
+    ANSWERS(0, elisa_agent_hypotheses_values_open(&values, 1));
+    for (int64_t at = 0; at < 6; at++) {
+        const char *text = outcomes[at % 3];
+        ANSWERS(0, elisa_agent_hypotheses_value_number(values, 1, (const uint8_t *)text, strlen(text), &number, 1));
+        REQUIRE(number == at % 3);
+    }
+    ANSWERS(MALFORMED, elisa_agent_hypotheses_value_number(values, 1, BYTES("1.00"), &number, 1));
+#define TAKE(text) elisa_agent_hypotheses_take(book, values, BYTES(text), &rule, 1)
+    ANSWERS(0, TAKE("{\"kind\":\"proposed\",\"name\":\"one\",\"rule\":[[\"a\",1]]}"));
+    REQUIRE(rule == 0);
+    ANSWERS(0, TAKE("{\"kind\":\"proposed\",\"name\":\"two\",\"rule\":[[\"a\",true]]}"));
+    REQUIRE(rule == 1);
+    ANSWERS(227, TAKE("{\"kind\":\"proposed\",\"name\":\"one\",\"rule\":[[\"a\",1.0]]}"));
+    ANSWERS(0, TAKE("{\"kind\":\"shown\",\"outcome\":1,\"test\":\"a\"}"));
+    REQUIRE(rule == -1);
+    ANSWERS(0, elisa_agent_hypotheses_refuting(book, 0, &number, 1));
+    REQUIRE(number == -1);
+    ANSWERS(0, elisa_agent_hypotheses_refuting(book, 1, &number, 1));
+    REQUIRE(number == 0);
+    ANSWERS(227, TAKE("{\"kind\":\"shown\",\"outcome\":true,\"test\":\"a\"}"));
+    ANSWERS(MALFORMED, TAKE("{}"));
+    elisa_agent_hypotheses_values_close(values);
+    elisa_agent_hypotheses_close(book);
+}
+
 int main(void) {
     entries();
+    written();
     uintptr_t book;
     ANSWERS(0, elisa_agent_hypotheses_open(&book, 1));
     int64_t tests[TESTS + 1] = {0, 1, 2, 3, -1}, rule, kept, place, count, outcomes[4], behind[4];

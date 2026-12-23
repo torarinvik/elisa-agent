@@ -279,73 +279,13 @@ def test_a_coded_learner_refuses_readings_that_are_not_codes() -> None:
         Inquiry(range(2), lambda situation, probe: situation[probe], largest=1).judge_rows(np.zeros((1, 2)), [0], [True])
 
 
-@pytest.mark.parametrize("view", [[], [2, 0]])
-@pytest.mark.parametrize("pivot", [False, True])
-def test_column_replay_matches_individual_judgements_across_frames(view: list[int], pivot: bool) -> None:
-    from nca.learning.relevance import ReplayedRelevance
-
-    learner = Inquiry(range(3), lambda row, probe: row[probe], largest=2, keep=0.9, turns=[(1, 2, 0), (2, 0, 1)])
-    learner.view = view
-    learner.frames = {"left": ("shared", 1), "right": ("shared", 2)}
-    learner.same = {"shared": (1, 2)}
-    if pivot:
-        learner.pivot = {"shared": 1}
-    rng = Random(712)
-    for index in range(64):
-        learner._recorded(tuple(rng.randrange(3) for _ in range(3)), ("left", "right", "other")[index % 3],
-                          rng.choice([True, False]))
-    reference = ReplayedRelevance(len(view), largest=2, keep=0.9, values=learner._names.copy())
-    for (row, action, good), codes in zip(learner.cases, learner._codes, strict=True):
-        reference.judge(learner._first(row, codes, action), learner.frame(action)[0], good)
-    learner._learn()
-    pairs = [(tuple(row[i] for i in view), group) for row, _, _ in learner.cases for group in ("shared", "other")]
-    np.testing.assert_array_equal(learner._relevance.votes_many(pairs), reference.votes_many(pairs))
-
-
-@pytest.mark.parametrize("turned", [False, True])
-def test_history_growth_preserves_old_views_and_aligns_only_new_rows(turned: bool) -> None:
-    learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True, turns=[(1, 0)])
-    if turned:
-        learner.frames = {"b": ("a", 1)}
-    for index in range(63):
-        learner._recorded((index, index + 1), "a", True)
-    before = learner._plain()
-    for index in range(63, 67):
-        learner._recorded((index, index + 1), "b", False)
-        readings, actions, good, groups = learner._plain()
-        assert readings[-1].tolist() == ([index + 1, index] if turned else [index, index + 1])
-        assert groups == (["a"] if turned else ["a", "b"])
-        assert actions[-1] == (0 if turned else 1)
-        assert good.tolist() == [True] * 63 + [False] * (index - 62)
-        np.testing.assert_array_equal(readings[:63], before[0])
-    assert before[0].shape == (63, 2) and before[3] == ["a"]
-    assert not np.shares_memory(before[0], readings)
-
-
-@pytest.mark.parametrize(("turns", "chosen"), [
-    ([0, 1], [0, 1]), ([0, 1], [0, -1]), ([0, 2], [0, 0]), ([1], [0, 0]), ([1, 0], [0]),
-])
-def test_invalid_turns_leave_all_destination_rows_untouched(turns: list[int], chosen: list[int]) -> None:
-    from nca import native
-
-    episodes = native.load("episodes")
-    assert episodes is not None
-    destination = np.full(4, -1, dtype=np.int64)
-    with pytest.raises(episodes.EpisodeError):
-        episodes.apply_turns(np.arange(4), 2, np.array(turns), np.array(chosen), destination)
-    assert destination.tolist() == [-1] * 4
-
-
-@pytest.mark.parametrize("flush", [True, False])
-def test_stable_view_appends_coded_rows_after_single_judgements(flush: bool) -> None:
+def test_a_stable_view_counts_rows_after_single_judgements() -> None:
     learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, limit=1, coded=True, price=0.1)
     scalar = Inquiry(range(2), lambda row, probe: row[probe], largest=1, limit=1, coded=True, price=0.1)
     for target in (learner, scalar):
         target.judge((0, 0), "old", True)
         target.judge((1, 0), "old", False)
         assert target.view == [0]
-        if flush:
-            target._relevance.votes((0,), "old")
         target.judge((0, 1), "middle", True)
     rows = np.array([[1, 0], [1, 1], [0, 0]], dtype=np.int32)[:, ::-1]
     actions = ["old", "new", "new"]
@@ -354,43 +294,32 @@ def test_stable_view_appends_coded_rows_after_single_judgements(flush: bool) -> 
         scalar.judge(row, action, verdict)
     learner.judge_rows(rows, actions, good)
     rows.fill(1)
-    assert learner.cases == scalar.cases
-    assert learner._relevance.judgements == learner.judgements == 6
-    pairs = [((value,), action) for value in range(2) for action in ("old", "middle", "new")]
-    np.testing.assert_array_equal(learner._relevance.votes_many(pairs), scalar._relevance.votes_many(pairs))
+    assert learner.cases == scalar.cases and learner.judgements == 6
+    for value in range(2):
+        for action in ("old", "middle", "new"):
+            assert learner.votes((value, 9), action) == scalar.votes((value, 9), action)
 
 
 def test_empty_coded_batch_and_out_of_range_readings_leave_history_unchanged() -> None:
     learner = Inquiry([0], lambda row, probe: row[probe], largest=1, coded=True)
     learner.judge_rows(np.empty((0, 1), dtype=np.int64), [], [])
-    with pytest.raises(ValueError, match="64-bit"):
+    with pytest.raises(ValueError, match="non-negative integers"):
         learner.judge_rows(np.array([[2**63]], dtype=np.uint64), ["a"], [True])
-    assert learner.judgements == learner.studied == learner._relevance.judgements == 0
+    assert learner.judgements == learner.studied == 0
 
 
-@pytest.mark.parametrize("first", ["cases", "_codes", "_good"])
-def test_coded_history_materializes_live_lists_on_first_inspection(first: str) -> None:
+def test_judged_rows_keep_each_action_as_it_was_first_seen() -> None:
     learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
-    rows = np.array([[0, 1], [1, 0]], dtype=np.int32)
-    verdicts = [True, False]
-    learner.judge_rows(rows, [1, True], verdicts)
+    rows, verdicts = np.array([[0, 1], [1, 0]], dtype=np.int32), [True, False]
+    learner.judge_rows(rows, ["first", 1], verdicts)
     verdicts.clear()
     rows.fill(0)
-    learner.frames = {}
-    learner.judge_rows(np.array([[1, 1]]), [2], [True])
-    assert learner.judgements == 3
-    assert not {"cases", "_codes", "_good"}.intersection(vars(learner))
-    initial = getattr(learner, first)
+    learner.judge_rows(np.array([[1, 1]]), [True], [True])
     cases = learner.cases
-    assert cases == [((0, 1), 1, True), ((1, 0), True, False), ((1, 1), 2, True)]
-    assert cases[1][1] is True
-    learner.judge_rows(np.array([[0, 0]]), ["new"], [False])
-    assert learner.cases is cases and getattr(learner, first) is initial
-    assert cases[-1] == ((0, 0), "new", False)
-    assert all(type(case[2]) is bool for case in cases)
-    assert all(type(flag) is bool for flag in learner._good)
-    assert learner._codes == [[0, 1], [1, 0], [1, 1], [0, 0]]
-    assert learner._good == [True, False, True, False]
+    assert cases == [((0, 1), "first", True), ((1, 0), 1, False), ((1, 1), 1, True)]
+    assert type(cases[2][1]) is int and all(type(case[2]) is bool for case in cases)
+    cases.clear()
+    assert len(learner.cases) == 3
 
 
 def test_coded_history_pickle_preserves_votes_and_accepts_scalar_updates() -> None:
@@ -398,7 +327,6 @@ def test_coded_history_pickle_preserves_votes_and_accepts_scalar_updates() -> No
 
     learner = Inquiry(range(2), getitem, largest=1, coded=True, price=0.1)
     learner.judge_rows(np.array([[0, 1], [1, 1]]), ["a", "a"], [True, False])
-    assert "cases" not in vars(learner)
     restored = pickle.loads(pickle.dumps(learner))
     assert learner.cases == restored.cases
     for target in (learner, restored):
@@ -421,12 +349,10 @@ def test_rejected_coded_action_keeps_history_aligned(inspect: bool) -> None:
 
     with pytest.raises(TypeError, match="invalid action"):
         learner.judge_rows(np.array([[0, 1], [1, 1]]), ["discard", InvalidAction()], [True, False])
-    assert learner.judgements == learner._relevance.judgements == 1
+    assert learner.judgements == 1
     assert learner.studied == 2
-    assert learner._plain()[3] == ["first"]
     learner.judge_rows(np.array([[1, 0]]), ["next"], [False])
     assert learner.cases == [((0, 0), "first", True), ((1, 0), "next", False)]
-    assert learner._plain()[1].tolist() == [0, 1]
     assert learner.votes((1, 0), "next") == (0.0, 1.0)
 
 
@@ -443,13 +369,10 @@ def test_indexed_batches_defer_labels_and_keep_independent_catalogs() -> None:
         indexed.judge_indexed_rows(rows[batch], actions[batch], good[batch], catalog=catalog)
         control.judge_rows(rows[batch], [catalog.actions[action] for action in actions[batch]], good[batch])
         assert indexed.judgements == control.judgements
-        assert "cases" not in vars(indexed)
         assert indexed.view == control.view
         projected = rows[:, indexed.view]
         expected = [control.votes(row.tolist(), catalog.actions[action])
                     for row, action in zip(rows, actions, strict=True)]
-        np.testing.assert_array_equal(indexed.votes_indexed_rows(projected, actions, catalog=catalog), expected)
-        # Flushed queries use the same action numbering as incremental replay.
         np.testing.assert_array_equal(indexed.votes_indexed_rows(projected, actions, catalog=catalog), expected)
         np.testing.assert_array_equal(indexed.votes_indexed_rows(projected[::2], actions[::2], catalog=catalog),
                                       expected[::2])
@@ -466,7 +389,7 @@ def test_indexed_batches_defer_labels_and_keep_independent_catalogs() -> None:
     indexed.judge_rows(rows[:1], ["new"], good[:1])
     assert catalog.actions == ("left", "right", "unused")
     other = Inquiry(range(2), getitem, largest=1, coded=True, price=.1)
-    with pytest.raises(ValueError, match="action IDs in the catalog"):
+    with pytest.raises(ValueError, match="action ID outside the inquiry catalog"):
         other.judge_indexed_rows(rows[:1], np.array([3]), good[:1], catalog=catalog)
     assert other.judgements == 0
 
@@ -478,61 +401,15 @@ def test_rejected_indexed_append_preserves_the_prior_history() -> None:
     learner = Inquiry(range(2), getitem, largest=1, coded=True)
     rows, actions, good = np.array([[0, 0]]), np.array([0]), np.array([True])
     learner.judge_indexed_rows(rows, actions, good, catalog=catalog)
-    with pytest.raises(ValueError, match="action IDs"):
+    with pytest.raises(ValueError, match="action ID"):
         learner.judge_indexed_rows(rows, actions + 1, good, catalog=catalog)
-    with pytest.raises(ValueError, match="nonnegative readings"):
+    with pytest.raises(ValueError, match="non-negative code"):
         learner.judge_indexed_rows(rows - 1, actions, good, catalog=catalog)
-    assert learner.judgements == learner._relevance.judgements == 1
+    assert learner.judgements == 1
     learner.judge_indexed_rows(rows + 1, actions, ~good, catalog=catalog)
     replacement = InquiryActionCatalog(("b",))
     learner.judge_indexed_rows(rows, actions, good, catalog=replacement)
     assert learner.cases == [((0, 0), "a", True), ((1, 1), "a", False), ((0, 0), "b", True)]
-
-
-def test_rejected_indexed_growth_leaves_the_staged_tail_unpublished() -> None:
-    from operator import getitem
-
-    catalog = InquiryActionCatalog(("a",))
-    learner = Inquiry(range(1), getitem, largest=1, coded=True)
-    rows, actions, good = np.array([[0]]), np.array([0]), np.array([True])
-    learner.judge_indexed_rows(rows, actions, good, catalog=catalog)
-    counts = learner.judgements, learner.studied
-    learner.price = float("nan")
-    with pytest.raises(learner._relevance._native.EpisodeError):
-        learner.judge_indexed_rows(rows + 1, actions, ~good, catalog=catalog)
-    assert (learner.judgements, learner.studied) == counts
-    assert learner.view == []
-    learner.price = .1
-    learner.judge_indexed_rows(rows + 2, actions, ~good, catalog=catalog)
-    assert learner.cases == [((0,), "a", True), ((2,), "a", False)]
-
-
-def test_replay_borrows_grown_history_and_flushes_before_scalar_judging() -> None:
-    from operator import getitem
-
-    catalog = InquiryActionCatalog(("a", "b"))
-    indexed = Inquiry(range(3), getitem, largest=2, limit=2, coded=True)
-    control = Inquiry(range(3), getitem, largest=2, limit=2, coded=True)
-    for learner in (indexed, control):
-        learner.view = [2, 0]
-        learner._learn()
-    random = np.random.default_rng(18)
-    rows = random.integers(0, 3, (90, 3), dtype=np.int64)
-    actions = random.integers(0, 2, len(rows), dtype=np.int64)
-    good = rows[:, 2] == rows[:, 0]
-    for batch in (slice(0, 8), slice(8, 82), slice(82, None)):
-        indexed.judge_indexed_rows(rows[batch], actions[batch], good[batch], catalog=catalog)
-        control.judge_rows(rows[batch], [catalog.actions[action] for action in actions[batch]], good[batch])
-    for learner in (indexed, control):
-        assert learner._relevance._projected is not None
-        assert not learner._relevance._pending[0]
-    indexed.judge((1, 0, 1), "c", True)
-    control.judge((1, 0, 1), "c", True)
-    assert indexed._relevance._projected is control._relevance._projected is None
-    assert indexed.view == control.view == [2, 0]
-    assert indexed.cases == control.cases
-    for row, action in zip(rows.tolist(), actions, strict=True):
-        assert indexed.votes(row, catalog.actions[action]) == control.votes(row, catalog.actions[action])
 
 
 @pytest.mark.parametrize(("largest", "keep", "odds"), [(0, 0., False), (1, .6, False), (2, 0., True)])
@@ -622,11 +499,9 @@ def test_bulk_catalog_encoding_preserves_label_order_and_failure(
 ) -> None:
     from nca import native
 
-    kernel = native.load("episodes")
-    entry = "match_text_catalog_actions" if text_catalog else "encode_catalog_actions"
-    encode = getattr(kernel, entry, None)
-    if encode is None:
-        pytest.skip("requires the bulk catalog encoder")
+    kernel = native.required("inquiry")
+    entry = "matched_labels" if text_catalog else "encoded_labels"
+    encode = getattr(kernel, entry)
     calls = []
     lookups = []
 
@@ -699,9 +574,7 @@ def test_native_schedule_rejects_bad_probe_capacity_before_admission(capacity: i
         kernel = session._kernel
         columns = rows.ravel(), actions, flags, ends, rows.ravel(), actions, ends
         with pytest.raises(kernel.EpisodeError):
-            kernel.replay_indexed_inquiry(*columns, 1, 3, 1, 0., False, 1., 2, output, lengths, votes.ravel())
-        with pytest.raises(kernel.EpisodeError):
-            kernel.replay_retained_inquiry(session._handle, *columns, output, lengths, votes.ravel())
+            kernel.replay(session._handle, *columns, output, lengths, votes.ravel())
         assert lengths.tolist() == [-1, -1]
         assert np.all(votes == -1.)
         empty = session.step(rows[:0], actions[:0], flags[:0].view(np.bool_), rows, actions)
@@ -709,36 +582,24 @@ def test_native_schedule_rejects_bad_probe_capacity_before_admission(capacity: i
 
 
 @pytest.mark.parametrize("limit", [None, 2])
-def test_retained_schedule_reports_and_preserves_only_the_completed_prefix(limit: int | None) -> None:
-    rows = np.array([[0, 7], [1, 7], [2, np.iinfo(np.int64).max], [1, 7]], dtype=np.int64)
-    actions = np.zeros(4, dtype=np.int64)
-    good = np.array([True, False, True, True])
-    queries = np.array([[0, 7], [1, 7]] * 3, dtype=np.int64)
+def test_a_malformed_schedule_admits_nothing_and_large_codes_need_no_large_tables(limit: int | None) -> None:
+    rows = np.array([[0, 7, 0], [1, 7, 0], [2, np.iinfo(np.int64).max, 0], [1, 7, 0]], dtype=np.int64)
+    actions, good = np.zeros(4, dtype=np.int64), np.array([True, False, True, True])
+    queries = np.array([[0, 7, 0], [1, 7, 0]] * 3, dtype=np.int64)
     asked = np.zeros(len(queries), dtype=np.int64)
     ends, query_ends = np.array([2, 3, 4]), np.array([2, 4, 6])
-    rows = np.pad(rows, ((0, 0), (0, 1)))
-    queries = np.pad(queries, ((0, 0), (0, 1)))
     settings = dict(action_count=1, largest=1, price=.1, limit=limit)
-    expected = replay_indexed_inquiry(rows[[0, 1, 3]], actions[:3], good[[0, 1, 3]], np.array([2, 3]),
-                                      queries[:4], asked[:4], query_ends[:2], **settings)
-
+    small = np.where(rows > 7, 8, rows)
+    expected = replay_indexed_inquiry(small, actions, good, ends, queries, asked, query_ends, **settings)
     with IndexedInquirySession(rows.shape[1], **settings) as learner:
         # An invalid query in the last batch must prevent even the first admission.
         with pytest.raises(IndexedInquiryScheduleError) as malformed:
             learner.replay(rows, actions, good, ends, queries, asked + [0, 0, 0, 0, 0, 1], query_ends)
         assert malformed.value.completed is None
-
-        with pytest.raises(IndexedInquiryScheduleError) as exhausted:
-            learner.replay(rows, actions, good, ends, queries, asked, query_ends)
-        prefix = exhausted.value.completed
-        assert prefix is not None
-        np.testing.assert_array_equal(prefix.view, expected.view[:expected.lengths[0]])
-        np.testing.assert_array_equal(prefix.lengths, expected.lengths[:1])
-        np.testing.assert_array_equal(prefix.votes, expected.votes[:2])
-
-        resumed = learner.step(rows[3:], actions[3:], good[3:], queries[2:4], asked[2:4])
-        np.testing.assert_array_equal(resumed.view, expected.view)
-        np.testing.assert_array_equal(resumed.votes, expected.votes[2:])
+        replayed = learner.replay(rows, actions, good, ends, queries, asked, query_ends)
+        np.testing.assert_array_equal(replayed.view, expected.view)
+        np.testing.assert_array_equal(replayed.lengths, expected.lengths)
+        np.testing.assert_array_equal(replayed.votes, expected.votes)
 
 
 def test_indexed_session_retains_native_state_and_returns_owned_results() -> None:
@@ -756,7 +617,9 @@ def test_indexed_session_retains_native_state_and_returns_owned_results() -> Non
     expected = replay_indexed_inquiry(rows, actions, good, ends, queries, asked, query_ends, **settings)
 
     with IndexedInquirySession(rows.shape[1], **settings) as learner:
-        assert getrefcount(learner._handle) <= 2
+        # Counted outside the assertion, in which pytest holds the handle once more.
+        holders = getrefcount(learner._handle)
+        assert holders <= 2
         with pytest.raises(TypeError):
             copy(learner)
         first = learner.step(rows[:9], actions[:9], good[:9], queries[:6], asked[:6])
@@ -772,6 +635,9 @@ def test_indexed_session_retains_native_state_and_returns_owned_results() -> Non
         np.testing.assert_array_equal(second.votes, expected.votes[6:])
         assert np.all(first.votes == -1)
         assert np.all(first.view == -1)
+        # What was answered holds on to nothing of the learner.
+        left = getrefcount(learner._handle)
+        assert left == holders
 
     learner.close()
     with pytest.raises(RuntimeError, match="closed"):
@@ -842,7 +708,7 @@ def test_retained_probe_capacity_is_checked_before_admission(limit: int | None, 
             if capacity <= size <= 3:
                 continue
             with pytest.raises(kernel.EpisodeError):
-                kernel.step_retained_inquiry(session._handle, rows, actions, good.view(np.uint8),
+                kernel.step(session._handle, rows, actions, good.view(np.uint8),
                                              rows[:1], actions[:1], votes, np.empty(size, dtype=np.int64))
         empty = session.step(rows[:0], actions[:0], good[:0], rows[:1], actions[:1])
         np.testing.assert_array_equal(empty.votes, np.zeros((1, 2)))
@@ -852,7 +718,7 @@ def test_retained_probe_capacity_is_checked_before_admission(limit: int | None, 
             assert answer.view.flags.owndata
         for size in range(capacity, 4):
             output = np.full(size, -1, dtype=np.int64)
-            held = kernel.step_retained_inquiry(session._handle, rows[:0], actions[:0], good[:0].view(np.uint8),
+            held = kernel.step(session._handle, rows[:0], actions[:0], good[:0].view(np.uint8),
                                                 rows[:1], actions[:1], votes, output)
             np.testing.assert_array_equal(output[:held], answer.view)
             assert np.all(output[held:] == -1)
@@ -870,21 +736,17 @@ def test_a_closed_native_learner_rejects_every_retained_entry() -> None:
     view, votes = np.zeros(2, dtype=np.int64), np.zeros(0, dtype=np.float64)
     # Closing moved the learner out of its object, so no native entry is reached.
     with pytest.raises(ValueError, match="no longer holds its value"):
-        kernel.close_indexed_inquiry(handle)
+        kernel.close(handle)
     with pytest.raises(ValueError, match="no longer holds its value"):
-        kernel.step_retained_inquiry(handle, codes, codes, verdicts, codes, codes, votes, view)
+        kernel.step(handle, codes, codes, verdicts, codes, codes, votes, view)
     with pytest.raises(ValueError, match="no longer holds its value"):
-        kernel.replay_retained_inquiry(handle, codes, codes, verdicts, ends, codes, codes, ends, view, lengths, votes)
+        kernel.replay(handle, codes, codes, verdicts, ends, codes, codes, ends, view, lengths, votes)
     assert lengths.tolist() == [0]
     with pytest.raises(TypeError, match="cannot create"):
-        kernel.RetainedInquiry()
+        kernel.InquiryLearner()
 
 
-def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:
-    from unittest.mock import patch
-
-    from nca import native
-
+def test_rows_and_verdicts_are_copied_before_labels_are_hashed() -> None:
     learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
     flags = np.array([True, False, False, True])
     verdicts = flags[::2]
@@ -896,13 +758,8 @@ def test_packed_verdicts_are_snapshotted_before_label_callbacks() -> None:
             readings[:, 0] = 2
             return super().__hash__()
 
-    kernel = native.load("episodes")
-    assert kernel is not None
-    with patch.object(kernel, "stage_typed_judgements", wraps=kernel.stage_typed_judgements) as packed:
-        learner.judge_rows(readings, [MutatingAction("a"), "a"], verdicts)
-        assert packed.call_count == 1
+    learner.judge_rows(readings, [MutatingAction("a"), "a"], verdicts)
     assert verdicts.tolist() == [False, True]
-    assert learner._plain()[2].tolist() == [True, False]
     assert [case[0] for case in learner.cases] == [(0, 1), (1, 1)]
     assert [case[2] for case in learner.cases] == [True, False]
 
@@ -919,7 +776,6 @@ def test_typed_staging_rejects_negative_readings_before_hashing_labels() -> None
         learner.judge_rows(np.array([[1, 0], [2, -1]], dtype=np.int64),
                            [UntouchedAction(), "last"], np.array([True, False]))
     assert learner.judgements == 1
-    assert learner._plain()[3] == ["first"]
     learner.judge_rows(np.array([[3, 0]], dtype=np.int64), ["next"], np.array([False]))
     assert learner.cases == [((0, 1), "first", True), ((3, 0), "next", False)]
 
@@ -927,7 +783,6 @@ def test_typed_staging_rejects_negative_readings_before_hashing_labels() -> None
 def test_rejected_verdict_does_not_publish_rows_or_number_actions() -> None:
     learner = Inquiry(range(2), lambda row, probe: row[probe], largest=1, coded=True)
     learner.judge_rows(np.array([[0, 1]]), ["first"], [True])
-    previous = learner._plain()
 
     class InvalidVerdict:
         def __bool__(self) -> bool:
@@ -940,29 +795,30 @@ def test_rejected_verdict_does_not_publish_rows_or_number_actions() -> None:
     invalid = cast(bool, InvalidVerdict())
     with pytest.raises(TypeError, match="invalid verdict"):
         learner.judge_rows(np.array([[1, 0], [1, 1]]), [UntouchedAction(), "next"], [True, invalid])
-    assert learner.judgements == learner._relevance.judgements == 1
-    assert learner._plain()[3] == ["first"]
+    assert learner.judgements == 1
     learner.judge_rows(np.array([[1, 0]]), ["next"], [False])
-    assert learner._plain()[1].tolist() == [0, 1]
-    assert learner._plain()[2].tolist() == [True, False]
-    assert previous[2].tolist() == [True]
 
 
-def test_judgement_packing_checks_lengths_before_writing() -> None:
-    from nca import native
+def test_a_learner_saved_before_its_state_was_native_is_taken_up() -> None:
+    """The attributes a pickle of the earlier Python learner held, with its joins, likenesses and view."""
+    from learner_references import ReferenceInquiry
 
-    episodes = native.load("episodes")
-    assert episodes is not None
-    actions = np.full(2, -1, dtype=np.int64)
-    good = np.full(2, 9, dtype=np.uint8)
-    for labels, flags in [(("a",), (True, True)), (("a", "b"), (True,))]:
-        assert not episodes.pack_judgements(labels, flags, {}, actions, good)
-    assert not episodes.pack_judgements(("a", "b"), (True, True), {}, actions, good[:1])
-    assert not episodes.pack_typed_judgements(("a",), b"31", {}, actions, good)
-    assert not episodes.pack_typed_judgements(("a", "b"), b"1", {}, actions, good)
-    assert not episodes.pack_typed_judgements(("a", "b"), b"31", {}, actions, good[:1])
-    assert actions.tolist() == [-1, -1]
-    assert good.tolist() == [9, 9]
-    assert episodes.pack_typed_judgements(("a", "b"), bytes([255, 0]), {"a": 0, "b": 1}, actions, good)
-    assert actions.tolist() == [0, 1]
-    assert good.tolist() == [1, 0]
+    drawn, settings = Random(5), {"largest": 2, "price": 1.0, "alike": True, "sheds": True}
+    held = ReferenceInquiry(range(3), read, turns=[(2, 1, 0)], **settings)
+    for _ in range(60):
+        situation = tuple(drawn.randrange(3) for _ in range(3))
+        held.judge(situation, drawn.randrange(2), min(situation[::2]) == 0 < max(situation[::2]))
+    assert held.view and held.same and held.pivot
+    learner = Inquiry.__new__(Inquiry)
+    learner.__setstate__({"probes": held.probes, "read": read, "turns": held.turns, "keep": 0.0, "limit": None, "looked": 4,
+                          "studied": 180, "view": held.view, "frames": held.frames, "same": held.same, "pivot": held.pivot,
+                          "cases": held.cases, "_codes": held.codes, "_good": [good for *_, good in held.cases],
+                          "_names": held.names, **settings})
+    assert (learner.view, learner.frames, learner.same, learner.pivot) == (held.view, held.frames, held.same, held.pivot)
+    assert learner.looked == 4 and learner.studied == 180 and learner.cases == held.cases
+    for _ in range(40):
+        situation, action = tuple(drawn.randrange(3) for _ in range(3)), drawn.randrange(3)
+        assert learner.votes(situation, action) == held.votes(situation, action)
+        for target in (learner, held):
+            target.judge(situation, action, situation[1] == 0)
+        assert (learner.view, learner.frames, learner.same, learner.pivot) == (held.view, held.frames, held.same, held.pivot)

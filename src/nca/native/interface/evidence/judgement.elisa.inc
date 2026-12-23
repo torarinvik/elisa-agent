@@ -85,14 +85,14 @@ module JudgementInterface:
 
         def evaluate(columns: u64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], roots: view[i64], lengths: view[i64], bounds: view[f64], charges: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Shape if inputs.len != fixed.len or inputs.len != rates.len
-            catch RouteRisk::evaluate(columns.i64(), sources, splits, ends, inputs, fixed, rates, roots, lengths, bounds, true, charges):
+            catch RouteRisk::evaluate(columns.i64(), sources, splits, ends, inputs, fixed, rates, roots, lengths, bounds, charges):
                 _: Success
                 error reason: charging(reason)
 
         def counts(columns: u64, sources: view[i64], splits: view[i64], ends: view[i64], inputs: view[i64], fixed: view[f64], rates: view[f64], root: i64, length: i64, output: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             return Shape if inputs.len != fixed.len or inputs.len != rates.len
             roots: i64[1] = [root]
-            catch RouteRisk::counts(columns.i64(), sources, splits, ends, inputs, fixed, rates, roots[:], length, true, output):
+            catch RouteRisk::counts(columns.i64(), sources, splits, ends, inputs, fixed, rates, roots[:], length, output):
                 _: Success
                 error reason: charging(reason)
 

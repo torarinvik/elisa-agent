@@ -18,6 +18,7 @@ from nca.evidence.experiments import expected_test_gain
 from nca.exploring import hypotheses, wondering
 from nca.exploring.hypotheses import Changed
 from nca.exploring.worth import Weighing
+from nca.memory import Store
 
 pytestmark = pytest.mark.skipif(native.load("hypotheses") is None, reason="needs the native hypotheses kernel")
 HERE = Path(__file__).parent
@@ -138,9 +139,34 @@ def test_every_kind_of_value_is_read_back_as_it_was() -> None:
     b'{"kind":"proposed","name":"one","rule":[[{"$tuple":[],"more":1},2]]}'), ids=bytes.decode)
 def test_an_entry_of_no_hypothesis_is_refused(encoded: bytes) -> None:
     store = Entries()
-    store.entries = [(0, encoded)]
-    with pytest.raises(ValueError, match="no hypothesis"):
+    store.entries = [(0, b'{"kind":"shown","outcome":1,"test":1}'), (1, encoded)]
+    with pytest.raises(ValueError, match="entry 1 of the channel 'hypotheses' cannot be read: it is that of no hypothesis"):
         hypotheses.Hypotheses(store)  # type: ignore[arg-type]
+
+
+def test_a_store_with_an_entry_too_deep_says_which_and_stays_as_it_is(tmp_path: Path) -> None:
+    path = tmp_path / "kept"
+    store = Store(path, capacity_bytes=1 << 20)
+    book = reference.Hypotheses(store)
+    book.show("first", 1)
+    book.show(nested(200), 2)
+    store.close()
+    before = {file: file.read_bytes() for file in sorted(tmp_path.rglob("*")) if file.is_file()}
+    assert before
+    store = Store(path, capacity_bytes=1 << 20)
+    with pytest.raises(ValueError, match="entry 1 of the channel 'hypotheses' cannot be read: its values lie in one another more than 256"):
+        hypotheses.Hypotheses(store)
+    assert len(store.read("hypotheses", 0, 9)) == 2
+    store.close()
+    assert {file: file.read_bytes() for file in sorted(tmp_path.rglob("*")) if file.is_file()} == before
+
+
+def test_what_python_calls_equal_is_one_outcome() -> None:
+    book: Any = hypotheses.Hypotheses(Entries())  # type: ignore[arg-type]
+    book.propose("one", {"a": 1})
+    assert not book.propose("one", {"a": True})
+    book.show("a", 1.0)
+    assert list(book.open()) == ["one"] and book.foretold("a") == {1: 1.0}
 
 
 def test_what_cannot_be_kept_changes_nothing() -> None:

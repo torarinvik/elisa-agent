@@ -9,6 +9,7 @@ import math
 from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from operator import mul
 from typing import TypedDict
 
 Floats = Sequence[float]
@@ -53,7 +54,7 @@ def _cosine(left: Floats, right: Floats) -> float:
         return 0.0
     left, right = [value / first for value in left], [value / second for value in right]
     lengths = math.hypot(*left) * math.hypot(*right)
-    return min(max(math.sumprod(left, right) / lengths, -1.0), 1.0)
+    return min(max(math.fsum(map(mul, left, right)) / lengths, -1.0), 1.0)
 
 
 def chances(kept: _Keys, experts: Sequence[int], description: Floats) -> list[float]:

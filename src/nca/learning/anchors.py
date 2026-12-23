@@ -15,12 +15,24 @@ looking from.
 """
 
 from collections.abc import Hashable, Mapping, Sequence
-from itertools import permutations, product
-from math import prod
-from typing import Any
+from itertools import chain, permutations, product
+
+from nca import native
 
 Position = tuple[int, ...]
 Probe = tuple[Hashable, ...]
+
+
+def _blocks(cells: Mapping[Position, Hashable]) -> dict[Hashable, Position | None]:
+    """The least corner of the solid block each value of a scene forms, or ``None`` where it forms none."""
+    kinds: dict[Hashable, int] = {}
+    values = [kinds.setdefault(value, len(kinds)) for value in cells.values()]
+    axes, *others = set(map(len, cells)) or {0}
+    if others:
+        raise ValueError("the positions of a scene have the same number of axes")
+    found = native.required("anchors").anchors(axes, list(chain.from_iterable(cells)), values, len(kinds))
+    marks, corners = found["marks"], found["corners"]
+    return {value: tuple(corners[kind * axes:(kind + 1) * axes]) if marks[kind] else None for value, kind in kinds.items()}
 
 
 class Scene:
@@ -33,17 +45,7 @@ class Scene:
     def where(self, value: Hashable) -> Position | None:
         """The least corner of the solid block ``value`` forms, or ``None`` if it is absent or forms none."""
         if self._blocks is None:
-            boxes: dict[Hashable, list[Any]] = {}
-            for position, held in self.cells.items():
-                box = boxes.get(held)
-                if box is None:
-                    boxes[held] = [1, position, position]
-                else:
-                    box[0] += 1
-                    box[1] = tuple(map(min, box[1], position))
-                    box[2] = tuple(map(max, box[2], position))
-            self._blocks = {held: least if count == prod(high - low + 1 for low, high in zip(least, most, strict=True))
-                            else None for held, (count, least, most) in boxes.items()}
+            self._blocks = _blocks(self.cells)
         return self._blocks.get(value)
 
 

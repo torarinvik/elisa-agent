@@ -4,8 +4,9 @@ set -eu
 folder=$1
 mkdir -p "$folder/store" "$folder/blobs/sha256"
 
+# Linux has `sha256sum` where nothing else is installed, and macOS has `shasum`.
 digest() {
-    shasum -a 256 "$1" | cut -d ' ' -f 1
+    if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
 }
 
 # Keeps an object's canonical encoding under its digest and prints its reference.
