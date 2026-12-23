@@ -16,7 +16,7 @@ def route_charges() -> i32 can[Memory.Allocate, Abort.Panic]:
     lengths: i64[2] = [1, 4]
     bounds: f64[2] = [0.125, 0.25]
     result: mutable f64[2] = []
-    catch RouteRisk::evaluate(2, sources[0:4], splits[0:4], ends[0:4], inputs[0:6], fixed[0:6], rates[0:6], roots[0:1], lengths[0:2], bounds[0:2], true, result[0:2]):
+    catch RouteRisk::evaluate(2, sources[0:4], splits[0:4], ends[0:4], inputs[0:6], fixed[0:6], rates[0:6], roots[0:1], lengths[0:2], bounds[0:2], result[0:2]):
         written:
             0 if written == 2 and result[0] == 0.59375 and result[1] == 2.75 else 38
         error failure:

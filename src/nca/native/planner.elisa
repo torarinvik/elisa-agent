@@ -1,4 +1,4 @@
-include "./planner/gaps.elisa.inc"
+include "./planner/repairs.elisa.inc"
 include "./planner/programs.elisa.inc"
 include "./planner/witnesses.elisa.inc"
 include "./planner/offers.elisa.inc"
@@ -217,6 +217,63 @@ def connectors(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, f
     pairs: darray[i64] = try RoutePlans::pairs(&planner.state, refused)
     get Gaps::connectors(&planner.state, required[0:0], goal, most, pairs[:]) else return [-1]
 
+# A repair of the library for a request (`Repairs`), on the planner that it began with.
+struct RouteRepair:
+    memory: owned region
+    state: mutable Repair @memory
+
+# What a repair says: 0 for a route, 1 for an expert wanted, 2 for contracts to be ranked, 3 for a medium to be founded and
+# 4 for none to be had. The contracts are rows of types, as in `Missing`.
+struct RepairTurn:
+    kind: i64
+    plan: i64
+    nodes: darray[i64]
+    inputs: darray[i64]
+    ends: darray[i64]
+    outputs: darray[i64]
+    requests: i64
+
+# Begins a repair with at most `attempts` requests, `missing` experts missing at once and `arity` inputs to each. With
+# `founding` it may found a medium, which the types on the lines of `types` are joined to, unless one on those of `media`
+# leads to the goal.
+def begin_repair(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], attempts: i64, missing: i64, arity: i64, ranked: bool, founding: bool, types: view[u8], media: view[u8]) -> RouteRepair error[PlannerError, RepairError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    goal: Goal = try asked(planner, request, inputs, fuel, required)
+    joined: darray[i64] = try Witnesses::numbers(&planner.state.search.tables.types, types)
+    known: darray[i64] = try Witnesses::numbers(&planner.state.search.tables.types, media)
+    region memory(4096)
+    RouteRepair{memory: move memory, state: try Repairs::begun(goal, RepairLimits{attempts: attempts, missing: missing, arity: arity, ranked: ranked}, founding, joined[:], known[:])}
+
+def turn_of(planner: RoutePlanner&, repair: RouteRepair&, kind: i64, plan: i64, experts: darray[MissingExpert]) -> RepairTurn can[Memory.Allocate, Abort.Panic]:
+    plans: i64[1] = [plan]
+    rows: NumberRows =
+        for expert in experts |rows: NumberRows = Rows::empty()| -> rows:
+            Rows::add(&rows, expert.inputs[:])
+    RepairTurn{kind: kind, plan: plan, nodes: RoutePlans::described(&planner.state, plans[0:(1 if plan >= 0 else 0)]), inputs: rows.values[:].clone(), ends: rows.ends[:].clone(), outputs: [expert.output for expert in experts], requests: repair.state.requests}
+
+def next_step(planner: mutable RoutePlanner&, repair: mutable RouteRepair&) -> RepairTurn error[PlannerError, RepairError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    step: RepairStep = try Repairs::next(planner, &repair.state)
+    match step:
+        RepairStep.Reached(plan): turn_of(planner, repair, 0, plan, [])
+        RepairStep.Wanted(expert): turn_of(planner, repair, 1, -1, [expert])
+        RepairStep.Ranking: turn_of(planner, repair, 2, -1, Repairs::candidates(&repair.state))
+        RepairStep.Founding: turn_of(planner, repair, 3, -1, [])
+        RepairStep.Lost: turn_of(planner, repair, 4, -1, [])
+
+def supplied(planner: RoutePlanner&, repair: mutable RouteRepair&) -> void error[RepairError] can[Memory.Allocate, Abort.Panic]:
+    try Repairs::supplied(planner, &repair.state)
+
+def refused(repair: mutable RouteRepair&) -> void error[RepairError] can[Memory.Allocate, Abort.Panic]:
+    try Repairs::refused(&repair.state)
+
+def ranked(repair: mutable RouteRepair&, worths: view[f64]) -> void error[RepairError] can[Memory.Allocate, Abort.Panic]:
+    try Repairs::ranked(&repair.state, worths)
+
+# Says that the type written in `hub` is joined to the goal both ways by experts installed since.
+def founded(planner: mutable RoutePlanner&, repair: mutable RouteRepair&, hub: view[u8]) -> void error[PlannerError, RepairError] can[Memory.Allocate, Abort.Panic]:
+    numbers: darray[i64] = try Witnesses::numbers(&planner.state.search.tables.types, hub)
+    raise PlannerError.Malformed if numbers.count != 1
+    try Repairs::founded(planner, &repair.state, numbers[0])
+
 # The numbers of the types on the lines of `text`, which have no variables.
 def type_numbers(planner: mutable RoutePlanner&, text: view[u8]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
     try Witnesses::numbers(&planner.state.search.tables.types, text)
@@ -385,6 +442,14 @@ export pymodule planner:
     fn twin
     fn gaps
     fn connectors
+    class RouteRepair = RouteRepair
+    fn begin_repair
+    fn next_step
+    fn supplied
+    fn refused
+    fn ranked
+    fn founded
+    fn worth_order = Repairs::order
     fn type_names
     fn type_numbers
     fn type_rows

@@ -38,7 +38,7 @@ def compile_object(source: str, directory: Path) -> Path:
 
 PLANNERS = ("branching", "horizon", "adaptive", "delayed_feedback", "policy_versions", "rolling_prefix", "goal_model")
 # Stage0 cannot parse the planner's sources that these include.
-STAGE1_PLANNERS = ("causal", "planning")
+STAGE1_PLANNERS = ("causal", "planning", "repairs")
 
 
 @pytest.mark.parametrize(("stage", "source"), [*((stage, source) for stage in (0, 1) for source in PLANNERS),

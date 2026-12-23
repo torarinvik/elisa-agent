@@ -53,6 +53,12 @@ module Rows:
             rows.values.resize(0)
             rows.ends.resize(0)
 
+        # Takes every row but the first `kept` away.
+        def cut(rows: mutable NumberRows&, kept: i64) -> void can[Memory.Allocate, Abort.Panic]:
+            requires kept >= 0 and kept <= rows.ends.count.i64()
+            rows.values.resize(start(rows, kept).usize())
+            rows.ends.resize(kept.usize())
+
         # Makes room for the rows from `first` on, the last there are, of which `ends` holds the lengths until now. `put`
         # then fills each in turn.
         def open(rows: mutable NumberRows&, first: i64) -> void can[Memory.Allocate, Abort.Panic]:

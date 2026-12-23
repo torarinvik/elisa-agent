@@ -1,0 +1,108 @@
+"""
+A host in Elisa that repairs a library. It makes the experts that a repair wants, if it can, and has a type of its own to
+join others to.
+"""
+include "../../src/nca/native/planner/repairs.elisa.inc"
+include "../../src/nca/native/planner/witnesses.elisa.inc"
+
+error HostError:
+    Refused
+
+# How a repair went: whether it reached a route, and how many experts were wanted and made.
+struct Outcome:
+    reached: bool
+    wanted: mutable i64
+    made: mutable i64
+
+# What the host makes experts for, given their contract.
+struct Workshop:
+    inputs: darray[i64]
+    outputs: darray[i64]
+    # A type of the host's own, joined to the goal by experts both ways.
+    medium: i64
+
+def installed(planner: mutable RoutePlanner&, inputs: view[i64], output: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    declared: Declaration = Rules::plain(inputs, output)
+    free_of_charge: darray[SlotCharge] = []
+    _ = Rules::add(&planner.state.rules, &planner.state.search.tables.types, &declared, 1.0, free_of_charge[:])
+
+def makes(workshop: Workshop&, expert: MissingExpert&) -> bool can[Abort.Panic]:
+    (any output in workshop.outputs where output == expert.output) and (all input in expert.inputs where (any known in workshop.inputs where known == input))
+
+def answered(planner: mutable RoutePlanner&, repair: mutable Repair&, workshop: Workshop&, expert: MissingExpert&) -> i64 error[RepairError] can[Memory.Allocate, Abort.Panic]:
+    if makes(workshop, expert):
+        installed(planner, expert.inputs[:], expert.output)
+        try Repairs::supplied(planner, repair)
+        1
+    else:
+        try Repairs::refused(repair)
+        0
+
+# The contracts with the most inputs are worth most.
+def ranked(repair: mutable Repair&) -> void error[RepairError] can[Memory.Allocate, Abort.Panic]:
+    worths: darray[f64] = [expert.inputs.count.f64() for expert in Repairs::candidates(repair)]
+    try Repairs::ranked(repair, worths[:])
+
+def founded(planner: mutable RoutePlanner&, repair: mutable Repair&, medium: i64) -> void error[RepairError] can[Memory.Allocate, Abort.Panic]:
+    goal: i64[1] = [repair.goal.term]
+    hub: i64[1] = [medium]
+    installed(planner, goal[:], medium)
+    installed(planner, hub[:], repair.goal.term)
+    try Repairs::founded(planner, repair, medium)
+
+def repaired(planner: mutable RoutePlanner&, repair: mutable Repair&, workshop: Workshop&) -> Outcome error[PlannerError, RepairError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    while true |planner, repair, outcome: Outcome = Outcome{reached: false, wanted: 0, made: 0}| -> outcome:
+        step: RepairStep = try Repairs::next(planner, repair)
+        match step:
+            RepairStep.Reached(_): return Outcome{reached: true, wanted: outcome.wanted, made: outcome.made}
+            RepairStep.Wanted(expert):
+                outcome.wanted <- outcome.wanted + 1
+                outcome.made <- outcome.made + try answered(planner, repair, workshop, &expert)
+            RepairStep.Ranking: try ranked(repair)
+            RepairStep.Founding: try founded(planner, repair, workshop.medium)
+            RepairStep.Lost: return outcome
+
+# Repairs a library for a request, where the host makes experts from b to c and from d to hub.
+def tried_in(planner: mutable RoutePlanner&, request: view[u8], limits: RepairLimits, founding: bool) -> Outcome error[HostError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    types: darray[i64] = try Witnesses::numbers(&planner.state.search.tables.types, "a\nb\nc\nd\nhub"[:]) else raise HostError.Refused
+    installed(planner, types[0:1], types[1])
+    installed(planner, types[2:3], types[3])
+    repair: mutable Repair =
+        goal: Goal = try RoutePlans::requested(&planner.state, request, 8, types[0:0]) else raise HostError.Refused
+        try Repairs::begun(goal, limits, founding, types[0:4], types[0:0]) else raise HostError.Refused
+    workshop: Workshop = Workshop{inputs: [types[1], types[3]], outputs: [types[2], types[4]], medium: types[4]}
+    try repaired(planner, &repair, &workshop) else raise HostError.Refused
+
+# How many experts were wanted until there was a route, for a library of `a -> b` and `c -> d`, or below nought if there was
+# none. A route takes one that the host made.
+def tried(request: view[u8], limits: RepairLimits, founding: bool) -> i64 error[HostError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    outcome: Outcome =
+        planner: mutable RoutePlanner = RoutePlans::created(100000, 1000)
+        try tried_in(&planner, request, limits, founding)
+    raise HostError.Refused if outcome.reached != (outcome.made > 0)
+    outcome.wanted if outcome.reached else -outcome.wanted
+
+def limited(attempts: i64, arity: i64, ranked: bool) -> RepairLimits:
+    RepairLimits{attempts: attempts, missing: 1, arity: arity, ranked: ranked}
+
+def direct() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    # It wants experts from a to d, from b to d and from a to c before the one from b to c, which the host makes.
+    0 if (try tried("a -> d"[:], limited(10, 1, false), false) else return 1) == 4 else 2
+
+def too_few_attempts() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    0 if (try tried("a -> d"[:], limited(3, 1, false), false) else return 3) == -3 else 4
+
+def by_worth() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    # Experts with two inputs are worth most. Those to d come first, and then those to c, of which b with b is the last.
+    0 if (try tried("a -> d"[:], limited(20, 2, true), false) else return 5) == 6 else 6
+
+def by_medium() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    # The host makes nothing for e, but joins its own type to it. Of a, b, c and d it can then join b and d, and since that
+    # added some, a and c are wanted again.
+    0 if (try tried("d -> e"[:], limited(20, 1, false), true) else return 7) == 6 else 8
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    status if status != 0 else check()
+
+def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    direct().and_then(too_few_attempts).and_then(by_worth).and_then(by_medium)
