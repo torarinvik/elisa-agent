@@ -79,6 +79,16 @@ module CanonicalJson:
         def ascending(document: JsonDocument&, places: darray[usize]) -> bool can[Abort.Panic, Memory.Allocate]:
             all index in 1..<places.count where before(text(document, places[index - 1])[:], text(document, places[index])[:])
 
+        # The spelling of `value` that Python's `repr` gives; empty for a number that is not finite.
+        def shortest(value: f64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            decimal: F64Decimal = f64_shortest(value)
+            return [] if decimal.kind != 0
+            digits: darray[u8] = digits_of(decimal.digits, 1)
+            placed(digits[:], decimal.negative, 1 if decimal.digits == 0 else digits.count.i64() + decimal.exponent.i64())
+
+        def whole_digits(number: u64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            digits_of(number, 1)
+
         # A lower-case hexadecimal digit's value, or -1.
         def nibble(byte: u8) -> i32:
             return byte.i32() - 48 if digit(byte)
@@ -247,13 +257,6 @@ module CanonicalJson:
 
         def valued(spelling: view[u8]) -> f64 can[Abort.Panic, Memory.Allocate]:
             f64_parse(spelling.sview()).value
-
-        # The spelling of `value` that Python's `repr` gives; empty for a number that is not finite.
-        def shortest(value: f64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
-            decimal: F64Decimal = f64_shortest(value)
-            return [] if decimal.kind != 0
-            digits: darray[u8] = digits_of(decimal.digits, 1)
-            placed(digits[:], decimal.negative, 1 if decimal.digits == 0 else digits.count.i64() + decimal.exponent.i64())
 
         # Nought, a dot and `digits`, times ten to the `point`.
         def placed(digits: view[u8], negative: bool, point: i64) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
