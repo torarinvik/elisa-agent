@@ -29,10 +29,10 @@
 13 103 src/nca/evidence/risk.py
 4 23 src/nca/evidence/verification.py
 5 24 src/nca/exploring/allowance.py
-8 34 src/nca/exploring/hypotheses.py
+4 24 src/nca/exploring/hypotheses.py
 5 20 src/nca/exploring/practice.py
 18 57 src/nca/exploring/reference.py
-11 48 src/nca/exploring/wondering.py
+1 4 src/nca/exploring/wondering.py
 4 9 src/nca/exploring/worth.py
 11 19 src/nca/granularity.py
 81 295 src/nca/index.py

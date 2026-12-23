@@ -41,6 +41,7 @@ include "./intervals.elisa.inc"
 include "./regions.elisa.inc"
 include "./features.elisa.inc"
 include "./policies.elisa.inc"
+include "./hypotheses.elisa.inc"
 
 struct ElisaAgentTreeLimits layout(c):
     nodes: i64
