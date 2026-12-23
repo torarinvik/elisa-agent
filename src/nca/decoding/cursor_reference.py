@@ -151,12 +151,10 @@ class SplitReference(Split):
             _, after, arities[i] = max(options, key=itemgetter(0))
         return log_x, tuple(arities)
 
-    def climb(self, k: int, row: np.ndarray) -> tuple[float, float]:
-        result = self.scores(k, row)
+    def _keep(self, k: int, row: np.ndarray) -> None:
         self.log_probs[k] = row
-        self.ahead = min(self.ahead, int(k))
-        self.behind = max(self.behind, int(k) + 1)
-        return result
+        self.ahead = min(self.ahead, k)
+        self.behind = max(self.behind, k + 1)
 
 
 class CertifiedSplitReference(CertifiedSplit):

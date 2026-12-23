@@ -1465,7 +1465,7 @@ def test_native_empty_sequence_uses_start_final_weight() -> None:
     args = (np.empty(0, dtype=np.float64), np.array([0], dtype=np.int64),
             np.array([0], dtype=np.int64), np.array([0.0]), np.array([-2.0]), 0)
     assert native.prior_normalizer(*args) == -2.0
-    assert native.decode_weighed(*args, np.empty(0, dtype=np.int64), np.empty(0)) == -2.0
+    assert native.decode_prior(*args, np.empty(0, dtype=np.int64), np.empty(0)) == -2.0
 
 @pytest.mark.parametrize("reference", [False, True])
 def test_counter_prior_matches_format_decoder(reference: bool,
@@ -1689,7 +1689,7 @@ def test_prior_best_recovers_lost_weight_preference(reference: bool, location: s
 
 
 def test_native_prior_best_reports_unrecoverable_precision_loss() -> None:
-    if getattr(priors._NATIVE, "best_weighed", None) is None:
+    if getattr(priors._NATIVE, "prior_best", None) is None:
         pytest.skip("native prior maximum is not built")
     prior = priors.ArityPrior((0, 1), np.zeros((1, 2), dtype=np.int64),
                               np.array([[1e308, -1e308]]), np.zeros(1))
@@ -1760,7 +1760,7 @@ def test_prior_best_preserves_sparse_wide_ties(reference: bool, monkeypatch: pyt
 
 def test_native_prior_best_does_not_compute_unused_posteriors(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    if getattr(priors._NATIVE, "best_weighed", None) is None:
+    if getattr(priors._NATIVE, "prior_best", None) is None:
         pytest.skip("native prior maximum is not built")
 
     def no_decode(*args: Any) -> Any:
@@ -2072,7 +2072,7 @@ def test_complete_prior_unary_tilts_cancel_at_fixed_length() -> None:
 
 
 def test_native_prior_passes_accept_unaligned_readonly_weights() -> None:
-    if getattr(priors._NATIVE, "decode_weighed", None) is None:
+    if getattr(priors._NATIVE, "decode_prior", None) is None:
         pytest.skip("requires native prior decoding")
     storage = bytearray(1 + 9 * np.dtype(np.float64).itemsize)
     rows = np.ndarray((3, 3), dtype=np.float64, buffer=storage, offset=1)

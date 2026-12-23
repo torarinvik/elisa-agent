@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 import numpy as np
@@ -69,13 +69,10 @@ class Split:
     def scores(self, k: int, row: np.ndarray) -> tuple[float, float]:
         """``log Z`` and the best log weight with symbol ``k``'s log weights
         replaced by ``row``, from the vectors before and after it."""
-        return self._scored(_api._NATIVE.cursor_scores, k, np.asarray(row, dtype=np.float64))
-
-    def _scored(self, kernel: Callable[..., Mapping[str, float]], k: int, row: np.ndarray) -> tuple[float, float]:
-        place = self._place(k)
+        place, row = self._place(k), np.asarray(row, dtype=np.float64)
         try:
             if row.ndim == 1:
-                score = kernel(self._cursor, place, np.ascontiguousarray(row))
+                score = _api._NATIVE.cursor_scores(self._cursor, place, np.ascontiguousarray(row))
                 return score["log_z"], score["log_x"]
         except _api._NATIVE.DecodingError as error:
             if error.variant not in ("Shape", "Malformed"):
@@ -97,10 +94,13 @@ class Split:
         """Replace symbol ``k``'s log weights by ``row`` and return the new
         ``log Z`` and best log weight. Vectors that depend on symbol ``k`` (forward
         after it, backward before it) stop being current."""
-        row = np.asarray(row, dtype=np.float64)
-        result = self._scored(_api._NATIVE.cursor_climb, k, row)
-        self.log_probs[k] = row
+        result = self.scores(k, row)
+        self._keep(int(k), row)
         return result
+
+    def _keep(self, k: int, row: np.ndarray) -> None:
+        self.log_probs[k] = row
+        _api._NATIVE.cursor_replace(self._cursor, k, self.log_probs[k])
 
 
 class CertifiedSplit:

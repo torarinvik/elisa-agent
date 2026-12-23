@@ -71,7 +71,7 @@ class CorrectionState:
     answer_cursor: Split | None = None
     answer_readings: np.ndarray | None = None
     answer_arities: tuple[int, ...] | None = None
-    cursor: Split | None = None
+    cursor: Split | CertifiedSplit | None = None
     normalizer_valid: bool = False
     risk_band: CertifiedSplit | None = None
     prior_log_probs: np.ndarray | None = None
@@ -434,8 +434,7 @@ class PrefixEvaluator:
                 if self.band_slack is None:
                     state.cursor = Split(log_probs, order)
                 else:
-                    state.risk_band = CertifiedSplit(log_probs, order, self.band_slack)
-                    state.cursor = state.risk_band.split
+                    state.cursor = state.risk_band = CertifiedSplit(log_probs, order, self.band_slack)
             state.changed = _changed_rows(state.cursor.log_probs, log_probs)
             if state.risk_band is not None:
                 for k in state.changed:
@@ -444,7 +443,6 @@ class PrefixEvaluator:
                 if (not state.changed and state.risk_band.log_upper is None
                         and state.risk_band.normalizer() is None):
                     return None
-                state.cursor = state.risk_band.split
                 sequence_risk = state.risk_band.sequence_risk(arities)
                 if sequence_risk == 0.0:
                     recovered = state.partition_risk(format_prior(n), log_probs, arities)
@@ -453,6 +451,7 @@ class PrefixEvaluator:
                     sequence_risk = recovered
             else:
                 scored = None
+                assert isinstance(state.cursor, Split)
                 if state.changed:
                     state.normalizer_valid = False
                 for k in state.changed:

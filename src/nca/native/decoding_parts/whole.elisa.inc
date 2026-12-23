@@ -105,8 +105,9 @@ module Whole:
         def cursor_scores(cursor: mutable KeptCursor&, k: i64, log_row: view[f64]) -> BandScore error[DecodingError] can[Abort.Panic]:
             try FormatCursors::scores(&cursor.state, k, log_row)
 
-        def cursor_climb(cursor: mutable KeptCursor&, k: i64, log_row: view[f64]) -> BandScore error[DecodingError] can[Abort.Panic]:
-            try FormatCursors::climb(&cursor.state, k, log_row)
+        # Let position K read LOG_ROW from now on, without scoring it.
+        def cursor_replace(cursor: mutable KeptCursor&, k: i64, log_row: view[f64]) -> void error[DecodingError] can[Abort.Panic]:
+            try FormatCursors::replace(&cursor.state, k, log_row)
 
         def cursor_best(cursor: mutable KeptCursor&, k: i64) -> BestTerm error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             found: BestInBand = try FormatCursors::best(&cursor.state, k)

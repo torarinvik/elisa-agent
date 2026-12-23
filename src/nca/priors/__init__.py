@@ -215,7 +215,7 @@ class ArityPrior:
         if (posterior.ndim != 2 or posterior.shape != base.shape
                 or posterior.shape[1] != len(self.alphabet)):
             raise ValueError("requires matching posterior and base rows")
-        native = getattr(_NATIVE, "weighed_evidence", None)
+        native = getattr(_NATIVE, "prior_evidence", None)
         if native is not None:
             try:
                 return native(np.ascontiguousarray(posterior).reshape(-1), np.ascontiguousarray(base).reshape(-1),
@@ -252,7 +252,7 @@ class ArityPrior:
         """Whether some accepted sequence has positive weight under the rows,
         decided by reachability alone, without adding or multiplying weights."""
         rows = self._rows(log_probs)
-        native = getattr(_NATIVE, "weighed_supports", None)
+        native = getattr(_NATIVE, "prior_supports", None)
         if native is not None:
             return native(np.ascontiguousarray(rows).reshape(-1), *self._tables())
         allowed = (self.transitions >= 0) & (self.log_weights > -math.inf)
@@ -351,7 +351,7 @@ class ArityPrior:
 
     def sequence_risk(self, log_probs: np.ndarray, selected: Sequence[int]) -> float:
         """Selected-sequence risk, with a checked common-weight rescaling retry."""
-        native = getattr(_NATIVE, "weighed_risk", None)
+        native = getattr(_NATIVE, "prior_risk", None)
         if native is not None:
             rows, selected, values = self._chosen(log_probs, selected)
             alphabet, encoded = _native_symbol_pair(self.alphabet, selected, values=values)
@@ -376,7 +376,7 @@ class ArityPrior:
     def best(self, log_probs: np.ndarray) -> tuple[int, ...] | None:
         """Maximum-weight sequence without computing sums or marginals (§27.2–3)."""
         rows = self._rows(log_probs)
-        native = getattr(_NATIVE, "best_weighed", None)
+        native = getattr(_NATIVE, "prior_best", None)
         if native is not None:
             selected = np.empty(len(rows), dtype=np.int64)
             try:
@@ -396,7 +396,7 @@ class ArityPrior:
     def decode(self, log_probs: np.ndarray) -> Decoded | None:
         """Sum, maximize and marginalize reading weight times prior weight."""
         rows = self._rows(log_probs)
-        native = getattr(_NATIVE, "decode_weighed", None)
+        native = getattr(_NATIVE, "decode_prior", None)
         if native is not None:
             symbols, marginals = np.empty(len(rows), dtype=np.int64), np.empty(rows.shape)
             try:
