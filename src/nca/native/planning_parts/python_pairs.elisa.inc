@@ -1,5 +1,6 @@
-# Host conversion only. Hold each row through both label lookups, even if
-# hashing a label runs arbitrary Python code.
+"""Reading a Python caller's pairs and the numbers that a dictionary gives their labels."""
+
+# Hold each pair through both lookups: hashing a label may run any code of the caller's.
 extern PyIter_Check(items: py::Object) -> i32
 extern PyIter_Next(items: py::Object) -> py::Object?
 extern PyObject_Type(item: py::Object) -> py::Object?
@@ -14,8 +15,7 @@ def label_code(labels: py::Object, label: py::Object) -> i64:
     code: py::Object = get PyDict_GetItemWithError(labels, label) else return -1
     PyLong_AsLongLong(code)
 
-# Transfer an exact tuple directly. Other iterables use Python pair unpacking,
-# which consumes at most three items even for a malformed unbounded row.
+# Take a tuple as it is. The caller's function unpacks any other row, and reads at most three items of one without an end.
 def take_pair(item: py::Object, tuple_type: py::Object, unpack: py::Object) -> py::Object?:
     if PyObject_Type(item) is kind:
         defer block:

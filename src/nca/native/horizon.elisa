@@ -6,7 +6,7 @@ def run(depths: view[i64], costs: view[f64], rate: f64, settle: i64, check: i64,
 def judge(context: i64, best: f64, values: view[f64], rate: f64, losses: mutable view[f64]) -> void error[HorizonError] can[Abort.Panic]:
     try AdaptiveHorizon::judge(context, best, values, rate, losses)
 
-include "./planning_parts/horizon_binding.elisa.inc"
+include "./planning_parts/python_horizon.elisa.inc"
 include "./planning_parts/learned_depths.elisa.inc"
 
 export pymodule horizon:
