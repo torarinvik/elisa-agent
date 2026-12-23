@@ -39,7 +39,7 @@ $(BUILD)/libelisa_agent.a: $(OBJECTS)
 $(LIBRARY): $(OBJECTS)
 	$(CC) -shared -o "$@" $(^:%="%") -lm
 
-PROGRAMS := $(addprefix $(BUILD)/,consumer memory records histories packages learner inquiry relevance correspondence scene programs agent plans follow goals planner decoding causes choosing retention batches blocks)
+PROGRAMS := $(addprefix $(BUILD)/,consumer memory records histories packages learner inquiry relevance correspondence scene wholes programs agent plans follow goals planner decoding causes choosing retention batches blocks)
 PROGRAMS += $(addprefix $(BUILD)/,searches teaching attempts credit gaze decoders runs judging gating parts machines agreements discovery)
 PROGRAMS += $(addprefix $(BUILD)/,amending relations probes intervals regions features policies hypotheses prototypes acquiring acting branches ways thinking homes)
 $(BUILD)/consumer: $(addprefix $(TESTS)/,asking.c judgement.c require.h)
@@ -82,6 +82,7 @@ test: library command $(PROGRAMS) $(EXPERTS)
 	"$(BUILD)/relevance"
 	"$(BUILD)/correspondence"
 	"$(BUILD)/scene"
+	"$(BUILD)/wholes"
 	"$(BUILD)/learner" "$(BUILD)/experts"
 	"$(BUILD)/agent" "$(BUILD)/live" "$(BUILD)/store.agent"
 	"$(BUILD)/plans"

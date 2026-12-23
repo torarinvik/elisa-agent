@@ -1,6 +1,11 @@
 from collections.abc import Hashable
 from random import Random
+from typing import Any
 
+import pytest
+from structure_references import ReferenceWhole
+
+from nca import native
 from nca.learning.inquiry import Inquiry
 from nca.learning.relations import pool, read, value
 from nca.learning.wholes import InTurn, Whole
@@ -85,3 +90,79 @@ def test_a_later_chooser_decides_only_among_the_candidates_the_earlier_one_holds
     assert both.against("b", "take") == (0, 1, 0.5)
     assert all(both.choose([(name, "take") for name in "abc"], Random(seed)) == 1 for seed in range(5))
     assert all(InTurn(second, first).choose([(name, "take") for name in "abc"], Random(seed)) == 2 for seed in range(5))
+
+
+class _Tallies:
+    """A learner that keeps what it is asked and told, whose votes often tie and round differently in every order."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[Any, ...]] = []
+        self.held: dict[tuple[str, Hashable, bool], int] = {}
+
+    def votes(self, situation: Any, action: Hashable) -> tuple[float, float]:
+        self.asked.append(("votes", repr(situation), action))
+        good, bad = (self.held.get((repr(situation), action, good), 0) for good in (True, False))
+        return good * 0.1, bad * (0.1 + 1e-10 * (len(self.held) % 3))
+
+    def unmet(self, situation: Any, action: Hashable, together: int = 1) -> int:
+        self.asked.append(("unmet", repr(situation), action, together))
+        return sum(map(ord, repr(situation))) % 3
+
+    def judge(self, situation: Any, action: Hashable, good: bool) -> None:
+        self.asked.append(("judge", repr(situation), action, good))
+        key = repr(situation), action, good
+        self.held[key] = self.held.get(key, 0) + 1
+
+
+def test_the_learners_are_asked_and_told_what_the_reference_asks_and_tells_them() -> None:
+    names, sorts, contents = (("a", 1), "b", 3, None, "e"), ("x", "y"), ([1, 2], [1, 3], (1, 2), 1, True, "s")
+    for seed in range(120):
+        rng = Random(seed)
+        together, kept = rng.randrange(1, 4), {name: rng.choice(sorts) for name in names}
+        learners = [{sort: _Tallies() for sort in sorts} for _ in range(2)]
+        pair = [kind(lambda seen: seen, held, together) for kind, held in zip((Whole, ReferenceWhole), learners, strict=True)]
+        for _ in range(12):
+            offered = [{name: (kept[name], rng.choice(contents)) for name in rng.sample(names, rng.randrange(len(names) + 1))}
+                       for _ in range(rng.randrange(1, 5))]
+            right, action, draw = rng.randrange(len(offered)), rng.choice("lr"), rng.random()
+            answers = []
+            for whole in pair:
+                whole.correct(offered[0], offered[-1], action)
+                whole.study(offered, right, action)
+                answers.append(([whole.against(one, action) for one in offered],
+                                whole.choose([(one, action) for one in offered], Random(draw))))
+            assert answers[0] == answers[1]
+        assert [held.asked for held in learners[0].values()] == [held.asked for held in learners[1].values()]
+
+
+def test_what_a_learner_raises_reaches_the_caller_and_what_was_judged_before_stays() -> None:
+    class Refusing(_Tallies):
+        def judge(self, situation: Any, action: Hashable, good: bool) -> None:
+            if situation == "second":
+                raise LookupError(situation)
+            super().judge(situation, action, good)
+
+    learner = Refusing()
+    whole = Whole(lambda names: {name: ("one", name) for name in names}, {"one": learner})
+    with pytest.raises(LookupError, match="second"):
+        whole.correct((), ("first", "second", "third"), "take")
+    assert learner.asked == [("judge", repr("first"), "take", True)]
+    with pytest.raises(IndexError):
+        whole.study([("first",)], 1, "take")
+    with pytest.raises(KeyError):
+        Whole(lambda _: {"a": ("other", 1)}, {"one": learner}).against(None, "take")
+
+
+def test_a_choice_needs_candidates_with_as_many_numbers_against_each() -> None:
+    chooser = type("Uneven", (), {"against": lambda _, situation, action: (0.0,) * situation})()
+    with pytest.raises(ValueError, match="as many numbers"):
+        InTurn(chooser).choose([(1, "take"), (2, "take")], Random(0))
+    with pytest.raises(ValueError, match="among candidates"):
+        InTurn(chooser).choose([], Random(0))
+
+
+def test_wholes_need_their_compiled_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
+    whole = _whole()
+    monkeypatch.setattr(native, "load", lambda *_: None)
+    with pytest.raises(RuntimeError, match="wholes"):
+        whole.against({"first": (1, 1)}, "take")
