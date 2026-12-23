@@ -1,0 +1,14 @@
+"""
+Why causal models and structures refuse what they are given (THEORY §91).
+"""
+error CausalError:
+    # Tables, a graph or an observation that do not fit the variables.
+    InvalidGraph
+    # A chance, a weight or a sample size that is out of range.
+    InvalidCost
+    # More cases, graphs, counts or outcomes than allowed.
+    ResourceLimit
+    # Evidence that has no chance.
+    Unavailable
+    # These are not the bytes of structures, or not all of them, or some have changed.
+    Damaged

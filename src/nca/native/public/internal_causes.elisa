@@ -1,0 +1,8 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+The enumeration of causal graphs, their shared tables and the learning of their weights.
+"""
+include "../causal.elisa.inc"
+include "../structure_learning.elisa.inc"
+include "../causal_graphs.elisa.inc"
