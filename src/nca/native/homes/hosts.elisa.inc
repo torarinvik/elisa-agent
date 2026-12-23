@@ -53,13 +53,6 @@ module AgentHosts:
                 ended(&group, &command)
             try closed(move group, status)
 
-        # The texts of a row, each of which ends with a nought.
-        def separated(texts: view[u8]) -> darray[sview] can[Memory.Allocate, Abort.Panic]:
-            for place, byte in texts.enumerate() |parts: darray[sview] = [], start: usize = 0| -> parts:
-                if byte == 0:
-                    parts.push(texts[start:place].sview())
-                    start <- place + 1
-
     public:
         # Runs a program, its path or name and its arguments each with a nought, on a new instance of an agent or on the one
         # numbered. Answers the status that it ended with, or less than 0 for the signal that ended it.
@@ -76,4 +69,4 @@ module AgentHosts:
                 EnvironmentChange{name: "ELISA_AGENT_LOCK", value: lock[:lock.count - 1].sview()},
                 EnvironmentChange{name: "ELISA_AGENT_STORE", value: store[:store.count - 1].sview()},
                 EnvironmentChange{name: "ELISA_AGENT_STATE", value: state[:state.count - 1].sview()}]
-            try ran(separated(arguments)[:], changes[:])
+            try ran(HomeFiles::separated(arguments)[:], changes[:])

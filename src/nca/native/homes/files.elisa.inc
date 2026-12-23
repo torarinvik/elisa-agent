@@ -27,6 +27,8 @@ error HomeError:
     Changed
     # A lock is damaged or of another version.
     Lock
+    # A folder of packages lacks something, or holds what it should not.
+    Packages
 
 module HomeFiles:
     public:
@@ -40,6 +42,27 @@ module HomeFiles:
         # A small hexadecimal digit.
         def digit(value: u32) -> u8:
             (48 + value).u8() if value < 10 else (87 + value).u8()
+
+        # The texts of a row, each of which ends with a nought.
+        def separated(texts: view[u8]) -> darray[sview] can[Memory.Allocate, Abort.Panic]:
+            for place, byte in texts.enumerate() |parts: darray[sview] = [], start: usize = 0| -> parts:
+                if byte == 0:
+                    parts.push(texts[start:place].sview())
+                    start <- place + 1
+
+        # What to say of a refusal, after whatever was refused.
+        def reason(refusal: HomeError) -> sview:
+            match refusal:
+                HomeError.Name: "is not an agent name: use 1 to 64 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit"
+                HomeError.Taken: "already exists"
+                HomeError.NoAgent: "does not exist"
+                HomeError.NoInstance: "has no such instance"
+                HomeError.Running: "already has a running host"
+                HomeError.Program: "names a host program that cannot be started"
+                HomeError.File: "cannot be read or written"
+                HomeError.Changed: "changed while it was admitted"
+                HomeError.Lock: "is not an elisa-agent lock of version 1"
+                HomeError.Packages: "is not a sound folder of packages"
 
         def named(path: view[u8]) -> cstr can[Unsafe.PointerCast]:
             requires path.len > 0

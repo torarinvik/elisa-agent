@@ -1,0 +1,104 @@
+"""
+The C interface of named agents, which a home keeps for many programs. The compiler also generates `elisa_agent_homes.h`
+from it. It is part of the same library as `elisa_agent.elisa`, whose rules on ownership, errors, threads and
+compatibility hold here too, and whose `elisa_agent_status_text` describes these calls' statuses.
+
+A home is a folder that is made when something is first kept there. Paths and names are UTF-8 without a nought, but a row of
+folders or of arguments has a nought after each. An agent consists of packages, which package folders list, and `create`
+makes one of all packages of the folders. Its lock says which those are. `install` makes an agent of a lock from elsewhere:
+if the folders do not offer all that it names, it answers 303 and `reasons` has a line for each reason. Both keep the
+packages' objects and blobs in the home.
+
+`run` starts a program, by its path or name and with its arguments, on an instance of an agent, and waits for it. Instance 0
+asks for a new one, with an empty folder of its own, and a number for one that is there. The program finds its place in
+`ELISA_AGENT_NAME`, `ELISA_AGENT_LOCK`, `ELISA_AGENT_STORE` and `ELISA_AGENT_STATE`. Only one runs on an instance at a time.
+`ended` receives the program's status, or less than 0 for the signal that ended it.
+
+`admit` keeps a copy of a large file and writes the 64 hexadecimal digits of its SHA-256, by which `blobs/sha256` has it.
+
+What does not fit answers 87, and `size` has how many bytes there are in any case.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "../homes/hosts.elisa.inc"
+include "../homes/offers.elisa.inc"
+
+module HomesInterface:
+    private:
+        const Success: i32 = 0
+        const Shape: i32 = 20
+        const Small: i32 = 87
+        const Unmatched: i32 = 303
+
+        def status(reason: HomeError) -> i32:
+            match reason:
+                HomeError.Name: 293
+                HomeError.Taken: 294
+                HomeError.NoAgent: 295
+                HomeError.NoInstance: 296
+                HomeError.Running: 297
+                HomeError.Program: 298
+                HomeError.File: 299
+                HomeError.Changed: 300
+                HomeError.Lock: 301
+                HomeError.Packages: 302
+
+        def given(bytes: view[u8], output: mutable view[u8], size: mutable view[u64], whole: i32) -> i32 can[Abort.Panic]:
+            size[0] <- bytes.len.u64()
+            return Small if bytes.len > output.len
+            for place, byte in bytes.enumerate() |output|:
+                output[place] <- byte
+            whole
+
+        def rowed(texts: view[u8]) -> bool can[Abort.Panic]:
+            texts.len == 0 or texts[texts.len - 1] == 0
+
+        def lock_of(home: view[u8], name: view[u8]) -> darray[u8] error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            path: darray[u8] = try AgentHomes::lock(home, name)
+            raise HomeError.NoAgent if not HomeFiles::there(path[:])
+            try DigestFiles::contents(path[:]) else raise HomeError.File
+
+    public:
+        def names(home: view[u8], names: mutable view[u8], size: mutable view[u64]) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if home.len == 0 or size.len != 1
+            catch AgentHomes::names(home):
+                found: given(found[:], names, size, Success)
+                error reason: status(reason)
+
+        def create(home: view[u8], folders: view[u8], name: view[u8]) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if home.len == 0 or not rowed(folders)
+            catch (AgentOffers::created(home, folders, name) can Global{Read,Write}):
+                _: Success
+                error reason: status(reason)
+
+        def lock(home: view[u8], name: view[u8], text: mutable view[u8], size: mutable view[u64]) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if home.len == 0 or size.len != 1
+            catch lock_of(home, name):
+                found: given(found[:], text, size, Success)
+                error reason: status(reason)
+
+        def install(home: view[u8], folders: view[u8], lock: view[u8], name: view[u8], reasons: mutable view[u8], size: mutable view[u64]) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if home.len == 0 or lock.len == 0 or size.len != 1 or not rowed(folders)
+            catch (AgentOffers::installed(home, folders, HomeFiles::ended(lock)[:], name) can Global{Read,Write}):
+                found: given(found.reasons[:], reasons, size, Success if found.reasons.count == 0 else Unmatched)
+                error reason: status(reason)
+
+        def run(home: view[u8], name: view[u8], instance: i64, arguments: view[u8], ended: mutable view[i64]) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if home.len == 0 or ended.len != 1 or not rowed(arguments)
+            ended[0] <- catch AgentHosts::run(home, name, instance, arguments):
+                found: found
+                error reason: return status(reason)
+            Success
+
+        def admit(home: view[u8], source: view[u8], digits: mutable view[u8]) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            return Shape if home.len == 0 or source.len == 0 or digits.len != DigestFiles::Digits
+            size: mutable u64[1] = []
+            catch HomeBlobs::admitted(home, HomeFiles::ended(source)[:]):
+                found: given(found[:], digits, size[:], Success)
+                error reason: status(reason)
+
+export fn elisa_agent_homes_names(home: view[u8], names: mutable view[u8], size: mutable view[u64]) -> i32 = HomesInterface::names
+export fn elisa_agent_homes_create(home: view[u8], folders: view[u8], name: view[u8]) -> i32 = HomesInterface::create
+export fn elisa_agent_homes_lock(home: view[u8], name: view[u8], text: mutable view[u8], size: mutable view[u64]) -> i32 = HomesInterface::lock
+export fn elisa_agent_homes_install(home: view[u8], folders: view[u8], lock: view[u8], name: view[u8], reasons: mutable view[u8], size: mutable view[u64]) -> i32 = HomesInterface::install
+export fn elisa_agent_homes_run(home: view[u8], name: view[u8], instance: i64, arguments: view[u8], ended: mutable view[i64]) -> i32 = HomesInterface::run
+export fn elisa_agent_homes_admit(home: view[u8], source: view[u8], digits: mutable view[u8]) -> i32 = HomesInterface::admit

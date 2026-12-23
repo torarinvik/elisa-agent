@@ -6,6 +6,7 @@ import hashlib
 import os
 import signal
 import sys
+import tomllib
 from pathlib import Path
 from random import Random
 from threading import Thread
@@ -122,3 +123,9 @@ def test_a_host_answers_its_status_or_signal_while_other_threads_run(tmp_path: P
     for command in (("/no/such/program",), ()):
         with pytest.raises(kernel.HomeError):
             run(*command)
+
+
+def test_the_native_core_version_is_the_projects() -> None:
+    root = Path(__file__).parents[2]
+    stated = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    assert f'CoreVersion: sview = "{stated}"' in (root / "src/nca/native/homes/core_version.elisa.inc").read_text()

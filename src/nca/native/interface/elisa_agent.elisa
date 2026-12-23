@@ -262,6 +262,17 @@ module AgentInterface:
                 290: "depths do not ascend with a cost each, or a rate, a count or a loss is out of its range"
                 291: "a context, a depth or a value of an audit does not fit"
                 292: "a count of choices has no room"
+                293: "a name is not one that an agent may have"
+                294: "the home has an agent of this name already"
+                295: "the home has no agent of this name"
+                296: "the agent has no such instance"
+                297: "a program runs on the instance already"
+                298: "the program cannot be found or started"
+                299: "a file or a folder of the home cannot be read or written"
+                300: "the file changed while it was copied"
+                301: "the lock is damaged or of another version"
+                302: "a folder of packages lacks something, or holds what it should not"
+                303: "the folders do not offer what the lock names"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

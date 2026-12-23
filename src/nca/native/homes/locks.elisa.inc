@@ -142,6 +142,10 @@ module AgentLocks:
             output <- output.extend("]\n}\n"[:] if PackageListings::count(listing) == 0 else "\n  ]\n}\n"[:])
             output
 
+        def read(path: view[u8]) -> PackageListing error[HomeError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            raise HomeError.File if not HomeFiles::there(path)
+            try (PackageListings::read(path) can Global{Read,Write}) else raise HomeError.Lock
+
         # The version of the core that the lock at a path names.
         def core(path: view[u8]) -> darray[u8] error[HomeError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
             bytes: darray[u8] = try DigestFiles::contents(path) else raise HomeError.File
