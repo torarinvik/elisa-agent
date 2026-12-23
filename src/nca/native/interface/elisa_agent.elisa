@@ -255,6 +255,8 @@ module AgentInterface:
                 243: "an evaluation names a record twice"
                 244: "two evaluations differ about a record"
                 245: "there are more cases than allowed"
+                246: "a score is no number"
+                247: "the decision ranges over the right class of no observation"
                 _: PackageInterface::text(status)
 
         def create(path: cstr, identity: u64, transaction: u64, capacity: u64, receipt: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:

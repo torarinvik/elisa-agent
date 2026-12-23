@@ -43,12 +43,9 @@ def test_refine_climbs_only_demanded_items() -> None:
 @pytest.mark.parametrize("reference", [False, True])
 def test_pair_risk_upper_avoids_cancellation_and_underflow(
         reference: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from nca import ladder as ladder_module
-
     if reference:
         monkeypatch.setattr(share_module, "_NATIVE", None)
         monkeypatch.setattr(share_module, "_STATS_NATIVE", None)
-        monkeypatch.setattr(ladder_module, "_NATIVE", None)
     rng = np.random.default_rng(2331)
     samples = [[], [1.0, 1e-18], [1e-200, 1e-200], [0.8, 0.8, 0.8],
                *[rng.random(10).tolist() for _ in range(100)]]

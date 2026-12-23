@@ -110,6 +110,44 @@ static void climbed(void) {
     REQUIRE(step[0] == 2 && measures[1] == 18);
 }
 
+/* A climb that asks for a floor, whether to stop and which item is worth most, over an account of its own. */
+static void climbed_by_asking(void) {
+    enum { ITEMS = 3, RUNGS = 6 };
+    const int64_t heights[ITEMS] = {2, 1, 3}, twice[2] = {2, 2}, charged[2] = {2, 0};
+    const double costs[RUNGS] = {1, 3, 1, 1, 2, 4}, charges[2] = {0.25, 0.5}, less[2] = {0, 0.5}, scores[2] = {1, 7}, unknown[2] = {1, NAN};
+    uint64_t places[32], count;
+    double numbers[32], measures[3], answer = 0, prices[ITEMS], sums[ITEMS];
+    int64_t step[3], items[ITEMS];
+    size_t place_count = elisa_agent_ladder_places(ITEMS), number_count = elisa_agent_ladder_numbers(ITEMS, RUNGS);
+    REQUIRE(place_count <= 32 && number_count <= 32);
+#define CLIMB places, place_count, numbers, number_count
+    ANSWERS(SHAPE, elisa_agent_ladder_begin_asking(CLIMB, heights, ITEMS, costs, RUNGS, 0, 0.5, 3, 0));
+    ANSWERS(0, elisa_agent_ladder_begin_asking(CLIMB, heights, ITEMS, costs, RUNGS, 0, 0.5, 2, 6));
+    ANSWERS(0, elisa_agent_ladder_settled(CLIMB, items, ITEMS, &count, 1));
+    REQUIRE(count == 1 && items[0] == 1);
+    ANSWERS(SHAPE, elisa_agent_ladder_account(CLIMB, twice, 2, charges, 2, 1, step, 3, measures, 3));
+    ANSWERS(0, elisa_agent_ladder_account(CLIMB, charged, 2, charges, 2, 1, step, 3, measures, 3));
+    REQUIRE(step[0] == 3 && measures[0] == 0.75 && measures[1] == 3 && measures[2] == 0.75);
+    ANSWERS(ENDED, elisa_agent_ladder_account(CLIMB, charged, 2, charges, 2, 1, step, 3, measures, 3));
+    ANSWERS(0, elisa_agent_ladder_advance(CLIMB, &answer, 1, step, 3, measures, 3));
+    REQUIRE(step[0] == 4);
+    ANSWERS(0, elisa_agent_ladder_advance(CLIMB, &answer, 1, step, 3, measures, 3));
+    REQUIRE(step[0] == 5);
+    ANSWERS(0, elisa_agent_ladder_candidates(CLIMB, items, ITEMS, sums, ITEMS, prices, ITEMS, &count, 1));
+    REQUIRE(count == 2 && items[0] == 2 && items[1] == 0 && sums[1] == 0.5 && prices[0] == 2 && prices[1] == 3);
+    ANSWERS(246, elisa_agent_ladder_advance(CLIMB, unknown, 2, step, 3, measures, 3));
+    ANSWERS(0, elisa_agent_ladder_advance(CLIMB, scores, 2, step, 3, measures, 3));
+    REQUIRE(step[0] == 0 && step[1] == 0 && step[2] == 1);
+    ANSWERS(0, elisa_agent_ladder_account(CLIMB, charged, 2, less, 2, 0, step, 3, measures, 3));
+    REQUIRE(step[0] == 3 && isinf(measures[0]) && measures[1] == 6);
+    ANSWERS(0, elisa_agent_ladder_rungs(CLIMB, items, ITEMS, &count, 1));
+    REQUIRE(count == 3 && items[0] == 1 && items[1] == 0 && items[2] == 0);
+    answer = 0.6;
+    ANSWERS(0, elisa_agent_ladder_advance(CLIMB, &answer, 1, step, 3, measures, 3));
+    REQUIRE(step[0] == 2);
+#undef CLIMB
+}
+
 /* What a report says of rates and counts. */
 static void reported(void) {
     uint8_t first[100], second[100];
@@ -143,5 +181,6 @@ void judged(void) {
     calibrated();
     charged();
     climbed();
+    climbed_by_asking();
     reported();
 }

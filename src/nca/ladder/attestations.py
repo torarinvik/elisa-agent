@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 import torch
 from nca.abi import Module
-from nca.objects import Attestation, Ref, canonical
+from nca.objects import Attestation, Ref
 from nca import ladder as _ladder
 
 
@@ -43,9 +43,9 @@ def calibration(rung: _ladder.Rung, subject: Ref, decisions: Sequence[_ladder.De
     held-out data stay with the issuer."""
     for decision in decisions:
         rung.temperature(decision)
-    entries = [[None if key is None else [list(e) if isinstance(e, tuple) else e for e in key],
-                temperature] for key, temperature in rung.temperatures.items()]
-    entries.sort(key=lambda entry: canonical(entry[0]))
+    # Elisa keeps the decisions in the order of their canonical texts.
+    entries = [[None if key is None else [list(e) if isinstance(e, tuple) else e for e in key], temperature]
+               for key, temperature in rung.temperatures.items()]
     return Attestation(subject, _ladder.CALIBRATION, {"temperatures": entries}, issuer)
 
 

@@ -38,8 +38,13 @@ export pymodule stats:
     fn explanations_drop
     fn trust_verifies
     fn calibration_temperature
+    fn ladder_sizes
     fn ladder_begin
     fn ladder_advance
+    fn ladder_account
+    fn ladder_candidates
+    fn ladder_rungs
+    fn ladder_settled
     fn asking_note
     fn asking_judge
     fn asking_times

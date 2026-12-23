@@ -607,11 +607,11 @@ WORKLOADS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     ("evaluation, sustained", "learning.testing:sustained_evaluating", "episodes", ("--entry", "score"), ("EXPERT", "JUDGE")),
     ("training, trust from cold", "learning.trust:fitting_cold", "episodes", ("--entry", "fit_trust"), ()),
     ("decoding", "inference.decoding:batched", "decoding", (), ()),
-    ("grouped probabilities", "inference.decoding:probabilities", "decoding", ("--entry", "calibrated_columns_into"), ()),
-    ("grouped log probabilities", "inference.decoding:log_probabilities", "decoding", ("--entry", "calibrated_columns_into"), ()),
-    ("grouped probabilities FP32", "inference.decoding:probabilities_f32", "decoding", ("--entry", "calibrated_probabilities_f32_into"), ()),
-    ("grouped log probabilities FP32", "inference.decoding:log_probabilities_f32", "decoding", ("--entry", "calibrated_columns_f32_into"), ()),
-    ("grouped calibration", "inference.decoding:calibration", "decoding", ("--entry", "calibration_loss_grid_stable"), ()),
+    ("grouped probabilities", "inference.decoding:probabilities", "decoding", ("--entry", "rung_shares"), ()),
+    ("grouped log probabilities", "inference.decoding:log_probabilities", "decoding", ("--entry", "rung_shares"), ()),
+    ("grouped probabilities FP32", "inference.decoding:probabilities_f32", "decoding", ("--entry", "rung_shares_f32"), ()),
+    ("grouped log probabilities FP32", "inference.decoding:log_probabilities_f32", "decoding", ("--entry", "rung_log_shares_f32"), ()),
+    ("grouped calibration", "inference.decoding:calibration", "decoding", ("--entry", "rung_temperature"), ()),
     ("witness execution", "execution.streams:witness_execution", "episodes",
      ("--entry", "run_witness"), ("EXPERT",)),
     ("prepared witness execution", "execution.streams:prepared_witness_execution", "episodes",
@@ -883,7 +883,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
                        "replay_indexed_inquiry", "step_retained_inquiry", "replay_retained_inquiry", "close_indexed_inquiry", "search_witnesses_packed", "fit_witnesses_packed",
                        "enumerate_routes_packed", "enumerate_routes")
     branching_entries = ("stochastic_retain", "retained_decision", "actions_after", "plan", "stochastic_decide", "stochastic_plan")
-    parser.add_argument("--entry", choices=("fit_centers", "fresh", "reachable", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "replay_encoded", "record_answers", "consolidate_version", "consolidate_selected", "consolidate_fitted", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice",
+    parser.add_argument("--entry", choices=("fit_centers", "fresh", "reachable", "rung_temperature", "rung_shares", "rung_log_shares_f32", "rung_shares_f32", *episode_entries, *causal_entries, *branching_entries, "replay", "replay_compact", "replay_encoded", "record_answers", "consolidate_version", "consolidate_selected", "consolidate_fitted", "loss_test", "loss_tests", "score", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups", "simulate", "inverse", "inverse_paths", "infer_goals_into", "expected_moves", "infer_labeled_goals_into", "meaningful_choice",
                                             "write", "write_labeled", "write_encoded", "advance_encoded", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_refusals", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "read_into", "read_encoded_into", "read_cached_into", "read_working_into", "read_and_replay_into",
                                             "routes", "programs", "priced", "prices", "subset_prices", "witnesses", "offers", "shallow", "route_bounds"),
                         action="append", help="native operation (repeat for multiple operations)")
@@ -905,7 +905,7 @@ def _plan(common: argparse.ArgumentParser, argv: list[str]) -> _Plan:
     # The entries of each kernel that names its own; the planning kernel has those no other names.
     owned = {"prototypes": ("fit_centers",), "goal_model": ("fresh", "reachable"), "episodes": (*episode_entries, "loss_test", "loss_tests", "score"),
              "replaying": ("replay_encoded", "record_answers", "consolidate_version", "consolidate_selected", "consolidate_fitted"), "causal": causal_entries, "branching": branching_entries,
-             "residency": ("replay", "replay_compact", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many", "calibration_loss_grid_stable", "calibrated_columns_into", "calibrated_columns_f32_into", "calibrated_probabilities_f32_into"),
+             "residency": ("replay", "replay_compact", "replay_points", "capture_compact", "replay_reads", "lessons", "lessons_compact", "replay_prefetch", "prefetch", "read_groups"), "adaptive": ("run", "simulate"), "decoding": ("decode_many", "rung_temperature", "rung_shares", "rung_log_shares_f32", "rung_shares_f32"),
              "indexed_pages": ("read_encoded_into", "read_into", "update", "update_encoded", "compact_to", "append_bound_records", "lookup_records", "lookup_payloads", "lookup_text_records", "lookup_record_runs", "replay_payloads", "replay_history", "refresh_refusals", "read_records", "decode_record", "lookup_text_payloads", "lookup_columns", "replay_indexed_graphs", "admit_indexed_graph", "valid_record_evidence", "valid_text_evidence", "evict_encoded_into", "evict_text_summary", "evict_text_into", "evict_records_into", "append_record_columns", "remove_record", "append_record", "replace_records", "write_frames_encoded", "advance_encoded", "read_working_into", "read_and_replay_into"),
              "working_memory": ("advance_encoded", "read_encoded_into", "read_and_replay_into"),
              "page_journal": ("write", "write_labeled", "write_encoded", "advance_encoded", "read_into", "read_cached_into",

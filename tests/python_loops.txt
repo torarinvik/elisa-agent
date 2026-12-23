@@ -37,11 +37,11 @@
 11 19 src/nca/granularity.py
 81 295 src/nca/index.py
 6 44 src/nca/kernel.py
-23 159 src/nca/ladder/__init__.py
-7 19 src/nca/ladder/attestations.py
-7 78 src/nca/ladder/budgets.py
-27 228 src/nca/ladder/engine.py
-23 297 src/nca/ladder/rungs.py
+12 34 src/nca/ladder/__init__.py
+7 18 src/nca/ladder/attestations.py
+3 8 src/nca/ladder/budgets.py
+13 75 src/nca/ladder/engine.py
+9 43 src/nca/ladder/rungs.py
 5 15 src/nca/learning/affine.py
 8 56 src/nca/learning/amending.py
 14 46 src/nca/learning/anchors.py
