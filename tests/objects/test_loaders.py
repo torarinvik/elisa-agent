@@ -1,11 +1,9 @@
-import json
 import random
 import re
-import shutil
-import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -72,11 +70,9 @@ def test_unregistered_identifiers_fail_and_import_paths_still_load() -> None:
     assert loaders.resolve("nca.objects.loaders:refresh") is loaders.refresh
 
 
-def test_resolution_matches_the_lean_model_on_generated_registries() -> None:
+def test_resolution_matches_the_lean_model_on_generated_registries(
+        lean_replay: Callable[[str, str, Any], Any]) -> None:
     """``NCA.resolveLoader``: order-free, per-identifier, conflict-refusing."""
-    lake = shutil.which("lake")
-    if lake is None:
-        pytest.skip("Lean differential checks require the development toolchain")
     rng = random.Random(4127)
     names, places = ["a@1", "b@1", "m:f", "c@2"], ["x:load", "y:load", "z:load"]
     fixtures, expected = [], []
@@ -85,12 +81,5 @@ def test_resolution_matches_the_lean_model_on_generated_registries() -> None:
         probes = names + ["absent@1"]
         fixtures.append({"registrations": pairs, "probes": probes})
         expected.append([loaders.location(pairs, name) for name in probes])
-    lean = Path(__file__).resolve().parents[2] / "lean"
-    subprocess.run([lake, "build", "NCA.Execution.Loaders"], cwd=lean,
-                   capture_output=True, text=True, check=True, timeout=120)
-    result = subprocess.run(
-        [lake, "env", "lean", "--run", "NCA/Execution/LoaderReplay.lean"],
-        cwd=lean, input=json.dumps(fixtures), capture_output=True, text=True,
-        check=True, timeout=120,
-    )
-    assert json.loads(result.stdout) == expected
+    actual = lean_replay("NCA.Execution.Loaders", "NCA/Execution/LoaderReplay.lean", fixtures)
+    assert actual == expected
