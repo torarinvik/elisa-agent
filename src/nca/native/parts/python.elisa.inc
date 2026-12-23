@@ -128,7 +128,9 @@ module PartsObjects:
                     cases: py::Object = try held(held_by, PartsHeld.Cases)
                     for case in learner.compared..<PyList_Size(cases).i64() |firsts: darray[i64] = []| -> firsts:
                         firsts.push(try PythonValues::value_number((try PythonCalls::listed(cases, case)), numbers, case))
-                PartLearning::unify(learner, firsts[:])
+                catch PartLearning::unify(learner, firsts[:]):
+                    _: pass
+                    error _: raise NumberingError.Malformed
 
         # Whether a rule is right on a case of another learner: 1 or 0.
         def right(learner: py::Object, rule: i64, other: py::Object, case: i64) -> i64 error[NumberingError]:

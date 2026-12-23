@@ -155,14 +155,7 @@ module Rounds:
             logs.values[pair] <- logs.values[pair] + at
             return if logs.held[pair]
             logs.held[pair] <- true
-            _ = |logs|
-                key: i64 = ledger.pairs.keys[pair]
-                if logs.first[key] < 0:
-                    logs.first[key] <- pair
-                    logs.keys.push(key)
-                else:
-                    logs.next[logs.last[key]] <- pair
-                logs.last[key] <- pair
+            link(logs, ledger, pair)
 
         # Says for each part how much likelier it made the case's answer than its slot's shares did.
         def say(next: mutable SignCredit&, scratch: mutable SignScratch&, state: SignState&, ledger: SignLedger&, names: SignNames&, rule: SignRule&, hold: f64, signs: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
@@ -262,6 +255,16 @@ module Rounds:
             moved(&next.credit, &last.credit, names, hold)
 
     public:
+        # Puts a pair that got a log after those of its key.
+        def link(logs: mutable SignLogs&, ledger: SignLedger&, pair: i64) -> void can[Memory.Allocate, Abort.Panic]:
+            key: i64 = ledger.pairs.keys[pair]
+            if logs.first[key] < 0:
+                logs.first[key] <- pair
+                logs.keys.push(key)
+            else:
+                logs.next[logs.last[key]] <- pair
+            logs.last[key] <- pair
+
         def no_scratch() -> SignScratch can[Memory.Allocate]:
             SignScratch{leaning: [], table: [], credit: [], weights: [], likely: [], known: [], order: [], mine: [], counted: [], placed: [], contexts: [], slots: [], lost: [], said: [], less: []}
 

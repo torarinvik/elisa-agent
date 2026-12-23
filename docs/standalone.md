@@ -34,7 +34,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Learning what matters, what to look at and which parts of a whole were wrong, against a world too | Native; Python passes on the functions that read a probe | yes | `make -C src/nca/native/interface test`, `tests/learning` |
 | Learning programs from examples | Native; the Python calls still hold their own loop | yes | `make -C src/nca/native/interface test`, `tests/learning` |
 | Teaching and taking over a task, searches that ask their caller, credit for proposals, where to look, fitting decoders | Native; Python weighs the two readings of a takeover and runs exchanges between agents | yes | `make -C src/nca/native/interface test`, `tests/learning` |
-| Learning signs, composing learned parts | Native; Python calls it, C cannot yet | no | `tests/learning` |
+| Learning signs, credit and answers by their parts, and following blocks with few looks, each also from a file | Native; Python calls it, C cannot yet | no | `tests/learning`, `tests/native/saved` |
 | Learning value models from examples | Kernel or Python | no | `tests/learning` |
 | Retained cases, gates, readiness and surprises | Native; Python holds the routes, the graph and the loops of consolidation | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
 | Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; Python holds the loops of promotion and of walks over risks | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
