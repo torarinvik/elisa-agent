@@ -1,46 +1,83 @@
 """Wholes judged by their parts, and choosers heard in turn (THEORY §57, §60.5), for a Python caller."""
-include "./wholes/python_wholes.elisa.inc"
+include "std:elisacore_runtime_prelude.elisa"
+include "./learning/python_wholes.elisa.inc"
 
-# `caller` is as `WholeHeld` says. `wholes` is a tuple of them, and `parts` and `numbers` are an empty list and an empty
-# dictionary that hold what is met.
-def named_parts(asked: AskedParts, wholes: py::Object, numbers: py::Object) -> (names: darray[i64], ends: darray[i64]) error[WholeError] can[Memory.Allocate]:
-    catch PythonWholes::named(asked, wholes, numbers):
+def weighed(asked: PythonParts, whole: py::Object) -> AgainstWhole error[PartError] can[Abort.Panic]:
+    count: usize =
+        catch PythonWholes::lay_alone(asked, whole):
+            count: count
+            error reason: raise refusal(reason)
+    can PartLearners with AskedParts(asked):
+        return try Wholes::weighed(0, count)
+
+# How many parts of a whole are judged bad, and how far the votes against all of them outweigh those for them.
+def against(caller: py::Object, whole: py::Object, action: py::Object, parts: py::Object) -> darray[f64] error[PartError] can[Memory.Allocate, Abort.Panic]:
+    found: AgainstWhole = try weighed(PythonParts{caller: caller, action: action, parts: parts}, whole)
+    [found.parts.f64(), found.weight]
+
+def weighed_pair(caller: py::Object, pairs: py::Object, at: isize, parts: py::Object) -> AgainstWhole error[PartError] can[Abort.Panic]:
+    catch PythonWholes::pair_at(pairs, at):
+        pair: try weighed(PythonParts{caller: caller, action: pair.action, parts: parts}, pair.whole)
+        error reason: raise refusal(reason)
+
+# The places of the pairs of a whole and an action whose wholes the least speaks against.
+def least(caller: py::Object, pairs: py::Object, parts: py::Object) -> darray[i64] error[PartError] can[Memory.Allocate, Abort.Panic]:
+    scores: darray[f64] = for at in 0..<PyTuple_Size(pairs) |rows: darray[f64] = []| -> rows:
+        found: AgainstWhole = try weighed_pair(caller, pairs, at, parts)
+        rows.extend([found.parts.f64(), found.weight])
+    try level(scores[:], PyTuple_Size(pairs).usize())
+
+# The places of the least of several rows of numbers.
+def level(scores: view[f64], rows: usize) -> darray[i64] error[PartError] can[Memory.Allocate, Abort.Panic]:
+    raise PartError.Malformed if rows == 0 or scores.len % rows != 0
+    [place.i64() for place in Wholes::level(scores, rows)]
+
+# `numbers` is an empty dictionary that comes to hold the names of parts.
+def laid(asked: PythonParts, wholes: py::Object, numbers: py::Object) -> (names: darray[i64], ends: darray[i64]) error[PartError] can[Memory.Allocate]:
+    catch PythonWholes::lay(asked, wholes, numbers):
         found: found
-        error _: raise WholeError.Stopped
+        error reason: raise refusal(reason)
 
-# How many parts of a whole are judged bad, and by how much the votes against all of them outweigh those for them.
-def against(caller: py::Object, whole: py::Object, action: py::Object, parts: py::Object) -> darray[f64] error[WholeError] can[Memory.Allocate, Abort.Panic]:
-    held: mutable darray[f64] = []
-    _ = |held|
-        try hold_against(AskedParts{caller: caller, action: action, parts: parts}, whole, &held)
-    held
+# `wholes` holds the whole that was proposed and the right one.
+def correct(caller: py::Object, wholes: py::Object, action: py::Object, parts: py::Object, numbers: py::Object) -> void error[PartError] can[Memory.Allocate, Abort.Panic]:
+    asked: PythonParts = PythonParts{caller: caller, action: action, parts: parts}
+    names, ends = try laid(asked, wholes, numbers)
+    can PartLearners with AskedParts(asked):
+        try Wholes::correct(LaidWholes{names: names[:], ends: ends[:]})
 
-# The places of the pairs of a whole and an action that least is held against.
-def least(caller: py::Object, pairs: py::Object, parts: py::Object) -> darray[i64] error[TurnError] can[Memory.Allocate, Abort.Panic]:
-    can ChooserCaller with WholesPython(caller, pairs, parts):
-        return try ChooserTurns::level(1, PyTuple_Size(pairs).i64())
+def study(caller: py::Object, wholes: py::Object, right: i64, action: py::Object, parts: py::Object, numbers: py::Object) -> void error[PartError] can[Memory.Allocate, Abort.Panic]:
+    raise PartError.Malformed if right < 0
+    asked: PythonParts = PythonParts{caller: caller, action: action, parts: parts}
+    names, ends = try laid(asked, wholes, numbers)
+    can PartLearners with AskedParts(asked):
+        try Wholes::study(LaidWholes{names: names[:], ends: ends[:]}, right.usize())
 
-def correct(caller: py::Object, wholes: py::Object, action: py::Object, parts: py::Object, numbers: py::Object) -> void error[WholeError] can[Memory.Allocate, Abort.Panic]:
-    asked: AskedParts = AskedParts{caller: caller, action: action, parts: parts}
-    names, ends = try named_parts(asked, wholes, numbers)
-    can PartCaller with PartsPython(asked):
-        try Wholes::correct(NamedParts{names: names[:], ends: ends[:]})
+def hear(choosers: py::Object, pair: py::Object, held: py::Object) -> void error[PartError]:
+    catch PythonChoosers::hear(choosers, pair, held):
+        _: pass
+        error reason: raise refusal(reason)
 
-def study(caller: py::Object, wholes: py::Object, action: py::Object, right: i64, parts: py::Object, numbers: py::Object) -> void error[WholeError] can[Memory.Allocate, Abort.Panic]:
-    asked: AskedParts = AskedParts{caller: caller, action: action, parts: parts}
-    names, ends = try named_parts(asked, wholes, numbers)
-    can PartCaller with PartsPython(asked):
-        try Wholes::study(NamedParts{names: names[:], ends: ends[:]}, right)
+# What the choosers hold against a pair, in turn.
+def weigh(choosers: py::Object, pairs: py::Object, at: isize, scores: mutable darray[f64]&) -> void error[PartError] can[Memory.Allocate]:
+    catch PythonChoosers::weigh(choosers, (get PyTuple_GetItem(pairs, at) else raise PartError.Refused), scores):
+        _: pass
+        error reason: raise refusal(reason)
 
-# The places of the pairs of a situation and an action that the choosers, functions of both, leave level.
-def level(choosers: py::Object, pairs: py::Object) -> darray[i64] error[TurnError] can[Memory.Allocate, Abort.Panic]:
-    can ChooserCaller with ChoosersPython(choosers, pairs):
-        return try ChooserTurns::level(PyTuple_Size(choosers).i64(), PyTuple_Size(pairs).i64())
+# The places of the pairs of a situation and an action that the choosers, functions of both, hold least against. Refuses
+# pairs that they hold a different count of numbers against.
+def least_in_turn(choosers: py::Object, pairs: py::Object) -> darray[i64] error[PartError] can[Memory.Allocate, Abort.Panic]:
+    scores: darray[f64] = for at in 0..<PyTuple_Size(pairs) |rows: darray[f64] = [], width: usize = 0| -> rows:
+        before: usize = rows.count
+        _ = |rows|
+            try weigh(choosers, pairs, at, &rows)
+        width <- rows.count - before if at == 0 else width
+        raise PartError.Malformed if rows.count - before != width
+    try level(scores[:], PyTuple_Size(pairs).usize())
 
 export pymodule wholes:
     fn against
     fn least
     fn correct
     fn study
-    fn level
-    fn heard = PythonTurns::heard
+    fn hear
+    fn least_in_turn

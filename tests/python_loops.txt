@@ -37,7 +37,7 @@
 13 75 src/nca/ladder/engine.py
 9 43 src/nca/ladder/rungs.py
 4 25 src/nca/learning/amending.py
-13 43 src/nca/learning/anchors.py
+7 34 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py
 3 7 src/nca/learning/behaviour_table.py
 16 21 src/nca/learning/correspondence.py

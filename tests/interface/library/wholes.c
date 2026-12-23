@@ -1,94 +1,80 @@
-/* Judging wholes by their parts and hearing choosers in turn, through elisa_agent_searches.h alone. */
+/* Judges wholes by their parts through elisa_agent.h alone. A lamp is good when its colour is 1, and a pair when its
+ * first mark is; one learner serves all lamps and one all pairs. */
 #include <stdint.h>
-#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "elisa_agent.h"
-#include "elisa_agent_searches.h"
-#include "require.h"
 
-enum { SHAPE = 20, STOPPED = 202, PARTS = 9 };
+enum { SHAPE = 20, LAMP = 0, PAIR = 1, SORTS = 2, FIRST = 10, SECOND = 11, THIRD = 12, TAKE = 4, OTHER = 5 };
 
-/* What each part shows, the votes on each value shown, and what the learner was told, 0 for nothing. */
-typedef struct {
-    int64_t seen[PARTS], told[PARTS], failing, asked;
-    double good[4], bad[4];
-    int64_t unmet[4];
-} Learner;
+#define REQUIRE(condition)                                          \
+    do {                                                            \
+        if (!(condition)) {                                         \
+            fprintf(stderr, "line %d: %s\n", __LINE__, #condition); \
+            exit(1);                                                \
+        }                                                           \
+    } while (0)
 
-static int64_t asked(void *context, int64_t question, int64_t part, int64_t other, double *votes) {
-    Learner *learner = context;
-    if (++learner->asked == learner->failing) return -1;
-    if (question == 3) return learner->seen[part] == learner->seen[other];
-    if (question == 2) return learner->unmet[learner->seen[part]];
-    if (question == 1) return learner->told[part] = other ? 1 : -1, 0;
-    votes[0] = learner->good[learner->seen[part]];
-    votes[1] = learner->bad[learner->seen[part]];
-    return 0;
-}
-
-#define TOLD(...) (!memcmp(learner.told, (int64_t[PARTS]){__VA_ARGS__}, sizeof learner.told))
-
-static void blames(void) {
-    Learner learner = {.seen = {0, 1, 2, 3, 3, 3}, .good = {1, 1, 0, 0}, .bad = {0, 1, 1, 0.5}, .unmet = {0, 2, 1, 0}};
-    int64_t bad;
-    double weight;
-    ANSWERS(0, elisa_agent_wholes_against(4, (uintptr_t)asked, (uintptr_t)&learner, &bad, 1, &weight, 1));
-    REQUIRE(bad == 2 && weight == 0.5);
-    /* Part 2 has the least ground of the three that differ. */
-    const int64_t names[] = {1, 2, 3, 3, 2, 1}, ends[] = {3, 6};
-#define CORRECT(COUNT) elisa_agent_wholes_correct(names, COUNT, ends, 2, (uintptr_t)asked, (uintptr_t)&learner)
-    ANSWERS(0, CORRECT(6));
-    REQUIRE(TOLD(0, 0, -1, 1, 1, 1));
-    /* All held alike: part 1 shows most that no good part has. */
-    memset(learner.told, 0, sizeof learner.told);
-    memset(learner.good, 0, sizeof learner.good);
-    memset(learner.bad, 0, sizeof learner.bad);
-    ANSWERS(0, CORRECT(6));
-    REQUIRE(TOLD(0, -1, 0, 1, 1, 1));
-    ANSWERS(SHAPE, CORRECT(5));
-    learner.asked = 0;
-    learner.failing = 3;
-    ANSWERS(STOPPED, CORRECT(6));
-}
-
-static void studies(void) {
-    /* Whole 1 is right. Whole 2 has what whole 0 has otherwise, and a part that whole 1 lacks. */
-    Learner learner = {.seen = {0, 1, 0, 2, 1, 1, 3}, .good = {1, 0, 0, 0}};
-    const int64_t names[] = {0, 1, 0, 1, 0, 1, 5}, ends[] = {2, 4, 7};
-#define STUDY(RIGHT) elisa_agent_wholes_study(names, 7, ends, 3, RIGHT, (uintptr_t)asked, (uintptr_t)&learner)
-    ANSWERS(0, STUDY(1));
-    REQUIRE(TOLD(0, -1, 0, 1, -1, 0, 0));
-    ANSWERS(SHAPE, STUDY(3));
-}
-
-/* Chooser 0 holds candidates 1 and 3 level, and chooser 1 favours candidate 3 of these and candidate 0 of all. */
-static int64_t against(void *context, int64_t chooser, int64_t candidate, double *held) {
-    static const double rows[2][4][2] = {{{0, 2}, {0, 1}, {1, 0}, {0, 1}}, {{0}, {5}, {1}, {4}}};
-    ++*(int64_t *)context;
-    memcpy(held, rows[chooser][candidate], sizeof rows[0][0]);
-    return 2 - chooser;
-}
-
-static void turns(void) {
-    int64_t calls = 0, level[4], found;
-#define LEVEL(CHOOSERS, WIDTH, ROOM) \
-    elisa_agent_choosers_level(CHOOSERS, 4, WIDTH, (uintptr_t)against, (uintptr_t)&calls, level, ROOM, &found, 1)
-    ANSWERS(0, LEVEL(1, 2, 4));
-    REQUIRE(found == 2 && level[0] == 1 && level[1] == 3 && calls == 4);
-    ANSWERS(0, LEVEL(2, 2, 4));
-    REQUIRE(found == 1 && level[0] == 3 && calls == 10);
-    ANSWERS(SHAPE, LEVEL(2, 2, 3));
-    ANSWERS(SHAPE, LEVEL(2, 0, 4));
+static int64_t judged(uintptr_t learner) {
+    int64_t view[2], counts[2];
+    REQUIRE(elisa_agent_inquiry_view(learner, view, 2, counts, 2) == 0);
+    return counts[1];
 }
 
 int main(void) {
-    int64_t held = 0;
-    for (int turn = 0; turn < 20000; turn++) {
-        blames();
-        studies();
-        turns();
-        if (turn == 2000) held = most_held();
+    ElisaAgentInquiry rule = {.price = 1.0, .largest = 2, .limit = -1, .shortlist = -1, .seed = 3};
+    const int64_t unturned[2] = {0, 1};
+    uintptr_t learners[SORTS];
+    REQUIRE(elisa_agent_inquiry_open(&rule, 1, unturned, 1, NULL, 0, &learners[LAMP], 1) == 0);
+    REQUIRE(elisa_agent_inquiry_open(&rule, 2, unturned, 2, NULL, 0, &learners[PAIR], 1) == 0);
+
+    /* Taken over: the first lamp has another colour, the second is the same, and only the first whole has a third. */
+    const int64_t lamps[5] = {LAMP, LAMP, LAMP, LAMP, LAMP}, names[5] = {FIRST, SECOND, THIRD, FIRST, SECOND};
+    const int64_t halves[2] = {3, 5}, colours[5] = {0, 1, 2, 1, 1};
+    for (int turn = 0; turn < 4; turn++)
+        REQUIRE(elisa_agent_wholes_correct(learners, SORTS, lamps, 5, names, 5, halves, 2, colours, 5, TAKE, 1) == 0);
+    REQUIRE(judged(learners[LAMP]) == 4 * 3 && judged(learners[PAIR]) == 0);
+
+    /* Three wholes of a lamp and a pair, of which the second is right. The third differs in its pair alone. */
+    const int64_t sorts[6] = {LAMP, PAIR, LAMP, PAIR, LAMP, PAIR}, parts[6] = {FIRST, SECOND, FIRST, SECOND, FIRST, SECOND};
+    const int64_t ends[3] = {2, 4, 6}, codes[9] = {0, 1, 7, 1, 1, 7, 1, 0, 7}, actions[3] = {TAKE, TAKE, TAKE};
+    /* Two pairs judged tell too little to look at a mark, four tell enough; then nothing is judged again. */
+    const int64_t pairs[4] = {2, 4, 4, 4};
+    for (int turn = 0; turn < 4; turn++) {
+        REQUIRE(elisa_agent_wholes_study(learners, SORTS, sorts, 6, parts, 6, ends, 3, codes, 9, 1, TAKE) == 0);
+        REQUIRE(judged(learners[LAMP]) == 4 * 3 && judged(learners[PAIR]) == pairs[turn]);
     }
-    REQUIRE(most_held() < held + held / 4);
+
+    double against[6];
+    REQUIRE(elisa_agent_wholes_weigh(learners, SORTS, sorts, 6, parts, 6, ends, 3, codes, 9, actions, 3, against, 6) == 0);
+    REQUIRE(against[0] == 1 && against[2] == 0 && against[4] == 1);
+    REQUIRE(against[3] < against[1] && against[3] < against[5]);
+    /* Nothing is known of another action. */
+    const int64_t others[3] = {OTHER, OTHER, OTHER};
+    REQUIRE(elisa_agent_wholes_weigh(learners, SORTS, sorts, 6, parts, 6, ends, 3, codes, 9, others, 3, against, 6) == 0);
+    REQUIRE(against[0] == 0 && against[1] == 0 && against[4] == 0 && against[5] == 0);
+    /* A whole without parts has nothing against it, and no wholes have nothing at all. */
+    const int64_t none = 0;
+    REQUIRE(elisa_agent_wholes_weigh(learners, SORTS, NULL, 0, NULL, 0, &none, 1, NULL, 0, actions, 1, against, 2) == 0);
+    REQUIRE(against[0] == 0 && against[1] == 0);
+    REQUIRE(elisa_agent_wholes_weigh(learners, SORTS, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0) == 0);
+
+    /* What does not fit is refused before anything is judged. */
+    const int64_t falling[3] = {4, 2, 6}, unknown[6] = {LAMP, PAIR, LAMP, SORTS, LAMP, PAIR}, negative[9] = {0, 1, 7, 1, 1, 7, 1, -1, 7};
+    const uintptr_t missing[SORTS] = {learners[LAMP], 0};
+    REQUIRE(elisa_agent_wholes_study(learners, SORTS, sorts, 6, parts, 6, falling, 3, codes, 9, 1, TAKE) == SHAPE);
+    REQUIRE(elisa_agent_wholes_study(learners, SORTS, unknown, 6, parts, 6, ends, 3, codes, 9, 1, TAKE) == SHAPE);
+    REQUIRE(elisa_agent_wholes_study(learners, SORTS, sorts, 6, parts, 6, ends, 3, negative, 9, 1, TAKE) == SHAPE);
+    REQUIRE(elisa_agent_wholes_study(missing, SORTS, sorts, 6, parts, 6, ends, 3, codes, 9, 1, TAKE) == SHAPE);
+    REQUIRE(elisa_agent_wholes_study(learners, SORTS, sorts, 6, parts, 6, ends, 3, codes, 8, 1, TAKE) == SHAPE);
+    REQUIRE(elisa_agent_wholes_study(learners, SORTS, sorts, 6, parts, 6, ends, 3, codes, 9, 3, TAKE) == SHAPE);
+    REQUIRE(elisa_agent_wholes_study(learners, SORTS, sorts, 6, parts, 6, ends, 3, codes, 9, 1, -1) == SHAPE);
+    REQUIRE(elisa_agent_wholes_correct(learners, SORTS, sorts, 6, parts, 6, ends, 3, codes, 9, TAKE, 1) == SHAPE);
+    REQUIRE(elisa_agent_wholes_weigh(learners, SORTS, sorts, 6, parts, 6, NULL, 0, codes, 9, NULL, 0, against, 0) == SHAPE);
+    REQUIRE(elisa_agent_wholes_weigh(learners, SORTS, sorts, 6, parts, 6, ends, 3, codes, 9, actions, 3, against, 5) == SHAPE);
+    REQUIRE(judged(learners[LAMP]) == 4 * 3 && judged(learners[PAIR]) == 4);
+
+    for (int sort = 0; sort < SORTS; sort++) elisa_agent_inquiry_close(learners[sort]);
     return 0;
 }

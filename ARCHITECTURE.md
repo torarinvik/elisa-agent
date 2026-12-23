@@ -728,10 +728,16 @@ are internal: they move and change without notice, and no package includes them.
   `request_turns.elisa` (experts that ask while they work), `numeric_wire.elisa` (numbers in bytes), and
   `working_channel.elisa` and `page_window.elisa` (the layout of route storage and of pages read from memory).
 - [`native/public`](src/nca/native/public) holds sources that a program compiles into itself and shares
-  with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later.
+  with no other library: `delayed_feedback.elisa`, decisions whose outcomes come later,
+  `policy_versions.elisa`, which of several policies is in use and how it is replaced and taken back, and
+  `channel_store.elisa`, named channels of bytes in a file, written step by step.
 
-Files of these folders include each other, Elisa's standard library and Elisa Learn, and nothing internal;
-`tests/test_layout.py` checks it.
+Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
+include an internal file in the private part of its module, and no other public file then includes the same
+one. What several public modules need stands in files whose names start with `internal_`, which
+are no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
+does not yet hide what a module includes in its private part, so a program's own names can still collide with
+internal ones.
 
 ### Manifests in expert libraries
 
@@ -2832,8 +2838,8 @@ The standalone planner tests run branching, horizon, adaptive, causal,
 delayed feedback, policy versions, rolling prefixes, goal-model, repair and
 integrated planning programs at `-O0` and `-O2`. Both compilers run those
 that Stage0 can parse. Stage1 alone runs the causal, repair and integrated
-planning programs, whose sources Stage0 cannot parse, and delayed feedback,
-whose invariants it cannot prove. The causal fixture
+planning programs, whose sources Stage0 cannot parse, and delayed feedback
+and policy versions, whose invariants it cannot prove. The causal fixture
 uses `ELISA_LEARN_SOURCES` as an include root. The test rejects missing
 local effect grants.
 For Stage0 programs with an embedded collection runtime, set
@@ -3212,7 +3218,7 @@ It supplies bookkeeping only. The host determines the deadline, overload
 response and when feedback has become too late to use.
 
 For resident policy changes, the standalone Elisa interface in
-`native/learning/policy_versions.elisa.inc` selects a complete immutable
+`native/public/policy_versions.elisa` selects a complete immutable
 bundle between decisions. `PolicyVersions::initial` fixes the model lineage
 and number of manifest slots. Each slot carries its position, lineage and
 bundle identity. A single owner calls `publish` with the current selection

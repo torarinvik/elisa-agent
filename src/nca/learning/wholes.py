@@ -14,7 +14,10 @@ from operator import attrgetter
 from random import Random
 from typing import Any, Protocol
 
+import numpy as np
+
 from nca import native
+from nca.learning.inquiry import Inquiry
 
 Parts = Mapping[Hashable, tuple[Hashable, Any]]
 """What is seen of each named part of a situation, with the part's sort."""
@@ -29,7 +32,13 @@ class Learner(Protocol):
 
 
 class Whole:
-    """Chooses the whole with the fewest parts judged bad, and is corrected part by part."""
+    """Chooses the whole with the fewest parts judged bad, and is corrected part by part.
+
+    The learners may be any Python objects, and every part they are asked about crosses into Python and back. With
+    cheap learners that takes about as long as a loop in Python. Where one coded ``Inquiry`` serves all parts,
+    ``CodedWhole`` makes three to five times as many rounds as such a loop; a sustained run belongs in Elisa
+    (``InquiredWholes``) or C (``elisa_agent_wholes_weigh`` and its kin).
+    """
 
     def __init__(self, parts: Callable[[Any], Parts], learners: Mapping[Hashable, Learner], together: int = 1) -> None:
         """``together`` is how many readings at once may mark a part as showing what no good part has."""
@@ -46,8 +55,8 @@ class Whole:
         return int(count), weight
 
     def choose(self, pairs: Sequence[tuple[Any, Hashable]], guesses: Random) -> int:
-        """The place of a pair that least is held against, one of those held level at random."""
-        return guesses.choice(native.required("wholes").least(self._held, tuple(map(tuple, pairs)), []))
+        """The place of a pair whose whole the least speaks against, one of those held level at random."""
+        return guesses.choice(_places("least", self._held, tuple(map(tuple, pairs)), []))
 
     def correct(self, proposed: Any, right: Any, action: Hashable) -> None:
         """Record a takeover: every part of ``right`` is good, and of the parts ``proposed`` has otherwise, the
@@ -67,7 +76,60 @@ class Whole:
         part any other whole has otherwise is bad. Only what the votes do not already give is recorded. A
         part that only one of the two has is not judged.
         """
-        native.required("wholes").study(self._held, tuple(wholes), action, range(len(wholes))[right], [], {})
+        native.required("wholes").study(self._held, tuple(wholes), range(len(wholes))[right], action, [], {})
+
+
+def _places(function: str, *asked: Any) -> list[int]:
+    """The places of the candidates that the kernel leaves level."""
+    kernel = native.required("wholes")
+    try:
+        return getattr(kernel, function)(*asked)
+    except kernel.PartError as error:
+        raise ValueError("a choice is among candidates, each with as many numbers against it") from error
+
+
+class CodedWhole:
+    """Wholes given as rows of codes whose parts one coded learner serves, each call one step into native code.
+
+    Of a round, one choice among six wholes and one lesson, Python's share of the time was 48 % with 5 parts of
+    4 probes each, 17 % with 40 of 4 and 5.1 % with 200 of 12.
+
+    Wholes lie end to end: ``rows`` has a row of readings for each part, ``names`` a number for its name, which no
+    other part of its whole has, and ``ends`` tells after which row each whole ends."""
+
+    def __init__(self, learner: Inquiry, together: int = 1) -> None:
+        learner._expect_codes()
+        self.learner, self.together = learner, together
+
+    def _asked(self, function: str, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, *rest: Any) -> None:
+        kernel = self.learner._kernel
+        if rows.dtype != np.int64 or rows.ndim != 2 or rows.shape[1] != len(self.learner.probes):
+            raise ValueError(f"the parts are int64 rows of {len(self.learner.probes)} readings")
+        try:
+            getattr(kernel, function)(self.learner._learner, np.ascontiguousarray(names, dtype=np.int64),
+                                      np.ascontiguousarray(ends, dtype=np.int64), np.ascontiguousarray(rows).ravel(), *rest)
+        except kernel.PartError as error:
+            raise ValueError("the parts, their codes and names and the ends of the wholes do not fit") from error
+
+    def against(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, actions: Sequence[Hashable]) -> np.ndarray:
+        """For each whole the two numbers of ``Whole.against``, in a row."""
+        numbers = np.fromiter(map(self.learner._numbers.__getitem__, actions), dtype=np.int64, count=len(actions))
+        against = np.zeros((len(numbers), 2))
+        self._asked("wholes_weigh", rows, names, ends, numbers, against.ravel())
+        return against
+
+    def correct(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, action: Hashable) -> None:
+        """``Whole.correct`` of two wholes, the one proposed and the right one."""
+        self._taught("wholes_correct", rows, names, ends, self.learner._numbers[action], self.together)
+
+    def study(self, rows: np.ndarray, names: np.ndarray, ends: np.ndarray, right: int, action: Hashable) -> None:
+        self._taught("wholes_study", rows, names, ends, right, self.learner._numbers[action])
+
+    def _taught(self, function: str, *asked: Any) -> None:
+        try:
+            self._asked(function, *asked)
+        finally:
+            self.learner._ask_anew()
 
 
 class Chooser(Protocol):
@@ -88,10 +150,9 @@ class InTurn:
     def against(self, situation: Any, action: Hashable) -> tuple[float, ...]:
         """What each chooser holds against the candidate, the earlier chooser's first."""
         held: list[float] = []
-        native.required("wholes").heard(self._heard, (situation, action), held)
+        native.required("wholes").hear(self._heard, (situation, action), held)
         return tuple(held)
 
     def choose(self, pairs: Sequence[tuple[Any, Hashable]], guesses: Random) -> int:
-        """The place of a pair that the choosers leave, one of those left level at random. A later chooser is asked only
-        about the pairs that the earlier ones hold level."""
-        return guesses.choice(native.required("wholes").level(self._heard, tuple(map(tuple, pairs))))
+        """The place of a pair that the choosers hold least against, one of those held level at random."""
+        return guesses.choice(_places("least_in_turn", self._heard, tuple(map(tuple, pairs))))

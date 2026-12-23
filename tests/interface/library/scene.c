@@ -5,7 +5,7 @@
 
 #include "elisa_agent.h"
 
-enum { SHAPE = 20, AXES = 2, SIDE = 5, CELLS = SIDE * SIDE, FLOOR = 0, BLOCK = 1, MARK = 2, UNSEEN = 3, KINDS = 4, ROW = 4 + AXES };
+enum { SHAPE = 20, SMALL = 21, LARGE = 88, AXES = 2, SIDE = 5, CELLS = SIDE * SIDE, FLOOR = 0, BLOCK = 1, MARK = 2, UNSEEN = 3, KINDS = 4, ROW = 4 + AXES };
 
 #define REQUIRE(condition)                                          \
     do {                                                            \
@@ -51,6 +51,22 @@ int main(void) {
     positions[0] = positions[AXES];
     positions[1] = positions[AXES + 1];
     REQUIRE(elisa_agent_scene_read(AXES, positions, CELLS * AXES, values, CELLS, probes, ROW, codes, 1) == SHAPE);
+
+    /* Two values, one step around each: 8 offsets and 2 axes of the way to the other. Eight turns carry them over. */
+    int64_t pool[20 * ROW], turns[8 * 20], size;
+    REQUIRE(elisa_agent_scene_pool(2, 1, AXES, NULL, 0, &size, 1) == SMALL && size == 20 * ROW);
+    REQUIRE(elisa_agent_scene_pool(2, 1, AXES, pool, 20 * ROW, &size, 1) == 0);
+    REQUIRE(pool[0] == 1 && pool[4] == -1 && pool[5] == -1 && pool[16 * ROW] == 2 && pool[16 * ROW + 2] == 1);
+    REQUIRE(elisa_agent_scene_turns(AXES, pool, 20 * ROW, turns, 8 * 20, &size, 1) == 0 && size == 8 * 20);
+    for (int probe = 0; probe < 20; probe++) REQUIRE(turns[probe] == probe);
+    for (int turn = 1; turn < 8; turn++) {
+        int seen = 0;
+        for (int probe = 0; probe < 20; probe++) seen |= 1 << turns[turn * 20 + probe];
+        REQUIRE(seen == (1 << 20) - 1);
+    }
+    REQUIRE(elisa_agent_scene_turns(AXES, pool, ROW + 1, turns, 8 * 20, &size, 1) == SHAPE);
+    REQUIRE(elisa_agent_scene_turns(7, pool, 11, turns, 8 * 20, &size, 1) == LARGE);
+    REQUIRE(elisa_agent_scene_pool(2, INT64_MAX, AXES, NULL, 0, &size, 1) == LARGE);
     puts("a scene is read");
     return 0;
 }
