@@ -1,7 +1,7 @@
 """Whether a test is worth making before an answer is given (THEORY §87.6)."""
 include "./keeping.elisa.inc"
 include "../choosing/allowances.elisa.inc"
-include "../public/thinking/pricing.elisa"
+include "../public/thinking/wonders.elisa"
 
 module Testing:
     private:

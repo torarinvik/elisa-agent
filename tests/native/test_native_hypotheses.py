@@ -219,8 +219,57 @@ def test_tests_are_worth_what_the_reference_says() -> None:
             worths = [gain(rules, dict(shown), test) - (price if isinstance(price, float) else price(test)) - (0.0 if risk is None else math.prod(risk(test)))
                       for test in (asked[-1], right.hypotheses[-1].type_id)]
             assert abs(worths[0] - worths[1]) < 1e-12, seed
-        chosen += concepts[0]._asked is not None
+        chosen += concepts[0]._request is not None
     assert chosen > 200
+
+
+class Pad(dict[int, object]):
+    """What a kernel answered, as a scratchpad has it."""
+
+    read = dict.__getitem__
+
+    def drop(self, name: int) -> None:
+        self.pop(name, None)
+
+
+def wondered(module: Any, books: Any, seed: int) -> list[object]:
+    """What a concept holds at each of several steps, with hypotheses made up on the way, and all that it had kept."""
+    source, entries, log = random.Random(seed), Entries(), []  # type: ignore[var-annotated]
+    tests, answers = range(source.randint(2, 6)), "abc"[:source.randint(2, 3)]
+    truth = {test: source.choice(answers) for test in tests}
+
+    def maker(shown: Any) -> list[tuple[str, dict[int, str]]]:
+        log.append(dict(shown))
+        return [(str(source.randrange(9)), {test: truth[test] if source.random() < .6 else source.choice(answers)
+                                            for test in tests if source.random() < .95}) for _ in range(source.randint(0, 5))]
+    concept = module.Wondering(books.Hypotheses(entries), lambda memory: memory.wanted, lambda _: tests,
+                               lambda test: SimpleNamespace(type_id=test), price=.01, maker=maker if source.random() < .8 else None)
+    memory: Any = SimpleNamespace(scratch=Pad(), wanted=0)
+    for _ in range(8):
+        memory.wanted = source.choice((None, *tests)) if source.random() < .3 else memory.wanted
+        opinion = concept.think(memory)
+        held = [getattr(one, "type_id", one) for one in opinion.hypotheses or ()]
+        log.append((opinion.chances, held))
+        if held and isinstance(held[-1], int) and (came := source.random()) < .9:
+            memory.scratch[held[-1]] = None if came < .1 else source.choice(answers) if came < .3 else truth[held[-1]]
+        if held and isinstance(held[-1], int) and source.random() < .1:
+            concept.hypotheses.show(held[-1], concept.hypotheses.shown.get(held[-1], source.choice(answers)))
+    return [*log, list(concept.changed), entries.entries]
+
+
+def test_wondering_over_several_steps_is_that_of_the_reference() -> None:
+    apart = 0
+    for seed in range(1500):
+        found, right = wondered(wondering, hypotheses, seed), wondered(reference, reference, seed)
+        first = next((place for place, (one, other) in enumerate(zip(found, right, strict=False)) if one != other), None)
+        if first is None:
+            assert len(found) == len(right), seed
+            continue
+        # Equal gains, which rounding set apart in the reference, lead to another test and from there to another way.
+        (chances, held), (others, wanted) = found[first], right[first]  # type: ignore[misc]
+        assert chances == others and held[:-1] == wanted[:-1] and isinstance(held[-1], int) and isinstance(wanted[-1], int), seed
+        apart += 1
+    assert apart < 300
 
 
 def gain(rules: list[dict[int, str]], shown: dict[int, str], test: int) -> float:

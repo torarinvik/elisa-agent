@@ -9,10 +9,12 @@ for are the host's.
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable
+from functools import partial
 
+from nca import native
 from nca.abi import Request
-from nca.exploring.hypotheses import Changed, Hypotheses, Maker
-from nca.exploring.worth import Weighing
+from nca.exploring.hypotheses import _UNPAIRED, Hypotheses, Maker
+from nca.exploring.worth import UNSOUND, Weighing
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion
 
@@ -34,37 +36,38 @@ class Wondering:
                  risk: Callable[[Hashable], tuple[float, float]] | None = None, maker: Maker | None = None,
                  cost: float = 0.0) -> None:
         self.hypotheses, self.question, self.tests, self.asking = hypotheses, question, tests, asking
-        self.price, self.weighing, self.risk, self.maker, self.cost = price, weighing, risk, maker, cost
-        self.changed: list[Hashable] = []
-        self._asked: tuple[Hashable, Request] | None = None
+        self.price, self.risk, self.maker, self.cost = price, risk, maker, cost
+        self._kernel = native.required("hypotheses")
+        self._state = self._kernel.open_wondering(weighing.opportunities, weighing.risk_limit)
+        self._request: Request | None = None
+
+    @property
+    def changed(self) -> list[Hashable]:
+        """The tests that showed another outcome than was kept for them."""
+        return list(map(self.hypotheses._tests.__getitem__, self._kernel.changed_tests(self._state)))
+
+    def _came(self, memory: WorkingMemory) -> tuple[Hashable, ...] | None:
+        """What the memory has of the test asked for: nothing at all, an answer without an outcome, or the outcome."""
+        assert self._request is not None
+        if self._request.type_id not in memory.scratch:
+            return None
+        outcome = memory.scratch.read(self._request.type_id)
+        memory.scratch.drop(self._request.type_id)
+        return () if outcome is None or not isinstance(outcome, Hashable) else (outcome,)
 
     def think(self, memory: WorkingMemory) -> Opinion:
         """The outcomes of the test in question with their chances, and an asking where a test is worth more."""
-        if self._asked is not None and self._asked[1].type_id in memory.scratch:
-            test, request = self._asked
-            outcome = memory.scratch.read(request.type_id)
-            memory.scratch.drop(request.type_id)
-            if outcome is None or not isinstance(outcome, Hashable):
-                self.hypotheses.refuse(test)
-            else:
-                try:
-                    self.hypotheses.show(test, outcome)
-                except Changed:
-                    self.changed.append(test)
-                    self.hypotheses.refuse(test)
-        self._asked = None
-        wanted = self.question(memory)
-        if wanted is None:
+        hypotheses: list[object] = []
+        # In the order in which the kernel reads it (`WonderingHeld`).
+        host = (self.hypotheses._caller, memory, self.question, self.tests, ([], self.price, self.risk, _UNPAIRED), self.maker,
+                partial(self._came, memory), [])
+        try:
+            chances = self._kernel.wonder_on(self.hypotheses._book, self._state, host, hypotheses)
+        except self._kernel.ThinkingError as error:
+            raise ValueError("; ".join(UNSOUND.values())) from error
+        if not hypotheses:
             return Opinion()
-        if self.hypotheses.showed(wanted):
-            return Opinion([1.0], [self.hypotheses.shown[wanted]])
-        if self.maker is not None and not self.hypotheses.open():
-            self.hypotheses.wonder(self.maker)
-        foretold = self.hypotheses.foretold(wanted)
-        if not foretold:
-            return Opinion()
-        found = self.hypotheses.worth_making(wanted, self.tests(memory), max(foretold.values()), self.weighing, price=self.price, risk=self.risk)
-        if found is None:
-            return Opinion(list(foretold.values()), list(foretold))
-        self._asked = found[0], self.asking(found[0])
-        return Opinion([*foretold.values(), 1.0], [*foretold, self._asked[1]])
+        if self._kernel.is_asking(self._state):
+            self._request = self.asking(hypotheses.pop())  # type: ignore[arg-type]
+            hypotheses.append(self._request)
+        return Opinion(list(chances), hypotheses)

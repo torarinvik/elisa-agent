@@ -1,5 +1,5 @@
 """Keeping hypotheses and weighing tests of them (THEORY §87.4 to §87.6), for a Python caller."""
-include "./hypotheses/python_hypotheses.elisa.inc"
+include "./hypotheses/python_wondering.elisa.inc"
 
 def next_test(book: HypothesisBook&, caller: py::Object, tests: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
     numbers: darray[i64] = try PythonHypotheses::numbers(caller, KeepingHeld.Tests, tests)
@@ -44,3 +44,8 @@ export pymodule hypotheses:
     fn next_test
     fn gains
     fn choose_test
+    class WonderingHandle = WonderingHandle
+    fn open_wondering = PythonWondering::opened
+    fn wonder_on = PythonWondering::think
+    fn is_asking = PythonWondering::asks
+    fn changed_tests = PythonWondering::changed

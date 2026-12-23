@@ -1,0 +1,50 @@
+"""
+What a concept that wonders (`wondering.elisa`) asks of the program (THEORY §87.6): which test is in question, what tests showed,
+which could be made, what they cost and risk, and rules to go by.
+"""
+include "./steps.elisa"
+include "./pricing.elisa"
+
+# What came of a test that was asked for.
+enum TestAnswer:
+    # It was not made.
+    Unmade
+    # It was made and showed nothing. It is not asked for again.
+    Nothing
+    Showed(outcome: i64)
+
+# A rule, with the outcome that it foretells for each of its tests.
+struct ProposedRule:
+    tests: darray[i64]
+    outcomes: darray[i64]
+
+effect Wonders:
+    # What came of the test that was asked for last.
+    def answer(test: i64) -> TestAnswer error[ThinkingError]
+    # The test whose outcome is wanted, or null where there is none.
+    def wanted() -> i64? error[ThinkingError]
+    # The tests that could be made now.
+    def tests() -> darray[i64] error[ThinkingError]
+    # Rules to go by from now on, given what tests showed. Asked for where no rule is open. Those that what was shown denies
+    # are left out.
+    def proposals(tests: view[i64], outcomes: view[i64]) -> darray[ProposedRule] error[ThinkingError]
+    # What a test showed that was not shown before, before it is taken in. A program that keeps things as they come does it here.
+    def keep(test: i64, outcome: i64) -> void error[ThinkingError]
+    # The rule at a place among the proposals, before it is taken in. False leaves it out.
+    def accept(place: usize) -> bool error[ThinkingError]
+
+struct WonderingRule:
+    # What it costs to ask the concept.
+    cost: f64 = 0.0
+    # How many opportunities to come knowledge is counted over, and the chance of harm above which no test is made.
+    opportunities: f64 = 1.0
+    risk_limit: f64 = 1.0
+
+# How far a concept has come, besides its hypotheses.
+struct WonderingState:
+    rule: WonderingRule
+    # The test asked for at the last step.
+    asked: mutable i64?
+    # The tests that showed another outcome than was kept for them, and those that are not asked for again.
+    changed: mutable darray[i64]
+    refused: mutable darray[i64]
