@@ -542,11 +542,11 @@ passes on only what it declares: `KernelError.Exceeds` names one that has a slot
 effect that it does not declare, that other one and the effect
 ([`runtime/plan_grants.elisa.inc`](src/nca/native/runtime/plan_grants.elisa.inc)). Such a plan is refused before anyone is
 asked, while the Python kernel refuses an expert when its turn comes. An expert that is part of the program is told what it may do
-each time it is asked. The stores of steps, records and working memories in
+each time it is asked. The stores of steps, records, working memories, blocks, parts and keys in
 [`public/channel_store.elisa`](src/nca/native/public/channel_store.elisa) and `public/memory` ask the effect `StoreAccess`
 ([`public/memory/store_access.elisa`](src/nca/native/public/memory/store_access.elisa)) before they read or write, so that such
 an expert reaches only what it declares and the run grants, and the program itself says that it is `Unrestricted`
-(`tests/native/stores/guarded.elisa`). A run that stops raises why;
+(`tests/native/stores/guarded.elisa` and `guarded_folders.elisa`). A run that stops raises why;
 `Kernels::attempt` also says how many experts it had asked and what they cost. `Kernels::steps` shows a plan, and
 `Kernels::missing` says which single experts a goal without a plan lacks (§20.9). A library whose expert asks others in its course
 is installed with the types of its questions, and may ask nothing else. Who answers is settled when a plan is found, so the

@@ -13,6 +13,9 @@ expert reads it. A library may hold any number of blocks, of which at most `room
 `PartStore` has parts that change, such as an expert with the state of its teaching: `put` writes one, whole or not at all.
 What a call wrote is on the disk when it returns, and what a killed program left half done is not seen again. Several programs
 may use a folder at once.
+
+An expert needs the effects that a library or a store was opened with to read it and to write it (`store_access.elisa`), and both
+to open one. Asking which blocks there are, which of them are in memory and who reads them needs none.
 """
 include "./block_errors.elisa"
 include "../internal/blocks.elisa"
@@ -24,30 +27,40 @@ struct BlockLibrary:
     shelf: mutable Shelf @memory
     # The bytes of the blocks in memory, by the numbers of their names.
     held: mutable ResultShelf @memory
+    # The effects of reading and of writing the folder, or empty names.
+    reads: darray[u8] @memory
+    writes: darray[u8] @memory
 
 struct PartStore:
     memory: owned region
     shelf: mutable Shelf @memory
     held: mutable ResultShelf @memory
+    # The effects of reading and of writing the folder, or empty names.
+    reads: darray[u8] @memory
+    writes: darray[u8] @memory
 
 module BlockLibraries:
     public:
         # The library in a folder, which is made where there is none.
-        def opened(folder: view[u8], room: i64) -> BlockLibrary error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def opened(folder: view[u8], room: i64, effects: StoreEffects = StoreEffects{}) -> BlockLibrary error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
             requires room > 0
+            try HeldFiles::may(folder.sview(), effects.writes[:])
+            try HeldFiles::may(folder.sview(), effects.reads[:])
             try HeldFiles::folder(folder)
-            library: mutable BlockLibrary = unread(folder, room)
+            library: mutable BlockLibrary = unread(folder, room, effects)
             _ = |library|
                 try (refresh(&library) can Global{Read,Write})
             move library
 
         # Takes in what other programs did to the library. Each call that writes does so by itself, and `block` where it does
         # not know the name.
-        def refresh(library: mutable BlockLibrary&) -> void error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def refresh(library: mutable BlockLibrary&) -> void error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            try HeldFiles::may(library.shelf.folder[:].sview(), library.reads[:])
             try (Shelves::refreshed(&library.shelf) can Global{Read,Write})
 
         # Adds a block at a name that has none.
-        def add(library: mutable BlockLibrary&, name: sview, bytes: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def add(library: mutable BlockLibrary&, name: sview, bytes: view[u8]) -> void error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            try HeldFiles::may(library.shelf.folder[:].sview(), library.writes[:])
             raise ShelfError.Known if has(library, name)
             try HeldFiles::written(&library.shelf, name, bytes)
             _ = try (Shelves::added(&library.shelf, name[:]) can Global{Read,Write})
@@ -57,12 +70,14 @@ module BlockLibraries:
 
         # The bytes of a block, read from its file if they are not in memory. They stand until the library is next asked for a
         # block or loses one.
-        def block[@storage](library: mutable BlockLibrary& @storage, name: sview) -> view[u8] @storage error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def block[@storage](library: mutable BlockLibrary& @storage, name: sview) -> view[u8] @storage error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            try HeldFiles::may(library.shelf.folder[:].sview(), library.reads[:])
             number: i64 = try (HeldFiles::loaded(&library.shelf, &library.held, name) can Global{Read,Write})
             ResultShelves::bytes(&library.held, number)
 
         # Records which blocks an expert reads. That is set once.
-        def register(library: mutable BlockLibrary&, expert: sview, reads: view[sview]) -> void error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def register(library: mutable BlockLibrary&, expert: sview, reads: view[sview]) -> void error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            try HeldFiles::may(library.shelf.folder[:].sview(), library.writes[:])
             texts, ends =
                 for name in reads |texts: mutable darray[u8] = [], ends: mutable darray[i64] = []| -> (texts, ends):
                     texts.extend(name[:])
@@ -70,11 +85,13 @@ module BlockLibraries:
             try (Shelves::registered(&library.shelf, expert[:], texts[:], ends[:]) can Global{Read,Write})
 
         # Drops an expert's record, so that the blocks that only it read may be taken away.
-        def forget(library: mutable BlockLibrary&, expert: sview) -> void error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def forget(library: mutable BlockLibrary&, expert: sview) -> void error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            try HeldFiles::may(library.shelf.folder[:].sview(), library.writes[:])
             try (Shelves::forgotten(&library.shelf, expert[:]) can Global{Read,Write})
 
         # Takes a block away that no expert reads.
-        def remove(library: mutable BlockLibrary&, name: sview) -> void error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def remove(library: mutable BlockLibrary&, name: sview) -> void error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            try HeldFiles::may(library.shelf.folder[:].sview(), library.writes[:])
             number: i64 = try (Shelves::removed(&library.shelf, name[:]) can Global{Read,Write})
             HeldFiles::let_go(&library.held, number)
 
@@ -103,32 +120,37 @@ module BlockLibraries:
             library.shelf.loads
 
     private:
-        def unread(folder: view[u8], room: i64) -> BlockLibrary can[Abort.Panic, Memory.Allocate]:
+        def unread(folder: view[u8], room: i64, effects: StoreEffects) -> BlockLibrary can[Abort.Panic, Memory.Allocate]:
             region memory(4096)
-            BlockLibrary{memory: move memory, shelf: Shelves::empty(folder, ".block", room, true), held: ResultShelves::empty()}
+            BlockLibrary{memory: move memory, shelf: Shelves::empty(folder, ".block", room, true), held: ResultShelves::empty(), reads: effects.reads[:].clone(), writes: effects.writes[:].clone()}
 
 module PartStores:
     public:
         # The parts in a folder, which is made where there is none.
-        def opened(folder: view[u8], room: i64) -> PartStore error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+        def opened(folder: view[u8], room: i64, effects: StoreEffects = StoreEffects{}) -> PartStore error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
             requires room > 0
+            try HeldFiles::may(folder.sview(), effects.writes[:])
+            try HeldFiles::may(folder.sview(), effects.reads[:])
             try HeldFiles::folder(folder)
             region memory(4096)
-            PartStore{memory: move memory, shelf: Shelves::empty(folder, ".part", room, false), held: ResultShelves::empty()}
+            PartStore{memory: move memory, shelf: Shelves::empty(folder, ".part", room, false), held: ResultShelves::empty(), reads: effects.reads[:].clone(), writes: effects.writes[:].clone()}
 
         # Writes a part in place of any earlier one of its name, and keeps it in memory.
-        def put(store: mutable PartStore&, name: sview, bytes: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+        def put(store: mutable PartStore&, name: sview, bytes: view[u8]) -> void error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            try HeldFiles::may(store.shelf.folder[:].sview(), store.writes[:])
             try HeldFiles::written(&store.shelf, name, bytes)
             try Shelves::placed(&store.shelf, name[:])
             number: i64 = Shelves::kept(&store.shelf, name[:]).number
             HeldFiles::hold(&store.shelf, &store.held, number, bytes)
 
-        def has(store: PartStore&, name: sview) -> bool can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO]:
+        def has(store: PartStore&, name: sview) -> bool error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO]:
+            try HeldFiles::may(store.shelf.folder[:].sview(), store.reads[:])
             Shelves::number(&store.shelf, name[:]) >= 0 or Shelves::stands(&store.shelf, name[:])
 
         # The bytes of a part, read from its file if they are not in memory. They stand until the store is next asked for a
         # part or given one.
-        def part[@storage](store: mutable PartStore& @storage, name: sview) -> view[u8] @storage error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def part[@storage](store: mutable PartStore& @storage, name: sview) -> view[u8] @storage error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            try HeldFiles::may(store.shelf.folder[:].sview(), store.reads[:])
             number: i64 = try (HeldFiles::loaded(&store.shelf, &store.held, name) can Global{Read,Write})
             ResultShelves::bytes(&store.held, number)
 
@@ -145,6 +167,11 @@ Not an interface: the files that libraries and stores share.
 """
 module HeldFiles:
     public:
+        # Refuses whoever works now if they may not have this effect.
+        def may(folder: sview, effect: view[u8]) -> void error[ShelfError] can[StoreAccess]:
+            if StoreAccesses::refused(effect) is expert:
+                raise ShelfError.Denied(RefusedAccess{store: folder, channel: "", effect: effect.sview(), expert: expert})
+
         def folder(path: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
             try HomeFiles::folder(HomeFiles::ended(path)[:], HomeFiles::Shared) else raise ShelfError.File
 

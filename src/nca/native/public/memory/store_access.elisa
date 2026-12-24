@@ -1,8 +1,9 @@
 """
-Who may read and write the stores of a program: its records, its working memory with the channels in it, and its stores of steps.
-Every function of `RecordStores`, `WorkingMemories`, `ValueChannels`, `KernelChannels` and `ChannelStores` that does so asks
-`StoreAccess` before it touches anything, so that the compiler refuses one that is used without saying on whose behalf. A program
-that works with a store itself says
+Who may read and write the stores of a program: its records (`RecordStores`), its working memory with the channels in it
+(`WorkingMemories`, `ValueChannels`, `KernelChannels`), its stores of steps (`ChannelStores`), and its folders of blocks, parts and
+keys (`BlockLibraries`, `PartStores`, `KeyIndexes`, `JoinedExperts`). Every function of these that does so asks `StoreAccess` before
+it touches anything, so that the compiler refuses one that is used without saying on whose behalf. A program that works with a
+store itself says
 
     can StoreAccess with StoreAccesses::Unrestricted():
         ...
@@ -17,7 +18,8 @@ A store has names for the effects of reading and of writing it, which the progra
 only if it declares the first and the run grants it, also where the run grants everything. A store without names is open to the
 program alone. What is refused raises `Denied` with the store, the effect and the expert.
 
-This covers what goes through these stores. An expert that opens a file by the standard library, or that says `Unrestricted`, isn't
+This covers what goes through these stores. What a program keeps of its own work, such as an `AttemptHistory` or its packages, has no
+effect: experts are not given it. An expert that opens a file by the standard library, or that says `Unrestricted`, isn't
 stopped by it. The compiler still shows the first: no function reads or writes a file whose `can` has no `Blocking.IO`. Code in
 a library that is loaded can do whatever the process can, so that one that is not trusted belongs in a process of its own.
 """

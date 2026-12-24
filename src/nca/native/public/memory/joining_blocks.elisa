@@ -90,7 +90,8 @@ module JoinedExperts:
     public:
         # The blocks worth trying for a key: the `near` nearest it that the library has, and then the `read` that the most
         # experts read, each once.
-        def shortlist(library: BlockLibrary&, index: KeyIndex&, key: view[f32], near: usize, read: usize) -> darray[darray[u8]] error[KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+        def shortlist(library: BlockLibrary&, index: KeyIndex&, key: view[f32], near: usize, read: usize) -> darray[darray[u8]] error[KeyFileError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            try KeyIndexes::may(index.folder[:].sview(), index.reads[:])
             numbers: darray[i64] = try Shortlists::tried(&library.shelf, &index.columns, key, near, read)
             HeldFiles::named(&library.shelf, numbers)
 
@@ -114,7 +115,7 @@ module JoinedExperts:
 
         # Teaches an expert as `best` does with the blocks offered that the library has, and admits it. The library is in use
         # until then: a teaching that asks it for blocks needs `known`, `best` and `admit` one after another.
-        def join(library: mutable BlockLibrary&, expert: sview, offered: view[darray[u8]], most: usize) -> JoinedExpert error[ShelfError, JoiningError] can[BlockTeaching, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def join(library: mutable BlockLibrary&, expert: sview, offered: view[darray[u8]], most: usize) -> JoinedExpert error[ShelfError, JoiningError] can[StoreAccess, BlockTeaching, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
             raise ShelfError.Known if BlockLibraries::has(library, expert)
             kept: KeptReading =
                 candidates: darray[darray[u8]] = known(library, offered)
@@ -126,7 +127,7 @@ module JoinedExperts:
             [name for name in once(names) if BlockLibraries::has(library, name[:].sview())]
 
         # Adds the block of a reading that `best` kept under a new expert's name, and records what the expert reads.
-        def admit(library: mutable BlockLibrary&, expert: sview, kept: KeptReading) -> JoinedExpert error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+        def admit(library: mutable BlockLibrary&, expert: sview, kept: KeptReading) -> JoinedExpert error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
             try (BlockLibraries::add(library, expert, kept.block[:]) can Global{Read,Write})
             reads: darray[darray[u8]] = with_name(kept.reads.clone(), expert)
             _ = |library|

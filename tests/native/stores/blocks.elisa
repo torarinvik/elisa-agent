@@ -31,24 +31,25 @@ def reason(result: ShelfError) -> i32:
         ShelfError.Damaged: 4
         ShelfError.File: 5
         ShelfError.Name: 6
+        ShelfError.Denied(_): 7
 
-def added(library: mutable BlockLibrary&, name: sview, bytes: sview) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+def added(library: mutable BlockLibrary&, name: sview, bytes: sview) -> i32 can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     catch (BlockLibraries::add(library, name, bytes[:]) can Global{Read,Write}):
         _: 0
         error refusal: reason(refusal)
 
-def removed(library: mutable BlockLibrary&, name: sview) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+def removed(library: mutable BlockLibrary&, name: sview) -> i32 can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     catch (BlockLibraries::remove(library, name) can Global{Read,Write}):
         _: 0
         error refusal: reason(refusal)
 
-def asked(library: mutable BlockLibrary&, name: sview, expected: sview) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+def asked(library: mutable BlockLibrary&, name: sview, expected: sview) -> i32 can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     catch (BlockLibraries::block(library, name) can Global{Read,Write}):
         bytes: 0 if same(bytes, expected) else 9
         error refusal: reason(refusal)
 
 # Three blocks, of which two are held at once.
-def keeps_blocks(folder: view[u8]) -> bool error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+def keeps_blocks(folder: view[u8]) -> bool error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     can Global{Read,Write}:
         library: mutable BlockLibrary = try (BlockLibraries::opened(folder, 2))
         put: bool = added(&library, "a", "first") == 0 and added(&library, "b", "") == 0 and added(&library, "c", "third") == 0 and added(&library, "a", "other") == 1
@@ -56,7 +57,7 @@ def keeps_blocks(folder: view[u8]) -> bool error[ShelfError] can[Abort.Panic, Me
         return put and read and are(BlockLibraries::in_memory(&library), "a,c,") and BlockLibraries::loads(&library) == 3 and asked(&library, "a", "first") == 0 and BlockLibraries::loads(&library) == 3 and are(BlockLibraries::names(&library), "a,b,c,")
 
 # Another opening knows them, and who reads what decides what may go.
-def keeps_readings(folder: view[u8]) -> bool error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+def keeps_readings(folder: view[u8]) -> bool error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     can Global{Read,Write}:
         library: mutable BlockLibrary = try (BlockLibraries::opened(folder, 2))
         both: sview[2] = ["c", "a"]
@@ -69,29 +70,29 @@ def keeps_readings(folder: view[u8]) -> bool error[ShelfError] can[Abort.Panic, 
         return known and held and removed(&library, "a") == 0 and are(BlockLibraries::in_memory(&library), "") and added(&library, "a", "again") == 0 and asked(&library, "a", "again") == 0 and are(BlockLibraries::names(&library), "c,a,")
 
 # Two openings of one folder: what one does the other sees.
-def shares(folder: view[u8]) -> bool error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+def shares(folder: view[u8]) -> bool error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     can Global{Read,Write}:
         one: mutable BlockLibrary = try (BlockLibraries::opened(folder, 4))
         two: mutable BlockLibrary = try (BlockLibraries::opened(folder, 4))
         before: bool = asked(&two, "a", "again") == 0 and removed(&one, "a") == 0 and added(&one, "a", "newer") == 0 and added(&one, "e", "fifth") == 0 and asked(&two, "e", "fifth") == 0
         return before and asked(&two, "a", "newer") == 0 and added(&two, "e", "sixth") == 1
 
-def part_is(store: mutable PartStore&, name: sview, expected: sview) -> bool can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+def part_is(store: mutable PartStore&, name: sview, expected: sview) -> bool can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     catch (PartStores::part(store, name) can Global{Read,Write}):
         bytes: same(bytes, expected)
         error _: false
 
-def keeps_parts(folder: view[u8]) -> bool error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+def keeps_parts(folder: view[u8]) -> bool error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     can Global{Read,Write}:
         store: mutable PartStore = try PartStores::opened(folder, 1)
         try PartStores::put(&store, "x", "early"[:])
         try PartStores::put(&store, "x", "later"[:])
         try PartStores::put(&store, "y", "beside"[:])
-        held: bool = are(PartStores::in_memory(&store), "y,") and PartStores::has(&store, "x") and not PartStores::has(&store, "z")
+        held: bool = are(PartStores::in_memory(&store), "y,") and (try PartStores::has(&store, "x")) and not (try PartStores::has(&store, "z"))
         again: mutable PartStore = try PartStores::opened(folder, 1)
         return held and part_is(&store, "x", "later") and part_is(&store, "y", "beside") and part_is(&again, "x", "later") and not part_is(&again, "z", "") and PartStores::loads(&again) == 1
 
-def checked(folder: sview) -> i32 error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+def checked(folder: sview) -> i32 error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     blocks: darray[u8] = under(folder, "/deep/blocks")
     if not (try (keeps_blocks(blocks[:]) can Global{Read,Write})):
         1
@@ -105,6 +106,7 @@ def checked(folder: sview) -> i32 error[ShelfError] can[Abort.Panic, Memory{Allo
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     return 20 if argc != 2
     folder: sview = argv.cast[mutable cstr&&][1].cast[cstr][:]
-    catch (checked(folder) can Global{Read,Write}):
-        status: status
-        error refusal: 10 + reason(refusal)
+    can StoreAccess with StoreAccesses::Unrestricted():
+        catch (checked(folder) can Global{Read,Write}):
+            status: status
+            error refusal: 10 + reason(refusal)

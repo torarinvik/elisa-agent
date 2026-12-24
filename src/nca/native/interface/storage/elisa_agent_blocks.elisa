@@ -51,6 +51,8 @@ module HostShelves:
                 ShelfError.Damaged: 167
                 ShelfError.File: 4
                 ShelfError.Name: 168
+                # Only a program that has experts of its own hears this.
+                ShelfError.Denied(_): 160
 
         def told(asked: Asked, let_go: view[i64], output: mutable view[i64], gone: mutable view[i64]) -> i32 can[Abort.Panic]:
             requires output.len == 3 and gone.len >= let_go.len
@@ -173,6 +175,7 @@ module HostKeyFiles:
                 KeyFileError.Width: Shape
                 KeyFileError.File: 4
                 KeyFileError.Name: 167
+                KeyFileError.Denied(_): 160
 
         def joined(folder: cstr, name: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             path: mutable darray[u8] = folder[0:folder.len].clone()
