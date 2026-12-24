@@ -83,21 +83,16 @@ class _Policy:
         budget_bytes = tuple(budgets)
         if any(type(budget) is not int or budget < 0 for budget in budget_bytes):
             raise ValueError("budgets must be nonnegative integer byte counts")
-        order = sorted(range(len(budget_bytes)), key=budget_bytes.__getitem__)
-        self._positions = tuple(sorted(range(len(order)), key=order.__getitem__))
-        self.budgets = array("q", (budget_bytes[index] for index in order))
+        self.budgets = array("q", budget_bytes)
 
     def replay(self, entry: Callable[..., int], *buffers: array[int] | memoryview) -> ResidencyReport:
         misses = array("q", [0]) * len(self.budgets)
         reads = entry(*buffers, self.budgets, misses, self._entries)
-        return self.report(reads, misses)
+        return ResidencyReport(reads, tuple(misses))
 
     def replay_codes(self, kernel: ModuleType, sizes: array[int], trace: array[int] | memoryview) -> ResidencyReport:
         entry = kernel.replay_compact if _compact_trace(trace) else kernel.replay
         return self.replay(entry, sizes, trace)
-
-    def report(self, reads: int, misses: array[int]) -> ResidencyReport:
-        return ResidencyReport(reads, tuple(misses[index] for index in self._positions))
 
 
 def replay_reads(points: array[int] | memoryview, rows: array[int] | memoryview,

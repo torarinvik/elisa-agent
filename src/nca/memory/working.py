@@ -558,7 +558,7 @@ class WorkingMemory:
         policy = _Policy(len(points) // 2, budgets, None)
         misses = array("q", [0]) * len(policy.budgets)
         result = self._batch(_NATIVE.read_and_replay_into, points, rows, payload, resident_entries, policy.budgets, misses)
-        return result, policy.report(result["rows"], misses)
+        return result, ResidencyReport(result["rows"], tuple(misses))
 
     def _check_batch(self, resident_entries: int) -> None:
         if self.store is None or not self._codecs:
