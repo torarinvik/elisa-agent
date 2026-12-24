@@ -878,14 +878,15 @@ are internal: they move and change without notice, and no package includes them.
   `step_choosers.elisa`, the likeliest first for its cost, those that others lead to among them, and at times one
   out of its turn.
   [`public/thinking`](src/nca/native/public/thinking) has the frame that asks concepts in turn until an answer is put
-  out (`steps.elisa`), and a concept that asks for tests of its hypotheses where they are worth it (`wondering.elisa`,
-  which asks the program through the effects of `wonders.elisa` and `pricing.elisa`). `kernel_askings.elisa` has a
-  `Kernel` serve the askings of a step within what is left of its budget.
+  out (`steps.elisa`), a concept that asks for tests of its hypotheses where they are worth it (`wondering.elisa`,
+  which asks the program through the effects of `wonders.elisa` and `pricing.elisa`), and one that learns from where its
+  askings led when to ask while unsure of the answers (`unsure.elisa`, with the effect of `inquiries.elisa`).
+  `kernel_askings.elisa` has a `Kernel` serve the askings of a step within what is left of its budget.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
 one. What several public modules need stands in files of the folder `public/internal`, the only
-one in `public` that is no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
+one in `public` that is no interface, and its own folders: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
 does not yet hide what a module includes in its private part, so a program's own names can still collide with
 internal ones.
 

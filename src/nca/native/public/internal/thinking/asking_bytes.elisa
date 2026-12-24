@@ -1,0 +1,139 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+The books of an asker as bytes, each written after the others and read back from its place. What is read back goes on as the
+book that was written would. A book whose parts do not belong together is refused as damaged.
+"""
+include "../keeping.elisa"
+
+module AskingBytes:
+    private:
+        # The records of an asking's use: what is whole in it, and what has a fraction.
+        const Whole: usize = 2
+        const Shares: usize = 3
+
+        def with_way(output: darray[u8], book: AskingBook&, way: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            led: darray[u8] =
+                head: i64[3] = [book.options[book.ways[2 * way]], AskingBooks::asking_of(book, book.ways[2 * way]), book.ways[2 * way + 1]]
+                LearnerBytes::with_numbers(output, head[:])
+            cells: usize = book.bands * book.bands
+            KeptNumbers::written(led, book.counts[way * cells:(way + 1) * cells])
+
+        def restored_way(book: mutable AskingBook&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            head: darray[i64] = try LearnerBytes::numbers_at(image, place)
+            counts: darray[f64] = try KeptNumbers::at(image, place)
+            raise SavedLearnerError.Damaged if head.count != 3
+            catch AskingBooks::restore(book, head[0], head[1], head[2], counts[:]):
+                _: return
+                error _: raise SavedLearnerError.Damaged
+
+        def restored_answers(book: mutable AskingBook&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            at: i64 = try LearnerBytes::number_at(image, place)
+            paid: darray[f64] = try KeptNumbers::at(image, place)
+            catch AskingBooks::restore_answers(book, at, paid[:]):
+                _: return
+                error _: raise SavedLearnerError.Damaged
+
+        # Whether the names kept, their words and the weights belong together.
+        def joined(book: TrustBook&) -> bool can[Abort.Panic]:
+            names: usize = book.named.count
+            return false if book.ends.count != names or book.words.count != book.entries.count * book.answers or book.weights.count > book.sources.count
+            return false if (any column in book.entries where column < 0 or column >= book.sources.count.i64()) or (any name in book.named where name < 0)
+            return false if any at in 0..<names where book.ends[at] < (book.ends[at - 1] if at > 0 else 0) or (book.answers > 0 and book.named[at] >= book.answers.i64())
+            book.fitted >= 0 and book.fitted <= names.i64() and (book.ends[names - 1] if names > 0 else 0) == book.entries.count.i64()
+
+        def with_columns(book: mutable TrustBook&) -> bool can[Memory.Allocate, Abort.Panic]:
+            sources: darray[i64] = book.sources.clone()
+            for at, source in sources.enumerate() |book| -> true:
+                return false if source < 0
+                for _ in book.columns.count.i64()..<(source + 1) |book|:
+                    book.columns.push(-1)
+                return false if book.columns[source] >= 0
+                book.columns[source] <- at.i64()
+
+    public:
+        def with_record(output: darray[u8], book: AskingBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            led: darray[u8] =
+                ways: usize = book.ways.count / 2
+                head: i64[3] = [ways.i64(), book.judged.count.i64(), book.noted]
+                for way in 0..<ways |written: darray[u8] = LearnerBytes::with_numbers(output, head[:])| -> written:
+                    written <- with_way(written, book, way)
+            for place in book.judged |written: darray[u8] = led| -> written:
+                first: usize = 2 * place.usize() * book.bands
+                written <- KeptNumbers::written(LearnerBytes::with_number(written, place), book.answers[first:first + 2 * book.bands])
+
+        # Restores a record into an empty book.
+        def restore_record(book: mutable AskingBook&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            head: darray[i64] = try LearnerBytes::numbers_at(image, place)
+            raise SavedLearnerError.Damaged if head.count != 3 or head[0] < 0 or head[1] < 0 or head[2] < 0
+            for _ in 0..<head[0] |book, place|:
+                try restored_way(book, image, place)
+            for _ in 0..<head[1] |book, place|:
+                try restored_answers(book, image, place)
+            raise SavedLearnerError.Damaged if book.ways.count.i64() != 2 * head[0] or book.judged.count.i64() != head[1]
+            book.noted <- head[2]
+
+        def with_uses(output: darray[u8], learning: AskingLearning&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            whole: darray[i64] = [number for use in learning.uses for number in [use.tries, use.made]]
+            shares: darray[f64] = [number for use in learning.uses for number in [use.charge, use.limit, use.price]]
+            KeptNumbers::written(LearnerBytes::with_numbers(LearnerBytes::with_number(output, LearnerBytes::flag(learning.open)), whole[:]), shares[:])
+
+        def restore_uses(learning: mutable AskingLearning&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            learning.open <- (try LearnerBytes::number_at(image, place)) != 0
+            whole: darray[i64] = try LearnerBytes::numbers_at(image, place)
+            shares: darray[f64] = try KeptNumbers::at(image, place)
+            raise SavedLearnerError.Damaged if whole.count % Whole != 0 or shares.count != whole.count / Whole * Shares
+            for at in 0..<whole.count / Whole |learning|:
+                use: AskingUse = AskingUse{charge: shares[Shares * at], tries: whole[Whole * at], limit: shares[Shares * at + 1], price: shares[Shares * at + 2], made: whole[Whole * at + 1]}
+                raise SavedLearnerError.Damaged if use.tries < 0 or use.made < 0 or use.charge < 0.0 or use.charge > 1.0 or not (use.price >= 0.0) or use.limit != use.limit
+                learning.uses.push(use)
+
+        def with_sureness(output: darray[u8], book: SurenessBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            KeptNumbers::written(KeptNumbers::written(output, book.before[:]), book.after[:])
+
+        def restore_sureness(book: mutable SurenessBook&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            before: darray[f64] = try KeptNumbers::at(image, place)
+            after: darray[f64] = try KeptNumbers::at(image, place)
+            raise SavedLearnerError.Damaged if before.count != after.count
+            for at, chance in before.enumerate() |book|:
+                catch SurenessBooks::note(book, chance, after[at]):
+                    _: continue
+                    error _: raise SavedLearnerError.Damaged
+
+        def with_promise(output: darray[u8], book: PromiseBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            head: i64[2] = [book.inquiries, LearnerBytes::flag(book.open)]
+            shares: f64[3] = [book.over, book.promised, book.held]
+            KeptNumbers::written(LearnerBytes::with_numbers(output, head[:]), shares[:])
+
+        def promise_at(image: view[u8], place: mutable usize&) -> PromiseBook error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            head: darray[i64] = try LearnerBytes::numbers_at(image, place)
+            shares: darray[f64] = try KeptNumbers::at(image, place)
+            raise SavedLearnerError.Damaged if head.count != 2 or shares.count != 3 or head[0] < 0
+            PromiseBook{inquiries: head[0], over: shares[0], promised: shares[1], held: shares[2], open: head[1] != 0}
+
+        def with_trust(output: darray[u8], book: TrustBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            names: darray[u8] =
+                head: i64[8] = [LearnerBytes::flag(book.learns), LearnerBytes::flag(book.has_given), book.answers.i64(), book.fitted, book.tosses.s0.i64(), book.tosses.s1.i64(), book.tosses.s2.i64(), book.tosses.s3.i64()]
+                for table in [head[:], book.sources[:], book.entries[:], book.ends[:], book.named[:]] |written: darray[u8] = output| -> written:
+                    written <- LearnerBytes::with_numbers(written, table)
+            for table in [book.words[:], book.weights[:], book.given[:]] |written: darray[u8] = names| -> written:
+                written <- KeptNumbers::written(written, table)
+
+        # Restores what was learned into a book that was opened by the same rule.
+        def restore_trust(book: mutable TrustBook&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            _ = |book, place|
+                head: darray[i64] = try LearnerBytes::numbers_at(image, place)
+                raise SavedLearnerError.Damaged if head.count != 8 or head[2] < 0
+                book.learns <- head[0] != 0
+                book.has_given <- head[1] != 0
+                book.answers <- head[2].usize()
+                book.fitted <- head[3]
+                book.tosses <- Xoshiro256{s0: head[4].u64(), s1: head[5].u64(), s2: head[6].u64(), s3: head[7].u64()}
+            book.sources.extend((try LearnerBytes::numbers_at(image, place))[:])
+            book.entries.extend((try LearnerBytes::numbers_at(image, place))[:])
+            book.ends.extend((try LearnerBytes::numbers_at(image, place))[:])
+            book.named.extend((try LearnerBytes::numbers_at(image, place))[:])
+            book.words.extend((try KeptNumbers::at(image, place))[:])
+            book.weights.extend((try KeptNumbers::at(image, place))[:])
+            book.given.extend((try KeptNumbers::at(image, place))[:])
+            raise SavedLearnerError.Damaged if not joined(book) or not with_columns(book)

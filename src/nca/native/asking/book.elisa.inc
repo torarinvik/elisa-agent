@@ -197,6 +197,11 @@ module AskingValues:
         def middles(bands: usize) -> darray[f64] can[Memory.Allocate]:
             [(band.f64() + 0.5) / bands.f64() for band in 0..<bands]
 
+        # What a record without askings is worth.
+        def unvalued(bands: usize, pull: f64, told: f64) -> AskingWorths can[Memory.Allocate]:
+            region memory(256)
+            AskingWorths{memory: move memory, bands: bands, places: 0, options: 0, pull: pull, told: told, cells: [], listed: [], starts: [0]}
+
         def valued(book: AskingBook&, terms: AskingTerms) -> AskingWorths error[AskingError] can[Memory.Allocate, Abort.Panic]:
             raise AskingError.Setting if terms.told != terms.told
             region memory(4096)
