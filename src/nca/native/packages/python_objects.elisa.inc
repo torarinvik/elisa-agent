@@ -114,6 +114,7 @@ module ObjectStores:
                 PackageFolderError.Changed: PackageError.Changed
                 PackageFolderError.Listing: PackageError.Listing
                 PackageFolderError.Missing: PackageError.Missing
+                PackageFolderError.Library: PackageError.Library
 
         def number_of(store: ObjectStore&, reference: view[u8]) -> usize error[PackageError] can[Abort.Panic]:
             get PackageStores::find(&store.kept, reference.sview()) else raise PackageError.Missing
