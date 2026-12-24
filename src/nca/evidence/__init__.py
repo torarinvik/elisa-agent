@@ -140,8 +140,7 @@ def route_risk(plan: Plan, rate: Callable[[Module], float | None], length: int =
     ``min(1, c · rate)`` for its certificate ``c`` (``NCA.slot_risk_transfer``),
     and the risk is ``None`` where it has none, since a rate measured on
     general inputs bounds nothing on refined ones (``NCA.slot_risk_unbounded``).
-    Inside an export's own route no certificate is asked for: the rates of its
-    experts are taken to be in situ there.
+    The same holds in an export's own route, at every depth.
     """
     if type(length) is not int or not 0 <= length < 2**63:
         return None

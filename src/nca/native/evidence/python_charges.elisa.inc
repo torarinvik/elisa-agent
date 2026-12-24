@@ -47,18 +47,18 @@ module PythonCharges:
             found
 
         # The rate of each column, at most 1 where a certificate scales it. A certificate is a number that is not negative.
-        def rates_of(caller: py::Object, experts: py::Object, factors: view[f64], length: i64, rate: py::Object) -> darray[f64] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def rates_of(caller: py::Object, experts: py::Object, factors: view[f64], length: i64, rate: py::Object, shift: py::Object) -> darray[f64] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             for column, factor in factors.enumerate() |rates: mutable darray[f64] = []| -> rates:
                 _: f64 = try refused(caller) if factor < 0.0 or factor - factor != 0.0 else factor
-                found: f64 = try rate_of(caller, (try PythonCalls::listed(experts, column.i64())), length, rate)
+                found: f64 = try rate_of(caller, (try PythonCalls::listed(experts, column.i64())), length, rate, shift)
                 rates.push(found if found < 0.0 or factor == 1.0 else fmin(1.0, factor * found))
 
         # What the caller says of an expert, or `Unknown`. One with a route of its own fails at most as often as that is charged.
-        def rate_of(caller: py::Object, expert: py::Object, length: i64, rate: py::Object) -> f64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def rate_of(caller: py::Object, expert: py::Object, length: i64, rate: py::Object, shift: py::Object) -> f64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             if (try PythonRoutes::route_of(expert, caller)) is route:
                 defer block:
                     Py_DecRef(route)
-                return fmin(1.0, try charge(caller, route, length, rate, try held(caller, ChargeHeld.Everything), false))
+                return fmin(1.0, try charge(caller, route, length, rate, shift, false))
             found: f64 = get (try told(get PyObject_CallOneArg(rate, expert) else raise NumberingError.Raised)) else return StepRisks::Unknown
             return try refused(caller) if found < 0.0 or found - found != 0.0
             found
@@ -184,7 +184,7 @@ module PythonCharges:
                 Py_DecRef(experts)
             found: f64? =
                 reading: RouteReading = try read_alone(caller, route, experts, shift, true, kept)
-                rates: darray[f64] = try rates_of(caller, experts, reading.factors[:], length, rate)
+                rates: darray[f64] = try rates_of(caller, experts, reading.factors[:], length, rate, shift)
                 catch (relevant_charge(caller, &reading, rates[:], length, kept) if relevant else StepRisks::total(&reading.table, rates[:], length)):
                     found: found
                     error _: return try refused(caller)
