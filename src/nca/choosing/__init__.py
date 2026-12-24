@@ -40,6 +40,7 @@ from nca.abi import Message, Request
 from nca.choosing.native import NativeChooser as NativeChooser
 from nca.exploring.allowance import Exploring, Taken
 from nca.exploring.worth import Offer, kernel
+from nca.held import Held
 from nca.memory.working import WorkingMemory
 from nca.planner.requests import RequestTemplates
 from nca.thinking import Concept, Opinion, Thought
@@ -61,7 +62,7 @@ class Plain:
         return [1.0 / ((place + 1) * (place + 2)) for place in range(len(names))]
 
 
-class Keys:
+class Keys(Held, settled=("sharpness",)):
     """Keys for each expert, and chances by how nearly they point the way a description of the situation does.
 
     The chance of a key rises with ``sharpness`` times its cosine with the description, and an expert has the
@@ -247,6 +248,7 @@ class Choice:
 
     @property
     def explored(self) -> list[tuple[str, ...]]:
+        """The askings that were tried though another seemed better. A copy: adding to it changes nothing here."""
         return list(map(self.asked.__getitem__, self._kernel.promoted_askings(self._step)))
 
     def __iter__(self) -> Iterator[Concept]:

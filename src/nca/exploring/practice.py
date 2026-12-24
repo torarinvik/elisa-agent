@@ -13,6 +13,7 @@ from math import isfinite
 from typing import Any, Final, Protocol
 
 from nca.exploring.worth import kernel
+from nca.held import Held
 
 
 class Progress(Protocol):
@@ -25,7 +26,7 @@ class Progress(Protocol):
         """How fast a thing is moving, not negative, or nothing where it cannot yet be said."""
 
 
-class Windows:
+class Windows(Held, settled=("width",)):
     """Progress as the mean of the latest ``width`` scores less that of the ``width`` before, without sign."""
 
     def __init__(self, width: int = 8) -> None:

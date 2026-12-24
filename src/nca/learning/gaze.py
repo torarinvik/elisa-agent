@@ -42,7 +42,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from array import array
-from collections.abc import Callable, Hashable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from functools import cached_property
 from itertools import product
 from math import prod
@@ -52,6 +52,7 @@ from typing import Any
 from nca import native
 
 from .anchors import Scene
+from nca.held import Held, Reported
 
 Position = tuple[int, ...]
 Look = Callable[[Position], Hashable]
@@ -98,7 +99,7 @@ class Glimpse(ABC):
         return self.places.get(value) if self._whole is None else self._whole.where(value)
 
 
-class Gaze:
+class Gaze(Held, settled=("reach", "shape")):
     """Where to look in each frame of a scene of the given shape, and what is remembered between frames.
 
     The native library looks and remembers; values that are equal are one to it.
@@ -174,35 +175,35 @@ class Gaze:
         return _rows(self._native.gaze_rows(self._last, kind), self._values, width)
 
     @property
-    def known(self) -> dict[Hashable, Position]:
+    def known(self) -> Mapping[Hashable, Position]:
         """The least corner of each block found in the last frame."""
-        return self._rows(0, len(self.shape))
+        return Reported(self._rows(0, len(self.shape)))
 
     @property
-    def moved(self) -> dict[Hashable, Position]:
+    def moved(self) -> Mapping[Hashable, Position]:
         """How each block remembered was last displaced."""
-        return self._rows(1, len(self.shape))
+        return Reported(self._rows(1, len(self.shape)))
 
     @property
-    def strides(self) -> dict[Hashable, tuple[Position, Position]]:
+    def strides(self) -> Mapping[Hashable, tuple[Position, Position]]:
         """The first corner of each block found, and what divides its displacements since along each axis."""
         axes = len(self.shape)
-        return {value: (row[:axes], row[axes:]) for value, row in self._rows(2, 2 * axes).items()}
+        return Reported({value: (row[:axes], row[axes:]) for value, row in self._rows(2, 2 * axes).items()})
 
     @property
-    def sides(self) -> dict[Hashable, int]:
+    def sides(self) -> Mapping[Hashable, int]:
         """The side of each block that was measured."""
-        return {value: side for value, (side,) in self._rows(3, 1).items()}
+        return Reported({value: side for value, (side,) in self._rows(3, 1).items()})
 
     @property
-    def anchored(self) -> set[Hashable]:
+    def anchored(self) -> frozenset[Hashable]:
         """The values found as one block at some time."""
-        return set(self._rows(4, 0))
+        return frozenset(self._rows(4, 0))
 
     @property
-    def ignored(self) -> set[Hashable]:
+    def ignored(self) -> frozenset[Hashable]:
         """The values not looked for again: they form no single block or run further than the reach."""
-        return set(self._rows(5, 0))
+        return frozenset(self._rows(5, 0))
 
 
 class _Frame(Glimpse):

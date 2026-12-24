@@ -10,11 +10,12 @@ from nca import native
 from nca.abi import Request
 from nca.asking.readings import Promise, Reading, Sureness, Trust
 from nca.asking.record import LIMIT, OVER, Askings, Inquiry, Worth, refusing, uses_of
+from nca.held import Held, Reported
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion
 
 
-class Learning:
+class Learning(Held, settled=("charge", "every", "limit", "step", "told", "tries")):
     """A record that grows by the askings made from it (§76.14).
 
     The worth it gives is that of the record as it stands, worked out again once ``every`` further askings
@@ -54,9 +55,10 @@ class Learning:
         self._worth = self._worked()
 
     @property
-    def price(self) -> dict[Hashable, float]:
+    def price(self) -> Mapping[Hashable, float]:
         """What is added to the charge of each limited asking now."""
-        return {asking: self.kernel.asking_price(self.uses, self.askings.numbers, asking) for asking in self.limit}
+        return Reported({asking: self.kernel.asking_price(self.uses, self.askings.numbers, asking)
+                         for asking in self.limit})
 
     def _worked(self) -> Worth:
         self.read = None if self.sure is None else self.sure.reading()  # one reading for the worth and the answers
@@ -82,7 +84,7 @@ class Learning:
             return self.kernel.is_untried(self.uses, self.askings.book, self.askings.numbers, place, chance, asking)
 
 
-class Unsure:
+class Unsure(Held, settled=("promise",)):
     """Asking while unsure, as a concept (§76.13).
 
     Asked, it gives the inquiry's answers with their chances and, beside them, the open asking worth most where

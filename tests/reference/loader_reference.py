@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict
+from dataclasses import replace
 from numbers import Integral
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -114,7 +115,7 @@ class ExpertStore:
             self._resident_bytes -= self._resident[victim][1]
             del self._resident[victim]
             del self._owners[victim]
-            self.stats.evictions += 1
+            self.stats = replace(self.stats, evictions=self.stats.evictions + 1)
 
     def acquire(self, expert: LazyExpert) -> Any:
         self._check_not_loading()
@@ -142,14 +143,14 @@ class ExpertStore:
                 raise ValueError(f"loader for {key} changed its declared internal accounting")
         finally:
             self._loading = False
-        self.stats.load_seconds += time.perf_counter() - start
-        self.stats.loads += 1
-        self.stats.loaded_bytes += expert.size
-        self.stats.loaded_ids.add(expert.manifest.module_id)
+        self.stats = replace(self.stats, load_seconds=self.stats.load_seconds + time.perf_counter() - start)
+        self.stats = replace(self.stats, loads=self.stats.loads + 1)
+        self.stats = replace(self.stats, loaded_bytes=self.stats.loaded_bytes + expert.size)
+        self.stats = replace(self.stats, loaded_ids=self.stats.loaded_ids | {expert.manifest.module_id})
         self._resident[key] = (implementation, expert.size)
         self._resident_bytes += expert.size
         self._owners[key] = expert
-        self.stats.peak_bytes = max(self.stats.peak_bytes, self.resident_bytes)
+        self.stats = replace(self.stats, peak_bytes=max(self.stats.peak_bytes, self.resident_bytes))
         return implementation
 
     def _check_not_loading(self) -> None:

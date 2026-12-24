@@ -15,6 +15,7 @@ from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from nca.held import Held
 from nca.native import required
 
 
@@ -50,7 +51,7 @@ class Revision:
     after: Hashable
 
 
-class Explanations:
+class Explanations(Held, decided=("best", "drop")):
     """Named explanations and the open one, weighed by the evidence.
 
     ``open`` is the log likelihood the open explanation gives every observation, or a function giving it for
@@ -118,7 +119,7 @@ class Explanations:
 
     @property
     def revisions(self) -> list[Revision]:
-        """Every time the explanation of greatest weight changed with an observation."""
+        """Every time the explanation of greatest weight changed with an observation. A copy: adding to it changes nothing here."""
         rows = iter(self._kernel.explanation_revisions(self._weighed))
         return [Revision(at, self._names[before], self._names[after]) for at, before, after in zip(rows, rows, rows, strict=True)]
 

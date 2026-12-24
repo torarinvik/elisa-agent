@@ -16,6 +16,7 @@ from math import isfinite
 from typing import Any, Final
 
 from nca.exploring.worth import PARTS, Offer, Weighing, kernel
+from nca.held import Held, Reported
 
 Signal = Callable[[Hashable], float]
 """How strongly an action's estimate is in doubt, between nought and one, given the action's name."""
@@ -48,14 +49,14 @@ class Counts:
         return self._kernel.look_step(self._looks)
 
     @property
-    def times(self) -> dict[Hashable, int]:
+    def times(self) -> Mapping[Hashable, int]:
         """How often each action was taken."""
-        return dict(zip(self._numbers, self._kernel.look_rows(self._looks)[::2]))
+        return Reported(zip(self._numbers, self._kernel.look_rows(self._looks)[::2]))
 
     @property
-    def last(self) -> dict[Hashable, int]:
+    def last(self) -> Mapping[Hashable, int]:
         """The taking at which each action was last the one."""
-        return dict(zip(self._numbers, self._kernel.look_rows(self._looks)[1::2]))
+        return Reported(zip(self._numbers, self._kernel.look_rows(self._looks)[1::2]))
 
     def note(self, name: Hashable) -> None:
         """Count one taking of an action."""
@@ -70,7 +71,7 @@ class Counts:
         return self._kernel.stale(self._looks, self._numbers.get(name, -1), self.lasting)
 
 
-class Exploring:
+class Exploring(Held, settled=("cap", "floor", "pace", "rate"), decided=("commit", "covers", "propose")):
     """Choices by worth and bonus within an allowance.
 
     The allowance grows by ``rate`` at every choice up to ``cap``. ``signals`` are named; each starts at the
@@ -104,9 +105,9 @@ class Exploring:
         return self._kernel.allowance_state(self._kept)[1]
 
     @property
-    def trust(self) -> dict[str, float]:
+    def trust(self) -> Mapping[str, float]:
         """How far each signal is trusted."""
-        return dict(zip(self.signals, self._kernel.allowance_state(self._kept)[2:], strict=True))
+        return Reported(zip(self.signals, self._kernel.allowance_state(self._kept)[2:], strict=True))
 
     def choose(self, offers: Iterable[Offer]) -> Taken | None:
         """The permitted offer of greatest worth and bonus, the one of greater worth of those that tie, where the

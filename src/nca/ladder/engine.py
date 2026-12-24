@@ -45,6 +45,10 @@ class _Unavailable(Exception):
         self.item = item
 
 
+# What a plain rung is read with in one step, unless a caller set one of them on the rung.
+_READINGS: frozenset[str] = frozenset(("observe", "observe_ranked", "reading", "risk"))
+
+
 class _Readings:
     """What the items were last seen to be, and what their rungs make of it."""
 
@@ -61,7 +65,7 @@ class _Readings:
     def read(self, item: int, level: int, decision: Decision = None, *, charged: bool = False) -> float | None:
         """Read an item with a rung, and give the risk of a decision too if ``charged`` and the rung is a plain one."""
         rung, risk = self.ladders[item][level], None
-        if charged and type(rung) is Rung:
+        if charged and type(rung) is Rung and _READINGS.isdisjoint(vars(rung)):
             observation, numeric, risk = rung.read(self.values[item], decision, self.ranked)
             seen = observation if self.ranked else observation.logits
             risk = -1.0 if risk is None else risk

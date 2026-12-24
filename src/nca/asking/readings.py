@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Hashable, Mapping, Sequence
-from types import MappingProxyType
 from typing import Any
 
 import numpy as np
 
 from nca import native
 from nca.asking.record import refusing
+from nca.held import Held, Reported
 
 
 class Reading:
@@ -26,7 +26,7 @@ class Reading:
         return output
 
 
-class Sureness:
+class Sureness(Held, settled=("errors", "shrink"), decided=("drift", "power")):
     """How sure to be, learned from one's own askings with no word on what was right (§76.16).
 
     It keeps, for each asking served, the stated chance of the answer held before and the stated chance of
@@ -47,12 +47,12 @@ class Sureness:
 
     @property
     def before(self) -> list[float]:
-        """The chance of the answer held before each asking."""
+        """The chance of the answer held before each asking. A copy: adding to it changes nothing here."""
         return self._kernel.give_changes(self.book, False)
 
     @property
     def after(self) -> list[float]:
-        """The chance of the same answer after each asking."""
+        """The chance of the same answer after each asking. A copy: adding to it changes nothing here."""
         return self._kernel.give_changes(self.book, True)
 
     def note(self, before: float, after: float) -> None:
@@ -75,7 +75,7 @@ class Sureness:
         return Reading(self._kernel.reading_power(self.book))
 
 
-class Trust:
+class Trust(Held, settled=("believed", "coin", "every", "pull", "start"), decided=("fit",)):
     """How far each source's word is believed, learned from one source taken as naming what was right (§76.17).
 
     The chance of an answer is the pool of what the sources said of it, each at its weight: proportional to
@@ -123,7 +123,7 @@ class Trust:
         """The weight of each source the latest fit learned, or the weights given since; a source absent is at
         ``start``."""
         weights = self.kernel.give_weights(self.book, len(self.numbers[1]))
-        return MappingProxyType({source: weight for source, weight in zip(self.numbers[1], weights) if weight == weight})
+        return Reported({source: weight for source, weight in zip(self.numbers[1], weights) if weight == weight})
 
     @weights.setter
     def weights(self, weights: Mapping[Hashable, float]) -> None:

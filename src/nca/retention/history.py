@@ -16,12 +16,13 @@ from itertools import accumulate, chain
 from typing import NoReturn
 
 from nca.abi import Contract, TypeId, canonical_type
+from nca.held import Held, check_methods
 from nca.memory import IndexedRecords, MemoryBackend
 from nca.objects import Ref
 from nca.retention.screening import ScreenResult
 
 
-class AcquisitionHistory:
+class AcquisitionHistory(Held, settled=("entries", "memory", "producer", "type_id")):
     """Serialized host history with a bounded incremental refusal index, which Elisa keeps.
 
     Each lookup reads at most ``entries`` new records for each key asked and
@@ -38,6 +39,7 @@ class AcquisitionHistory:
                  producer: str, entries: int) -> None:
         if not isinstance(memory, IndexedRecords):
             raise TypeError("an acquisition history is kept in the records of a native store")
+        check_methods(memory, IndexedRecords, "append", "append_position", "get", "scan")
         if not context or not producer:
             raise ValueError("history needs nonempty context and producer identifiers")
         if isinstance(entries, bool) or not isinstance(entries, int) or entries < 1:

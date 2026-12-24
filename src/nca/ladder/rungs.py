@@ -13,6 +13,7 @@ import torch
 from nca import ladder as _ladder
 from nca.abi import Module
 from nca.effects import invoke_scoped
+from nca.held import Held
 from nca.ladder import Decision, DecisionKey, RankedObservation, _ask, _flat, _packed, decision_key
 
 # What reads rows and decides by that reading in one call, for the types that keep the reading's own numbers.
@@ -114,7 +115,7 @@ def _weights(output: Any) -> np.ndarray:
     return np.ascontiguousarray(weights)
 
 
-class Rung:
+class Rung(Held, decided=("temperature",)):
     """An expert read through temperatures fitted on held-out labeled inputs:
     one for its full output and one for each restricted decision it serves."""
 
@@ -227,6 +228,10 @@ class Rung:
         _ask(_READ_ALONG[log.dtype], self._kept, _flat(log, log.dtype), log.shape[-1], *_packed(key), output.reshape(-1))
         return torch.from_numpy(output)
 
+    def _reads_plainly(self) -> bool:
+        """Whether the kernel may read along with the risk, since nobody replaced ``reading``."""
+        return type(self).reading is Rung.reading and "reading" not in vars(self)
+
     def reading(self, log: torch.Tensor | RankedObservation) -> torch.Tensor:
         """Numerical probabilities; ranked ordering remains on the observation."""
         return self._entries(log, None, logarithmic=False)
@@ -254,7 +259,7 @@ class Rung:
         key = decision_key(classes)
         if isinstance(log, RankedObservation):
             log, choosers = log.logits, np.asarray(log.weights, dtype=np.float64)
-        elif reading is None and log.ndim == 1 and log.dtype in _READ_ALONG:
+        elif reading is None and log.ndim == 1 and log.dtype in _READ_ALONG and self._reads_plainly():
             return float(self._own_risks(log.detach()[None], key)[0])
         else:
             weights = self.reading(log) if reading is None else reading
@@ -291,7 +296,7 @@ class Rung:
         _ladder._check_real(log, "log weights")
         key = decision_key(classes)
         if supplied is None:
-            if log.dtype in _READ_ALONG and not (log.requires_grad and torch.is_grad_enabled()):
+            if log.dtype in _READ_ALONG and not (log.requires_grad and torch.is_grad_enabled()) and self._reads_plainly():
                 return self._own_risks(log, key)
             supplied = self.reading(log.detach())
         _ladder._check_real(supplied, "reused reading or ordering")

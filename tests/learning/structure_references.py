@@ -129,7 +129,7 @@ def reference_anchors(cells: Mapping[tuple[int, ...], Hashable]) -> dict[Hashabl
             for value, box in boxes.items()}
 
 
-class ReferenceWhole(Whole):
+class ReferenceWhole(Whole, decided=("against",)):
     """What ``nca.learning.wholes.Whole`` asks and tells its learners (§57)."""
 
     def against(self, situation: Any, action: Hashable) -> tuple[int, float]:
