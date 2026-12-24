@@ -1,0 +1,101 @@
+"""
+A program without Python that bounds how often the plans of its kernel answer wrongly. It exits with the number of the first
+check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/plan_risks.elisa"
+include "../../../src/nca/native/public/evidence/risk_audits.elisa"
+
+struct Experts:
+    # From a text to its length, from many lengths to their sum, and from two lengths to a pair.
+    length: ExpertNumber
+    sum: ExpertNumber
+    pair: ExpertNumber
+
+error CheckError:
+    # The kernel found no plan.
+    Planless
+
+def installed(kernel: mutable Kernel&, identity: sview, inputs: darray[sview], output: sview) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity, version: "1", inputs: inputs, output: output, effects: []}) can Global{Read,Write})
+
+def experts_of(kernel: mutable Kernel&) -> Experts error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    length: ExpertNumber = try (installed(kernel, "example.length", ["example.text"], "example.count") can Global{Read,Write})
+    sum: ExpertNumber = try (installed(kernel, "example.sum", ["seq[example.count]"], "example.total") can Global{Read,Write})
+    Experts{length: length, sum: sum, pair: try (installed(kernel, "example.pair", ["example.count", "example.count"], "example.pair") can Global{Read,Write})}
+
+def planned(kernel: mutable Kernel&, input: sview, output: sview) -> Kernels::PlanNumber error[KernelError, CheckError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = [input]
+    nothing: i64[1] = [0]
+    get (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: output, required: nothing[0:0]}) can Global{Read,Write})) else raise CheckError.Planless
+
+def close(found: f64?, wanted: f64) -> bool:
+    fabs((get found else -1.0) - wanted) < 1.0e-12
+
+def rate(expert: ExpertNumber, rate: f64) -> ExpertRate:
+    ExpertRate{expert: expert, rate: rate}
+
+# The sum of the lengths of many texts asks for each length once, and a pair of the same length for it twice.
+def charges(kernel: Kernel&, experts: Experts&, sums: Kernels::PlanNumber, pairs: Kernels::PlanNumber) -> i32 error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    rates: ExpertRate[3] = [rate(experts.length, 0.01), rate(experts.sum, 0.02), rate(experts.pair, 0.0)]
+    if not close(try PlanRisks::charged(kernel, sums, rates[:], 20), 0.22) or not close(try PlanRisks::charged(kernel, sums, rates[:], 0), 0.02):
+        1
+    elif not close(try PlanRisks::charged(kernel, pairs, rates[:], 20), 0.02):
+        2
+    elif (try PlanRisks::charged(kernel, sums, rates[1:3], 0)) != null or (try PlanRisks::charged(kernel, pairs, rates[1:3], 1)) != null:
+        3
+    else:
+        0 if used_right(experts, (try PlanRisks::uses(kernel, sums, 7))[:], (try PlanRisks::uses(kernel, pairs, 7))[:]) else 4
+
+def used_right(experts: Experts&, sums: view[ExpertUse], pairs: view[ExpertUse]) -> bool can[Abort.Panic]:
+    sums.len == 2 and pairs.len == 2 and (all use in sums where use.times == (7.0 if use.expert.number == experts.length.number else 1.0)) and (all use in pairs where use.times == (2.0 if use.expert.number == experts.length.number else 1.0))
+
+# Asked for four lengths and one sum, the experts share the level 0.05 as 4 to 1. An exact expert leaves it to the others.
+def bounds(kernel: Kernel&, experts: Experts&, sums: Kernels::PlanNumber) -> i32 error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    right: darray[bool] = [case != 17 for case in 0..<200]
+    both: ProvenExpert[2] = [ProvenExpert{expert: experts.length, proof: ExpertProof.Cases(right[:])}, ProvenExpert{expert: experts.sum, proof: ExpertProof.Cases(right[0:100])}]
+    exact: ProvenExpert[2] = [both[0], ProvenExpert{expert: experts.sum, proof: ExpertProof.Exact}]
+    twice: ProvenExpert[2] = [both[0], both[0]]
+    if not close(try PlanRisks::bounded(kernel, sums, both[:], 0.05, 4), 4.0 * (try RiskAudits::failure_bound(right[:], 0.04)) + (try RiskAudits::failure_bound(right[0:100], 0.01))):
+        10
+    elif not close(try PlanRisks::bounded(kernel, sums, exact[:], 0.05, 4), 4.0 * (try RiskAudits::failure_bound(right[:], 0.05))):
+        11
+    elif not close(try PlanRisks::bounded(kernel, sums, both[1:2], 0.05, 0), try RiskAudits::failure_bound(right[0:100], 0.05)):
+        12
+    elif (try PlanRisks::bounded(kernel, sums, both[0:1], 0.05, 4)) != null:
+        13
+    else:
+        0 if refuses(kernel, sums, twice[:], 0.05, EvidenceError.Shape) and refuses(kernel, sums, both[:], 1.0, EvidenceError.Setting) else 14
+
+def refuses(kernel: Kernel&, plan: Kernels::PlanNumber, proven: view[ProvenExpert], level: f64, wanted: EvidenceError) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch refused_as(kernel, plan, proven, level, wanted):
+        refused: refused
+        error _: false
+
+def refused_as(kernel: Kernel&, plan: Kernels::PlanNumber, proven: view[ProvenExpert], level: f64, wanted: EvidenceError) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic]:
+    catch PlanRisks::bounded(kernel, plan, proven, level, 4):
+        _: false
+        EvidenceError.Shape: wanted == EvidenceError.Shape
+        EvidenceError.Setting: wanted == EvidenceError.Setting
+        error _: false
+
+def nested_uses(kernel: mutable Kernel&) -> f64 error[KernelError, EvidenceError, CheckError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = try (planned(kernel, "seq[seq[example.text]]", "seq[seq[example.count]]") can Global{Read,Write})
+    (try PlanRisks::uses(kernel, plan, 3))[0].times
+
+def checked() -> i32 error[KernelError, EvidenceError, CheckError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    experts: Experts = try (experts_of(&kernel) can Global{Read,Write})
+    sums: Kernels::PlanNumber = try (planned(&kernel, "seq[example.text]", "example.total") can Global{Read,Write})
+    # Three texts in each of three sequences.
+    return 5 if (try (nested_uses(&kernel) can Global{Read,Write})) != 9.0
+    status: i32 =
+        pairs: Kernels::PlanNumber = try (planned(&kernel, "example.text", "example.pair") can Global{Read,Write})
+        try charges(&kernel, &experts, sums, pairs)
+    status if status != 0 else try bounds(&kernel, &experts, sums)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    catch (checked() can Global{Read,Write}):
+        status: status
+        error _: 20

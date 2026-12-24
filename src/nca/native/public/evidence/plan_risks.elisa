@@ -1,0 +1,173 @@
+"""
+How often the plan of a `Kernel` answers wrongly at most, from how often its experts fail (THEORY §31).
+
+A plan is charged the rate of failures of each expert once for every time it asks it, and in a sequence once for each element.
+Where every rate bounds how often its expert fails on the inputs that it gets in this plan, the charge bounds how often the
+answer is wrong; from 1 on it says nothing.
+
+    rates: ExpertRate[2] = [ExpertRate{expert: parser, rate: 0.01}, ExpertRate{expert: adder, rate: 0.0}]
+    risk: f64? = try PlanRisks::charged(&kernel, plan, rates[:], 20)
+
+`bounded` takes what each expert got right on cases of its own instead, and gives a bound that holds with a chance of
+`1 - level` for the plan as a whole.
+
+An expert that is a plan itself, or that asks others in its course, is one step here: its rate is that of all it does. A
+refinement cannot fail, so its rate is 0.
+"""
+include "../internal/risks.elisa"
+include "../internal/case_tests.elisa"
+include "../kernel.elisa"
+include "./evidence_types.elisa"
+
+struct ExpertRate:
+    expert: ExpertNumber
+    # At most how often it fails, from 0 to 1.
+    rate: f64
+
+# How often a plan asks an expert.
+struct ExpertUse:
+    expert: ExpertNumber
+    times: f64
+
+enum ExpertProof:
+    # The expert never fails on right inputs, by its construction.
+    Exact
+    # In which cases it was right. They are to be drawn like the inputs that it gets in the plan, each expert's apart from the
+    # choice of the plan.
+    Cases(right: view[bool])
+
+struct ProvenExpert:
+    expert: ExpertNumber
+    proof: ExpertProof
+
+module PlanRisks:
+    private:
+        # The steps of a plan as a table: what each step is charged itself, and from which steps it takes what they were charged.
+        struct ChargeTable:
+            experts: mutable darray[ExpertNumber]
+            sources: mutable darray[i64]
+            # For each step first the body that it runs on every element, up to its split, and then its inputs, up to its end.
+            splits: mutable darray[i64]
+            ends: mutable darray[i64]
+            inputs: mutable darray[i64]
+            fixed: mutable darray[f64]
+            per_element: mutable darray[f64]
+
+        def nothing_charged() -> ChargeTable can[Memory.Allocate]:
+            ChargeTable{experts: [], sources: [], splits: [], ends: [], inputs: [], fixed: [], per_element: []}
+
+        # The column of an expert, or how many there are where it has none yet.
+        def column_of(experts: view[ExpertNumber], expert: ExpertNumber) -> usize can[Abort.Panic]:
+            for place, known in experts.enumerate() |column: usize = experts.len| -> column:
+                if known.number == expert.number:
+                    column <- place
+                    break
+
+        def table_of(kernel: Kernel&, plan: Kernels::PlanNumber) -> ChargeTable error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            for step in try Kernels::steps(kernel, plan) |table: ChargeTable = nothing_charged()| -> table:
+                table <-
+                    match step.kind:
+                        Kernels::StepKind.Expert(expert): asked(table, step.inputs, expert)
+                        Kernels::StepKind.Map: ended(with_input(table, step.inputs[1], 0.0, 1.0), step.inputs[0:1], -1)
+                        _: ended(table, step.inputs, -1)
+
+        def with_input(table: mutable ChargeTable, step: i64, fixed: f64, per_element: f64) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
+            table.inputs.push(step)
+            table.fixed.push(fixed)
+            table.per_element.push(per_element)
+            table
+
+        # A step that asks an expert, which gets a column when it is met first.
+        def asked(table: mutable ChargeTable, inputs: view[i64], expert: ExpertNumber) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
+            column: usize = column_of(table.experts[:], expert)
+            table.experts.push(expert) if column == table.experts.count
+            ended(table, inputs, -3 - column.i64())
+
+        # Ends a step. The body that it runs on every element, if it has one, is among its inputs already. `source` is what
+        # `RouteRisk` has for it: -1 where it is charged nothing itself, and -3 less an expert's column.
+        def ended(table: mutable ChargeTable, inputs: view[i64], source: i64) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
+            table.splits.push(table.inputs.count.i64())
+            for input in inputs |table|:
+                table <- with_input(table, input, 1.0, 0.0)
+            table.ends.push(table.inputs.count.i64())
+            table.sources.push(source)
+            table
+
+        # What the plan is charged at these rates, one for each column and -1 where none is known, or null where that is asked.
+        def total(table: ChargeTable&, rates: view[f64], length: i64) -> f64? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            charge: mutable f64[1] = [0.0 for _ in 0..<1]
+            root: i64[1] = [table.sources.count.i64() - 1]
+            lengths: i64[1] = [length]
+            catch RouteRisk::evaluate(table.experts.count.i64(), table.sources[:], table.splits[:], table.ends[:], table.inputs[:], table.fixed[:], table.per_element[:], root[:], lengths[:], rates, charge[:]):
+                _: null if charge[0] < 0.0 else charge[0]
+                error _: raise EvidenceError.Setting
+
+        def times_of(table: ChargeTable&, length: i64) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            times: mutable darray[f64] = [0.0 for _ in table.experts]
+            root: i64[1] = [table.sources.count.i64() - 1]
+            catch RouteRisk::counts(table.experts.count.i64(), table.sources[:], table.splits[:], table.ends[:], table.inputs[:], table.fixed[:], table.per_element[:], root[:], length, times[:]):
+                _: times
+                error _: raise EvidenceError.Setting
+
+        # Shares of a level by how often each expert is asked, as least numbers. An exact expert needs none.
+        def shares(times: view[f64], proven: view[ProvenExpert?], level: f64) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            weights: mutable darray[f64] = [(0.0 if is_exact(proven[column]) else count) for column, count in times.enumerate()]
+            catch RouteRisk::allocate(level, weights[:]):
+                _: weights
+                error _: raise EvidenceError.Setting
+
+        def is_exact(proven: ProvenExpert?) -> bool:
+            if proven is known:
+                known.proof is ExpertProof.Exact
+            else:
+                false
+
+        # A bound on an expert's rate at its share of the level, or -1 where nothing is known. One that is never asked is
+        # charged for nothing.
+        def rate_of(proven: ProvenExpert?, share: f64) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            return 0.0 if share == 0.0
+            known: ProvenExpert = get proven else return -1.0
+            match known.proof:
+                ExpertProof.Exact: 0.0
+                ExpertProof.Cases(right): try EvidenceDecisions::failure_bound(EvidenceDecisions::flags(right)[:], share)
+
+        def proof_of(proven: view[ProvenExpert], expert: ExpertNumber) -> ProvenExpert? error[EvidenceError] can[Abort.Panic]:
+            for known in proven |found: ProvenExpert? = null| -> found:
+                if known.expert.number == expert.number:
+                    raise EvidenceError.Shape if found != null
+                    found <- known
+
+        def rate_among(rates: view[ExpertRate], expert: ExpertNumber) -> f64 error[EvidenceError] can[Abort.Panic]:
+            for known in rates |found: f64 = -1.0| -> found:
+                raise EvidenceError.Setting if not (known.rate >= 0.0 and known.rate <= 1.0)
+                if known.expert.number == expert.number:
+                    raise EvidenceError.Shape if found >= 0.0
+                    found <- known.rate
+
+    public:
+        # At most how often the plan answers wrongly where every sequence has `length` elements at most, or null where an expert
+        # that it asks has no rate.
+        def charged(kernel: Kernel&, plan: Kernels::PlanNumber, rates: view[ExpertRate], length: i64) -> f64? error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Setting if length < 0
+            table: ChargeTable = try table_of(kernel, plan)
+            columns: darray[f64] = [try rate_among(rates, expert) for expert in table.experts]
+            try total(&table, columns[:], length)
+
+        # How often the plan asks each of its experts then, in the order of its steps.
+        def uses(kernel: Kernel&, plan: Kernels::PlanNumber, length: i64) -> darray[ExpertUse] error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Setting if length < 0
+            table: ChargeTable = try table_of(kernel, plan)
+            times: darray[f64] = try times_of(&table, length)
+            [ExpertUse{expert: expert, times: times[column]} for column, expert in table.experts.enumerate()]
+
+        # The same as `charged` from cases that the experts were tried on. The bound is wrong with a chance of `level` at most,
+        # which the experts share by how often they are asked, before any outcome is looked at. Null where an expert that is
+        # asked has no proof.
+        def bounded(kernel: Kernel&, plan: Kernels::PlanNumber, proven: view[ProvenExpert], level: f64, length: i64) -> f64? error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Setting if length < 0
+            table: ChargeTable = try table_of(kernel, plan)
+            rates: darray[f64] =
+                proofs: darray[ProvenExpert?] = [try proof_of(proven, expert) for expert in table.experts]
+                parts: darray[f64] = try shares((try times_of(&table, length))[:], proofs[:], level)
+                [try rate_of(proof, parts[column]) for column, proof in proofs.enumerate()]
+            try total(&table, rates[:], length)
