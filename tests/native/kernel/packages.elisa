@@ -7,7 +7,7 @@ Installs objects of a folder of packages and answers goals with them, for test_i
 It exits with 10 for a claim, 20 for slots, 21 for an export that nothing leads to, 30 and more for a library that is refused, 40 for what the kernel refuses, and 50
 where a goal has no answer.
 """
-include "package_kernels.elisa"
+include "packages/package_kernels.elisa"
 
 extern puts(text: cstr) -> i32 can[Blocking.IO]
 

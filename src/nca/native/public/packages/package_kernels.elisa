@@ -15,7 +15,7 @@ in which a composite names them. What an expert depends on is not brought along:
 """
 include "./package_folders.elisa"
 include "./package_scopes.elisa"
-include "./kernel.elisa"
+include "../kernel.elisa"
 
 struct PackageTerms:
     # What the plan of an export may spend each time that it is asked.
