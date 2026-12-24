@@ -96,7 +96,7 @@ module WayGraphs:
 extend Planner:
     private:
         # The values of its variables a rule may be used at for the goal, each a list of types, in the order of the search.
-        def usable_values(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, rule: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def usable_values(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, rule: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             values: mutable darray[i64] = [-1 for _ in 0..<Rows::size(&rules.variables, rule)]
             return [] if not TypeTerms::matches(&search.tables.types, rules.outputs[rule], goal.term, values[:])
             return [] if not promising(rules, search, chosen, goal, Closures::reached(rules, &search.tables, chosen, goal.list), rule, substituted_row(search, &rules.inputs, rule, values[:])[:])
@@ -112,7 +112,7 @@ extend Planner:
             met
 
         # The elements of the sequences a map from the goal's list may run over.
-        def map_elements(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def map_elements(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             sources: MapSources = map_sources(rules, search, chosen, goal.list)
             more: darray[i64] = |search|
                 if not Elements::generic_sequences(rules, chosen):
@@ -125,7 +125,7 @@ extend Planner:
             for element in more |found: darray[i64] = Rows::row(&search.elements.listed, sources.row).clone()| -> found:
                 found <- found.push(element)
 
-        def open_elements(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, row: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def open_elements(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, row: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             mark: OpenMark = OpenSearches::marked(search)
             first: usize = search.open.seen.count
             slot: i64 = Unification::fresh(&search.tables.bindings, 1)
@@ -147,7 +147,7 @@ extend Planner:
                     WayGraphs::add(kept, Way{kind: Given, detail: plan, input: input.i64()}, nothing[0:0]) if list[place] == goal.term
 
         # The nodes of a rule's slots, or null where one has no way.
-        def slot_nodes(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: Selection, rule: i64, values: view[i64], depth: i64) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def slot_nodes(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: RuleSelection, rule: i64, values: view[i64], depth: i64) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             first, stop = Rules::slots_of(rules, rule)
             for slot in first..<stop |search, graph, nodes: darray[i64] = []| -> nodes:
                 node: i64 = try node_of(rules, search, graph, chosen, slot_goal(rules, search, slot, values, depth), NoPositions)
@@ -155,14 +155,14 @@ extend Planner:
                 nodes.push(node)
 
         # `slots` with the nodes of a rule's arguments, or null where one has no way.
-        def argument_nodes(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: Selection, goal: Goal, optional: i64, inputs: view[i64], positions: view[i64], walk: AssignmentWalk&, slots: view[i64]) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def argument_nodes(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: RuleSelection, goal: Goal, optional: i64, inputs: view[i64], positions: view[i64], walk: AssignmentWalk&, slots: view[i64]) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             for argument, term in inputs.enumerate() |search, graph, nodes: darray[i64] = slots.clone()| -> nodes:
                 node: i64 = try node_of(rules, search, graph, chosen, Goal{list: goal.list, term: term, depth: goal.depth - 1, required: shared(search, positions, walk, argument.i64())}, optional)
                 return null if not WayGraphs::has_way(graph, node)
                 nodes.push(node)
 
         # Adds the ways that end in the rule at the types of list `values`.
-        def met_by_rule(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: Selection, goal: Goal, optional: i64, rule: i64, values: i64, kept: mutable WayRows&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def met_by_rule(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: RuleSelection, goal: Goal, optional: i64, rule: i64, values: i64, kept: mutable WayRows&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             slots, inputs = |search, graph|
                 types: darray[i64] = WordTables::entry(&search.tables.lists, values).clone()
                 nodes: darray[i64] = get (try slot_nodes(rules, search, graph, chosen, rule, types[:], goal.depth - 1)) else return
@@ -174,7 +174,7 @@ extend Planner:
                 parts: darray[i64] = get (try argument_nodes(rules, search, graph, chosen, goal, optional, inputs[:], positions[:], &walk, slots[:])) else continue
                 WayGraphs::add(kept, Way{kind: rule, detail: values, input: -1}, parts[:])
 
-        def met_by_rules(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: Selection, goal: Goal, optional: i64, kept: mutable WayRows&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def met_by_rules(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: RuleSelection, goal: Goal, optional: i64, kept: mutable WayRows&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             at: mutable RuleCursor = cursor(rules, &search.tables.types, goal.term)
             while rule >= 0 |search, graph, at, kept, rule: i64 = next_rule(rules, chosen, &at)|:
                 for values in try usable_values(rules, search, chosen, goal, rule) |search, graph, kept|:
@@ -182,7 +182,7 @@ extend Planner:
                 rule <- next_rule(rules, chosen, &at)
 
         # Adds the maps over sequences of the elements from the goal's list.
-        def met_by_maps(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: Selection, goal: Goal, optional: i64, kept: mutable WayRows&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def met_by_maps(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: RuleSelection, goal: Goal, optional: i64, kept: mutable WayRows&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             for element in try map_elements(rules, search, chosen, goal) |search, graph, kept|:
                 try counted(&search.cost)
                 body: i64 = try node_of(rules, search, graph, chosen, Goal{list: single(search, element), term: search.tables.types.elements[goal.term], depth: goal.depth - 1, required: NoPositions}, NoPositions)
@@ -191,7 +191,7 @@ extend Planner:
                     parts: i64[2] = [body, source]
                     WayGraphs::add(kept, Way{kind: Mapped, detail: element, input: -1}, parts[:]) if WayGraphs::has_way(graph, source)
 
-        def meet(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: Selection, goal: Goal, optional: i64, kept: mutable WayRows&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def meet(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: RuleSelection, goal: Goal, optional: i64, kept: mutable WayRows&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             return if met_by_input(search, goal, optional, kept)
             try met_by_rules(rules, search, graph, chosen, goal, optional, kept)
             return if search.tables.types.elements[goal.term] < 0
@@ -199,7 +199,7 @@ extend Planner:
 
     public:
         # The node of the goal, or -1 at depth 0. `optional` is the list of the places of the inputs that may be missing.
-        def node_of(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: Selection, goal: Goal, optional: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def node_of(rules: RuleTable&, search: mutable RouteSearch&, graph: mutable WayGraph&, chosen: RuleSelection, goal: Goal, optional: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             return -1 if goal.depth <= 0
             key: i64[6] = [chosen.number, goal.list, goal.term, goal.depth, goal.required, optional]
             node: i64 = WordTables::find(&graph.asked, key[:])

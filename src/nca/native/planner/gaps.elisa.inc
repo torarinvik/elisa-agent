@@ -28,7 +28,7 @@ module Gaps:
             next: mutable usize
 
         # Whether the rule is followed from type to type.
-        def plain(rules: RuleTable&, chosen: Selection, rule: i64) -> bool can[Abort.Panic]:
+        def plain(rules: RuleTable&, chosen: RuleSelection, rule: i64) -> bool can[Abort.Panic]:
             first, stop = Rules::slots_of(rules, rule)
             first == stop and Rows::size(&rules.variables, rule) == 0 and Rules::allows(chosen, rule)
 
@@ -41,7 +41,7 @@ module Gaps:
                 values <- values.push(value) if not listed(values[:], value)
 
         # The types that can be made of the given ones by plain rules, in the order they are first reached.
-        def producible(rules: RuleTable&, chosen: Selection, given: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def producible(rules: RuleTable&, chosen: RuleSelection, given: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             while grown |found: darray[i64] = joined([], given), grown: bool = true| -> found:
                 before: usize = found.count
                 for rule in 0..<Rules::count(rules) |found|:
@@ -50,19 +50,19 @@ module Gaps:
                 grown <- found.count > before
 
         # The goal and then the types that rules take, none with a variable, each once.
-        def wanted(rules: RuleTable&, types: TypeTable&, chosen: Selection, goal: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def wanted(rules: RuleTable&, types: TypeTable&, chosen: RuleSelection, goal: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             for rule in 0..<Rules::count(rules) |found: darray[i64] = [goal]| -> found:
                 continue if not Rules::allows(chosen, rule)
                 for term in Rows::row(&rules.inputs, rule) |found|:
                     found.push(term) if TypeTerms::ground(types, term) and not listed(found[:], term)
 
         # The first plan of the chosen rules, with all of a request's steps for it, or -1.
-        def planned(state: mutable PlannerState&, chosen: Selection, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def planned(state: mutable PlannerState&, chosen: RuleSelection, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             RoutePlans::begun(state)
             try RoutePlans::shallow(state, chosen, goal)
 
         # The outputs of the experts that may be missing: those from which the goal can be reached.
-        def outputs(state: mutable PlannerState&, chosen: Selection, goal: Goal, sources: view[i64]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def outputs(state: mutable PlannerState&, chosen: RuleSelection, goal: Goal, sources: view[i64]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             for term in wanted(&state.rules, &state.search.tables.types, chosen, goal.term) |state, found: darray[i64] = []| -> found:
                 continue if goal.required == Planner::NoPositions and listed(sources, term)
                 list: i64 = |state|
@@ -91,7 +91,7 @@ module Gaps:
         def tried(state: mutable PlannerState&, excluded: view[i64], library: i64, goal: Goal, inputs: view[i64], output: i64, gaps: mutable RouteGaps&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             expert: i64 = stand_in(state, inputs, output)
             plan: i64 = |state|
-                chosen: Selection = Closures::selected(&state.search.tables, expert + 1, library, excluded)
+                chosen: RuleSelection = Closures::selected(&state.search.tables, expert + 1, library, excluded)
                 try planned(state, chosen, goal)
             kept(gaps, inputs, output, expert, plan) if plan >= 0
 
@@ -127,7 +127,7 @@ module Gaps:
                 -1
 
         # From each type, the outputs of the plain rules that take it and whose other inputs are there.
-        def steps(rules: RuleTable&, chosen: Selection, there: view[i64]) -> ChainTable can[Memory.Allocate, Abort.Panic]:
+        def steps(rules: RuleTable&, chosen: RuleSelection, there: view[i64]) -> ChainTable can[Memory.Allocate, Abort.Panic]:
             for rule in 0..<Rules::count(rules) |found: ChainTable = Chains::empty()| -> found:
                 continue if not plain(rules, chosen, rule)
                 inputs: view[i64] = Rows::row(&rules.inputs, rule)
@@ -147,7 +147,7 @@ module Gaps:
                 reach.far.push(term) if improves(reach, term, count + 1, here, true)
 
         # Every type the plain rules, the request and its goal name, in that order.
-        def named(rules: RuleTable&, chosen: Selection, given: view[i64], goal: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def named(rules: RuleTable&, chosen: RuleSelection, given: view[i64], goal: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             asked: i64[1] = [goal]
             for rule in 0..<Rules::count(rules) |found: darray[i64] = joined(joined([], given), asked[:])| -> found:
                 continue if not plain(rules, chosen, rule)
@@ -155,7 +155,7 @@ module Gaps:
                 found <- joined(joined(found, Rows::row(&rules.inputs, rule)), output[:])
 
         # Follows installed rules and new connectors from the given types on, those that need the fewest new ones first.
-        def reached(rules: RuleTable&, chosen: Selection, types: usize, given: view[i64], goal: i64, most: i64, refused: view[i64]) -> Reach can[Memory.Allocate, Abort.Panic]:
+        def reached(rules: RuleTable&, chosen: RuleSelection, types: usize, given: view[i64], goal: i64, most: i64, refused: view[i64]) -> Reach can[Memory.Allocate, Abort.Panic]:
             reach: mutable Reach = started(types, given)
             _ = |reach|
                 installed: ChainTable = steps(rules, chosen, producible(rules, chosen, given)[:])
@@ -186,7 +186,7 @@ module Gaps:
         def single(state: mutable PlannerState&, excluded: view[i64], goal: Goal, arity: i64, gaps: mutable RouteGaps&) -> void error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             library: i64 = Rules::count(&state.rules)
             sources, targets = |state|
-                chosen: Selection = Closures::selected(&state.search.tables, library, library, excluded)
+                chosen: RuleSelection = Closures::selected(&state.search.tables, library, library, excluded)
                 return if (try planned(state, chosen, goal)) >= 0
                 there: darray[i64] = producible(&state.rules, chosen, WordTables::entry(&state.search.tables.lists, goal.list))
                 (there, try outputs(state, chosen, goal, there[:]))
@@ -198,6 +198,6 @@ module Gaps:
         # target each, none of them a pair of `refused`; or null where there is no such way.
         def connectors(state: mutable PlannerState&, excluded: view[i64], goal: Goal, most: i64, refused: view[i64]) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
             reach: Reach = |state|
-                chosen: Selection = Closures::selected(&state.search.tables, Rules::count(&state.rules), Rules::count(&state.rules), excluded)
+                chosen: RuleSelection = Closures::selected(&state.search.tables, Rules::count(&state.rules), Rules::count(&state.rules), excluded)
                 reached(&state.rules, chosen, state.search.tables.types.spans.count, WordTables::entry(&state.search.tables.lists, goal.list), goal.term, most, refused)
             fresh_steps(&reach, goal.term) if reach.connectors[goal.term] >= 0 else null
