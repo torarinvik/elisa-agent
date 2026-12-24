@@ -189,7 +189,7 @@ module SignLearning:
             reached: i64 =
                 for board in 0..<boards.ends.count.i64() |learner, reached: i64 = 0| -> reached:
                     reached <- reached + (1 if add_board(learner, boards, board) else 0)
-            _ =
+            _ = |learner|
                 rounds: i64 = share(learner)
                 assert rounds >= 0
             reached

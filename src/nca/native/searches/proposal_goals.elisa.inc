@@ -147,7 +147,7 @@ module ProposalGoals:
 
         # The goal that a line like `a seq[b] -> c` states.
         def requested(tables: mutable ProposalTables&, request: view[u8], required: view[i64], examples: i64, key: i64) -> ProposalGoal error[ProposalError] can[Memory.Allocate, Abort.Panic]:
-            wanted: Declaration =
+            wanted: Declaration = |tables|
                 catch SearchContracts::request(&tables.types, request):
                     wanted: wanted
                     error _: raise ProposalError.Malformed

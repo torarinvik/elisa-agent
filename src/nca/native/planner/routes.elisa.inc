@@ -163,7 +163,7 @@ module RoutePlans:
 
         # The input and the output of each contract with one input, a line each.
         def pairs(state: mutable PlannerState&, text: view[u8]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            for entry in try declarations(&state.search.tables.types, text) |found: darray[i64] = []| -> found:
+            for entry in try declarations(&state.search.tables.types, text) |state, found: darray[i64] = []| -> found:
                 raise PlannerError.Malformed if entry.inputs.count != 1 or entry.slots.targets.count > 0
                 found.extend([entry.inputs[0], entry.output])
 

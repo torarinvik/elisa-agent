@@ -85,7 +85,7 @@ module InquiredWholes:
 
         def voted(learner: mutable InquiryLearner&, row: view[i64], action: i64) -> PartVotes error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             tallies: mutable f64[2] = []
-            _ = |tallies|
+            _ = |tallies, learner|
                 asked: i64[1] = [action]
                 try Inquiries::votes(&learner.state, row, asked[:], tallies[:])
             PartVotes{good: tallies[0], bad: tallies[1]}

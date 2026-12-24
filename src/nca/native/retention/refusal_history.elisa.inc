@@ -107,7 +107,7 @@ module AcquisitionHistories:
 
         # Take what the next page of records says. If there is none, answer the keys from the same snapshot and say so.
         def read_page(history: mutable AcquisitionHistory&, keys: view[view[u8]], answers: mutable view[u8]) -> bool error[RootError] can[Global.Read, Global.Write, Atomics.Exchange, Atomics.Load, Atomics.Store, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            more, position, readable =
+            more, position, readable = |history|
                 region page_memory(4096)
                 events: darray[HistoryEvent] = try next_events(history, keys, answers) can Global{Read,Write}
                 for event in events |history|:

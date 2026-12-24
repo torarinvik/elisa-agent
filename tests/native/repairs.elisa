@@ -67,7 +67,7 @@ def tried_in(planner: mutable RoutePlanner&, request: view[u8], limits: RepairLi
     types: darray[i64] = try Witnesses::numbers(&planner.state.search.tables.types, "a\nb\nc\nd\nhub"[:]) else raise HostError.Refused
     installed(planner, types[0:1], types[1])
     installed(planner, types[2:3], types[3])
-    repair: mutable Repair =
+    repair: mutable Repair = |planner|
         goal: Goal = try RoutePlans::requested(&planner.state, request, 8, types[0:0]) else raise HostError.Refused
         try Repairs::begun(goal, limits, founding, types[0:4], types[0:0]) else raise HostError.Refused
     workshop: Workshop = Workshop{inputs: [types[1], types[3]], outputs: [types[2], types[4]], medium: types[4]}

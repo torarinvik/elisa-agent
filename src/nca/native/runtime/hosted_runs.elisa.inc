@@ -229,7 +229,7 @@ module HostedRuns:
 
         # Lets the expert that asked last go on without an answer.
         def unanswered(run: mutable PlanRun&, following: mutable Following&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
-            following.action <-
+            following.action <- |run|
                 catch PlanRuns::unanswered(run):
                     _: run.told[0]
                     error reason: raise refused(reason)

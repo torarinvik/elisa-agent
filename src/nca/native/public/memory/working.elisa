@@ -186,7 +186,7 @@ module WorkingMemories:
         # The newest step at which a channel was written under a key and which it still holds.
         def newest(memory: mutable WorkingMemory&, channel: usize, key: view[u8]) -> i64? error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires channel < memory.state.shapes.count
-            step: i64 =
+            step: i64 = |memory|
                 if memory.state.shapes[channel].paged:
                     catch WorkingStates::newest_page(&memory.state, channel.i64(), key):
                         step: step
@@ -352,7 +352,7 @@ module WorkingMemories:
 
         # Reads a page, and where it is missed also those of its channel that it was read together with.
         def read_with_others(memory: mutable WorkingMemory&, channel: i64, step: i64) -> i64 error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            others: darray[i64] =
+            others: darray[i64] = |memory|
                 if memory.ahead.partners > 0 and (try WorkingStates::absent(&memory.state, channel, step)):
                     [page.address for page in Together::partners_of(&memory.together, channel, step, memory.ahead) if page.channel == channel]
                 else:

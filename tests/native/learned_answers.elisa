@@ -416,7 +416,7 @@ module Answers:
             again: mutable LearnedParts = LearnedExperts::none()
             catalog: mutable CatalogState = Catalogs::no_experts()
             return -5 if not hosted_again(&described, &catalog, numbers[0])
-            expert: ExpertNumber =
+            expert: ExpertNumber = |again, catalog|
                 if source.len == 0:
                     get read_back(&described, &again, &catalog, numbers[0], numbers[1]) else return -5
                 else:

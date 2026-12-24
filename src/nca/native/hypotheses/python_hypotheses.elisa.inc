@@ -170,14 +170,14 @@ module PythonHypotheses:
             outcomes: darray[i64] =
                 for pair in pairs |numbers: darray[i64] = []| -> numbers:
                     numbers.push(try numbered(caller, KeepingHeld.Outcomes, pair.second))
-            _ =
+            _ = |book|
                 catch Hypotheses::propose(book, tests[:], outcomes[:]):
                     rule: rule
                     error _: raise NumberingError.Malformed
             _ = try numbered(caller, KeepingHeld.Names, name)
 
         def take_shown(book: mutable HypothesisBook&, caller: py::Object, test: py::Object, outcome: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            _ =
+            _ = |book|
                 test_number: i64 = try numbered(caller, KeepingHeld.Tests, test)
                 catch Hypotheses::show(book, test_number, (try numbered(caller, KeepingHeld.Outcomes, outcome))):
                     kept: kept

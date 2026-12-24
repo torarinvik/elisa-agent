@@ -179,10 +179,9 @@ module RegionProposals:
             passed: i64 = 1 + choices.count.i64() - regions.len.i64()
             search: mutable ChoiceSearch = Choices::begun(&families)
             for _ in 0..<most + passed |state, search, offered: i64 = 0|:
-                pairs: darray[i64] =
-                    places: darray[i64] = Choices::next(&search, &families)
-                    break if places.count == 0 or offered == most
-                    paired(&families, choices[:], regions, places[:])
+                places: darray[i64] = Choices::next(&search, &families)
+                break if places.count == 0 or offered == most
+                pairs: darray[i64] = paired(&families, choices[:], regions, places[:])
                 if pairs.count >= 4:
                     offered <- offered + 1
                     Rows::add(&state.offers, pairs[:])

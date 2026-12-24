@@ -83,7 +83,7 @@ module Refining:
 
         # Reads an item with a rung and gives the risk of its decision, or -1 where the rung cannot tell that.
         def read(seen: mutable SeenReadings&, ladder: LadderPlace, rungs: mutable view[RungState], item: i64, level: i64, decision: AskedDecision) -> f64 error[RefinementError, RungError] can[RefinementHost, Memory.Allocate, Memory.Release, Abort.Panic]:
-            risk: f64? = |seen|
+            risk: f64? = |seen, rungs|
                 first: usize = seen.weights.count
                 raise RefinementError.Expert(item, level) if not RefinementHost.observed(item, ladder.first + level, &seen.weights)
                 stop: usize = seen.weights.count
@@ -167,7 +167,7 @@ module Refining:
         # The risk that an item's present reading errs about a decision, or null where its rung cannot tell.
         def risk(seen: SeenReadings&, ladder: LadderPlace, rungs: mutable view[RungState], item: i64, decision: AskedDecision) -> f64? error[RungError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             at: SeenRow = row(seen, item)
-            temperature: f64 =
+            temperature: f64 = |rungs|
                 catch Rungs::temperature(&rungs[ladder.first + seen.levels[item]], decision):
                     found: found
                     error reason:
