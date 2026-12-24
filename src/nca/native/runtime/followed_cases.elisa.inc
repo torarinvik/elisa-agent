@@ -6,11 +6,12 @@ include "../planner/rows.elisa.inc"
 
 module FollowedCases:
     public:
-        # The answer to each row, or null where there is none. `cases` says which case each row belongs to, if the run is followed.
-        def asked(expert: ExpertNumber, table: CaseTable, cases: view[i64], followed: bool) -> darray[ValueNumber?] can[CaseHost, CaseFollowing, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+        # The answer to each row, or null where there is none. If the run is followed, `cases` says which case each row belongs to,
+        # and `wanted` what is done with its answer, or nothing where all of it is wanted.
+        def asked(expert: ExpertNumber, table: CaseTable, cases: view[i64], wanted: view[CaseDemand], followed: bool) -> darray[ValueNumber?] can[CaseHost, CaseFollowing, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             return answers_to(expert, table) if not followed or table.count == 0
             answers: darray[ValueNumber?] = answers_once(expert, table) can Global{Read,Write}
-            heard(expert, table, cases, answers[:])
+            heard(expert, table, cases, wanted, answers[:])
             answers
 
     private:
@@ -71,10 +72,11 @@ module FollowedCases:
                 places.push(NumberMaps::found(&known, key, 0))
 
         # Tells the host of the rows that have an answer.
-        def heard(expert: ExpertNumber, table: CaseTable, cases: view[i64], answers: view[ValueNumber?]) -> void can[CaseFollowing, Memory.Allocate, Abort.Panic]:
+        def heard(expert: ExpertNumber, table: CaseTable, cases: view[i64], wanted: view[CaseDemand], answers: view[ValueNumber?]) -> void can[CaseFollowing, Memory.Allocate, Abort.Panic]:
             rows: darray[i64] = [row.i64() for row, answer in answers.enumerate() if answer != null]
             values: darray[ValueNumber] = values_of(table, rows[:])
             owners: darray[i64] = [cases[row] for row in rows]
+            matters: darray[AnswerDemand] = [wanted[row].matters if wanted.len > 0 else AnswerDemand.Everything for row in rows]
             given: darray[ValueNumber] = [known for answer in answers if answer is known]
             if rows.count > 0:
-                CaseFollowing.answered(expert, CaseTable{values: values[:], arity: table.arity, count: rows.count.i64()}, owners[:], given[:])
+                CaseFollowing.answered(expert, CaseTable{values: values[:], arity: table.arity, count: rows.count.i64()}, owners[:], matters[:], given[:])

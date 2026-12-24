@@ -553,7 +553,9 @@ expert about all of them at once, within a map about the elements of all sequenc
 gives it. Where an expert may have an effect, the cases run one after another
 ([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)). `run_followed` also asks the program which
 answers it has, asks an expert once about rows that are alike, and says which case each answer belongs to
-([`runtime/followed_cases.elisa.inc`](src/nca/native/runtime/followed_cases.elisa.inc)).
+([`runtime/followed_cases.elisa.inc`](src/nca/native/runtime/followed_cases.elisa.inc)). `run_demanded` asks through
+`CaseDemands` how much of its inputs each expert reads, does not ask for what nobody reads, and says of each answer how much of
+it matters for the plan's, which is what a risk ledger for each case charges (§34.3).
 
 `RecordedKernels` in [`public/runs/run_history.elisa`](src/nca/native/public/runs/run_history.elisa) runs plans on the messages of a
 `RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it

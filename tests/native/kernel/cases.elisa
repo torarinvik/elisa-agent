@@ -155,6 +155,8 @@ struct Follower:
     answers: mutable dict[i64, i64]
     heard: mutable darray[i64]
     asked: mutable i64
+    # How many of the answers it heard did not matter.
+    idle: mutable i64
 
 handler static Follows(items: mutable Items&, follower: mutable Follower&) for CaseFollowing:
     def alike(expert: ExpertNumber, cases: CaseTable, keys: mutable view[i64]) -> bool:
@@ -176,9 +178,11 @@ handler static Follows(items: mutable Items&, follower: mutable Follower&) for C
             if answers[place] is answer:
                 follower.answers <- follower.answers.put(key, answer.number) can Global{Read,Write}
 
-    def answered(expert: ExpertNumber, cases: CaseTable, owners: view[i64], answers: view[ValueNumber]) -> void:
+    def answered(expert: ExpertNumber, cases: CaseTable, owners: view[i64], matters: view[AnswerDemand], answers: view[ValueNumber]) -> void:
         for owner in owners |follower|:
             follower.heard[owner] <- follower.heard[owner] + 1
+        for matter in matters |follower|:
+            follower.idle <- follower.idle + (1 if matter is AnswerDemand.Nothing else 0)
 
 def followed(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&, follower: mutable Follower&, types: view[sview], allowed: Allowance) -> darray[Kernels::HostedAttempt] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     values: darray[ValueNumber] = given()
@@ -193,7 +197,7 @@ def follows_right(kernel: Kernel&, plan: Kernels::PlanNumber, allowed: Allowance
     types: sview[2] = ["seq[example.number]" if sifts == null else "seq[example.raw]", "example.small"]
     items: mutable Items = begun(17, 14 if wrong else 12, wrong)
     items.sifts <- sifts
-    follower: mutable Follower = Follower{answers: {}, heard: [0 for _ in 0..<Count], asked: 0}
+    follower: mutable Follower = Follower{answers: {}, heard: [0 for _ in 0..<Count], asked: 0, idle: 0}
     plain: darray[Ended] = |items|
         attempts: darray[Kernels::HostedAttempt] = ran_together(kernel, plan, &items, types[:], allowed) can Global{Read,Write}
         all_told(&items, attempts[:])
@@ -208,6 +212,69 @@ def follows_as(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&
         attempts: darray[Kernels::HostedAttempt] = followed(kernel, plan, items, follower, types, allowed) can Global{Read,Write}
         all_told(items, attempts[:])
     ended.count == expected.len and (all case in 0..<expected.len where alike(ended[case], expected[case]))
+
+const Whole: CaseDemand = CaseDemand{read: AnswerDemand.Everything, matters: AnswerDemand.Everything}
+
+# `total` reads every other element of its list, of which only the first matters. `scaled` may read nothing of the total. Nobody
+# is to ask about the one that only widens a type, which would leave the weight unread.
+handler static EveryOther(skips: bool) for CaseDemands:
+    def of_input(expert: ExpertNumber, input: i64, wanted: CaseDemand) -> CaseDemand:
+        if expert.number == 2:
+            CaseDemand{read: AnswerDemand.Part(2), matters: AnswerDemand.Part(4)}
+        elif expert.number == 4 or (expert.number == 3 and input == 0 and skips):
+            CaseDemand{read: AnswerDemand.Nothing, matters: AnswerDemand.Nothing}
+        else:
+            wanted
+
+    def of_element(wanted: CaseDemand, place: i64, length: i64) -> CaseDemand:
+        CaseDemand{read: part_of(wanted.read, place), matters: part_of(wanted.matters, place)}
+
+def part_of(wanted: AnswerDemand, place: i64) -> AnswerDemand can[Abort.Panic]:
+    match wanted:
+        AnswerDemand.Part(step): AnswerDemand.Everything if place % step == 0 else AnswerDemand.Nothing
+        _: wanted
+
+def demanded(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&, follower: mutable Follower&, skips: bool) -> darray[Kernels::HostedAnswer?] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    # What is unread counts as nought.
+    items.kept.push(Item.Number(0))
+    unread: ValueNumber = ValueNumber{number: items.kept.count.i64() - 1}
+    values: darray[ValueNumber] = given()
+    types: sview[2] = ["seq[example.number]", "example.small"]
+    can MessageHost with Hosting(items):
+        can CaseHost with Together(items):
+            can CaseFollowing with Follows(items, follower):
+                can CaseDemands with EveryOther(skips):
+                    return KernelCases::run_demanded(kernel, plan, types[:], CaseTable{values: values[:], arity: 2, count: Count}, unread, Whole, Allowance{}) can Global{Read,Write}
+
+# What a case is to give, how many calls it takes, and how many of its answers do not matter.
+def expected(items: Items&, case: i64, skips: bool) -> (number: i64, calls: i64, idle: i64) can[Memory.Allocate, Abort.Panic]:
+    return (0, 2, 0) if skips
+    match items.kept[6 * case]:
+        Item.List(places):
+            read: darray[i64] = [element for place, element in places.enumerate() if place % 2 == 0]
+            total: i64 = (sum + 2 * (number_of(items, ValueNumber{number: element}) + 1) for element in read with sum: i64 = 0)
+            (total * number_of(items, ValueNumber{number: 6 * case + 1}), 2 * read.count.i64() + 3, 2 if read.count > 1 else 0)
+        _: (-1, -1, 0)
+
+# How many of the answers in these cases do not matter, or null where a case has another answer than expected, another number of
+# calls or another number of answers that the program heard.
+def idle_answers(items: Items&, answers: view[Kernels::HostedAnswer?], heard: view[i64], skips: bool) -> i64? can[Memory.Allocate, Abort.Panic]:
+    for case, answer in answers.enumerate() |idle: i64 = 0| -> idle:
+        number, needed, unused = expected(items, case.i64(), skips)
+        _ =
+            found: Kernels::HostedAnswer = get answer else return null
+            return null if number_of(items, found.message) != number or found.calls != needed or heard[case] != needed - 1
+        idle <- idle + unused
+
+# Nobody is asked for what is not read, the program hears what does not matter, and each case costs what was asked for it.
+def demanded_right(calls: i64?, skips: bool) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    items: mutable Items = begun(29, 12, false)
+    follower: mutable Follower = Follower{answers: {}, heard: [0 for _ in 0..<Count], asked: 0, idle: 0}
+    answers: darray[Kernels::HostedAnswer?] = |items, follower|
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        plan: Kernels::PlanNumber = try (installed(&kernel, calls, []) can Global{Read,Write})
+        demanded(&kernel, plan, &items, &follower, skips) can Global{Read,Write}
+    (get idle_answers(&items, answers[:], follower.heard[:], skips) else return false) == follower.idle and answers.count.i64() == Count and (skips or follower.idle > 0)
 
 struct Ended:
     answered: bool
@@ -316,7 +383,7 @@ def effects_refused() -> bool error[KernelError] can[Memory.Allocate, Abort.Pani
     kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
     plan: Kernels::PlanNumber = try (installed(&kernel, null, ["io"]) can Global{Read,Write})
     items: mutable Items = begun(17, 14, false)
-    follower: mutable Follower = Follower{answers: {}, heard: [0 for _ in 0..<Count], asked: 0}
+    follower: mutable Follower = Follower{answers: {}, heard: [0 for _ in 0..<Count], asked: 0, idle: 0}
     types: sview[2] = ["seq[example.number]", "example.small"]
     attempts: darray[Kernels::HostedAttempt] = followed(&kernel, plan, &items, &follower, types[:], Allowance{}) can Global{Read,Write}
     items.single == 0 and items.together == 0 and (all attempt in attempts where attempt is Kernels::HostedAttempt.Stopped(KernelError.Denied(_), _, _))
@@ -328,6 +395,8 @@ def checked() -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Global
     return 5 if not (try (followed_right(null) can Global{Read,Write}))
     return 6 if not (try (followed_right(20) can Global{Read,Write}))
     return 10 if not (try (sifted_right() can Global{Read,Write}))
+    return 11 if not (try (demanded_right(null, false) can Global{Read,Write})) or not (try (demanded_right(20, false) can Global{Read,Write}))
+    return 12 if not (try (demanded_right(null, true) can Global{Read,Write})) or not (try (demanded_right(20, true) can Global{Read,Write}))
     return 7 if not (try (effects_refused() can Global{Read,Write}))
     return 8 if not (try (single_right() can Global{Read,Write}))
     # What has effects is asked case by case.
