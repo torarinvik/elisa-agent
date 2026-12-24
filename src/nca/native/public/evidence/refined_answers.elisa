@@ -1,0 +1,123 @@
+"""
+Answers of a `Kernel` that are at most so likely to be wrong, by what its experts said of their own answers (THEORY §33, §34.4).
+
+The risk of a run is the sum of what its experts reported, each answer as often as it was given: an expert that was sure of an
+answer with a confidence of 0.98 adds 0.02. Where the reports are true, the answer of the run is wrong at most that often. If
+the sum is over the limit, the expert with the greatest report is asked to do better on those inputs, and the plan runs again,
+until it is within the limit or nobody can do better.
+
+    terms: RefinementTerms = RefinementTerms{limit: 0.01, runs: 20, exact: []}
+    can ExpertRefinement with MoreSamples(&sampler):
+        match RefinedAnswers::within(&kernel, &history, plan, given[:], Allowance{calls: 100}, terms):
+            RefinedAnswer.Within(message, risk, runs): ...
+
+An expert keeps what it was refined to, so a program that has many cases gets the later ones cheaper: `each_within`. A result that
+is kept from before is not a better one, so runs with a `ResultCache` have no place here.
+"""
+include "../run_history.elisa"
+include "./evidence_types.elisa"
+
+# At most `runs` runs for a case, each within an allowance of its own.
+struct RefinementTerms:
+    limit: f64
+    runs: i64
+    # Experts that are right by their construction, whatever they report.
+    exact: view[ExpertNumber]
+
+enum RefinedAnswer:
+    # The answer, what its run risked, and how many runs it took.
+    Within(message: MessageNumber, risk: f64, runs: i64)
+    # The least runs could do. Nobody could do better, or the runs were used up.
+    Above(risk: f64, runs: i64)
+    Stopped(reason: KernelError, runs: i64)
+
+effect ExpertRefinement:
+    # Has an expert do better on these inputs from now on, or answers false where it cannot. The inputs are as many as it takes,
+    # and behind them stand the answers to what it asked in its course.
+    def refine(expert: ExpertNumber, inputs: view[view[u8]]) -> bool
+
+module RefinedAnswers:
+    private:
+        # A run with an expert of the program's own stops at it.
+        handler static OnlyLibraries() for OwnExperts:
+            def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+                OwnAnswer.Failed
+
+        # An answer of an expert in a run, by its message.
+        struct ReportedRisk:
+            message: MessageNumber
+            expert: ExpertNumber
+            risk: f64
+
+        # What the experts of the messages from `first` on reported, without those that are exact.
+        def reports(history: RunHistory&, first: i64, exact: view[ExpertNumber]) -> darray[ReportedRisk] error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+            for number in first..<RunHistories::count(history) |found: mutable darray[ReportedRisk] = []| -> found:
+                message: HistoryMessage = try RunHistories::message(history, MessageNumber{number: number})
+                match message.source:
+                    MessageSource.Expert(expert, _):
+                        if message.confidence is confidence:
+                            found.push(ReportedRisk{message: MessageNumber{number: number}, expert: expert, risk: 1.0 - confidence}) if not (any one in exact where one.number == expert.number)
+                    _: pass
+
+        def total(reports: view[ReportedRisk]) -> f64:
+            (sum + report.risk for report in reports with sum: f64 = 0.0)
+
+        # Asks the experts to do better, the one with the greatest report first and among equals the one that answered first,
+        # until one can. One that risked nothing is not asked.
+        def improved(history: RunHistory&, reports: view[ReportedRisk]) -> bool error[HistoryError] can[ExpertRefinement, Memory.Allocate, Abort.Panic]:
+            for _ in reports |asked: mutable darray[bool] = [report.risk <= 0.0 for report in reports]|:
+                place: usize = get greatest(reports, asked[:]) else return false
+                asked[place] <- true
+                return true if try refined(history, reports[place])
+            false
+
+        def greatest(reports: view[ReportedRisk], asked: view[bool]) -> usize? can[Abort.Panic]:
+            for place, report in reports.enumerate() |found: usize? = null, most: f64 = 0.0| -> found:
+                if not asked[place] and report.risk > most:
+                    found <- place
+                    most <- report.risk
+
+        def refined(history: RunHistory&, report: ReportedRisk) -> bool error[HistoryError] can[ExpertRefinement, Memory.Allocate, Abort.Panic]:
+            inputs: darray[view[u8]] =
+                parents: darray[MessageNumber] = try RunHistories::parents(history, report.message)
+                [(try RunHistories::message(history, parent)).bytes for parent in parents]
+            ExpertRefinement.refine(report.expert, inputs[:])
+
+        # Whether the last run, whose messages begin at `first`, is within the limit, or null where another should follow.
+        def judged(history: RunHistory&, first: i64, message: MessageNumber, runs: i64, terms: RefinementTerms) -> RefinedAnswer? error[HistoryError] can[ExpertRefinement, Memory.Allocate, Abort.Panic]:
+            found: darray[ReportedRisk] = try reports(history, first, terms.exact)
+            risk: f64 = total(found[:])
+            if risk <= terms.limit:
+                RefinedAnswer.Within(message, risk, runs)
+            elif runs == terms.runs or not (try improved(history, found[:])):
+                RefinedAnswer.Above(risk, runs)
+            else:
+                null
+
+    public:
+        # Runs a plan on messages of a history until its risk is within the limit. Of these runs only the last leaves its messages
+        # in the history. Where some experts are the program's own, it handles `OwnExperts`.
+        def within_with(kernel: Kernel&, history: mutable RunHistory&, plan: Kernels::PlanNumber, given: view[MessageNumber], allowed: Allowance, terms: RefinementTerms, granted: Kernels::Granted = Kernels::Granted.Everything) -> RefinedAnswer error[EvidenceError, HistoryError] can[OwnExperts, ExpertRefinement, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            raise EvidenceError.Setting if terms.runs < 1 or not (terms.limit >= 0.0 and terms.limit <= 1.0)
+            first: i64 = RunHistories::count(history)
+            while true |history, runs: i64 = 1|:
+                match (RecordedKernels::attempt_with(kernel, history, plan, given, allowed, granted) can Global{Read,Write}):
+                    RecordedAttempt.Stopped(reason, _, _): return RefinedAnswer.Stopped(reason, runs)
+                    RecordedAttempt.Answered(message, _, _, _):
+                        if (try judged(history, first, message, runs, terms)) is judgement:
+                            return judgement
+                try RunHistories::cut(history, first)
+                runs <- runs + 1
+
+        # The same for experts that all lie in libraries.
+        def within(kernel: Kernel&, history: mutable RunHistory&, plan: Kernels::PlanNumber, given: view[MessageNumber], allowed: Allowance, terms: RefinementTerms, granted: Kernels::Granted = Kernels::Granted.Everything) -> RefinedAnswer error[EvidenceError, HistoryError] can[ExpertRefinement, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            can OwnExperts with OnlyLibraries():
+                return try (within_with(kernel, history, plan, given, allowed, terms, granted) can Global{Read,Write})
+
+        # Runs a plan on many cases one after another, each until its risk is within the limit. `given` has the messages of all
+        # cases end to end, and each case as many as the plan takes. What an expert was refined to for one case serves the cases
+        # after it.
+        def each_within(kernel: Kernel&, history: mutable RunHistory&, plan: Kernels::PlanNumber, given: view[MessageNumber], inputs: usize, allowed: Allowance, terms: RefinementTerms) -> darray[RefinedAnswer] error[EvidenceError, HistoryError] can[OwnExperts, ExpertRefinement, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            raise EvidenceError.Shape if inputs == 0 or given.len % inputs != 0
+            for case in 0..<given.len / inputs |history, answers: mutable darray[RefinedAnswer] = []| -> answers:
+                answers.push(try (within_with(kernel, history, plan, given[case * inputs:(case + 1) * inputs], allowed, terms) can Global{Read,Write}))

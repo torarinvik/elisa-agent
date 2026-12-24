@@ -61,7 +61,7 @@ module EvaluationsInterface:
             return Shape if size.len != 1 or not texts(issuers)
             stored: StoredObjects = try ArtifactStore::read(path(folder)[:]) else return Folder
             objects: darray[ArtifactObject] = try ArtifactStore::objects(&stored) else return Folder
-            catch Evaluations::outcomes(objects[:], identity.sview(), benchmark.sview(), trusted_of(split(issuers)[:], signed)):
+            catch AttestedClaims::outcomes(objects[:], identity.sview(), benchmark.sview(), trusted_of(split(issuers)[:], signed)):
                 found: given(found, outcomes, size)
                 error _: Disagreement
 
@@ -70,8 +70,8 @@ module EvaluationsInterface:
             stored: StoredObjects = try ArtifactStore::read(path(folder)[:]) else return Folder
             objects: darray[ArtifactObject] = try ArtifactStore::objects(&stored) else return Folder
             names: darray[sview] = split(issuers)
-            held[0] <- 1 if Evaluations::exact(objects[:], identity.sview(), trusted_of(names[:], signed)) else 0
-            held[1] <- 1 if Evaluations::refuted(objects[:], identity.sview(), trusted_of(names[:], signed)) else 0
+            held[0] <- 1 if AttestedClaims::exact(objects[:], identity.sview(), trusted_of(names[:], signed)) else 0
+            held[1] <- 1 if AttestedClaims::refuted(objects[:], identity.sview(), trusted_of(names[:], signed)) else 0
             0
 
 export fn elisa_agent_evidence_outcomes(folder: cstr, identity: view[u8], benchmark: view[u8], issuers: view[u8], signed: u32, outcomes: mutable view[u8], size: mutable view[u64]) -> i32 = EvaluationsInterface::outcomes
