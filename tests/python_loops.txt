@@ -68,7 +68,7 @@
 14 44 src/nca/learning/takeover.py
 3 22 src/nca/learning/version_space.py
 9 41 src/nca/learning/witness.py
-12 48 src/nca/loader.py
+10 30 src/nca/loader.py
 10 59 src/nca/memory/blocks.py
 6 32 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py

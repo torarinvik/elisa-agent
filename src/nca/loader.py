@@ -42,6 +42,7 @@ from typing import Any, Callable, Mapping
 from nca import native
 from nca.abi import Demand, Manifest
 from nca.planner import Apply, Map, Plan
+from nca.planner.terms import walked
 
 _MOST = 2**63 - 1
 _OWNERS = count()
@@ -149,7 +150,7 @@ class ExpertStore:
         where their references have not been claimed by another expert.
         Evictions and successful partial loads are not rolled back.
         """
-        experts = list({expert.owner: expert for expert in route_experts(route)}.values())
+        experts = route_experts(route)
         if any(expert.store is not self for expert in experts):
             raise ValueError("expert belongs to a different store")
         names = [expert.manifest.ref.encode() for expert in experts]
@@ -269,24 +270,15 @@ class LazyExpert:
         return [expert.invoke(*row) for row in zip(*columns, strict=True)]
 
 
-def route_experts(route: Plan) -> Iterator[LazyExpert]:
-    """The lazy experts a route may invoke, including declared dependencies."""
-    pending = [route]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, Apply):
-            if isinstance(node.module, LazyExpert):
-                experts = [node.module]
-                seen: set[int] = set()
-                while experts:
-                    expert = experts.pop()
-                    if id(expert) in seen:
-                        continue
-                    seen.add(id(expert))
-                    yield expert
-                    experts.extend(reversed(expert.dependencies))
-            pending.extend(reversed(node.slots))
-            pending.extend(reversed(node.args))
-        elif isinstance(node, Map):
-            pending.append(node.body)
-            pending.append(node.source)
+def _experts_apart(node: Any) -> tuple[Any, ...]:
+    """What a plan or a lazy expert has experts in, the last first."""
+    if isinstance(node, LazyExpert):
+        return node.dependencies[::-1]
+    if isinstance(node, Apply):
+        return node.slots[::-1] + node.args[::-1] + ((node.module,) if isinstance(node.module, LazyExpert) else ())
+    return (node.body, node.source) if isinstance(node, Map) else ()
+
+
+def route_experts(route: Plan) -> list[LazyExpert]:
+    """The lazy experts a route may invoke, including declared dependencies: each once, before those it leads to."""
+    return [node for node in reversed(walked(route, _experts_apart)) if isinstance(node, LazyExpert)]
