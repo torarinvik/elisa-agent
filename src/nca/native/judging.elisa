@@ -4,6 +4,7 @@ The choices that evidence makes, for Python: among experts, answers and tests, a
 include "std:elisacore_runtime_prelude.elisa"
 include "./evidence/choices.elisa.inc"
 include "./evidence/enumeration.elisa.inc"
+include "./evidence/python_charges.elisa.inc"
 
 # The experts exchanged, four numbers for each: the incumbent, the challenger, the cases only it got right and only the
 # other. In `chances` two for each: how likely that is by luck, and the level it was held to. Then the new order.
@@ -76,6 +77,9 @@ def value_shares(values: view[i64], masses: view[f64], count: usize) -> darray[f
     try CaseEnumeration::shares(values, masses, count)
 
 export pymodule judging:
+    fn route_tables = PythonCharges::tables
+    fn route_charge = PythonCharges::charge
+    fn route_bound = PythonCharges::bound
     fn exchange_experts
     fn charged_most
     fn greatest_first

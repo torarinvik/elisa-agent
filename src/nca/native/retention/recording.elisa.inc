@@ -122,8 +122,7 @@ extend Native:
             _ = try record_answers(versions, routes, owners, retained, cases, route, replaying.capacity, replaying.confidence, answers, answer_ends) can Global{Read,Write}
             chosen: i64 = try first_reproducing(versions, options, retained, cases, answers, answer_ends, replaying.capacity, replaying.confidence) can Global{Read,Write}
             if chosen < 0:
-                for column in 0..<verdict.len |verdict|:
-                    verdict[column] <- 0
+                verdict[:] <- [0 for _ in verdict]
             else:
                 candidates: darray[i64] = [chosen if index == route.usize() else -1 for index in 0..<routes.len / ReplayColumns]
                 _ = try replay(versions, routes, candidates[0:candidates.count], owners, retained, replaying, known, outcomes, tallies, verdict) can Global{Read,Write}

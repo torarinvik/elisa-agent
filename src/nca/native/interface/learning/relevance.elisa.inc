@@ -115,8 +115,8 @@ module RelevanceInterface:
 
         def directions(handle: uintptr, weights: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle == 0 or weights.len != Handles::at[RelevanceLearner](handle).state.components.ordered.count
-            for component in 0..<weights.len |weights|:
-                weights[component] <- Relevances::direction(Handles::at[RelevanceLearner](handle).state, component)
+            weights[:] <- [Relevances::direction(Handles::at[RelevanceLearner](handle).state, component)
+                           for component in 0..<weights.len]
             Success
 
         def surviving(handle: uintptr, codes: view[i64], action: i64, count: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -138,8 +138,7 @@ module RelevanceInterface:
             saved: darray[u8] = RelevanceImage::saved(Handles::at[RelevanceLearner](handle).state)
             size[0] <- saved.count.i64()
             return Small if saved.count > image.len
-            for index, byte in saved.enumerate() |image|:
-                image[index] <- byte
+            image[0:saved.len] <- saved
             Success
 
         def resume(image: view[u8], handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

@@ -32,8 +32,7 @@ extend IndexedPages:
                     for index, reference in references.enumerate() |stream, flags: mutable darray[u8] = [0 for _ in references]| -> flags:
                         present: bool = try verified_retention(stream, directory, channel, reference, budget)
                         flags[index] <- 1 if present else 0
-                for index, flag in flags.enumerate() |retained|:
-                    retained[index] <- flag
+                retained[0:flags.len] <- flags
                 true
 
         def verified_retention(stream: mutable void&, directory: PageDirectory&, channel: NamedChannel, reference: view[u8], budget: usize) -> bool error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

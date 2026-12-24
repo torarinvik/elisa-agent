@@ -1,0 +1,146 @@
+"""
+A program without Python that lets its experts do better until its answers are safe enough. It exits with the number of the first
+check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/refined_answers.elisa"
+
+# Doubles a number, the less surely the fewer times it was refined on it, and passes on what it is given.
+struct Doubling:
+    twice: ExpertNumber
+    copy: ExpertNumber
+
+# How often the doubling expert was refined on each number, up to twice, and how often anything was asked for more.
+struct Effort:
+    levels: mutable darray[i64]
+    asked: mutable i64
+
+# 0.5, 0.75 and 0.875, whose sums are exact.
+def sureness(level: i64) -> f64:
+    1.0 - 0.5 / (1 << level).f64()
+
+handler static Answers(experts: Doubling, effort: Effort&) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        if expert.number == experts.copy.number:
+            OwnAnswer.Value([inputs[0][0]], 0.75)
+        elif inputs[0][0] == 9:
+            OwnAnswer.Abstained
+        else:
+            OwnAnswer.Value([2 * inputs[0][0]], sureness(effort.levels[inputs[0][0].usize()]))
+
+handler static MoreEffort(experts: Doubling, effort: mutable Effort&) for ExpertRefinement:
+    def refine(expert: ExpertNumber, inputs: view[view[u8]]) -> bool:
+        effort.asked <- effort.asked + 1
+        refined: bool = expert.number == experts.twice.number and effort.levels[inputs[0][0].usize()] < 2
+        effort.levels[inputs[0][0].usize()] <- effort.levels[inputs[0][0].usize()] + 1 if refined
+        refined
+
+def installed(kernel: mutable Kernel&) -> Doubling error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    twice: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.twice", version: "1", inputs: ["example.n"], output: "example.double", effects: []}) can Global{Read,Write})
+    Doubling{twice: twice, copy: try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.copy", version: "1", inputs: ["example.double"], output: "example.answer", effects: []}) can Global{Read,Write})}
+
+def effortless() -> Effort can[Memory.Allocate]:
+    Effort{levels: [0 for _ in 0..<10], asked: 0}
+
+struct Trial:
+    kernel: Kernel
+    experts: Doubling
+    plan: Kernels::PlanNumber
+
+def opened() -> Trial error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    experts: Doubling = try (installed(&kernel) can Global{Read,Write})
+    inputs: sview[1] = ["example.n"]
+    nothing: i64[1] = [0]
+    plan: Kernels::PlanNumber = get (try (Kernels::plan(&kernel, Kernels::Goal{inputs: inputs[:], output: "example.answer", required: nothing[0:0]}) can Global{Read,Write})) else raise KernelError.Unreachable("example.answer")
+    Trial{kernel: move kernel, experts: experts, plan: plan}
+
+# The answers for these numbers.
+def answered(trial: Trial&, history: mutable RunHistory&, effort: mutable Effort&, numbers: view[u8], terms: RefinementTerms) -> darray[RefinedAnswer] error[EvidenceError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    given: darray[MessageNumber] = [(RunHistories::add(history, "example.n", numbers[place:place + 1]) can Global{Read,Write}) for place in 0..<numbers.len]
+    can OwnExperts with Answers(trial.experts, effort):
+        can ExpertRefinement with MoreEffort(trial.experts, effort):
+            return try (RefinedAnswers::each_within(&trial.kernel, history, trial.plan, given[:], 1, Allowance{calls: 10}, terms) can Global{Read,Write})
+
+def is_within(answer: RefinedAnswer, risk: f64, runs: i64) -> bool:
+    match answer:
+        RefinedAnswer.Within(_, found, taken): found == risk and taken == runs
+        _: false
+
+def is_above(answer: RefinedAnswer, risk: f64, runs: i64) -> bool:
+    match answer:
+        RefinedAnswer.Above(found, taken): found == risk and taken == runs
+        _: false
+
+def terms(limit: f64, runs: i64, exact: view[ExpertNumber]) -> RefinementTerms:
+    RefinementTerms{limit: limit, runs: runs, exact: exact}
+
+# Copying risks 0.25 each time and cannot do better, doubling risks 0.5, 0.25 and then 0.125. The second case finds the expert
+# refined by the first, and the fourth has no answer.
+def many(trial: Trial&) -> i32 error[EvidenceError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    history: mutable RunHistory = RunHistories::opened()
+    answers: darray[RefinedAnswer] = |history|
+        effort: mutable Effort = effortless()
+        numbers: u8[4] = [3, 3, 4, 9]
+        nobody: ExpertNumber[1] = [trial.experts.copy]
+        try (answered(trial, &history, &effort, numbers[:], terms(0.5, 9, nobody[0:0])) can Global{Read,Write})
+    if not is_within(answers[0], 0.5, 2) or not is_within(answers[1], 0.5, 1) or not is_within(answers[2], 0.5, 2):
+        1
+    elif not is_stopped(answers[3]):
+        2
+    # Four values, two messages for each of three answers, and none of an earlier run.
+    else:
+        0 if RunHistories::count(&history) == 10 else 3
+
+def is_stopped(answer: RefinedAnswer) -> bool:
+    match answer:
+        RefinedAnswer.Stopped(_, runs): runs == 1
+        _: false
+
+struct Tried:
+    answer: RefinedAnswer
+    asked: i64
+
+def one(trial: Trial&, terms: RefinementTerms) -> Tried error[EvidenceError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    history: mutable RunHistory = RunHistories::opened()
+    effort: mutable Effort = effortless()
+    number: u8[1] = [5]
+    answers: darray[RefinedAnswer] = try (answered(trial, &history, &effort, number[:], terms) can Global{Read,Write})
+    Tried{answer: answers[0], asked: effort.asked}
+
+# As far as the expert can go, with an exact one, and with too few runs, after the last of which nobody is asked for more.
+def ends(trial: Trial&) -> i32 error[EvidenceError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    copy: ExpertNumber[1] = [trial.experts.copy]
+    for part in 0..<3 |status: i32 = 0| -> status:
+        right: bool =
+            limits: RefinementTerms[3] = [terms(0.25, 9, copy[0:0]), terms(0.125, 9, copy[:]), terms(0.0, 2, copy[0:0])]
+            tried: Tried = try (one(trial, limits[part]) can Global{Read,Write})
+            match part:
+                0: is_above(tried.answer, 0.375, 3) and tried.asked == 4
+                1: is_within(tried.answer, 0.125, 3)
+                _: is_above(tried.answer, 0.5, 2) and tried.asked == 1
+        return 4 + part.i32() if not right
+
+def refuses(trial: Trial&, terms: RefinementTerms) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    history: mutable RunHistory = RunHistories::opened()
+    effort: mutable Effort = effortless()
+    number: u8[1] = [1]
+    catch (answered(trial, &history, &effort, number[:], terms) can Global{Read,Write}):
+        _: false
+        EvidenceError.Setting: true
+        error _: false
+
+def checked() -> i32 error[KernelError, EvidenceError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    trial: Trial = try (opened() can Global{Read,Write})
+    nobody: ExpertNumber[1] = [trial.experts.copy]
+    if not (refuses(&trial, terms(1.5, 3, nobody[0:0])) can Global{Read,Write}) or not (refuses(&trial, terms(0.5, 0, nobody[0:0])) can Global{Read,Write}):
+        10
+    else:
+        status: i32 = try (many(&trial) can Global{Read,Write})
+        status if status != 0 else try (ends(&trial) can Global{Read,Write})
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (checked() can Global{Read,Write}):
+        status: status
+        error _: 20

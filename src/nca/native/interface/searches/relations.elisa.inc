@@ -55,8 +55,7 @@ module RelationInterface:
                 return try Continuing::continued(count, ways, strides)
 
         def write(numbers: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
-            for place, number in numbers.enumerate() |output|:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
 
         def write_words(words: NumberRows&, symbols: mutable view[i64], ends: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Abort.Panic]:
             sizes[0] <- words.values.count.i64()

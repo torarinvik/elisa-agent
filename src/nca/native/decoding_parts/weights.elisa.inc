@@ -62,14 +62,12 @@ module FormatSymbols:
     public:
         # Map arities outside the usable range to its two sentinel boundaries.
         def clamp(symbols: mutable view[i64], length: i64) -> i64 can[Abort.Panic]:
-            for place, symbol in symbols.enumerate() |symbols|:
-                symbols[place] <- -1 if symbol < -1 else (length if symbol > length else symbol)
+            symbols[:] <- [-1 if symbol < -1 else (length if symbol > length else symbol) for symbol in symbols]
             0
 
         # Reinterpreted unsigned values with the high bit set are above any i64 length.
         def clamp_unsigned(symbols: mutable view[i64], length: i64) -> i64 can[Abort.Panic]:
-            for place, symbol in symbols.enumerate() |symbols|:
-                symbols[place] <- length if symbol < 0 or symbol > length else symbol
+            symbols[:] <- [length if symbol < 0 or symbol > length else symbol for symbol in symbols]
             0
 
         # Validate the signed integer representation of a nonnegative arity sequence.

@@ -76,8 +76,7 @@ module FeatureInterface:
                 return held(&made)
 
         def write(numbers: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
-            for place, number in numbers.enumerate() |output|:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
 
     public:
         def compose(seeds: view[i64], rules: i64, targets: view[i64], limits: ElisaAgentComposingLimits&, ask: uintptr, context: uintptr, features: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

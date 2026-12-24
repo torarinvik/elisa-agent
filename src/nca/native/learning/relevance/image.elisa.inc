@@ -60,8 +60,7 @@ module RelevanceImage:
             _ = |learner, place|
                 against: darray[i64] = try LearnerBytes::numbers_at(body, &place)
                 raise SavedLearnerError.Damaged if against.count != learner.state.against.count
-                for index, share in against.enumerate() |learner|:
-                    learner.state.against[index] <- learner_number(share.u64())
+                learner.state.against[0:against.len] <- [learner_number(share.u64()) for share in against]
                 learner.state.preferences <- header[7]
                 codes: darray[i64] = try LearnerBytes::numbers_at(body, &place)
                 actions: darray[i64] = try LearnerBytes::numbers_at(body, &place)

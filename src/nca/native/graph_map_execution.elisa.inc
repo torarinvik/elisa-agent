@@ -51,8 +51,7 @@ extend Native:
             GraphMapLayout{given_count: program[0], map_capacity: program[4], source_capacity: program[5], code_end: code_end, price: price, map_occurrences: occurrences, stages: stages}
 
         def composed_observation(program: view[i64], calls: view[GraphCall], layout: GraphMapLayout&, loaded: mutable view[BoundStep?], episode: GraphEpisode, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], sequence: mutable view[u8], previous: view[u8], frame: mutable GraphScratch&, output: mutable view[u8], offset: i64) -> Traversal error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            for index, byte in payload.enumerate() |arena|:
-                arena[index] <- byte
+            arena[0:payload.len] <- payload
             frame.values.clear()
             for position, code in program[8:layout.code_end].enumerate() |loaded, arena, map_scratch, sequence, frame, output, used: mutable i64 = payload.len.i64(), reserved: mutable i64 = layout.price.cost, spent: mutable i64 = 0, attempts: mutable i64 = 0, score: mutable f64 = 1.0, choice: mutable i64 = -1, length: mutable i64 = 0| -> Traversal{cost: spent, calls: attempts, choice: choice, length: length, failure: Failure.None}:
                 if code < 0:
@@ -121,8 +120,7 @@ extend Native:
                 lengths[row] <- result.length
                 if result.length > 0:
                     previous_length <- result.length
-                    for index, byte in output[offset:offset + result.length].enumerate() |previous|:
-                        previous[index] <- byte
+                    previous[0:result.length] <- output[offset:offset + result.length]
                     accepted += 1
 
     public:

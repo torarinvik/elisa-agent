@@ -76,14 +76,12 @@ module AgencyChoice:
                                     value: f64 = values[state * goals + goal]
                                     best <- value if value > best
                             result[1] + share * bound
-                        for index in 0..<slots |layers|:
-                            layers[index] <- values[(index % states) * goals + goal]
+                        layers[0:slots] <- [values[(index % states) * goals + goal] for index in 0..<slots]
                         for depth in 0..<steps |layers|:
                             prior: i64 = (depth % 2) * slots
                             try advance(actions, width, states, default_action, ends, targets, chances, layers[0:layers.count], prior, slots - prior)
                         base: i64 = (steps % 2) * slots + start
                         result[2] += share * layers[base]
-                        for column in 2..<5 |result|:
-                            result[column + 1] += share * layers[base + column * states]
+                        result[3:6] += [share * layers[base + column * states] for column in 2..<5]
             raise PlanningError.InvalidCost if any value in result where not Stochastic::finite(value)
             result

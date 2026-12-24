@@ -125,14 +125,12 @@ module BatchesInterface:
         def told(found: BatchResult, counts: mutable view[i64], choices: mutable view[i64], lengths: mutable view[i64], answers: mutable view[u8]) -> i32 can[Abort.Panic]:
             requires counts.len == 5
             given: i64[5] = [found.spent, found.asked, found.taken, found.choices.count.i64(), found.answers.count.i64()]
-            for place in 0..<5:
-                counts[place] <- given[place]
+            counts[0:5] <- given[0:5]
             return Small if choices.len != found.choices.count or lengths.len != choices.len or answers.len != found.answers.count
             for place in 0..<choices.len:
                 choices[place] <- found.choices[place]
                 lengths[place] <- found.lengths[place]
-            for byte, place in found.answers.enumerate():
-                answers[byte] <- place
+            answers[0:found.answers.len] <- found.answers
             0
 
     public:

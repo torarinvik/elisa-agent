@@ -49,8 +49,8 @@ module Regressions:
                 catch Polynomial::project(values, width, basis.offsets[:], basis.indices[:], direction, left[:]):
                     _: pass
                     error reason: raise told(reason)
-                for row, target in targets.enumerate() |left|:
-                    left[row] <- target - left[row]
+                left[0:targets.len] <-
+                    [target - left_value for target, left_value in targets.zip(left[0:targets.len])]
             offset: f64 =
                 partials: mutable darray[f64] = [0.0 for _ in targets]
                 get Centering::mean(left[:], partials[:]) else raise VectorError.Infinite

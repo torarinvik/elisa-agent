@@ -299,8 +299,7 @@ extend Native:
         # What a search did: its work, candidates, evaluations and kept routes, and whether its work ran out.
         def report_counts(state: EnumerationState&, counts: mutable view[i64]) -> void can[Abort.Panic]:
             row: i64[5] = [state.work, state.candidates, state.evaluations, state.kept.count.i64(), 1 if state.exhausted else 0]
-            for place, count in row.enumerate() |counts|:
-                counts[place] <- count
+            counts[0:row.len] <- row
 
         # The shared library with one target's examples, `first` up to `last`, searched afresh.
         def enumerated_target(library: EnumerationSpace&, values: view[u8], value_ends: view[i64], first: usize, last: usize, largest: i64, work: i64) -> EnumerationState can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

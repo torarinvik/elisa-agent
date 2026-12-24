@@ -121,8 +121,7 @@ module Inverse:
                     for action in 0..<actions |gradient|:
                         if counts[first + action] > 0:
                             gradient[column - 1] += counts[first + action].f64() * (scores[action * stride + column] - expected)
-                for action in 0..<actions |counts|:
-                    counts[first + action] <- 0
+                counts[first:first + actions] <- [0 for _ in 0..<actions]
 
         # Hard Bellman values for one goal. Scores are retained for the
         # observations in this layer and overwritten in the next layer.
@@ -162,8 +161,7 @@ module Inverse:
                 for state in 0..<states |rewards|:
                     assert(weights.count == features[state * width:(state + 1) * width].len)
                     rewards[state] <- reward(weights[0:weights.count], features[state * width:(state + 1) * width])
-                for index, weight in weights.enumerate() |gradient|:
-                    gradient[index] <- -weight / spread / spread
+                gradient[0:weights.len] <- [-weight / spread / spread for weight in weights]
                 result[0] <- |history, counts, scores, policy, gradient, result|
                     for depth, stop in limits.enumerate() |history, counts, scores, policy, gradient, result, total: mutable f64 = 0.0, first: mutable i64 = 0| -> total:
                         total <- |history, counts, scores, policy, gradient, result|
@@ -177,8 +175,7 @@ module Inverse:
                                 gradient[0:gradient.count], result[0:result.count]))
                         first <- stop
                 if rounds == 0:
-                    for index, step in gradient.enumerate() |result|:
-                        result[index + 1] <- step
+                    result[1:1 + gradient.len] <- gradient
                     return result
                 for index, step in gradient.enumerate() |weights|:
                     weights[index] <- weights[index] + rate * step
@@ -196,8 +193,7 @@ module Inverse:
                             longest <- max(longest, stop - start)
                             start <- stop
                     for stop in boundaries |start: mutable i64 = 0, sizes: mutable darray[i64] = [0 for _ in 0..<horizon]| -> sizes:
-                        for level in 0..<(stop - start) |sizes|:
-                            sizes[level] += 1
+                        sizes[0:stop - start] += 1
                         start <- stop
                 StableBuckets::starts(counts)
             observations: darray[i64] = |limits|
@@ -305,8 +301,7 @@ module Inverse:
                 for goal, weight in weights.enumerate() |policy: mutable darray[f64] = [0.0 for _ in 0..<actions], mixed: mutable darray[f64] = [0.0 for _ in probabilities], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * states)], scores: mutable darray[f64] = [0.0 for _ in ends], rewards: mutable darray[f64] = [0.0 for _ in 0..<states]| -> mixed:
                     if weight > 0.0:
                         share = weight / largest / scale
-                        for state in 0..<states |rewards|:
-                            rewards[state] <- values[state.usize() * weights.len + goal]
+                        rewards[0:states] <- [values[state.usize() * weights.len + goal] for state in 0..<states]
                         for depth, stop in limits.enumerate() |history, scores, mixed, policy, first: mutable i64 = 0|:
                             _ = |history, scores, mixed, policy|
                                 offset: i64 = (1 - depth % 2) * states
@@ -321,8 +316,7 @@ module Inverse:
                                     for action, chance in policy.enumerate() |mixed|:
                                         mixed[indices[entry] * actions + action.i64()] += share * (chance / mass)
                             first <- stop
-            for index, probability in mixed.enumerate() |probabilities|:
-                probabilities[index] <- probability
+            probabilities[0:mixed.len] <- mixed
 
     private:
         def group_labeled(events: view[i64], state_ids: dict[i64, i64], move_ids: dict[i64, i64], width: i64, priors: view[f64], sureness: f64) -> (grouped: darray[i64], indices: darray[i64], limits: darray[i64]) error[PlanningError] can[Memory.Allocate, Abort.Panic]:
@@ -344,8 +338,7 @@ module Inverse:
                     states: i64 = try validate(actions, ends, targets, chances, values, grouped, limits, -1, priors)
                     order, starts = try schedule(actions, ends, targets, grouped, limits, -1)
                     for column, goal in supported.enumerate() |likelihoods: mutable darray[f64] = [0.0 for _ in 0..<(goals * count)], history: mutable darray[f64] = [0.0 for _ in 0..<(2 * states)], scores: mutable darray[f64] = [0.0 for _ in ends], rewards: mutable darray[f64] = [0.0 for _ in 0..<states]| -> likelihoods:
-                        for state in 0..<states |rewards|:
-                            rewards[state] <- values[state * priors.len.i64() + goal]
+                        rewards[0:states] <- [values[state * priors.len.i64() + goal] for state in 0..<states]
                         for depth, stop in limits.enumerate() |history, scores, likelihoods, first: mutable i64 = 0|:
                             likelihoods <- |history, scores|
                                 layer_base: i64 = |history, scores|
@@ -533,5 +526,4 @@ module Inverse:
                         try infer_model(labels, moves, events, priors, sureness, along)
                     GoalStates.Reachable:
                         try infer_reachable(moves, events, priors, sureness, along)
-            for index, weight in posterior.enumerate() |weights|:
-                weights[index] <- weight
+            weights[0:posterior.len] <- posterior

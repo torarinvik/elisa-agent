@@ -31,8 +31,7 @@ module SequenceRows:
 
         # Write the first of VALUES until OUTPUT is full.
         def copied[T](values: view[T], output: mutable view[T]) -> void can[Abort.Panic]:
-            for place, value in values[0:output.len].enumerate() |output|:
-                output[place] <- value
+            output[:] <- values[0:output.len]
 
         # The first class that stands for SYMBOL, or -1.
         def column_of(alphabet: view[i64], symbol: i64) -> i64 can[Abort.Panic]:
@@ -191,8 +190,7 @@ module LinearFormat:
                 here: view[f64] = sweep.masses[offsets[k]:offsets[k + 1]]
                 top: i64 = offsets[k + 2] - offsets[k + 1] - 1
                 backward_here: i64 = (k % 2) * (length + 1)
-                for n in 0..<here.len.i64() |backward|:
-                    backward[backward_here + n] <- 0.0
+                backward[backward_here:backward_here + here.len.i64()] <- [0.0 for _ in 0..<here.len.i64()]
                 for j in 0..<SequenceRows::width(rows) |marginals, backward|:
                     continue if rows.alphabet[j] > top
                     through_total: f64 = |backward|

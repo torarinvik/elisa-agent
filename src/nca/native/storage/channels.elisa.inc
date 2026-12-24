@@ -115,8 +115,7 @@ extend IndexedPages:
                 raise RootError.Corrupt if item.offset - base > pending.len.u64()
                 start: usize = (item.offset - base).usize()
                 raise RootError.Corrupt if item.length > output.len.u64() or item.length > (pending.len - start).u64()
-                for index, byte in pending[start:start + item.length.usize()].enumerate() |output|:
-                    output[index] <- byte
+                output[0:item.length.usize()] <- pending[start:start + item.length.usize()]
 
         def named_channel(stream: mutable void&, directory: PageDirectory&, channels: usize, name: view[u8], budget: usize, pending: view[u8]) -> NamedChannel error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Corrupt if channels >= directory.entries.count

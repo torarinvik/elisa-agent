@@ -113,8 +113,7 @@ module AcquiringInterface:
                 return try Companions::refined(keys, labels, rule)
 
         def write(numbers: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
-            for place, number in numbers.enumerate() |output|:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
 
         # Whether each key ends after the one before it, and the last with the bytes.
         def follow_on(ends: view[i64], bytes: i64) -> bool can[Abort.Panic]:
@@ -126,8 +125,7 @@ module AcquiringInterface:
             write(quotient.codes[:], codes)
             fallback[0] <- quotient.fallback
             hashed: u8[32] = Sha256::digest(Quotients::written(keys, order, quotient)[:])
-            for place, byte in hashed[:].enumerate() |digest|:
-                digest[place] <- byte
+            digest[0:hashed.len] <- hashed[:]
 
     public:
         def complete(sources: view[u8], said: view[i64], taken: view[i64], rule: ElisaAgentBridgeRule&, ask: uintptr, context: uintptr, routes: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:

@@ -33,6 +33,6 @@ module AffineMaps:
             _ = |outputs|
                 responses: usize = weights.len / (width + 1)
                 Linear::multiply(inputs, weights[0:width * responses], width, outputs) if width > 0 and responses > 0
-                for place in 0..<outputs.len |outputs|:
-                    outputs[place] <- (outputs[place] if width > 0 else 0.0) + weights[width * responses + place % responses]
+                outputs[:] <- [(outputs[place] if width > 0 else 0.0) + weights[width * responses + place % responses]
+                               for place in 0..<outputs.len]
             raise VectorError.Unprojected if not Vectors::finite(outputs)

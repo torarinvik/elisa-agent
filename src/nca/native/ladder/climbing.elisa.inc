@@ -276,10 +276,8 @@ module Climbing:
             leading: u64[Fixed] =
                 asked: u64 = (Early if habits.early else 0) + (AskFloor if habits.floor else 0) + (AskStop if habits.stop else 0)
                 [heights.len.u64(), costs.len.u64(), habits.order.u64(), asked, Beginning, 0, heights.len.u64()]
-            for index in 0..<Fixed:
-                climb.places[index] <- leading[index]
-            for index, price in costs.enumerate():
-                climb.numbers[Leading + heights.len + index] <- price
+            climb.places[0:Fixed] <- leading[0:Fixed]
+            climb.numbers[Leading + heights.len:Leading + heights.len + costs.len] <- costs
             for item, height in heights.enumerate() |climb, first: usize = 0|:
                 climb.places[Fixed + item] <- (start if start < height.usize() else height.usize() - 1).u64()
                 climb.places[Fixed + heights.len + item] <- height.u64()
@@ -305,8 +303,7 @@ module Climbing:
                     climbed(climb)
                     climb.numbers[Leading + climb.places[5].usize()] <- answer[0]
                 else:
-                    for item, charge in answer.enumerate() |climb|:
-                        climb.numbers[Leading + item] <- charge
+                    climb.numbers[Leading:Leading + answer.len] <- answer
                 return try decided(climb)
             sum: f64 = try bound(climb)
             return try scored(climb, answer, sum) if awaited == Scoring

@@ -352,10 +352,8 @@ module RoutedChoosers:
             for place in 0..<learned.allowances.count |learned|:
                 learned.allowances[place] <- other.allowances[place]
                 learned.given_up[place] <- other.given_up[place]
-            for place in 0..<learned.trust.count |learned|:
-                learned.trust[place] <- other.trust[place]
-            for place in 0..<learned.tally.count |learned|:
-                learned.tally[place] <- other.tally[place]
+            learned.trust[:] <- other.trust[0:learned.trust.count]
+            learned.tally[:] <- other.tally[0:learned.tally.count]
             learned.usual[0] <- other.usual[0]
 
         # The digest of all that gives the learned numbers their meaning.

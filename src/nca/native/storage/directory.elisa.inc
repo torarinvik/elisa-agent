@@ -179,8 +179,7 @@ extend IndexedPages:
                         cursor
                     else:
                         -1
-            for index, byte in payload.enumerate() |output|:
-                output[index] <- byte
+            output[0:payload.len] <- payload
             PageReceipts::counted(&directory, scan.total)
 
         def read_directory(stream: mutable void&, budget: usize, mode: DirectoryMode, requested: LookupIndex&) -> DirectoryScan error[RootError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

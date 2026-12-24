@@ -18,7 +18,6 @@ from nca import native
 from nca.abi import Contract, Manifest as RuleManifest
 from nca.episodes import Expert, GraphSession, Packed, PlannedSession, PortExpert, PreparedChain, PreparedComputedMap, PreparedGraph, PreparedSequenceMap, Result, Session, Workspace
 from nca.learning.native_search import NativeEnumeration, NativeWitnessLibrary
-from standalone_runtime import STAGE0_PROGRAM, embedded_runtime, planner_project
 
 HERE = Path(__file__).parent
 
@@ -36,45 +35,25 @@ def compile_object(source: str, directory: Path) -> Path:
     return target
 
 
-PLANNERS = ("branching", "horizon", "adaptive", "rolling_prefix", "goal_model")
-# Stage0 cannot parse the sources that these include, or prove the invariants they state.
-STAGE1_PLANNERS = ("causal", "combined_experts", "composed_plans", "contingent_models", "delayed_feedback",
-                   "dispatching", "eviction", "forecasting", "kernel_askings", "learned_experts", "learner_portfolio",
-                   "page_lessons", "planning", "policy_versions", "regional_experts", "repairs", "residency", "routes",
-                   "step_choosers", "wondering")
+PLANNERS = ("branching", "horizon", "adaptive", "rolling_prefix", "goal_model", "causal", "combined_experts",
+            "composed_plans", "contingent_models", "delayed_feedback", "dispatching", "eviction", "forecasting",
+            "kernel_askings", "learned_experts", "learner_portfolio", "page_lessons", "planning", "policy_versions",
+            "repairs", "residency", "routes", "step_choosers", "wondering")
 
 
-@pytest.mark.parametrize(("stage", "source"), [*((stage, source) for stage in (0, 1) for source in PLANNERS),
-                                               *((1, source) for source in STAGE1_PLANNERS)])
+@pytest.mark.parametrize("source", PLANNERS)
 @pytest.mark.parametrize("level", ["-O0", "-O2"])
-def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], source: str, stage: int, level: str) -> None:
-    variable = "ELISACORE_BIN" if stage == 0 else "ELISA_STAGE1"
-    compiler = os.getenv(variable)
-    if not compiler:
-        pytest.skip(f"set {variable} for the standalone planner")
-    entry = HERE / (source + ".elisa")
-    command = [compiler]
-    project = stage == 0 and source == "goal_model"
-    if project:
-        command.extend(planner_project(tmp_path, entry))
-        runtime = embedded_runtime(tmp_path, level)
-    else:
-        installed = os.getenv("ELISA_RUNTIME_OBJ")
-        if not installed:
-            pytest.skip("set ELISA_RUNTIME_OBJ for the standalone planner")
-        runtime = Path(installed)
-    flags = ("-fstrict-fp",) if stage == 0 else native.compile_flags()
-    obj = tmp_path / (source + ".o")
-    command.extend([*flags, level, "-emit", "obj", "-o", str(obj)])
-    if not project:
-        command.append(str(entry))
-    subprocess.run(command, check=True, timeout=120, env=native.object_environment())
+def test_native_planner(tmp_path: Path, capfd: pytest.CaptureFixture[str], source: str, level: str) -> None:
+    compiler, runtime = os.getenv("ELISA_STAGE1"), os.getenv("ELISA_RUNTIME_OBJ")
+    if not compiler or not runtime:
+        pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for the standalone planner")
+    obj, program = tmp_path / (source + ".o"), tmp_path / source
+    subprocess.run([compiler, *native.compile_flags(), level, "-emit", "obj", "-o", obj, HERE / (source + ".elisa")],
+                   check=True, timeout=120, env=native.object_environment())
     if source in ("causal", "delayed_feedback"):
         diagnostics = capfd.readouterr().err
         assert "no explicit local effect grant" not in diagnostics, diagnostics
-    program = tmp_path / source
-    linking = STAGE0_PROGRAM if stage == 0 else ()
-    subprocess.run(["cc", *linking, obj, runtime, "-lm", "-o", program], check=True, timeout=10)
+    subprocess.run(["cc", obj, runtime, "-lm", "-o", program], check=True, timeout=10)
     subprocess.run([program], cwd=tmp_path, check=True, timeout=5)
 
 

@@ -4,14 +4,43 @@ fails, or that its outputs were refuted. An issuer is believed by its name alone
 only for what its key signed. Signatures of other schemes than `ed25519` are not believed here.
 """
 include "../packages/claims.elisa.inc"
+include "../caching/value_digests.elisa.inc"
 include "../public/evidence/evidence_types.elisa"
+include "../retention/kept_evidence.elisa.inc"
 
-module Evaluations:
+module AttestedClaims:
     public:
         # Whether an expert was right on each sample of a benchmark, or null where nobody trusted says.
         def outcomes(objects: view[ArtifactObject], identity: sview, benchmark: sview, trusted: TrustedIssuers) -> darray[bool]? error[AttestationError] can[Abort.Panic, Memory.Allocate]:
             bits: darray[u8] = get (try spelled_outcomes(objects, identity, benchmark, trusted)) else return null
             [bit == 49 for bit in bits]
+
+        # Whether an expert was right on each kept record that somebody trusted evaluated it on, each once, in the order they are
+        # first named. Evaluations that name no records say nothing here.
+        def on_records[@owner](objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> darray[RecordOutcome] @owner error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+            told, ends =
+                for object in objects |told: mutable darray[RecordOutcome] = [], ends: mutable darray[i64] = []| -> (told, ends):
+                    continue if not attests(&object, "evaluation", identity, trusted)
+                    told.extend((try recorded(&object))[:])
+                    ends.push(told.count.i64())
+            numbers: darray[i64] = KeptEvidence::numbered([outcome.record for outcome in told][:])
+            rows: darray[i64] = [0 for _ in ends]
+            right: darray[u8] = [(1 if outcome.right else 0) for outcome in told]
+            catch KeptEvidence::merged(Evaluations{routes: rows[:], ends: ends[:], records: numbers[:], right: right[:]}, 1, numbers[0:0], told.count.i64()):
+                cases: [told[place] for place in cases.places]
+                GateError.Disagree: raise AttestationError.Disagree
+                error _: raise AttestationError.Records
+
+        # The benchmark that kept records make: a digest of their references in order.
+        def benchmark_of(records: view[sview]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            spelling: mutable darray[u8] = []
+            _ = |spelling|
+                ValueSpelling::list(&spelling, records.len)
+                for record in records |spelling|:
+                    ValueSpelling::text(&spelling, record[:])
+            for byte in Sha256::digest(spelling[:])[:] |reference: mutable darray[u8] = "sha256:"[:].clone()| -> reference:
+                reference.push(CanonicalJson::hexadecimal(byte / 16))
+                reference.push(CanonicalJson::hexadecimal(byte % 16))
 
         # Whether somebody trusted attests that an expert never fails.
         def exact(objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
@@ -69,6 +98,25 @@ module Evaluations:
         def says(claim: ArtifactObject&, name: sview, text: sview) -> bool can[Abort.Panic, Memory.Allocate]:
             found: darray[u8] = get told(claim, name) else return false
             found[:].sview() == text
+
+        # The outcomes of an evaluation on the records that it names, or none where it names no records.
+        def recorded[@owner](claim: ArtifactObject&) -> darray[RecordOutcome] @owner error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+            records: darray[sview] =
+                held: darray[usize] =
+                    place: usize = get claimed(claim, "records") else return []
+                    raise AttestationError.Records if claim.document.nodes[place].shape != JsonShape.List
+                    CanonicalJson::held(&claim.document, place)
+                raise AttestationError.Records if any one in held where claim.document.nodes[one].shape != JsonShape.Text
+                [text_of(claim, one) for one in held]
+            bits: darray[u8] = get told(claim, "outcomes") else raise AttestationError.Records
+            raise AttestationError.Records if:
+                records.count == 0 or bits.count != records.count or (any bit in bits where bit != 48 and bit != 49)
+                not says(claim, "benchmark", benchmark_of(records[:])[:].sview())
+            [RecordOutcome{record: record, right: bits[at] == 49} for at, record in records.enumerate()]
+
+        def text_of[@owner](claim: ArtifactObject&, place: usize) -> sview @owner can[Abort.Panic, Memory.Allocate]:
+            bytes: darray[u8] @owner = CanonicalJson::text(&claim.document, place)
+            bytes[:].sview()
 
         def mismatched(claim: ArtifactObject&) -> bool can[Abort.Panic, Memory.Allocate]:
             place: usize = get claimed(claim, "mismatches") else return false

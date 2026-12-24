@@ -220,8 +220,7 @@ module Dispatch:
         def parted(running: Running, outcomes: CaseColumns) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             match running:
                 Running.All(count, spent):
-                    for case in 0..<count:
-                        outcomes.spent[case] <- spent
+                    outcomes.spent[0:count] <- [spent for _ in 0..<count]
                     [case for case in 0..<count]
                 Running.Some(cases): cases
 
@@ -287,8 +286,7 @@ module Dispatch:
             paid if not (any ask in asks where ask) else unasked(paid, answers, asks, outcomes)
 
         def copied(answers: view[ValueNumber], column: mutable view[ValueNumber]) -> void can[Abort.Panic]:
-            for case, answer in answers.enumerate():
-                column[case] <- answer
+            column[0:answers.len] <- answers
 
         def placed_at(cases: view[i64], price: Spent, answers: view[ValueNumber], column: mutable view[ValueNumber], outcomes: CaseColumns) -> void can[Abort.Panic]:
             for at, case in cases.enumerate():
@@ -370,8 +368,7 @@ module Dispatch:
             asks: mutable darray[bool] = [false for _ in ends]
             done: i64 = max(0, min(ExpertHost.run(expert, cases, answers, asks[:]), cases.count))
             stopped: bool = done < cases.count
-            for case, ask in asks[0:done].enumerate():
-                ends[case] <- CaseEnd.Asks if ask else CaseEnd.Answered
+            ends[0:done] <- [CaseEnd.Asks if ask else CaseEnd.Answered for ask in asks[0:done]]
             for case in done..<cases.count:
                 answers[case] <- Nothing
                 ends[case] <- CaseEnd.Stopped if case == done else CaseEnd.Waiting
@@ -451,8 +448,8 @@ module Dispatch:
             outcomes.spent[case] <- outcome.spent
 
         def unpaid_after(outcomes: CaseColumns, case: i64) -> void can[Abort.Panic]:
-            for later in case + 1..<outcomes.ends.len.i64():
-                outcomes.ends[later] <- CaseEnd.Unpaid
+            outcomes.ends[case + 1:outcomes.ends.len.i64()] <-
+                [CaseEnd.Unpaid for _ in case + 1..<outcomes.ends.len.i64()]
 
         # Runs the cases that have not ended one after another, from the first of them on, and those after it anew. Says where it
         # stopped.
@@ -524,8 +521,7 @@ module Dispatch:
             true
 
         def all_wait(ends: mutable view[CaseEnd]) -> void can[Abort.Panic]:
-            for case in 0..<ends.len:
-                ends[case] <- CaseEnd.Waiting
+            ends[:] <- [CaseEnd.Waiting for _ in ends]
 
         # Runs one expert on all cases, at once where nobody can tell, and says where it stopped.
         def stop_of(state: CatalogState&, expert: ExpertNumber, allowed: Spent, cases: CaseTable, outcomes: CaseColumns) -> StopPlace can[ExpertHost, Memory.Allocate, Abort.Panic]:

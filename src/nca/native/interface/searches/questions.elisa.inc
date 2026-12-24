@@ -74,8 +74,7 @@ module QuestionInterface:
             _ = |answers|
                 given: darray[i64] = QuestionAccounts::answers(batch_at(batch))
                 return Shape if given.count != answers.len
-                for place, answer in given.enumerate() |answers|:
-                    answers[place] <- answer
+                answers[0:given.len] <- given
             QuestionAccounts::released(account_at(handle), batch_at(batch))
             region place_scope:
                 place: mutable QuestionBatch& = batch_at(batch)

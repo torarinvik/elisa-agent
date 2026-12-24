@@ -89,8 +89,7 @@ def encode_proposals(kept: KeptStore&, ends: view[i64], routes: view[i64], versi
     width: usize = kept.state.routes.places.count / 2
     raise StoreError.Shape if versions.len != routes.len or rows.len != width * ends.len
     raise StoreError.Unknown if (any route in routes where not StoreParts::is_route(&kept.state, route)) or (any version in versions where not StoreParts::is_version(&kept.state, version))
-    for place in 0..<rows.len |rows|:
-        rows[place] <- -1
+    rows[:] <- [-1 for _ in rows]
     for proposal, stop in ends.enumerate() |rows, first: usize = 0|:
         raise StoreError.Shape if stop < first.i64() or stop > routes.len.i64()
         for place in first..<stop.usize() |rows|:

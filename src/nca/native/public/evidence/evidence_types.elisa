@@ -10,8 +10,15 @@ error EvidenceError:
     Setting
 
 error AttestationError:
-    # Trusted evaluations of one expert on one benchmark differ.
+    # Trusted evaluations of one expert on one benchmark, or on one record, differ.
     Disagree
+    # An evaluation on kept records has none, names one twice, or has another benchmark than its records make.
+    Records
+
+# Whether an expert was right on a case that is kept as the record with this reference.
+struct RecordOutcome:
+    record: sview
+    right: bool
 
 # Whose attestations are believed.
 enum TrustedIssuers:

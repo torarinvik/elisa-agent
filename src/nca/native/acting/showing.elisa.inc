@@ -174,8 +174,7 @@ module ShownBeliefs:
             clear(belief)
             for entry in split.order[(split.ends[group - 1] if group > 0 else 0):split.ends[group]] |belief|:
                 add(belief, moves.afters[split.rows[entry]], split.weights[entry])
-            for slot in 0..<belief.weights.count |belief|:
-                belief.weights[slot] <- belief.weights[slot] / split.chances[group]
+            belief.weights[:] /= split.chances[group]
 
         # Holds what is left of a belief once an action showed an outcome: nothing if it could not.
         def narrow(belief: mutable HeldBelief&, split: mutable SplitBelief&, moves: mutable ShownMoves&, places: view[i64], weights: view[f64], act: i64, outcome: i64) -> void error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
@@ -186,8 +185,7 @@ module ShownBeliefs:
                 continue if moves.outcomes[split.rows[entry]] != outcome
                 add(belief, moves.afters[split.rows[entry]], split.weights[entry])
             total: f64 = ExactSum::of(belief.weights[:])
-            for slot in 0..<belief.weights.count |belief|:
-                belief.weights[slot] <- belief.weights[slot] / total
+            belief.weights[:] /= total
 
     private:
         def empty(split: mutable SplitBelief&) -> void can[Abort.Panic]:

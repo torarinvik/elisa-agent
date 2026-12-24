@@ -125,8 +125,7 @@ module TeachingInterface:
                 row: i64[6] =
                     told: TeachingCounts = try taught_by(&teaching, TeachingRule{clean: rule.clean, episodes: rule.episodes, takeovers: rule.takeovers, states: rule.states, helpers: rule.helpers, unjudged: rule.unjudged, answering: rule.answering != 0, delayed: rule.delayed != 0, judging: rule.judging != 0}, ask, context)
                     [told.run, told.takeovers, told.demonstrated, teaching.table.questions, told.episodes, told.mistakes]
-                for place, count in row.enumerate() |counts|:
-                    counts[place] <- count
+                counts[0:row.len] <- row
             Machines::finished(&teaching.machine)
 
         def taught_by(teaching: mutable Teaching&, rule: TeachingRule, ask: void&, context: uintptr) -> TeachingCounts error[TeachingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -139,16 +138,14 @@ module TeachingInterface:
                 row: i64[6] =
                     told: TeachingCounts = try practised_by(&teaching, TeachingRule{clean: rule.clean, episodes: rule.episodes, takeovers: 1, states: 1, helpers: rule.helpers, unjudged: rule.unjudged, answering: rule.answering != 0, delayed: rule.delayed != 0, judging: rule.judging != 0}, moves, answers, ask, context)
                     [told.run, told.takeovers, told.demonstrated, 0, told.episodes, told.mistakes]
-                for place, count in row.enumerate() |counts|:
-                    counts[place] <- count
+                counts[0:row.len] <- row
 
         def practised_by(teaching: mutable Teaching&, rule: TeachingRule, moves: view[i64], answers: view[i64], ask: void&, context: uintptr) -> TeachingCounts error[TeachingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             can TeachingCaller with CalledTeacher(ask, context):
                 return try Lessons::practised(teaching, rule, moves, answers)
 
         def copy(words: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
-            for place, word in words.enumerate() |output|:
-                output[place] <- word
+            output[0:words.len] <- words
 
     public:
         def teach(rule: ElisaAgentTeachingRule&, ask: uintptr, context: uintptr, counts: mutable view[i64], machine: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

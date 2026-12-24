@@ -43,14 +43,12 @@ module TrustFitting:
                 not settled_pull(pulled) or answers < 1 or weights.len == 0
                 before.len != weights.len or spread.len != weights.len * weights.len or slope.len != weights.len or means.len != weights.len or chance.len != answers.usize()
             raise TrustError.Observation if not kept(names, answers.usize(), weights.len)
-            for column in 0..<weights.len |before|:
-                before[column] <- weights[column]
+            before[0:weights.len] <- weights
             taken: i64 = for step in 0..<pulled.steps |steps: i64 = 0, weights, spread, slope, chance, means| -> steps:
                 largest: f64 = newton_step(names, answers.usize(), pulled, weights, spread, slope, chance, means)
                 steps <- step + 1 if largest == largest else -1
                 break if not (largest >= pulled.tolerance)
-            for column in 0..<weights.len |weights|:
-                weights[column] <- before[column] if taken < 0 else weights[column]
+            weights[:] <- [before[column] if taken < 0 else weights[column] for column in 0..<weights.len]
             raise TrustError.Observation if taken < 0
             taken
 
@@ -73,10 +71,8 @@ module TrustFitting:
         # and moves the weights. Returns the largest move, NaN where the system has no factor.
         def newton_step(names: KeptNames, answers: usize, pulled: TrustPull, weights: mutable view[f64], spread: mutable view[f64], slope: mutable view[f64], chance: mutable view[f64], means: mutable view[f64]) -> f64 can[Abort.Panic]:
             sources: usize = weights.len
-            for place in 0..<spread.len |spread|:
-                spread[place] <- 0.0
-            for column in 0..<sources |slope|:
-                slope[column] <- 0.0
+            spread[:] <- [0.0 for _ in spread]
+            slope[0:sources] <- [0.0 for _ in 0..<sources]
             for name in 0..<names.named.len |spread, slope, chance, means|:
                 return 0.0 / 0.0 if not gather(names, name, answers, weights, spread, slope, chance, means)
             for column in 0..<sources |spread, slope|:
@@ -126,6 +122,5 @@ module TrustFitting:
                     for answer in 0..<answers |chance, mass: mutable f64 = 0.0| -> mass:
                         chance[answer] <- Softmax::weight(chance[answer], peak, 1.0)
                         mass += chance[answer]
-                for answer in 0..<answers |chance|:
-                    chance[answer] <- chance[answer] / total
+                chance[0:answers] /= total
             true

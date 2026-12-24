@@ -25,19 +25,18 @@ from dataclasses import dataclass
 from typing import Any
 
 from nca import native
-from nca.abi import NOTHING, Demand, Message, Module, SequenceDemand, TypeId
+from nca.abi import Message, Module, TypeId
 from nca.effects import effect_call, invoke_scoped
 from nca.cache import ResultCache, value_digest
 from nca.compile import compile_route
 from nca.objects import Attestation, Ref, Store
-from nca.packages import Export, Requirement, Upcast, charge
-from nca.optimize import slot_calls
-from nca.planner import Apply, Given, Map, Plan, output_type
+from nca.packages import Export, Requirement, Upcast
+from nca.planner import Plan
 from nca.router import outcome_flags
 from nca.runtime import Invocation, Resolver, RiskLedger, execute
 from nca.stats import clopper_pearson_upper
 from nca.workspace import Workspace
-from nca.evidence.risk import RiskProgram as RiskProgram, audit_levels
+from nca.evidence.risk import ROUTES, RiskProgram as RiskProgram
 from nca.evidence.attestations import (
     EVALUATION as EVALUATION,
     PURITY as PURITY,
@@ -111,50 +110,10 @@ def error_bound(store: Store, identity: str, bench: Ref, issuers: Issuers,
     return clopper_pearson_upper(found.count(False), len(found), beta)
 
 
-class _Unknown(Exception):
-    pass
-
-
 Shift = Callable[[Module, tuple[TypeId, ...]], float | None]
 """A certificate ``c`` for an expert receiving inputs of the given types
 through upcasts: their distribution is at most ``c`` times the one its rate
 was measured on (§29.7); ``None`` if nothing bounds it."""
-
-
-class _Shifted:
-    """An expert whose rate is scaled by ``factor`` because upcasts feed it."""
-
-    def __init__(self, inner: Module, factor: float) -> None:
-        self.inner, self.factor = inner, factor
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.inner, name)
-
-
-def received(node: Plan) -> TypeId:
-    """The type a plan's value had before any upcasts applied to it."""
-    while isinstance(node, Apply) and isinstance(node.module, Upcast):
-        node = node.args[0]
-    return output_type(node)
-
-
-def shifted(node: Plan, shift: Shift) -> Plan:
-    """``node`` with every expert fed through an upcast scaled by its ``shift``
-    certificate; raises ``_Unknown`` where an expert has none."""
-    if isinstance(node, Given):
-        return node
-    if isinstance(node, Map):
-        return Map(node.element, shifted(node.body, shift), shifted(node.source, shift))
-    args = tuple(shifted(arg, shift) for arg in node.args)
-    slots = tuple(shifted(sub, shift) for sub in node.slots)
-    module: Any = node.module
-    fed = any(isinstance(arg, Apply) and isinstance(arg.module, Upcast) for arg in node.args)
-    if fed and not isinstance(module, (Upcast, Requirement)):
-        factor = shift(module, tuple(received(arg) for arg in node.args))
-        if factor is None:
-            raise _Unknown
-        module = _Shifted(module, factor)
-    return Apply(module, args, slots, node.binding)
 
 
 def route_risk(plan: Plan, rate: Callable[[Module], float | None], length: int = 1, *,
@@ -168,6 +127,8 @@ def route_risk(plan: Plan, rate: Callable[[Module], float | None], length: int =
     through the slots that fill them; an upcast returns its input and never
     fails. ``None`` if some invoked expert has no rate, or an expert with
     slots declares no call counts, since then nothing bounds the risk.
+    ``ValueError`` for a rate or certificate that is negative or not finite,
+    and for a route that lies in itself.
 
     With ``relevant``, only relevant invocations are charged (§31.6): demand
     is propagated from the answer through each expert's ``decides`` rule, or
@@ -179,49 +140,13 @@ def route_risk(plan: Plan, rate: Callable[[Module], float | None], length: int =
     ``min(1, c · rate)`` for its certificate ``c`` (``NCA.slot_risk_transfer``),
     and the risk is ``None`` where it has none, since a rate measured on
     general inputs bounds nothing on refined ones (``NCA.slot_risk_unbounded``).
+    Inside an export's own route no certificate is asked for: the rates of its
+    experts are taken to be in situ there.
     """
-    def unit(module: Module) -> float:
-        if isinstance(module, _Shifted):
-            return min(1.0, module.factor * unit(module.inner))
-        if isinstance(module, Export):
-            return charge(module.route, length, unit, strict=True)
-        if isinstance(module, (Upcast, Requirement)):
-            return 0.0
-        found = rate(module)
-        if found is None:
-            raise _Unknown
-        return found
-
-    def relevant_charge(node: Plan, demand: Demand) -> float:
-        if isinstance(node, Given) or demand == NOTHING:
-            return 0.0
-        if isinstance(node, Map):
-            per = demand.element if isinstance(demand, SequenceDemand) else (lambda i, n: demand)
-            return (relevant_charge(node.source, None)
-                    + sum(relevant_charge(node.body, per(i, length)) for i in range(length)))
-        module = node.module
-        rule = getattr(module, "decides", None) or getattr(module, "demand", None)
-        calls = slot_calls(module.manifest, length)
-        if node.slots and not calls:
-            raise ValueError(f"{module.manifest.module_id} declares no slot calls")
-        own = (relevant_charge(module.route, None) if isinstance(module, Export) else unit(module))
-        return (own + sum(relevant_charge(arg, None if rule is None else effect_call(module.manifest.effects, rule, i, demand))
-                          for i, arg in enumerate(node.args))
-                + sum(n * charge(sub, length, unit, strict=True)
-                      for n, sub in zip(calls, node.slots)))
-
-    try:
-        if shift is not None:
-            plan = shifted(plan, shift)
-        if relevant:
-            return relevant_charge(plan, None)
-        if type(length) is not int or not 0 <= length < 2**63:
-            return None
-        program = RiskProgram([plan], by_module=True)
-        total = program.evaluate([length], array("d", map(unit, program.modules)))[0]
-        return None if total < 0 else total
-    except (_Unknown, ValueError):
+    if type(length) is not int or not 0 <= length < 2**63:
         return None
+    total = native.required("judging").route_charge(ROUTES, plan, length, rate, shift, relevant)
+    return None if total < 0 else total
 
 
 def rates(bounds: Mapping[str, float], length: int = 1) -> Callable[[Module], float | None]:
@@ -251,26 +176,16 @@ def route_bound(plan: Plan, store: Store, benches: Mapping[str, Ref], issuers: I
     lacks one."""
     if type(length) is not int or not 0 <= length < 2**63:
         raise ValueError("a sequence's length is a nonnegative signed 64-bit integer")
-    program = RiskProgram([plan])
-    identities = program.identities
-    audited = [identity for identity in identities if not _attested_exact(store, identity, issuers)]
-    weights = dict(zip(identities, program.counts(length), strict=True)) if audited else {}
-    counts = {identity: weights[identity] for identity in audited}
-    if any(count < 0. for count in counts.values()):
-        return None
-    levels = audit_levels(beta, tuple(counts.values()))
-    bounds = {identity: 0.0 for identity in identities if identity not in counts}
-    for identity, level in zip(counts, levels, strict=True):
-        if not level:  # Never invoked: its rate is never charged.
-            bounds[identity] = 0.0
-            continue
-        bound = (None if identity not in benches else
-                 error_bound(store, identity, benches[identity], issuers, level))
-        if bound is None:
-            return None
-        bounds[identity] = bound
-    charge = program.evaluate([length], program.pack(bounds))[0]
-    return None if charge < 0. else charge
+
+    def exact_expert(module: Any) -> bool:
+        return _attested_exact(store, module.identity, issuers)
+
+    def bound(module: Any, level: float) -> float | None:
+        bench = benches.get(module.identity)
+        return None if bench is None else error_bound(store, module.identity, bench, issuers, level)
+
+    charge = native.required("judging").route_bound(ROUTES, plan, length, beta, exact_expert, bound)
+    return None if charge < 0 else charge
 
 
 def exact_by(store: Store, issuers: Issuers) -> Callable[[Module], bool]:

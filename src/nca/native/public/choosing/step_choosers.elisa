@@ -200,8 +200,7 @@ module ProgramChooserImages:
                 book.given_up <- amounts[1]
             trust: darray[f64] = try KeptNumbers::at(body, place)
             raise SavedLearnerError.Damaged if trust.count != book.trust.count
-            for signal, share in trust.enumerate() |book|:
-                book.trust[signal] <- share
+            book.trust[0:trust.len] <- trust
 
         def take_paid(state: mutable StepChooser&, body: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
             confirmed: darray[i64] = try LearnerBytes::numbers_at(body, place)

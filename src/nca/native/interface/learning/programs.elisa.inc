@@ -76,20 +76,17 @@ module ProgramInterface:
         def reported(found: CertifiedProgram&, route: mutable view[i64], counts: mutable view[i64], level: mutable view[f64]) -> i32 can[Abort.Panic]:
             _ = |counts|
                 row: i64[6] = [found.status, found.route.count.i64(), found.work, found.drawn, found.errors, found.cutoff]
-                for index in 0..<6 |counts|:
-                    counts[index] <- row[index]
+                counts[0:6] <- row[0:6]
             level[0] <- found.level
             return Small if found.route.count > route.len
-            for index, entry in found.route.enumerate() |route|:
-                route[index] <- entry
+            route[0:found.route.len] <- found.route
             Success
 
         def answered(value: darray[u8]?, output: mutable view[u8], size: mutable view[i64]) -> i32 can[Abort.Panic]:
             size[0] <- -1
             bytes: darray[u8] = get value else return Success
             size[0] <- bytes.count.i64()
-            for index, byte in bytes.enumerate() |output|:
-                output[index] <- byte
+            output[0:bytes.len] <- bytes
             Success
 
     public:

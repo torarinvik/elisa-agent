@@ -90,8 +90,7 @@ extend IndexedPages:
                         row: i64[3] = [request, page.address, data.count.i64()]
                         output.extend(row[:])
             raise RootError.Conflict if not (SnapshotReads.observe(points, output[:]) can Global{Read,Write})
-            for index, cell in output[0:output.count].enumerate() |rows|:
-                rows[index] <- cell
+            rows[0:output.count] <- output[0:output.count]
             if data.count > 0:
                 _ = memcpy((&payload[0]).cast[mutable void&], (&data[0]).cast[void&], data.count)
             CachedPageReadResult{clock: clock, rows: output.count.i64() / 3, bytes: data.count.i64(), hits: hits, fetches: points.len.i64() / 2 - hits}

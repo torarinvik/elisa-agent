@@ -47,8 +47,8 @@ module Forecasting:
 
         def observe(scores: view[f64], base: i64, outcomes: i64, seen: i64, broad: f64, weights: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
             weights[0] += broad
-            for model in 1..<weights.len.i64() |weights|:
-                weights[model] += scores[base + (model - 1) * outcomes + seen]
+            weights[1:weights.len.i64()] +=
+                [scores[base + (model - 1) * outcomes + seen] for model in 1..<weights.len.i64()]
             catch LogMixture::normalize(weights) can Abort.Panic:
                 loss: loss
                 error _: raise ForecastError.ImpossibleObservation
@@ -80,8 +80,7 @@ module Forecasting:
         # episode replaces the caller's beliefs.
         def score_with_workspace(actions: i64, outcomes: i64, scores: view[f64], rows: view[i64], broad: f64, share: f64, weights: mutable view[f64], work: mutable view[f64]) -> f64 error[ForecastError] can[Abort.Panic]:
             raise ForecastError.InvalidModel if work.len != weights.len
-            for index, weight in weights.enumerate() |work|:
-                work[index] <- weight
+            work[0:weights.len] <- weights
             try evaluate(actions, outcomes, scores, rows, broad, share, weights, work) can Abort.Panic
 
     private:
@@ -106,8 +105,7 @@ module Forecasting:
                     if rows[2 * step + 1] >= 0:
                         surprise += try observe(scores, rows[2 * step] * models * outcomes, outcomes, rows[2 * step + 1], broad, work) can Abort.Panic
             raise ForecastError.InvalidEpisode if not finite(surprise)
-            for index, weight in work.enumerate() |weights|:
-                weights[index] <- weight
+            weights[0:work.len] <- work
             surprise
 
 module ForecastBooks:
