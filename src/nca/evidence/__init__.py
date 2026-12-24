@@ -410,16 +410,16 @@ def cross_audit(invocations: Sequence[Invocation], reference: Module,
     each invocation's inputs, ``same`` compares the two decisions, and the
     disagreements are audited against the sums of both reports. A refutation
     means at least one of the two is miscalibrated."""
-    reports, disagreements = [], []
-    for invocation in invocations:
+    def refer(invocation: Invocation) -> tuple[float, float, bool]:
         if invocation.expert.manifest.contract != reference.manifest.contract:
             raise ValueError("the reference must have the audited expert's contract")
         output = invoke_scoped(reference, *invocation.values)
         report = getattr(reference, "risk", None)
-        second = (None if report is None else
-                  effect_call(reference.manifest.effects, report, output, *invocation.values))
-        if second is None:
+        risk = None if report is None else effect_call(reference.manifest.effects, report, output, *invocation.values)
+        if risk is None:
             raise ValueError(f"{reference.manifest.ref} reports no risk")
-        reports.append(min(1.0, invocation.report + second))
-        disagreements.append(not same(invocation.output, output))
-    return audit(reports, disagreements, independent)
+        return invocation.report, risk, same(invocation.output, output)
+
+    found = native.required("judging").cross_audit(refer, list(invocations), independent,
+                                                   (ValueError, "reports must be probabilities"))
+    return Audit(len(invocations), found["reported"], found["failures"], found["chance"])

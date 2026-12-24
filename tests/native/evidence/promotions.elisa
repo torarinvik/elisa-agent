@@ -85,7 +85,35 @@ def audits() -> i32 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     elif not (try charges_ranked()):
         22
     else:
+        return 24 if not references()
         0 if (try bounds_hold(failed[:])) else 23
+
+# A reference that differs in the first `wrong` answers. The expert reports this risk, and the reference reports 0.25 before the
+# answer at `silent`, where it reports nothing.
+handler static Second(risk: f64, wrong: i64, silent: i64) for AuditReference:
+    def referred(answer: i64) -> ReferredAnswer?:
+        return null if answer == silent
+        ReferredAnswer{risk: risk, reference_risk: 0.25, agrees: answer >= wrong}
+
+def referred(answers: i64, risk: f64, wrong: i64, silent: i64) -> RiskAudit? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    can AuditReference with Second(risk, wrong, silent):
+        return try RiskAudits::cross_audited(answers, false)
+
+# Risks add up for each answer, to 1 at most. A risk that was not reported leaves no audit, and one that is none is refused.
+def references() -> bool can[Memory.Allocate, Abort.Panic]:
+    catch reference_audits():
+        held: held and refuses_risk(1.5) and refuses_risk(-0.5)
+        error _: false
+
+def reference_audits() -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    four: RiskAudit = get (try referred(4, 0.25, 4, -1)) else return false
+    most: RiskAudit = get (try referred(4, 1.0, 1, -1)) else return false
+    four.failures == 4 and four.reported == 2.0 and four.chance == 0.5 and most.failures == 1 and most.reported == 4.0 and (try referred(4, 0.25, 4, 3)) == null
+
+def refuses_risk(risk: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch referred(1, risk, 0, -1):
+        _: false
+        error reason: reason == EvidenceError.Setting
 
 def charges_ranked() -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     ranked: darray[ChargedAnswer] =

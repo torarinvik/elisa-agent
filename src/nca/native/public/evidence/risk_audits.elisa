@@ -3,7 +3,8 @@ What the outcomes of experts say about how often they fail, and whether the risk
 §38.1, §41).
 
 An expert that reports the risk of each answer is audited by the failures that followed: `RiskAudits::audited` bounds the chance
-of so many if the reports were right. `sampled` chooses which answers to audit, and `hotspots` says at which expert a better
+of so many if the reports were right. Where nobody knows the right answers, `cross_audited` has a second expert answer the same
+and compares the two through the effect `AuditReference`. `sampled` chooses which answers to audit, and `hotspots` says at which expert a better
 one lowers the risk most.
 """
 include "../internal/case_tests.elisa"
@@ -15,12 +16,35 @@ struct ChargedAnswer:
     expert: ExpertNumber
     risk: f64
 
+# An answer beside that of a reference to the same inputs: the risk that each reported, and whether the two agree.
+struct ReferredAnswer:
+    risk: f64
+    reference_risk: f64
+    agrees: bool
+
+# A program that has answers of an expert and can ask a reference, an expert with the same contract.
+effect AuditReference:
+    # Has the reference answer what the expert answered at this place, or gives null where one of them reported no risk.
+    def referred(answer: i64) -> ReferredAnswer?
+
 module RiskAudits:
     public:
         # Compares each answer's reported risk with whether it was wrong. Where the failures are not `independent` of each other
         # given what the experts saw, the weaker bound is taken that holds nevertheless.
         def audited(risks: view[f64], failed: view[bool], independent: bool = true) -> RiskAudit error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
             try EvidenceDecisions::audit(risks, EvidenceDecisions::flags(failed)[:], independent)
+
+        # Compares so many answers with those of a reference. Two right answers agree, so the two differ at most as often as one of
+        # them is wrong (THEORY §40), and an audit that refutes this says that the reports of at least one do not hold. Null
+        # where a risk was not reported: nothing can be said of those answers, and leaving them out would choose among them.
+        def cross_audited(answers: i64, independent: bool = true) -> RiskAudit? error[EvidenceError] can[AuditReference, Memory.Allocate, Abort.Panic]:
+            risks, differ =
+                for answer in 0..<answers |risks: mutable darray[f64] = [], differ: mutable darray[bool] = []| -> (risks, differ):
+                    found: ReferredAnswer = get AuditReference.referred(answer) else return null
+                    raise EvidenceError.Setting if not (is_risk(found.risk) and is_risk(found.reference_risk))
+                    risks.push(fmin(1.0, found.risk + found.reference_risk))
+                    differ.push(not found.agrees)
+            try audited(risks[:], differ[:], independent)
 
         # Whether an audit refutes that the reports are right, which it does wrongly with a chance of `level` at most.
         def refutes(audit: RiskAudit, level: f64) -> bool:
@@ -50,3 +74,7 @@ module RiskAudits:
         def sampled(seed: u64, rate: f64, count: usize) -> darray[usize] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
             generator: mutable Xoshiro256 = xoshiro256_new(seed)
             try ExpertChoices::sampled(&generator, rate, count)
+
+    private:
+        def is_risk(risk: f64) -> bool:
+            risk >= 0.0 and risk <= 1.0
