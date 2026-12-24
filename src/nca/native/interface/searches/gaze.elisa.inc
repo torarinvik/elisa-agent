@@ -95,8 +95,8 @@ module GazeInterface:
             value >= 0 and value < GazeMemories::count(&frame.kept) and frame.kept.marks.known[value]
 
         def copied(words: view[i64], output: mutable view[i64]) -> i32 can[Abort.Panic]:
-            for place, word in words.enumerate() |output| -> Success:
-                output[place] <- word
+            output[0:words.len] <- words
+            Success
 
     public:
         def open(shape: view[i64], order: view[i64], reach: i64, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

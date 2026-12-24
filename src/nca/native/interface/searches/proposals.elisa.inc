@@ -114,8 +114,8 @@ module ProposalInterface:
 
         def copied(words: view[i64], output: mutable view[i64]) -> i32 can[Abort.Panic]:
             return Small if words.len > output.len
-            for place, word in words.enumerate() |output| -> Success:
-                output[place] <- word
+            output[0:words.len] <- words
+            Success
 
     public:
         def open(contracts: view[u8], witnesses: view[u8], universe: view[u8], handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

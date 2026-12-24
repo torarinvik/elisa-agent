@@ -59,8 +59,8 @@ module CreditInterface:
             destroy value
 
         def copied[T](values: view[T], output: mutable view[T]) -> i32 can[Abort.Panic]:
-            for place, value in values.enumerate() |output| -> Success:
-                output[place] <- value
+            output[0:values.len] <- values
+            Success
 
         # The cases that rows of numbers describe.
         def read_cases(cases: mutable CaseTable&, places: view[i64], values: view[i64], proposals: view[i64], ends: view[i64]) -> void error[CreditError] can[Memory.Allocate, Abort.Panic]:

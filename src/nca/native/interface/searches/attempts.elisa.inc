@@ -100,8 +100,8 @@ module AttemptInterface:
                 try LearnerPortfolios::rank(standings, offer)
 
         def copied(words: view[i64], output: mutable view[i64]) -> i32 can[Abort.Panic]:
-            for place, word in words.enumerate() |output| -> Success:
-                output[place] <- word
+            output[0:words.len] <- words
+            Success
 
     public:
         def open(attempts: i64, budget: i64, doubling: u32, handle: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
@@ -179,8 +179,8 @@ module AttemptInterface:
             catch ranked(&standings, offer, (ask.cast[void&] can Unsafe.PointerCast), context):
                 _:
                     count[0] <- standings.order.count
-                    for place, learner in standings.order.enumerate() |order| -> Success:
-                        order[place] <- learner.i64()
+                    order[0:standings.order.len] <- [learner.i64() for learner in standings.order]
+                    Success
                 error _: Stopped
 
         def shares(goals: view[i64], budget: i64, shares: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
