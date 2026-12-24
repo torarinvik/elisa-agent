@@ -54,6 +54,8 @@ module KernelLibrary:
         # As many steps as any request may take, and how deep they may nest.
         const MostSteps: i64 = 16777216
         const MostNested: i64 = 2000
+        # The version of the step of a library that calls slots.
+        const CallsSlots: i32 = 3
         # What stands between an identity and a version in a reference.
         const At: u8 = 64
 
@@ -65,8 +67,9 @@ module KernelLibrary:
 
         # The version of a library's step, or 0 for one that asks others in its course.
         def version_of(manifest: ExpertManifest&) -> i32 error[KernelError] can[Abort.Panic]:
-            raise KernelError.Unsupported if manifest.contract.slots.count > 0
+            raise KernelError.Unsupported if manifest.contract.slots.count > 0 and asks(manifest)
             return 0 if asks(manifest)
+            return CallsSlots if manifest.contract.slots.count > 0
             1 if (any entry in manifest.entries where entry == "nca_step_v1") else 2
 
         def library_version(encoded: view[u8]) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic]:
@@ -145,11 +148,13 @@ module KernelLibrary:
 
         # The program with the kernel's numbers for its types in place of the planner's.
         def with_kernel_types(state: mutable KernelState&, scope: i64, program: mutable PlanProgram) -> PlanProgram can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            for place in 0..<program.nodes.count / 6 |state, program| -> program:
+            for place in 0..<program.nodes.count / 6 |state, program|:
                 program.nodes[6 * place + 1] <- kernel_type(state, scope, program.nodes[6 * place + 1]) can Global{Read,Write}
                 # A map names the type of its elements too.
                 if program.nodes[6 * place] == 1:
                     program.nodes[6 * place + 2] <- kernel_type(state, scope, program.nodes[6 * place + 2]) can Global{Read,Write}
+            for place in 0..<program.slots.types.values.count |state, program| -> program:
+                program.slots.types.values[place] <- kernel_type(state, scope, program.slots.types.values[place]) can Global{Read,Write}
 
         def kernel_type(state: mutable KernelState&, scope: i64, term: i64) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             nothing: i64[1] = [0]
@@ -200,6 +205,7 @@ module KernelLibrary:
                 HostedError.Abstained(expert): KernelError.Abstained(expert)
                 HostedError.Failed(expert): KernelError.Failed(expert)
                 HostedError.Undeclared(expert): KernelError.Undeclared(expert)
+                HostedError.Unserved(expert): KernelError.Own(expert)
                 HostedError.Sequence(_): KernelError.Sequence
 
         def store_refused(reason: PortError) -> KernelError:
@@ -216,7 +222,11 @@ module KernelLibrary:
 
         # Who answers for each of a plan's experts, where the program answers for its own.
         def answering(state: KernelState&, experts: view[ExpertNumber], own: Answers) -> darray[Answers] can[Memory.Allocate, Abort.Panic]:
-            [answers(state.experts[expert.number].kind, own) for expert in experts]
+            [(Answers.Follower if calls_slots(state, expert) else answers(state.experts[expert.number].kind, own)) for expert in experts]
+
+        # Whether the expert is a library that calls slots.
+        def calls_slots(state: KernelState&, expert: ExpertNumber) -> bool can[Abort.Panic]:
+            state.ports.versions[expert.number] == CallsSlots
 
         def answers(kind: ExpertKind, own: Answers) -> Answers:
             match kind:
@@ -224,8 +234,9 @@ module KernelLibrary:
                 ExpertKind.Asker(_, _): Answers.Follower
                 ExpertKind.Own: own
                 ExpertKind.Refinement: Answers.Input
-                # Its plan runs in its place, so nobody is asked.
+                # Its plan runs in its place, or what fills its slot does, so nobody is asked.
                 ExpertKind.Plan(_, _): Answers.Host
+                ExpertKind.Slot(_): Answers.Host
 
         def unopened(allowed: Allowance, cached: bool) -> PlanRun error[KernelError] can[Memory.Allocate]:
             catch PlanRuns::empty(allowed, cached):
@@ -243,11 +254,14 @@ module KernelLibrary:
                 _: try within_allowances(state, plan, run)
                 error _: raise KernelError.Unknown
 
-        # The run in which each expert that is a plan may spend no more than its allowance.
+        # The run in which each expert that is a plan may spend no more than its allowance, and one that stands for a slot
+        # runs its filling.
         def within_allowances(state: KernelState&, plan: KernelPlan&, run: mutable PlanRun) -> PlanRun error[KernelError] can[Abort.Panic]:
             for place, expert in plan.table.experts.enumerate() |run| -> run:
                 if state.experts[expert.number].kind is ExpertKind.Plan(_, limit):
                     try PlanRuns::limited(&run, place.i64(), limit) else raise KernelError.Allowance
+                if state.experts[expert.number].kind is ExpertKind.Slot(slot):
+                    try PlanRuns::calling(&run, place.i64(), slot) else raise KernelError.Unknown
 
         # The run of a plan on what has these types.
         def run_begun(state: KernelState&, plan: KernelPlan&, names: view[sview], allowed: Allowance, cached: bool) -> PlanRun error[KernelError] can[Memory.Allocate, Abort.Panic]:
@@ -269,11 +283,11 @@ module KernelLibrary:
                 try (entered(state, scope, &described, expert) can Global{Read,Write})
                 first: i64 = state.manifests.count.i64()
                 state.manifests.extend(encoded)
-                state.experts.push(KernelExpert{kind: kind, cost: described.costs.cost, first: first, stop: first + encoded.len.i64()})
+                state.experts.push(KernelExpert{kind: kind, cost: described.costs.cost, calls: (get described.costs.expected else described.costs.calls).clone(), first: first, stop: first + encoded.len.i64()})
             expert
 
-        def manifest_of(identity: sview, version: sview, inputs: darray[sview], output: sview, cost: f64, effects: darray[sview]?) -> ExpertManifest can[Memory.Allocate]:
-            ExpertManifest{identity: identity, version: version, contract: ManifestContract{inputs: inputs, output: output, slots: []}, costs: ManifestCosts{cost: cost, calls: [], expected: null}, effects: effects, entries: []}
+        def manifest_of(identity: sview, version: sview, inputs: darray[sview], output: sview, cost: f64, effects: darray[sview]?, slots: darray[ManifestSlot] = [], calls: darray[ManifestCalls] = []) -> ExpertManifest can[Memory.Allocate]:
+            ExpertManifest{identity: identity, version: version, contract: ManifestContract{inputs: inputs, output: output, slots: slots}, costs: ManifestCosts{cost: cost, calls: calls, expected: null}, effects: effects, entries: []}
 
         def without_library(state: mutable KernelState&, scope: i64, kind: ExpertKind, described: ExpertManifest) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             bytes: darray[u8] =
@@ -319,7 +333,7 @@ module KernelLibrary:
                     error reason: raise failed_at(reason)
             stored: darray[bool] = [keeping.results and identity(state, expert).len > 0 for expert in plan.table.experts]
             questions: QuestionTable = try (question_table(state, plan) can Global{Read,Write})
-            RunWork{most: most, asking: ByteRun{run: run, experts: plan.table.experts, by: asked_by(state, plan.table.experts[:], stored[:]), questions: questions, waiting: [], stored: stored}, following: following, store: store}
+            RunWork{most: most, asking: ByteRun{run: run, experts: plan.table.experts, by: asked_by(state, plan.table.experts[:], stored[:]), questions: questions, waiting: [], stored: stored, slots: plan.table.slots}, following: following, store: store}
 
         # Who answers for each expert in a run on bytes. The results of those that are `stored` pass through whoever follows it.
         def asked_by(state: KernelState&, experts: view[ExpertNumber], stored: view[bool]) -> darray[Answers] can[Memory.Allocate, Abort.Panic]:
@@ -329,13 +343,6 @@ module KernelLibrary:
         def work_ended(work: mutable RunWork&) -> Kernels::Attempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             can AnswerStore with NothingStored():
                 return work_ended_storing(work) can Global{Read,Write}
-
-        handler static NothingStored() for AnswerStore:
-            def find(expert: ExpertNumber, inputs: view[view[u8]]) -> StoredAnswer:
-                StoredAnswer.None
-
-            def keep(expert: ExpertNumber, inputs: view[view[u8]], bytes: view[u8], confidence: f64) -> void:
-                return
 
         def work_ended_storing(work: mutable RunWork&) -> Kernels::Attempt can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             catch (Native::ended_with(&work.asking, &work.following, &work.store) can Global{Read,Write}):
@@ -364,7 +371,7 @@ module KernelLibrary:
 
         # The same for a host that has these messages.
         def hosted(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Message], allowed: Allowance) -> Kernels::HostedAttempt error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic]:
-            raise KernelError.Unsupported if any expert in plan.table.experts where state.experts[expert.number].kind is ExpertKind.Asker(_, _)
+            raise KernelError.Unsupported if any expert in plan.table.experts where calls_slots(state, expert) or state.experts[expert.number].kind is ExpertKind.Asker(_, _)
             run: mutable PlanRun =
                 names: darray[sview] = [each.type_name for each in given]
                 try run_begun(state, plan, names[:], allowed, false)
@@ -462,14 +469,22 @@ module KernelLibrary:
         def refinement_installed(state: mutable KernelState&, scope: i64, refinement: Kernels::Refinement) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             try (without_library(state, scope, ExpertKind.Refinement, manifest_of(refinement.identity, refinement.version, [refinement.input], refinement.output, 0.0, [])) can Global{Read,Write})
 
+        # Adds an expert that stands for a slot of the plans that have it in them.
+        def slot_installed(state: mutable KernelState&, scope: i64, required: Kernels::Required) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            raise KernelError.Input if required.place < 0
+            try (without_library(state, scope, ExpertKind.Slot(required.place), manifest_of(required.identity, required.version, required.slot.inputs, required.slot.output, 0.0, [])) can Global{Read,Write})
+
         # Adds an expert that is a plan of the kernel.
         def plan_installed(state: mutable KernelState&, scope: i64, plan: Kernels::PlanNumber, expert: Kernels::PlanExpert) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             raise KernelError.Unknown if not has_plan(state, plan)
             raise KernelError.Allowance if not Spending::sound(expert.allowed)
             _ =
                 inputs: darray[i64] = [try given_type(state, input) for input in expert.inputs]
-                raise KernelError.Input if not KernelPlans::takes(&state.plans[plan.number], inputs[:], try given_type(state, expert.output))
-            described: ExpertManifest = manifest_of(expert.identity, expert.version, expert.inputs, expert.output, price(state, plan, expert.length), effects(state, plan))
+                raise KernelError.Input if not KernelPlans::takes(&state.plans[plan.number], inputs[:], try given_type(state, expert.output)) or not fills(state, plan, expert.slots[:])
+            described: ExpertManifest =
+                slots: darray[ManifestSlot] = [ManifestSlot{inputs: slot.inputs, output: slot.output} for slot in expert.slots]
+                calls: darray[ManifestCalls] = [try calls_of(state, plan, place) for place in 0..<expert.slots.count]
+                manifest_of(expert.identity, expert.version, expert.inputs, expert.output, price(state, plan, expert.length), effects(state, plan), slots, calls)
             try (without_library(state, scope, ExpertKind.Plan(plan.number, expert.allowed), described) can Global{Read,Write})
 
         def has_plan(state: KernelState&, plan: Kernels::PlanNumber) -> bool:
@@ -477,7 +492,8 @@ module KernelLibrary:
 
         def price(state: KernelState&, plan: Kernels::PlanNumber, length: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
             requires has_plan(state, plan)
-            KernelPlans::price(&state.plans[plan.number], state.experts[:], length)
+            costs: darray[f64] = [state.experts[expert.number].cost for expert in state.plans[plan.number].table.experts]
+            KernelPlans::weight(&state.plans[plan.number], state.experts[:], costs[:], length)
 
         # What the experts of a plan do together, or null where one of them does not say.
         def effects[@storage](state: KernelState& @storage, plan: Kernels::PlanNumber) -> darray[sview]? @storage can[Memory.Allocate, Abort.Panic]:
@@ -489,6 +505,19 @@ module KernelLibrary:
         def steps[@storage](state: KernelState& @storage, plan: Kernels::PlanNumber) -> darray[Kernels::PlanStep] @storage can[Memory.Allocate, Abort.Panic]:
             requires has_plan(state, plan)
             KernelPlans::steps(&state.plans[plan.number], &state.types)
+
+        # The experts of a plan and of all that a run of it may come to, each once.
+        def reach(state: KernelState&, plan: Kernels::PlanNumber) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            requires has_plan(state, plan)
+            for expert in state.plans[plan.number].table.experts |found: mutable darray[ExpertNumber] = []| -> found:
+                found.push(expert) if not (any known in found where known.number == expert.number)
+
+        def expert_reach(state: KernelState&, expert: ExpertNumber) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            found: mutable darray[ExpertNumber] = [expert]
+            if state.experts[expert.number].kind is ExpertKind.Plan(plan, _):
+                inside: darray[ExpertNumber] = reach(state, Kernels::PlanNumber{number: plan})
+                found.extend(inside[:])
+            found
 
         # The contracts of single experts that a scope lacks for a goal, found in a planner of their own.
         def missing(state: mutable KernelState&, scope: i64, wanted: Kernels::Goal, inputs: i64) -> darray[Kernels::Contract] error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
@@ -524,6 +553,35 @@ module KernelLibrary:
                 error reason: Kernels::Attempt.Stopped(reason, 0, 0.0)
 
     private:
+        # Whether these slots are those that the experts of a plan stand for.
+        def fills(state: KernelState&, plan: Kernels::PlanNumber, slots: view[Kernels::Slot]) -> bool can[Memory.Allocate, Abort.Panic]:
+            for expert in state.plans[plan.number].open:
+                if state.experts[expert.number].kind is ExpertKind.Slot(place):
+                    return false if place >= slots.len.i64()
+                    contract: ManifestContract = manifest(state, expert).contract
+                    return false if not same_slot(contract, slots[place])
+            true
+
+        def same_slot(contract: ManifestContract, slot: Kernels::Slot) -> bool can[Abort.Panic]:
+            return false if contract.output != slot.output or contract.inputs.count != slot.inputs.count
+            all place, input in contract.inputs.enumerate() where input == slot.inputs[place]
+
+        # How often a plan calls the slot at a place. A description has no words for a map within a map, whose calls grow with
+        # the square of the length.
+        def calls_of(state: KernelState&, plan: Kernels::PlanNumber, place: usize) -> ManifestCalls error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            none, one, two = (slot_calls(state, plan, place, 0.0), slot_calls(state, plan, place, 1.0), slot_calls(state, plan, place, 2.0))
+            raise KernelError.Unsupported if two - one != one - none
+            ManifestCalls{fixed: none, per_element: one - none}
+
+        def slot_calls(state: KernelState&, plan: Kernels::PlanNumber, place: usize, length: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            called: darray[f64] = [1.0 if stands_for(state.experts[expert.number].kind, place.i64()) else 0.0 for expert in state.plans[plan.number].table.experts]
+            KernelPlans::weight(&state.plans[plan.number], state.experts[:], called[:], length)
+
+        def stands_for(kind: ExpertKind, place: i64) -> bool:
+            match kind:
+                ExpertKind.Slot(slot): slot == place
+                _: false
+
         # The plan for a goal that uses none of the members `waiting`, which rise.
         def planned_without(state: mutable KernelState&, scope: i64, wanted: Kernels::Goal, waiting: view[i64]) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             found: i64 = |state|

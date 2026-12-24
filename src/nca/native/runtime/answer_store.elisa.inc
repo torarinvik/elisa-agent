@@ -13,3 +13,11 @@ effect AnswerStore:
     def find(expert: ExpertNumber, inputs: view[view[u8]]) -> StoredAnswer can[Memory.Allocate, Abort.Panic]
     # Takes in what the expert answered after nothing was found.
     def keep(expert: ExpertNumber, inputs: view[view[u8]], bytes: view[u8], confidence: f64) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]
+
+# For a run without kept results.
+handler static NothingStored() for AnswerStore:
+    def find(expert: ExpertNumber, inputs: view[view[u8]]) -> StoredAnswer:
+        StoredAnswer.None
+
+    def keep(expert: ExpertNumber, inputs: view[view[u8]], bytes: view[u8], confidence: f64) -> void:
+        return

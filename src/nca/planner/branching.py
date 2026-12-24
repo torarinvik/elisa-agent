@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar, Generic, TypeVar
 
 from nca import native
+from nca.held import Held
 from nca.runtime import BudgetExceeded
 
 A = TypeVar("A", bound=Hashable)
@@ -216,7 +217,7 @@ def rollout(belief: Belief, policy: Callable[[Belief], A], step: Step[A, O], ste
     return shown(shown.kernel.followed, shown.asked, belief, steps, discount)
 
 
-class Branching(Generic[A, O]):
+class Branching(Held, Generic[A, O], settled=("actions", "budget", "discount", "leaf", "step")):
     """Plans over a belief, each branching on what its actions show. ``budget`` bounds the pairs that the actions tried
     weigh, for each of which ``step`` is asked unless it was before; ``discount`` weighs what each later step brings, so
     that of two plans bringing the same the sooner wins."""

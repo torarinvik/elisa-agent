@@ -1,0 +1,16 @@
+"""
+Which refusals of a `Kernel` are failures of a run (`route_votes.elisa`, `plan_replays.elisa`), and which say that a plan cannot be run
+so at all.
+"""
+include "../kernel_types.elisa"
+
+module PlanFailures:
+    public:
+        # Whether a run stopped for what befell it: an expert had no answer or failed, or the allowance ran out.
+        def befell(reason: KernelError) -> bool:
+            match reason:
+                KernelError.Abstained(_): true
+                KernelError.Failed(_): true
+                KernelError.Calls: true
+                KernelError.Funds: true
+                _: false

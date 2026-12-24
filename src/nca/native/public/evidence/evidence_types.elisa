@@ -14,6 +14,8 @@ error AttestationError:
     Disagree
     # An evaluation on kept records has none, names one twice, or has another benchmark than its records make.
     Records
+    # A calibration states no temperatures, or some that are none.
+    Calibration
 
 # Whether an expert was right on a case that is kept as the record with this reference.
 struct RecordOutcome:

@@ -1,0 +1,7 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Records of askings with their worths, how sure to be, whom to trust and what was promised, and the bytes of saved forms, for
+concepts that ask while unsure.
+"""
+include "./asking_bytes.elisa"

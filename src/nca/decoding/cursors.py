@@ -8,12 +8,13 @@ from typing import TypeVar
 import numpy as np
 
 from nca import decoding as _api
+from nca.held import Held
 from nca.priors import _kernel
 
 Answer = TypeVar("Answer")
 
 
-class Split:
+class Split(Held, settled=("alphabet",)):
     """Forward and backward vectors of the decoding programs, in log space,
     kept valid around a cursor so that a change to one symbol's weights is
     rescored from the vectors on either side of it (THEORY §23.4, Theorems
@@ -99,7 +100,7 @@ class Split:
         _kernel().cursor_replace(self._cursor, k, self.log_probs[k])
 
 
-class CertifiedSplit:
+class CertifiedSplit(Held, settled=("alphabet",), decided=("normalizer", "result")):
     """Fixed-reference banded cursor with relative-tail and maximum certificates.
 
     Weights must be probabilities over distinct nonnegative arities (THEORY

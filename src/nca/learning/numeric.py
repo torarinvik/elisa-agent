@@ -10,6 +10,7 @@ from typing import Any
 from nca import native
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
+from nca.held import Held
 from nca.learning.discovery import Decoded, Decoder, Proposal
 from nca.learning.observed import called, kept
 from nca.objects import Constructor, canonical
@@ -114,7 +115,7 @@ def _code(boundaries: array[float], measured: Any) -> int:
         raise ValueError(REFUSALS.get(error.variant, str(error))) from None
 
 
-class PartitionEncoder:
+class PartitionEncoder(Held, settled=("boundary",)):
     """A learned threshold, with a generated source/boundary-specific interface."""
 
     def __init__(self, measurement: Module, boundary: float, cost: float) -> None:
@@ -201,7 +202,7 @@ def fit_intervals(values: array[float], labels: array[int], classes: int, starts
     return int(native.required("episodes").fit_regions(values, labels, classes, purity, starts, commonest))
 
 
-class RegionsEncoder:
+class RegionsEncoder(Held, settled=("boundaries",)):
     """Codes a learned, resource-bounded collection of scalar intervals."""
 
     def __init__(self, measurement: Module, boundaries: tuple[float, ...], cost: float) -> None:

@@ -18,13 +18,15 @@ learner of its own. Here the functions of a Python caller are asked in its place
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
+from types import MappingProxyType
 from typing import Any
 
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
+from nca.held import Held
 from nca.native import required
 from nca.retention.certification import validate_batch_limit, validate_validation_cases
 from nca.retention.history import AcquisitionHistory
@@ -83,7 +85,9 @@ def _tested(native: NativeTests, contract: Contract, batch_limit: int | None, mo
     return 1 if tested.passed else 2, tested.drawn, []
 
 
-class CertifiedAcquirer:
+class CertifiedAcquirer(Held,
+                        settled=("batch_limit", "confidence", "known_decisions", "screen", "stages", "tolerance", "train",
+                                 "validation_cases")):
     """Certify frozen candidates, optionally screening before full fitting.
 
     A screen has a separate false-discard budget and requires separation sound
@@ -155,9 +159,9 @@ class CertifiedAcquirer:
         return int(self._kernel.acquirer_counts(self._kept)[2])
 
     @property
-    def certified(self) -> dict[str, float]:
+    def certified(self) -> Mapping[str, float]:
         """The certified error rate of each admitted expert."""
-        return {name.decode(): self.tolerance for name in self._kernel.acquirer_names(self._kept)}
+        return MappingProxyType({name.decode(): self.tolerance for name in self._kernel.acquirer_names(self._kept)})
 
     def __call__(self, contract: Contract) -> Module | None:
         key, index, ticket = b"", -1, ""

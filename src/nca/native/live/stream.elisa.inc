@@ -47,16 +47,16 @@ extend Live:
             implementation =
                 library = get (ResidentLibraries::opened(path) can Global{Read,Write}) else return Failed
                 if parameters.len > 0:
-                    get lookup_symbol(library, "nca_stream_f64_v1") else return Failed
+                    get LibraryHandles::symbol(library, "nca_stream_f64_v1") else return Failed
                 else:
-                    get lookup_symbol(library, "nca_stream_v1") else return Failed
+                    get LibraryHandles::symbol(library, "nca_stream_v1") else return Failed
             empty: u8 = 0
             source: u8& = &entry[0] if entry.len > 0 else &empty
             if parameters.len > 0:
                 return implementation.call_as[fn(f64&, usize, u8&, usize, mutable u8&, usize, mutable u8&, usize, mutable i64&, mutable f64&) -> i64](&parameters[0], parameters.len, source, entry.len, &state[0], state.len, &output[0], output.len, more, confidence) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
             implementation.call_as[fn(u8&, usize, mutable u8&, usize, mutable u8&, usize, mutable i64&, mutable f64&) -> i64](source, entry.len, &state[0], state.len, &output[0], output.len, more, confidence) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
 
-        def streamed(expert: Expert, terms: LoopTerms, slots: StreamParameters&, entry: view[u8], state: mutable view[u8], output: mutable view[u8]) -> (length: i64, pending: bool) can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def streamed(expert: Experts::Expert, terms: LoopTerms, slots: StreamParameters&, entry: view[u8], state: mutable view[u8], output: mutable view[u8]) -> (length: i64, pending: bool) can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return (0, false) if expert.cost > terms.budget
             more: mutable i64 = -1
             confidence: mutable f64 = -1.0
@@ -88,7 +88,7 @@ extend Live:
             requires state.len > 0
             implementation =
                 library = get (ResidentLibraries::opened(path) can Global{Read,Write}) else return -1
-                get lookup_symbol(library, "nca_review_v1") else return -1
+                get LibraryHandles::symbol(library, "nca_review_v1") else return -1
             implementation.call_as[fn(mutable u8&, usize, u64, i64, i64) -> i64](&state[0], state.len, expected, 1, 1) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
 
     public:
@@ -120,7 +120,7 @@ extend Live:
             requires state.len > 0
             implementation =
                 library = get (ResidentLibraries::opened(path) can Global{Read,Write}) else return -1
-                get lookup_symbol(library, "nca_accept_f64_v1") else return -1
+                get LibraryHandles::symbol(library, "nca_accept_f64_v1") else return -1
             empty: f64 = 0.0
             source: f64& = &parameters[0] if parameters.len > 0 else &empty
             implementation.call_as[fn(f64&, usize, u8&, usize) -> i64](source, parameters.len, &state[0], state.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]

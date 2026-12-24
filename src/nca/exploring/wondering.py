@@ -15,11 +15,12 @@ from nca import native
 from nca.abi import Request
 from nca.exploring.hypotheses import _UNPAIRED, Hypotheses, Maker
 from nca.exploring.worth import UNSOUND, Weighing
+from nca.held import Held
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion
 
 
-class Wondering:
+class Wondering(Held, decided=("weighing",)):
     """A concept over kept hypotheses.
 
     ``question`` reads the test whose outcome is wanted, or ``None`` where there is none; ``tests`` gives the

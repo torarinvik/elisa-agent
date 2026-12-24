@@ -535,13 +535,17 @@ that keeps the messages, which handles the effect `MessageHost`, and
 experts of its own to plan with, which `enter` fills with experts that the kernel has. `Kernels::install_refinement` lets a
 value of one type count as one of a wider type. `Kernels::install_plan` makes a plan an expert of its own, with an allowance
 each time it is asked; [`runtime/kernel_plans.elisa.inc`](src/nca/native/runtime/kernel_plans.elisa.inc) puts a plan together
-with all that it may come to. Every expert's effects are checked before any is asked. A run that stops raises why;
+with all that it may come to. Such a plan may leave work to whoever uses the expert: `Kernels::install_required` adds an expert
+that stands for a slot to the scope where the plan is found, and the plan that later fills the slot runs in its place
+(`tests/native/kernel/required.elisa`). Every expert's effects are checked before any is asked. A run that stops raises why;
 `Kernels::attempt` also says how many experts it had asked and what they cost. `Kernels::steps` shows a plan, and
 `Kernels::missing` says which single experts a goal without a plan lacks (§20.9). A library whose expert asks others in its course
 is installed with the types of its questions, and may ask nothing else. Who answers is settled when a plan is found, so the
 effects of those experts are checked with the rest;
-[`runtime/conversations.elisa.inc`](src/nca/native/runtime/conversations.elisa.inc) carries the questions and answers. Experts
-with slots are refused when they are installed.
+[`runtime/conversations.elisa.inc`](src/nca/native/runtime/conversations.elisa.inc) carries the questions and answers. A
+library whose expert calls slots stays entered while the filling runs, within the same run
+([`runtime/slot_calls.elisa.inc`](src/nca/native/runtime/slot_calls.elisa.inc)). It reaches experts in libraries and plans of
+these, but none that is part of the program, since a library's call cannot carry the program's handler.
 `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
 `HostedKernels` in [`public/hosted_kernel.elisa`](src/nca/native/public/hosted_kernel.elisa) runs the same plans for a program
@@ -594,7 +598,8 @@ functions `refine` and `solve` pass their rungs and callbacks to it.
 An expert whose contract has slots (§20.2) implements ABI version 3:
 version 2 with a `SlotCalls` table, declared with `Slots::call` in
 [`native/abi/expert_abi.elisa`](src/nca/native/abi/expert_abi.elisa),
-which every kernel and expert build finds through `-I`.
+which every kernel and expert build finds through `-I`. The call has the effect `Global`, since what fills the slot runs in
+the program that asked and may use the libraries which that holds open.
 [`nca.runtime.slots.SlotRoute`](src/nca/runtime/slots.py) compiles a
 ground plan, maps excepted, once into bodies as §20.27 lays them out, and
 `run_slotted_graph` ([`native/graphs/slots.elisa.inc`](src/nca/native/graphs/slots.elisa.inc))
@@ -855,6 +860,7 @@ are internal: they move and change without notice, and no package includes them.
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
   support, `causal_models.elisa`, what watching shows, doing leads to and would have been in a causal model,
+  `causal_worlds.elisa`, the same where nobody lists the values that the variables may take,
   `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
   `causal_errors.elisa`), `competing_explanations.elisa`, explanations weighed by the evidence,
   `foretelling.elisa`, models that foretell outcomes before acting and are believed by how well they did, and
@@ -868,23 +874,27 @@ are internal: they move and change without notice, and no package includes them.
   a verifier fails, `plan_risks.elisa`, how often a plan of a `Kernel` answers wrongly at most, for all of its
   steps or for those that the answer depends on, `attestations.elisa`, what trusted issuers attest of experts in
   a `PackageStore`, also on records that are kept, `refined_answers.elisa`, which has experts do better until an
-  answer of a `Kernel` risks little enough, and `refinement_rounds.elisa`, which does so for many cases at a time that
-  the program runs in its own way (with `evidence_types.elisa`).
+  answer of a `Kernel` risks little enough, `refinement_rounds.elisa`, which does so for many cases at a time that
+  the program runs in its own way, `route_votes.elisa`, routes of a `Kernel` that share no expert, a vote over them and
+  how often it is wrong at most, `calibrations.elisa`, how sure an expert may be of its answers, fitted on some
+  cases and audited on others, also for each group of inputs, and `plan_replays.elisa`, what a plan of a `Kernel` that
+  may take another's place wins and loses on known cases (with `plan_failures.elisa` and `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
-  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out.
+  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out, or for a single expert.
   [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:
   `step_choosers.elisa`, the likeliest first for its cost, those that others lead to among them, and at times one
   out of its turn.
   [`public/thinking`](src/nca/native/public/thinking) has the frame that asks concepts in turn until an answer is put
-  out (`steps.elisa`), and a concept that asks for tests of its hypotheses where they are worth it (`wondering.elisa`,
-  which asks the program through the effects of `wonders.elisa` and `pricing.elisa`). `kernel_askings.elisa` has a
-  `Kernel` serve the askings of a step within what is left of its budget.
+  out (`steps.elisa`), a concept that asks for tests of its hypotheses where they are worth it (`wondering.elisa`,
+  which asks the program through the effects of `wonders.elisa` and `pricing.elisa`), and one that learns from where its
+  askings led when to ask while unsure of the answers (`unsure.elisa`, with the effect of `inquiries.elisa`).
+  `kernel_askings.elisa` has a `Kernel` serve the askings of a step within what is left of its budget.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
 one. What several public modules need stands in files of the folder `public/internal`, the only
-one in `public` that is no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
+one in `public` that is no interface, and its own folders: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
 does not yet hide what a module includes in its private part, so a program's own names can still collide with
 internal ones.
 
@@ -4212,6 +4222,18 @@ machinery. The zero-error default and optional fixed-size binomial test have
 different label costs. Scores, screens and retained counterexamples inform
 training; none makes training data fresh certification evidence.
 
+### Settings and methods that a kernel does not hear of
+
+A Python class whose work a native kernel does hands over its settings when it
+is made, and the kernel does not ask it for its public methods again. `held.Held`
+keeps that from being ignored in silence: the class header names the `settled`
+fields and the `decided` methods, and a later value for the one or another
+method for the other, on an object or in a subclass, is refused. Where only one
+use of an object goes past its methods, that use calls `held.check_methods`.
+What a kernel reports, such as counts and beliefs, is given as a mapping or a
+frozen record, to read. Where a caller is meant to decide something, the kernel
+asks a function given for it through an effect handler.
+
 ## Native kernels
 
 `src/nca/native/` contains optional Elisa CPython extensions. Build with
@@ -4240,6 +4262,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |
 | `public/loaded_experts.elisa` | The same for Elisa programs, which load and drop their experts in a handler of `ExpertLoading`, with what each expert may ask (`caching/described_experts.elisa.inc`) |
 | `asking.elisa` | `asking`: the record of askings and what it says they are worth, what is learned from one's own askings and from names, and which asking an inquiry sets beside its answers (§76.13–76.23). Elisa and C callers number places, askings and sources themselves |
+| `learned.elisa` | `learning.learned`: programs and models of values that Elisa learned, tested and kept, and the `Kernel` that runs programs for a Python caller |
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
 | `wayfinding.elisa` | `planner.dynamics`, `planner.waypoints`: shortest ways over predictions, ways through learned waypoints, and what is kept of the way followed |
 | `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight` draws the lessons of a log (`PageLessons` in `public/memory/lessons.elisa`), and `memory.hindsight_into` writes those of a packed trace. |

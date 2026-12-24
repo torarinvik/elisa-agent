@@ -1,14 +1,23 @@
 include "./evidence/structure_learner.elisa.inc"
+include "./evidence/python_mechanisms.elisa.inc"
+include "./evidence/python_worlds.elisa.inc"
 
-def infer(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], requests: view[i64], max_cases: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
-    Causal::infer(domains, parent_ends, parents, noise_ends, noise, responses, requests, max_cases) can[Memory.Allocate, Abort.Panic]
+def install_mechanisms(mechanisms: py::Object, values: py::Object, codes: py::Object, stray: py::Object, refusal: py::Object) -> KeptMechanisms error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    try PythonMechanisms::installed(MechanismsHeld{mechanisms: mechanisms, values: values, codes: codes, stray: stray}, refusal)
 
-# The same distributions written into the caller's buffer, which holds exactly one mass
-# per value of every query's target.
-def infer_into(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], requests: view[i64], max_cases: i64, masses: mutable view[f64]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
-    distributions: darray[f64] = try Causal::infer(domains, parent_ends, parents, noise_ends, noise, responses, requests, max_cases) can[Memory.Allocate, Abort.Panic]
-    raise CausalError.InvalidGraph if distributions.count != masses.len
-    masses[0:distributions.count] <- distributions
+def answer_worlds(mechanisms: py::Object, variable: i64, seen: py::Object, settings: py::Object, otherwise: bool, refusal: py::Object, found: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    try PythonWorlds::answer(mechanisms, WorldsAsked{variable: variable, seen: seen, settings: settings, otherwise: otherwise}, refusal, found)
+
+# The chances for questions that are each a variable and then, for every variable, a value or -1: those made so in the cases
+# seen, those seen, and those made so in the cases asked about. A value that cannot occur has the chance -1.
+def answered_mechanisms(kept: KeptMechanisms&, questions: view[i64], max_cases: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    try CausalModels::answered(&kept.model, questions, max_cases)
+
+# The same written into the caller's buffer, which has a place for each value of the variable that each question asks about.
+def answer_mechanisms_into(kept: KeptMechanisms&, questions: view[i64], max_cases: i64, chances: mutable view[f64]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    found: darray[f64] = try CausalModels::answered(&kept.model, questions, max_cases)
+    raise CausalError.InvalidGraph if found.count != chances.len
+    chances[:] <- found[:]
 
 def enumerate_structures(count: i64, most_parents: i64, max_graphs: i64) -> darray[i64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
     CausalGraphs::enumerate(count, most_parents, max_graphs) can[Memory.Allocate, Abort.Panic]
@@ -27,6 +36,9 @@ export pymodule causal:
     fn observe_flagged_learner = StructureLearners::observe_flagged
     fn learner_posterior = StructureLearners::posterior
     fn learner_information = StructureLearners::information
-    fn infer
-    fn infer_into
+    class Mechanisms = KeptMechanisms
+    fn install_mechanisms
+    fn answer_worlds
+    fn answered_mechanisms
+    fn answer_mechanisms_into
     fn enumerate_structures

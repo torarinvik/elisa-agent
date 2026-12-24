@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, TypeVar
 from weakref import WeakSet
 
 from nca import native
+from nca.held import check_methods
 from nca.memory.indexed import ChannelRow, IndexedStore, PageReceipt, StoreConflict
 
 if TYPE_CHECKING:
@@ -174,6 +175,12 @@ class Store(IndexedChannels):
     def _check_open(self) -> None:
         if self._closed:
             raise RuntimeError("store is closed")
+
+    def _lend(self, memory: WorkingMemory) -> None:
+        """Let a working memory read and write here until the store is closed. Its kernel does so without these methods."""
+        check_methods(self, Store, "clock", "newest", "pin", "pinned", "read", "read_some", "write")
+        self._check_open()
+        self._memories.add(memory)
 
     def clock(self) -> int:
         self._call(self._kernel.refresh)

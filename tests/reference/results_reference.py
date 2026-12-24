@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import replace
 from collections.abc import Collection
 from typing import Any
 
@@ -25,18 +26,18 @@ class ResultCache:
     def lookup(self, key: Key) -> tuple[bool, Any]:
         if key in self._entries and key[0] not in self.refuted:
             self._entries.move_to_end(key)
-            self.stats.hits += 1
+            self.stats = replace(self.stats, hits=self.stats.hits + 1)
             return True, self._entries[key]
-        self.stats.misses += 1
+        self.stats = replace(self.stats, misses=self.stats.misses + 1)
         return False, None
 
     def check(self, key: Key, alike: bool) -> bool:
         identity = key[0]
-        record = self.checks.setdefault(identity, Checks())
-        record.checked += 1
+        record = self.checks.get(identity, Checks())
+        self.checks[identity] = replace(record, checked=record.checked + 1)
         if alike:
             return True
-        record.mismatches += 1
+        self.checks[identity] = replace(self.checks[identity], mismatches=record.mismatches + 1)
         self.refuted.add(identity)
         for other in [k for k in self._entries if k[0] == identity]:
             del self._entries[other]
@@ -47,6 +48,6 @@ class ResultCache:
             return
         self._entries[key] = value
         self._entries.move_to_end(key)
-        self.stats.stored += 1
+        self.stats = replace(self.stats, stored=self.stats.stored + 1)
         while self.limit is not None and len(self._entries) > self.limit:
             self._entries.popitem(last=False)

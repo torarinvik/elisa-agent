@@ -7,7 +7,7 @@ or to check it, and a result that is used again counts as no call and costs noth
     attempt: Kernels::Attempt = CachedKernels::attempt(&kernel, &cache, plan, given[:], Allowance{calls: 100})
 
 An answer that is checked and differs is the one that the run goes on with, and nothing of that expert is kept from then on. One
-cache may serve several kernels.
+cache may serve several kernels. What a library calls in a slot is always asked anew.
 """
 include "./run_history.elisa"
 include "../result_cache.elisa"

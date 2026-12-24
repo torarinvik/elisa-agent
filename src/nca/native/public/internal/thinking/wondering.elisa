@@ -3,5 +3,5 @@ Not an interface: programs neither include this file nor name anything it brings
 
 Hypotheses with what tests showed, the choice of a test, and the bytes of saved forms, for concepts that wonder.
 """
-include "../../hypotheses/wondering.elisa.inc"
-include "./keeping.elisa"
+include "../../../hypotheses/wondering.elisa.inc"
+include "../keeping.elisa"

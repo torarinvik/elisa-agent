@@ -34,7 +34,7 @@ from __future__ import annotations
 import time
 from array import array
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import accumulate, count
 from numbers import Integral
 from typing import Any, Callable, Mapping
@@ -48,14 +48,14 @@ _OWNERS = count()
 """A number for each lazy expert, since several may bear one reference."""
 
 
-@dataclass
+@dataclass(frozen=True)
 class StoreStats:
     loads: int = 0
     evictions: int = 0
     loaded_bytes: int = 0
     load_seconds: float = 0.0
     peak_bytes: int = 0
-    loaded_ids: set[str] = field(default_factory=set)
+    loaded_ids: frozenset[str] = frozenset()
 
 
 class _Resident(Mapping[str, tuple[Any, int]]):
@@ -102,7 +102,8 @@ class ExpertStore:
     @property
     def stats(self) -> StoreStats:
         """What the store has done so far."""
-        return StoreStats(**self._kernel.counts(self._kept), load_seconds=self._load_seconds, loaded_ids=self._loaded_ids)
+        return StoreStats(**self._kernel.counts(self._kept), load_seconds=self._load_seconds,
+                          loaded_ids=frozenset(self._loaded_ids))
 
     @property
     def resident(self) -> Mapping[str, tuple[Any, int]]:

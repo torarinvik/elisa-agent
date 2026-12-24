@@ -64,8 +64,8 @@ def same_either_way() -> bool error[CausalError] can[Memory.Allocate, Abort.Pani
     generated, given =
         domains: i64[2] = [2, 2]
         logs: f64[3] = [0.0, 0.0, 0.0]
-        first: CausalStructures = try StructureBooks::generated(domains[:], 1, StructureLimits{graphs: 3, cells: 18}, 1.0)
-        second: CausalStructures = try StructureBooks::among(domains[:], (try StructureBooks::listed(2, 1, 3))[:], logs[:], StructureLimits{graphs: 3, cells: 18}, 1.0)
+        first: mutable CausalStructures = try StructureBooks::generated(domains[:], 1, StructureLimits{graphs: 3, cells: 18}, 1.0)
+        second: mutable CausalStructures = try StructureBooks::among(domains[:], (try StructureBooks::listed(2, 1, 3))[:], logs[:], StructureLimits{graphs: 3, cells: 18}, 1.0)
         (try learned(first), try learned(second))
     generated.count == 3 and generated[0] == generated[2] and generated[0] > generated[1] and not (any place in 0..<3 where generated[place] != given[place])
 

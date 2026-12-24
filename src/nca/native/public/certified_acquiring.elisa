@@ -185,7 +185,7 @@ module AcquirerImages:
     public:
         def saved(acquirer: CertifiedAcquirer&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             named: darray[u8] =
-                body: darray[u8] =
+                body: mutable darray[u8] =
                     head: i64[9] = [AcquirerFormat, learner_number_bits(acquirer.terms.tolerance).i64(), learner_number_bits(acquirer.terms.confidence).i64(), acquirer.terms.validation_cases, acquirer.terms.batch_limit, acquirer.terms.known_decisions, acquirer.decisions, acquirer.labels, acquirer.known]
                     LearnerBytes::with_numbers(LearnerBytes::with_numbers([], head[:]), acquirer.stages[:])
                 for row in 0..<acquirer.certified.rows.count.i64() |named: darray[u8] = LearnerBytes::with_number(body, acquirer.certified.count.i64())| -> named:

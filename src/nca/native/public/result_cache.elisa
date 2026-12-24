@@ -107,7 +107,7 @@ module ResultCaches:
 
         # The results and what is known of the experts, as bytes.
         def saved(cache: ResultCache&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            experts: darray[u8] =
+            experts: mutable darray[u8] =
                 for known in checks(cache) |body: darray[u8] = LearnerBytes::with_number(LearnerBytes::with_number([], Version), cache.kept.checks.count.i64())| -> body:
                     body <- LearnerBytes::with_flags(body, known.identity[:])
                     body <- LearnerBytes::with_number(LearnerBytes::with_number(LearnerBytes::with_number(body, known.checked), known.mismatches), LearnerBytes::flag(known.refuted))

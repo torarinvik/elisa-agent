@@ -1,0 +1,167 @@
+"""
+A concept that asks while unsure in the thinking frame, with no Python in the process (THEORY §76.13 to §76.21). A coin lies
+hidden, and there are two things to ask for: a look at it, and a guess that tells nothing. The concept is told neither which is
+which nor what they are worth, and learns it from where they lead.
+"""
+include "thinking/unsure.elisa"
+
+const Look: i64 = 1
+const Guess: i64 = 2
+# The namer, and the two sources of a second world, of which one always speaks for what is right.
+const Namer: i64 = 0
+const Honest: i64 = 1
+const Liar: i64 = 2
+
+struct World:
+    # Which of the two answers is right.
+    right: i64
+    sources: bool
+    # What was asked for in this inquiry, in order.
+    asked: mutable darray[i64]
+    # The asking that was served and not taken in yet.
+    served: mutable i64?
+
+module Worlds:
+    public:
+        def new(right: i64, sources: bool) -> World can[Memory.Allocate]:
+            World{right: right, sources: sources, asked: [], served: null}
+
+        def has(world: World&, asking: i64) -> bool:
+            any one in world.asked where one == asking
+
+        def words(world: World&, source: i64) -> SourceSaid can[Memory.Allocate]:
+            spoken: i64 = 1 - world.right if source == Liar else world.right
+            SourceSaid{source: source, words: [1.0 if answer == spoken else 0.0 for answer in 0..<2]}
+
+        # What is known at the first place is nothing, and after a look everything.
+        def chances(world: World&) -> darray[f64] can[Memory.Allocate]:
+            looked: bool = has(world, Look)
+            [0.5 if not looked else 1.0 if answer == world.right else 0.0 for answer in 0..<2]
+
+        def standing(world: World&) -> InquiryStanding can[Memory.Allocate]:
+            if world.sources:
+                heard: darray[i64] = [source for source in [Honest, Liar, Namer] if source != Namer or has(world, Namer)]
+                return InquiryStanding{place: world.asked.count.i64(), answers: [0, 1], chances: [], open: [Namer for _ in 0..<1 if not has(world, Namer)], said: [words(world, source) for source in heard]}
+            place: i64 = (4 if has(world, Look) else 0) + (1 if has(world, Guess) else 0)
+            InquiryStanding{place: place, answers: [0, 1], chances: chances(world), open: [asking for asking in [Look, Guess] if not has(world, asking)], said: []}
+
+handler static Finding(world: mutable World&) for Inquiring:
+    def take(asking: i64) -> AskingOutcome error[ThinkingError]:
+        return AskingOutcome.Unserved if world.served == null
+        world.served <- null
+        world.asked.push(asking)
+        AskingOutcome.Taken
+
+    def standing() -> InquiryStanding error[ThinkingError]:
+        Worlds::standing(world)
+
+handler static Minds(world: mutable World&, asker: mutable Asker&, inquiry: mutable Inquiry&) for Concepts:
+    def cost(place: usize) -> f64? error[ThinkingError]:
+        0.0 if place == 0 else null
+
+    def opinion(place: usize) -> Opinion error[ThinkingError]:
+        try Inquiries::opinion(world, asker, inquiry)
+
+    def bounds(state: ThinkingState&) -> ThinkingBounds error[ThinkingError]:
+        ThinkingBounds{chance: 0.0, ratio: 0.0}
+
+    def servable(hypothesis: Hypothesis) -> bool error[ThinkingError]:
+        hypothesis is Hypothesis.Asking(asking)
+
+    def serve(hypothesis: Hypothesis, left: f64) -> f64 error[ThinkingError]:
+        if hypothesis is Hypothesis.Asking(asking):
+            world.served <- asking
+        0.0
+
+module Inquiries:
+    public:
+        def opinion(world: mutable World&, asker: mutable Asker&, inquiry: mutable Inquiry&) -> Opinion error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            can Inquiring with Finding(world):
+                return try Askers::think(asker, inquiry)
+
+        # Whether an inquiry ends with the right answer, or null where it fails.
+        def ended_right(asker: mutable Asker&, world: mutable World&, inquiry: mutable Inquiry&) -> bool? can[Memory.Allocate, Abort.Panic]:
+            can Concepts with Minds(world, asker, inquiry):
+                catch Thinking::think(ThinkingRule{budget: 100.0, rounds: 20}):
+                    state: return state.taken and is_answer(state.best, world.right)
+                    error _: return null
+
+        # The same, and what the answer was paid is made known.
+        def answered(asker: mutable Asker&, world: mutable World&) -> bool? can[Memory.Allocate, Abort.Panic]:
+            inquiry: mutable Inquiry = Askers::inquire(asker)
+            right: bool = get ended_right(asker, world, &inquiry) else return null
+            catch Askers::judged(asker, &inquiry, 1.0 if right else 0.0):
+                _: right
+                error _: null
+
+        def is_answer(best: Hypothesis?, right: i64) -> bool:
+            if best is Hypothesis.Answer(answer):
+                return answer == right
+            false
+
+module Checks:
+    private:
+        # Whether an asker that has learned only looks, and is right.
+        def looks(asker: mutable Asker&) -> bool can[Memory.Allocate, Abort.Panic]:
+            for right in 0..<2 |asker| -> true:
+                world: mutable World = Worlds::new(right.i64(), false)
+                known: bool = get Inquiries::answered(asker, &world) else return false
+                return false if not known or world.asked.count != 1 or world.asked[0] != Look
+
+        def same(left: view[u8], right: view[u8]) -> bool can[Abort.Panic]:
+            left.len == right.len and (all place in 0..<left.len where left[place] == right[place])
+
+        # An asker saved and opened again is the same, goes on as the first does, and is refused where a byte has changed.
+        def kept(asker: mutable Asker&) -> bool can[Memory.Allocate, Abort.Panic]:
+            image: darray[u8] = AskerImages::saved(asker)
+            opened: mutable Asker = get AskerImages::opened(image[:]) else return false
+            return false if not same(AskerImages::saved(&opened)[:], image[:])
+            return false if not looks(asker) or not looks(&opened) or not same(AskerImages::saved(&opened)[:], AskerImages::saved(asker)[:])
+            damaged: darray[u8] = [byte ^ 1 if place == 90 else byte for place, byte in image.enumerate()]
+            AskerImages::opened(damaged[:]) == null
+
+    public:
+        # Both askings are tried where they stand, and after that only the look is made.
+        def learns_what_to_ask() -> i32 can[Memory.Allocate, Abort.Panic]:
+            asker: mutable Asker =
+                catch Askers::opened(AskerRule{charge: 0.1, tries: 2, sureness: SurenessTerms{}}):
+                    asker: asker
+                    error _: return 1
+            for number in 0..<8 |asker|:
+                world: mutable World = Worlds::new(number.i64() % 2, false)
+                return 2 if Inquiries::answered(&asker, &world) == null
+            return 3 if not looks(&asker)
+            return 4 if Askers::recorded(&asker) == 0 or not (Askers::promised_over(&asker) < 0.5)
+            return 5 if not kept(&asker)
+            # A look that costs too much is not made any more once nothing is tried.
+            catch Askers::set(&asker, Look, AskingTerm.Charge(0.9)):
+                _: 0
+                error _: return 6
+            catch Askers::set(&asker, Guess, AskingTerm.Charge(2.0)):
+                _: return 7
+                error _: 0
+            world: mutable World = Worlds::new(0, false)
+            return 8 if Inquiries::answered(&asker, &world) == null
+            0 if world.asked.count == 0 else 9
+
+        # From what the namer names it is learned which of two sources to believe.
+        def learns_whom_to_trust() -> i32 can[Memory.Allocate, Abort.Panic]:
+            asker: mutable Asker =
+                catch Askers::opened(AskerRule{charge: 0.1, trust: TrustTerms{namer: Namer, believed: 0.95, coin: 1.0, seed: 5}}):
+                    asker: asker
+                    error _: return 11
+            for number in 0..<12 |asker|:
+                world: mutable World = Worlds::new(number.i64() % 2, true)
+                right: bool = get Inquiries::answered(&asker, &world) else return 12
+                return 13 if not right or world.asked.count != 1
+            return 14 if not (Askers::weight(&asker, Honest) > 0.5) or not (Askers::weight(&asker, Liar) < -0.5)
+            image: darray[u8] = AskerImages::saved(&asker)
+            opened: Asker = get AskerImages::opened(image[:]) else return 15
+            return 16 if Askers::weight(&opened, Honest) != Askers::weight(&asker, Honest)
+            0 if same(AskerImages::saved(&opened)[:], AskerImages::saved(&asker)[:]) else 17
+
+def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    check() if status == 0 else status
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    Checks::learns_what_to_ask().and_then(Checks::learns_whom_to_trust)

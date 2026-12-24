@@ -80,6 +80,11 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::refinement_installed(&kernel.held, scope.number, refinement) can Global{Read,Write})
 
+        # Adds an expert that stands for a slot, for plans that `install_plan` makes an expert with this slot of.
+        def install_required(kernel: mutable Kernel&, required: Required, scope: ScopeNumber = shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try known(kernel, scope)
+            try (KernelLibrary::slot_installed(&kernel.held, scope.number, required) can Global{Read,Write})
+
         # Adds an expert that is a plan of the kernel, found in any scope. What the plan asks need not stand in the scope that
         # the expert is added to. Where something in it abstains or fails, this expert is named as the one that did.
         def install_plan(kernel: mutable Kernel&, plan: PlanNumber, expert: PlanExpert, scope: ScopeNumber = shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -126,6 +131,16 @@ extend Kernels:
         def steps[@storage](kernel: Kernel& @storage, plan: PlanNumber) -> darray[PlanStep] @storage error[KernelError] can[Memory.Allocate, Abort.Panic]:
             raise KernelError.Unknown if not KernelLibrary::has_plan(&kernel.held, plan)
             KernelLibrary::steps(&kernel.held, plan)
+
+        # Every expert that a run of a plan may ask, each once: those of its steps, those within experts that are plans, and those
+        # that answer what others ask.
+        def reach(kernel: Kernel&, plan: PlanNumber) -> darray[ExpertNumber] error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            raise KernelError.Unknown if not KernelLibrary::has_plan(&kernel.held, plan)
+            KernelLibrary::reach(&kernel.held, plan)
+
+        # The same for an expert, itself first. Who answers what it asks is settled with each plan and does not show here.
+        def expert_reach(kernel: Kernel&, expert: ExpertNumber) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            KernelLibrary::expert_reach(&kernel.held, expert)
 
         # The contracts with up to `inputs` inputs such that one more expert with any of them would lead to the goal, those with
         # the fewest inputs first. There are none where the goal has a plan, or where a single expert is not enough.

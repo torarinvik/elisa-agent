@@ -64,10 +64,11 @@ The probes and their meanings are the caller's; the learner only finds which
 of them to look through.
 """
 
-from collections.abc import Callable, Hashable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from operator import attrgetter, is_
 from pathlib import Path
 from random import Random
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -84,6 +85,7 @@ from .indexed_inquiry import (
     replay_indexed_inquiry,
 )
 from .relevance import SelfCodes, _ActionCodes, _coded_rows
+from nca.held import Held
 
 __all__ = ["Case", "IndexedInquiryReplay", "IndexedInquiryRound", "IndexedInquiryScheduleError", "IndexedInquirySession",
            "Inquiry", "InquiryActionCatalog", "PreparedInquiryActions", "SelfCodes", "World", "WorldRun",
@@ -117,7 +119,7 @@ def _turns(probes: int, turns: Iterable[Sequence[int]]) -> tuple[tuple[int, ...]
     return placed
 
 
-class Inquiry:
+class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
     """Judged actions over a view that grows by the probes the judgements call for.
 
     The learner is native (``Inquiries``). Python holds the caller's names for its codes: each reading and action as
@@ -251,29 +253,30 @@ class Inquiry:
         return tuple(self.probes[index] for index in self.view)
 
     @property
-    def frames(self) -> dict[Hashable, tuple[Hashable, int]]:
+    def frames(self) -> Mapping[Hashable, tuple[Hashable, int]]:
         """For each action judged, the one whose judgements it shares and the turn it is read through. Empty without
         turns."""
         if len(self.turns) == 1:
-            return {}
+            return MappingProxyType({})
         labels, joins = list(self._numbers), self._kernel.joins(self._learner)
         judged = [labels[name] for name in joins["names"]]
-        return {action: (judged[joins["frames"][2 * place]], joins["frames"][2 * place + 1])
-                for place, action in enumerate(judged)}
+        return MappingProxyType({action: (judged[joins["frames"][2 * place]], joins["frames"][2 * place + 1])
+                                 for place, action in enumerate(judged)})
 
     @property
-    def same(self) -> dict[Hashable, tuple[int, ...]]:
+    def same(self) -> Mapping[Hashable, tuple[int, ...]]:
         """For each shared action that has any, the turns that leave its judgements as they are."""
         labels, joins, turns = list(self._numbers), self._kernel.joins(self._learner), len(self.turns)
         found = {labels[name]: tuple(turn for turn in range(turns) if joins["same"][place * turns + turn])
                  for place, name in enumerate(joins["names"])}
-        return {action: alike for action, alike in found.items() if alike}
+        return MappingProxyType({action: alike for action, alike in found.items() if alike})
 
     @property
-    def pivot(self) -> dict[Hashable, int]:
+    def pivot(self) -> Mapping[Hashable, int]:
         """The probe that tells the alike images of a shared action's situations apart."""
         labels, joins = list(self._numbers), self._kernel.joins(self._learner)
-        return {labels[name]: pivot for name, pivot in zip(joins["names"], joins["pivots"], strict=True) if pivot >= 0}
+        return MappingProxyType({labels[name]: pivot for name, pivot in zip(joins["names"], joins["pivots"], strict=True)
+                                 if pivot >= 0})
 
     def frame(self, action: Hashable) -> tuple[Hashable, int]:
         """The action whose judgements ``action`` shares, and the turn it is read through."""

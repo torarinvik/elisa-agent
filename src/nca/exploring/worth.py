@@ -14,6 +14,7 @@ from math import isfinite
 from types import ModuleType
 
 from nca import native
+from nca.held import Held
 
 
 PARTS = "usefulness", "knowledge", "cost", "risk", "harm", "name"
@@ -49,7 +50,7 @@ class Offer:
 
 
 @dataclass(frozen=True)
-class Weighing:
+class Weighing(Held, decided=("permitted", "worth")):
     """How offers are weighed: the ``opportunities`` still to come, which knowledge is counted over, and the
     ``risk_limit`` an action must be within whatever it is worth."""
 

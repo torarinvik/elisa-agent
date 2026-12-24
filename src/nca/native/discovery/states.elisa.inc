@@ -11,7 +11,7 @@ include "./quotients.elisa.inc"
 # The labels of nodes as canonical JSON: for each node first the one that it answers, then those of its cases. `counts` has a
 # number for each label, whatever stands with the first, and `ends` where the labels of each node end.
 struct NodeLabels:
-    texts: WrittenKeys
+    texts: mutable WrittenKeys
     counts: mutable darray[i64]
     ends: mutable darray[i64]
 

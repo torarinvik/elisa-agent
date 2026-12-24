@@ -91,7 +91,7 @@ Structures, their counts and their weights as bytes.
 module StructureImages:
     public:
         def saved(held: CausalStructures&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            tables: darray[u8] =
+            tables: mutable darray[u8] =
                 head: i64[6] = [Format, held.model.table.graphs, held.model.table.cells, learner_number_bits(held.model.sample_size).i64(), LearnerBytes::flag(held.counts.whole), held.counts.most]
                 with_tables(LearnerBytes::with_numbers(LearnerBytes::with_numbers([], head[:]), held.model.domains[:]), &held.model.table)
             LearnerBytes::sealed(KeptNumbers::written(LearnerBytes::with_numbers(LearnerBytes::with_numbers(tables, held.counts.cells[:]), held.counts.firsts[:]), held.logs[:]))
@@ -117,7 +117,7 @@ module StructureImages:
             firsts: darray[i64]
             logs: darray[f64]
 
-        def with_tables(output: darray[u8], table: CompiledStructures&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_tables(output: mutable darray[u8], table: CompiledStructures&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, table.children[:]), table.ends[:]), table.parents[:]), table.members[:])
 
         # The tables that were read, once they fit each other.

@@ -5,6 +5,7 @@ them last. Which plan answers a question was settled when the plan was found.
 """
 include "../requests/foreign_requests.elisa.inc"
 include "./byte_messages.elisa.inc"
+include "./plan_programs.elisa.inc"
 include "./answer_store.elisa.inc"
 
 # What a run needs to know of the questions of a plan's experts. A question has the types of its inputs, by the kernel's numbers.
@@ -22,7 +23,7 @@ struct Conversation:
     place: i64
     heard: Heard
     # The run's numbers of what the expert was given and then told, if the run keeps a trail.
-    messages: darray[i64]
+    messages: mutable darray[i64]
     # The least that an expert had held its answer right with before the question.
     confidence: f64
 
@@ -34,6 +35,9 @@ struct ByteRun:
     waiting: mutable darray[Conversation]
     # Whether the host keeps results of each expert.
     stored: darray[bool]
+    slots: SlotInputs
+
+include "./slot_calls.elisa.inc"
 
 extend Native:
     private:
@@ -83,7 +87,7 @@ extend Native:
 
         # Lets the expert that waits last go on.
         def conversation_resumed(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
-            asker: Conversation = asking.waiting[asking.waiting.count - 1]
+            asker: mutable Conversation = asking.waiting[asking.waiting.count - 1]
             _ = |asking|
                 _ = asking.waiting.pop()
             heard: Heard =
@@ -149,6 +153,8 @@ extend Native:
                     place: i64 = get HostedRuns::wanted(&asking.run, following) else return
                     if asking.questions.libraries[place] is library:
                         try conversation_begun(asking, following, store, place, library)
+                    elif store.steps[place] is BoundStep.Slots(entry):
+                        try slots_served(asking, following, store, place, entry)
                     else:
                         try (expert_asked(asking, following, store, place) can Global{Read,Write})
 

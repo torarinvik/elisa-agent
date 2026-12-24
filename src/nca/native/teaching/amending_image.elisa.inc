@@ -41,7 +41,7 @@ module AmendedImages:
                     try read_machine(machines, body, &place)
             place
 
-        def with_episodes(output: darray[u8], episodes: ShownEpisodes&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_episodes(output: mutable darray[u8], episodes: ShownEpisodes&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for episode in 0..<episodes.seen.ends.count.i64() |body: darray[u8] = LearnerBytes::with_number(output, episodes.seen.ends.count.i64())| -> body:
                 body <- LearnerBytes::with_numbers(body, Rows::row(&episodes.seen, episode))
                 body <- LearnerBytes::with_numbers(body, episodes.right[Rows::start(&episodes.seen, episode):episodes.seen.ends[episode]])
@@ -49,7 +49,7 @@ module AmendedImages:
     public:
         def written(machines: AmendedMachines&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             body: darray[u8] =
-                shown: darray[u8] = with_episodes(LearnerBytes::with_number([], Format), &machines.episodes)
+                shown: mutable darray[u8] = with_episodes(LearnerBytes::with_number([], Format), &machines.episodes)
                 for machine in 0..<machines.shown.count.i64() |body: darray[u8] = LearnerBytes::with_number(shown, machines.shown.count.i64())| -> body:
                     body <- LearnerBytes::with_numbers(body, Amending::shown(machines, machine)[:])
                     for rows in [&machines.helpers, &machines.moves, &machines.answers] |body|:

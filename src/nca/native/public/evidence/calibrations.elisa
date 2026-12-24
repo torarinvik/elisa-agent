@@ -1,0 +1,183 @@
+"""
+Experts whose answers are weights over classes, read so that they are as sure as they are right (THEORY §33, §35.2, §37).
+
+An expert that is too sure of itself is read through a temperature, fitted on cases whose classes are known. Fitted on some of the
+cases and audited on the rest, `recalibrated` shows whether the risks that it then reports hold. `Attestations::calibration` states
+the temperature for others to use.
+
+    cases: LabelledWeights = LabelledWeights{weights: weights[:], width: 10, labels: labels[:]}
+    again: Recalibration = try Calibrations::recalibrated(cases)
+    if not RiskAudits::refutes(again.audit, 0.01):
+        reading: CalibratedReading = try Calibrations::read(&again.rung, answer[:])
+
+One temperature for a mixture of inputs serves none of its parts. `GroupedRungs` has one for each group of inputs, which the program
+tells apart by the input alone and before it fits anything. If the reports hold within each group, they hold in whatever proportions
+the groups come (Theorem 37.1), but not where the groups themselves change.
+"""
+include "./risk_audits.elisa"
+include "../internal/refinement.elisa"
+
+# What an expert gave for some cases, a row of `width` weights each, and the class that was right.
+struct LabelledWeights:
+    weights: view[f64]
+    width: usize
+    labels: view[i64]
+
+struct CalibratedReading:
+    # The chance of each class, and the first of the likeliest.
+    chances: darray[f64]
+    class: i64
+    # How likely that class is to be wrong, or null where the expert was never calibrated for such inputs.
+    risk: f64?
+
+struct Recalibration:
+    rung: RungState
+    audit: RiskAudit
+
+module Calibrations:
+    public:
+        # A rung whose temperature is fitted to these cases, of which there has to be one at least.
+        def fitted(cases: LabelledWeights) -> RungState error[RungError] can[Memory.Allocate, Abort.Panic]:
+            rung: mutable RungState =
+                raise RungError.Shape if cases.width == 0 or cases.weights.len != cases.labels.len * cases.width
+                logs: mutable darray[f64] = [0.0 for _ in cases.weights]
+                for row in 0..<cases.labels.len |logs|:
+                    try DecidedRows::observed(cases.weights[row * cases.width:(row + 1) * cases.width], logs[row * cases.width:(row + 1) * cases.width])
+                try Rungs::observing(HeldOut{logs: logs[:], width: cases.width, labels: cases.labels})
+            _ = |rung|
+                try Rungs::fit_whole(&rung)
+            rung
+
+        # What an expert's weights for a case say, read through a rung.
+        def read(rung: RungState&, weights: view[f64]) -> CalibratedReading error[RungError] can[Memory.Allocate, Abort.Panic]:
+            known: i64 = Rungs::number(rung, whole(rung))
+            temperature: f64 = rung.temperatures[known] if known >= 0 else 1.0
+            logs: mutable darray[f64] = [0.0 for _ in weights]
+            _ = |logs|
+                try DecidedRows::observed(weights, logs[:])
+            chances: mutable darray[f64] = [0.0 for _ in weights]
+            _ = |chances|
+                try DecidedRows::shares[f64](LogRows[f64]{values: logs[:], width: weights.len}, whole(rung), temperature, false, chances[:])
+            CalibratedReading{class: likeliest(chances[:]), risk: null if known < 0 else try DecidedRows::row_risk(logs[:], chances[:], whole(rung), temperature), chances: chances}
+
+        # Fits a rung to the first half of the cases, and audits what it reports of the others. Where their failures are not
+        # `independent` of each other given what the expert saw, the audit takes the weaker bound that holds nevertheless.
+        def recalibrated(cases: LabelledWeights, independent: bool = true) -> Recalibration error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Shape if cases.labels.len < 2 or cases.weights.len != cases.labels.len * cases.width
+            half: usize = cases.labels.len / 2
+            rung: RungState = try fitted(part(cases, 0, half))
+            Recalibration{rung: rung, audit: get (try audited(&rung, part(cases, half, cases.labels.len), independent)) else raise EvidenceError.Shape}
+
+        # What a rung reports of these cases beside how often it is wrong, or null for one that was never calibrated.
+        def audited(rung: RungState&, cases: LabelledWeights, independent: bool = true) -> RiskAudit? error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Shape if cases.weights.len != cases.labels.len * cases.width
+            risks, failed =
+                for row, label in cases.labels.enumerate() |risks: mutable darray[f64] = [], failed: mutable darray[bool] = []| -> (risks, failed):
+                    reading: CalibratedReading = try read(rung, cases.weights[row * cases.width:(row + 1) * cases.width])
+                    risks.push(get reading.risk else return null)
+                    failed.push(reading.class != label)
+            try RiskAudits::audited(risks[:], failed[:], independent)
+
+    private:
+        # The decision among all classes.
+        def whole(rung: RungState&) -> AskedDecision can[Abort.Panic]:
+            AskedDecision{classes: rung.labels[0:0], sizes: rung.labels[0:0]}
+
+        def likeliest(chances: view[f64]) -> i64 can[Abort.Panic]:
+            (place.i64() if chance > chances[best] else best for place, chance in chances.enumerate() with best: i64 = 0)
+
+        def part(cases: LabelledWeights, first: usize, stop: usize) -> LabelledWeights can[Abort.Panic]:
+            LabelledWeights{weights: cases.weights[first * cases.width:stop * cases.width], width: cases.width, labels: cases.labels[first:stop]}
+
+# A rung for each group of inputs, by the groups' numbers from nought. A group without one was never calibrated.
+struct GroupedRungs:
+    rungs: darray[RungState]
+
+# How the reports for a group held on the cases that its rung was not fitted to.
+struct GroupAudit:
+    group: i64
+    audit: RiskAudit
+    # Whether the group keeps its rung.
+    holds: bool
+
+struct GroupedRecalibration:
+    rungs: GroupedRungs
+    audits: darray[GroupAudit]
+
+module GroupedCalibrations:
+    public:
+        # A rung for each of `count` groups that has a case, fitted to the cases of the group. `groups` has the group of each.
+        def fitted(cases: LabelledWeights, groups: view[i64], count: i64) -> GroupedRungs error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            try checked(cases, groups, count)
+            for group in 0..<count |rungs: mutable darray[RungState] = []| -> GroupedRungs{rungs: rungs}:
+                rungs.push(try fitted_group(cases, groups, group))
+
+        # Fits each group to the first half of its cases and audits it on the others. A group whose audit refutes its reports at
+        # `level`, or that has fewer than two cases, has no rung, so that nothing is claimed for its inputs. Reports that do hold
+        # are refuted in each group with a chance of `level` at most.
+        def recalibrated(cases: LabelledWeights, groups: view[i64], count: i64, level: f64, independent: bool = true) -> GroupedRecalibration error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Setting if not (level > 0.0 and level < 1.0)
+            try checked(cases, groups, count)
+            for group in 0..<count |rungs: mutable darray[RungState] = [], audits: mutable darray[GroupAudit] = []| -> GroupedRecalibration{rungs: GroupedRungs{rungs: rungs}, audits: audits}:
+                own: GroupCases = cases_of(cases, groups, group)
+                if own.labels.count < 2:
+                    rungs.push(Rungs::empty())
+                else:
+                    again: Recalibration = try Calibrations::recalibrated(labelled(&own, cases.width), independent)
+                    holds: bool = not RiskAudits::refutes(again.audit, level)
+                    rungs.push(again.rung if holds else Rungs::empty())
+                    audits.push(GroupAudit{group: group, audit: again.audit, holds: holds})
+
+        # What an expert's weights say for an input of this group.
+        def read(grouped: GroupedRungs&, group: i64, weights: view[f64]) -> CalibratedReading error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Shape if group < 0 or group >= grouped.rungs.count.i64()
+            try Calibrations::read(&grouped.rungs[group], weights)
+
+        # The temperatures of all groups as bytes. The cases that they were fitted to are not kept.
+        def saved(grouped: GroupedRungs&) -> darray[u8] error[RungError] can[Memory.Allocate, Abort.Panic]:
+            for rung in grouped.rungs |body: darray[u8] = LearnerBytes::with_number(LearnerBytes::with_number([], Format), grouped.rungs.count.i64())| -> LearnerBytes::sealed(body):
+                claim: darray[u8] = try RungClaims::written(&rung)
+                body <- LearnerBytes::with_flags(body, claim[:])
+
+        def opened(image: view[u8]) -> GroupedRungs error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            grouped, stop =
+                place: mutable usize = 0
+                raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(LearnerBytes::body(image), &place)) != Format
+                grouped: GroupedRungs = try rungs_at(LearnerBytes::body(image), &place)
+                (grouped, place)
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len
+            grouped
+
+    private:
+        # "GROUPED" with the format's number.
+        const Format: i64 = 0x01444550554F5247
+
+        struct GroupCases:
+            weights: darray[f64]
+            labels: darray[i64]
+
+        def labelled(own: GroupCases&, width: usize) -> LabelledWeights:
+            LabelledWeights{weights: own.weights[:], width: width, labels: own.labels[:]}
+
+        def checked(cases: LabelledWeights, groups: view[i64], count: i64) -> void error[EvidenceError]:
+            raise EvidenceError.Shape if groups.len != cases.labels.len or cases.weights.len != cases.labels.len * cases.width or count < 0
+            raise EvidenceError.Shape if any group in groups where group < 0 or group >= count
+
+        def cases_of(cases: LabelledWeights, groups: view[i64], group: i64) -> GroupCases can[Memory.Allocate, Abort.Panic]:
+            for row, label in cases.labels.enumerate() |weights: mutable darray[f64] = [], labels: mutable darray[i64] = []| -> GroupCases{weights: weights, labels: labels}:
+                if groups[row] == group:
+                    weights.extend(cases.weights[row * cases.width:(row + 1) * cases.width])
+                    labels.push(label)
+
+        def fitted_group(cases: LabelledWeights, groups: view[i64], group: i64) -> RungState error[RungError] can[Memory.Allocate, Abort.Panic]:
+            own: GroupCases = cases_of(cases, groups, group)
+            return Rungs::empty() if own.labels.count == 0
+            try Calibrations::fitted(labelled(&own, cases.width))
+
+        def rungs_at(body: view[u8], place: mutable usize&) -> GroupedRungs error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            count: i64 = try LearnerBytes::number_at(body, place)
+            raise SavedLearnerError.Damaged if count < 0
+            for _ in 0..<count |place, rungs: mutable darray[RungState] = []| -> GroupedRungs{rungs: rungs}:
+                claim: darray[u8] = try LearnerBytes::flags_at(body, place)
+                rungs.push((try RungClaims::read(claim[:]) else raise SavedLearnerError.Damaged))

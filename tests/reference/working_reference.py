@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from array import array
 from collections import OrderedDict, deque
+from dataclasses import replace
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 from nca.memory.channels import IndexedChannels, Store
@@ -94,11 +95,12 @@ class _Shadows:
             shadow.missed = 0
 
 
-class WorkingMemoryReference(WorkingMemory):
+class WorkingMemoryReference(WorkingMemory, decided=("flush",)):
     """The memory with all its state in Python."""
 
     step: int = 0
     paging: Paging = Paging()
+    capacities: dict[str, int | None] = {}
     resident_bytes: int | None = None
     resident_entries: int | None = None
     spare: float = 0.0
@@ -112,7 +114,7 @@ class WorkingMemoryReference(WorkingMemory):
                  spare: float = 0.0) -> None:
         self._check(capacities, store, codecs, resident_bytes, resident_entries, spare)
         self.resident_entries = resident_entries
-        self.capacities = dict(capacities)
+        self.capacities: dict[str, int | None] = dict(capacities)
         self.store = store
         self._pages = IndexedChannels(store) if isinstance(store, IndexedStore) else store
         self.resident_bytes, self.paging = resident_bytes, Paging()
@@ -356,8 +358,8 @@ class WorkingMemoryReference(WorkingMemory):
         """Take an entry out of RAM, if it is there."""
         found = self._resident.pop((channel, step), None)
         if found is not None:
-            self.paging.resident_bytes -= len(found)
-            self.paging.resident_entries -= 1
+            self.paging = replace(self.paging, resident_bytes=self.paging.resident_bytes - len(found))
+            self.paging = replace(self.paging, resident_entries=self.paging.resident_entries - 1)
             use = self._uses.pop((channel, step))
             if self.accesses.maxlen:
                 self._gone[channel, step] = use
@@ -367,8 +369,8 @@ class WorkingMemoryReference(WorkingMemory):
     def _settle(self, channel: str, step: int, encoded: bytes) -> None:
         self._resident[channel, step] = encoded
         self._uses[channel, step] = self._gone.pop((channel, step), Use(step))
-        self.paging.resident_bytes += len(encoded)
-        self.paging.resident_entries += 1
+        self.paging = replace(self.paging, resident_bytes=self.paging.resident_bytes + len(encoded))
+        self.paging = replace(self.paging, resident_entries=self.paging.resident_entries + 1)
 
     def newest(self, channel: str, key: bytes) -> int | None:
         """The newest retained address under a key, including pins and pending writes."""
@@ -404,7 +406,7 @@ class WorkingMemoryReference(WorkingMemory):
                 self._settle(channel, step, pending[0])
                 resident = True
             else:
-                self.paging.misses += 1
+                self.paging = replace(self.paging, misses=self.paging.misses + 1)
                 more = [] if self.ahead is None else [
                     other for other in dict.fromkeys(self.ahead.after(channel, step))
                     if other != step and (channel, other) not in self._resident and self.serves(channel, self.step - other)]
@@ -415,7 +417,7 @@ class WorkingMemoryReference(WorkingMemory):
                     for other, encoded in rows:
                         if other != step:
                             self._shadows(self.keeping).touch((channel, other), len(encoded))
-                self.paging.fetched_ahead += sum(address != step for address, _ in rows)
+                self.paging = replace(self.paging, fetched_ahead=self.paging.fetched_ahead + sum(address != step for address, _ in rows))
         try:
             return self._read_page(channel, step, resident)
         finally:
@@ -438,8 +440,8 @@ class WorkingMemoryReference(WorkingMemory):
 
     def _take(self, channel: str, rows: list[tuple[int, bytes]], began: float) -> None:
         """Cache immutable encodings so payload mutations cannot change a later read."""
-        self.paging.disk_reads += 1
-        self.paging.disk_seconds += time.perf_counter() - began
+        self.paging = replace(self.paging, disk_reads=self.paging.disk_reads + 1)
+        self.paging = replace(self.paging, disk_seconds=self.paging.disk_seconds + time.perf_counter() - began)
         for step, encoded in rows:
             if (channel, step) not in self._resident:
                 self._settle(channel, step, encoded)
@@ -472,7 +474,7 @@ class WorkingMemoryReference(WorkingMemory):
                 available = hits
                 if fetch:
                     self._take(channel, rows, began)
-                    self.paging.misses += sum(step not in hits for step, _ in rows)
+                    self.paging = replace(self.paging, misses=self.paging.misses + sum(step not in hits for step, _ in rows))
                     available = hits.union(step for step, _ in rows)
                 addresses = range(first, self.step + 1) if len(available) == width else sorted(available)
                 return tuple(entry for step in addresses

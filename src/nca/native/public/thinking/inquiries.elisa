@@ -1,0 +1,33 @@
+"""
+What a concept that asks while unsure (`unsure.elisa`) asks of the program that has the inquiry.
+"""
+include "./steps.elisa"
+
+# What came of the asking that was taken last.
+const enum AskingOutcome of i8:
+    # It was not served.
+    Unserved = 0
+    # It was served and gave nothing.
+    Nothing = 1
+    # It gave something, which the inquiry has taken in.
+    Taken = 2
+
+# What a source said so far: a number for each answer, larger for one that it speaks for.
+struct SourceSaid:
+    source: i64
+    words: darray[f64]
+
+struct InquiryStanding:
+    place: i64
+    # What the answers are, and the chance of each. An asker that trusts makes the chances from what the sources said, if there
+    # is any.
+    answers: darray[i64]
+    chances: darray[f64]
+    # The askings that can still be made, the plainer first.
+    open: darray[i64]
+    said: darray[SourceSaid]
+
+effect Inquiring:
+    # What came of an asking, after which the inquiry may stand at another place.
+    def take(asking: i64) -> AskingOutcome error[ThinkingError]
+    def standing() -> InquiryStanding error[ThinkingError]

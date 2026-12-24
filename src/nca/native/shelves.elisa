@@ -5,6 +5,8 @@ of which the nearest to a query are found.
 include "std:elisacore_runtime_prelude.elisa"
 include "./memory/shelves.elisa.inc"
 include "./memory/key_columns.elisa.inc"
+include "./memory/shortlists.elisa.inc"
+include "./memory/python_joins.elisa.inc"
 
 struct KeptShelf:
     memory: owned region
@@ -102,6 +104,27 @@ def keys_nearest(kept: KeptKeys&, query: view[f32], count: usize) -> ShelfNames 
         texts.extend(kept.state.texts[(0 if place == 0 else kept.state.ends[place - 1]).usize():kept.state.ends[place].usize()])
         ends.push(texts.count.i64())
 
+# The blocks worth trying for a key: the `near` names nearest it that have a block, and the `read` that the most experts read.
+def shelf_shortlist(kept: KeptShelf&, keys: KeptKeys&, key: view[f32], near: usize, read: usize) -> ShelfNames error[KeyFileError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    Shelves::named(&kept.state, try Shortlists::tried(&kept.state, &keys.state, key, near, read))
+
+# One of some names that stand one after another.
+def name_at(texts: view[u8], ends: view[i64], place: usize) -> view[u8] can[Abort.Panic]:
+    texts[(ends[place - 1] if place > 0 else 0):ends[place]]
+
+# Those of some names that have a block.
+def shelf_known(kept: KeptShelf&, texts: view[u8], ends: view[i64]) -> ShelfNames can[Abort.Panic, Memory.Allocate]:
+    Shelves::named(&kept.state, [number for place in 0..<ends.len for number in [Shelves::number(&kept.state, name_at(texts, ends, place))] if number >= 0])
+
+# Has a function of the caller's teach a new expert (see `PythonJoins`). It may use the shelf meanwhile.
+def taught(texts: view[u8], ends: view[i64], most: usize, teach: py::Object, made: py::Object, refusal: py::Object) -> KeptTeaching error[NumberingError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    offered: darray[darray[u8]] = [name_at(texts, ends, place).clone() for place in 0..<ends.len]
+    try PythonJoins::kept(offered[:], most, teach, made, refusal)
+
+# The place of the reading that is kept: that of least loss, the first of equals.
+def least_lost(losses: view[f64]) -> usize error[JoiningError] can[Abort.Panic]:
+    try JoinedExperts::least_lost(losses)
+
 export pymodule shelves:
     class Books = KeptShelf
     class Keys = KeptKeys
@@ -128,3 +151,7 @@ export pymodule shelves:
     fn shelf_reading
     fn shelf_readers
     fn shelf_most_read
+    fn shelf_shortlist
+    fn shelf_known
+    fn taught
+    fn least_lost

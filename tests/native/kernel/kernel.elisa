@@ -196,7 +196,7 @@ def refuses(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, expert: Expert
 def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     _ = |kernel|
         installed: Kernels::Installed = try (Kernels::install_folder(kernel, "./experts") can Global{Read,Write})
-        return 1 if installed.experts.count != 3 or installed.refused.count != 3
+        return 1 if installed.experts.count != 3 or installed.refused.count != 2
     return 2 if (try (asked(kernel, "example.value", "example.byte", Allowance{}, Kernels::Granted.Everything) can Global{Read,Write})) != 7
     return 3 if not (effects_hold(kernel) can Global{Read,Write})
     _ = |kernel|

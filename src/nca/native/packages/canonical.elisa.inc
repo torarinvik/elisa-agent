@@ -207,10 +207,10 @@ module CanonicalJson:
                 break if separator == close
 
         # One item of a list, or a key and its value.
-        def item_from(bytes: view[u8], read: Reading, depth: usize, object: bool) -> Reading error[CanonicalError] can[Abort.Panic, Memory.Allocate]:
+        def item_from(bytes: view[u8], read: mutable Reading, depth: usize, object: bool) -> Reading error[CanonicalError] can[Abort.Panic, Memory.Allocate]:
             return try value_from(bytes, read.at, depth, read.nodes) if not object
             raise CanonicalError.Malformed if (try byte_at(bytes, read.at)) != Quote
-            key: Reading = try value_from(bytes, read.at, depth, read.nodes)
+            key: mutable Reading = try value_from(bytes, read.at, depth, read.nodes)
             raise CanonicalError.Malformed if (try byte_at(bytes, key.at)) != Colon
             try value_from(bytes, key.at + 1, depth, key.nodes)
 

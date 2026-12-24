@@ -129,7 +129,7 @@ module WrittenPackages:
                         texts.extend(column[:])
                         ends.push(texts.count.i64())
             try listed(store, &listing)
-            try AgentLocks::spelled(CoreName[:], CoreVersion[:], &listing) else raise PackageFolderError.Text
+            try AgentLocks::spelled(CoreRelease::CoreName[:], CoreRelease::CoreVersion[:], &listing) else raise PackageFolderError.Text
 
         def earlier(left: FolderPackage, right: FolderPackage) -> bool can[Abort.Panic]:
             CanonicalJson::before(left.name[:], right.name[:])

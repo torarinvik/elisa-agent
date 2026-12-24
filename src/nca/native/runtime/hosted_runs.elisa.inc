@@ -16,6 +16,8 @@ error HostedError:
     Failed(expert: ExpertNumber)
     # An expert asked what it was not installed to ask.
     Undeclared(expert: ExpertNumber)
+    # A library's call of a slot led to an expert of the program's own, whom nobody can ask there.
+    Unserved(expert: ExpertNumber)
     # A message that the plan maps over is no sequence.
     Sequence(message: ValueNumber)
 
@@ -201,7 +203,7 @@ module HostedRuns:
                 ExpertTurn.None
 
         # What an expert has heard, now that it is to go on: also the answer to its question, if there is one and a trail is kept.
-        def with_answer(run: PlanRun&, following: Following&, heard: darray[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def with_answer(run: PlanRun&, following: Following&, heard: mutable darray[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             heard.push(run.told[4]) if following.trail.kept and run.told[4] >= 0 else heard
 
         # Goes on with a question that an expert asked instead of answering.

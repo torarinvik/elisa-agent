@@ -165,7 +165,7 @@ module AskingValues:
     private:
         # The options of each place, one place after another in the order recorded.
         def listing(book: AskingBook&) -> (starts: darray[i64], listed: darray[i64]) can[Memory.Allocate, Abort.Panic]:
-            starts: darray[i64] = for place in book.options |starts: darray[i64] = [0 for _ in 0..<(book.places + 1)]| -> starts:
+            starts: mutable darray[i64] = for place in book.options |starts: darray[i64] = [0 for _ in 0..<(book.places + 1)]| -> starts:
                 starts[place + 1] <- starts[place + 1] + 1
             for place in 0..<book.places |starts|:
                 starts[place + 1] <- starts[place + 1] + starts[place]
@@ -196,6 +196,11 @@ module AskingValues:
         # The middle of each band, which stands for its chances.
         def middles(bands: usize) -> darray[f64] can[Memory.Allocate]:
             [(band.f64() + 0.5) / bands.f64() for band in 0..<bands]
+
+        # What a record without askings is worth.
+        def unvalued(bands: usize, pull: f64, told: f64) -> AskingWorths can[Memory.Allocate]:
+            region memory(256)
+            AskingWorths{memory: move memory, bands: bands, places: 0, options: 0, pull: pull, told: told, cells: [], listed: [], starts: [0]}
 
         def valued(book: AskingBook&, terms: AskingTerms) -> AskingWorths error[AskingError] can[Memory.Allocate, Abort.Panic]:
             raise AskingError.Setting if terms.told != terms.told

@@ -880,12 +880,12 @@ def test_replay_uses_only_staged_rows_from_the_requested_snapshot(tmp_path: Path
     with pytest.raises(BufferError):
         client.read_and_replay_into(receipt, ["a"], states, points, rows, memoryview(payload)[:7], budgets,
                                     resident_bytes=4, resident_entries=2)
-    # Unsorted native budgets fail after staging the read, before any output copy.
+    # A budget below nought fails after staging the read, before any output copy.
     kernel = client._kernel
     misses = array("q", [-1, -1])
     with pytest.raises(kernel.RootError):
         kernel.read_and_replay_into(client._path, receipt, states, ["a"], points, rows, payload,
-                                    dict(bytes=4, entries=2), client._budget, array("q", [4, 0]), misses, False)
+                                    dict(bytes=4, entries=2), client._budget, array("q", [4, -1]), misses, False)
     assert misses.tolist() == [-1, -1]
     assert rows.tolist() == [-1] * 18 and payload == b"!" * 9
     result, report = client.read_and_replay_into(receipt, ["a"], states, points, rows, payload, budgets,

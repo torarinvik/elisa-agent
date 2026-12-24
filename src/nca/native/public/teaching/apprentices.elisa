@@ -78,7 +78,7 @@ module LearnedApprentices:
                 error _: raise MachineRefusal.Malformed
 
         def saved(apprentice: Apprentice&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            head: darray[u8] =
+            head: mutable darray[u8] =
                 counts: i64[3] = [apprentice.terms.unjudged, apprentice.terms.needed, apprentice.terms.rounds]
                 share: f64[1] = [apprentice.terms.share]
                 KeptNumbers::written(LearnerBytes::with_numbers(LearnerBytes::with_number([], Format), counts[:]), share[:])

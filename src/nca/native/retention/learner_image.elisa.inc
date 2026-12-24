@@ -21,22 +21,22 @@ module LearnerImage:
             for place in 0.u64()..<8 |output| -> output:
                 output.push((value.u64() >> (8 * place)).u8())
 
-        def with_numbers(output: darray[u8], values: view[i64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_numbers(output: mutable darray[u8], values: view[i64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for value in values |written: mutable darray[u8] = with_number(output, values.len.i64())| -> written:
                 written <- with_number(written, value)
 
-        def with_bytes(output: darray[u8], values: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_bytes(output: mutable darray[u8], values: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             written: mutable darray[u8] = with_number(output, values.len.i64())
             written.extend(values)
             written
 
-        def with_pool(output: darray[u8], pool: CasePool&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_pool(output: mutable darray[u8], pool: CasePool&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             output.with_numbers(pool.numbers[:]).with_numbers(pool.owners[:]).with_bytes(pool.inputs[:]).with_numbers(pool.input_ends[:]).with_bytes(pool.labels[:]).with_numbers(pool.label_ends[:]).with_bytes(pool.baseline[:])
 
-        def with_versions(output: darray[u8], versions: VersionTable&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_versions(output: mutable darray[u8], versions: VersionTable&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             output.with_bytes(versions.paths[:]).with_numbers(versions.ends[:]).with_numbers(versions.spans[:]).with_bytes(versions.parameters[:]).with_numbers(versions.kinds[:])
 
-        def with_routes(output: darray[u8], routes: RouteTable&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_routes(output: mutable darray[u8], routes: RouteTable&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             output.with_numbers(routes.places[:]).with_numbers(routes.lost[:]).with_numbers(routes.screened[:]).with_numbers(routes.tallies[:])
 
         # The format, the settings and the progress.

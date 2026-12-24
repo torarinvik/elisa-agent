@@ -23,7 +23,7 @@ enum MessageSource:
     # The program added it.
     Given
     # The expert with this reference, `identity@version`, answered it to the messages it came from. Where the expert asked others in
-    # its course, their answers stand behind its inputs there. `expert` is its number in the kernel that ran it.
+    # its course, their answers stand behind its inputs there. What filled its slots is not in the history. `expert` is its number in the kernel that ran it.
     Expert(expert: ExpertNumber, reference: sview)
     # What an expert gave to a question that it asked in its course.
     Question(expert: ExpertNumber, reference: sview)
@@ -95,7 +95,7 @@ module RunHistories:
         # The history as bytes, for a file.
         def saved(history: RunHistory&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             record: RunRecord& = &history.record
-            columns: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(with_messages(with_names([], record), record), record.parents.values[:]), record.parents.ends[:]), record.ends[:])
+            columns: mutable darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(with_messages(with_names([], record), record), record.parents.values[:]), record.parents.ends[:]), record.ends[:])
             LearnerBytes::sealed(LearnerBytes::with_number(LearnerBytes::with_number(LearnerBytes::with_flags(columns, record.bytes[:]), record.calls), learner_number_bits(record.cost).i64()))
 
         # The history that such bytes hold.
@@ -120,11 +120,11 @@ module RunHistories:
                 RecordedKind.Collected: MessageSource.Collected
                 _: MessageSource.Given
 
-        def with_names(body: darray[u8], record: RunRecord&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_names(body: mutable darray[u8], record: RunRecord&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for place in 0..<Places::room(&record.names) |written: darray[u8] = LearnerBytes::with_number(LearnerBytes::with_number(body, Version), Places::room(&record.names))| -> written:
                 written <- LearnerBytes::with_flags(written, Places::name(&record.names, place))
 
-        def with_messages(body: darray[u8], record: RunRecord&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_messages(body: mutable darray[u8], record: RunRecord&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for message in record.messages |written: darray[u8] = LearnerBytes::with_number(body, RunRecords::count(record))| -> written:
                 written <- LearnerBytes::with_number(LearnerBytes::with_number(LearnerBytes::with_number(written, message.type_name), message.kind.i64()), message.detail)
                 written <- LearnerBytes::with_number(LearnerBytes::with_number(LearnerBytes::with_number(written, message.expert), LearnerBytes::flag(message.confidence != null)), learner_number_bits(get message.confidence else 0.0).i64())

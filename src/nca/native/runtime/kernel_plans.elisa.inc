@@ -15,10 +15,14 @@ enum ExpertKind:
     Refinement
     # The kernel's plan with this number, within an allowance of its own.
     Plan(plan: i64, allowed: Allowance)
+    # What fills the slot at this place of the plan that has the expert in it.
+    Slot(place: i64)
 
 struct KernelExpert:
     kind: ExpertKind
     cost: f64
+    # How often it calls each of its slots.
+    calls: darray[ManifestCalls]
     # Where its description begins and ends among all.
     first: i64
     stop: i64
@@ -27,6 +31,7 @@ struct KernelExpert:
 struct RunTable:
     nodes: mutable darray[i64]
     links: mutable darray[i64]
+    slots: mutable SlotInputs
     experts: mutable darray[ExpertNumber]
     inside: mutable darray[i64]
     # Where the questions of each expert begin, and of each question the node that ends the plan which answers it, or -1.
@@ -37,6 +42,7 @@ struct RunTable:
 struct PlanSize:
     nodes: usize
     links: usize
+    slots: usize
     experts: usize
 
 struct KernelPlan:
@@ -93,6 +99,10 @@ module KernelPlans:
             for child in part.links[0:size.links] |table|:
                 table.links.push(child + node)
             table.experts.extend(part.experts[0:size.experts])
+            for first in part.slots.first[0:size.nodes] |table, before: i64 = table.slots.types.ends.count.i64()|:
+                table.slots.first.push(before + first)
+            for row in 0..<size.slots.i64() |table|:
+                Rows::add(&table.slots.types, Rows::row(&part.slots.types, row))
 
         # The node that ends the plan with this number, given where each plan's nodes begin, or -1 for none.
         def end_of(number: i64, plans: view[KernelPlan], within: view[i64], starts: view[i64]) -> i64 can[Abort.Panic]:
@@ -121,13 +131,13 @@ module KernelPlans:
     public:
         # A plan of these experts, whose program names them by their places, with the plans that answer their questions.
         def of(program: PlanProgram, numbers: darray[ExpertNumber], answers: darray[i64], experts: view[KernelExpert], plans: view[KernelPlan]) -> KernelPlan can[Memory.Allocate, Abort.Panic]:
-            own: PlanSize = PlanSize{nodes: program.nodes.count / 6, links: program.links.count, experts: numbers.count}
+            own: PlanSize = PlanSize{nodes: program.nodes.count / 6, links: program.links.count, slots: program.slots.types.ends.count, experts: numbers.count}
             open: darray[ExpertNumber] = opened(numbers[:], answers[:], plans)
             within: darray[i64] =
                 needed: mutable darray[i64] = [plan_of(experts[expert.number].kind) for expert in numbers]
                 needed.extend(answers[:])
                 reached(needed[:], plans)
-            table: mutable RunTable = RunTable{nodes: program.nodes, links: program.links, experts: numbers, inside: [], questions: [], answers: []}
+            table: mutable RunTable = RunTable{nodes: program.nodes, links: program.links, slots: program.slots, experts: numbers, inside: [], questions: [], answers: []}
             _ = |table|
                 starts: darray[i64] =
                     for plan in within |table, starts: darray[i64] = []| -> starts:
@@ -159,19 +169,31 @@ module KernelPlans:
                         Kernels::StepKind.Map
                     else:
                         Kernels::StepKind.Expert(plan.table.experts[row[2]])
-                steps.push(Kernels::PlanStep{kind: kind, inputs: plan.table.links[row[3]:row[3] + row[4]], output: Places::name(types, row[1]).sview()})
+                steps.push(Kernels::PlanStep{kind: kind, inputs: plan.table.links[row[3]:row[3] + row[4]], output: Places::name(types, row[1]).sview(), slots: plan.table.links[row[3] + row[4]:row[3] + row[4] + row[5]].clone()})
 
-        # What the plan costs where every sequence has so many elements.
-        def price(plan: KernelPlan&, experts: view[KernelExpert], length: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
-            prices: darray[f64] =
-                for place in 0..<plan.own.nodes |prices: darray[f64] = []| -> prices:
-                    price: f64 =
+        # Whether a part of the plan or of one that runs in it fills a slot.
+        def has_slots(plan: KernelPlan&) -> bool can[Abort.Panic]:
+            any place in 0..<plan.table.nodes.count / 6 where plan.table.nodes[6 * place + 5] > 0
+
+        # What the plan weighs where every sequence has so many elements and each of its experts weighs so much by itself.
+        def weight(plan: KernelPlan&, experts: view[KernelExpert], own: view[f64], length: f64) -> f64 can[Memory.Allocate, Abort.Panic]:
+            requires own.len >= plan.own.experts
+            weights: darray[f64] =
+                for place in 0..<plan.own.nodes |weights: darray[f64] = []| -> weights:
+                    weight: f64 =
                         row: view[i64] = plan.table.nodes[6 * place:6 * place + 6]
                         parts: view[i64] = plan.table.links[row[3]:row[3] + row[4]]
                         if row[0] == 1:
-                            prices[parts[0]] + length * prices[parts[1]]
+                            weights[parts[0]] + length * weights[parts[1]]
                         else:
-                            own: f64 = experts[plan.table.experts[row[2]].number].cost if row[0] == 2 else 0.0
-                            (sum + prices[part] for part in parts with sum: f64 = own)
-                    prices.push(price)
-            prices[plan.root]
+                            itself: f64 = own[row[2]] if row[0] == 2 else 0.0
+                            (sum + weights[part] for part in parts with sum: f64 = itself) + slots_weight(plan, experts, row, weights[:], length)
+                    weights.push(weight)
+            weights[plan.root]
+
+    private:
+        # What the fillings of an application's slots weigh, each as often as it is called.
+        def slots_weight(plan: KernelPlan&, experts: view[KernelExpert], row: view[i64], weights: view[f64], length: f64) -> f64 can[Abort.Panic]:
+            for place, part in plan.table.links[row[3] + row[4]:row[3] + row[4] + row[5]].enumerate() |sum: f64 = 0.0| -> sum:
+                calls: ManifestCalls = experts[plan.table.experts[row[2]].number].calls[place]
+                sum <- sum + (calls.fixed + length * calls.per_element) * weights[part]

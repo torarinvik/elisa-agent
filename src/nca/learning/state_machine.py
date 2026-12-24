@@ -28,6 +28,7 @@ from typing import Any
 
 from nca import native
 from nca.abi import Contract, Manifest, Module
+from nca.held import Held
 
 Word = tuple[Hashable, ...]
 
@@ -213,7 +214,7 @@ Helper = Callable[[Word], Any]
 """Answers a sequence, or raises ``ValueError`` where it has no answer; it must have no effects."""
 
 
-class StepwiseExpert:
+class StepwiseExpert(Held, settled=("machine", "undefined")):
     """A learned machine answering after every symbol: the answers along one sequence, in order.
 
     A state whose answer is a ``Delegate`` gives the answer of that helper on the
@@ -236,7 +237,7 @@ class StepwiseExpert:
         return tuple(answers)
 
 
-class SummingExpert:
+class SummingExpert(Held, settled=("add", "machine", "undefined")):
     """A machine of one-step differences; the answer adds them to the answer on the empty sequence."""
 
     def __init__(self, contract: Contract, machine: Machine, add: Callable[[Any, Any], Any], undefined: Any) -> None:

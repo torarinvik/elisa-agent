@@ -1,0 +1,183 @@
+"""
+A program without Python that finds routes which share no expert, votes over them and bounds the vote. It exits with the number of
+the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/route_votes.elisa"
+
+const Paths: i64 = 5
+
+# What each expert does with a number: it adds one, but path `place` is broken where its bit is set, and silent likewise.
+handler static Adding(broken: i64, silent: i64) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        path: i64 = 1 << (expert.number / 2)
+        if (silent & path) != 0:
+            OwnAnswer.Abstained
+        else:
+            OwnAnswer.Value([inputs[0][0] + (1 if (broken & path) == 0 else 7)], 1.0)
+
+def installed(kernel: mutable Kernel&, identity: darray[u8], input: darray[u8], output: darray[u8]) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity[:].sview(), version: "1", inputs: [input[:].sview()], output: output[:].sview(), effects: []}) can Global{Read,Write})
+
+# A name with a letter behind it.
+def lettered(name: sview, place: i64) -> darray[u8] can[Memory.Allocate]:
+    text: mutable darray[u8] = darray[u8](name[:])
+    text <- text.push(97 + place.u8())
+    text
+
+# Paths of two steps from `example.start` over a type of their own to `example.goal`. The experts 2n and 2n + 1 make path n.
+def with_paths(kernel: mutable Kernel&) -> darray[ExpertNumber] error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    for path in 0..<Paths |kernel, experts: mutable darray[ExpertNumber] = []| -> experts:
+        experts.push(try (installed(kernel, lettered("example.first.", path), darray[u8]("example.start"[:]), lettered("example.middle.", path)) can Global{Read,Write}))
+        experts.push(try (installed(kernel, lettered("example.second.", path), lettered("example.middle.", path), darray[u8]("example.goal"[:])) can Global{Read,Write}))
+
+def routes_of(kernel: mutable Kernel&, experts: darray[ExpertNumber], shared: darray[ExpertNumber], output: sview, count: i64) -> darray[Kernels::PlanNumber] error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = ["example.start"]
+    nothing: i64[1] = [0]
+    try (RouteVotes::disjoint(kernel, Kernels::Goal{inputs: inputs[:], output: output, required: nothing[0:0]}, experts[:], shared[:], count) can Global{Read,Write})
+
+# Whether no two routes come to one expert, but for those from `first` on.
+def apart(kernel: Kernel&, routes: darray[Kernels::PlanNumber], first: i64) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic]:
+    for route in routes |right: bool = true, seen: mutable darray[i64] = []| -> right:
+        for expert in try Kernels::reach(kernel, route) |right, seen|:
+            right <- right and (expert.number >= first or not (any known in seen where known == expert.number))
+            seen.push(expert.number)
+
+struct FoundRoutes:
+    routes: darray[Kernels::PlanNumber]
+    # Whether no two come to one expert, leaving out the last expert or not.
+    apart_but_last: bool
+    apart: bool
+
+# The routes to a goal by all paths and an expert behind them, which may be shared.
+def found(output: sview, sharing: bool, count: i64) -> FoundRoutes error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        routes, last = |kernel|
+            experts: darray[ExpertNumber] = |kernel|
+                paths: darray[ExpertNumber] = try with_paths(&kernel)
+                with_expert(paths, try installed(&kernel, darray[u8]("example.last"[:]), darray[u8]("example.goal"[:]), darray[u8]("example.end"[:])))
+            last: ExpertNumber = experts[experts.count - 1]
+            (try routes_of(&kernel, experts, [last] if sharing else [], output, count), last)
+        return FoundRoutes{routes: routes, apart_but_last: try apart(&kernel, routes, last.number), apart: try apart(&kernel, routes, 99)}
+
+def with_expert(experts: mutable darray[ExpertNumber], expert: ExpertNumber) -> darray[ExpertNumber] can[Memory.Allocate]:
+    experts <- experts.push(expert)
+    experts
+
+# Every route to the end goes through the last expert, so there is one, unless that may be shared.
+def finds_routes() -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        three: FoundRoutes = try found("example.goal", false, 3)
+        every: FoundRoutes = try found("example.goal", false, 9)
+        one: FoundRoutes = try found("example.end", false, 3)
+        shared: FoundRoutes = try found("example.end", true, 3)
+        return three.routes.count == 3 and three.apart and every.routes.count == Paths.usize() and every.apart and one.routes.count == 1 and shared.routes.count == 3 and shared.apart_but_last and not shared.apart
+
+# Routes of shared experts alone would be the same one again.
+def finds_a_shared_route_once() -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        experts: darray[ExpertNumber] = try with_paths(&kernel)
+        return (try routes_of(&kernel, experts, experts, "example.goal", 3)).count == 1
+
+# An expert that is a plan of path 0 is no other route than path 0 itself, whichever comes first.
+def looks_within() -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        experts: darray[ExpertNumber] = try with_paths(&kernel)
+        whole: ExpertNumber = |kernel|
+            path: darray[Kernels::PlanNumber] = try routes_of(&kernel, [experts[0], experts[1]], [], "example.goal", 1)
+            try Kernels::install_plan(&kernel, path[0], Kernels::PlanExpert{identity: "example.whole", version: "1", inputs: ["example.start"], output: "example.goal", allowed: Allowance{calls: 9}})
+        before: darray[Kernels::PlanNumber] = try routes_of(&kernel, [whole, experts[0], experts[1]], [], "example.goal", 3)
+        behind: darray[Kernels::PlanNumber] = try routes_of(&kernel, [experts[0], experts[1], whole], [], "example.goal", 3)
+        beside: darray[Kernels::PlanNumber] = try routes_of(&kernel, [whole, experts[0], experts[1], experts[2], experts[3]], [], "example.goal", 3)
+        return before.count == 1 and behind.count == 1 and beside.count == 2 and (try apart(&kernel, beside, 99))
+
+def voted(count: i64, broken: i64, silent: i64, calls: i64 = 10) -> RouteVote error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        routes: darray[Kernels::PlanNumber] = |kernel|
+            experts: darray[ExpertNumber] = try with_paths(&kernel)
+            try routes_of(&kernel, experts, [], "example.goal", count)
+        five: u8[1] = [5]
+        given: Kernels::Value[1] = [Kernels::Value{type_name: "example.start", bytes: five[:]}]
+        can OwnExperts with Adding(broken, silent):
+            return try RouteVotes::vote_with(&kernel, routes[:], given[:], Allowance{calls: calls})
+
+def answers(vote: RouteVote, answer: u8, agreeing: i64) -> bool can[Abort.Panic]:
+    bytes: darray[u8] = get vote.answer else return false
+    bytes.count == 1 and bytes[0] == answer and vote.agreeing == agreeing
+
+def abstains(vote: RouteVote) -> bool:
+    vote.answer == null and vote.agreeing == 0
+
+# Routes that fail or have no answer count, so that two of four are no majority.
+def votes() -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        return answers(try voted(3, 0, 0), 7, 3) and answers(try voted(3, 1, 0), 7, 2) and answers(try voted(3, 0, 2), 7, 2) and abstains(try voted(4, 1, 2)) and answers(try voted(5, 1, 2), 7, 3) and abstains(try voted(3, 0, 0, 1)) and abstains(try voted(0, 0, 0))
+
+def close(found: f64, wanted: f64) -> bool:
+    fabs(found - wanted) < 1.0e-12
+
+# A route that the kernel does not have is an error, and not a vote less.
+def refuses_unknown() -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (unknown_route() can Global{Read,Write}):
+        _: false
+        KernelError.Unknown: true
+        error _: false
+
+def unknown_route() -> RouteVote error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: Kernel = Kernels::opened(Kernels::KernelTerms{})
+    routes: Kernels::PlanNumber[1] = [Kernels::PlanNumber{number: 3}]
+    given: darray[Kernels::Value] = []
+    try (RouteVotes::vote(&kernel, routes[:], given[:], Allowance{calls: 1}) can Global{Read,Write})
+
+# What a vote over three routes is charged, where the experts from `first` to `stop` fail once in a hundred.
+def charged(first: usize, stop: usize) -> f64 error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        routes, rates = |kernel|
+            experts: darray[ExpertNumber] = try with_paths(&kernel)
+            (try routes_of(&kernel, experts, [], "example.goal", 3), [ExpertRate{expert: expert, rate: 0.01} for expert in experts])
+        return try RouteVotes::charged(&kernel, routes[:], rates[first:stop], 1)
+
+# Each route fails twice in a hundred, and two have to, so 0.06 / 2. If the first has no rate it may always be wrong, and one more
+# failure is enough.
+def bounds() -> bool error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        return close(try charged(0, 10), 0.03) and close(try charged(2, 10), 0.04) and (try charged(0, 0)) == 1.0
+
+def risk_of(risks: darray[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+    catch RouteVotes::risk(risks[:]):
+        risk: risk
+        error _: -1.0
+
+def assumed(risks: darray[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
+    catch RouteVotes::risk_assuming_independence(risks[:]):
+        risk: risk.if_independent
+        error _: -1.0
+
+def bounds_by_risks() -> bool can[Memory.Allocate, Abort.Panic]:
+    close(assumed([0.1, 0.1, 0.1]), 0.03) and close(risk_of([0.1, 0.1, 0.1]), 0.15) and assumed([]) == 1.0 and risk_of([]) == 1.0 and assumed([1.5]) == -1.0 and risk_of([-0.5]) == -1.0
+
+def checked() -> i32 error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        if not (try finds_routes()) or not (try finds_a_shared_route_once()):
+            return 1
+        elif not (try looks_within()):
+            return 2
+        elif not (try votes()):
+            return 3
+        elif not refuses_unknown():
+            return 4
+        elif not (try bounds()):
+            return 5
+        else:
+            return 0 if bounds_by_risks() else 6
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (checked() can Global{Read,Write}):
+        status: status
+        error _: 9

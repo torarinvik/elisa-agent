@@ -5,9 +5,16 @@ experts are numbered anew, each node after those it is made of.
 include "../planner/resolving.elisa.inc"
 include "./executing.elisa.inc"
 
+# The types of what each slot of a plan's experts is given, a row for each filling in the order of the nodes, and the first row
+# of each node.
+struct SlotInputs:
+    types: mutable NumberRows
+    first: mutable darray[i64]
+
 struct PlanProgram:
-    nodes: darray[i64]
+    nodes: mutable darray[i64]
     links: darray[i64]
+    slots: SlotInputs
     # The rule of each expert.
     rules: darray[i64]
     root: i64
@@ -18,6 +25,7 @@ module PlanPrograms:
         struct ProgramReading:
             nodes: mutable darray[i64]
             links: mutable darray[i64]
+            slots: mutable SlotInputs
             rules: mutable darray[i64]
             places: mutable NumberMap
             experts: mutable NumberMap
@@ -38,6 +46,7 @@ module PlanPrograms:
                 reading.links.push(NumberMaps::found(&reading.places, part, -1))
             for part in slots |reading|:
                 reading.links.push(NumberMaps::found(&reading.places, part, -1))
+            reading.slots.first.push(reading.slots.types.ends.count.i64())
             reading.nodes.extend(row[:])
             reading.nodes.extend([first, arguments.len.i64(), slots.len.i64()][:])
 
@@ -54,11 +63,15 @@ module PlanPrograms:
                 applied(state, reading, words[:])
 
         def applied(state: mutable PlannerState&, reading: mutable ProgramReading&, words: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
-            rule: i64 = words[0]
-            inputs: i64 = Rows::size(&state.rules.inputs, rule)
-            first, stop = Rules::slots_of(&state.rules, rule)
-            output: i64 = TypeTerms::substituted(&state.search.tables.types, state.rules.outputs[rule], words[1 + inputs + stop - first:])
-            added(reading, [2, output, expert_of(reading, rule)], words[1:1 + inputs], words[1 + inputs:1 + inputs + stop - first])
+            first, stop = Rules::slots_of(&state.rules, words[0])
+            # Behind the rule stand the plans of its inputs, those of its slots, and what its variables stand for.
+            slots: i64 = 1 + Rows::size(&state.rules.inputs, words[0])
+            _ = |state, reading|
+                row: i64[3] = [2, TypeTerms::substituted(&state.search.tables.types, state.rules.outputs[words[0]], words[slots + stop - first:]), expert_of(reading, words[0])]
+                added(reading, row, words[1:slots], words[slots:slots + stop - first])
+            for slot in first..<stop |state, reading|:
+                types: darray[i64] = [TypeTerms::substituted(&state.search.tables.types, term, words[slots + stop - first:]) for term in Rows::row(&state.rules.slots.inputs, slot)]
+                Rows::add(&reading.slots.types, types[:])
 
     public:
         # The program of the plan with this number.
@@ -66,9 +79,9 @@ module PlanPrograms:
             requires plan >= 0
             wanted: i64[1] = [plan]
             parts: darray[i64] = PlanNodes::parts(&state.rules, &state.search.plans, wanted[:])
-            reading: mutable ProgramReading = ProgramReading{nodes: [], links: [], rules: [], places: NumberMaps::empty(), experts: NumberMaps::empty()}
+            reading: mutable ProgramReading = ProgramReading{nodes: [], links: [], slots: SlotInputs{types: Rows::empty(), first: []}, rules: [], places: NumberMaps::empty(), experts: NumberMaps::empty()}
             _ = |state, reading|
                 for place, node in parts.enumerate() |state, reading|:
                     read(state, &reading, node)
                     NumberMaps::put(&reading.places, node, place.i64())
-            PlanProgram{nodes: reading.nodes, links: reading.links, rules: reading.rules, root: parts.count.i64() - 1}
+            PlanProgram{nodes: reading.nodes, links: reading.links, slots: reading.slots, rules: reading.rules, root: parts.count.i64() - 1}

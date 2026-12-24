@@ -46,7 +46,7 @@ module InquiryImage:
             same: darray[u8]
 
         def saved(state: InquiryState&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            numbered: darray[u8] =
+            numbered: mutable darray[u8] =
                 tables: view[i64][7] = [state.turns[:], state.view[:], state.rows.codes[:], state.rows.actions[:], state.actions.names[:], state.actions.frames[:], state.actions.pivots[:]]
                 for table in tables |output: darray[u8] = headed(state)| -> output:
                     output <- LearnerBytes::with_numbers(output, table)

@@ -9,6 +9,7 @@ from types import ModuleType
 from typing import Any
 
 from nca import objects as _api
+from nca.held import Held
 from nca.native import library_path, required
 
 _REFUSALS = {
@@ -38,7 +39,7 @@ def refused(place: Path | str, error: RuntimeError) -> Exception:
     return kind(f"{place}: {_REFUSALS.get(variant, 'refused')}")
 
 
-class Store:
+class Store(Held, decided=("effects",)):
     """Objects by reference, and attestations by subject.
 
     ``put`` admits an object only once every reference it depends on is
