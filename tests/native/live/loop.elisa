@@ -200,13 +200,19 @@ def fitting(folder: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Alloca
     walk <- try step(walk, 60, 1, -1, [], 1, 1) can Global{Read,Write}
     walk.failed
 
+# The one byte of state that the only route's stream is suspended in: the last byte of a saved loop.
+def state_of(loop: AgentLoops::AgentLoop&) -> u8 error[LoopError] can[Abort.Panic, Memory.Allocate]:
+    saved: SavedLoop = try AgentLoops::saved(loop)
+    saved.bytes[saved.bytes.count - 1]
+
 def streaming(folder: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     _ =
         limited: mutable Walk =
             loop: AgentLoops::AgentLoop = try reopened(folder, streamed(1), null) can Global{Read,Write}
             Walk{failed: 0, loop: loop}
         limited <- try step(limited, 22, 1, -1, [5, 0, 0, 0, 0], 0, 0) can Global{Read,Write}
-        return 22 if limited.failed != 0 or limited.loop.held.streams[0].pending or limited.loop.held.streams[0].state[0] != 0
+        return 22 if limited.failed != 0 or (try state_of(&limited.loop)) != 0
+        return 22 if came(AgentLoops::review(&limited.loop, 0, 1, true, true) can Global{Read,Write}) == 0
     walk: mutable Walk =
         loop: AgentLoops::AgentLoop = try reopened(folder, streamed(4), null) can Global{Read,Write}
         Walk{failed: 0, loop: loop}
@@ -217,20 +223,20 @@ def streaming(folder: cstr) -> i32 error[LoopError] can[Abort.Panic, Memory.Allo
     walk <- try step(walk, 14, 0, -1, [], 1, 1) can Global{Read,Write}
     walk <- try step(walk, 15, -1, -1, [], 0, 0) can Global{Read,Write}
     return 40 if came(AgentLoops::review(&walk.loop, 0, 1, true, false) can Global{Read,Write}) != -1
-    return 41 if walk.loop.held.streams[0].state[0] != 0
+    return 41 if (try state_of(&walk.loop)) != 0
     return 40 if came(AgentLoops::review(&walk.loop, 0, 2, true, true) can Global{Read,Write}) != -1
-    return 41 if walk.loop.held.streams[0].state[0] != 0
+    return 41 if (try state_of(&walk.loop)) != 0
     return 40 if came(AgentLoops::review(&walk.loop, 0, 1, true, true) can Global{Read,Write}) != 2
-    return 41 if walk.loop.held.streams[0].state[0] != 9
+    return 41 if (try state_of(&walk.loop)) != 9
     walk <- try step(walk, 16, 1, -1, [5, 0, 0, 0, 0], 1, 5) can Global{Read,Write}
     walk.loop <- AgentLoops::reset(walk.loop)
     walk <- try step(walk, 17, -1, -1, [], 0, 0) can Global{Read,Write}
-    return 18 if walk.loop.held.streams[0].state[0] != 0 or AgentLoops::steps(&walk.loop) != 7
+    return 18 if (try state_of(&walk.loop)) != 0 or AgentLoops::steps(&walk.loop) != 7
     for code in 200..<204 |walk| -> walk.failed:
         expected = 0.i64() if code == 202 else Failed
         walk <- try step(walk, 19, 1, -1, [code.u8(), 0, 0, 0, 0], expected, 0) can Global{Read,Write}
         walk <- try step(walk, 20, -1, -1, [], 0, 0) can Global{Read,Write}
-        return 21 if walk.loop.held.streams[0].state[0] != 0
+        return 21 if (try state_of(&walk.loop)) != 0
 
 # Whether what is saved of a loop is refused as `expected` says.
 def refused(saved: SavedLoop&, version: bool) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

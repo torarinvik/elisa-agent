@@ -161,7 +161,7 @@ module LearnedVectors:
             raise LearningError.Numbers if not Vectors::finite(targets)
             held: MeasuredVectors = try measured(vectors, targets.len)
             catch Regressions::slopes(held.values[:], vectors.width, targets):
-                direction: null if Regressions::nought(direction[:]) else LearnedWork.Projection(direction)
+                direction: null if (all number in direction where number == 0.0) else LearnedWork.Projection(direction)
                 error reason: raise told(reason)
 
         # Such a direction among the products up to each degree, until one explains the numbers: the products and the direction

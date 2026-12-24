@@ -15,6 +15,8 @@ error TrustError:
     Shape
     # A name is malformed, or a number among the words is not finite enough to fit.
     Observation
+    # Whoever says how far sources are trusted can't go on.
+    Stopped
 
 # The names kept: the source column and word of each entry, where each name's entries end, and
 # the answer each name named right.

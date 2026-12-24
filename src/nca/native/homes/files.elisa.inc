@@ -33,6 +33,11 @@ error HomeError:
     # Something that a text beside the error tells.
     Refused
 
+# How far a file has come once it is written. After a power cut one that came later may lack its contents.
+enum FileReach:
+    Drive
+    Later
+
 module HomeFiles:
     public:
         # Only its owner may use a folder made so.
@@ -77,11 +82,17 @@ module HomeFiles:
         def there(path: view[u8]) -> bool can[Blocking.IO, Unsafe.PointerCast]:
             access(named(path), 0) == 0
 
-        # Whether this made the folder: false where something of its name is there already.
-        def made(path: view[u8], mode: u32) -> bool error[HomeError] can[Blocking.IO, Unsafe.PointerCast]:
-            return true if mkdir(named(path), mode) == 0
+        # Whether this made the folder, which is then on the drive: false where something of its name is there already.
+        def made(path: view[u8], mode: u32) -> bool error[HomeError] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            if mkdir(named(path), mode) == 0:
+                try settled(path)
+                return true
             raise HomeError.File if not there(path)
             false
+
+        # Brings the names of the files in a folder to the drive, given the path of one of them. It need not be there.
+        def settled(path: view[u8]) -> void error[HomeError] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            raise HomeError.File if not PosixFile::synchronize_parent(named(path))
 
         # Makes a folder, which only its owner may use unless `mode` says otherwise, and those above it where they are missing.
         def folder(path: view[u8], mode: u32 = Private) -> void error[HomeError] can[Memory.Allocate, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
@@ -109,8 +120,9 @@ module HomeFiles:
             text <- text.push(0)
             text
 
-        # Gives a new file its name once it is whole and on the drive. A file of that name stays as it is, and the answer is
-        # then whether it holds the same.
+        # Gives a new file its name once its contents are whole and on the drive. A file of that name stays as it is, and the
+        # answer is then whether it holds the same. The name is on the drive once `settled` was called, which one call does for
+        # all the files of a folder.
         def published(path: view[u8], content: view[u8]) -> bool error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             return try holds(path, content) if there(path)
             return true if try linked(path, content)
@@ -125,9 +137,9 @@ module HomeFiles:
             try filled((get PosixFile::create_temporary(staged[:]) else raise HomeError.File), content)
             PosixFile::link_exclusive(named(staged[:]), named(path))
 
-        # Writes a new file until it is on the drive, and closes it in any case.
-        def filled(stream: mutable heap void&, content: view[u8]) -> void error[HomeError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            whole: bool = (content.len == 0 or fwrite((&content[0]).cast[void&], 1, content.len, stream) == content.len) and PosixFile::synchronize(stream)
+        # Writes a new file, until it is on the drive unless `reach` says that this comes later, and closes it in any case.
+        def filled(stream: mutable heap void&, content: view[u8], reach: FileReach = FileReach.Drive) -> void error[HomeError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            whole: bool = (content.len == 0 or fwrite((&content[0]).cast[void&], 1, content.len, stream) == content.len) and (reach == FileReach.Later or PosixFile::synchronize(stream))
             raise HomeError.File if fclose(stream) != 0 or not whole
 
         def holds(path: view[u8], content: view[u8]) -> bool error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
@@ -135,13 +147,21 @@ module HomeFiles:
                 found: found[:].sview() == content.sview()
                 error _: raise HomeError.File
 
-        # Puts a file in place of any earlier one, whole.
-        def written(path: view[u8], content: view[u8], mode: u32) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
-            staged: mutable darray[u8] = PosixFile::temporary_name(named(path))
-            filled: bool =
+        # Puts a file in place of any earlier one, whole and on the drive. It has taken the place even where only its folder could
+        # not be brought there. With `Later` it is whole for all who read it, and whoever wrote it brings it to the drive.
+        def written(path: view[u8], content: view[u8], mode: u32, reach: FileReach = FileReach.Drive) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
+            _ =
+                staged: mutable darray[u8] = PosixFile::temporary_name(named(path))
                 stream: mutable heap void& = get PosixFile::create_temporary(staged[:]) else raise HomeError.File
-                whole: bool = content.len == 0 or fwrite((&content[0]).cast[void&], 1, content.len, stream) == content.len
-                fclose(stream) == 0 and whole
-            if not (filled and chmod(named(staged[:]), mode) == 0 and PosixFile::replace(named(staged[:]), named(path))):
-                _ = unlink(&staged[0])
-                raise HomeError.File
+                catch replaced(stream, named(staged[:]), path, content, mode, reach):
+                    _: pass
+                    error reason:
+                        _ = unlink(&staged[0])
+                        raise reason
+            if reach == FileReach.Drive:
+                try settled(path)
+
+        # Fills a new file and gives it the place of another.
+        def replaced(stream: mutable heap void&, staged: cstr, path: view[u8], content: view[u8], mode: u32, reach: FileReach) -> void error[HomeError] can[Blocking.IO, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try filled(stream, content, reach)
+            raise HomeError.File if chmod(staged, mode) != 0 or not PosixFile::replace(staged, named(path))

@@ -16,6 +16,10 @@ from nca.thinking import Opinion
 from reference import asking_numbers
 
 
+WITHIN = 1e-9
+"""How far an asking may be valued above answering in its band and still count as worth no more."""
+
+
 def _chance(chance: float) -> float:
     if not 0.0 <= chance <= 1.0:
         raise ValueError("a chance must lie between nought and one")
@@ -135,7 +139,7 @@ class Worth:
             raise ValueError("the record is swept a positive number of times")
         if told is not None and not told >= 0.0:
             raise ValueError("options are told apart by a number of standard errors that is not negative")
-        self.told, self._told = told, -1.0 if told is None else float(told)
+        self.told = told
         self.bands, self.charge, self.price = askings.bands, float(charge) if own is None else own, dict(price or {})
         self.read, self.pull, self._askings = read, float(pull), askings
         middles = (np.arange(self.bands) + 0.5) / self.bands
@@ -147,9 +151,6 @@ class Worth:
                              array("d", (self.price.get(asking, 0.0) for _, asking in askings._options)),
                              middles, self.pull, sweeps, cells)
         self._valued = dict(bands=self.bands, places=places, options=options, pull=self.pull, cells=cells)
-        self._at: dict[Hashable, array[int]] = {}  # the options of each place, in the order recorded
-        for option, (place, _) in enumerate(askings._options):
-            self._at.setdefault(place, array("q")).append(option)
 
     def charged(self, asking: Hashable) -> float:
         return self.charge[asking] if isinstance(self.charge, dict) else self.charge
@@ -164,23 +165,39 @@ class Worth:
         option = self._askings._options.get((place, asking))
         return option if option is not None and option < self._valued["options"] else None
 
+    def _cell(self, part: int, option: int, chance: float) -> float:
+        """Of an option its worth, what it is paid at the charges alone, or the squared standard error of its worth."""
+        row = self._valued["places"] + part * self._valued["options"] + option
+        return float(self._valued["cells"][row * self.bands + int(self._askings.band(chance))])
+
     def of(self, place: Hashable, chance: float, asking: Hashable) -> float | None:
-        standing, option = self._standing(place, chance), self._option(place, asking)
-        if option is None:
+        option, chance = self._option(place, asking), _chance(chance)
+        worth = math.nan if option is None else self._cell(0, option, chance)
+        if math.isnan(worth):
             return None
-        offer = asking_numbers.asking_offer(*standing, array("q", (option,)), -1.0)
-        return None if offer["choice"] < 0 else float(offer["worth"])
+        leaf = float(self._valued["cells"][self._askings._places[place] * self.bands + int(self._askings.band(chance))])
+        return min(worth, self.answer(place, chance)) if worth <= leaf + WITHIN else worth
 
     def answer(self, place: Hashable, chance: float) -> float:
         return float(asking_numbers.asking_answer(*self._standing(place, chance)))
 
     def had(self, place: Hashable, chance: float) -> float:
-        return float(asking_numbers.asking_had(*self._standing(place, chance), self._at.get(place, array("q")), self._told))
+        there = [asking for (at, asking), option in self._askings._options.items() if at == place and option < self._valued["options"]]
+        offer, answer = self.offer(place, chance, there), self.answer(place, chance)
+        return answer if offer is None or offer[0] <= answer else self._cell(1, self._askings._options[place, offer[1]], chance)
 
     def offer(self, place: Hashable, chance: float, open: Iterable[Hashable]) -> tuple[float, Hashable] | None:  # noqa: A002
-        known = [(option, asking) for asking in open if (option := self._option(place, asking)) is not None]
-        offer = asking_numbers.asking_offer(*self._standing(place, chance), array("q", (option for option, _ in known)), self._told)
-        return None if offer["choice"] < 0 else (float(offer["worth"]), known[offer["choice"]][1])
+        known = [(worth, asking) for asking in open if (worth := self.of(place, chance, asking)) is not None]
+        if self.told is None or not known:
+            return max(known, key=lambda one: one[0], default=None)
+        held, taken = self.answer(place, chance), None
+        cell = 2 * (self._askings._places[place] * self.bands + int(self._askings.band(chance)))
+        wide = held * (1.0 - held) / (self._askings._answers[cell] + self.pull)
+        for worth, asking in known:
+            scatter = self._cell(2, self._askings._options[place, asking], chance)
+            if worth - held > self.told * math.sqrt(wide + scatter):
+                held, wide, taken = worth, scatter, asking
+        return None if taken is None else (held, taken)
 
 
 class Sureness:

@@ -49,8 +49,8 @@ struct SavedLoop:
 module AgentLoops:
     public:
         struct AgentLoop:
-            # Not for the host: ask the functions below.
-            held: mutable LiveLoop
+            private:
+                held: mutable LiveLoop
 
         # A loop over the experts in `folder`. With `memory`, the path of a store of named channels, every entry is written
         # there, and the count of steps goes on from the store's clock.
@@ -134,7 +134,7 @@ module AgentLoops:
         # least recently are closed first. All are open while a step needs them.
         def limit_kept_libraries(limit: usize) -> usize error[EpisodeError] can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
             raise EpisodeError.InvalidContract if limit > 0x7fffffffffffffff
-            (try keep_libraries(limit.i64()) can Global{Read,Write}).usize()
+            (try LibraryLimits::keep(limit.i64()) can Global{Read,Write}).usize()
 
     private:
         def answer_of(length: i64) -> RouteAnswer:

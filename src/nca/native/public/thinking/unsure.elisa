@@ -1,0 +1,247 @@
+"""
+Asking while unsure: a concept (`steps.elisa`) that gives the answers of an inquiry with their chances and, beside them, the
+open asking that is worth most where the best of them stands (THEORY §76.13 to §76.23).
+
+An `Asker` lasts over inquiries. It records where each asking led, and learns from that what the askings are worth, how sure the
+stated chances should be, whom among its sources to trust, and by how much it promises too much. An `Inquiry` is one matter to be
+found out. The program has the matter itself: it says through the effect `Inquiring` how it stands, and takes in what an asking
+gave. Places, askings, answers and sources are numbers of the program's. A place says what was asked so far. Those of places,
+askings and sources count from 0 on, and there is room for all up to the greatest used.
+"""
+include "./inquiries.elisa"
+include "./worths.elisa"
+include "../internal/thinking/asking.elisa"
+
+# How an asker reads its own chances: how far it goes toward the power that its askings call for, and by how many standard
+# errors they have to speak against the chances as stated.
+struct SurenessTerms:
+    shrink: f64 = 1.0
+    errors: f64 = 2.0
+
+# How an asker learns whom to trust, from one source that names what was right.
+struct TrustTerms:
+    # The asking, and the source, that names it, and the share to which its word is believed.
+    namer: i64
+    believed: f64
+    # The weight that every other source begins at, how many names pull it there, and after how many it is learned again.
+    start: f64 = 0.0
+    pull: f64 = 1.0
+    every: i64 = 1
+    # The share of inquiries that are named whatever their chances, and what the tosses begin from.
+    coin: f64 = 0.0
+    seed: u64 = 0
+
+struct AskerRule:
+    # The share of what is to be had that an asking is charged, unless `Askers::set` gives it its own.
+    charge: f64
+    # How often an asking is tried where it stands, unless `Askers::set` gives it its own number.
+    tries: i64 = 0
+    # After how many askings their worth is worked out again.
+    every: i64 = 1
+    # What the price of an asking with a limit moves by for each time it was made over that.
+    step: f64 = 0.02
+    # By how many standard errors an asking must be told apart from a plainer one to be taken before it, or null for none.
+    told: f64? = null
+    # How many equal bands divide the chances in the record.
+    bands: i64 = 50
+    # With the weight of how many answers the chance counts beside what judged answers were paid.
+    pull: f64 = 8.0
+    # How often at most the record is gone through to value askings that lead back.
+    sweeps: i64 = 1000
+    sureness: SurenessTerms? = null
+    trust: TrustTerms? = null
+
+# What may be set for one asking.
+enum AskingTerm:
+    Charge(share: f64)
+    Tries(number: i64)
+    # How often an inquiry may make it in the mean.
+    Limit(number: f64)
+
+struct Asker:
+    rule: AskerRule
+    # Whether askings are recorded and tried. One that no longer learns goes by its record.
+    learns: mutable bool
+    book: mutable AskingBook
+    uses: mutable AskingLearning
+    read: mutable ReadWorths
+    sure: mutable SurenessBook
+    trust: mutable TrustBook
+    promise: mutable PromiseBook
+
+module AskerRules:
+    public:
+        # The terms of a rule, or those of books that it never asks.
+        def sureness(rule: AskerRule) -> SurenessTerms:
+            rule.sureness if rule.sureness != null else SurenessTerms{}
+
+        def trust(rule: AskerRule) -> TrustTerms:
+            rule.trust if rule.trust != null else TrustTerms{namer: 0, believed: 0.5}
+
+module Askers:
+    private:
+        def trust_rule(terms: TrustTerms) -> TrustRule:
+            TrustRule{namer: terms.namer, believed: terms.believed, start: terms.start, pull: terms.pull, every: terms.every, coin: terms.coin, steps: 25, tolerance: 0.000001}
+
+        def trusting(terms: TrustTerms) -> TrustBook error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            raise ThinkingError.Rule if terms.namer < 0
+            catch TrustBooks::opened(trust_rule(terms), terms.seed):
+                book: book
+                error _: raise ThinkingError.Rule
+
+        def uses_of(rule: AskerRule) -> AskingLearning error[AskingError] can[Memory.Allocate]:
+            try AskingLearnings::opened(rule.charge, rule.tries, rule.every, rule.step, (rule.told if rule.told != null else -1.0))
+
+        def sureness_of(terms: SurenessTerms) -> SurenessBook error[AskingError] can[Memory.Allocate]:
+            try SurenessBooks::opened(terms.shrink, terms.errors)
+
+        def begun(rule: AskerRule) -> Asker error[AskingError, ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            book: AskingBook = try AskingBooks::opened(rule.bands)
+            uses: AskingLearning = try uses_of(rule)
+            worths: AskingWorths = AskingValues::unvalued(book.bands, rule.pull, uses.told)
+            sure: SurenessBook = try sureness_of(AskerRules::sureness(rule))
+            trust: TrustBook = try trusting(AskerRules::trust(rule))
+            Asker{rule: rule, learns: true, book: move book, uses: move uses, read: ReadWorths{worths: move worths, power: null}, sure: move sure, trust: move trust, promise: Promises::opened()}
+
+        def valuing(rule: AskerRule) -> AskerValuing:
+            AskerValuing{pull: rule.pull, sweeps: rule.sweeps.usize()}
+
+        def habits(asker: Asker&) -> AskerHabits:
+            AskerHabits{learns: asker.learns, follows: asker.rule.sureness != null, trusts: asker.rule.trust != null, valuing: valuing(asker.rule)}
+
+        def set_term(uses: mutable AskingLearning&, asking: i64, term: AskingTerm) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
+            match term:
+                AskingTerm.Charge(share): try AskingLearnings::set_charge(uses, asking, share)
+                AskingTerm.Tries(number): try AskingLearnings::set_tries(uses, asking, number)
+                AskingTerm.Limit(number): try AskingLearnings::set_limit(uses, asking, number)
+
+        # The worths go by the terms of each asking, and are worked out again where these were changed.
+        def changed(asker: mutable Asker&, asking: i64, term: AskingTerm) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
+            try set_term(&asker.uses, asking, term)
+            try UnsureSteps::rework(&asker.uses, &asker.book, &asker.read, &asker.sure, habits(asker))
+
+    public:
+        def opened(rule: AskerRule) -> Asker error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            raise ThinkingError.Rule if rule.sweeps < 1 or not (rule.pull > 0.0) or not Thinking::between(rule.charge)
+            raise ThinkingError.Rule if rule.told is told and not (told >= 0.0)
+            catch begun(rule):
+                asker: move asker
+                error _: raise ThinkingError.Rule
+
+        # Has an asking charged otherwise, tried another number of times, or made at most so often in an inquiry in the mean.
+        def set(asker: mutable Asker&, asking: i64, term: AskingTerm) -> void error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            catch changed(asker, asking, term):
+                _: return
+                error _: raise ThinkingError.Rule
+
+        # Works out now what the askings are worth by all that was recorded, not only after so many as the rule says.
+        def work_out(asker: mutable Asker&) -> void error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            catch UnsureSteps::rework(&asker.uses, &asker.book, &asker.read, &asker.sure, habits(asker)):
+                _: return
+                error reason: raise UnsureSteps::refusal(reason)
+
+        # Has sources believed with these weights until the next name is learned from.
+        def believe(asker: mutable Asker&, weights: view[f64]) -> void can[Memory.Allocate]:
+            TrustBooks::give(&asker.trust, weights)
+
+        # The weight that the word of a source has.
+        def weight(asker: Asker&, source: i64) -> f64 can[Abort.Panic]:
+            TrustBooks::weight(&asker.trust, source)
+
+        # What is added to the charge of an asking to keep it to its limit.
+        def price(asker: Asker&, asking: i64) -> f64 can[Abort.Panic]:
+            AskingLearnings::price(&asker.uses, asking)
+
+        # How many askings and judged answers were recorded.
+        def recorded(asker: Asker&) -> i64:
+            asker.book.noted
+
+        # By how much inquiries were promised too much in the mean.
+        def promised_over(asker: Asker&) -> f64:
+            Promises::mean_over(&asker.promise)
+
+        # Something else to be found out begins.
+        def inquire(asker: mutable Asker&) -> Inquiry can[Memory.Allocate, Abort.Panic]:
+            if asker.learns:
+                AskingLearnings::begin(&asker.uses)
+            tossed: bool = asker.rule.trust != null and TrustBooks::tossed(&asker.trust)
+            UnsureSteps::begun(tossed, asker.learns)
+
+        # What the concept holds at a step, for `Concepts.opinion`: the answers, and the asking to be set beside them if any.
+        def think(asker: mutable Asker&, inquiry: mutable Inquiry&) -> Opinion error[ThinkingError] can[Inquiring, Memory.Allocate, Abort.Panic]:
+            can Worths with RecordedWorths():
+                return try think_by(asker, inquiry)
+
+        # The same where the program states what the askings are worth.
+        def think_by(asker: mutable Asker&, inquiry: mutable Inquiry&) -> Opinion error[ThinkingError] can[Inquiring, Worths, Memory.Allocate, Abort.Panic]:
+            try UnsureSteps::think(inquiry, habits(asker), &asker.uses, &asker.book, &asker.read, &asker.sure, &asker.trust, &asker.promise)
+
+        # The answer given where the inquiry last stood was paid a share.
+        def judged(asker: mutable Asker&, inquiry: Inquiry&, paid: f64) -> void error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            return if not asker.learns
+            catch UnsureSteps::judged(inquiry, &asker.book, paid):
+                _: return
+                error reason: raise UnsureSteps::refusal(reason)
+
+        # The inquiry ended while an asking was being served, with a share had.
+        def ended(asker: mutable Asker&, inquiry: mutable Inquiry&, paid: f64) -> void error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            asked: AskedAt? = UnsureSteps::left(inquiry)
+            return if not asker.learns
+            if asked is last:
+                catch UnsureSteps::ended(inquiry, &asker.uses, &asker.book, last, paid):
+                    _: return
+                    error reason: raise UnsureSteps::refusal(reason)
+
+"""
+An asker as bytes, to be kept between two inquiries and opened again: its rule and all that it recorded and learned. Opened, it
+has its worths worked out from the whole record.
+"""
+module AskerImages:
+    private:
+        # "ASKWELL" with the format's number.
+        const Format: i64 = 0x014C4C45574B5341
+
+        def with_rule(rule: AskerRule) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            whole: i64[11] = [Format, rule.tries, rule.every, rule.bands, rule.sweeps, LearnerBytes::flag(rule.told != null), LearnerBytes::flag(rule.sureness != null), LearnerBytes::flag(rule.trust != null), AskerRules::trust(rule).namer, AskerRules::trust(rule).every, AskerRules::trust(rule).seed.i64()]
+            shares: f64[10] = [rule.charge, rule.step, (rule.told if rule.told != null else 0.0), rule.pull, AskerRules::sureness(rule).shrink, AskerRules::sureness(rule).errors, AskerRules::trust(rule).believed, AskerRules::trust(rule).start, AskerRules::trust(rule).pull, AskerRules::trust(rule).coin]
+            KeptNumbers::written(LearnerBytes::with_numbers([], whole[:]), shares[:])
+
+        def rule_at(image: view[u8], place: mutable usize&) -> AskerRule error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            whole: darray[i64] = try LearnerBytes::numbers_at(image, place)
+            shares: darray[f64] = try KeptNumbers::at(image, place)
+            raise SavedLearnerError.Damaged if whole.count != 11 or shares.count != 10 or whole[0] != Format
+            sureness: SurenessTerms? = SurenessTerms{shrink: shares[4], errors: shares[5]} if whole[6] != 0 else null
+            trust: TrustTerms? = TrustTerms{namer: whole[8], believed: shares[6], start: shares[7], pull: shares[8], every: whole[9], coin: shares[9], seed: whole[10].u64()} if whole[7] != 0 else null
+            AskerRule{charge: shares[0], tries: whole[1], every: whole[2], step: shares[1], told: shares[2] if whole[5] != 0 else null, bands: whole[3], pull: shares[3], sweeps: whole[4], sureness: sureness, trust: trust}
+
+        def restore(asker: mutable Asker&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            asker.learns <- (try LearnerBytes::number_at(image, place)) != 0
+            try AskingBytes::restore_record(&asker.book, image, place)
+            try AskingBytes::restore_uses(&asker.uses, image, place)
+            try AskingBytes::restore_sureness(&asker.sure, image, place)
+            try AskingBytes::restore_trust(&asker.trust, image, place)
+            asker.promise <- try AskingBytes::promise_at(image, place)
+
+        def read(image: view[u8]) -> Asker error[SavedLearnerError, ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            body: view[u8] = LearnerBytes::body(image)
+            place: mutable usize = 0
+            asker: mutable Asker = try Askers::opened(try rule_at(body, &place))
+            _ = |asker, place|
+                try restore(&asker, body, &place)
+                raise SavedLearnerError.Damaged if place != body.len
+                try Askers::work_out(&asker)
+            move asker
+
+    public:
+        def saved(asker: Asker&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            learned: darray[u8] =
+                record: darray[u8] = AskingBytes::with_record(LearnerBytes::with_number(with_rule(asker.rule), LearnerBytes::flag(asker.learns)), &asker.book)
+                AskingBytes::with_sureness(AskingBytes::with_uses(record, &asker.uses), &asker.sure)
+            LearnerBytes::sealed(AskingBytes::with_promise(AskingBytes::with_trust(learned, &asker.trust), &asker.promise))
+
+        # An asker from its bytes, or null where these are none or have changed.
+        def opened(image: view[u8]) -> Asker? can[Memory.Allocate, Abort.Panic]:
+            catch read(image):
+                asker: move asker
+                error _: null

@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from watched_files import watched
 
 from nca import agents, native
 from nca.agents import Package
@@ -62,6 +63,24 @@ def test_a_program_writes_a_folder_and_reads_it_back(program: Path, tmp_path: Pa
     assert files(tmp_path / "python") == files(tmp_path / "made")
     printed = subprocess.run([program, "read", tmp_path / "python"], check=True, timeout=30, capture_output=True, text=True).stdout
     assert printed.splitlines() == [f"core\t{core()}", f'example."part" ø\t-\t-\t{part}', f"example.whole\texample-dist\t2.0\t{whole}"]
+
+
+def test_a_name_reaches_the_drive_after_the_contents(program: Path, tmp_path: Path) -> None:
+    """A power cut leaves no name on contents that the drive lacks, and takes no name away that a program was told of."""
+    folder, weights = tmp_path.resolve() / "made", tmp_path / "weights"
+    weights.write_bytes(b"weights")
+    told = watched([program, "make", folder, weights], tmp_path)
+    objects, blobs = [*(folder / "store").iterdir()], [*(folder / "blobs/sha256").iterdir()]
+    written = [folder / "agent.lock", *objects, *blobs]
+    assert len(objects) == 3 and len(blobs) == 1
+    for path in written:
+        named = next(place for place, call in enumerate(told) if call[0] == "named" and call[2] == str(path))
+        assert ["kept", told[named][1], str(path.stat().st_size)] in told[:named]
+        assert ["kept", str(path.parent), "0"] in told[named:]
+    # The names of many objects reach the drive together, and those of new folders in the folders above them.
+    assert told.count(["kept", str(folder / "store"), "0"]) == 1
+    for made in (folder, folder / "store", folder / "blobs", folder / "blobs/sha256"):
+        assert ["kept", str(made.parent), "0"] in told
 
 
 def test_random_folders_have_the_layout(program: Path, tmp_path: Path) -> None:

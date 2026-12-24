@@ -1,0 +1,161 @@
+"""
+A program that states itself what its askings are worth, with no Python in the process (THEORY §76.13). A coin lies hidden, and a
+look at it costs a tenth. The asker has recorded nothing, so by its record no asking is worth anything. The program knows
+better. What it says is taken as the record's word would be: an answer goes before an asking that is worth as much, an asking to
+be tried before every offer, and a promise is made of what the program has. The program exits with the number of the first
+check that fails.
+"""
+include "thinking/unsure.elisa"
+
+const Look: i64 = 1
+const Guess: i64 = 2
+
+struct World:
+    right: i64
+    # What a look is worth, or null where the record is to say it, and whether the program names an asking that is not open.
+    gain: f64?
+    absent: bool
+    asked: mutable darray[i64]
+    served: mutable i64?
+    # How often each was asked of the program, and the place that it was told last.
+    offers: mutable i64
+    answers: mutable i64
+    had: mutable i64
+    place: mutable i64
+
+handler static Finding(world: mutable World&) for Inquiring:
+    def take(asking: i64) -> AskingOutcome error[ThinkingError]:
+        return AskingOutcome.Unserved if world.served == null
+        world.served <- null
+        world.asked.push(asking)
+        AskingOutcome.Taken
+
+    def standing() -> InquiryStanding error[ThinkingError]:
+        Worlds::standing(world)
+
+handler static Known(world: mutable World&) for Worths:
+    def offer(here: WorthAt, open: view[i64], recorded: WorthOffer?) -> WorthOffer? error[ThinkingError]:
+        world.offers <- world.offers + 1
+        world.place <- here.place
+        return WorthOffer{asking: 9, worth: 1.0} if world.absent
+        gain: f64 = get world.gain else return recorded
+        return null if open.len < 2
+        WorthOffer{asking: Look, worth: gain}
+
+    def answer(here: WorthAt, recorded: f64) -> f64 error[ThinkingError]:
+        world.answers <- world.answers + 1
+        recorded
+
+    def had(here: WorthAt, recorded: f64) -> f64 error[ThinkingError]:
+        world.had <- world.had + 1
+        gain: f64 = get world.gain else return recorded
+        gain if gain > here.chance else here.chance
+
+handler static Minds(world: mutable World&, asker: mutable Asker&, inquiry: mutable Inquiry&) for Concepts:
+    def cost(place: usize) -> f64? error[ThinkingError]:
+        0.0 if place == 0 else null
+
+    def opinion(place: usize) -> Opinion error[ThinkingError]:
+        try Worlds::opinion(world, asker, inquiry)
+
+    def bounds(state: ThinkingState&) -> ThinkingBounds error[ThinkingError]:
+        ThinkingBounds{chance: 0.0, ratio: 0.0}
+
+    def servable(hypothesis: Hypothesis) -> bool error[ThinkingError]:
+        hypothesis is Hypothesis.Asking(_)
+
+    def serve(hypothesis: Hypothesis, left: f64) -> f64 error[ThinkingError]:
+        if hypothesis is Hypothesis.Asking(asking):
+            world.served <- asking
+        0.0
+
+module Worlds:
+    public:
+        def new(gain: f64?, absent: bool) -> World can[Memory.Allocate]:
+            World{right: 1, gain: gain, absent: absent, asked: [], served: null, offers: 0, answers: 0, had: 0, place: -1}
+
+        def looked(world: World&) -> bool:
+            any one in world.asked where one == Look
+
+        def standing(world: World&) -> InquiryStanding can[Memory.Allocate]:
+            chances: darray[f64] = [0.5 if not looked(world) else 1.0 if answer == world.right else 0.0 for answer in 0..<2]
+            open: darray[i64] = [asking for asking in [Look, Guess] if not (any one in world.asked where one == asking)]
+            InquiryStanding{place: 3 + world.asked.count.i64(), answers: [0, 1], chances: chances, open: open, said: []}
+
+        def opinion(world: mutable World&, asker: mutable Asker&, inquiry: mutable Inquiry&) -> Opinion error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            can Inquiring with Finding(world):
+                can Worths with Known(world):
+                    return try Askers::think_by(asker, inquiry)
+
+        # The answer of an inquiry, or null where none was given.
+        def answered(world: mutable World&, asker: mutable Asker&) -> i64? error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            inquiry: mutable Inquiry = Askers::inquire(asker)
+            can Concepts with Minds(world, asker, &inquiry):
+                state: ThinkingState = try Thinking::think(ThinkingRule{budget: 100.0, rounds: 20})
+                if state.best is Hypothesis.Answer(answer):
+                    return answer if state.taken else null
+                return null
+
+        def opened(tries: i64) -> Asker error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            try Askers::opened(AskerRule{charge: 0.1, tries: tries})
+
+        # A world after the first inquiry of a new asker, which ended with the right answer or a guess.
+        def inquired(gain: f64?, tries: i64) -> World error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            world: mutable World = new(gain, false)
+            _ = |world|
+                asker: mutable Asker = try opened(tries)
+                raise ThinkingError.Stopped if (try answered(&world, &asker)) == null
+            world
+
+module Checks:
+    public:
+        # The asker makes the asking for what the program says of it. The record alone would have it answered at once.
+        def the_programs_worth_counts() -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            _ =
+                silent: World = try Worlds::inquired(null, 0)
+                return false if silent.asked.count != 0
+            world: World = try Worlds::inquired(0.9, 0)
+            world.asked.count == 1 and world.asked[0] == Look
+
+        # It is asked once at each of the two places, and for its promise at the first, and is told the program's own place.
+        def it_is_asked_once_a_step() -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            world: World = try Worlds::inquired(0.9, 0)
+            world.offers == 2 and world.answers == 2 and world.had == 1 and world.place == 4
+
+        # An answer that is had at as much goes before the asking.
+        def ties_go_to_the_answer() -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            (try Worlds::inquired(0.5, 0)).asked.count == 0
+
+        # What is still to be tried is made whatever the program says, which is then not asked for an offer. After the look the
+        # answer is certain, and goes before the guess, which was still to be tried.
+        def what_is_untried_goes_first() -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            world: World = try Worlds::inquired(0.0, 1)
+            world.asked.count == 1 and world.offers == 0 and world.answers == 2
+
+        # The first inquiry was promised 0.9, as the program has it, and held 1 less the charge of a tenth: nothing too much.
+        def promises_follow_the_program() -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            asker: mutable Asker = try Worlds::opened(0)
+            for gain in [0.9, 0.9] |asker|:
+                world: mutable World = Worlds::new(gain, false)
+                _ = try Worlds::answered(&world, &asker)
+            over: f64 = Askers::promised_over(&asker)
+            over < 0.000001 and over > -0.000001
+
+        # An offer of what is not open ends the step.
+        def what_is_not_open_is_refused() -> bool error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+            world: mutable World = Worlds::new(0.9, true)
+            asker: mutable Asker = try Worlds::opened(0)
+            catch Worlds::answered(&world, &asker):
+                _: false
+                error reason: reason is ThinkingError.Rule
+
+def checked() -> i32 error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+    return 1 if not (try Checks::the_programs_worth_counts())
+    return 2 if not (try Checks::it_is_asked_once_a_step())
+    return 3 if not (try Checks::ties_go_to_the_answer())
+    return 4 if not (try Checks::what_is_untried_goes_first())
+    return 5 if not (try Checks::promises_follow_the_program())
+    0 if (try Checks::what_is_not_open_is_refused()) else 6
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    try checked() else 90

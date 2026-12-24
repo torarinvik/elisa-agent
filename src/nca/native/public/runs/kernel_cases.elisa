@@ -16,7 +16,49 @@ module KernelCases:
         # Runs a plan on every case, whose messages have these types, and gives each what `HostedKernels::attempt` gives it alone
         # within the same allowance. Costs are added up in another order. Only where every expert of the plan declares that it
         # has no effects are cases worked out together; otherwise one case ends before the next begins. A case that stops is
-        # begun again alone to say why, so that experts may be asked more often than the case counts.
-        def run(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], cases: CaseTable, allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> darray[Kernels::HostedAttempt] can[CaseHost, MessageHost, Memory.Allocate, Abort.Panic]:
+        # begun again alone to say why, so that experts may be asked more often than the case counts. A single case without a map
+        # is run alone at once, through `MessageHost`.
+        def run(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], cases: CaseTable, allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> darray[Kernels::HostedAttempt] can[CaseHost, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             requires cases.arity == types.len.i64() and cases.count >= 0 and cases.values.len.i64() == cases.arity * cases.count
-            KernelLibrary::case_attempts(&kernel.held, plan, types, cases, allowed, granted)
+            can CaseFollowing with NobodyFollows():
+                can CaseDemands with AllWanted():
+                    return KernelLibrary::case_attempts(&kernel.held, plan, types, cases, allowed, granted, false) can Global{Read,Write}
+
+        # The same for a program that has answers already or wants to hear what each expert answers in each case, which also
+        # handles `CaseFollowing`. An answer that it has counts as a call like any other. The plan may have no effects: a case that
+        # does not run together with the others would not be followed. Of a case that stops, the program has heard what was
+        # answered until then.
+        def run_followed(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], cases: CaseTable, allowed: Allowance) -> darray[Kernels::HostedAttempt] can[CaseHost, CaseFollowing, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            requires cases.arity == types.len.i64() and cases.count >= 0 and cases.values.len.i64() == cases.arity * cases.count
+            nothing: sview[1] = [""]
+            can CaseDemands with AllWanted():
+                return KernelLibrary::case_attempts(&kernel.held, plan, types, cases, allowed, Kernels::Granted.Only(nothing[0:0]), true) can Global{Read,Write}
+
+        # The same for a program that knows how much of its inputs each expert reads, which also handles `CaseDemands`. An expert
+        # is not asked for what nobody reads: whoever would have got its answer gets the message `unread` in its place. What is
+        # `wanted` is what the program does with the answers of the plan. Null where a case has no answer, and in every case of a
+        # plan with effects, slots or questions, which nobody can run together.
+        def run_demanded(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], cases: CaseTable, unread: ValueNumber, wanted: CaseDemand, allowed: Allowance) -> darray[Kernels::HostedAnswer?] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            requires cases.arity == types.len.i64() and cases.count >= 0 and cases.values.len.i64() == cases.arity * cases.count
+            KernelLibrary::case_answers(&kernel.held, plan, types, cases, wanted, unread, allowed) can Global{Read,Write}
+
+    private:
+        handler static AllWanted() for CaseDemands:
+            def of_input(expert: ExpertNumber, input: i64, wanted: CaseDemand) -> CaseDemand:
+                wanted
+
+            def of_element(wanted: CaseDemand, place: i64, length: i64) -> CaseDemand:
+                wanted
+
+        handler static NobodyFollows() for CaseFollowing:
+            def alike(expert: ExpertNumber, cases: CaseTable, keys: mutable view[i64]) -> bool:
+                false
+
+            def kept(expert: ExpertNumber, keys: view[i64], answers: mutable view[ValueNumber?]) -> void:
+                return
+
+            def keep(expert: ExpertNumber, keys: view[i64], answers: view[ValueNumber?]) -> void:
+                return
+
+            def answered(expert: ExpertNumber, cases: CaseTable, owners: view[i64], matters: view[AnswerDemand], answers: view[ValueNumber]) -> void:
+                return

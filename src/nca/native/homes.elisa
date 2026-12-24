@@ -84,7 +84,7 @@ def version_before(left: sview, right: sview) -> bool can[Abort.Panic]:
     RecordTexts::before(left, right)
 
 def core_version() -> darray[u8] can[Memory.Allocate]:
-    CoreVersion[:].clone()
+    CoreRelease::CoreVersion[:].clone()
 
 export pymodule homes:
     fn core_version

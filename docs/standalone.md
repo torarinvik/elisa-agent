@@ -20,7 +20,8 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Finding typed routes in a growing library: shallowest, stable, cheapest, with error bounds, calls of a named module, and what the library lacks | Native; Python installs contracts as text and builds the plans it reads | yes | `make -C src/nca/native/interface test`, `tests/planner` |
 | Repairing a library step by step with experts that a host supplies | Native; Python passes on the functions that supply and rank them, and founds media | yes | `make -C src/nca/native/interface test`, `tests/native/repairs.elisa`, `tests/planner/test_gaps.py` |
 | Running experts and composites of them over many cases, with scope, effects and allowance | Native for Elisa and C callers, over functions of the caller and native libraries; Python cannot call it yet | yes | `make -C src/nca/native/interface test`, `tests/native/dispatching.elisa` |
-| Installing a folder of expert libraries, planning a goal among types and running the plan within an allowance (`Kernel`) | Native for Elisa callers, for experts in libraries and in the program itself, on bytes or on values of the program's own types, with experts in libraries that ask others in their course on bytes, without slots; the Python class is still a loop of its own | no | `tests/native/kernel` |
+| Installing a folder of expert libraries, planning a goal among types and running the plan within an allowance (`Kernel`) | Native for Elisa programs, for experts in libraries and in the program itself, on bytes or on values of the program's own types; experts in libraries may ask others in their course, on bytes. Python has it for experts in libraries, on bytes (`nca.learning.learned.LibraryKernel`); its class `Kernel`, whose experts are objects, is a loop of its own | no | `tests/native/kernel`, `tests/native/programs` |
+| Plans that leave part of the work to a slot, plans as experts, and plans that a program spells out | Native for Elisa programs (`public/kernel.elisa`, `public/planning/composed_plans.elisa`): `Kernels::install_required` and `install_plan`, and libraries that call their slots, in runs on bytes. A library cannot both call slots and ask others, and a plan that is spelled out maps over no sequence | no | `tests/native/kernel`, `tests/native/composed_plans.elisa` |
 | Routes whose experts change only where retained cases show no harm | Native for Elisa callers; C and Python cannot call it yet | no | `tests/native/routes.elisa` |
 | Selective answers by ladders of calibrated experts, for several targets or stopping policies | Native (`public/decoding/selective_answering.elisa`, and `public/decoding/ladder_climbs.elisa` for rungs of the program's own); Python passes on a caller's rungs and functions | yes | `tests/native/decoding`, `tests/decoding/test_selective.py` |
 | Requests of experts that wait for the answer, and slots whose costs do not add up | Native; Python passes on the method `assess` of an expert | no | `tests/native/planning.elisa`, `tests/runtime/test_kernel.py`, `tests/planner/test_optimize.py` |
@@ -29,24 +30,27 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Following typed routes, contingent and adaptive plans, forecasts, causal queries, inferring goals | Native | yes | `make -C src/nca/native/interface test`, `tests/planner`, `standalone`, `planning`, `branching`, `horizon`, `adaptive`, `forecasting` and `causal` in `tests/native` |
 | Watching what others want, measuring choices under floors, where to look, plans that branch on what is seen, ways through waypoints, thinking until it no longer pays | Native; Python passes on the functions of the caller's world and concepts | yes | `make -C src/nca/native/interface test`, `tests/planner`, `tests/runtime/test_thinking_kernel.py` |
 | Keeping the results of pure experts within a limit, checking them again and saving them to a file, and runs that use them | Native for Elisa callers (`public/result_cache.elisa`, `public/runs/cached_kernel.elisa`), as bytes; Python holds its results, which are objects, itself | no | `tests/native/kernel`, `tests/native/saved`, `tests/runtime/test_cache.py` |
+| Running a plan of a `Kernel` over many cases, using answers that the program has, asking nobody for what is not read, and telling it which case each answer belongs to and whether it matters | Native for Elisa callers (`public/runs/kernel_cases.elisa`) and for experts that are Python objects (`nca.compile`); C cannot call it yet | no | `tests/native/kernel`, `tests/runtime/test_compile.py` |
 | Which experts stay in memory within a budget, and which a prepared route keeps | Native (`public/loaded_experts.elisa`): a program loads and drops its experts in a handler; Python holds its experts, which are objects, itself | no | `tests/native/kernel`, `tests/runtime/test_loader.py`, `tests/runtime/test_residents_kernel.py` |
 | Digests of values | Native | no | `tests/runtime/test_cache.py` |
 | Installing Python models for goal inference and inverse planning | Kernel; Python packs what the model's callables answer | no | `tests/planner` |
 | Choosing which experts to ask | Native; Python holds the arrays that a chooser learned | yes | `make -C src/nca/native/interface test`, `tests/native/choosing` |
 | Sampling, replaying recorded graphs | Native | no | `sampling` and `graph_replay` in `tests/native` |
 | Learning what matters, what to look at and which parts of a whole were wrong, against a world too | Native; Python passes on the functions that read a probe | yes | `make -C src/nca/native/interface test`, `tests/learning` |
-| Learning programs from examples | Native; the Python calls still hold their own loop | yes | `make -C src/nca/native/interface test`, `tests/learning` |
+| Learning programs from examples: found, tested on fresh cases, kept as bytes and installed as experts | Native (`public/learned/programs.elisa`) over the experts in libraries of a `Kernel`; Python holds handles on it (`nca.learning.learned`), and its searches over experts that are objects call the same kernels | yes | `make -C src/nca/native/interface test`, `tests/native/programs`, `tests/learning` |
 | Teaching and taking over a task, searches that ask their caller, credit for proposals, where to look, fitting decoders | Native, for Elisa programs in `public/teaching`; the Python classes call the same kernels by interfaces of their own | yes | `make -C src/nca/native/interface test`, `tests/learning` |
 | Learning signs, credit and answers by their parts, and following blocks with few looks, each also from a file | Native; Python calls it, C cannot yet | no | `tests/learning`, `tests/native/saved` |
-| Learning value models from examples | Kernel or Python | no | `tests/learning` |
+| Learning value models from examples: tables, intervals, cuts along directions, products, prototypes, lines, affine maps and curves; found, tested, kept as bytes and installed as experts | Native (`public/learned/models.elisa`); Python learns, keeps and asks them (`nca.learning.learned`) and cannot install one in a `Kernel` yet | no | `tests/native/programs` |
+| Learning specialists for the cases on which an expert errs | Native (`public/learned/regions.elisa`); Python passes on the functions that learn them | no | `tests/native/regional_experts.elisa`, `tests/learning` |
 | Retained cases, gates, readiness and surprises | Native; Python holds the routes, the graph and the loops of consolidation | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
 | Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; Python holds the loops of promotion and of walks over risks | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
 | Calibration, trust in signed claims, ladders and asking | Native, reading trusted evaluations from a store too | yes | `make -C src/nca/native/interface test`, `tests/evidence` |
+| Asking while unsure: what an asking is worth, how sure to be and whom to trust, learned over many inquiries and kept as bytes | Native (`public/thinking/unsure.elisa`); a `Kernel` serves the askings where the program wants it to (`public/thinking/kernel_askings.elisa`). Python holds the record and calls the same kernels | no | `tests/native/unsure.elisa`, `tests/native/own_worths.elisa`, `tests/native/kernel_askings.elisa`, `tests/runtime/test_asking.py` |
 | Decoding symbols from readings, partitions, prefixes, priors, exact limits and tails of counts | Native (`public/decoding/decoding.elisa`, `public/decoding/term_evaluation.elisa`, whose risks and meanings are effects, and `public/decoding/prior_selection.elisa` with a saved form); Python passes on a caller's functions | yes | `make -C src/nca/native/interface test`, `tests/native/decoding`, `tests/decoding` |
 | Finding, checking and opening installed packages | Native; Python calls it too | yes | `make -C src/nca/native/interface test`, `tests/objects` |
 | Making, checking and keeping the objects of packages, and saving them to a folder | Native; Python describes objects by classes of its own and holds the store by a handle, C cannot make any yet | no | `tests/native/packages`, `tests/objects` |
 | Writing and reading folders of packages | Native (`public/packages/package_folders.elisa`); Python hands over its list, C reads such folders and writes none yet | no | `tests/native/packages` |
-| Installing packages in a `Kernel`: experts by their libraries, refinements, and the exports of composites | Native for Elisa callers (`public/packages/package_kernels.elisa`), without slots; Python's `install_scopes` is still a walk of its own | no | `tests/native/kernel/test_installed_packages.py` |
+| Installing packages in a `Kernel`: experts by their libraries, refinements, and the exports of composites, with slots for what these require | Native for Elisa programs (`public/packages/package_kernels.elisa`); Python has the kernel find what has to be installed and builds its own experts from that | no | `tests/native/kernel/test_installed_packages.py` |
 | Named agents: their home, locks, blobs, instances and host programs | Native, also as the program `elisa-agent`; Python supplies the packages of its environment | yes | `make -C src/nca/native/interface test`, `tests/objects`, `tests/interface/test_command.py` |
 | Adding a package from an index | Native, by `elisa-agent add`, which starts `git`, `curl` and `uv` or `pip`. Installing Python code needs the interpreter it is for | no, a program | `tests/objects/test_catalog.py`, `test_catalog_lock.py`, `test_downloads.py` |
 | **Learn** | | | |
@@ -97,6 +101,24 @@ Learn does not need Distributed. Distributed's ridge trainer compiles against Le
 | The same results from Elisa, C and Python | Met for ridge models, whose checkpoints agree byte for byte, for dense networks, whose weights and losses agree bit for bit, and for reading a store written from C. |
 | Builds and runs with Python blocked | Met on macOS: `make test-without-python` builds and tests the C libraries of all three while Python can neither start nor load. |
 | Checks against Python creeping back | The same command also stops a child process or a loaded library that is Python, and `tests/test_python_loops.py` fails when a Python file gains loops. Workflows for hosted CI are written and have never run. |
+
+## Writing a program in Elisa
+
+A program includes modules of `src/nca/native/public` and is compiled with that folder and `src/nca/native/abi` as include
+folders, beside the sources of Elisa Learn. The comment that opens each module shows its use.
+
+| To | Include | Call |
+|---|---|---|
+| Install experts and answer goals with them | `kernel.elisa` | `Kernels::opened`, `install_folder`, `install_own`, `answer` |
+| Leave part of a plan to whoever uses it | `kernel.elisa` | `Kernels::install_required`, `plan`, `install_plan` |
+| Ask one certain expert, or spell out a plan | `planning/composed_plans.elisa` | `ComposedPlans::of_expert`, `plan` |
+| Say how often what is learned may be wrong | `certified_acquiring.elisa` | `CertifiedAcquirers::opened` |
+| Learn a program from examples | `learned/programs.elisa` | `LearnedPrograms::learned`, `install` |
+| Learn a model of one value | `learned/models.elisa` | `LearnedModels::learned`, `install`, and run plans with `OfModels` |
+| Keep either and open it again | the same | `ProgramImages::saved`, `opened`; `ModelImages::saved`, `opened` |
+| Learn specialists where an expert errs | `learned/regions.elisa` | `LearnedRegions::offers`, handling `RegionLearner` |
+| Install packages | `packages/package_kernels.elisa` | `InstalledPackages::install` |
+| Ask while unsure, and learn from it | `thinking/unsure.elisa` | `Askers::opened`, `inquire`, `think`, handling `Inquiring`; `think_by`, handling `Worths` (`thinking/worths.elisa`), to state itself what askings are worth; `AskerImages` |
 
 ## Moving a program off Python
 

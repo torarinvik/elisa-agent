@@ -147,7 +147,7 @@ extend Native:
                 raise EpisodeError.InvalidObservation if stop <= first or stop.usize() > payload.len
                 first <- stop
 
-        def execute_graph(experts: view[GraphCall], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def execute_graph(experts: view[GraphCall], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             loaded: mutable darray[BoundStep?] = [null for _ in experts]
             catch walk_graph(experts, loaded[0:loaded.count], codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}:
                 outcome:
@@ -157,14 +157,14 @@ extend Native:
                     _ = settled() can Global{Read,Write}
                     raise failure
 
-        def execute_graph_stage(experts: view[GraphCall], loaded: mutable view[BoundStep?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def execute_graph_stage(experts: view[GraphCall], loaded: mutable view[BoundStep?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if loaded.len == 0:
                 try execute_graph(experts, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
             else:
                 try walk_graph(experts, loaded, codes, cost, applications, ports, given_count, remember, episode, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
 
-        def walk_graph(experts: view[GraphCall], loaded: mutable view[BoundStep?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            return Outcome{spent: 0, attempts: 0, accepted: 0} if lengths.len == 0
+        def walk_graph(experts: view[GraphCall], loaded: mutable view[BoundStep?], codes: view[i64], cost: i64, applications: i64, ports: i64, given_count: i64, remember: bool, episode: GraphEpisode, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return Experts::Outcome{spent: 0, attempts: 0, accepted: 0} if lengths.len == 0
             if cost >= 0 and applications > 0:
                 payload_bytes: i64 = largest_row(ends, given_count)
                 raise EpisodeError.ResourceLimit if:
@@ -174,7 +174,7 @@ extend Native:
             row_ends: mutable darray[i64] = [0 for _ in 0..<given_count]
             previous: mutable darray[u8] = [0 for _ in 0..<episode.capacity]
             outcome, failure =
-                for row in 0..<lengths.len |loaded, frame, row_ends, previous, scratch, output, lengths, choices, previous_length: mutable i64 = 0, spent: mutable i64 = 0, attempts: mutable i64 = 0, accepted: mutable i64 = 0, failure: mutable Failure = Failure.None| -> (Outcome{spent: spent, attempts: attempts, accepted: accepted}, failure):
+                for row in 0..<lengths.len |loaded, frame, row_ends, previous, scratch, output, lengths, choices, previous_length: mutable i64 = 0, spent: mutable i64 = 0, attempts: mutable i64 = 0, accepted: mutable i64 = 0, failure: mutable Failure = Failure.None| -> (Experts::Outcome{spent: spent, attempts: attempts, accepted: accepted}, failure):
                     lengths[row] <- 0
                     choices[row] <- -1
                     continue if cost < 0 or cost > episode.budget - spent
@@ -253,7 +253,7 @@ extend Native:
 
     public:
         # The typed witness is checked against the installed catalog before execution.
-        def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64], payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64], payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             try check_observations(episode, givens.count.i64(), payload, ends, output.len, lengths.len, choices.len)
             tape: GraphTape::Tape = try GraphTape::compile(witness, givens, experts, episode)
             calls: darray[GraphCall] = [GraphCall{library: expert.library, ports: expert.inputs.count.i64(), cost: expert.cost, abi: expert.abi} for expert in experts]
@@ -283,7 +283,7 @@ extend Native:
         # must keep an installed tape paired with its original typed catalog.
         def run_prepared_graph(program: view[i64], paths: view[u8], columns: view[i64], confidence: f64, payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if program.len < 4 or counters.len != 3 or program[0] < 0 or program[1] < 0
-            outcome: Outcome = |scratch, output, lengths, choices|
+            outcome: Experts::Outcome = |scratch, output, lengths, choices|
                 given_count: i64 = program[0]
                 episode: GraphEpisode = GraphEpisode{target: 0, budget: program[1], capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
                 try check_observations(episode, given_count, payload, ends, output.len, lengths.len, choices.len)

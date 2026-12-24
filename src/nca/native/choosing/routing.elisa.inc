@@ -361,7 +361,7 @@ extend Native:
             search.promotions.proposals <- search.promotions.proposals.push(proposal)
 
         struct Asking:
-            loaded: darray[ExpertStep?]
+            loaded: mutable darray[ExpertStep?]
             describer: ExpertStep
 
     private:
@@ -517,7 +517,7 @@ extend Native:
 
     public:
         # Resolve empty paths through the caller’s statically selected host.
-        def run_routed_controlled(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[ExpertSteps, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def run_routed_controlled(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[ExpertSteps, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if describer.len < 2 or describer[describer.len - 1] != 0 or describer[0] == 0
             experts: darray[RoutedExpert] = try routed_experts(paths, columns)
             try check_routing(experts, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output.len, lengths.len, choices.len)
@@ -529,7 +529,7 @@ extend Native:
             # Publish evidence only after the whole batch succeeds.
             counts: mutable darray[i64] = confirmed.clone()
             rewards: mutable darray[f64] = paid.clone()
-            outcome: Outcome = |counts, rewards, output, lengths, choices|
+            outcome: Experts::Outcome = |counts, rewards, output, lengths, choices|
                 asking: mutable Asking =
                     library: cstr = (&describer[0]).cast[cstr] can Unsafe.PointerCast
                     if (load_step(library) can Global{Read,Write}) is describing:
@@ -566,7 +566,7 @@ extend Native:
                 raise EpisodeError.InvalidObservation if failed == Failure.InvalidObservation
                 if released:
                     publish(explorer, exploration)
-                    Outcome{spent: spent, attempts: attempts, accepted: accepted}
+                    Experts::Outcome{spent: spent, attempts: attempts, accepted: accepted}
                 else:
                     raise EpisodeError.ReleaseFailed
             for index in 0..<experts.count |confirmed, paid|:

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from copy import deepcopy
+from functools import cache, lru_cache
 from inspect import getattr_static
 from typing import Any, ClassVar, NoReturn, TypeVar
 
-__all__ = ["Held", "Reported", "check_methods"]
+__all__ = ["Held", "Reported", "check_methods", "stated", "states"]
 
 K = TypeVar("K")
 V = TypeVar("V")
+
+_NONE: frozenset[str] = frozenset()
+_NOTHING: Mapping[str, object] = {}
 
 
 def check_methods(given: object, kind: type, *names: str) -> None:
@@ -51,6 +56,30 @@ class Held:
         if name in self._settled and name in vars(self):
             raise AttributeError(f"{name} of {type(self).__name__} is settled when the object is made: make a new one to change it")
         super().__setattr__(name, value)
+
+
+@lru_cache(maxsize=256)
+def _stated_by(kind: type, base: type) -> frozenset[str]:
+    return frozenset(name for name in _methods_of(base) if getattr(kind, name, None) is not getattr(base, name))
+
+
+@cache
+def _methods_of(base: type) -> frozenset[str]:
+    return frozenset(name for name in vars(base) if not name.startswith("_"))
+
+
+def stated(own: object, base: type) -> frozenset[str]:
+    """Which methods of ``base`` an object states itself, in its class or as attributes of its own, for a caller
+    who then asks the object where a kernel would do the work otherwise."""
+    methods = _methods_of(base)
+    by_class = _NONE if type(own) is base else _stated_by(type(own), base)
+    given = getattr(own, "__dict__", _NOTHING)
+    return by_class if methods.isdisjoint(given) else by_class | methods.intersection(given)
+
+
+def states(own: object, base: type, *names: str) -> bool:
+    """Whether an object states one of these methods itself."""
+    return not stated(own, base).isdisjoint(names)
 
 
 def _refused(self: object, *_: object, **__: object) -> NoReturn:

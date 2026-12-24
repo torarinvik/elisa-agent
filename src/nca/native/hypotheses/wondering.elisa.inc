@@ -93,6 +93,6 @@ module WonderingSteps:
                 outcome: i64 = Hypotheses::shown_outcome(book, wanted)
                 return Opinion{supposed: [Supposed{hypothesis: Hypothesis.Answer(outcome), chance: 1.0}]} if outcome >= 0
             try take_proposals(book)
-            supposed: darray[Supposed] = foretold(book, wanted)
+            supposed: mutable darray[Supposed] = foretold(book, wanted)
             return Thinking::silent() if supposed.count == 0
             try with_asking(book, state, wanted, supposed)

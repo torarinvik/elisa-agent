@@ -555,7 +555,14 @@ likes. `tests/native/kernel/hosted.elisa` is such a program.
 `KernelCases` in [`public/runs/kernel_cases.elisa`](src/nca/native/public/runs/kernel_cases.elisa) runs a plan on many cases and asks each
 expert about all of them at once, within a map about the elements of all sequences (THEORY §34). Each case gets what a run alone
 gives it. Where an expert may have an effect, the cases run one after another
-([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)).
+([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)). `run_followed` also asks the program which
+answers it has, asks an expert once about rows that are alike, and says which case each answer belongs to
+([`runtime/followed_cases.elisa.inc`](src/nca/native/runtime/followed_cases.elisa.inc)). `run_demanded` asks through
+`CaseDemands` how much of its inputs each expert reads, does not ask for what nobody reads, and says of each answer how much of
+it matters for the plan's, which is what a risk ledger for each case charges (§34.3).
+`nca.compile` is the same run for experts that are Python objects: the kernel `nca.native.compiled` asks them through
+[`runtime/python_cases.elisa.inc`](src/nca/native/runtime/python_cases.elisa.inc), looks up equal inputs of a batch once, and
+charges a ledger per row. `tests/runtime/test_compile.py` compares it with the evaluation that Python did before.
 
 `RecordedKernels` in [`public/runs/run_history.elisa`](src/nca/native/public/runs/run_history.elisa) runs plans on the messages of a
 `RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it
@@ -880,14 +887,16 @@ are internal: they move and change without notice, and no package includes them.
   `step_choosers.elisa`, the likeliest first for its cost, those that others lead to among them, and at times one
   out of its turn.
   [`public/thinking`](src/nca/native/public/thinking) has the frame that asks concepts in turn until an answer is put
-  out (`steps.elisa`), and a concept that asks for tests of its hypotheses where they are worth it (`wondering.elisa`,
-  which asks the program through the effects of `wonders.elisa` and `pricing.elisa`). `kernel_askings.elisa` has a
-  `Kernel` serve the askings of a step within what is left of its budget.
+  out (`steps.elisa`), a concept that asks for tests of its hypotheses where they are worth it (`wondering.elisa`,
+  which asks the program through the effects of `wonders.elisa` and `pricing.elisa`), and one that learns from where its
+  askings led when to ask while unsure of the answers (`unsure.elisa`, with the effect of `inquiries.elisa`,
+  and that of `worths.elisa` for a program that states itself what askings are worth).
+  `kernel_askings.elisa` has a `Kernel` serve the askings of a step within what is left of its budget.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
 one. What several public modules need stands in files of the folder `public/internal`, the only
-one in `public` that is no interface: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
+one in `public` that is no interface, and its own folders: a program does not include them. `tests/test_layout.py` checks these rules. The compiler
 does not yet hide what a module includes in its private part, so a program's own names can still collide with
 internal ones.
 
@@ -1118,6 +1127,8 @@ The describer is supplied separately by path.
 It asks them through a `RoutedChooser` of
 [`routed_choosing.elisa`](src/nca/native/public/routed_choosing.elisa), as
 any Elisa program can.
+Exploring groups are numbered from 0 to 1048575. A configuration with a
+greater number is refused with status 4.
 
 The learned record (`NCAS` version 2) stores the completed batch count,
 then a length-prefixed 32-byte SHA-256 digest of the exact configuration

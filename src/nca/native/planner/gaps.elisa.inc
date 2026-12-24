@@ -66,7 +66,7 @@ module Gaps:
             for term in wanted(&state.rules, &state.search.tables.types, chosen, goal.term) |state, found: darray[i64] = []| -> found:
                 continue if goal.required == Planner::NoPositions and listed(sources, term)
                 list: i64 = |state|
-                    given: darray[i64] = WordTables::entry(&state.search.tables.lists, goal.list).clone()
+                    given: mutable darray[i64] = WordTables::entry(&state.search.tables.lists, goal.list).clone()
                     WordTables::intern(&state.search.tables.lists, given.push(term)[:])
                 found.push(term) if (try planned(state, chosen, Goal{list: list, term: goal.term, depth: goal.depth, required: Planner::NoPositions})) >= 0
 

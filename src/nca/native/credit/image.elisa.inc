@@ -25,12 +25,12 @@ module CreditImage:
             for value in header |output: darray[u8] = []| -> output:
                 output <- LearnerBytes::with_number(output, value)
 
-        def with_names(output: darray[u8], names: CreditNames&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] = LearnerRows::with_rows(LearnerRows::with_rows(output, &names.wider), &names.parts)
+        def with_names(output: mutable darray[u8], names: CreditNames&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            told: mutable darray[u8] = LearnerRows::with_rows(LearnerRows::with_rows(output, &names.wider), &names.parts)
             LearnerRows::with_reals(LearnerBytes::with_numbers(told, names.slots[:]), names.first[:])
 
-        def with_table(output: darray[u8], table: CreditTable&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, table.places[:]), table.ways[:])
+        def with_table(output: mutable darray[u8], table: CreditTable&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            told: mutable darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, table.places[:]), table.ways[:])
             LearnerRows::with_reals(LearnerBytes::with_numbers(LearnerRows::with_reals(told, table.shares[:]), table.seen_places[:]), table.counts[:])
 
         def header_at(body: view[u8], place: mutable usize&) -> darray[i64] error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
@@ -90,8 +90,8 @@ module CreditImage:
 
     public:
         def saved(learner: CreditLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] =
-                named: darray[u8] = with_names(LearnerRows::with_reals(headed(learner), learner.trusts[:]), &learner.names)
+            told: mutable darray[u8] =
+                named: mutable darray[u8] = with_names(LearnerRows::with_reals(headed(learner), learner.trusts[:]), &learner.names)
                 LearnerRows::with_rows(LearnerBytes::with_numbers(LearnerBytes::with_numbers(named, learner.cases.places[:]), learner.cases.values[:]), &learner.cases.proposals)
             LearnerBytes::sealed(with_table(with_table(told, &learner.beliefs.own), &learner.beliefs.given))
 

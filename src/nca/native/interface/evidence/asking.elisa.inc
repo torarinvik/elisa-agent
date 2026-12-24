@@ -41,13 +41,12 @@ module AskingInterface:
         def asking(reason: AskingError) -> i32:
             match reason:
                 AskingError.Shape: Shape
-                AskingError.Setting: 45
-                AskingError.Charge: 45
+                _: 45
 
         def believing(reason: TrustError) -> i32:
             match reason:
                 TrustError.Shape: Shape
-                TrustError.Observation: 46
+                _: 46
 
     public:
         def cells(bands: u64, places: u64, options: u64) -> u64:

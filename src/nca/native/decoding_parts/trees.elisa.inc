@@ -3,8 +3,8 @@ module PrefixTerms:
     private:
         # The symbols whose subterms are still to come, outermost first, and how many each still awaits.
         struct OpenSymbols:
-            places: darray[i64]
-            missing: darray[i64]
+            places: mutable darray[i64]
+            missing: mutable darray[i64]
             depth: mutable i64
 
         def none_open(length: usize) -> OpenSymbols can[Memory.Allocate, Abort.Panic]:
