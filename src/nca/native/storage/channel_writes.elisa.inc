@@ -141,7 +141,7 @@ extend IndexedPages:
             request: Publication = Publication{store: state.directory.root.store, previous: state.directory.root.generation, transaction: transaction}
             try publish(path, request, clock, state.directory.end_offset, state.directory.entries, state.directory.blocks, entries, data)
 
-        def frame_entries[@owner](state: ChannelFrame&, start: u64, rows: view[u64], data: view[u8], budget: usize, spare: darray[PageExtent] @owner) -> darray[PageExtent] @owner error[RootError] can[Abort.Panic, Memory.Allocate]:
+        def frame_entries[@owner](state: ChannelFrame&, start: u64, rows: view[u64], data: view[u8], budget: usize, spare: mutable darray[PageExtent] @owner) -> darray[PageExtent] @owner error[RootError] can[Abort.Panic, Memory.Allocate]:
             removed: darray[bool] = state.removed if state.deleted > 0 else []
             try merge_packed[owner](state.directory.entries, start, rows, data, budget, removed, spare)
 

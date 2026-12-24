@@ -29,17 +29,11 @@ module Declarations:
             pairs: darray[CanonicalValue] = [Spellings::pair(try Spellings::real(call.fixed), try Spellings::real(call.per_element)) for call in calls]
             CanonicalValues::list(pairs[:])
 
-        def comes_before(left: view[u8], right: view[u8]) -> bool can[Abort.Panic]:
-            place: usize =
-                while place < left.len and place < right.len and left[place] == right[place] |place: usize = 0| -> place:
-                    place <- place + 1
-            place < right.len and (place == left.len or left[place] < right[place])
-
         # Adds a text among others in ascending order, unless it is there.
         def entered(texts: darray[darray[u8]], text: darray[u8]) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
             return texts if any known in texts where known[:].sview() == text[:].sview()
-            smaller: darray[darray[u8]] = [known.clone() for known in texts if comes_before(known[:], text[:])]
-            greater: darray[darray[u8]] = [known.clone() for known in texts if comes_before(text[:], known[:])]
+            smaller: mutable darray[darray[u8]] = [known.clone() for known in texts if CanonicalJson::before(known[:], text[:])]
+            greater: darray[darray[u8]] = [known.clone() for known in texts if CanonicalJson::before(text[:], known[:])]
             for each in greater |all_texts: darray[darray[u8]] = smaller.push(text.clone())| -> all_texts:
                 all_texts.push(each.clone())
 

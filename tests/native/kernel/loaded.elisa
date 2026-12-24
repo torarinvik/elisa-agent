@@ -62,7 +62,7 @@ def needs_of(expert: i64) -> darray[i64] can[Memory.Allocate]:
 def listed(values: view[i64], value: i64) -> bool:
     any known in values where known == value
 
-def with_needs(found: darray[i64], expert: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+def with_needs(found: mutable darray[i64], expert: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
     return found if listed(found[:], expert)
     for need in needs_of(expert) |all: darray[i64] = found.push(expert)| -> all:
         all <- with_needs(all, need)

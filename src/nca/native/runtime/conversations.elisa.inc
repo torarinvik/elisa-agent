@@ -22,7 +22,7 @@ struct Conversation:
     place: i64
     heard: Heard
     # The run's numbers of what the expert was given and then told, if the run keeps a trail.
-    messages: darray[i64]
+    messages: mutable darray[i64]
     # The least that an expert had held its answer right with before the question.
     confidence: f64
 
@@ -83,7 +83,7 @@ extend Native:
 
         # Lets the expert that waits last go on.
         def conversation_resumed(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
-            asker: Conversation = asking.waiting[asking.waiting.count - 1]
+            asker: mutable Conversation = asking.waiting[asking.waiting.count - 1]
             _ = |asking|
                 _ = asking.waiting.pop()
             heard: Heard =

@@ -165,7 +165,7 @@ module AskingValues:
     private:
         # The options of each place, one place after another in the order recorded.
         def listing(book: AskingBook&) -> (starts: darray[i64], listed: darray[i64]) can[Memory.Allocate, Abort.Panic]:
-            starts: darray[i64] = for place in book.options |starts: darray[i64] = [0 for _ in 0..<(book.places + 1)]| -> starts:
+            starts: mutable darray[i64] = for place in book.options |starts: darray[i64] = [0 for _ in 0..<(book.places + 1)]| -> starts:
                 starts[place + 1] <- starts[place + 1] + 1
             for place in 0..<book.places |starts|:
                 starts[place + 1] <- starts[place + 1] + starts[place]

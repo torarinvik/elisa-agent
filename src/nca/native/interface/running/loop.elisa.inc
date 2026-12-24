@@ -101,7 +101,7 @@ module LoopInterface:
         # One step of a loop at rest. What the step allocates is freed when it ends, so a run of any length
         # takes no more memory than its longest step.
         def stepped(numbers: mutable view[u64], bytes: mutable view[u8], sizes: view[i64], entries: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> void error[LoopError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            loop: LiveLoop = try LoopCells::woken(numbers, bytes)
+            loop: mutable LiveLoop = try LoopCells::woken(numbers, bytes)
             LibraryTurns::begun() can Global{Read,Write}
             catch (Live::stepped(loop, sizes, entries, lengths, answers) can Global{Read,Write}):
                 next:
@@ -243,7 +243,8 @@ module LoopInterface:
             return Small if outgrown(numbers, bytes)
             catch LoopCells::woken(numbers, bytes):
                 loop:
-                    rested: LiveLoop = Live::reset(loop)
+                    rested: mutable LiveLoop = loop
+                    rested <- Live::reset(rested)
                     catch LoopCells::kept(&rested, numbers, bytes):
                         _: Success
                         error reason: refused(reason)

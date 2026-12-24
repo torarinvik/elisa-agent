@@ -361,7 +361,7 @@ extend Native:
             search.promotions.proposals <- search.promotions.proposals.push(proposal)
 
         struct Asking:
-            loaded: darray[ExpertStep?]
+            loaded: mutable darray[ExpertStep?]
             describer: ExpertStep
 
     private:

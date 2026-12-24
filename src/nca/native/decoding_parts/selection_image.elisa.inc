@@ -57,7 +57,7 @@ module SelectionImage:
 
     public:
         def saved(selection: EvidenceSelection&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] = LearnerRows::with_reals(LearnerBytes::with_numbers(headed(selection), selection.alphabet[:]), selection.base[:])
+            told: mutable darray[u8] = LearnerRows::with_reals(LearnerBytes::with_numbers(headed(selection), selection.alphabet[:]), selection.base[:])
             LearnerBytes::sealed(LearnerBytes::with_number(LearnerRows::with_reals(LearnerRows::with_reals(told, selection.scores[:]), selection.corrections[:]), selection.count))
 
         # The selection that an image holds among so many candidates, refused as damaged unless every part of it is whole.

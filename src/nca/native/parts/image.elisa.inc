@@ -20,10 +20,10 @@ module PartsImage:
             for value in header |output: darray[u8] = []| -> output:
                 output <- LearnerBytes::with_number(output, value)
 
-        def with_cases(output: darray[u8], rows: PlacedCases&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_cases(output: mutable darray[u8], rows: PlacedCases&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, rows.places[:]), rows.cases[:])
 
-        def with_rules(output: darray[u8], rules: PlacedRules&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_rules(output: mutable darray[u8], rules: PlacedRules&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, rules.cases[:]), rules.asked[:])
 
         def flag_at(body: view[u8], place: mutable usize&) -> bool error[SavedLearnerError] can[Abort.Panic]:
@@ -62,9 +62,9 @@ module PartsImage:
 
     public:
         def saved(learner: PartLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            taken: darray[u8] =
-                fitted: darray[u8] =
-                    ordered: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(headed(learner), learner.order[:]), learner.sent_order[:])
+            taken: mutable darray[u8] =
+                fitted: mutable darray[u8] =
+                    ordered: mutable darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(headed(learner), learner.order[:]), learner.sent_order[:])
                     with_rules(with_cases(with_cases(ordered, &learner.given), &learner.sent), &learner.own)
                 LearnerBytes::with_numbers(with_rules(fitted, &learner.taken), learner.taken_order[:])
             LearnerBytes::sealed(LearnerBytes::with_numbers(LearnerBytes::with_numbers(with_cases(taken, &learner.amended.rows), learner.amended.met[:]), learner.records[:]))
@@ -97,8 +97,8 @@ module PartsImage:
             move learner
 
         def saved_rules(kept: KeptRules&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] =
-                empty: darray[u8] = []
+            told: mutable darray[u8] =
+                empty: mutable darray[u8] = []
                 LearnerBytes::with_numbers(LearnerBytes::with_number(empty, KeptFormat), kept.times[:])
             LearnerBytes::sealed(LearnerBytes::with_numbers(LearnerBytes::with_numbers(told, kept.asked[:]), kept.order[:]))
 

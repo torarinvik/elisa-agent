@@ -6,7 +6,7 @@ include "../planner/resolving.elisa.inc"
 include "./executing.elisa.inc"
 
 struct PlanProgram:
-    nodes: darray[i64]
+    nodes: mutable darray[i64]
     links: darray[i64]
     # The rule of each expert.
     rules: darray[i64]

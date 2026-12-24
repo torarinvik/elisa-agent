@@ -28,11 +28,11 @@ module LearnerBytes:
             for place in 0.u64()..<8 |output| -> output:
                 output.push((value.u64() >> (8 * place)).u8())
 
-        def with_numbers(output: darray[u8], values: view[i64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_numbers(output: mutable darray[u8], values: view[i64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for value in values |written: darray[u8] = with_number(output, values.len.i64())| -> written:
                 written <- with_number(written, value)
 
-        def with_flags(output: darray[u8], values: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_flags(output: mutable darray[u8], values: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             written: mutable darray[u8] = with_number(output, values.len.i64())
             written.extend(values)
             written
