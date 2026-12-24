@@ -1,0 +1,8 @@
+"""Compiled routes for Python: a plan over many cases, whose values and experts are the caller's objects (`nca.compile`)."""
+include "./runtime/python_cases.elisa.inc"
+
+def answer_cases(caller: py::Object, nodes: view[i64], links: view[i64], root: i64, experts: py::Object, types: view[i64], values: py::Object, count: i64, wanted: py::Object, cached: bool, ledgers: py::Object) -> py::Object error[NumberingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try PythonCases::answers(caller, nodes, links, root, experts, types, values, count, wanted, cached, ledgers) can Global{Read,Write}
+
+export pymodule compiled:
+    fn answer_cases

@@ -556,6 +556,9 @@ answers it has, asks an expert once about rows that are alike, and says which ca
 ([`runtime/followed_cases.elisa.inc`](src/nca/native/runtime/followed_cases.elisa.inc)). `run_demanded` asks through
 `CaseDemands` how much of its inputs each expert reads, does not ask for what nobody reads, and says of each answer how much of
 it matters for the plan's, which is what a risk ledger for each case charges (§34.3).
+`nca.compile` is the same run for experts that are Python objects: the kernel `nca.native.compiled` asks them through
+[`runtime/python_cases.elisa.inc`](src/nca/native/runtime/python_cases.elisa.inc), looks up equal inputs of a batch once, and
+charges a ledger per row. `tests/runtime/test_compile.py` compares it with the evaluation that Python did before.
 
 `RecordedKernels` in [`public/runs/run_history.elisa`](src/nca/native/public/runs/run_history.elisa) runs plans on the messages of a
 `RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it

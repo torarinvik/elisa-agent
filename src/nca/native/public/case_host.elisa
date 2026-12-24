@@ -5,8 +5,9 @@ include "./message_host.elisa"
 include "./evidence/evidence_types.elisa"
 
 effect CaseHost:
-    # Asks an expert about cases of its inputs and writes what came of each. Only experts without effects are asked so.
-    def invoke_all(expert: ExpertNumber, cases: CaseTable, answers: mutable view[Asked]) -> void
+    # Asks an expert about rows of its inputs and writes what came of each. `owners` says which case of the run each row belongs
+    # to. Only experts without effects are asked so.
+    def invoke_all(expert: ExpertNumber, cases: CaseTable, owners: view[i64], answers: mutable view[Asked]) -> void
 
 # What somebody does with a value: how much of it is read, and how much of it matters for the answer of the plan.
 struct CaseDemand:

@@ -25,7 +25,7 @@ struct CaseRows:
     values: darray[ValueNumber]
     types: darray[i64]
     owners: darray[i64]
-    # The case of the whole run that each row belongs to, if somebody follows it.
+    # The case of the whole run that each row belongs to.
     cases: darray[i64]
 
 # What each case has cost, and whether it has stopped.
@@ -86,8 +86,7 @@ module PlanCases:
                             for place, element in found.enumerate() |values, owners, cases, demands|:
                                 values.push(element)
                                 owners.push(owner)
-                                if rows.cases.count > 0:
-                                    cases.push(rows.cases[row])
+                                cases.push(rows.cases[row])
                                 if wanted.len > 0:
                                     demands.push(CaseDemands.of_element(wanted[row], place.i64(), found.count.i64()))
                         else:
@@ -118,7 +117,7 @@ module PlanCases:
                 values: [rows.values[places[at / width] * width + at % width] for at in 0..<places.len * width],
                 types: rows.types,
                 owners: [rows.owners[place] for place in places],
-                cases: [rows.cases[place] for place in places if rows.cases.count > 0]}
+                cases: [rows.cases[place] for place in places]}
 
         # The value of a node in the rows that read any of it; the others get the message for what is unread.
         def read_column(plan: KernelPlan&, experts: CaseExperts&, place: i64, rows: CaseRows&, wanted: view[CaseDemand], spending: mutable CaseSpending&) -> darray[ValueNumber] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -160,7 +159,7 @@ module PlanCases:
                     values: [columns[at % parts.len][going[at / parts.len]] for at in 0..<going.count * parts.len],
                     types: [plan.table.nodes[6 * part + 1] for part in parts],
                     owners: [row.i64() for row in 0..<going.count],
-                    cases: [rows.cases[row] for row in going if experts.followed]}, [wanted[row] for row in going if wanted.len > 0], expert)
+                    cases: [rows.cases[row] for row in going]}, [wanted[row] for row in going if wanted.len > 0], expert)
             answers: darray[ValueNumber?] = answers_of(plan, experts, expert, &table, demands[:], rows, going[:], spending) can Global{Read,Write}
             spread(answers[:], going[:], rows, spending)
 
@@ -211,7 +210,7 @@ module PlanCases:
         def together(plan: KernelPlan&, experts: CaseExperts&, types: darray[i64], cases: CaseTable, wanted: CaseDemand, allowed: Allowance) -> darray[Kernels::HostedAnswer?] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             spending: mutable CaseSpending = unspent(cases.count.usize(), allowed)
             messages: darray[ValueNumber] = |spending|
-                rows: CaseRows = CaseRows{values: cases.values.clone(), types: types, owners: [case for case in 0..<cases.count], cases: [case for case in 0..<cases.count if experts.followed]}
+                rows: CaseRows = CaseRows{values: cases.values.clone(), types: types, owners: [case for case in 0..<cases.count], cases: [case for case in 0..<cases.count]}
                 demands: darray[CaseDemand] = [wanted for _ in 0..<cases.count if experts.unread != null]
                 worked_out(plan, experts, plan.root, &rows, demands[:], &spending) can Global{Read,Write}
             for case, answer in messages.enumerate() |answers: darray[Kernels::HostedAnswer?] = []| -> answers:

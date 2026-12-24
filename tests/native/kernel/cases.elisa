@@ -78,7 +78,7 @@ handler static Hosting(items: mutable Items&) for MessageHost:
         list_kept(items, elements)
 
 handler static Together(items: mutable Items&) for CaseHost:
-    def invoke_all(expert: ExpertNumber, cases: CaseTable, answers: mutable view[Asked]) -> void:
+    def invoke_all(expert: ExpertNumber, cases: CaseTable, owners: view[i64], answers: mutable view[Asked]) -> void:
         items.together <- items.together + 1
         for case in 0..<cases.count:
             answers[case] <- answered(items, expert, cases.values[case * cases.arity:(case + 1) * cases.arity])
