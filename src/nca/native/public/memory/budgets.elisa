@@ -1,0 +1,72 @@
+"""
+How often a memory would have had to fetch a page, had it been given this many bytes or that (THEORY §85), from one pass over a log
+of what was read and written. So a program chooses how much memory it is worth to keep.
+
+    cost: BudgetCost = try PageBudgets::cost(touches[:], pages[:], budgets[:])
+    # Of `cost.reads` readings, `cost.misses[place]` would have been fetched with `budgets[place]` bytes.
+
+The memory begins empty. A page comes in when it is written or read, and while the pages take more than the budget the one touched
+longest ago leaves. That is the rule `KeepingRule.Oldest` of a working memory, without pins, fetching ahead or expiry.
+"""
+include "./lessons.elisa"
+include "../internal/residency.elisa"
+
+# A page of the log, named by its channel and the step it was written at, and what it takes in memory.
+struct SizedPage:
+    channel: i64
+    written: i64
+    bytes: i64
+
+struct BudgetCost:
+    # The readings in the log, and for each budget how many of them would have found the page gone.
+    reads: i64
+    misses: darray[i64]
+
+error BudgetError:
+    # A page has less than nought bytes or is named twice, or all together are more than a number holds.
+    Page
+    # A budget or a number of pages is below nought.
+    Budget
+    # The log shows a page that has no size.
+    Unknown
+
+module PageBudgets:
+    public:
+        # The budgets may come in any order. `most_pages` is the most pages that are held at once, whatever they take.
+        def cost(touches: view[PageTouch], pages: view[SizedPage], budgets: view[i64], most_pages: i64? = null) -> BudgetCost error[BudgetError] can[Memory.Allocate, Abort.Panic]:
+            raise BudgetError.Budget if (get most_pages else 0) < 0 or (any budget in budgets where budget < 0)
+            tokens: darray[i64] = try numbered(touches, pages)
+            order: darray[AskedBudget] = ascending(budgets)
+            misses: mutable darray[i64] = [0 for _ in budgets]
+            reads: i64 = |misses|
+                sizes: darray[i64] = [page.bytes for page in pages]
+                rising: darray[i64] = [asked.bytes for asked in order]
+                # All that a replay refuses besides was looked at before.
+                try Residency::replay(sizes[:], tokens[:], rising[:], misses[:], get most_pages else pages.len.i64()) else raise BudgetError.Page
+            for rank, asked in order.enumerate() |found: mutable darray[i64] = [0 for _ in budgets]| -> BudgetCost{reads: reads, misses: found}:
+                found[asked.place] <- misses[rank]
+
+    private:
+        struct AskedBudget:
+            place: usize
+            bytes: i64
+
+        def ascending(budgets: view[i64]) -> darray[AskedBudget] can[Memory.Allocate, Abort.Panic]:
+            order: mutable darray[AskedBudget] = [AskedBudget{place: place, bytes: budgets[place]} for place in 0..<budgets.len]
+            sort[AskedBudget](order, smaller)
+            order
+
+        def smaller(left: AskedBudget, right: AskedBudget) -> bool:
+            left.bytes < right.bytes
+
+        # The place of each touch's page among `pages`, or -1 less it where the page was written.
+        def numbered(touches: view[PageTouch], pages: view[SizedPage]) -> darray[i64] error[BudgetError] can[Memory.Allocate, Abort.Panic]:
+            # Rows are numbered as the pages come.
+            ledger: PageLedger =
+                for page in pages |ledger: mutable PageLedger = PageLedgers::empty()| -> ledger:
+                    raise BudgetError.Page if page.bytes < 0 or PageLedgers::held_row(&ledger, page.channel, page.written) >= 0
+                    _ = PageLedgers::hold(&ledger, page.channel, page.written, 0)
+            for touch in touches |tokens: mutable darray[i64] = []| -> tokens:
+                row: i64 = PageLedgers::held_row(&ledger, touch.channel, touch.written)
+                raise BudgetError.Unknown if row < 0
+                tokens.push(-1 - row if touch.wrote else row)

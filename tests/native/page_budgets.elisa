@@ -1,0 +1,90 @@
+"""
+A program without Python that asks what logs of pages would have cost in memory of other sizes. It exits with the number of the
+first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../src/nca/native/public/memory/budgets.elisa"
+
+def touch(step: i64, page: i64, wrote: bool = false) -> PageTouch:
+    PageTouch{step: step, channel: page % 2, written: page, wrote: wrote}
+
+def sized(page: i64, bytes: i64) -> SizedPage:
+    SizedPage{channel: page % 2, written: page, bytes: bytes}
+
+def are(found: darray[i64], expected: darray[i64]) -> bool:
+    found.count == expected.count and not (any place in 0..<found.count where found[place] != expected[place])
+
+def cost_of(touches: darray[PageTouch], pages: darray[SizedPage], budgets: darray[i64], most_pages: i64? = null) -> BudgetCost error[BudgetError] can[Memory.Allocate, Abort.Panic]:
+    try PageBudgets::cost(touches[:], pages[:], budgets[:], most_pages)
+
+# Pages 0, 1 and 2 of 10, 20 and 30 bytes are written and then read as 0, 2, 1, 0. One byte less than all of them take, and
+# every reading but that of 2 finds its page gone, since what comes in for one pushes out the next.
+def by_hand(budgets: darray[i64], most_pages: i64?, expected: darray[i64]) -> bool error[BudgetError] can[Memory.Allocate, Abort.Panic]:
+    cost: BudgetCost = try cost_of([touch(0, 0, true), touch(0, 1, true), touch(0, 2, true), touch(1, 0), touch(2, 2), touch(3, 1), touch(4, 0)], [sized(0, 10), sized(1, 20), sized(2, 30)], budgets, most_pages)
+    cost.reads == 4 and are(cost.misses, expected)
+
+# The same by following each memory step by step: the pages held, the one touched longest ago first.
+def followed(touches: darray[PageTouch], pages: darray[SizedPage], budget: i64, most_pages: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+    missed, _ =
+        for one in touches |missed: i64 = 0, held: mutable darray[i64] = []| -> (missed, held):
+            missed <- missed + 1 if not one.wrote and not (any page in held where page == one.written) else missed
+            held <- trimmed(with_last(held, one.written), pages, budget, most_pages)
+    missed
+
+def with_last(held: darray[i64], page: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    others: mutable darray[i64] = [one for one in held if one != page]
+    others <- others.push(page)
+    others
+
+def trimmed(held: darray[i64], pages: darray[SizedPage], budget: i64, most_pages: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    left: usize =
+        while bytes_from(held, left, pages) > budget or (held.count - left).i64() > most_pages |left: usize = 0| -> left:
+            left <- left + 1
+    held[left:].clone()
+
+def bytes_from(held: darray[i64], first: usize, pages: darray[SizedPage]) -> i64 can[Abort.Panic]:
+    (sum + pages[page].bytes for page in held[first:] with sum: i64 = 0)
+
+def next_random(state: u64) -> u64:
+    (state * 1103515245 + 12345) % 2147483648
+
+# Five pages of up to seven bytes, in sixty touches.
+def agrees(seed: u64) -> bool error[BudgetError] can[Memory.Allocate, Abort.Panic]:
+    pages: darray[SizedPage] = [sized(page, ((seed / 7 + page.u64() * 5) % 8).i64()) for page in 0..<5]
+    touches: darray[PageTouch] =
+        for step in 0..<60 |touches: mutable darray[PageTouch] = [], state: u64 = seed| -> touches:
+            state <- next_random(state)
+            touches.push(touch(step, (state / 65536 % 5).i64(), state / 1024 % 4 == 0))
+    budgets: darray[i64] = [12, 3, 0, 7, 40, 7]
+    all most in 0..<6 where (try same_cost(touches, pages, budgets, most))
+
+def same_cost(touches: darray[PageTouch], pages: darray[SizedPage], budgets: darray[i64], most: i64) -> bool error[BudgetError] can[Memory.Allocate, Abort.Panic]:
+    cost: BudgetCost = try cost_of(touches, pages, budgets, most)
+    are(cost.misses, [followed(touches, pages, budget, most) for budget in budgets])
+
+def all_agree() -> bool error[BudgetError] can[Memory.Allocate, Abort.Panic]:
+    for seed in 1..<300 |right: bool = true| -> right:
+        right <- right and (try agrees(seed.u64() * 7919))
+
+def refuses(touches: darray[PageTouch], pages: darray[SizedPage], budgets: darray[i64], expected: BudgetError) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch cost_of(touches, pages, budgets):
+        _: false
+        error reason: reason == expected
+
+def refuses_all() -> bool can[Memory.Allocate, Abort.Panic]:
+    one: darray[SizedPage] = [sized(0, 9223372036854775807)]
+    refuses([touch(0, 1)], one, [1], BudgetError.Unknown) and refuses([], one, [-1], BudgetError.Budget) and refuses([], [sized(0, -1)], [1], BudgetError.Page) and refuses([], [sized(0, 1), sized(0, 1)], [1], BudgetError.Page) and refuses([], [one[0], sized(1, 1)], [1], BudgetError.Page)
+
+def checked() -> i32 error[BudgetError] can[Memory.Allocate, Abort.Panic]:
+    if not (try by_hand([60, 0, 59, 40], null, [0, 4, 3, 3])) or not (try by_hand([60], 2, [3])):
+        1
+    elif not (try all_agree()):
+        2
+    else:
+        0 if refuses_all() else 3
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch checked():
+        status: status
+        error _: 9
