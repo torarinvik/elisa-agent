@@ -323,13 +323,17 @@ expansion exists. Suspension resumes the same parent at the same next operation
 with the same child result as recursive return. Induction over these finite
 completions gives the same ordered results and allocation occurrences. ∎
 
-Memoized primitive requests may skip work; they do not add child requests.
-This theorem assumes faithful continuation creation/resumption and terminating
+Memoized primitive requests may skip work; they do not add child requests. This
+theorem assumes faithful continuation creation/resumption and terminating
 wrapper construction; it does not prove a foreign factory's behavior. The
 unfolding can still have exponentially many occurrences in the size of a shared
 graph. Transitive dependency declarations, decoded bytes and wrapper residency
-also have costs. Removing host recursion does not supply a global memory quota,
-prove invocation termination, or snapshot mutable expert state.
+also have costs. An export that keeps nothing between calls, because each call
+brings what fills its slots, answers alike wherever it stands. One wrapper can
+then serve every occurrence, and a visited set makes the work linear in the
+graph; an ordered scope still names it at its first place. Removing host
+recursion does not supply a global memory quota, prove invocation termination,
+or snapshot mutable expert state.
 
 ## 28.12 Complete-file publication
 

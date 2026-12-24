@@ -38,8 +38,10 @@ def shown(module: Module) -> Part:
 
 
 def alike(modules: list[Module]) -> list[Part]:
-    """The parts, each once: Python makes an export anew wherever it occurs, and Elisa has it once."""
-    return list(dict.fromkeys(map(shown, modules)))
+    """The parts of a scope, which stand there once."""
+    parts = list(map(shown, modules))
+    assert len(set(parts)) == len(parts)
+    return parts
 
 
 def installed(program: Path, folder: Path, roots: list[str]) -> tuple[list[Part], dict[str, tuple[list[Part], list[Part]]]]:
@@ -113,6 +115,10 @@ def test_shared_exports_are_installed_once(program: Path, tmp_path: Path) -> Non
     parts, scopes = installed(program, tmp_path, [reference])
     assert len(parts) == 31 and len(scopes) == 31
     assert installed(program, tmp_path, []) == ([], {})
+    [[module]] = install_scopes(store, [reference])
+    for layer in reversed(range(30)):
+        assert isinstance(module, Export) and module.composite.name == str(layer) and len(module.members) == 1
+        module = module.members[0]
 
 
 def test_a_claim_is_not_installed(program: Path, tmp_path: Path) -> None:

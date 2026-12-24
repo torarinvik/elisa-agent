@@ -398,7 +398,7 @@ def test_deep_installation_is_lazy_and_does_not_recurse(exported: bool) -> None:
     assert residents.resident_bytes == 0
 
 
-def test_scope_continuations_preserve_occurrences_sharing_and_empty_results() -> None:
+def test_scopes_share_every_part_and_keep_empty_results() -> None:
     from nca.loader import ExpertStore
     from nca.objects import Composite
     from nca.packages import Export, install_scopes
@@ -412,18 +412,16 @@ def test_scope_continuations_preserve_occurrences_sharing_and_empty_results() ->
     root = store.put(Composite("root", "1", (empty, exported, exported, ref, ref)))
     residents = ExpertStore()
     roots = install_scopes(store, (root, empty, exported, ref), experts=residents)
-    first, second, direct = roots[0]
-    assert isinstance(first, Export) and isinstance(second, Export)
-    assert first is not second and first is not roots[2][0]
-    assert first.identity == second.identity == roots[2][0].identity
-    assert first.members[0] is second.members[0] is roots[2][0].members[0] is direct is roots[3][0]
+    export, direct = roots[0]
+    assert isinstance(export, Export) and export is roots[2][0]
+    assert export.members == (direct,) and direct is roots[3][0]
     assert roots[1] == [] and residents.stats.loads == 0
     dependent = store.put(replace(leaf, dependencies=(empty, empty)))
     scoped = install_scopes(store, (dependent, empty), experts=residents)
     assert scoped[1] == [] and scoped[0][0].dependencies == ()
 
 
-def test_continuation_installation_matches_recursive_scope_graphs() -> None:
+def test_installation_matches_recursive_scope_graphs() -> None:
     import runpy
     from nca.abi import Module
     from nca.objects import Composite
