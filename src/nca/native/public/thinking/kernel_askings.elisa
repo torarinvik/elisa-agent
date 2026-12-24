@@ -2,13 +2,13 @@
 Askings that a `Kernel` serves for the thinking frame (`steps.elisa`, THEORY §76.6).
 
 A program whose hypotheses may be askings has a kernel of experts find a plan for one and run it, with no more than is left of
-the step's budget. It takes the step in turns, serves the asking that a turn ends with, and keeps the answer for its concepts:
+the step's budget. Its concepts serve the asking and keep the answer:
 
-    turns: mutable ThinkingTurns = try Thinking::turns(rule)
-    ...
-    turn: ThinkingTurn = try Thinking::turn(&turns)
-    served: ServedAsking = try KernelAskings::serve(&kernel, request, limits, Thinking::left(&turns))
-    try Thinking::charge(&turns, KernelAskings::cost(served))
+    handler static Minds(world: mutable World&) for Concepts:
+        def serve(hypothesis: Hypothesis, left: f64) -> f64 error[ThinkingError]:
+            catch (KernelAskings::serve(&world.kernel, request, limits, left) can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}):
+                served: ...                             # keeps the answer in `world`, and gives KernelAskings::cost(served)
+                error _: raise ThinkingError.Stopped
 
 Where the experts have no answer, the concepts are asked again all the same and may go on without it. A program that keeps
 messages of its own types asks through `HostedAskings`.
