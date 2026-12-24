@@ -23,6 +23,7 @@ effect: experts are not given it. An expert that opens a file by the standard li
 stopped by it. The compiler still shows the first: no function reads or writes a file whose `can` has no `Blocking.IO`. Code in
 a library that is loaded can do whatever the process can, so that one that is not trusted belongs in a process of its own.
 """
+include "std:operators.elisa"
 include "../granted.elisa"
 include "../../abi/manifest.elisa"
 
