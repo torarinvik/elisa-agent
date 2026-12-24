@@ -112,6 +112,10 @@ extend Kernels:
         def manifest[@storage](kernel: Kernel& @storage, expert: ExpertNumber) -> ExpertManifest @storage can[Memory.Allocate, Abort.Panic]:
             KernelLibrary::manifest(&kernel.held, expert)
 
+        # Whether an expert is a refinement, which gives back what it is given.
+        def is_refinement(kernel: Kernel&, expert: ExpertNumber) -> bool can[Abort.Panic]:
+            KernelLibrary::is_refinement(&kernel.held, expert)
+
         # The plan for a goal, or null where the experts lead to none. No expert is asked.
         def plan(kernel: mutable Kernel&, goal: Goal, scope: ScopeNumber = shared()) -> PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             try known(kernel, scope)
