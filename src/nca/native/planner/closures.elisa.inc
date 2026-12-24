@@ -79,7 +79,7 @@ module Closures:
             growth.members.push(term)
 
         # Fires the rules that got the last type they needed.
-        def handed(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: Selection, term: i64) -> void can[Memory.Allocate, Abort.Panic]:
+        def handed(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: RuleSelection, term: i64) -> void can[Memory.Allocate, Abort.Panic]:
             while cell >= 0 |tables, growth, cell: i64 = Chains::start(&rules.index.consumers, term)|:
                 rule: i64 = rules.index.consumers.items[cell]
                 cell <- rules.index.consumers.next[cell]
@@ -91,13 +91,13 @@ module Closures:
                     growth.fired.push(rule)
                     arrives(tables, growth, rules.outputs[rule], NumberMaps::found(&tables.closures.levels, pair(growth.number, term), 0) + 1)
 
-        def grows(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: Selection) -> void can[Memory.Allocate, Abort.Panic]:
+        def grows(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: RuleSelection) -> void can[Memory.Allocate, Abort.Panic]:
             while growth.next < growth.members.count |tables, growth|:
                 growth.next <- growth.next + 1
                 handed(rules, tables, growth, chosen, growth.members[growth.next - 1])
 
         # What is there without any rule that needs a type.
-        def seeded(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: Selection, list: i64) -> void can[Memory.Allocate, Abort.Panic]:
+        def seeded(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: RuleSelection, list: i64) -> void can[Memory.Allocate, Abort.Panic]:
             for place in 0..<WordTables::entry(&tables.lists, list).len |tables, growth|:
                 arrives(tables, growth, WordTables::entry(&tables.lists, list)[place], 0)
             for rule in rules.index.unconditional |tables, growth|:
@@ -110,14 +110,14 @@ module Closures:
                 arrives(tables, growth, term, 0) if taken(rules, chosen, term) and covers(rules, tables, chosen, term)
 
         # Whether a chosen rule needs the type.
-        def taken(rules: RuleTable&, chosen: Selection, term: i64) -> bool can[Abort.Panic]:
+        def taken(rules: RuleTable&, chosen: RuleSelection, term: i64) -> bool can[Abort.Panic]:
             while cell >= 0 |cell: i64 = Chains::start(&rules.index.consumers, term)| -> false:
                 return true if Rules::allows(chosen, rules.index.consumers.items[cell])
                 cell <- rules.index.consumers.next[cell]
 
         # The bindings of the rule's variables, a row of them each, that fit its inputs to types of the closure; or
         # null where they are too many to list or an input may be anything.
-        def fitting(rules: RuleTable&, tables: mutable SearchTables&, growth: Growth&, chosen: Selection, rule: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
+        def fitting(rules: RuleTable&, tables: mutable SearchTables&, growth: Growth&, chosen: RuleSelection, rule: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
             width: usize = Rows::size(&rules.variables, rule).usize()
             for term in Rows::row(&rules.inputs, rule) |tables, rows: darray[i64] = [-1 for _ in 0..<width]| -> rows:
                 if TypeTerms::is_variable(&tables.types, term) or tables.types.elements[term] >= 0:
@@ -129,7 +129,7 @@ module Closures:
                     rows <- extended(&tables.types, growth.members[:], term, rows[:], width)
                     return null if rows.count > MostBindings * width
 
-        def generically_met(rules: RuleTable&, tables: mutable SearchTables&, chosen: Selection, rule: i64, term: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+        def generically_met(rules: RuleTable&, tables: mutable SearchTables&, chosen: RuleSelection, rule: i64, term: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             mark: BindingMark = Unification::marked(&tables.bindings)
             Unification::undone(&tables.bindings, mark, made_generically(rules, tables, chosen, Pattern{term: term, base: Unification::fresh(&tables.bindings, Rows::size(&rules.variables, rule))}))
 
@@ -143,7 +143,7 @@ module Closures:
 
         # Adds what a rule whose output is a bare variable may make of the closure so far (Theorem 12.19). False where
         # that may be any type.
-        def opened(rules: RuleTable&, tables: mutable SearchTables&, growth: Growth&, chosen: Selection, rule: i64, found: mutable darray[i64]&) -> bool can[Memory.Allocate, Abort.Panic]:
+        def opened(rules: RuleTable&, tables: mutable SearchTables&, growth: Growth&, chosen: RuleSelection, rule: i64, found: mutable darray[i64]&) -> bool can[Memory.Allocate, Abort.Panic]:
             output: i64 = rules.outputs[rule]
             return true if any term in Rows::row(&rules.inputs, rule) where term == output
             rows: darray[i64] = get fitting(rules, tables, growth, chosen, rule) else return false
@@ -160,7 +160,7 @@ module Closures:
                     return false if not slot_opened(rules, tables, growth, chosen, slot, rows[row * width:(row + 1) * width], found)
 
         # The same for one slot: what can be made of its inputs, unless that has nothing new.
-        def slot_opened(rules: RuleTable&, tables: mutable SearchTables&, growth: Growth&, chosen: Selection, slot: i64, binding: view[i64], found: mutable darray[i64]&) -> bool can[Memory.Allocate, Abort.Panic]:
+        def slot_opened(rules: RuleTable&, tables: mutable SearchTables&, growth: Growth&, chosen: RuleSelection, slot: i64, binding: view[i64], found: mutable darray[i64]&) -> bool can[Memory.Allocate, Abort.Panic]:
             inner: i64 = |tables|
                 inputs: darray[i64] = [TypeTerms::substituted(&tables.types, term, binding) for term in Rows::row(&rules.slots.inputs, slot)]
                 return false if any term in inputs where not TypeTerms::ground(&tables.types, term)
@@ -171,7 +171,7 @@ module Closures:
 
         # Lets the rules whose output is a bare variable add to the closure until they add nothing. True where one may
         # make any type.
-        def opens(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: Selection) -> bool can[Memory.Allocate, Abort.Panic]:
+        def opens(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: RuleSelection) -> bool can[Memory.Allocate, Abort.Panic]:
             while has_open(rules, chosen) |tables, growth| -> false:
                 region found_scope:
                     found: mutable darray[i64] = []
@@ -183,7 +183,7 @@ module Closures:
                 grows(rules, tables, growth, chosen)
 
         # Completes a closure that has nothing yet, stores it and gives its number.
-        def completed(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: Selection, list: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+        def completed(rules: RuleTable&, tables: mutable SearchTables&, growth: mutable Growth&, chosen: RuleSelection, list: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             seeded(rules, tables, growth, chosen, list)
             grows(rules, tables, growth, chosen)
             tables.closures.facts[growth.number] <- |tables, growth|
@@ -194,7 +194,7 @@ module Closures:
             growth.number
 
         # The type and all that the rules which make it take, and those that make these.
-        def origins(rules: RuleTable&, chosen: Selection, goal: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def origins(rules: RuleTable&, chosen: RuleSelection, goal: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             while next < found.count |found: darray[i64] = [goal], next: usize = 0, met: NumberMap = NumberMaps::empty()| -> ascending(found[:]):
                 while cell >= 0 |found, met, cell: i64 = Chains::start(&rules.index.producers, found[next])|:
                     for term in Rows::row(&rules.inputs, rules.index.producers.items[cell]) |found, met|:
@@ -205,7 +205,7 @@ module Closures:
                 next <- next + 1
 
         # Adds a row to `sources` with the types this one can come from (THEORY §12), or gives -1 where that is every type.
-        def sourced(rules: RuleTable&, tables: mutable SearchTables&, chosen: Selection, goal: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+        def sourced(rules: RuleTable&, tables: mutable SearchTables&, chosen: RuleSelection, goal: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             return -1 if:
                 tables.types.elements[goal] >= 0
                 within(tables, reached(rules, tables, chosen, WordTables::intern(&tables.lists, rules.outputs[0:0])), goal)
@@ -219,11 +219,11 @@ module Closures:
             SearchTables{types: TypeTerms::empty(), lists: WordTables::empty(), selections: SelectionTable{keys: WordTables::empty(), covered: NumberMaps::empty(), source_rows: NumberMaps::empty(), sources: Rows::empty()}, closures: ClosureTable{keys: WordTables::empty(), facts: [], members: [], fired: [], levels: NumberMaps::empty()}, bindings: Unification::empty()}
 
         # `excluded` rules past the limit make no difference, so they do not count.
-        def selected(tables: mutable SearchTables&, limit: i64, apart: i64, excluded: view[i64]) -> Selection can[Memory.Allocate, Abort.Panic]:
+        def selected(tables: mutable SearchTables&, limit: i64, apart: i64, excluded: view[i64]) -> RuleSelection can[Memory.Allocate, Abort.Panic]:
             words: darray[i64] =
                 for rule in ascending(excluded) |words: darray[i64] = [limit, apart]| -> words:
                     words.push(rule) if rule < limit
-            Selection{number: WordTables::intern(&tables.selections.keys, words[:]), limit: limit, apart: apart, excluded: excluded}
+            RuleSelection{number: WordTables::intern(&tables.selections.keys, words[:]), limit: limit, apart: apart, excluded: excluded}
 
         def ascending(values: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             sorted: mutable darray[i64] = values.clone()
@@ -231,19 +231,19 @@ module Closures:
             sorted
 
         # Whether a chosen rule whose output is a bare variable is there.
-        def has_open(rules: RuleTable&, chosen: Selection) -> bool can[Abort.Panic]:
+        def has_open(rules: RuleTable&, chosen: RuleSelection) -> bool can[Abort.Panic]:
             any rule in rules.index.open where Rules::allows(chosen, rule)
 
         # Whether a chosen rule, other than one whose output is a bare variable, has variables in its output and an
         # instance that makes the type.
-        def covers(rules: RuleTable&, tables: mutable SearchTables&, chosen: Selection, term: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+        def covers(rules: RuleTable&, tables: mutable SearchTables&, chosen: RuleSelection, term: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             return false if Chains::start(&rules.index.generic, tables.types.root_of[term]) < 0
             if not NumberMaps::holds(&tables.selections.covered, pair(chosen.number, term)):
                 NumberMaps::put(&tables.selections.covered, pair(chosen.number, term), 1 if made_generically(rules, tables, chosen, Pattern{term: term, base: 0}) else 0)
             NumberMaps::found(&tables.selections.covered, pair(chosen.number, term), 0) == 1
 
         # Whether an instance of the pattern is what a chosen rule, one with a constructor and variables in its output, makes.
-        def made_generically(rules: RuleTable&, tables: mutable SearchTables&, chosen: Selection, pattern: Pattern) -> bool can[Memory.Allocate, Abort.Panic]:
+        def made_generically(rules: RuleTable&, tables: mutable SearchTables&, chosen: RuleSelection, pattern: Pattern) -> bool can[Memory.Allocate, Abort.Panic]:
             while cell >= 0 |tables, cell: i64 = Chains::start(&rules.index.generic, tables.types.root_of[pattern.term])| -> false:
                 rule: i64 = rules.index.generic.items[cell]
                 cell <- rules.index.generic.next[cell]
@@ -257,7 +257,7 @@ module Closures:
             Unification::undone(&tables.bindings, mark, Unification::unified(&tables.types, &tables.bindings, pattern, own))
 
         # The number of the closure of a list of types.
-        def reached(rules: RuleTable&, tables: mutable SearchTables&, chosen: Selection, list: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+        def reached(rules: RuleTable&, tables: mutable SearchTables&, chosen: RuleSelection, list: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             key: i64[2] = [chosen.number, list]
             known: i64 = WordTables::find(&tables.closures.keys, key[:])
             if known >= 0:
@@ -289,7 +289,7 @@ module Closures:
             tables.closures.fired[tables.closures.facts[closure].fired:tables.closures.facts[closure].fired_stop]
 
         # Whether the type can come from `source` alone.
-        def comes_from(rules: RuleTable&, tables: mutable SearchTables&, chosen: Selection, goal: i64, source: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+        def comes_from(rules: RuleTable&, tables: mutable SearchTables&, chosen: RuleSelection, goal: i64, source: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             if not NumberMaps::holds(&tables.selections.source_rows, pair(chosen.number, goal)):
                 NumberMaps::put(&tables.selections.source_rows, pair(chosen.number, goal), sourced(rules, tables, chosen, goal))
             row: i64 = NumberMaps::found(&tables.selections.source_rows, pair(chosen.number, goal), -1)

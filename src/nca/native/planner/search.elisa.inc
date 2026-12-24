@@ -81,7 +81,7 @@ module Planner:
             words <- words.extend(values)
             WordTables::intern(&search.plans.nodes, words[:])
 
-        def searched(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def searched(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             _ = |search|
                 direct: i64 = given(search, goal)
                 return direct if direct >= 0
@@ -100,7 +100,7 @@ module Planner:
             RuleCursor{exact: Chains::start(&rules.index.producers, term), generic: Chains::start(&rules.index.generic, types.root_of[term]), open: 0}
 
         # The first chosen rule from the cursor on, in installation order, which goes past it; or -1.
-        def next_rule(rules: RuleTable&, chosen: Selection, at: mutable RuleCursor&) -> i64 can[Abort.Panic]:
+        def next_rule(rules: RuleTable&, chosen: RuleSelection, at: mutable RuleCursor&) -> i64 can[Abort.Panic]:
             while true |at| -> -1:
                 rule: i64 = min(chained(&rules.index.producers, at.exact, chosen.limit), min(chained(&rules.index.generic, at.generic, chosen.limit), rules.index.open[at.open] if at.open < rules.index.open.count else chosen.limit))
                 break if rule >= chosen.limit
@@ -114,7 +114,7 @@ module Planner:
             chain.items[cell] if cell >= 0 else otherwise
 
         # The first rule that can make the goal.
-        def by_rules(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, closure: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def by_rules(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, closure: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             at: mutable RuleCursor = cursor(rules, &search.tables.types, goal.term)
             while rule >= 0 |search, at, rule: i64 = next_rule(rules, chosen, &at)| -> -1:
                 _ = |search|
@@ -122,7 +122,7 @@ module Planner:
                     return found if found >= 0
                 rule <- next_rule(rules, chosen, &at)
 
-        def by_rule(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, closure: i64, rule: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def by_rule(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, closure: i64, rule: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             values: mutable darray[i64] = [-1 for _ in 0..<Rows::size(&rules.variables, rule)]
             return -1 if not TypeTerms::matches(&search.tables.types, rules.outputs[rule], goal.term, values[:])
             inputs: darray[i64] = substituted_row(search, &rules.inputs, rule, values[:])
@@ -131,13 +131,13 @@ module Planner:
             try instance(rules, search, chosen, goal, rule, inputs[:], values[:])
 
         # A rule at types that are all known, its arguments and slots planned; or -1.
-        def instance(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, rule: i64, inputs: view[i64], values: view[i64]) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def instance(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, rule: i64, inputs: view[i64], values: view[i64]) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             arguments: darray[i64] = get (try argument_plans(rules, search, chosen, goal, inputs)) else return -1
             slots: darray[i64] = get (try slot_plans(rules, search, chosen, rule, values, goal.depth)) else return -1
             applied(search, rule, arguments[:], slots[:], values)
 
         # Whether every input may be derivable, and early enough where the closure tells how early (THEORY §12).
-        def promising(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, closure: i64, rule: i64, inputs: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
+        def promising(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, closure: i64, rule: i64, inputs: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
             return true if Closures::is_total(&search.tables, closure)
             generic: bool = Rules::generic(rules, &search.tables.types, rule)
             return false if generic and TypeTerms::is_variable(&search.tables.types, rules.outputs[rule]) and search.tables.types.elements[goal.term] < 0 and not hopeful(rules, search, chosen, closure, goal.term)
@@ -147,7 +147,7 @@ module Planner:
                 level: i64 = Closures::level(&search.tables, closure, term)
                 return false if level > latest or (level < 0 and not (generic and Closures::covers(rules, &search.tables, chosen, term)))
 
-        def hopeful(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, closure: i64, term: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+        def hopeful(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, closure: i64, term: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             Closures::within(&search.tables, closure, term) or Closures::covers(rules, &search.tables, chosen, term)
 
         def substituted_row(search: mutable RouteSearch&, rows: NumberRows&, row: i64, values: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
@@ -155,7 +155,7 @@ module Planner:
                 terms <- terms.push(TypeTerms::substituted(&search.tables.types, term, values))
 
         # A plan for each slot of a rule from the slot's own inputs, or null.
-        def slot_plans(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, rule: i64, values: view[i64], depth: i64) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def slot_plans(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, rule: i64, values: view[i64], depth: i64) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             first, stop = Rules::slots_of(rules, rule)
             for slot in first..<stop |search, found: darray[i64] = []| -> found:
                 plan: i64 = try planned(rules, search, chosen, slot_goal(rules, search, slot, values, depth - 1))
@@ -172,7 +172,7 @@ module Planner:
                     found.push(place.i64())
 
         # A plan for each input that together use all they must, or null.
-        def argument_plans(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, inputs: view[i64]) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def argument_plans(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, inputs: view[i64]) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             positions: darray[i64] = positions_to_use(search, goal, inputs)
             walk: mutable AssignmentWalk = Sharing::begun(positions.count, inputs.len.i64())
             while Sharing::advances(&walk) |search, walk| -> null:
@@ -180,7 +180,7 @@ module Planner:
                 return found if found != null
 
         # A plan for each input that uses what the assignment gives it, or null.
-        def shared_plans(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, inputs: view[i64], positions: view[i64], walk: AssignmentWalk&) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def shared_plans(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, inputs: view[i64], positions: view[i64], walk: AssignmentWalk&) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             for argument, term in inputs.enumerate() |search, found: darray[i64] = []| -> found:
                 found.push(try planned(rules, search, chosen, Goal{list: goal.list, term: term, depth: goal.depth - 1, required: shared(search, positions, walk, argument.i64())}))
                 return null if found[argument] < 0
@@ -189,12 +189,12 @@ module Planner:
         def shared(search: mutable RouteSearch&, positions: view[i64], walk: AssignmentWalk&, argument: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             WordTables::intern(&search.tables.lists, Sharing::share(walk, positions, argument)[:]) if positions.len > 0 else NoPositions
 
-        def map_sources(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, list: i64) -> MapSources can[Memory.Allocate, Abort.Panic]:
+        def map_sources(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, list: i64) -> MapSources can[Memory.Allocate, Abort.Panic]:
             closure: i64 = Closures::reached(rules, &search.tables, chosen, list)
             MapSources{inside: Elements::inside(rules, &search.tables, &search.elements, chosen, closure), row: Elements::row(rules, &search.tables, &search.elements, chosen, closure, list)}
 
         # The first element whose sequence can be planned from what is given, and the goal's element from it.
-        def by_maps(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, sources: MapSources) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def by_maps(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, sources: MapSources) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             for place in 0..<Rows::size(&search.elements.listed, sources.row) |search|:
                 found: i64 = |search|
                     candidate: i64 = Rows::at(&search.elements.listed, sources.row, place)
@@ -207,7 +207,7 @@ module Planner:
                 found: i64 = try by_map(rules, search, chosen, goal, sources.inside, Rows::at(&search.elements.listed, others, place))
                 return found if found >= 0
 
-        def by_map(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal, inside: i64, candidate: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def by_map(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, inside: i64, candidate: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             body: i64 = |search|
                 return -1 if not Elements::possible(&search.tables, inside, candidate)
                 list: i64 = single(search, candidate)
@@ -229,13 +229,13 @@ module Planner:
             try counted(cost)
             cost.nested <- cost.nested + 1
 
-        def answered(search: mutable RouteSearch&, chosen: Selection, goal: Goal, plan: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+        def answered(search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal, plan: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             search.cost.nested <- search.cost.nested - 1
             WordTables::append(&search.plans.asked, key_of(chosen, goal)[:])
             search.plans.answers.push(plan)
             plan
 
-        def key_of(chosen: Selection, goal: Goal) -> i64[5]:
+        def key_of(chosen: RuleSelection, goal: Goal) -> i64[5]:
             [chosen.number, goal.list, goal.term, goal.depth, goal.required]
 
     public:
@@ -280,7 +280,7 @@ module Planner:
             applied(search, rule, arguments[:], slots, values)
 
         # The node of the first plan for the goal at its depth, or -1.
-        def planned(rules: RuleTable&, search: mutable RouteSearch&, chosen: Selection, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def planned(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             return -1 if goal.depth <= 0
             known: i64 = WordTables::find(&search.plans.asked, key_of(chosen, goal)[:])
             if known >= 0:

@@ -1,5 +1,7 @@
 @intrinsic("elisa.f64_from_bits")
 extern wire_f64_from_bits(bits: u64) -> f64
+@intrinsic("elisa.f64_to_bits")
+extern wire_f64_to_bits(value: f64) -> u64
 
 module Binary64:
     public:
@@ -10,3 +12,11 @@ module Binary64:
                 for byte, value in bytes.enumerate() |bits: mutable u64 = 0| -> bits:
                     bits <- bits | (value.u64() << (8 * byte).u64())
             wire_f64_from_bits(bits)
+
+        # Numbers end to end, eight bytes each, and back.
+        def encoded(numbers: view[f64]) -> darray[u8] can[Memory.Allocate]:
+            [(wire_f64_to_bits(number) >> (8 * byte)).u8() for number in numbers for byte in 0.u64()..<8]
+
+        def decoded(bytes: view[u8]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            requires bytes.len % 8 == 0
+            [little_endian(bytes[8 * place:8 * place + 8]) for place in 0..<bytes.len / 8]

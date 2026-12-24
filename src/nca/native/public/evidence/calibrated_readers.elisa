@@ -1,0 +1,90 @@
+"""
+Calibrated readings as experts of a `Kernel` (THEORY §33, §37). An expert that gives weights over classes is mostly surer of them
+than it is right. A reader takes these weights, reads them through a temperature that was fitted on labelled cases
+(`calibrations.elisa`), and is as sure of its answer as the likeliest class then is. Runs that go by how sure their experts are,
+as those of `refined_answers.elisa` do, so go by what was found on cases.
+
+    readers: mutable ReaderSet = CalibratedReaders::none()
+    name: ReaderName = ReaderName{identity: "example.calibrated", version: "1", weights: "example.weights", output: "example.chances"}
+    _ = try CalibratedReaders::install(&kernel, &readers, name, rung)
+    can OwnExperts with OfReaders(&readers):
+        answer: Kernels::Answer = try Kernels::run_with(&kernel, plan, given[:], Allowance{calls: 10})
+
+Where one temperature serves none of the parts of a mixture, `install_grouped` takes one for each group of cases, and the program
+says in a handler for `CaseGroups` which group a case belongs to. The reader then also takes the case itself, and has no answer
+where its group was never calibrated: nothing is known of such an answer, which is not to be mixed up with an unsure one.
+
+Weights and chances are numbers of eight bytes each, little-endian, one for each class.
+"""
+include "../kernel.elisa"
+include "../own_experts.elisa"
+include "../../abi/numeric_wire.elisa"
+include "./calibrations.elisa"
+
+struct ReaderName:
+    identity: sview
+    version: sview
+    # The types of the weights that it takes and of the chances that it gives.
+    weights: sview
+    output: sview
+    cost: f64 = 0.0
+
+effect CaseGroups:
+    # The group of a case for a reader, by its number from nought. One that no temperature was fitted for has no answer.
+    def group(reader: ExpertNumber, case: view[u8]) -> i64
+
+# The readers of a program by the numbers of their experts in its kernel.
+struct ReaderSet:
+    readers: mutable darray[InstalledReader]
+    places: mutable NumberMap
+
+struct InstalledReader:
+    rungs: GroupedRungs
+    # Whether it takes the case beside the weights.
+    grouped: bool
+
+# Answers for a program whose own experts are all readers. One that has others asks `CalibratedReaders::answered` first.
+handler static OfReaders(readers: ReaderSet&) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer can[CaseGroups]:
+        get CalibratedReaders::answered(readers, expert, inputs) else OwnAnswer.Failed
+
+# For readers that have one temperature for all cases.
+handler static OneGroup() for CaseGroups:
+    def group(reader: ExpertNumber, case: view[u8]) -> i64:
+        0
+
+module CalibratedReaders:
+    public:
+        def none() -> ReaderSet can[Memory.Allocate]:
+            ReaderSet{readers: [], places: NumberMaps::empty()}
+
+        # Adds a reader with one temperature to a scope, as an expert of the program's own that does nothing besides.
+        def install(kernel: mutable Kernel&, readers: mutable ReaderSet&, name: ReaderName, rung: RungState, scope: Kernels::ScopeNumber = Kernels::shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try (installed(kernel, readers, name, [name.weights], InstalledReader{rungs: GroupedRungs{rungs: [rung]}, grouped: false}, scope) can Global{Read,Write})
+
+        # Adds a reader with a temperature for each group, which takes the weights and then the case, a value of the type `case`.
+        def install_grouped(kernel: mutable Kernel&, readers: mutable ReaderSet&, name: ReaderName, case: sview, rungs: GroupedRungs, scope: Kernels::ScopeNumber = Kernels::shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try (installed(kernel, readers, name, [name.weights, case], InstalledReader{rungs: rungs, grouped: true}, scope) can Global{Read,Write})
+
+        # What the reader answers that is this expert, or null where none of them is.
+        def answered(readers: ReaderSet&, expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer? can[CaseGroups, Memory.Allocate, Abort.Panic]:
+            place: i64 = NumberMaps::found(&readers.places, expert.number, -1)
+            return null if place < 0
+            read(&readers.readers[place], expert, inputs)
+
+    private:
+        def installed(kernel: mutable Kernel&, readers: mutable ReaderSet&, name: ReaderName, inputs: darray[sview], reader: InstalledReader, scope: Kernels::ScopeNumber) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            own: Kernels::OwnExpert = Kernels::OwnExpert{identity: name.identity, version: name.version, inputs: inputs, output: name.output, cost: name.cost, effects: []}
+            expert: ExpertNumber = try (Kernels::install_own(kernel, own, scope) can Global{Read,Write})
+            NumberMaps::put(&readers.places, expert.number, readers.readers.count.i64())
+            readers.readers.push(reader)
+            expert
+
+        def read(reader: InstalledReader&, expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer can[CaseGroups, Memory.Allocate, Abort.Panic]:
+            return OwnAnswer.Failed if inputs.len != (2 if reader.grouped else 1) or inputs[0].len == 0 or inputs[0].len % 8 != 0
+            group: i64 = CaseGroups.group(expert, inputs[1]) if reader.grouped else 0
+            return OwnAnswer.Abstained if group < 0 or group >= reader.rungs.rungs.count.i64()
+            weights: darray[f64] = Binary64::decoded(inputs[0])
+            catch Calibrations::read(&reader.rungs.rungs[group], weights[:]):
+                reading: OwnAnswer.Value(Binary64::encoded(reading.chances[:]), 1.0 - (get reading.risk else return OwnAnswer.Abstained))
+                error _: OwnAnswer.Failed

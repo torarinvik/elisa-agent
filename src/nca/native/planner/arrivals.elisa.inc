@@ -22,7 +22,7 @@ module Arrivals:
             arrival.untold.push(term)
 
         # Tells the rules that need the new types. Those that have joined, the first `joined`, make their own at once.
-        def told(rules: RuleTable&, arrival: mutable Arrival&, chosen: Selection, joined: i64) -> void can[Memory.Allocate, Abort.Panic]:
+        def told(rules: RuleTable&, arrival: mutable Arrival&, chosen: RuleSelection, joined: i64) -> void can[Memory.Allocate, Abort.Panic]:
             while arrival.untold.count > 0 |arrival|:
                 term: i64 = arrival.untold.pop()
                 while cell >= 0 |arrival, cell: i64 = Chains::start(&rules.index.consumers, term)|:
@@ -49,7 +49,7 @@ module Arrivals:
 
     public:
         # The least number of rules with which the goal may be reached, or all the chosen run has.
-        def least_run(rules: RuleTable&, types: TypeTable&, chosen: Selection, given: view[i64], goal: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+        def least_run(rules: RuleTable&, types: TypeTable&, chosen: RuleSelection, given: view[i64], goal: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             return 0 if types.elements[goal] >= 0 or (any term in given where term == goal)
             arrival: mutable Arrival = Arrival{there: [false for _ in 0..<types.spans.count], met: [0 for _ in 0..<Rules::count(rules)], untold: []}
             _ = |arrival|

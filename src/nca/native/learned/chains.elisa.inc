@@ -8,9 +8,6 @@ include "./work.elisa.inc"
 include "../memory/keys.elisa.inc"
 include "../abi/numeric_wire.elisa"
 
-@intrinsic("elisa.f64_to_bits")
-extern chain_number_bits(value: f64) -> u64
-
 # What a chain has there, as far as its works tell.
 enum ChainShape:
     Given
@@ -106,10 +103,10 @@ module WorkChains:
 
         def numbers_in(bytes: view[u8]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
             requires bytes.len % NumberBytes == 0
-            [Binary64::little_endian(bytes[place * NumberBytes:(place + 1) * NumberBytes]) for place in 0..<bytes.len / NumberBytes]
+            Binary64::decoded(bytes)
 
         def bytes_of(numbers: view[f64]) -> darray[u8] can[Memory.Allocate]:
-            [(chain_number_bits(number) >> (8 * byte)).u8() for number in numbers for byte in 0.u64()..<8]
+            Binary64::encoded(numbers)
 
         # A row of works, or null where one of them cannot follow the one before it, its numbers are unsound, or a table names
         # a label that there is not. Labels are all different.

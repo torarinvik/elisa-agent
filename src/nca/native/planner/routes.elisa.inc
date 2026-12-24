@@ -36,7 +36,7 @@ struct FoundRoute:
 module RoutePlans:
     private:
         # Where a search for the least depth may start, or -1 where the goal is outside the closure.
-        def earliest(rules: RuleTable&, tables: mutable SearchTables&, chosen: Selection, goal: Goal) -> i64 can[Memory.Allocate, Abort.Panic]:
+        def earliest(rules: RuleTable&, tables: mutable SearchTables&, chosen: RuleSelection, goal: Goal) -> i64 can[Memory.Allocate, Abort.Panic]:
             level: i64 = |tables|
                 closure: i64 = Closures::reached(rules, tables, chosen, goal.list)
                 return 1 if tables.types.elements[goal.term] >= 0 or Closures::is_total(tables, closure) or Closures::covers(rules, tables, chosen, goal.term)
@@ -54,7 +54,7 @@ module RoutePlans:
         def nothing_kept() -> KeptRoutes can[Memory.Allocate]:
             KeptRoutes{asked: WordTables::empty(), runs: NumberMaps::empty(), plans: NumberMaps::empty()}
 
-        def excluded_run(state: mutable PlannerState&, excluded: view[i64], run: i64) -> Selection can[Memory.Allocate, Abort.Panic]:
+        def excluded_run(state: mutable PlannerState&, excluded: view[i64], run: i64) -> RuleSelection can[Memory.Allocate, Abort.Panic]:
             Closures::selected(&state.search.tables, run, run, excluded)
 
         # The rules a route of the first `run` rules uses, as the shortest run that has them; or -1 where there is none.
@@ -67,7 +67,7 @@ module RoutePlans:
         # one shorter, then two, then four. A run tried in vain leaves the rest to be halved.
         def shortest_run(state: mutable PlannerState&, excluded: view[i64], goal: Goal, used: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             least: i64 = |state|
-                chosen: Selection = excluded_run(state, excluded, Rules::count(&state.rules))
+                chosen: RuleSelection = excluded_run(state, excluded, Rules::count(&state.rules))
                 Arrivals::least_run(&state.rules, &state.search.tables.types, chosen, WordTables::entry(&state.search.tables.lists, goal.list), goal.term)
             return least if least >= Rules::count(&state.rules) or (try used_within(state, excluded, goal, least)) >= 0
             while low < high |state, low: i64 = least + 1, high: i64 = Rules::count(&state.rules), next: i64 = used, stride: i64 = 1| -> high:
@@ -221,7 +221,7 @@ module RoutePlans:
             state.search.open.seen.resize(0)
 
         # The first plan at the least depth, or -1.
-        def shallow(state: mutable PlannerState&, chosen: Selection, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def shallow(state: mutable PlannerState&, chosen: RuleSelection, goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             start: i64 = earliest(&state.rules, &state.search.tables, chosen, goal)
             return -1 if start < 0
             for depth in start..<goal.depth + 1 |state| -> -1:

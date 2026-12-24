@@ -66,7 +66,7 @@ struct RuleTable:
 
 # The rules a search may use: the first `limit` without `excluded` and without those from `apart` on other than the
 # last. Equal choices have equal numbers.
-struct Selection:
+struct RuleSelection:
     number: i64
     limit: i64
     apart: i64
@@ -211,7 +211,7 @@ module Rules:
                     text <- arrowed(text.push(OpenSlot), slot.inputs, slot.output).extend([CloseSlot, Space])
             arrowed(slots, contract.inputs, contract.output)
 
-        def allows(chosen: Selection, rule: i64) -> bool can[Abort.Panic]:
+        def allows(chosen: RuleSelection, rule: i64) -> bool can[Abort.Panic]:
             rule < chosen.limit and (rule < chosen.apart or rule == chosen.limit - 1) and not (any other in chosen.excluded where other == rule)
 
         def generic(rules: RuleTable&, types: TypeTable&, rule: i64) -> bool can[Abort.Panic]:

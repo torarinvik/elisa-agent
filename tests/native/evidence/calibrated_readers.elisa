@@ -1,0 +1,124 @@
+"""
+A program without Python that puts calibrated readings into a kernel, and goes on with its answers only where cases bear out how
+sure they are. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/calibrated_readers.elisa"
+include "../../../src/nca/native/public/evidence/refined_answers.elisa"
+
+# A case is one byte: its remainder by three is the class that the expert names, always with 0.98, and its half tells its group.
+# It is right seven times in ten in group 0, always in group 1, and nobody knows how often in group 2.
+struct Cases:
+    weights: darray[f64]
+    labels: darray[i64]
+    groups: darray[i64]
+
+def weights_of(case: u8) -> darray[f64] can[Memory.Allocate]:
+    [0.98 if class == case % 3 else 0.01 for class in 0.u8()..<3]
+
+def group_of(case: u8) -> i64:
+    case.i64() / 64
+
+def cases() -> Cases can[Memory.Allocate, Abort.Panic]:
+    for place in 0..<240 |weights: mutable darray[f64] = [], labels: mutable darray[i64] = [], groups: mutable darray[i64] = []| -> Cases{weights: weights, labels: labels, groups: groups}:
+        case: u8 = (place % 30 + 64 * (place / 30 % 2)).u8()
+        weights.extend(weights_of(case)[:])
+        groups.push(group_of(case))
+        labels.push((case % 3).i64() if group_of(case) == 1 or place % 10 < 7 else ((case + 1) % 3).i64())
+
+handler static OwnWeights(weigher: ExpertNumber, readers: ReaderSet&) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer can[CaseGroups]:
+        if expert.number == weigher.number:
+            OwnAnswer.Value(Binary64::encoded(weights_of(inputs[0][0])[:]), 1.0)
+        else:
+            get CalibratedReaders::answered(readers, expert, inputs) else OwnAnswer.Failed
+
+handler static ByCase() for CaseGroups:
+    def group(reader: ExpertNumber, case: view[u8]) -> i64:
+        group_of(case[0])
+
+handler static NoMore() for ExpertRefinement:
+    def refine(expert: ExpertNumber, inputs: view[view[u8]]) -> bool:
+        false
+
+struct Trial:
+    kernel: Kernel
+    weigher: ExpertNumber
+    readers: ReaderSet
+    plan: Kernels::PlanNumber
+
+def opened(grouped: bool) -> Trial error[KernelError, RungError, EvidenceError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    held: Cases = cases()
+    labelled: LabelledWeights = LabelledWeights{weights: held.weights[:], width: 3, labels: held.labels[:]}
+    name: ReaderName = ReaderName{identity: "example.calibrated", version: "1", weights: "example.weights", output: "example.chances"}
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    readers: mutable ReaderSet = CalibratedReaders::none()
+    weigher: ExpertNumber = try (Kernels::install_own(&kernel, Kernels::OwnExpert{identity: "example.weigher", version: "1", inputs: ["example.case"], output: "example.weights", effects: []}) can Global{Read,Write})
+    _ = |kernel, readers|
+        if grouped:
+            rungs: GroupedRungs = try GroupedCalibrations::fitted(labelled, held.groups[:], 3)
+            _ = try (CalibratedReaders::install_grouped(&kernel, &readers, name, "example.case", rungs) can Global{Read,Write})
+        else:
+            rung: RungState = try Calibrations::fitted(labelled)
+            _ = try (CalibratedReaders::install(&kernel, &readers, name, rung) can Global{Read,Write})
+    plan: Kernels::PlanNumber = |kernel|
+        inputs: sview[1] = ["example.case"]
+        nothing: i64[1] = [0]
+        get (try (Kernels::plan(&kernel, Kernels::Goal{inputs: inputs[:], output: "example.chances", required: nothing[0:0]}) can Global{Read,Write})) else raise KernelError.Unreachable("example.chances")
+    Trial{kernel: move kernel, weigher: weigher, readers: readers, plan: plan}
+
+# How sure the kernel is of its answer to a case, or -1 where it has none, whose chances add up to one.
+def sureness(trial: Trial&, case: u8) -> f64 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [case]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.case", bytes: bytes[:]}]
+    can CaseGroups with ByCase():
+        can OwnExperts with OwnWeights(trial.weigher, &trial.readers):
+            match (Kernels::attempt_with(&trial.kernel, trial.plan, given[:], Allowance{calls: 5}) can Global{Read,Write}):
+                Kernels::Attempt.Answered(answer):
+                    chances: darray[f64] = Binary64::decoded(answer.bytes[:])
+                    whole: f64 = (sum + chance for chance in chances with sum: f64 = 0.0)
+                    return answer.confidence if fabs(whole - 1.0) < 1.0e-12 and chances[(case % 3).usize()] == max(chances[0], max(chances[1], chances[2])) else -2.0
+                Kernels::Attempt.Stopped(KernelError.Abstained(_), _, _): return -1.0
+                Kernels::Attempt.Stopped(reason, _, _): raise reason
+
+def answered(trial: Trial&, history: mutable RunHistory&, given: view[MessageNumber], limit: f64) -> RefinedAnswer error[EvidenceError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    nobody: ExpertNumber[1] = [trial.weigher]
+    can CaseGroups with ByCase():
+        can OwnExperts with OwnWeights(trial.weigher, &trial.readers):
+            can ExpertRefinement with NoMore():
+                return try (RefinedAnswers::within_with(&trial.kernel, history, trial.plan, given, Allowance{calls: 5}, RefinementTerms{limit: limit, runs: 2, exact: nobody[0:0]}) can Global{Read,Write})
+
+# Whether runs within this risk accept the case.
+def accepted(trial: Trial&, case: u8, limit: f64) -> bool error[EvidenceError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    history: mutable RunHistory = RunHistories::opened()
+    answer: RefinedAnswer = |history|
+        bytes: u8[1] = [case]
+        given: MessageNumber[1] = [RunHistories::add(&history, "example.case", bytes[:]) can Global{Read,Write}]
+        try (answered(trial, &history, given[:], limit) can Global{Read,Write})
+    match answer:
+        RefinedAnswer.Within(_, _, _): true
+        _: false
+
+def between(value: f64, low: f64, high: f64) -> bool:
+    value > low and value < high
+
+def checks() -> i32 error[KernelError, RungError, EvidenceError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    whole: Trial = try (opened(false) can Global{Read,Write})
+    parts: Trial = try (opened(true) can Global{Read,Write})
+    # One temperature for all cases lies between what is right for the two groups.
+    if not between(try (sureness(&whole, 5) can Global{Read,Write}), 0.8, 0.9) or (try (sureness(&whole, 5) can Global{Read,Write})) != (try (sureness(&whole, 69) can Global{Read,Write})):
+        1
+    elif not between(try (sureness(&parts, 5) can Global{Read,Write}), 0.65, 0.75) or (try (sureness(&parts, 69) can Global{Read,Write})) < 0.99:
+        2
+    elif (try (sureness(&parts, 133) can Global{Read,Write})) != -1.0:
+        3
+    elif (try (accepted(&parts, 5, 0.05) can Global{Read,Write})) or not (try (accepted(&parts, 69, 0.05) can Global{Read,Write})) or (try (accepted(&parts, 133, 1.0) can Global{Read,Write})):
+        4
+    else:
+        0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (checks() can Global{Read,Write}):
+        failed: failed
+        error _: 100
