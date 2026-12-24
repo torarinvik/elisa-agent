@@ -1,0 +1,160 @@
+"""
+A program without Python that calibrates an expert that is too sure of itself, by groups of inputs too, and attests how. It exits
+with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/calibrations.elisa"
+include "../../../src/nca/native/public/evidence/attestations.elisa"
+
+struct Cases:
+    weights: darray[f64]
+    labels: darray[i64]
+    groups: darray[i64]
+
+def next_random(state: u64) -> u64:
+    (state * 1103515245 + 12345) % 2147483648
+
+# An expert that gives its first choice 0.98 and is right seven times in ten in group 0, and in group 1 always.
+def cases(count: i64) -> Cases can[Memory.Allocate, Abort.Panic]:
+    for case in 0..<count |weights: mutable darray[f64] = [], labels: mutable darray[i64] = [], groups: mutable darray[i64] = [], state: u64 = 7| -> Cases{weights: weights, labels: labels, groups: groups}:
+        state <- next_random(state)
+        groups.push(case / 3 % 2)
+        _ = |weights, labels|
+            chosen: i64 = case % 3
+            for class in 0..<3 |weights|:
+                weights.push(0.98 if class == chosen else 0.01)
+            labels.push((chosen + 1) % 3 if case / 3 % 2 == 0 and state / 65536 % 10 >= 7 else chosen)
+
+def labelled(held: Cases&) -> LabelledWeights:
+    LabelledWeights{weights: held.weights[:], width: 3, labels: held.labels[:]}
+
+def risk_of(reading: CalibratedReading) -> f64:
+    get reading.risk else -1.0
+
+def sure() -> darray[f64] can[Memory.Allocate]:
+    [0.01, 0.98, 0.01]
+
+def between(value: f64, low: f64, high: f64) -> bool:
+    value > low and value < high
+
+# Read as it speaks it reports 0.02 and is wrong far more often. Calibrated it reports what half of the cases bear out.
+def recalibrates(held: Cases&) -> bool error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    plain: RungState = Rungs::empty()
+    again: Recalibration = try Calibrations::recalibrated(labelled(held))
+    before: CalibratedReading = try Calibrations::read(&plain, sure()[:])
+    after: CalibratedReading = try Calibrations::read(&again.rung, sure()[:])
+    before.risk == null and before.class == 1 and fabs(before.chances[1] - 0.98) < 1.0e-12 and (try Calibrations::audited(&plain, labelled(held))) == null and between(risk_of(after), 0.1, 0.2) and after.class == 1 and fabs(1.0 - after.chances[1] - risk_of(after)) < 1.0e-12 and not RiskAudits::refutes(again.audit, 0.01)
+
+# One temperature serves neither group: it is too sure of the one and too modest about the other.
+def one_for_all_fails(held: Cases&) -> bool error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    audit: RiskAudit =
+        rung: RungState = try Calibrations::fitted(labelled(held))
+        first: Cases = only(held, 0)
+        get (try Calibrations::audited(&rung, labelled(&first))) else return false
+    RiskAudits::refutes(audit, 1.0e-6)
+
+def only(held: Cases&, group: i64) -> Cases can[Memory.Allocate, Abort.Panic]:
+    for row, label in held.labels.enumerate() |weights: mutable darray[f64] = [], labels: mutable darray[i64] = [], groups: mutable darray[i64] = []| -> Cases{weights: weights, labels: labels, groups: groups}:
+        if held.groups[row] == group:
+            weights.extend(held.weights[row * 3:row * 3 + 3])
+            labels.push(label)
+            groups.push(group)
+
+# Each group has its own, and a third without cases claims nothing.
+def groups_apart(held: Cases&) -> bool error[RungError, EvidenceError, SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+    found: GroupedRecalibration = try GroupedCalibrations::recalibrated(labelled(held), held.groups[:], 3, 0.01)
+    image: darray[u8] = try GroupedCalibrations::saved(&found.rungs)
+    opened: GroupedRungs = try GroupedCalibrations::opened(image[:])
+    found.audits.count == 2 and found.audits[0].holds and found.audits[1].holds and (try reads_apart(&found.rungs)) and (try reads_apart(&opened)) and damage_shows(image)
+
+def reads_apart(grouped: GroupedRungs&) -> bool error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    between(risk_of(try GroupedCalibrations::read(grouped, 0, sure()[:])), 0.2, 0.4) and between(risk_of(try GroupedCalibrations::read(grouped, 1, sure()[:])), 0.0, 0.01) and (try GroupedCalibrations::read(grouped, 2, sure()[:])).risk == null
+
+def damage_shows(image: darray[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    for place in 0..<image.count |right: bool = true| -> right:
+        changed: mutable darray[u8] = image.clone()
+        changed[place] <- changed[place] ^ 1
+        right <- right and is_damaged(changed[:]) and is_damaged(image[0:place])
+
+def is_damaged(image: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch GroupedCalibrations::opened(image):
+        _: false
+        error _: true
+
+# Half of the cases of a group say nothing of the others: right at first and then wrong. The audit refutes the group's rung.
+def refutes_a_change() -> bool error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    found: GroupedRecalibration =
+        changed: Cases =
+            for case in 0..<200 |weights: mutable darray[f64] = [], labels: mutable darray[i64] = [], groups: mutable darray[i64] = []| -> Cases{weights: weights, labels: labels, groups: groups}:
+                weights.extend(sure()[:])
+                labels.push(1 if case < 100 else 2)
+                groups.push(0)
+        try GroupedCalibrations::recalibrated(labelled(&changed), changed.groups[:], 1, 0.01)
+    not found.audits[0].holds and (try GroupedCalibrations::read(&found.rungs, 0, sure()[:])).risk == null
+
+# A calibration that is kept with the expert's object, and what a program makes of it that trusts its issuer.
+def attests(held: Cases&) -> bool error[RungError, EvidenceError, PackageStoreError, CanonicalValueError, AttestationError] can[Memory.Allocate, Abort.Panic]:
+    store: mutable PackageStore = PackageStores::empty()
+    expert: darray[u8] = try expert_in(&store)
+    names: sview[2] = ["first", "second"]
+    same: bool = |store|
+        rung: RungState = try Calibrations::fitted(labelled(held))
+        _ = |store|
+            try put(&store, Attestations::named(try Attestations::calibration(expert[:].sview(), &rung), "first"))
+            plain: RungState = try Calibrations::fitted(labelled(&(only(held, 1))))
+            try put(&store, Attestations::named(try Attestations::calibration(expert[:].sview(), &plain), "second"))
+        known: RungState = get (try Attestations::calibrated(&store, expert[:].sview(), TrustedIssuers.Named(names[0:1]))) else return false
+        risk_of(try Calibrations::read(&known, sure()[:])) == risk_of(try Calibrations::read(&rung, sure()[:]))
+    same and (try Attestations::calibrated(&store, "sha256:none", TrustedIssuers.Named(names[:]))) == null and disagrees(&store, expert[:].sview(), TrustedIssuers.Named(names[:]))
+
+def disagrees(store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch Attestations::calibrated(store, identity, trusted):
+        _: false
+        error reason: reason == AttestationError.Disagree
+
+def put(store: mutable PackageStore&, claim: ClaimObject) -> void error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+    _ = try PackageStores::put(store, PackageObject.Claim(claim))
+
+def expert_in(store: mutable PackageStore&) -> darray[u8] error[PackageStoreError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    manifest: ObjectManifest =
+        signature: ManifestContract = ManifestContract{inputs: ["example.question"], output: "example.classes", slots: []}
+        costs: ObjectCosts = ObjectCosts{cost: ObjectNumber.Real(1.0), calls: [], expected: null}
+        ObjectManifest{identity: "example.reader", version: "1", contract: ObjectContract{signature: signature, relevant: []}, costs: costs, effects: [], witness: null}
+    arguments: darray[CanonicalField] = []
+    PackageStores::reference(store, try PackageStores::put(store, PackageObject.Expert(ExpertObject{manifest: manifest, entry: "example:expert", arguments: try CanonicalValues::object(arguments[:]), weights: null, size: 0, dependencies: [], accounts_inside: false})))
+
+def refuses(weights: darray[f64], labels: darray[i64], groups: darray[i64], level: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch GroupedCalibrations::recalibrated(LabelledWeights{weights: weights[:], width: 2, labels: labels[:]}, groups[:], 1, level):
+        _: false
+        error _: true
+
+def reads_nothing() -> bool can[Memory.Allocate, Abort.Panic]:
+    none: darray[f64] = []
+    plain: RungState = Rungs::empty()
+    catch Calibrations::read(&plain, none[:]):
+        _: false
+        error _: true
+
+def refuses_all() -> bool can[Memory.Allocate, Abort.Panic]:
+    reads_nothing() and refuses([0.5, 0.5], [0, 1], [0, 0], 0.1) and refuses([0.5, 0.5, 0.5, 0.5], [0, 1], [0, 1], 0.1) and refuses([0.5, 0.5, 0.5, 0.5], [0, 1], [0, 0], 0.0) and refuses([0.5, -0.5, 0.5, 0.5], [0, 1], [0, 0], 0.1) and refuses([0.5, 0.5, 0.5, 0.5], [2, 1], [0, 0], 0.1)
+
+def checked() -> i32 error[RungError, EvidenceError, SavedLearnerError, PackageStoreError, CanonicalValueError, AttestationError] can[Memory.Allocate, Abort.Panic]:
+    held: Cases = cases(1200)
+    if not (try recalibrates(&held)):
+        1
+    elif not (try one_for_all_fails(&held)):
+        2
+    elif not (try groups_apart(&held)):
+        3
+    elif not (try refutes_a_change()):
+        4
+    elif not (try attests(&held)):
+        5
+    else:
+        0 if refuses_all() else 6
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch checked():
+        status: status
+        error _: 9

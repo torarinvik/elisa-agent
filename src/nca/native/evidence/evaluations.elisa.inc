@@ -50,6 +50,14 @@ module AttestedClaims:
         def refuted(objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
             any object in objects where attests(&object, "purity", identity, trusted) and mismatched(&object)
 
+        # What each trusted claim of a kind says of an expert, in canonical JSON. One that names no identity is about the object
+        # that is its subject, and not about an export of it.
+        def said(objects: view[ArtifactObject], kind: sview, identity: sview, trusted: TrustedIssuers) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
+            for object in objects |said: mutable darray[darray[u8]] = []| -> said:
+                if attests(&object, kind, identity, trusted) or attests_subject(&object, kind, identity, trusted):
+                    claim: JsonNode = object.document.nodes[ArtifactObjects::field(&object, "claim")]
+                    said.push(object.document.bytes[claim.start:claim.end].clone())
+
         # The stored object that an identity names, up to its first `#`: the expert, or the composite that an export belongs to.
         def subject(identity: sview) -> sview can[Abort.Panic]:
             for place, byte in identity.enumerate():
@@ -71,6 +79,10 @@ module AttestedClaims:
         def attests(object: ArtifactObject&, kind: sview, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
             return false if object.kind != ObjectKind.Claim or not written(object, "claim_kind", kind) or not written(object, "subject", subject(identity))
             says(object, "identity", identity) and believes(object, trusted)
+
+        def attests_subject(object: ArtifactObject&, kind: sview, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if object.kind != ObjectKind.Claim or not written(object, "claim_kind", kind) or not written(object, "subject", identity)
+            claimed(object, "identity") == null and believes(object, trusted)
 
         def believes(claim: ArtifactObject&, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
             issuer: darray[u8] = CanonicalJson::text(&claim.document, ArtifactObjects::field(claim, "issuer"))

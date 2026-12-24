@@ -132,6 +132,16 @@ extend Kernels:
             raise KernelError.Unknown if not KernelLibrary::has_plan(&kernel.held, plan)
             KernelLibrary::steps(&kernel.held, plan)
 
+        # Every expert that a run of a plan may ask, each once: those of its steps, those within experts that are plans, and those
+        # that answer what others ask.
+        def reach(kernel: Kernel&, plan: PlanNumber) -> darray[ExpertNumber] error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            raise KernelError.Unknown if not KernelLibrary::has_plan(&kernel.held, plan)
+            KernelLibrary::reach(&kernel.held, plan)
+
+        # The same for an expert, itself first. Who answers what it asks is settled with each plan and does not show here.
+        def expert_reach(kernel: Kernel&, expert: ExpertNumber) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            KernelLibrary::expert_reach(&kernel.held, expert)
+
         # The contracts with up to `inputs` inputs such that one more expert with any of them would lead to the goal, those with
         # the fewest inputs first. There are none where the goal has a plan, or where a single expert is not enough.
         def missing(kernel: mutable Kernel&, goal: Goal, scope: ScopeNumber = shared(), inputs: i64 = 1) -> darray[Contract] error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:

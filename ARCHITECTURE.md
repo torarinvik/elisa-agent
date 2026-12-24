@@ -866,8 +866,11 @@ are internal: they move and change without notice, and no package includes them.
   a verifier fails, `plan_risks.elisa`, how often a plan of a `Kernel` answers wrongly at most, for all of its
   steps or for those that the answer depends on, `attestations.elisa`, what trusted issuers attest of experts in
   a `PackageStore`, also on records that are kept, `refined_answers.elisa`, which has experts do better until an
-  answer of a `Kernel` risks little enough, and `refinement_rounds.elisa`, which does so for many cases at a time that
-  the program runs in its own way (with `evidence_types.elisa`).
+  answer of a `Kernel` risks little enough, `refinement_rounds.elisa`, which does so for many cases at a time that
+  the program runs in its own way, `route_votes.elisa`, routes of a `Kernel` that share no expert, a vote over them and
+  how often it is wrong at most, `calibrations.elisa`, how sure an expert may be of its answers, fitted on some
+  cases and audited on others, also for each group of inputs, and `plan_replays.elisa`, what a plan of a `Kernel` that
+  may take another's place wins and loses on known cases (with `plan_failures.elisa` and `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
   `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out.
