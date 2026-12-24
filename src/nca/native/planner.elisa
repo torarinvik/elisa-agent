@@ -5,6 +5,7 @@ include "./planner/programs.elisa.inc"
 include "./planner/witnesses.elisa.inc"
 include "./planner/offers.elisa.inc"
 include "./planner/python_judging.elisa.inc"
+include "./planner/python_sharing.elisa.inc"
 
 def create(most_steps: i64, most_nested: i64) -> RoutePlanner can[Memory.Allocate, Abort.Panic]:
     RoutePlans::created(most_steps, most_nested)
@@ -44,7 +45,21 @@ def shallow(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel
     plans: i64[1] = [plan]
     Route{run: Rules::count(&planner.state.rules), plan: plan, nodes: RoutePlans::described(&planner.state, plans[:])}
 
-# The same for the shortest run of the rules installed first that has a plan.
+# Plans with their nodes, which they share.
+struct SeveralRoutes:
+    plans: darray[i64]
+    nodes: darray[i64]
+
+# Up to `count` such plans, none of which calls a rule that another calls, unless `shared` says that its expert may be in
+# several. `experts` is a tuple with the expert of each rule.
+def disjoint(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64], experts: py::Object, shared: py::Object, count: i64) -> SeveralRoutes error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    goal: Goal = try asked(planner, request, inputs, fuel, required)
+    can SharedRules with SharedInPython(experts, shared):
+        plans: darray[i64] = try RoutePlans::disjoint(&planner.state, goal, count)
+        nodes: darray[i64] = RoutePlans::described(&planner.state, plans[:])
+        return SeveralRoutes{plans: plans, nodes: nodes}
+
+# The same as `shallow` for the shortest run of the rules installed first that has a plan.
 def stable(planner: mutable RoutePlanner&, request: view[u8], inputs: i64, fuel: i64, required: view[i64]) -> Route error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     found: FoundRoute = try RoutePlans::stable(&planner.state, required[0:0], try asked(planner, request, inputs, fuel, required))
     plans: i64[1] = [found.plan]
@@ -477,6 +492,7 @@ export pymodule planner:
     fn create
     fn install
     fn shallow
+    fn disjoint
     fn stable
     class KeptNames = KeptNames
     fn expert_names

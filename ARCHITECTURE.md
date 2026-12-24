@@ -825,7 +825,8 @@ are internal: they move and change without notice, and no package includes them.
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
   `routed_choosing.elisa`, which experts to ask about an observation, learned from what their answers were paid
   (its types are in `routed_choosing_types.elisa`),
-  `certified_votes.elisa`, the same for a vote over routes, `certification.elisa`, which both include, and
+  `certified_votes.elisa`, the same for a vote over routes, `certification.elisa`, which both include and whose
+  `CandidateTests` test a fixed candidate alone, and
   `attempt_history.elisa`, their spent levels and refusals kept in a file. `packages/package_objects.elisa`
   makes and reads the objects that packages consist of, whose bytes and references are those of `nca.objects`,
   `packages/package_stores.elisa` keeps them by reference and in a folder, `packages/package_folders.elisa` writes and reads

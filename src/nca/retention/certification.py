@@ -18,6 +18,9 @@ from nca.stats import certified_cutoff
 
 T = TypeVar("T")
 
+_VERDICTS = {0: False, 1: True, 2: None}
+"""What a test's verdict means, by `TestVerdict` of ``native/public/certification.elisa``."""
+
 
 def validate_batch_limit(limit: int | None) -> None:
     if limit is not None and (type(limit) is not int or limit < 1):
@@ -79,25 +82,12 @@ def loss_test(sample: Callable[[int], Sequence[T] | None], agree: Callable[[T], 
     validate_batch_limit(batch_limit)
     if type(max_errors) is not int or not 0 <= max_errors < cases:
         raise ValueError("error cutoff must be an integer from zero through cases minus one")
-    native = required("retaining")
-    test = native.open_test(cases, max_errors, batch_limit or 0)
-    kept: list[T] = []
-
-    def ended(passed: bool | None) -> LossTestResult[T]:
-        drawn, errors = native.test_counts(test)
-        return LossTestResult(passed, drawn, tuple(kept), errors)
-
-    while count := native.test_wanted(test):
-        held = sample(count)
-        if not native.test_came(test, 0 if held is None else len(held)):
-            return ended(None)
-        assert held is not None
-        kept.extend(held[:max(0, retain - len(kept))])
-        for case in held:
-            if not native.test_noted(test, bool(agree(case))):
-                return ended(False)
-        native.test_finished(test)
-    return ended(True)
+    kernel = required("retaining")
+    retained: list[T] = []
+    # What the kernel asks and where it keeps the caller's cases, `TesterHeld`.
+    found = kernel.test_cases((sample, agree, [], retained), cases, max_errors, batch_limit or 0,
+                              min(retain, cases))
+    return LossTestResult(_VERDICTS[found["verdict"]], found["drawn"], tuple(retained), found["errors"])
 
 
 def zero_loss_test(sample: Callable[[int], Sequence[T] | None], agree: Callable[[T], bool], *,

@@ -268,6 +268,27 @@ def deep_types() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
     growing: darray[u8] = bracketed("k[", "?a", 100, " -> k[?a]")
     0 if refused_for(PlannerError.Exceeded, growing[:], 0, "a -> k[b]"[:], 1000) else 204
 
+handler static OneShared(admitted: i64) for SharedRules:
+    def shared(rule: i64) -> bool error[PlannerError]:
+        # Rule 4 can give nothing that is wanted, so nobody may ask of it.
+        raise PlannerError.Stopped if rule == 4
+        rule == admitted
+
+# How many routes that share no expert but `admitted` a request has whose last step only expert 3 can take.
+def apart(admitted: i64) -> usize error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    planner: mutable RoutePlanner = RoutePlans::created(10000, 100)
+    goal: Goal = |planner|
+        costs: f64[5] = [1.0, 1.0, 1.0, 1.0, 1.0]
+        _ = try RoutePlans::installed(&planner.state, "a -> b\na -> b\na -> b\nb -> c\nb -> d"[:], costs[:], costs[0:0])
+        none: i64[1] = []
+        try RoutePlans::requested(&planner.state, "a -> c"[:], 3, none[0:0])
+    can SharedRules with OneShared(admitted):
+        return (try RoutePlans::disjoint(&planner.state, goal, 5)).count
+
+def routes_apart() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    return 195 if (try apart(-1) else return 196) != 1
+    0 if (try apart(3) else return 197) == 3 else 198
+
 # What requests of experts are answered.
 def requests() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
     resolved: i32 = resolved_requests() can Global{Read,Write}
@@ -286,5 +307,6 @@ def main() -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, A
         .and_then(labeled_goal_evidence)
         .and_then(believed_choice)
         .and_then(judged_slots)
-        .and_then(deep_types))
+        .and_then(deep_types)
+        .and_then(routes_apart))
     status if status != 0 else (requests() can Global{Read,Write})

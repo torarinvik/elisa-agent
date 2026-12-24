@@ -103,6 +103,50 @@ module Certification:
         const LastDecision: i64 = 3037000497
 
 """
+A test of one fixed candidate on fresh cases that the program draws and judges itself.
+
+    plan: TestPlan = try Certification::planned(terms, level)
+    can TestedCases with OwnCases(...):
+        outcome: TestOutcome = try CandidateTests::tested(plan, terms.batch_limit)
+
+The cases come in batches that double, so few are drawn in vain for a bad candidate, and the test ends at the error that is one
+too many. That the candidate is as good as the plan says holds only if nobody chose it by these cases.
+"""
+effect TestedCases:
+    # Draws so many more cases and gives how many came. The cases of a test are numbered from nought as they come.
+    def draw(count: i64) -> i64 error[CertificationError]
+    # Whether the candidate is right in a drawn case.
+    def right(case: i64) -> bool error[CertificationError]
+
+struct TestOutcome:
+    verdict: TestVerdict
+    # All cases that came, and those of them in batches that came whole.
+    drawn: i64
+    whole: i64
+    errors: i64
+
+module CandidateTests:
+    public:
+        def tested(plan: TestPlan, batch_limit: i64) -> TestOutcome error[CertificationError] can[TestedCases, Abort.Panic]:
+            raise CertificationError.Setting if not LossTests::fits(plan.cases, plan.most, batch_limit)
+            state: mutable LossTest = LossTests::begun(plan.cases, plan.most, batch_limit)
+            while LossTests::wanted(&state) > 0 |state, whole: i64 = 0| -> outcome(TestVerdict.Admitted, &state, whole):
+                return outcome(TestVerdict.Short, &state, whole) if not LossTests::came(&state, try drawn(LossTests::wanted(&state)))
+                for case in whole..<state.drawn |state|:
+                    return outcome(TestVerdict.Rejected, &state, state.drawn) if not LossTests::noted(&state, try TestedCases.right(case))
+                whole <- state.drawn
+                LossTests::finished(&state)
+
+    private:
+        def drawn(count: i64) -> i64 error[CertificationError] can[TestedCases]:
+            came: i64 = try TestedCases.draw(count)
+            raise CertificationError.Setting if came < 0
+            came
+
+        def outcome(verdict: TestVerdict, state: LossTest&, whole: i64) -> TestOutcome:
+            TestOutcome{verdict: verdict, drawn: state.drawn, whole: whole, errors: state.errors}
+
+"""
 Whether any fixed rule can answer a contract at all, told from a few fresh cases before anything is fitted (THEORY §20.16,
 §43.8). Two cases with the same input whose labels no single answer can serve are a contradiction, and every rule errs on one
 of them. Where there are more of them, no case counted twice, than chance allows a rule that is good enough, the contract is

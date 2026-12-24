@@ -206,6 +206,13 @@ class RoutePlanner:
         found = self._ask(self.kernel.shallow, available, goal, fuel, required)
         return self.decoded(found["nodes"]).get(found["plan"])
 
+    def disjoint(self, available: Sequence[TypeId], goal: TypeId, fuel: int, count: int,
+                 shared: Callable[[Module], bool]) -> list[Plan]:
+        """Up to ``count`` plans, each the first at the least depth of the modules that none before it calls.
+        ``shared`` is asked of the modules of each plan and admits those that others may call too."""
+        found = self._ask(self.kernel.disjoint, available, goal, fuel, (), tuple(self.modules), shared, count)
+        return list(map(self.decoded(found["nodes"]).__getitem__, found["plans"]))
+
     def stable(self, available: Sequence[TypeId], goal: TypeId, fuel: int, required: Set[int],
                ) -> tuple[int, Plan | None]:
         """The plan of the shortest prefix of the modules that has one and that prefix's length, or the
