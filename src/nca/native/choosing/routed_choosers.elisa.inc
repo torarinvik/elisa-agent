@@ -222,13 +222,13 @@ module RoutedChoosers:
             chooser.configuration.clone()
 
         def configuration_digest(chooser: RoutedChooser&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            named: darray[u8] =
+            named: mutable darray[u8] =
                 for row in 0..<chooser.experts.types.rows.count.i64() |named: darray[u8] = configured_numbers(chooser)| -> named:
                     named <- LearnerBytes::with_flags(named, KeyTables::key(&chooser.experts.types, row))
             [byte for byte in Sha256::digest(LearnerBytes::with_flags(LearnerBytes::with_flags(LearnerBytes::with_flags(named, chooser.experts.describer[:]), chooser.experts.paths[:]), chooser.experts.digests[:])[:])]
 
         def configured_numbers(chooser: RoutedChooser&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            whole: darray[u8] =
+            whole: mutable darray[u8] =
                 setting: i64[3] = [chooser.setting.width, learner_number_bits(chooser.setting.sharpness).i64(), learner_number_bits(chooser.setting.lasting).i64()]
                 kinds: darray[i64] = [kind.i64() for kind in chooser.exploring.kinds]
                 LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers([], setting[:]), kinds[:]), chooser.experts.columns[:]), chooser.experts.owners[:]), chooser.exploring.groups[:])
@@ -240,7 +240,7 @@ A state as bytes. Several may be kept, and any of them be taken up again.
 module ChooserStates:
     public:
         def saved(state: ChooserState&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            start: darray[u8] =
+            start: mutable darray[u8] =
                 head: i64[1] = [Format]
                 LearnerBytes::with_flags(LearnerBytes::with_numbers([], head[:]), state.configuration[:])
             LearnerBytes::sealed(with_learned(start, &state.learned))
@@ -258,9 +258,9 @@ module ChooserStates:
         # "CHOOSER" with the format's number.
         const Format: i64 = 0x015245534F4F4843
 
-        def with_learned(output: darray[u8], learned: ChooserLearned&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            explored: darray[u8] =
-                counts: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, learned.confirmed[:]), learned.taken[:]), learned.last[:]), learned.tally[:])
+        def with_learned(output: mutable darray[u8], learned: ChooserLearned&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            explored: mutable darray[u8] =
+                counts: mutable darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, learned.confirmed[:]), learned.taken[:]), learned.last[:]), learned.tally[:])
                 KeptNumbers::written(KeptNumbers::written(KeptNumbers::written(counts, learned.paid[:]), learned.allowances[:]), learned.given_up[:])
             KeptNumbers::written(KeptNumbers::written(explored, learned.trust[:]), learned.usual[:])
 

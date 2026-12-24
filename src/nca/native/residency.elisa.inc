@@ -143,11 +143,9 @@ module Residency:
             raise ResidencyError.InvalidPage if points.len % 2 != 0 or points.len / 2 != sizes.len or accesses.len % 2 != 0
             raise ResidencyError.TraceTooLong if accesses.len / 2 >= 1152921504606846975
             directory: JournalIndex =
-                initial: JournalIndex =
-                    reserved: mutable JournalIndex = JournalIndex{heads: {}, links: [0 for _ in sizes]}
-                    reserved.heads <- reserved.heads.reserve(points.len)
-                    reserved
-                for index, _ in sizes.enumerate() |pages: mutable JournalIndex = initial| -> pages:
+                pages: mutable JournalIndex = JournalIndex{heads: {}, links: [0 for _ in sizes]}
+                pages.heads <- pages.heads.reserve(points.len)
+                for index, _ in sizes.enumerate() |pages| -> pages:
                     key, first, existing =
                         page = PageAddress{channel: points[2 * index], address: points[2 * index + 1]}
                         raise ResidencyError.InvalidPage if page.channel < 0 or page.address < 0

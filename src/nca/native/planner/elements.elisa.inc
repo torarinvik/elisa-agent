@@ -21,7 +21,7 @@ module Elements:
 
         # The elements of the sequence types among `list` and among the outputs of the chosen rules, each once.
         def direct(rules: RuleTable&, tables: SearchTables&, chosen: RuleSelection, list: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            given: darray[i64] =
+            given: mutable darray[i64] =
                 for term in WordTables::entry(&tables.lists, list) |found: darray[i64] = []| -> found:
                     found <- with_new(found, tables.types.elements[term])
             for rule in rules.index.sequences |found: darray[i64] = given| -> found:

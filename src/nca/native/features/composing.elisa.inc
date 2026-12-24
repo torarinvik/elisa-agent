@@ -162,7 +162,7 @@ module Composing:
         def first_grown(book: mutable RuleBook&, made: mutable ComposedFeatures&, pivot: i64, limits: ComposingLimits&) -> bool error[ComposingError] can[LibraryCaller, Memory.Allocate, Abort.Panic]:
             inputs: darray[i64] = |book, made|
                 kept: i64 = book.kept
-                known: darray[i64] = kept_inputs(book, made.types[pivot])
+                known: mutable darray[i64] = kept_inputs(book, made.types[pivot])
                 return false if not applied_all(book, made, known[:], pivot, limits.features)
                 for rule in kept..<book.order.count.i64() |book, made, inputs: darray[i64] = known| -> inputs:
                     more: darray[i64] = try inputs_of(book, rule, made.types[pivot], limits)
@@ -257,8 +257,8 @@ module Composing:
 
         # The features of the seeds that `chosen` has the numbers of, the first `most`.
         def planted_some(seeds: view[i64], chosen: view[i64], most: i64) -> ComposedFeatures can[Memory.Allocate, Abort.Panic]:
-            nothing: ComposedFeatures = ComposedFeatures{rules: [], types: [], parts: Rows::empty(), by_type: Chains::empty(), before: 0, level: 0}
-            for number in chosen |made: ComposedFeatures = nothing| -> made:
+            made: mutable ComposedFeatures = ComposedFeatures{rules: [], types: [], parts: Rows::empty(), by_type: Chains::empty(), before: 0, level: 0}
+            for number in chosen |made| -> made:
                 break if made.rules.count.i64() == most
                 continue if number < 0
                 add(&made, -1 - number, seeds[number])

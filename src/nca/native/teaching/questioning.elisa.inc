@@ -328,8 +328,7 @@ module Summing:
             return -1 if wrong < 0
             try add_prefixes(learning, held, Sequences::symbols(sums, wrong), rule.questions)
 
-        def learned_from(start: MachineLearning, rule: MachineRule&, sums: AnsweredSequences&, unknown: i64) -> FinishedMachine error[MachineError] can[MachineCaller, Memory.Allocate, Abort.Panic]:
-            learning: mutable MachineLearning = start
+        def learned_from(learning: mutable MachineLearning, rule: MachineRule&, sums: AnsweredSequences&, unknown: i64) -> FinishedMachine error[MachineError] can[MachineCaller, Memory.Allocate, Abort.Panic]:
             raise MachineError.Exhausted if (try Questioning::answered(&learning.asked, rule.questions)) == unknown
             _ = |learning|
                 held: mutable NumberMap = NumberMaps::empty()

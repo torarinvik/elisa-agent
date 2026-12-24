@@ -75,7 +75,7 @@ module RouteCompiler:
         # The program's words: how many types the request gives, three zeros, the count of bodies, where each
         # one's codes end and how many inputs it has, and the codes.
         def framed(state: PlannerState&, bodies: ProgramBodies&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            header: darray[i64] =
+            header: mutable darray[i64] =
                 given: darray[i64] = [WordTables::entry(&state.search.tables.lists, list).len.i64() for list in bodies.lists]
                 for body, limit in bodies.limits.enumerate() |words: darray[i64] = [given[0], 0, 0, 0, bodies.roots.count.i64()]| -> words:
                     words.extend([limit, given[body]])

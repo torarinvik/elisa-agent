@@ -165,7 +165,7 @@ The beliefs, what was foretold and the record as bytes.
 module ForetellingImages:
     public:
         def saved(held: Foretelling&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            begun: darray[u8] =
+            begun: mutable darray[u8] =
                 head: i64[7] = [Format, held.outcomes, learner_number_bits(held.least).i64(), learner_number_bits(held.broad).i64(), LearnerBytes::flag(Foretellings::is_waiting(held)), get held.action else 0, held.record.count.i64()]
                 KeptNumbers::written(LearnerBytes::with_flags(LearnerBytes::with_numbers([], head[:]), ExplanationImages::saved(&held.beliefs)[:]), held.chances[:])
             for forecast in held.record |written: darray[u8] = begun| -> LearnerBytes::sealed(written):
