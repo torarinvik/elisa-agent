@@ -1,0 +1,141 @@
+"""
+A program without Python that keeps what issuers attest of experts, and asks what those it trusts say. It exits with the number
+of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/attestations.elisa"
+
+const Benchmark: sview = "example.benchmark"
+
+def expert(store: mutable PackageStore&, name: sview) -> darray[u8] error[PackageStoreError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    manifest: ObjectManifest =
+        signature: ManifestContract = ManifestContract{inputs: ["example.question"], output: "example.answer", slots: []}
+        costs: ObjectCosts = ObjectCosts{cost: ObjectNumber.Real(1.0), calls: [], expected: null}
+        ObjectManifest{identity: name, version: "1", contract: ObjectContract{signature: signature, relevant: []}, costs: costs, effects: [], witness: null}
+    arguments: darray[CanonicalField] = []
+    PackageStores::reference(store, try PackageStores::put(store, PackageObject.Expert(ExpertObject{manifest: manifest, entry: "example:expert", arguments: try CanonicalValues::object(arguments[:]), weights: null, size: 0, dependencies: [], accounts_inside: false})))
+
+def put(store: mutable PackageStore&, claim: ClaimObject) -> void error[PackageStoreError] can[Abort.Panic, Memory.Allocate]:
+    _ = try PackageStores::put(store, PackageObject.Claim(claim))
+
+def same(found: darray[bool]?, wanted: view[bool]) -> bool can[Abort.Panic]:
+    right: darray[bool] = get found else return false
+    right.count == wanted.len and (all place, one in wanted.enumerate() where right[place] == one)
+
+def disagrees(store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch Attestations::outcomes(store, identity, Benchmark, trusted):
+        _: false
+        error reason: reason == AttestationError.Disagree
+
+# What two names say of an expert, of which a program believes one or both.
+def named() -> i32 error[PackageStoreError, CanonicalValueError, AttestationError] can[Abort.Panic, Memory.Allocate]:
+    store: mutable PackageStore = PackageStores::empty()
+    adder: darray[u8] = try expert(&store, "example.adder")
+    other: darray[u8] = try expert(&store, "example.other")
+    identity: sview = adder[:].sview()
+    right: bool[3] = [true, false, true]
+    _ = |store|
+        try put(&store, Attestations::named(try Attestations::evaluation(identity, Benchmark, right[:]), "first"))
+        try put(&store, Attestations::named(try Attestations::evaluation(identity, "example.elsewhere", right[0:1]), "first"))
+        try put(&store, Attestations::named(try Attestations::evaluation(identity, Benchmark, right[0:2]), "second"))
+        try put(&store, Attestations::named(try Attestations::exactness(other[:].sview(), "it only copies"), "first"))
+        try put(&store, Attestations::named(try Attestations::purity(identity, 10, 0), "first"))
+        try put(&store, Attestations::named(try Attestations::purity(identity, 10, 1), "second"))
+    names: sview[3] = ["first", "second", "first\0second"]
+    first: TrustedIssuers = TrustedIssuers.Named(names[0:1])
+    if not same(try Attestations::outcomes(&store, identity, Benchmark, first), right[:]):
+        1
+    elif not disagrees(&store, identity, TrustedIssuers.Named(names[0:2])):
+        2
+    elif (try Attestations::outcomes(&store, identity, Benchmark, TrustedIssuers.Named(names[2:3]))) != null or (try Attestations::outcomes(&store, other[:].sview(), Benchmark, first)) != null:
+        3
+    elif Attestations::exact(&store, identity, first) or not Attestations::exact(&store, other[:].sview(), first) or Attestations::exact(&store, other[:].sview(), TrustedIssuers.Named(names[1:2])):
+        4
+    elif Attestations::refuted(&store, identity, first) or not Attestations::refuted(&store, identity, TrustedIssuers.Named(names[0:2])):
+        5
+    else:
+        try proven(&store, identity, other[:].sview(), first)
+
+def proven(store: PackageStore&, evaluated: sview, exact: sview, trusted: TrustedIssuers) -> i32 error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+    if not in_cases(try Attestations::proof(store, evaluated, Benchmark, trusted)):
+        6
+    elif not is_exact(try Attestations::proof(store, exact, Benchmark, trusted)):
+        7
+    else:
+        0 if (try Attestations::proof(store, "sha256:none", Benchmark, trusted)) == null else 8
+
+def in_cases(proof: ExpertProof?) -> bool can[Abort.Panic]:
+    match (get proof else return false):
+        ExpertProof.Cases(right): right.len == 3 and not right[1]
+        ExpertProof.Exact: false
+
+def is_exact(proof: ExpertProof?) -> bool:
+    known: ExpertProof = get proof else return false
+    known is ExpertProof.Exact
+
+# Only what a trusted key signed is believed.
+def with_keys(key: Ed25519::SigningKey, stranger: Ed25519::SigningKey) -> i32 can[Abort.Panic, Memory{Allocate,Release}]:
+    status: i32 =
+        catch signed_claims(&key, &stranger):
+            status: status
+            error _: 22
+    Ed25519::wipe(move key)
+    Ed25519::wipe(move stranger)
+    status
+
+def key_of(number: u8) -> Ed25519::SigningKey can[Abort.Panic, Memory.Allocate]:
+    seed: u8[32] = [number for _ in 0..<32]
+    Ed25519::key_from_seed(seed[:])
+
+def signed_claims(key: Ed25519::SigningKey&, stranger: Ed25519::SigningKey&) -> i32 error[PackageStoreError, PackageObjectError, CanonicalValueError, AttestationError] can[Abort.Panic, Memory.Allocate]:
+    store: mutable PackageStore = PackageStores::empty()
+    adder: darray[u8] = try expert(&store, "example.adder")
+    issuer: darray[u8] = Attestations::issuer(key)
+    keys: sview[1] = [issuer[:].sview()]
+    store <- try with_forgeries(store, adder[:].sview(), keys[0], stranger)
+    if (try Attestations::outcomes(&store, adder[:].sview(), Benchmark, TrustedIssuers.Signed(keys[:]))) != null:
+        20
+    else:
+        store <- try with_honest(store, adder[:].sview(), keys[0], key)
+        right: bool[2] = [true, true]
+        0 if same(try Attestations::outcomes(&store, adder[:].sview(), Benchmark, TrustedIssuers.Signed(keys[:])), right[:]) else 21
+
+def signature_of(claim: ClaimObject, key: Ed25519::SigningKey&) -> darray[u8] error[PackageObjectError] can[Abort.Panic, Memory.Allocate]:
+    message: darray[u8] = try PackageObjects::written(PackageObject.Claim(claim))
+    for byte in Ed25519::signed(key, message[:])[:] |digits: mutable darray[u8] = []| -> digits:
+        digits.push("0123456789abcdef"[byte / 16])
+        digits.push("0123456789abcdef"[byte % 16])
+
+def with_signature(claim: ClaimObject, signature: sview) -> PackageObject:
+    PackageObject.Claim(ClaimObject{subject: claim.subject, kind: claim.kind, claim: claim.claim, issuer: claim.issuer, signature: signature})
+
+# Claims under the trusted key's name: one without a signature, and one that another key signed.
+def with_forgeries(store: mutable PackageStore, identity: sview, issuer: sview, stranger: Ed25519::SigningKey&) -> PackageStore error[PackageStoreError, PackageObjectError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    _ = |store|
+        wrong: bool[2] = [false, false]
+        claim: ClaimObject = Attestations::named(try Attestations::evaluation(identity, Benchmark, wrong[:]), issuer)
+        signature: darray[u8] = try signature_of(claim, stranger)
+        _ = try PackageStores::put(&store, PackageObject.Claim(claim))
+        try PackageStores::put(&store, with_signature(claim, signature[:].sview()))
+    store
+
+# A claim that the key signed, and its signature under another claim.
+def with_honest(store: mutable PackageStore, identity: sview, issuer: sview, key: Ed25519::SigningKey&) -> PackageStore error[PackageStoreError, PackageObjectError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    _ = |store|
+        right: bool[2] = [true, true]
+        claim: ClaimObject = Attestations::named(try Attestations::evaluation(identity, Benchmark, right[:]), issuer)
+        other: ClaimObject = Attestations::named(try Attestations::evaluation(identity, Benchmark, right[0:1]), issuer)
+        signature: darray[u8] = try signature_of(claim, key)
+        for signed in [claim, other] |store|:
+            _ = try PackageStores::put(&store, with_signature(signed, signature[:].sview()))
+    store
+
+def checked() -> i32 error[PackageStoreError, PackageObjectError, CanonicalValueError, AttestationError] can[Abort.Panic, Memory{Allocate,Release}]:
+    status: i32 = try named()
+    status if status != 0 else with_keys(key_of(1), key_of(2))
+
+def main() -> i32 can[Abort.Panic, Memory{Allocate,Release}]:
+    catch checked():
+        status: status
+        error _: 30
