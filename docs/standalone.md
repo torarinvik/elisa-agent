@@ -151,6 +151,7 @@ folders, beside the sources of Elisa Learn. The comment that opens each module s
 | Find a way to a goal, and where to look first | `acting/ways.elisa`, `acting/followed_ways.elisa`, `acting/looking.elisa` | `Ways::shortest`, `through`, handling `Predictions`; `FollowedWays::next`; `Looking::chosen` |
 | Look only as far ahead as it pays | `planning/adaptive_plans.elisa`, `planning/learned_depths.elisa` | `AdaptivePlans::decided`; `LearningDepths::opened`, `chosen`, `judged`, for a search of the program's own; `LearnedDepthImages` |
 | Stop refining when it no longer pays | `decoding/stopping_rules.elisa` | `Stopping::fitted`, `learn`, `stops`; `RefiningOrder::chosen`; `StoppingRuleImages` |
+| Answer over all that an expert offers for a case | `evidence/alternative_plans.elisa` | `AlternativePlans::planned`, `answered`, handling `RankedOutputs` |
 | Say which policies are safe by their audits | `evidence/safe_policies.elisa` | `Certifying::ordered`, `declared` |
 | Find out what to look at, and judge by that alone | `inquiring/inquirers.elisa` | `Inquirers::opened`, `judged`, `looks`, `votes_looked`; `run`, handling `InquiryWorld`; `InquirerImages` |
 | Learn which part of a whole was wrong | `inquiring/judged_wholes.elisa` | `Wholes::against`, `correct`, `study`, handling `JudgedParts` |

@@ -966,8 +966,8 @@ are internal: they move and change without notice, and no package includes them.
   `safe_policies.elisa`, which policies are declared safe one after another by an audit of each,
   `sampled_gates.elisa`, whether it may be admitted, on retained cases that no decision has seen, `calibrations.elisa`, how sure an expert may be of its answers, fitted on some
   cases and audited on others, also for each group of inputs, `calibrated_readers.elisa`, the same as experts of a
-  `Kernel`, and `plan_replays.elisa`, what a plan of a `Kernel` that may take another's place wins and loses on known
-  cases (with `plan_failures.elisa` and `evidence_types.elisa`).
+  `Kernel`, `alternative_plans.elisa`, answers over all that an expert offers for a case, and `plan_replays.elisa`,
+  what a plan of a `Kernel` that may take another's place wins and loses on known cases (with `plan_failures.elisa` and `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, plans that branch on it, and what to
   believe after a step. `learned_depths.elisa` learns how far looking ahead pays in each context, and `adaptive_plans.elisa`

@@ -1,0 +1,180 @@
+"""
+Answers of a `Kernel` over the alternatives of one expert (THEORY §39). An expert that ranks several outputs is right with its
+first one in some cases and with its second in others. The plan goes on from each of them, and alternatives that lead to the same
+answer support it together. It is given where its bound is within the limit.
+
+    goal: ForkedGoal = ForkedGoal{inputs: inputs[:], asked: inputs[:], offered: "example.word", output: "example.answer"}
+    plans: ForkedPlans = try AlternativePlans::planned(&kernel, goal)
+    can RankedOutputs with ManyWords(&reader):
+        answers: darray[ForkedAnswer] = try AlternativePlans::answered(&kernel, goal, &plans, cases[:], &rates, ForkTerms{limit: 0.05, allowed: Allowance{calls: 100}, exact: []})
+
+The expert is the program's own and answers in a handler for `RankedOutputs`. How often each of its ranks is right in each kind
+of case, `rates`, comes from labelled cases (`RankedAlternatives::fitted`). A run risks what its experts said of their answers,
+as in `refined_answers.elisa`. Where one of them says nothing and is not exact, nothing bounds the risk, and an alternative that
+leads through it supports no answer.
+"""
+include "./refined_answers.elisa"
+include "../beliefs/alternative_answers.elisa"
+
+struct ForkedGoal:
+    # The types of what is given for each case.
+    inputs: view[sview]
+    # The types that the offering expert takes, and the type of what it offers.
+    asked: view[sview]
+    offered: sview
+    output: sview
+
+# The plans to each value that the offering expert takes, and the plan from what it offers to the answer.
+struct ForkedPlans:
+    before: darray[Kernels::PlanNumber]
+    after: Kernels::PlanNumber
+
+struct ForkTerms:
+    limit: f64
+    # For each run by itself.
+    allowed: Allowance
+    # Experts that are right by their construction. Where one of them reports nothing, it costs nothing.
+    exact: view[ExpertNumber]
+
+struct ForkedAnswer:
+    # Null where the bound is above the limit, or no alternative leads to an answer.
+    bytes: darray[u8]?
+    # A bound on the chance that the best supported answer is wrong.
+    bound: f64
+    alternatives: i64
+    # Why a run for the case stopped, the last one that did. An alternative whose run stops supports no answer.
+    stopped: KernelError?
+
+# The outputs that an expert offers for a case, the likeliest first, and which kind of case it is, from nought on.
+struct RankedOffer:
+    stratum: i64
+    outputs: darray[darray[u8]]
+
+effect RankedOutputs:
+    def offer(case: i64, inputs: view[view[u8]]) -> RankedOffer
+
+module AlternativePlans:
+    public:
+        # The plans for a goal, whose answer has to be found from what is offered.
+        def planned(kernel: mutable Kernel&, goal: ForkedGoal, scope: Kernels::ScopeNumber = Kernels::shared()) -> ForkedPlans error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            nothing: i64[1] = [0]
+            before: darray[Kernels::PlanNumber] = |kernel|
+                [try (plan_to(kernel, Kernels::Goal{inputs: goal.inputs, output: wanted, required: nothing[0:0]}, scope) can Global{Read,Write}) for wanted in goal.asked]
+            after: Kernels::PlanNumber = |kernel|
+                types: darray[sview] = with_last(goal.inputs, goal.offered)
+                offered: i64[1] = [goal.inputs.len.i64()]
+                try (plan_to(kernel, Kernels::Goal{inputs: types[:], output: goal.output, required: offered[:]}, scope) can Global{Read,Write})
+            ForkedPlans{before: before, after: after}
+
+        # Answers cases, whose values stand end to end, each case with as many as the goal has inputs. Experts of the program's own
+        # are asked through `OwnExperts`.
+        def answered(kernel: Kernel&, goal: ForkedGoal, plans: ForkedPlans&, given: view[view[u8]], rates: RankedRates&, terms: ForkTerms) -> darray[ForkedAnswer] error[AlternativeError] can[RankedOutputs, OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            raise AlternativeError.Shape if goal.inputs.len == 0 or given.len % goal.inputs.len != 0 or plans.before.count != goal.asked.len
+            work: mutable ForkWork = ForkWork{offers: [], answers: []}
+            stopped: mutable darray[KernelError?] = [null for _ in 0..<given.len / goal.inputs.len]
+            chosen: darray[SupportedAnswer] = |work, stopped|
+                try (supported(kernel, goal, plans, given, rates, terms, &work, &stopped) can Global{Read,Write})
+            [ForkedAnswer{bytes: bytes_of(&work, row.answer), bound: row.bound, alternatives: row.alternatives, stopped: stopped[case]} for case, row in chosen.enumerate()]
+
+    private:
+        struct ForkOffer:
+            outputs: darray[darray[u8]]
+
+        # An answer that an alternative of a case led to, or null for none.
+        struct ForkOutcome:
+            case: i64
+            bytes: darray[u8]?
+
+        struct ForkWork:
+            offers: mutable darray[ForkOffer]
+            answers: mutable darray[ForkOutcome]
+
+        # What a run came to.
+        enum RiskedRun:
+            # The risk is null where nothing bounds it.
+            Answered(bytes: darray[u8], risk: f64?)
+            Stopped(reason: KernelError)
+
+        handler static KernelForks(kernel: Kernel&, goal: ForkedGoal, plans: ForkedPlans&, given: view[view[u8]], terms: ForkTerms, work: mutable ForkWork&, stopped: mutable darray[KernelError?]&) for AlternativeWork:
+            def offered(case: i64) -> OfferedAlternatives can[RankedOutputs, OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+                offered_for(kernel, goal, plans, values_of(goal, given, case), terms, case, work, stopped) can Global{Read,Write}
+            def followed(alternatives: view[Alternative], found: mutable view[FollowedAlternative]) -> bool can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+                for place, alternative in alternatives.enumerate() |found, work, stopped|:
+                    found[place] <- followed_to(kernel, goal, plans, values_of(goal, given, alternative.case), terms, alternative, work, stopped) can Global{Read,Write}
+                true
+
+        def supported(kernel: Kernel&, goal: ForkedGoal, plans: ForkedPlans&, given: view[view[u8]], rates: RankedRates&, terms: ForkTerms, work: mutable ForkWork&, stopped: mutable darray[KernelError?]&) -> darray[SupportedAnswer] error[AlternativeError] can[RankedOutputs, OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            can AlternativeWork with KernelForks(kernel, goal, plans, given, terms, work, stopped):
+                return try (AlternativeAnswers::answered(rates, stopped.count.i64(), terms.limit) can Global{Read,Write})
+
+        def with_last[Item](items: view[Item], last: Item) -> darray[Item] can[Memory.Allocate]:
+            [...items, last]
+
+        def plan_to(kernel: mutable Kernel&, goal: Kernels::Goal, scope: Kernels::ScopeNumber) -> Kernels::PlanNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            get (try (Kernels::plan(kernel, goal, scope) can Global{Read,Write})) else raise KernelError.Unreachable(goal.output)
+
+        def values_of(goal: ForkedGoal, given: view[view[u8]], case: i64) -> view[view[u8]] can[Abort.Panic]:
+            given[case.usize() * goal.inputs.len:(case.usize() + 1) * goal.inputs.len]
+
+        def bytes_of(work: ForkWork&, answer: i64?) -> darray[u8]? can[Memory.Allocate, Abort.Panic]:
+            bytes: darray[u8] =
+                number: i64 = get answer else return null
+                get work.answers[number].bytes else return null
+            bytes.clone()
+
+        # A run on these values and what its experts risked.
+        def risked(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], values: view[view[u8]], terms: ForkTerms) -> RiskedRun can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            history: mutable RunHistory = RunHistories::opened()
+            attempt: RecordedAttempt = |history|
+                messages: darray[MessageNumber] = [(RunHistories::add(&history, types[place], value) can Global{Read,Write}) for place, value in values.enumerate()]
+                RecordedKernels::attempt_with(kernel, &history, plan, messages[:], terms.allowed) can Global{Read,Write}
+            match attempt:
+                RecordedAttempt.Answered(message, _, _, _):
+                    catch reported(&history, message, terms.exact):
+                        answer: answer
+                        error _: panic("a history has the messages of its own run")
+                RecordedAttempt.Stopped(reason, _, _): RiskedRun.Stopped(reason)
+
+        def reported(history: RunHistory&, message: MessageNumber, exact: view[ExpertNumber]) -> RiskedRun error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+            RiskedRun.Answered((try RunHistories::message(history, message)).bytes.clone(), try RefinedAnswers::reported(history, MessageNumber{number: 0}, exact))
+
+        # Runs the plans to what the offering expert takes, and asks it. Where one of them stops it offers nothing.
+        def offered_for(kernel: Kernel&, goal: ForkedGoal, plans: ForkedPlans&, values: view[view[u8]], terms: ForkTerms, case: i64, work: mutable ForkWork&, stopped: mutable darray[KernelError?]&) -> OfferedAlternatives can[RankedOutputs, OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            inputs, ledger =
+                for plan in plans.before |work, stopped, inputs: darray[darray[u8]] = [], ledger: RiskLedger = RiskLedgers::empty()| -> (inputs, ledger):
+                    match (risked(kernel, plan, goal.inputs, values, terms) can Global{Read,Write}):
+                        RiskedRun.Answered(bytes, more):
+                            inputs.push(bytes)
+                            ledger <- RiskLedgers::charged(ledger, more)
+                        RiskedRun.Stopped(reason):
+                            stopped[case] <- reason
+                            work.offers.push(ForkOffer{outputs: []})
+                            return OfferedAlternatives{stratum: 0, alternatives: 0, charge: null}
+            offer: RankedOffer =
+                views: darray[view[u8]] = [input[:] for input in inputs]
+                RankedOutputs.offer(case, views[:])
+            work.offers.push(ForkOffer{outputs: offer.outputs})
+            OfferedAlternatives{stratum: offer.stratum, alternatives: offer.outputs.count.i64(), charge: RiskLedgers::risk(ledger)}
+
+        # Goes on from one alternative. An answer of the same case with the same bytes is the same answer.
+        def followed_to(kernel: Kernel&, goal: ForkedGoal, plans: ForkedPlans&, values: view[view[u8]], terms: ForkTerms, alternative: Alternative, work: mutable ForkWork&, stopped: mutable darray[KernelError?]&) -> FollowedAlternative can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            run: RiskedRun =
+                types: darray[sview] = with_last(goal.inputs, goal.offered)
+                all: darray[view[u8]] = with_last(values, work.offers[alternative.case].outputs[alternative.rank][:])
+                risked(kernel, plans.after, types[:], all[:], terms) can Global{Read,Write}
+            match run:
+                RiskedRun.Answered(bytes, risk): FollowedAlternative{answer: numbered(work, alternative.case, bytes), charge: risk}
+                RiskedRun.Stopped(reason):
+                    stopped[alternative.case] <- reason
+                    work.answers.push(ForkOutcome{case: alternative.case, bytes: null})
+                    FollowedAlternative{answer: work.answers.count.i64() - 1, charge: null}
+
+        def numbered(work: mutable ForkWork&, case: i64, bytes: darray[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
+            for number, outcome in work.answers.enumerate():
+                return number.i64() if outcome.case == case and says(outcome, bytes[:])
+            work.answers.push(ForkOutcome{case: case, bytes: bytes})
+            work.answers.count.i64() - 1
+
+        def says(outcome: ForkOutcome, bytes: view[u8]) -> bool:
+            held: darray[u8] = get outcome.bytes else return false
+            held.count == bytes.len and all place, byte in bytes.enumerate() where held[place] == byte

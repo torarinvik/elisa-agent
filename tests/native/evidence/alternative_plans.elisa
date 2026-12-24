@@ -1,0 +1,81 @@
+"""
+A program without Python that goes on from every word that a reader offers, and answers what most of them support. It exits with
+the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/alternative_plans.elisa"
+
+# A word is one byte, whose remainder by four is its meaning. Words above 200 have none.
+handler static Meanings() for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
+        return OwnAnswer.Abstained if inputs[0][0] > 200
+        OwnAnswer.Value([inputs[0][0] % 4], 0.75)
+
+# Three words for each case: its own, the one after it, and one with the same meaning as the first.
+handler static Reader() for RankedOutputs:
+    def offer(case: i64, inputs: view[view[u8]]) -> RankedOffer:
+        first: u8 = inputs[0][0]
+        RankedOffer{stratum: 0, outputs: [[first], [first + 1], [first + 4]]}
+
+struct Trial:
+    kernel: Kernel
+    plans: ForkedPlans
+
+def types() -> sview[1]:
+    ["example.sound"]
+
+def goal(inputs: view[sview]) -> ForkedGoal:
+    ForkedGoal{inputs: inputs, asked: inputs, offered: "example.word", output: "example.meaning"}
+
+def opened() -> Trial error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    _ = |kernel|
+        try (Kernels::install_own(&kernel, Kernels::OwnExpert{identity: "example.meaning", version: "1", inputs: ["example.word"], output: "example.meaning", effects: []}) can Global{Read,Write})
+    plans: ForkedPlans = |kernel|
+        inputs: sview[1] = types()
+        try (AlternativePlans::planned(&kernel, goal(inputs[:])) can Global{Read,Write})
+    Trial{kernel: move kernel, plans: plans}
+
+def answers(trial: Trial&, sounds: view[u8], limit: f64) -> darray[ForkedAnswer] error[AlternativeError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    rates: RankedRates =
+        stated: f64[3] = [0.5, 0.25, 0.25]
+        try RankedAlternatives::stated(stated[:], 3)
+    inputs: sview[1] = types()
+    given: darray[view[u8]] = [sounds[place:place + 1] for place in 0..<sounds.len]
+    nobody: ExpertNumber[1] = [ExpertNumber{number: 0}]
+    can RankedOutputs with Reader():
+        can OwnExperts with Meanings():
+            return try (AlternativePlans::answered(&trial.kernel, goal(inputs[:]), &trial.plans, given[:], &rates, ForkTerms{limit: limit, allowed: Allowance{calls: 5}, exact: nobody[0:0]}) can Global{Read,Write})
+
+def says(answer: ForkedAnswer, meaning: u8, bound: f64) -> bool:
+    bytes: darray[u8] = get answer.bytes else return false
+    bytes.count == 1 and bytes[0] == meaning and answer.bound == bound and answer.alternatives == 3 and answer.stopped == null
+
+def abstained(answer: ForkedAnswer) -> bool:
+    match (get answer.stopped else return false):
+        KernelError.Abstained(_): true
+        _: false
+
+def checks() -> i32 error[KernelError, AlternativeError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    trial: Trial = try (opened() can Global{Read,Write})
+    sounds: u8[3] = [5, 200, 250]
+    # The first and the third word mean the same, each a quarter in doubt: 1 - 0.75 * 0.75 is left.
+    found: darray[ForkedAnswer] = try (answers(&trial, sounds[:], 0.5) can Global{Read,Write})
+    strict: darray[ForkedAnswer] = try (answers(&trial, sounds[:], 0.4) can Global{Read,Write})
+    if not says(found[0], 1, 0.4375):
+        1
+    # Two of three words have no meaning, which leaves the first alone with 1 - 0.5 * 0.75.
+    elif found[1].bytes != null or found[1].bound != 0.625 or not abstained(found[1]):
+        2
+    elif found[2].bytes != null or found[2].bound != 1.0 or not abstained(found[2]):
+        3
+    elif strict[0].bytes != null or strict[0].bound != 0.4375 or strict[0].stopped != null:
+        4
+    else:
+        0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (checks() can Global{Read,Write}):
+        failed: failed
+        error _: 100
