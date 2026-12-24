@@ -13,8 +13,8 @@ module AskingBytes:
         const Whole: usize = 2
         const Shares: usize = 3
 
-        def with_way(output: darray[u8], book: AskingBook&, way: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            led: darray[u8] =
+        def with_way(output: mutable darray[u8], book: AskingBook&, way: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            led: mutable darray[u8] =
                 head: i64[3] = [book.options[book.ways[2 * way]], AskingBooks::asking_of(book, book.ways[2 * way]), book.ways[2 * way + 1]]
                 LearnerBytes::with_numbers(output, head[:])
             cells: usize = book.bands * book.bands
@@ -53,8 +53,8 @@ module AskingBytes:
                 book.columns[source] <- at.i64()
 
     public:
-        def with_record(output: darray[u8], book: AskingBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            led: darray[u8] =
+        def with_record(output: mutable darray[u8], book: AskingBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            led: mutable darray[u8] =
                 ways: usize = book.ways.count / 2
                 head: i64[3] = [ways.i64(), book.judged.count.i64(), book.noted]
                 for way in 0..<ways |written: darray[u8] = LearnerBytes::with_numbers(output, head[:])| -> written:
@@ -74,7 +74,7 @@ module AskingBytes:
             raise SavedLearnerError.Damaged if book.ways.count.i64() != 2 * head[0] or book.judged.count.i64() != head[1]
             book.noted <- head[2]
 
-        def with_uses(output: darray[u8], learning: AskingLearning&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_uses(output: mutable darray[u8], learning: AskingLearning&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             whole: darray[i64] = [number for use in learning.uses for number in [use.tries, use.made]]
             shares: darray[f64] = [number for use in learning.uses for number in [use.charge, use.limit, use.price]]
             KeptNumbers::written(LearnerBytes::with_numbers(LearnerBytes::with_number(output, LearnerBytes::flag(learning.open)), whole[:]), shares[:])
@@ -89,7 +89,7 @@ module AskingBytes:
                 raise SavedLearnerError.Damaged if use.tries < 0 or use.made < 0 or use.charge < 0.0 or use.charge > 1.0 or not (use.price >= 0.0) or use.limit != use.limit
                 learning.uses.push(use)
 
-        def with_sureness(output: darray[u8], book: SurenessBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_sureness(output: mutable darray[u8], book: SurenessBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             KeptNumbers::written(KeptNumbers::written(output, book.before[:]), book.after[:])
 
         def restore_sureness(book: mutable SurenessBook&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
@@ -101,7 +101,7 @@ module AskingBytes:
                     _: continue
                     error _: raise SavedLearnerError.Damaged
 
-        def with_promise(output: darray[u8], book: PromiseBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_promise(output: mutable darray[u8], book: PromiseBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             head: i64[2] = [book.inquiries, LearnerBytes::flag(book.open)]
             shares: f64[3] = [book.over, book.promised, book.held]
             KeptNumbers::written(LearnerBytes::with_numbers(output, head[:]), shares[:])
@@ -112,8 +112,8 @@ module AskingBytes:
             raise SavedLearnerError.Damaged if head.count != 2 or shares.count != 3 or head[0] < 0
             PromiseBook{inquiries: head[0], over: shares[0], promised: shares[1], held: shares[2], open: head[1] != 0}
 
-        def with_trust(output: darray[u8], book: TrustBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            names: darray[u8] =
+        def with_trust(output: mutable darray[u8], book: TrustBook&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            names: mutable darray[u8] =
                 head: i64[8] = [LearnerBytes::flag(book.learns), LearnerBytes::flag(book.has_given), book.answers.i64(), book.fitted, book.tosses.s0.i64(), book.tosses.s1.i64(), book.tosses.s2.i64(), book.tosses.s3.i64()]
                 for table in [head[:], book.sources[:], book.entries[:], book.ends[:], book.named[:]] |written: darray[u8] = output| -> written:
                     written <- LearnerBytes::with_numbers(written, table)

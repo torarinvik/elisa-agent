@@ -164,7 +164,7 @@ module UnsureSteps:
             shown: mutable darray[f64] = [chance for chance in here.chances]
             taken: UnsureChoice = try decision(&inquiry.state, uses, worths, book, promise, here, shown[:])
             stand(inquiry, here.place, here.open[taken.choice] if taken.choice >= 0 else null)
-            answered: darray[Supposed] = [Supposed{hypothesis: Hypothesis.Answer(answers[at]), chance: chance} for at, chance in shown.enumerate()]
+            answered: mutable darray[Supposed] = [Supposed{hypothesis: Hypothesis.Answer(answers[at]), chance: chance} for at, chance in shown.enumerate()]
             answered.push(Supposed{hypothesis: Hypothesis.Asking(here.open[taken.choice]), chance: taken.worth}) if taken.choice >= 0 else answered
 
         # What is held at a place, once what led there is recorded.

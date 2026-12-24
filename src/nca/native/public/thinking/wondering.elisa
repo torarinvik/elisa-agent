@@ -113,8 +113,8 @@ module WonderingImages:
         def saved(wondering: Wondering&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             book: HypothesisBook& = &wondering.hypotheses
             rules: i64 = book.refuting.count.i64()
-            known: darray[u8] =
-                shown: darray[u8] =
+            known: mutable darray[u8] =
+                shown: mutable darray[u8] =
                     head: i64[5] = [Format, learner_number_bits(wondering.state.rule.cost).i64(), learner_number_bits(wondering.state.rule.opportunities).i64(), learner_number_bits(wondering.state.rule.risk_limit).i64(), rules]
                     LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers([], head[:]), book.tests[:]), book.outcomes[:])
                 LearnerBytes::with_numbers(LearnerBytes::with_numbers(shown, wondering.state.changed[:]), wondering.state.refused[:])

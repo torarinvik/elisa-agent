@@ -60,8 +60,8 @@ module PythonStates:
         # Lists the nodes of a tree, a parent before its children, and gives their labels. `known` gets the number of each.
         def labels_of(root: py::Object, nodes: py::Object, known: py::Object, kinds: view[py::Object], refusals: py::Object) -> NodeLabels error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             _ = try PythonCalls::numbered(root, known, nodes)
-            nothing: NodeLabels = NodeLabels{texts: WrittenKeys{bytes: [], ends: []}, counts: [], ends: []}
-            while at < PyList_Size(nodes).i64() |labels: NodeLabels = nothing, at: i64 = 0| -> labels:
+            labels: mutable NodeLabels = NodeLabels{texts: WrittenKeys{bytes: [], ends: []}, counts: [], ends: []}
+            while at < PyList_Size(nodes).i64() |labels, at: i64 = 0| -> labels:
                 _ = |labels|
                     node: py::Object = try PythonCalls::listed(nodes, at)
                     try add_labels(&labels, node, kinds, refusals)
