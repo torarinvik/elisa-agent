@@ -48,15 +48,15 @@ extend KernelLibrary:
                 calls: bool = any expert in state.plans[number].table.experts where calls_slots(state, expert)
                 SlotTrails::entered(slots, 0) if calls
                 try (work_in(state, record, &state.plans[number], given, allowed, RunKeeping{trail: true, slots: slots if calls else null, results: results}) can Global{Read,Write})
-            worked_out(state, record, &work, given) can Global{Read,Write}
+            worked_out(state, record, &work, given, granted) can Global{Read,Write}
 
         def work_in(state: KernelState&, record: RunRecord&, plan: KernelPlan&, given: view[i64], allowed: Allowance, keeping: RunKeeping) -> RunWork error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             values: darray[Kernels::Value] = [Kernels::Value{type_name: Places::name(&record.names, record.messages[number].type_name).sview(), bytes: RunRecords::bytes(record, number)} for number in given]
             try (work_begun(state, plan, values[:], allowed, keeping) can Global{Read,Write})
 
         # Ends a run that was begun, and has the record keep what was said in it.
-        def worked_out(state: KernelState&, record: mutable RunRecord&, work: mutable RunWork&, given: view[i64]) -> (attempt: Kernels::Attempt, number: i64) can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            attempt: Kernels::Attempt = work_ended_storing(work) can Global{Read,Write}
+        def worked_out(state: KernelState&, record: mutable RunRecord&, work: mutable RunWork&, given: view[i64], granted: Kernels::Granted) -> (attempt: Kernels::Attempt, number: i64) can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            attempt: Kernels::Attempt = work_ended_storing(work, described(state), granted) can Global{Read,Write}
             numbers: darray[i64] = run_recorded(state, record, work, given) can Global{Read,Write}
             RunRecords::spent(record, calls_made(work), work.asking.run.spending.paid)
             (attempt, numbers[HostedRuns::last_number(&work.asking.run)] if attempt is Kernels::Attempt.Answered(_) else -1)

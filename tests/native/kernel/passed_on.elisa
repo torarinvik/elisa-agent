@@ -9,7 +9,7 @@ of either may sample. It may read in neither: `around` declares that, but `throu
 """
 
 handler static Increments() for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         OwnAnswer.Value([inputs[0][0] + 1], 1.0)
 
 # An expert of the program from one type to another.

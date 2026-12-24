@@ -23,13 +23,13 @@ const Unknown: sview = "sha256:0000000000000000000000000000000000000000000000000
 def plain(kind: sview, bytes: view[u8], observed_at: f64, producer: sview = Sensor, confidence: RecordNumber? = null, supersedes: sview? = null) -> Record:
     Record{kind: kind, bytes: bytes, producer: producer, observed_at: RecordNumber.Real(observed_at), parents: [], confidence: confidence, supersedes: supersedes}
 
-def one(store: RecordStore&, record: Record) -> RecordPlace error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def one(store: RecordStore&, record: Record) -> RecordPlace error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     places: darray[RecordPlace] =
         records: Record[1] = [record]
         try RecordStores::appended(store, records[:])
     places[0]
 
-def refused_as(store: RecordStore&, record: Record, wanted: RecordError) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def refused_as(store: RecordStore&, record: Record, wanted: RecordError) -> bool can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch one(store, record):
         _: false
         error reason: reason == wanted
@@ -38,7 +38,7 @@ def name(place: RecordPlace&) -> sview:
     place.reference[:].sview()
 
 # Appending, and what comes back.
-def written(store: RecordStore&) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def written(store: RecordStore&) -> i32 error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     first: RecordPlace = try one(store, plain(Observation, Odd, 0.1))
     if first.place != 1 or first.reference.count != RecordStores::ReferenceBytes:
         1
@@ -51,24 +51,24 @@ def written(store: RecordStore&) -> i32 error[RecordError] can[Abort.Panic, Memo
     else:
         0 if (try two_there(store)) else 5
 
-def two_there(store: RecordStore&) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def two_there(store: RecordStore&) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     usage: RecordUsage = try RecordStores::usage(store)
     usage.records == 2 and usage.place == 2 and usage.bytes > 142
 
-def same_again(store: RecordStore&, reference: sview) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def same_again(store: RecordStore&, reference: sview) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     found: KeptRecord =
         place: RecordPlace = try one(store, plain(Observation, Odd, 0.1))
         get (try RecordStores::record(store, reference if place.place == 1 else "")) else return false
     found.kind[:].sview() == Observation and found.bytes[:].sview() == Odd and found.producer[:].sview() == Sensor and RecordNumbers::real(found.observed_at) == 0.1 and found.confidence == null and found.supersedes == null
 
-def superseded(store: RecordStore&, reference: sview) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def superseded(store: RecordStore&, reference: sview) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     found: KeptRecord =
         place: RecordPlace = try one(store, Record{kind: Observation, bytes: ""[:], producer: "sensor", observed_at: RecordNumber.Real(-2e30), parents: [reference], confidence: RecordNumber.Real(0.25), supersedes: reference})
         get (try RecordStores::record(store, name(&place))) else return false
     return false if found.bytes.count != 0 or RecordNumbers::real(found.observed_at) != -2e30 or found.confidence == null
     found.parents.count == 1 and found.parents[0][:].sview() == reference and found.supersedes != null
 
-def refused(store: RecordStore&) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def refused(store: RecordStore&) -> i32 error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     places: darray[RecordPlace] = try RecordStores::scanned(store, 0, 9)
     known: sview = name(&places[0])
     if not malformed(known):
@@ -80,7 +80,7 @@ def refused(store: RecordStore&) -> i32 error[RecordError] can[Abort.Panic, Memo
     else:
         0 if other_kind(store, known) and kept_parent(store, known) else 23
 
-def orphaned(store: RecordStore&) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def orphaned(store: RecordStore&) -> bool can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     record: Record = Record{kind: Note, bytes: ""[:], producer: "a", observed_at: RecordNumber.Whole(1), parents: [Unknown], confidence: null, supersedes: null}
     refused_as(store, record, RecordError.MissingParent)
 
@@ -97,7 +97,7 @@ def told(digits: sview) -> Record can[Abort.Panic, Memory.Allocate]:
     Record{kind: Note, bytes: ""[:], producer: "a", observed_at: RecordNumber.Long(digits[:].clone()), parents: [], confidence: null, supersedes: null}
 
 # None of the records is written if one of them is malformed.
-def nothing_of_a_broken_call(store: RecordStore&) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def nothing_of_a_broken_call(store: RecordStore&) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     second: bool =
         pair: Record[2] = [plain(Note, ""[:], 1.0), plain("not a type", ""[:], 1.0)]
         catch RecordStores::appended(store, pair[:]):
@@ -105,17 +105,17 @@ def nothing_of_a_broken_call(store: RecordStore&) -> bool error[RecordError] can
             error reason: reason == RecordError.Malformed(1)
     second and (try RecordStores::usage(store)).records == 2
 
-def other_kind(store: RecordStore&, known: sview) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def other_kind(store: RecordStore&, known: sview) -> bool can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     record: Record = Record{kind: Note, bytes: ""[:], producer: "a", observed_at: RecordNumber.Whole(1), parents: [known], confidence: null, supersedes: known}
     refused_as(store, record, RecordError.OtherKind)
 
-def kept_parent(store: RecordStore&, known: sview) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def kept_parent(store: RecordStore&, known: sview) -> bool can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch RecordStores::removed(store, known):
         _: false
         error reason: reason == RecordError.RetainedParent
 
 # Twenty records of up to nineteen bytes, every second one a note, in a room that a few of them fill.
-def many(path: cstr) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def many(path: cstr) -> i32 error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     store: RecordStore = try RecordStores::opened(path, "many", room: 700)
     places: darray[RecordPlace] =
         body: darray[u8] = [place.u8() for place in 0..<20]
@@ -131,7 +131,7 @@ def many(path: cstr) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate,
         0 if (try notes(&store)) == 10 else 43
 
 # Each twice, the newest first.
-def looked_up(store: RecordStore&, places: view[RecordPlace]) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def looked_up(store: RecordStore&, places: view[RecordPlace]) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     left, pages, _ =
         wanted: darray[sview] = [name(&places[19 - place / 2]) for place in 0..<40]
         while window.next < wanted.count |left: usize = wanted.count, pages: usize = 0, window: RecordWindow = RecordStores::first(wanted.count)| -> (left, pages, window):
@@ -144,12 +144,12 @@ def looked_up(store: RecordStore&, places: view[RecordPlace]) -> bool error[Reco
             pages += 1
     left == 0 and pages > 5
 
-def missing(store: RecordStore&, places: view[RecordPlace]) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def missing(store: RecordStore&, places: view[RecordPlace]) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     wanted: sview[4] = [Unknown, Unknown, name(&places[2]), "gone"]
     page: RecordPage[KeptRecord] = try RecordStores::records(store, wanted[:], RecordWindow{next: 2, width: 9})
     page.missing and page.values.count == 1 and page.window.next == 3 and page.values[0].bytes.count == 2
 
-def replayed(store: RecordStore&) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def replayed(store: RecordStore&) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     seen, last =
         while true |seen: u64 = 0, last: u64 = 0| -> (seen, last):
             rows: darray[PlacedRecord] = try RecordStores::replayed(store, last, 6)
@@ -159,7 +159,7 @@ def replayed(store: RecordStore&) -> bool error[RecordError] can[Abort.Panic, Me
             last <- rows[rows.count - 1].place
     seen == 20 and last == 20
 
-def notes(store: RecordStore&) -> usize error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def notes(store: RecordStore&) -> usize error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     chosen, _ =
         while true |chosen: usize = 0, after: u64 = 0| -> (chosen, after):
             part: SelectedBytes = try RecordStores::selected(store, Note, Sensor, after, 3)
@@ -170,7 +170,7 @@ def notes(store: RecordStore&) -> usize error[RecordError] can[Abort.Panic, Memo
 
 # The shelf that an eviction clears is the store itself.
 handler static StoreShelf(store: RecordStore&) for RecordShelf:
-    def remove(records: view[sview], guarded: view[bool], needed: u64?, charges: mutable view[u64]) -> usize error[EvictionError]:
+    def remove(records: view[sview], guarded: view[bool], needed: u64?, charges: mutable view[u64]) -> usize error[EvictionError] can[StoreAccess]:
         reached: usize = |charges|
             catch RecordStores::cleared(store, records, guarded, needed, charges):
                 count: count
@@ -181,12 +181,12 @@ handler static StoreShelf(store: RecordStore&) for RecordShelf:
     def withdraw(gone: view[sview]) -> void error[EvictionError]:
         return
 
-def evicted(store: RecordStore&, requested: view[sview], guard: view[sview], needed: u64?) -> Eviction error[EvictionError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def evicted(store: RecordStore&, requested: view[sview], guard: view[sview], needed: u64?) -> Eviction error[EvictionError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     none: usize[1] = [0]
     can RecordShelf with StoreShelf(store):
         return try Evictions::evicted(requested, guard, RouteEvidence{ends: none[0:0], records: guard[0:0]}, EvictionRule.KeepGuarded, needed)
 
-def fewer(path: cstr) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def fewer(path: cstr) -> i32 error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     store: RecordStore = try RecordStores::opened(path, "many")
     names: darray[sview] = [place.reference[:].sview() for place in try RecordStores::scanned(&store, 0, 20)]
     if not (try replaced(&store, names[0])):
@@ -199,7 +199,7 @@ def fewer(path: cstr) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate
         0 if unknown_named(&store, names[0:3]) else 63
 
 # It ends before the first one that is not there.
-def replaced(store: RecordStore&, old: sview) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def replaced(store: RecordStore&, old: sview) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     made: darray[ReplacedRecord] =
         previous: sview[2] = [old, "gone"]
         fresh: Record[2] = [plain(Note, "new"[:], 50.0), plain(Note, "never"[:], 51.0)]
@@ -207,19 +207,19 @@ def replaced(store: RecordStore&, old: sview) -> bool error[RecordError] can[Abo
     made.count == 1 and made[0].freed > 0 and made[0].place == 21
 
 # The first of the seven is guarded, and two others make the room.
-def room_made(store: RecordStore&, names: view[sview]) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def room_made(store: RecordStore&, names: view[sview]) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     done: Eviction =
         catch evicted(store, names, names[0:1], 300):
             done: done
             error _: return false
     done.kept.count == 1 and done.removed.count == 2 and done.removed[0] == 1 and done.freed >= 300 and (try RecordStores::usage(store)).records == 17
 
-def unknown_named(store: RecordStore&, names: view[sview]) -> bool can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def unknown_named(store: RecordStore&, names: view[sview]) -> bool can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch evicted(store, names, names[2:3], null):
         _: false
         error reason: reason == EvictionError.Unknown(0)
 
-def checked(path: cstr) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def checked(path: cstr) -> i32 error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     failed: i32 = try single(path)
     if failed != 0:
         failed
@@ -227,13 +227,13 @@ def checked(path: cstr) -> i32 error[RecordError] can[Abort.Panic, Memory.Alloca
         later: i32 = (try many(path)) if (try numbered(path)) else 30
         later if later != 0 else try fewer(path)
 
-def single(path: cstr) -> i32 error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def single(path: cstr) -> i32 error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     store: RecordStore = try RecordStores::opened(path, "records")
     failed: i32 = try written(&store)
     failed if failed != 0 else try refused(&store)
 
 # A channel of steps takes no records.
-def apart(path: cstr) -> bool error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def apart(path: cstr) -> bool error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     _ =
         store: ChannelStore = try ChannelStores::created(path, 7, 100000)
         channels: sview[1] = ["steps"]
@@ -244,7 +244,7 @@ def apart(path: cstr) -> bool error[StoreError] can[Abort.Panic, Memory.Allocate
         _: false
         error reason: reason == RecordError.Refused
 
-def used(path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def used(path: cstr) -> i32 can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch apart(path):
         separate:
             return 82 if not separate
@@ -254,21 +254,21 @@ def used(path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Bl
         error _: 80
 
 # Whether the channel has a record for each letter of LETTERS, at places without a gap.
-def counted(path: cstr, letters: sview) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def counted(path: cstr, letters: sview) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     rows: darray[PlacedRecord] =
         store: RecordStore = try RecordStores::opened(path, "shared")
         try RecordStores::replayed(&store, 0, 1000)
     return false if any index, row in rows.enumerate() where row.place != index.u64() + 1
     rows.count == letters.len.usize() and all letter in letters where (count + 1 for row in rows if row.record.bytes[0] == letter with count: usize = 0) == 1
 
-def added(path: cstr, text: view[u8]) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def added(path: cstr, text: view[u8]) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     place: RecordPlace =
         store: RecordStore = try RecordStores::opened(path, "shared")
         try one(&store, plain(Note, text, 1.0))
     place.place > 0
 
 # Numbers of every kind, each in a record of its own, whose bytes say how the store spells it.
-def numbered(path: cstr) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def numbered(path: cstr) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     given: darray[Record] =
         numbers: RecordNumber[9] = [
             RecordNumber.Truth(true), RecordNumber.Truth(false), RecordNumber.Whole(1), RecordNumber.Whole(-9223372036854775807 - 1),
@@ -280,7 +280,7 @@ def numbered(path: cstr) -> bool error[RecordError] can[Abort.Panic, Memory.Allo
     (try RecordStores::appended(&store, given[:])).count == 9
 
 # Whether every record of a channel keeps its reference when it is read and written to another one.
-def copied(path: cstr, source: sview) -> bool error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def copied(path: cstr, source: sview) -> bool error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     rows: darray[PlacedRecord] =
         store: RecordStore = try RecordStores::opened(path, source)
         try RecordStores::replayed(&store, 0, 100000)
@@ -290,16 +290,17 @@ def copied(path: cstr, source: sview) -> bool error[RecordError] can[Abort.Panic
         try RecordStores::appended(&copy, given[:])
     places.count == rows.count and all index, place in places.enumerate() where name(&place) == rows[index].reference[:].sview()
 
-def shared(path: cstr, letters: view[u8], action: sview) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def shared(path: cstr, letters: view[u8], action: sview) -> i32 can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch (added(path, letters) if action == "add" else (counted(path, letters.sview()) if action == "has" else copied(path, letters.sview()))):
         done: 0 if done else 91
         error _: 92
 
 def main(count: i32, given: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     arguments: mutable cstr&& = given.cast[mutable cstr&&]
-    if count == 2:
-        used(arguments[1].cast[cstr])
-    elif count == 4:
-        shared(arguments[1].cast[cstr], arguments[3].cast[cstr][:], arguments[2].cast[cstr][:].sview())
-    else:
-        90
+    can StoreAccess with StoreAccesses::Unrestricted():
+        if count == 2:
+            used(arguments[1].cast[cstr])
+        elif count == 4:
+            shared(arguments[1].cast[cstr], arguments[3].cast[cstr][:], arguments[2].cast[cstr][:].sview())
+        else:
+            90

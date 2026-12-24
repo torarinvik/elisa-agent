@@ -19,7 +19,7 @@ struct Asking:
     sure: mutable f64
 
 handler static Sums(numbers: Numbers, asking: mutable Asking&) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         if expert.number == numbers.twice.number:
             asking.twice <- asking.twice + 1
             # It has no answer for 7, and is less sure of 5.

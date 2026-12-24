@@ -24,6 +24,10 @@ struct ByteMessages:
     answers: mutable darray[i64]
     confidences: mutable darray[f64]
 
+# The experts of the program's own as a run on bytes asks them. Whoever runs it says what each may do (`OwnExperts`).
+effect AskedExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer
+
 extend Native:
     private:
         handler static ByteHost(store: mutable ByteMessages&) for MessageHost:
@@ -80,10 +84,10 @@ extend Native:
             [bytes_of(store, input) for input in inputs]
 
         # Keeps what an expert of the program's own answers to these messages. Where it does not, `responsible` is named.
-        def own_answer(store: mutable ByteMessages&, expert: ExpertNumber, responsible: ExpertNumber, inputs: view[ValueNumber]) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic]:
+        def own_answer(store: mutable ByteMessages&, expert: ExpertNumber, responsible: ExpertNumber, inputs: view[ValueNumber]) -> ValueNumber error[HostedError] can[AskedExperts, Memory.Allocate, Abort.Panic]:
             answer: OwnAnswer =
                 given: darray[view[u8]] = given_bytes(store, inputs)
-                OwnExperts.invoke(expert, given[:])
+                AskedExperts.invoke(expert, given[:])
             match answer:
                 OwnAnswer.Value(bytes, confidence):
                     raise HostedError.Failed(responsible) if bytes.count == 0 or not (confidence >= 0.0 and confidence <= 1.0)

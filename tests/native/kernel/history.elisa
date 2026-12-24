@@ -13,7 +13,7 @@ struct Counting:
 
 # Twice a number, and the sum of a number and all of a sequence of doubles. Nobody can double 9.
 handler static Counts(experts: Counting) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         if expert.number == experts.twice.number:
             OwnAnswer.Abstained if inputs[0][0] == 9 else OwnAnswer.Value([2 * inputs[0][0]], 0.5)
         else:

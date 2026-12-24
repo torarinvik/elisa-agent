@@ -40,7 +40,7 @@ module RefinedAnswers:
     private:
         # A run with an expert of the program's own stops at it.
         handler static OnlyLibraries() for OwnExperts:
-            def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+            def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
                 OwnAnswer.Failed
 
         # An answer of an expert in a run, by its message.

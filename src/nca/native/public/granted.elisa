@@ -1,0 +1,22 @@
+"""
+What experts may do in a run: which effects are granted to all of them, and what one of the program's own hears of that.
+"""
+include "./expert_number.elisa"
+
+module Kernels:
+    public:
+        # Which effects experts may have that a run asks. Where only some are granted, an expert passes on no more than it declares
+        # itself: what fills its slots and who answers its questions may have only effects that are granted and that it declares. An
+        # expert that calls its slot for each element of a sequence and declares no effect thus takes none there that draws a sample.
+        # A plan that would do more is refused before anyone is asked, also where the expert in question might not have been.
+        enum Granted:
+            Everything
+            Only(effects: view[sview])
+
+# What an expert of the program's own may do while it is asked: what it declares, as far as that is granted
+# (`memory/store_access.elisa`).
+struct Authority:
+    expert: ExpertNumber
+    # How it describes itself, as bytes.
+    description: view[u8]
+    granted: Kernels::Granted

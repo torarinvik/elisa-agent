@@ -45,7 +45,7 @@ struct InstalledReader:
 
 # Answers for a program whose own experts are all readers. One that has others asks `CalibratedReaders::answered` first.
 handler static OfReaders(readers: ReaderSet&) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer can[CaseGroups]:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer can[CaseGroups]:
         get CalibratedReaders::answered(readers, expert, inputs) else OwnAnswer.Failed
 
 # For readers that have one temperature for all cases.

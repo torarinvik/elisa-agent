@@ -16,7 +16,7 @@ extend KernelLibrary:
 
         def stored_and_answered(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt error[KernelError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             work: mutable RunWork = try (work_begun(state, &state.plans[try admitted(state, plan, granted)], given, allowed, RunKeeping{trail: false, slots: null, results: true}) can Global{Read,Write})
-            work_ended_storing(&work) can Global{Read,Write}
+            work_ended_storing(&work, described(state), granted) can Global{Read,Write}
 
     public:
         # Lets hosts keep the results of an expert under this name.

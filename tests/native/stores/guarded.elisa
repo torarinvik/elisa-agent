@@ -1,0 +1,221 @@
+"""
+What an expert of a program's own may do with the program's stores (see test_guarded_stores.py):
+
+    guarded STORE     make STORE, and have an expert try every call that reads or writes under several policies
+
+The input of the expert says which call it tries. It answers whether it was refused, and how. The records and the store of steps
+lie at a path where there is no file, so that a call which looks before it asks fails in another way. The program exits with the
+number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/channel_store.elisa"
+include "../../../src/nca/native/public/memory/records.elisa"
+include "../../../src/nca/native/public/memory/kernel_channels.elisa"
+
+const Reads: sview = "example.read"
+const Writes: sview = "example.write"
+const Nowhere: sview = "/nowhere/store"
+
+const Open: u8 = 1
+const Refused: u8 = 2
+# Refused under another name than that of the store, the effect or the expert.
+const Misnamed: u8 = 3
+
+# The calls that read come first, and then those that write.
+struct Calls:
+    reading: usize
+    all: usize
+
+const RecordCalls: Calls = Calls{reading: 7, all: 13}
+const MemoryCalls: Calls = Calls{reading: 7, all: 17}
+const ValueCalls: Calls = Calls{reading: 4, all: 6}
+const StepCalls: Calls = Calls{reading: 2, all: 4}
+
+struct Reading:
+    warmth: u8
+
+impl RememberedValue for Reading:
+    def type_name() -> sview: "example.reading"
+
+    def remembered(self: Self&) -> darray[u8] can[Memory.Allocate, Abort.Panic]: [self.warmth]
+
+    def recalled(bytes: view[u8]) -> Reading? can[Memory.Allocate, Abort.Panic]: Reading{warmth: bytes[0]}
+
+def effects() -> StoreEffects:
+    StoreEffects{reads: Reads, writes: Writes}
+
+def verdict(access: RefusedAccess, store: sview, effect: sview, expert: ExpertNumber) -> u8:
+    Refused if access.store == store and access.effect == effect and access.expert.number == expert.number else Misnamed
+
+def wanted_by(call: usize, calls: Calls) -> sview:
+    Reads if call < calls.reading else Writes
+
+def record_call(call: usize) -> void error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+    path: cstr = "/nowhere/store"
+    store: RecordStore = RecordStores::named(path, "seen", effects: effects())
+    record: Record = Record{kind: "example.item", bytes: "a"[:], producer: "a", observed_at: RecordNumber.Whole(1), parents: [], confidence: null, supersedes: null}
+    records: Record[1] = [record]
+    references: sview[1] = ["sha256:none"]
+    match call:
+        0: _ = try RecordStores::usage(&store)
+        1: _ = try RecordStores::scanned(&store, 0, 1)
+        2: _ = try RecordStores::replayed(&store, 0, 1)
+        3: _ = try RecordStores::selected(&store, "example.item", "a", 0, 1)
+        4: _ = try RecordStores::record(&store, references[0])
+        5: _ = try RecordStores::records(&store, references[:], RecordStores::first(1))
+        6: _ = try RecordStores::bytes(&store, references[:], RecordStores::first(1))
+        7: _ = try RecordStores::opened(path, "seen", effects: effects())
+        8: _ = try RecordStores::appended(&store, records[:])
+        9: _ = try RecordStores::written(&store, &(try RecordStores::bound(records[:])))
+        10: _ = try RecordStores::replaced(&store, references[:], records[:])
+        11: _ = try RecordStores::removed(&store, references[0])
+        _:
+            guarded: bool[1] = [false]
+            charges: mutable u64[1] = [0]
+            _ = try RecordStores::cleared(&store, references[:], guarded[:], null, charges[:])
+
+# The memory has one paged channel, which is not written yet in this step.
+def memory_call(memory: mutable WorkingMemory&, call: usize) -> void error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    match call:
+        0: _ = try WorkingMemories::at(memory, 0, 0)
+        1:
+            output: mutable u8[4] = [0, 0, 0, 0]
+            _ = try WorkingMemories::read_into(memory, 0, 0, output[:])
+        2: _ = try WorkingMemories::recent(memory, 0, 1)
+        3: _ = try WorkingMemories::newest(memory, 0, "roof"[:])
+        4: _ = try WorkingMemories::recalled(memory, "plan")
+        5: _ = try WorkingMemories::anew(memory)
+        6: _ = try WorkingMemories::opened("/nowhere/store", MemoryLimits{}, effects: effects())
+        7: try WorkingMemories::write(memory, 0, "b"[:])
+        8: _ = try WorkingMemories::pin(memory, 0, 0)
+        9: try WorkingMemories::release(memory, 0, 0)
+        10: try WorkingMemories::flush(memory)
+        11: _ = try WorkingMemories::advanced(memory)
+        12:
+            sizes: i64[2] = [1, -1]
+            _ = try WorkingMemories::advanced_by(memory, sizes[:], "c"[:])
+        13: _ = try WorkingMemories::note(memory, "plan", "wait"[:])
+        14: try WorkingMemories::forget(memory, "plan")
+        15: _ = try WorkingMemories::closed(WorkingMemories::empty(MemoryLimits{}, effects()))
+        _: _ = try WorkingMemories::channel(memory, "more", null) if not WorkingMemories::named(memory, "more") else 0
+
+def value_call(memory: mutable WorkingMemory&, call: usize) -> void error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    channel: ValueChannel[Reading] = ValueChannel[Reading]{number: 0}
+    match call:
+        0: _ = try ValueChannels::at(memory, channel, 0)
+        1: _ = try ValueChannels::back(memory, channel, 0)
+        2: _ = try ValueChannels::recent(memory, channel, 1)
+        3: _ = try ValueChannels::newest(memory, channel, "roof"[:])
+        4:
+            measured: Reading = Reading{warmth: 5}
+            try ValueChannels::write(memory, channel, &measured)
+        _: _ = try ValueChannels::added[Reading](memory, "other", null) if not WorkingMemories::named(memory, "other") else channel
+
+def step_call(call: usize) -> void error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    path: mutable darray[u8] = Nowhere[:].clone()
+    path.push(0)
+    store: ChannelStore = ChannelStore{path: path, receipt: StoreReceipt{identity: 1, generation: 1, transaction: 1, steps: 0, entries: 0}, reads: Reads[:].clone(), writes: Writes[:].clone()}
+    channels: sview[1] = ["seen"]
+    kept: u64?[1] = [null]
+    match call:
+        0: _ = try ChannelStores::opened("/nowhere/store", 1, effects: effects())
+        1:
+            points: StorePoint[1] = [StorePoint{channel: 0, step: 0}]
+            bytes: mutable u8[1] = [0]
+            _ = try ChannelStores::read(&store, channels[:], kept[:], points[:], bytes[:]) can Global{Read,Write}
+        2: _ = try ChannelStores::created("/nowhere/store", 1, 10, effects: effects())
+        _:
+            entries: ChannelEntry[1] = [ChannelEntry{channel: 0, bytes: "a"[:]}]
+            _ = try ChannelStores::advanced(&store, channels[:], kept[:], entries[:])
+
+# Tries a call of one of the four kinds, and says what came of it.
+def tried(memory: mutable WorkingMemory&, path: sview, kind: u8, call: usize, expert: ExpertNumber) -> u8 can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+    match kind:
+        0:
+            catch record_call(call):
+                _: Open
+                error reason: verdict(access, Nowhere, wanted_by(call, RecordCalls), expert) if reason is RecordError.Denied(access) else Open
+        1:
+            place: sview = Nowhere if call == 6 else "" if call == 15 else path
+            catch memory_call(memory, call):
+                _: Open
+                error reason: verdict(access, place, wanted_by(call, MemoryCalls), expert) if reason is MemoryError.Denied(access) else Open
+        2:
+            catch value_call(memory, call):
+                _: Open
+                error reason: verdict(access, path, wanted_by(call, ValueCalls), expert) if reason is MemoryError.Denied(access) else Open
+        _:
+            catch (step_call(call) can Global{Read,Write}):
+                _: Open
+                error reason: verdict(access, Nowhere, wanted_by(call, StepCalls), expert) if reason is StoreError.Denied(access) else Open
+
+handler static Trying(memory: mutable WorkingMemory&, path: sview) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
+        rights: StoreRights = StoreAccesses::rights(authority)
+        can StoreAccess with StoreAccesses::Within(&rights):
+            return OwnAnswer.Value([tried(memory, path, inputs[0][0], inputs[0][1].usize(), expert) can Global{Read,Write}], 1.0)
+
+# What an expert declares, and whether it may then read and write under a policy.
+struct Case:
+    output: sview
+    declared: darray[sview]?
+    limits: bool
+    reads: bool
+    writes: bool
+
+def right(kernel: mutable Kernel&, memory: mutable WorkingMemory&, path: sview, case: Case, granted: Kernels::Granted) -> bool error[KernelError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = |kernel|
+        expert: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: case.output, version: "1", inputs: ["example.call"], output: case.output, effects: case.declared}) can Global{Read,Write})
+        # A program that keeps the messages itself hears the same of its experts as `OwnExperts` does.
+        rights: StoreRights = StoreAccesses::rights(Kernels::authority(kernel, expert, granted))
+        return false if rights.effects.count != (1 if case.reads else 0) + (1 if case.writes else 0)
+        inputs: sview[1] = ["example.call"]
+        nothing: i64[1] = [0]
+        get (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: case.output, required: nothing[0:0]}) can Global{Read,Write})) else return false
+    calls: Calls[4] = [RecordCalls, MemoryCalls, ValueCalls, StepCalls]
+    for kind, some in calls.enumerate() |memory|:
+        for call in 0..<some.all |memory|:
+            wanted: u8 = Open if (case.reads if call < some.reading else case.writes) else Refused
+            return false if (answer(kernel, memory, path, plan, [kind.u8(), call.u8()], granted) can Global{Read,Write}) != wanted
+    true
+
+def answer(kernel: Kernel&, memory: mutable WorkingMemory&, path: sview, plan: Kernels::PlanNumber, call: u8[2], granted: Kernels::Granted) -> u8 can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.call", bytes: call[:]}]
+    can OwnExperts with Trying(memory, path):
+        match (Kernels::attempt_with(kernel, plan, given[:], Allowance{}, granted) can Global{Read,Write}):
+            Kernels::Attempt.Answered(answer): return answer.bytes[0]
+            Kernels::Attempt.Stopped(_, _, _): return 0
+
+# A memory with one paged channel, in a new store.
+def prepared(path: cstr) -> WorkingMemory error[MemoryError, StoreError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    can StoreAccess with StoreAccesses::Unrestricted():
+        _ = try ChannelStores::created(path, 7, 100000)
+        memory: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{}, effects: effects())
+        _ = try WorkingMemories::channel(&memory, "seen", null, true)
+        return move memory
+
+def used(path: cstr) -> i32 error[KernelError, MemoryError, StoreError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    memory: mutable WorkingMemory = try prepared(path)
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    both: sview[2] = [Reads, Writes]
+    cases: darray[Case] = [
+        Case{output: "example.nothing", declared: [], limits: true, reads: false, writes: false},
+        Case{output: "example.reads", declared: [Reads], limits: true, reads: true, writes: false},
+        Case{output: "example.unlimited", declared: [Reads], limits: false, reads: true, writes: false},
+        Case{output: "example.silent", declared: null, limits: false, reads: false, writes: false},
+        Case{output: "example.both", declared: [Reads, Writes], limits: true, reads: true, writes: true}]
+    for case in cases |kernel, memory, status: i32 = 1|:
+        granted: Kernels::Granted = Kernels::Granted.Only(both[0:0] if case.output == "example.nothing" else both[:]) if case.limits else Kernels::Granted.Everything
+        return status if not (try (right(&kernel, &memory, path[:], case, granted) can Global{Read,Write}))
+        # Nobody who was refused has changed anything.
+        return 20 + status if not case.writes and (WorkingMemories::step(&memory) != 0 or WorkingMemories::channels(&memory) != 1)
+        status <- status + 1
+    0 if WorkingMemories::step(&memory) > 0 and WorkingMemories::channels(&memory) == 3 else 30
+
+def main(count: i32, given: mutable void&) -> i32 can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 90 if count != 2
+    arguments: mutable cstr&& = given.cast[mutable cstr&&]
+    catch (used(arguments[1].cast[cstr]) can Global{Read,Write}):
+        status: status
+        error _: 91

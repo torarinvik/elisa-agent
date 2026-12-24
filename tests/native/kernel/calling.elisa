@@ -10,7 +10,7 @@ an expert of the program's own, whom a library cannot reach.
 """
 
 handler static Counting(asked: mutable i64&) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         asked <- asked + 1
         OwnAnswer.Value([1], 1.0)
 

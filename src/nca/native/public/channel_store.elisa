@@ -14,6 +14,7 @@ it is after it, never as a mixture. `tests/native/stores` kills a writer again a
 `Uncertain` it is not known which of the two holds: open the store again.
 """
 include "./internal/storage.elisa"
+include "./memory/store_access.elisa"
 
 error StoreError:
     # The file is damaged.
@@ -36,6 +37,8 @@ error StoreError:
     OtherStore
     # The file is a memory store of the earlier format, an SQLite database, which is to be imported.
     EarlierFormat
+    # An expert asked that may not read or write the store (`memory/store_access.elisa`). Nothing was read.
+    Denied(access: RefusedAccess)
 
 # Which state of the file a store stands for.
 struct StoreReceipt:
@@ -50,6 +53,9 @@ struct ChannelStore:
     # With its zero byte.
     path: darray[u8]
     receipt: StoreReceipt
+    # The effects of reading and of writing it, or empty names.
+    reads: darray[u8]
+    writes: darray[u8]
 
 # What a step gives to the channel at a place among those named.
 struct ChannelEntry:
@@ -95,18 +101,20 @@ module ChannelStores:
         const Largest: u64 = 0x7fffffffffffffff
 
         # Make a store whose entries take at most `room` bytes. It never replaces a file.
-        def created(path: cstr, identity: u64, room: u64, budget: usize = Budget) -> ChannelStore error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def created(path: cstr, identity: u64, room: u64, budget: usize = Budget, effects: StoreEffects = StoreEffects{}) -> ChannelStore error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires identity > 0 and room <= Largest
+            try may(path[:], effects.writes[:])
             catch IndexedPages::create_channels(path, identity, 1, room, budget):
-                receipt: ChannelStore{path: owned(path), receipt: receipt_of(receipt)}
+                receipt: ChannelStore{path: owned(path), receipt: receipt_of(receipt), reads: effects.reads[:].clone(), writes: effects.writes[:].clone()}
                 error reason: raise StoreRefusals::of(reason)
 
         # Open the store at `path`, which has to be the one made with `identity`.
-        def opened(path: cstr, identity: u64, budget: usize = Budget) -> ChannelStore error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def opened(path: cstr, identity: u64, budget: usize = Budget, effects: StoreEffects = StoreEffects{}) -> ChannelStore error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try may(path[:], effects.reads[:])
             catch IndexedPages::inspect(path, budget):
                 receipt:
                     raise StoreError.OtherStore if receipt.store != identity
-                    ChannelStore{path: owned(path), receipt: receipt_of(receipt)}
+                    ChannelStore{path: owned(path), receipt: receipt_of(receipt), reads: effects.reads[:].clone(), writes: effects.writes[:].clone()}
                 error reason: raise StoreRefusals::of(reason)
 
         # How many steps the store has taken.
@@ -115,8 +123,9 @@ module ChannelStores:
 
         # Take one step. The entries are found again under the number that `steps` gave before it. `kept` says for each
         # channel of how many steps, the newest ones, the entries are kept, or null for all.
-        def advanced(store: ChannelStore&, channels: view[sview], kept: view[u64?], entries: view[ChannelEntry], budget: usize = Budget) -> ChannelStore error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def advanced(store: ChannelStore&, channels: view[sview], kept: view[u64?], entries: view[ChannelEntry], budget: usize = Budget) -> ChannelStore error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires named(channels, kept) and distinct(entries, channels.len) and store.receipt.steps < Largest
+            try may(file_of(store), store.writes[:])
             # A length for each channel, and none for a key.
             sizes: darray[i64] = [(length_for(entries, channel) if part == 0 else -1) for channel in 0..<channels.len for part in 0..<2]
             payload: darray[u8] =
@@ -127,14 +136,15 @@ module ChannelStores:
             limits: darray[i64] = limits_of(kept)
             receipt: PageReceipt = page_receipt(store.receipt)
             catch IndexedPages::advance_channels_encoded(spelled(store), receipt, receipt.transaction + 1, &names, limits[:], sizes[:], payload[:], budget, budget):
-                after: ChannelStore{path: store.path.clone(), receipt: receipt_of(after)}
+                after: ChannelStore{path: store.path.clone(), receipt: receipt_of(after), reads: store.reads.clone(), writes: store.writes.clone()}
                 error reason: raise StoreRefusals::of(reason)
 
         # Read the entries at `points` into `bytes`, one after another, all from one state of the file. `kept` has the
         # meaning it has in `advanced`. Where `bytes` is too small, or anything else fails, `bytes` stays as it was.
-        def read(store: ChannelStore&, channels: view[sview], kept: view[u64?], points: view[StorePoint], bytes: mutable view[u8], budget: usize = Budget) -> StoreReading error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global.Read, Global.Write]:
+        def read(store: ChannelStore&, channels: view[sview], kept: view[u64?], points: view[StorePoint], bytes: mutable view[u8], budget: usize = Budget) -> StoreReading error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global.Read, Global.Write]:
             requires named(channels, kept)
             requires all point in points where point.channel < channels.len and point.step <= Largest
+            try may(file_of(store), store.reads[:])
             names: darray[sview] = [name for name in channels]
             nothing: u8[1] = []
             states: darray[ChannelState] = [ChannelState{retention: limit, pending: false, encoded: nothing[0:0]} for limit in limits_of(kept)]
@@ -155,6 +165,14 @@ module ChannelStores:
             all place, entry in entries.enumerate() where entry.channel < channels and not (any earlier in entries[0:place] where earlier.channel == entry.channel)
 
     private:
+        # Refuses whoever works now if they may not have this effect.
+        def may(path: sview, effect: view[u8]) -> void error[StoreError] can[StoreAccess]:
+            if StoreAccesses::refused(effect) is expert:
+                raise StoreError.Denied(RefusedAccess{store: path, channel: "", effect: effect.sview(), expert: expert})
+
+        def file_of[@storage](store: ChannelStore& @storage) -> sview @storage can[Abort.Panic]:
+            store.path[0:store.path.count - 1].sview()
+
         def owned(path: cstr) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             spelling: mutable darray[u8] = darray[u8](path[:])
             spelling <- spelling.push(0)

@@ -59,7 +59,7 @@ def doubled(byte: u8) -> OwnAnswer can[Memory.Allocate]:
     OwnAnswer.Value([2 * byte], 0.5)
 
 handler static Doubling(own: ExpertNumber) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         doubled(inputs[0][0]) if expert.number == own.number else OwnAnswer.Failed
 
 # A library first, then the program: the value, or below nought why there is none.
@@ -185,7 +185,7 @@ def came_back(kernel: mutable Kernel&, given: view[Kernels::Value], output: svie
         error _: false
 
 handler static Same() for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         OwnAnswer.Value(inputs[0].clone(), 1.0)
 
 def refuses(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, expert: ExpertNumber) -> bool can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:

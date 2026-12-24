@@ -88,6 +88,12 @@ module PlanGrants:
                 for inner in plan.within:
                     try passed_on(described, &plans[inner], effects)
 
+        # What an expert may do while it is asked.
+        def authority(described: DescribedExperts, expert: ExpertNumber, granted: Kernels::Granted) -> Authority can[Abort.Panic]:
+            requires expert.number >= 0 and expert.number < described.experts.len.i64()
+            entry: KernelExpert = described.experts[expert.number]
+            Authority{expert: expert, description: described.manifests[entry.first:entry.stop], granted: granted}
+
     private:
         def exceeds(described: DescribedExperts, pair: Reliance) -> bool can[Memory.Allocate, Abort.Panic]:
             own: darray[sview] = get effects_of(described, pair.expert) else return false

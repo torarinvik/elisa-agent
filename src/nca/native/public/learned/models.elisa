@@ -102,7 +102,7 @@ struct ModelSet:
 
 # Answers for a program whose own experts are all models. One that has others asks `LearnedModels::answered` first.
 handler static OfModels(models: ModelSet&) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         get LearnedModels::answered(models, expert, inputs) else OwnAnswer.Failed
 
 module LearnedModels:

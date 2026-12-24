@@ -15,6 +15,7 @@ does so on top of it. A record is written as a whole or not at all, and is on di
 """
 include "std:elisacore_parse_float.elisa"
 include "../internal/records.elisa"
+include "./store_access.elisa"
 
 error RecordError:
     # The file is damaged.
@@ -43,6 +44,8 @@ error RecordError:
     Malformed(place: usize)
     # The file is a memory store of the earlier format, an SQLite database, which is to be imported.
     EarlierFormat
+    # An expert asked that may not read or write the store. Nothing was read.
+    Denied(access: RefusedAccess)
 
 # A number as the record spells it. Its kind is part of the record: 1, 1.0 and true give three references. So a record that
 # was read and is written again keeps its reference.
@@ -138,6 +141,9 @@ struct RecordStore:
     # The most memory for the file's directory, and for the bodies of the records of one call.
     budget: usize
     room: usize
+    # The effects of reading and of writing it, or empty names.
+    reads: darray[u8]
+    writes: darray[u8]
 
 module RecordNumbers:
     public:
@@ -195,40 +201,46 @@ module RecordStores:
         const ReferenceBytes: usize = 71
 
         # The records of a channel in the store at `path`, which `ChannelStores::created` makes. A channel that is not
-        # there comes into being.
-        def opened(path: cstr, channel: sview, budget: usize = Budget, room: usize = Room) -> RecordStore error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        # there comes into being. Experts need the `effects` to read it and to write it.
+        def opened(path: cstr, channel: sview, budget: usize = Budget, room: usize = Room, effects: StoreEffects = StoreEffects{}) -> RecordStore error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires channel.len > 0
+            store: RecordStore = named(path, channel, budget, room, effects)
+            try may(&store, store.writes[:])
             catch IndexedPages::claim_records(path, channel, budget, room):
-                _: named(path, channel, budget, room)
+                _: store
                 error reason: raise RecordRefusals::of(reason)
 
         # The same without a look at the file, for a channel that is known to be there. In a store that has none of this name,
         # nothing is found, and what is appended makes it.
-        def named(path: cstr, channel: sview, budget: usize = Budget, room: usize = Room) -> RecordStore can[Abort.Panic, Memory.Allocate]:
+        def named(path: cstr, channel: sview, budget: usize = Budget, room: usize = Room, effects: StoreEffects = StoreEffects{}) -> RecordStore can[Abort.Panic, Memory.Allocate]:
             requires channel.len > 0
-            RecordStore{path: spelled(path), channel: channel[:].clone(), budget: budget, room: room}
+            RecordStore{path: spelled(path), channel: channel[:].clone(), budget: budget, room: room, reads: effects.reads[:].clone(), writes: effects.writes[:].clone()}
 
-        def usage(store: RecordStore&) -> RecordUsage error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def usage(store: RecordStore&) -> RecordUsage error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try may(store, store.reads[:])
             catch IndexedPages::read_records(file(store), asked(store, 0, 0), store.budget, store.room):
                 found: RecordUsage{bytes: found.used, records: found.entries, place: found.position}
                 error reason: raise RecordRefusals::of(reason)
 
         # At most `limit` places after `after`, the oldest first.
-        def scanned(store: RecordStore&, after: u64, limit: usize) -> darray[RecordPlace] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def scanned(store: RecordStore&, after: u64, limit: usize) -> darray[RecordPlace] error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try may(store, store.reads[:])
             catch IndexedPages::read_records(file(store), asked(store, after, limit), store.budget, store.room):
                 found: [RecordPlace{place: row.position, reference: row.reference} for row in found.rows]
                 error reason: raise RecordRefusals::of(reason)
 
         # The same with the records. A page ends before a record that does not fit into the room any more. Go on after the
         # place of the last one, until a page is empty.
-        def replayed(store: RecordStore&, after: u64, limit: usize) -> darray[PlacedRecord] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def replayed(store: RecordStore&, after: u64, limit: usize) -> darray[PlacedRecord] error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try may(store, store.reads[:])
             catch IndexedPages::replay_records(file(store), asked(store, after, limit), store.budget, store.room):
                 rows: [PlacedRecord{place: row.position, reference: row.reference, record: kept(&row.value)} for row in rows]
                 error reason: raise RecordRefusals::of(reason)
 
         # The bytes of those records in such a page that are of this kind and by this producer. Go on after `last`, until
         # it is the same as `after`.
-        def selected(store: RecordStore&, kind: sview, producer: sview, after: u64, limit: usize) -> SelectedBytes error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def selected(store: RecordStore&, kind: sview, producer: sview, after: u64, limit: usize) -> SelectedBytes error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try may(store, store.reads[:])
             catch IndexedPages::replay_payloads(file(store), asked(store, after, limit), kind, producer, store.budget, store.room):
                 rows:
                     SelectedBytes{
@@ -237,7 +249,7 @@ module RecordStores:
                 error reason: raise RecordRefusals::of(reason)
 
         # Null where the channel has no such record.
-        def record(store: RecordStore&, reference: sview) -> KeptRecord? error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def record(store: RecordStore&, reference: sview) -> KeptRecord? error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             references: sview[1] = [reference]
             page: RecordPage[KeptRecord] = try records(store, references[:], first(1))
             null if page.missing else page.values[0]
@@ -247,8 +259,9 @@ module RecordStores:
             RecordWindow{next: 0, width: references}
 
         # Records in the order of their references, which may be given more than once. Each page is one state of the file.
-        def records(store: RecordStore&, references: view[sview], window: RecordWindow) -> RecordPage[KeptRecord] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def records(store: RecordStore&, references: view[sview], window: RecordWindow) -> RecordPage[KeptRecord] error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires window.next <= references.len
+            try may(store, store.reads[:])
             wanted: darray[sview] = within(references, window)
             catch IndexedPages::lookup_text_records(file(store), store.channel[:], &wanted, store.budget, store.room):
                 batch: RecordPage[KeptRecord]{values: [kept(&value) for value in batch.values], window: RecordWindow{next: window.next + batch.values.count, width: batch.next_window}, missing: batch.missing}
@@ -260,8 +273,9 @@ module RecordStores:
             Record{kind: record.kind[:].sview(), bytes: record.bytes[:], producer: record.producer[:].sview(), observed_at: record.observed_at, parents: parents, confidence: record.confidence, supersedes: replaced[:].sview() if record.supersedes is replaced else null}
 
         # The same for their bytes alone.
-        def bytes(store: RecordStore&, references: view[sview], window: RecordWindow) -> RecordPage[darray[u8]] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def bytes(store: RecordStore&, references: view[sview], window: RecordWindow) -> RecordPage[darray[u8]] error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires window.next <= references.len
+            try may(store, store.reads[:])
             wanted: darray[sview] = within(references, window)
             catch IndexedPages::lookup_text_payloads(file(store), store.channel[:], &wanted, store.budget, store.room):
                 batch: RecordPage[darray[u8]]{values: batch.values, window: RecordWindow{next: window.next + batch.values.count, width: batch.next_window}, missing: batch.missing}
@@ -287,13 +301,14 @@ module RecordStores:
 
         # Writes the records in order, each by itself: those before a failure stay. One that the channel has already keeps its
         # place, so the same records can be given again.
-        def appended(store: RecordStore&, records: view[Record]) -> darray[RecordPlace] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def appended(store: RecordStore&, records: view[Record]) -> darray[RecordPlace] error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             ready: BoundRecords = try bound(records, store.room)
             places: darray[u64] = try written(store, &ready)
             [RecordPlace{place: place, reference: ready.references[ReferenceBytes * index:ReferenceBytes * (index + 1)].clone()} for index, place in places.enumerate()]
 
         # The same for records that are bound. Gives their places.
-        def written(store: RecordStore&, ready: BoundRecords&) -> darray[u64] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def written(store: RecordStore&, ready: BoundRecords&) -> darray[u64] error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try may(store, store.writes[:])
             return [] if ready.ends.count == 0
             transaction: u64 = try sequence()
             catch IndexedPages::append_bound_records(file(store), store.channel[:], transaction, ready.ends[:], ready.references[:], ready.bodies[:], store.budget, store.room):
@@ -302,8 +317,9 @@ module RecordStores:
 
         # Removes each record and appends the one for it, in order. Where the channel does not have one that is to be replaced
         # the result ends before it. After a failure an old record may be gone without its new one.
-        def replaced(store: RecordStore&, previous: view[sview], records: view[Record]) -> darray[ReplacedRecord] error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def replaced(store: RecordStore&, previous: view[sview], records: view[Record]) -> darray[ReplacedRecord] error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires previous.len == records.len
+            try may(store, store.writes[:])
             _ = try bound(records, store.room)
             requests: darray[RecordReplacement] = [RecordReplacement{previous: previous[place], value: input(record)} for place, record in records.enumerate()]
             transaction: u64 = try sequence()
@@ -312,7 +328,8 @@ module RecordStores:
                 error reason: raise RecordRefusals::of(reason)
 
         # Gives the bytes that became free, or null where the channel has no such record.
-        def removed(store: RecordStore&, reference: sview) -> u64? error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def removed(store: RecordStore&, reference: sview) -> u64? error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+            try may(store, store.writes[:])
             transaction: u64 = try sequence()
             catch IndexedPages::remove_record(file(store), store.channel[:], reference, transaction, store.budget, store.room):
                 freed: null if freed == 0 else freed
@@ -322,8 +339,9 @@ module RecordStores:
         # free, all of them if that is null. One that is guarded, damaged or a parent of another stays. `charges` takes the
         # bytes that each gave free, also of those before a failure. Gives how many records it came to; unless enough is free,
         # the channel does not have the next one.
-        def cleared(store: RecordStore&, records: view[sview], guarded: view[bool], needed: u64?, charges: mutable view[u64]) -> usize error[RecordError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        def cleared(store: RecordStore&, records: view[sview], guarded: view[bool], needed: u64?, charges: mutable view[u64]) -> usize error[RecordError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires records.len == guarded.len and records.len == charges.len
+            try may(store, store.writes[:])
             names: darray[sview] = [name for name in records]
             protection: darray[u8] = [(1 if guard else 0) for guard in guarded]
             transaction: u64 = try sequence()
@@ -332,6 +350,11 @@ module RecordStores:
                 error reason: raise RecordRefusals::of(reason)
 
     private:
+        # Refuses whoever works now if they may not have this effect.
+        def may(store: RecordStore&, effect: view[u8]) -> void error[RecordError] can[StoreAccess, Abort.Panic]:
+            if StoreAccesses::refused(effect) is expert:
+                raise RecordError.Denied(RefusedAccess{store: store.path[0:store.path.count - 1].sview(), channel: store.channel[:].sview(), effect: effect.sview(), expert: expert})
+
         def spelled(path: cstr) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             spelling: mutable darray[u8] = darray[u8](path[:])
             spelling <- spelling.push(0)

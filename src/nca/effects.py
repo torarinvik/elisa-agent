@@ -3,6 +3,11 @@
 These checks mediate kernel calls, not arbitrary Python or native code. Hostile
 implementations require process/OS isolation before receiving real resources.
 Effect identifiers are supplied by contributors; the kernel defines none.
+
+Under a policy both kernels ask only experts whose declared effects are granted
+and passed on. This one finds that out when an expert's turn comes, after others
+may have run. The Elisa kernel looks through the plan first and refuses all of
+it, also where the expert in question might not have been asked.
 """
 from __future__ import annotations
 

@@ -8,7 +8,7 @@ doubles any value of one byte. The program exits with the number of the first ch
 """
 
 handler static Arithmetic() for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         OwnAnswer.Value([inputs[0][0] + inputs[1][0]], 1.0) if expert.number == 0 else OwnAnswer.Value([2 * inputs[0][0]], 1.0)
 
 def opened() -> Kernel error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:

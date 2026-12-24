@@ -45,6 +45,8 @@ module RecordStatuses:
                 RecordError.Malformed(_): 20
                 RecordError.Refused: 160
                 RecordError.EarlierFormat: 249
+                # Only a program that has experts of its own hears this.
+                RecordError.Denied(_): 160
 
 module RecordInterface:
     private:
@@ -69,23 +71,25 @@ module RecordInterface:
     public:
         def open(path: cstr, name: view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if name.len == 0
-            catch RecordStores::opened(path, name.sview(), Budget, Room):
-                _: Success
-                error reason: RecordStatuses::of(reason)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                catch RecordStores::opened(path, name.sview(), Budget, Room):
+                    _: Success
+                    error reason: RecordStatuses::of(reason)
 
         def append(path: cstr, name: view[u8], kind: view[u8], payload: view[u8], producer: view[u8], observed: f64, parents: view[u8], confidence: f64, supersedes: view[u8], place: mutable view[u64], reference: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if place.len != 1 or reference.len != ReferenceBytes or parents.len % ReferenceBytes != 0 or not finite(observed) or not (confidence <= 1.0)
             sources: darray[sview] = [parents[ReferenceBytes * index:ReferenceBytes * (index + 1)].sview() for index in 0..<(parents.len / ReferenceBytes)]
             records: Record[1] = [Record{kind: kind.sview(), bytes: payload, producer: producer.sview(), observed_at: RecordNumber.Real(observed), parents: sources, confidence: null if confidence < 0.0 else RecordNumber.Real(confidence), supersedes: null if supersedes.len == 0 else supersedes.sview()}]
             store: RecordStore = store_of(path, name)
-            catch RecordStores::appended(&store, records[:]):
-                added:
-                    place[0] <- added[0].place
-                    for index, byte in added[0].reference.enumerate() |reference|:
-                        reference[index] <- byte
-                    Success
-                error reason:
-                    RecordStatuses::of(reason)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                catch RecordStores::appended(&store, records[:]):
+                    added:
+                        place[0] <- added[0].place
+                        for index, byte in added[0].reference.enumerate() |reference|:
+                            reference[index] <- byte
+                        Success
+                    error reason:
+                        RecordStatuses::of(reason)
 
         def read(path: cstr, name: view[u8], reference: view[u8], size: mutable view[i64], data: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if size.len != 1 or reference.len != ReferenceBytes
@@ -97,9 +101,10 @@ module RecordInterface:
             return Shape if size.len != 1 or reference.len != ReferenceBytes
             store: RecordStore = store_of(path, name)
             references: sview[1] = [reference.sview()]
-            catch RecordStores::bytes(&store, references[:], RecordStores::first(1)):
-                page: Absent if page.missing else Written::given(page.values[0][:], size, data)
-                error reason: RecordStatuses::of(reason)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                catch RecordStores::bytes(&store, references[:], RecordStores::first(1)):
+                    page: Absent if page.missing else Written::given(page.values[0][:], size, data)
+                    error reason: RecordStatuses::of(reason)
 
         def page(path: cstr, name: view[u8], after: u64, places: mutable view[u64], references: mutable view[u8], ends: mutable view[i64], data: mutable view[u8], counts: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if counts.len != 2 or references.len != ReferenceBytes * places.len or ends.len != places.len
@@ -118,12 +123,13 @@ module RecordInterface:
         def remove(path: cstr, name: view[u8], reference: view[u8], freed: mutable view[u64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if freed.len != 1 or reference.len != ReferenceBytes
             store: RecordStore = store_of(path, name)
-            catch RecordStores::removed(&store, reference.sview()):
-                bytes:
-                    freed[0] <- get bytes else 0
-                    Success
-                error reason:
-                    RecordStatuses::of(reason)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                catch RecordStores::removed(&store, reference.sview()):
+                    bytes:
+                        freed[0] <- get bytes else 0
+                        Success
+                    error reason:
+                        RecordStatuses::of(reason)
 
         def check(path: cstr, receipt: mutable view[u64], counts: mutable view[u64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if receipt.len != 5 or counts.len != 2
