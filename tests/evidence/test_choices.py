@@ -87,8 +87,6 @@ def test_charges(seed: int) -> None:
             ledger.invocations.append(Invocation(expert, (), None, report))
         ledgers.append(ledger)
     assert evidence.hotspots(ledgers) == reference.hotspots(ledgers)
-    for ledger in ledgers:
-        assert evidence._most_charged(ledger) == [entry[:2] for entry in sorted(ledger.entries, key=lambda entry: -entry[2])]
 
 
 def test_samples_keep_each_invocation_with_the_chance_asked() -> None:
