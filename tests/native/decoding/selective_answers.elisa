@@ -52,20 +52,16 @@ handler static World() for SelectionHost:
         return reader == 0 if reader == 0 or demand != 2
         for class in 0..<3 |classes|:
             classes.push(class)
-        sizes.push(2)
-        sizes.push(1)
+        sizes.extend([2, 1])
         true
 
 handler static Readers(selection: Selection&, scenario: Scenario) for RefinementHost:
     def observed(item: i64, rung: i64, weights: mutable darray[f64]&) -> bool:
         return false if item == scenario.silent
         if rung == 2:
-            weights.push(1.0)
-            weights.push(1.0)
-            weights.push(6.0)
+            weights.extend([1.0, 1.0, 6.0])
         else:
-            weights.push(1.0)
-            weights.push(3.0 if rung == 0 else 15.0)
+            weights.extend([1.0, 3.0 if rung == 0 else 15.0])
         true
 
     def account(seen: SeenReadings&, ladders: view[LadderPlace], rungs: mutable view[RungState], account: mutable HostAccount&) -> AccountState:

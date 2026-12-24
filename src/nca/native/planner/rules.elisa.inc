@@ -111,7 +111,7 @@ module Rules:
         def arrowed(text: mutable darray[u8], inputs: darray[sview], output: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for input in inputs |text|:
                 text <- text.extend(input[:]).push(Space)
-            text <- text.push(Dash).push(Arrow).push(Space).extend(output[:])
+            text <- text.extend([Dash, Arrow, Space]).extend(output[:])
             text
 
         def no_slots() -> SlotTable can[Memory.Allocate]:
@@ -208,7 +208,7 @@ module Rules:
         def written(contract: ManifestContract&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             slots: darray[u8] =
                 for slot in contract.slots |text: darray[u8] = []| -> text:
-                    text <- arrowed(text.push(OpenSlot), slot.inputs, slot.output).push(CloseSlot).push(Space)
+                    text <- arrowed(text.push(OpenSlot), slot.inputs, slot.output).extend([CloseSlot, Space])
             arrowed(slots, contract.inputs, contract.output)
 
         def allows(chosen: Selection, rule: i64) -> bool can[Abort.Panic]:

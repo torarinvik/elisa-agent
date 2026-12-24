@@ -111,8 +111,7 @@ module CanonicalJson:
                 text.push(letter(byte))
             else:
                 text.extend("u00"[:])
-                text.push(hexadecimal(byte / 16))
-                text.push(hexadecimal(byte % 16))
+                text.extend([hexadecimal(byte / 16), hexadecimal(byte % 16)])
 
         # Adds a string in its quotes. `characters` are UTF-8.
         def add_quoted(characters: view[u8], text: mutable darray[u8]&) -> void can[Memory.Allocate]:

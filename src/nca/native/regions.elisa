@@ -36,8 +36,7 @@ def propose_experts(cases: i64, regions: i64, combinations: i64, refinements: i6
 # The offers of routers: the experts, and for each router its measurement, how many boundaries it has and its offers.
 def routes_listed(made: RoutedOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
     for place in 0..<made.ends.count |numbers: darray[i64] = experts_listed(&made.offered)| -> numbers:
-        numbers.push(made.routers[place].measurement)
-        numbers.push(made.routers[place].last - made.routers[place].first)
+        numbers.extend([made.routers[place].measurement, made.routers[place].last - made.routers[place].first])
         add_offers(&numbers, &made.offered, (made.ends[place - 1] if place > 0 else 0), made.ends[place])
 
 # Adds the boundaries of the routers used to a list.

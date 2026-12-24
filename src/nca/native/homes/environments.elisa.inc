@@ -42,8 +42,7 @@ module PythonEnvironments:
                     text.push(byte)
                 else:
                     text.extend("%"[:])
-                    text.push(capital(HomeFiles::digit(byte.u32() >> 4)))
-                    text.push(capital(HomeFiles::digit(byte.u32() & 15)))
+                    text.extend([capital(HomeFiles::digit(byte.u32() >> 4)), capital(HomeFiles::digit(byte.u32() & 15))])
 
         def capital(letter: u8) -> u8:
             letter - 32 if letter >= 97 else letter

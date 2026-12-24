@@ -155,8 +155,7 @@ module Repairs:
         def refused_pairs(repair: Repair&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             for expert in repair.refused |pairs: darray[i64] = []| -> pairs:
                 if expert.inputs.count == 1:
-                    pairs.push(expert.inputs[0])
-                    pairs.push(expert.output)
+                    pairs.extend([expert.inputs[0], expert.output])
 
         # The connectors of a way that lacks the fewest, none of them refused.
         def fewest(state: mutable PlannerState&, repair: Repair&) -> darray[MissingExpert] can[Memory.Allocate, Abort.Panic]:

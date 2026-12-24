@@ -102,7 +102,7 @@ extend IndexedPages:
             rows: darray[u64] =
                 for change in changes |words: mutable darray[u64] = [], end_offset: mutable u64 = 0| -> words:
                     end_offset += change.bytes.len.u64()
-                    words <- words.push(change.channel).push(change.address).push(end_offset).push(1 if change.expire_before else 0)
+                    words <- words.extend([change.channel, change.address, end_offset, 1 if change.expire_before else 0])
             PackedFrame{rows: rows, data: data}
 
         def apply_changes(path: cstr, version: CheckpointVersion, transaction: u64, clock: u64, changes: darray[PageChange]&, budget: usize) -> PageSnapshot error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

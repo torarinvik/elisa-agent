@@ -70,8 +70,7 @@ module LearnerRoutes:
         def entered(versions: mutable VersionTable&, path: view[u8], kind: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             versions.paths.extend(path)
             versions.ends.push(versions.paths.count.i64())
-            versions.spans.push(-1)
-            versions.spans.push(-1)
+            versions.spans.extend([-1, -1])
             versions.kinds.push(kind)
             versions.kinds.count.i64() - 1
 
@@ -175,8 +174,7 @@ module LearnerRoutes:
         # Add a route served by a version and judged by a library, or by equal bytes where JUDGE is -1.
         def routed(learner: mutable RetainedLearner&, version: i64, judge: i64) -> i64 error[LearnerError] can[Memory.Allocate, Abort.Panic]:
             raise LearnerError.Unknown if not LearnerParts::is_version(&learner.versions, version) or (judge != -1 and not is_library(&learner.versions, judge, LearnerParts::ExpertLibrary))
-            learner.routes.places.push(version)
-            learner.routes.places.push(judge)
+            learner.routes.places.extend([version, judge])
             learner.routes.lost.push(0)
             learner.routes.screened.push(0)
             for _ in 0..<4 |learner|:

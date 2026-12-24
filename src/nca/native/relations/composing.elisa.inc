@@ -84,11 +84,9 @@ module ProbeComposing:
         def add_line(book: mutable ProbeBook&, line: view[i64], reading: LineReading, found: mutable darray[i64]&) -> void can[Memory.Allocate, Abort.Panic]:
             match reading:
                 LineReading.Sums:
-                    found.push(sum(book, line[0], line[1], line[2]))
-                    found.push(sum(book, line[2], line[1], line[0]))
+                    found.extend([sum(book, line[0], line[1], line[2]), sum(book, line[2], line[1], line[0])])
                 LineReading.Excesses:
-                    found.push(excess(book, line[0], line[1], line[2]))
-                    found.push(excess(book, line[2], line[1], line[0]))
+                    found.extend([excess(book, line[0], line[1], line[2]), excess(book, line[2], line[1], line[0])])
                 LineReading.Melds: add_melds(book, line, found)
 
         def extend_but_last(found: mutable darray[i64]&, probes: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
