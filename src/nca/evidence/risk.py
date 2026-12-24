@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from nca import native
-from nca.abi import NOTHING, Demand, Module, SequenceDemand
+from nca.abi import NOTHING, Demand, Module, SequenceDemand, elem_type, seq_type
 from nca.effects import effect_call
 from nca.packages import Export, Requirement, Upcast
 from nca.planner import Apply, Given, Map, Plan, output_type
@@ -27,8 +27,22 @@ def _identity(module: Any) -> str | None:
     return getattr(module, "identity", None)
 
 
-ROUTES = (Given, Map, Export, Upcast, Requirement, (ValueError, "cyclic route or package export"), output_type,
-          _identity, (ValueError, "a rate, a length or a level is out of range"), None, NOTHING, _decided, _element)
+def _given_place(given: Given, owner: Apply, slot: int) -> int | None:
+    """Which input a given value is: of a package, or of what fills a slot."""
+    if given.position is not None:
+        return given.position
+    types = owner.module.manifest.contract.inputs if slot < 0 else owner.contract.slots[slot][0]
+    return types.index(given.type_id) if given.type_id in types else None
+
+
+def _slot_place(requirement: Apply, package: Apply) -> int | None:
+    slots = getattr(package.module, "requirements", ())
+    return next((place for place, slot in enumerate(slots) if slot is requirement.module), None)
+
+
+ROUTES = (Given, Apply, Map, Export, Upcast, Requirement, (ValueError, "cyclic route or package export"), _identity,
+          output_type, elem_type, seq_type, _given_place, _slot_place,
+          (ValueError, "a rate, a length or a level is out of range"), None, NOTHING, _decided, _element)
 """What the kernel needs to know of routes and of experts, as ``RouteHeld`` and ``ChargeHeld`` say."""
 
 
