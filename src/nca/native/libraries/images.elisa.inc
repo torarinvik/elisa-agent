@@ -3,6 +3,8 @@ include "std:elisacore_fileio.elisa"
 """
 Whether the file of a library holds all that the system would load from it. The loader of Linux takes the segments of a file that was
 cut short, and the process ends at the first access behind the end of the file. Other systems refuse such a file themselves.
+This goes with the first compiler whose standard library has `platform/library_files.elisa`: `shared_library_open_handle` refuses such
+a file there.
 """
 module LibraryImages:
     public:
