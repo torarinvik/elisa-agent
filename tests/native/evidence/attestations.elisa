@@ -29,7 +29,7 @@ def disagrees(store: PackageStore&, identity: sview, trusted: TrustedIssuers) ->
         error reason: reason == AttestationError.Disagree
 
 # What two names say of an expert, of which a program believes one or both.
-def named() -> i32 error[PackageStoreError, CanonicalValueError, AttestationError] can[Abort.Panic, Memory.Allocate]:
+def named_claims() -> i32 error[PackageStoreError, CanonicalValueError, AttestationError] can[Abort.Panic, Memory.Allocate]:
     store: mutable PackageStore = PackageStores::empty()
     adder: darray[u8] = try expert(&store, "example.adder")
     other: darray[u8] = try expert(&store, "example.other")
@@ -73,6 +73,59 @@ def in_cases(proof: ExpertProof?) -> bool can[Abort.Panic]:
 def is_exact(proof: ExpertProof?) -> bool:
     known: ExpertProof = get proof else return false
     known is ExpertProof.Exact
+
+def outcome(record: sview, right: bool) -> RecordOutcome:
+    RecordOutcome{record: record, right: right}
+
+# Two evaluations on records of which they share one, as a program reads them back.
+def on_records() -> i32 error[PackageStoreError, CanonicalValueError, AttestationError] can[Abort.Panic, Memory.Allocate]:
+    store: mutable PackageStore = PackageStores::empty()
+    adder: darray[u8] = try expert(&store, "example.adder")
+    identity: sview = adder[:].sview()
+    outcomes: RecordOutcome[5] = [outcome("a", true), outcome("b", false), outcome("ü", true), outcome("b", true), outcome("b", true)]
+    right: bool[2] = [true, false]
+    _ = |store|
+        try put(&store, Attestations::named(try Attestations::retained_evaluation(identity, outcomes[0:2]), "first"))
+        try put(&store, Attestations::named(try Attestations::retained_evaluation(identity, outcomes[1:3]), "first"))
+        try put(&store, Attestations::named(try Attestations::retained_evaluation(identity, outcomes[3:4]), "second"))
+        try put(&store, Attestations::named(try Attestations::evaluation(identity, Benchmark, right[:]), "first"))
+    names: sview[2] = ["first", "second"]
+    records: sview[3] = ["a", "b", "ü"]
+    if not all_known((try Attestations::retained(&store, identity, TrustedIssuers.Named(names[0:1])))[:], outcomes[0:3]):
+        40
+    elif not refuses(&store, identity, TrustedIssuers.Named(names[:]), AttestationError.Disagree):
+        41
+    elif not same(try Attestations::outcomes(&store, identity, Attestations::benchmark_of(records[0:2])[:].sview(), TrustedIssuers.Named(names[:])), right[:]):
+        42
+    # What the digest of these texts as a list has always been, whoever computes it.
+    elif Attestations::benchmark_of(records[:])[:].sview() != "sha256:7cceef85a4092cff459a5285504f920d11e78dcd0fbc427da43302286e5a5d10":
+        45
+    elif makes(identity, outcomes[3:5]) or makes(identity, outcomes[0:0]):
+        43
+    else:
+        try malformed_records(store, identity)
+
+def all_known(found: view[RecordOutcome], wanted: view[RecordOutcome]) -> bool can[Abort.Panic]:
+    found.len == wanted.len and (all place, one in wanted.enumerate() where found[place].record == one.record and found[place].right == one.right)
+
+def refuses(store: PackageStore&, identity: sview, trusted: TrustedIssuers, wanted: AttestationError) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch Attestations::retained(store, identity, trusted):
+        _: false
+        error reason: reason == wanted
+
+def makes(identity: sview, outcomes: view[RecordOutcome]) -> bool can[Abort.Panic, Memory.Allocate]:
+    catch Attestations::retained_evaluation(identity, outcomes):
+        _: true
+        error _: false
+
+# Records under a benchmark that they do not make.
+def malformed_records(store: mutable PackageStore, identity: sview) -> i32 error[PackageStoreError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    _ = |store|
+        records: CanonicalValue[1] = [try CanonicalValues::text("a")]
+        fields: darray[CanonicalField] = [CanonicalField{name: "identity", value: try CanonicalValues::text(identity)}, CanonicalField{name: "benchmark", value: try CanonicalValues::text(Benchmark)}, CanonicalField{name: "outcomes", value: try CanonicalValues::text("1")}, CanonicalField{name: "records", value: CanonicalValues::list(records[:])}]
+        try put(&store, ClaimObject{subject: identity, kind: "evaluation", claim: try CanonicalValues::object(fields[:]), issuer: "careless", signature: null})
+    names: sview[1] = ["careless"]
+    0 if refuses(&store, identity, TrustedIssuers.Named(names[:]), AttestationError.Records) else 44
 
 # Only what a trusted key signed is believed.
 def with_keys(key: Ed25519::SigningKey, stranger: Ed25519::SigningKey) -> i32 can[Abort.Panic, Memory{Allocate,Release}]:
@@ -132,8 +185,13 @@ def with_honest(store: mutable PackageStore, identity: sview, issuer: sview, key
     store
 
 def checked() -> i32 error[PackageStoreError, PackageObjectError, CanonicalValueError, AttestationError] can[Abort.Panic, Memory{Allocate,Release}]:
-    status: i32 = try named()
-    status if status != 0 else with_keys(key_of(1), key_of(2))
+    for part in 0..<3 |status: i32 = 0| -> status:
+        break if status != 0
+        status <-
+            match part:
+                0: try named_claims()
+                1: try on_records()
+                _: with_keys(key_of(1), key_of(2))
 
 def main() -> i32 can[Abort.Panic, Memory{Allocate,Release}]:
     catch checked():
