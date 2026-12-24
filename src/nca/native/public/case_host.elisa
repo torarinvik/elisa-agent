@@ -2,10 +2,24 @@
 What running a plan on many cases asks of a program beside `MessageHost`, which it also handles.
 """
 include "./message_host.elisa"
+include "./evidence/evidence_types.elisa"
 
 effect CaseHost:
-    # Asks an expert about cases of its inputs and writes what came of each. Only experts without effects are asked so.
-    def invoke_all(expert: ExpertNumber, cases: CaseTable, answers: mutable view[Asked]) -> void
+    # Asks an expert about rows of its inputs and writes what came of each. `owners` says which case of the run each row belongs
+    # to. Only experts without effects are asked so.
+    def invoke_all(expert: ExpertNumber, cases: CaseTable, owners: view[i64], answers: mutable view[Asked]) -> void
+
+# What somebody does with a value: how much of it is read, and how much of it matters for the answer of the plan.
+struct CaseDemand:
+    read: AnswerDemand
+    matters: AnswerDemand
+
+# How much of its inputs an expert needs, which a program says in `KernelCases::run_demanded`.
+effect CaseDemands:
+    # What an expert does with one of its inputs, by what is done with its answer.
+    def of_input(expert: ExpertNumber, input: i64, wanted: CaseDemand) -> CaseDemand can[Memory.Allocate, Abort.Panic]
+    # What is done with an element, by what is done with its sequence, which has `length` of them.
+    def of_element(wanted: CaseDemand, place: i64, length: i64) -> CaseDemand can[Memory.Allocate, Abort.Panic]
 
 # What a program may follow in `KernelCases::run_followed`: which answers it has already, and what each expert says in each case.
 effect CaseFollowing:
@@ -17,5 +31,5 @@ effect CaseFollowing:
     def kept(expert: ExpertNumber, keys: view[i64], answers: mutable view[ValueNumber?]) -> void can[Memory.Allocate, Abort.Panic]
     # Hears what an expert answered to the inputs with keys for which there was no answer.
     def keep(expert: ExpertNumber, keys: view[i64], answers: view[ValueNumber?]) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]
-    # Hears of each row which case it belongs to and what the answer was. Rows without one are left out.
-    def answered(expert: ExpertNumber, cases: CaseTable, owners: view[i64], answers: view[ValueNumber]) -> void can[Memory.Allocate, Abort.Panic]
+    # Hears of each row which case it belongs to, how much of the answer matters, and what it was. Rows without one are left out.
+    def answered(expert: ExpertNumber, cases: CaseTable, owners: view[i64], matters: view[AnswerDemand], answers: view[ValueNumber]) -> void can[Memory.Allocate, Abort.Panic]

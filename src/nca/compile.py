@@ -1,17 +1,15 @@
-"""Compiled routes: columnar evaluation of a plan over a batch of inputs (THEORY §34).
+"""Compiled routes: a plan over many inputs at once (THEORY §34).
 
-A compiled route evaluates each node for every row of a batch together; a
-``Map`` evaluates its body once on the elements of all rows' sequences. An
-expert with ``invoke_batch(*columns) -> list`` is called once per column;
-others are invoked per row. Demand is honored as by the runtime: a row whose
-demand on an argument is empty passes ``None`` without evaluating it.
+The kernel evaluates each node for all rows together, and a ``Map``'s body once
+on the elements of all rows' sequences. An expert with
+``invoke_batch(*columns) -> list`` is called once per column; others are
+invoked per row. Demand is honored as by the runtime: a row whose demand on an
+argument is empty passes ``None`` without evaluating it.
 
-With a ``ResultCache``, each row's invocation is looked up and checked as by
-the runtime, and the misses of a batch are evaluated once per distinct key.
-With one ``RiskLedger`` per row, each row is charged as ``execute`` charges
-it alone (§34.3): decision demand is propagated alongside read demand, and
-an expert that accounts inside is invoked per row with that row's ledger
-current.
+With a ``ResultCache``, inputs that a batch has more than once are looked up,
+checked and evaluated once. With one ``RiskLedger`` per row, each row is
+charged as ``execute`` charges it alone (§34.3), and an expert that accounts
+inside is invoked per row with that row's ledger current.
 
 Compilation spends no budget, records no messages and resolves no requests:
 slots are refused when compiling, and a request or continuation returned at
@@ -21,14 +19,18 @@ run time raises ``NotCompilable``, after which the caller can use
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Hashable, Sequence
-from typing import Any
+from array import array
+from collections.abc import Callable, Generator, Sequence
+from functools import partial
+from typing import Any, NoReturn
 
+from nca import native
 from nca.abi import NOTHING, Demand, Module, Request, SequenceDemand, TypeId
 from nca.cache import ResultCache
 from nca.effects import check_effects, effect_call
-from nca.planner import Apply, Given, Map, Plan
+from nca.planner import Plan
 from nca.runtime import _LEDGER, RiskLedger, charge, result_key
+from nca.runtime.columns import columns_of
 
 
 class NotCompilable(ValueError):
@@ -36,148 +38,66 @@ class NotCompilable(ValueError):
 
 
 Row = tuple[Any, ...]
-Env = tuple[Row, Sequence[TypeId], RiskLedger | None]
+_UNKNOWN, _USED, _CHECKED = 0, 1, 2
 
 
-def _check(node: Plan) -> None:
-    if isinstance(node, Map):
-        _check(node.source)
-        _check(node.body)
-    elif isinstance(node, Apply):
-        from nca.runtime import InlineExpert
-        if isinstance(node.module, InlineExpert):
-            raise NotCompilable("inline experts require the ordinary runtime")
-        if node.slots:
-            raise NotCompilable(f"{node.module.manifest.ref} has slots")
-        for arg in node.args:
-            _check(arg)
+def _admitted(module: Module) -> bool:
+    """Admit an expert, and say whether it declares what it reads."""
+    check_effects(module.manifest.effects)
+    return getattr(module, "demand", None) is not None or getattr(module, "decides", None) is not None
 
 
-def _element(demand: Demand, i: int, length: int) -> Demand:
-    return demand.element(i, length) if isinstance(demand, SequenceDemand) else demand
+def _asked(module: Module, inputs: Row, ledger: RiskLedger | None) -> Any:
+    if ledger is None or not getattr(module, "accounts_inside", False):
+        return effect_call(module.manifest.effects, module.invoke, *inputs)
+    token = _LEDGER.set(ledger)
+    try:
+        return effect_call(module.manifest.effects, module.invoke, *inputs)
+    finally:
+        _LEDGER.reset(token)
 
 
-class _Batch:
-    def __init__(self, cache: ResultCache | None) -> None:
-        self.cache = cache
+def _together(module: Module, columns: tuple[list[Any], ...], ledgers: list[RiskLedger] | None) -> list[Any] | None:
+    batch = getattr(module, "invoke_batch", None)
+    if batch is None or not columns or (ledgers is not None and getattr(module, "accounts_inside", False)):
+        return None
+    outputs = effect_call(module.manifest.effects, lambda: list(batch(*columns)))
+    if len(outputs) != len(columns[0]):
+        raise ValueError(f"{module.manifest.ref} gave {len(outputs)} outputs for {len(columns[0])} rows")
+    return outputs
 
-    def invoke(self, module: Module, columns: list[list[Any]],
-               ledgers: list[RiskLedger | None]) -> list[Any]:
-        rows = len(ledgers)
-        batch = getattr(module, "invoke_batch", None)
-        if getattr(module, "accounts_inside", False) and any(ledgers):
-            outputs = []
-            for j, ledger in enumerate(ledgers):
-                token = _LEDGER.set(ledger)
-                try:
-                    outputs.append(effect_call(module.manifest.effects, module.invoke,
-                                               *(column[j] for column in columns)))
-                finally:
-                    _LEDGER.reset(token)
-        elif batch is not None and columns:
-            outputs = effect_call(module.manifest.effects, lambda: list(batch(*columns)))
-        else:
-            outputs = [effect_call(module.manifest.effects, module.invoke,
-                                   *(column[j] for column in columns)) for j in range(rows)]
-        if any(isinstance(out, (Generator, Request)) for out in outputs):
-            raise NotCompilable(f"{module.manifest.ref} needs the kernel")
-        return outputs
 
-    def apply(self, module: Module, columns: list[list[Any]],
-              envs: Sequence[Env]) -> list[Any]:
-        """Each row's output, from the cache where it serves the row, the
-        misses invoked once per distinct key."""
-        outputs: list[Any] = [None] * len(envs)
-        pending: dict[Hashable, list[int]] = {}
-        checking: dict[Hashable, Any] = {}
-        fresh: list[int] = []
-        for j, (_, _, ledger) in enumerate(envs):
-            key = result_key(self.cache, ledger, module, [column[j] for column in columns])
-            if key is None:
-                fresh.append(j)
-                continue
-            if key in pending:
-                pending[key].append(j)
-                continue
-            hit, stored = self.cache.lookup(key)
-            if hit and not self.cache.sample():
-                outputs[j] = stored
-                continue
-            if hit:
-                checking[key] = stored
-            pending[key] = [j]
-        invoked = fresh + [rows[0] for rows in pending.values()]
-        if invoked:
-            results = self.invoke(module, [[column[j] for j in invoked] for column in columns],
-                                  [envs[j][2] for j in invoked])
-            for j, result in zip(invoked, results, strict=True):
-                outputs[j] = result
-        for key, rows in pending.items():
-            result = outputs[rows[0]]
-            if key in checking:
-                self.cache.check(key, checking[key], result)
-            else:
-                self.cache.store(key, result)
-            for j in rows[1:]:
-                outputs[j] = result
-        return outputs
+def _wanted(module: Module, place: int, read: Demand, matters: Demand) -> tuple[Demand, Demand]:
+    """What the expert reads of an argument, and what of that its decision depends on."""
+    declare = getattr(module, "demand", None)
+    decides = getattr(module, "decides", None) or declare
+    effects = module.manifest.effects
+    return (None if declare is None else effect_call(effects, declare, place, read),
+            None if decides is None else effect_call(effects, decides, place, matters))
 
-    def evaluate(self, node: Plan, envs: Sequence[Env], demands: Sequence[Demand],
-                 decisions: Sequence[Demand]) -> list[Any]:
-        if isinstance(node, Given):
-            values = []
-            for row, types, _ in envs:
-                if (node.position is not None and node.position < len(types)
-                        and types[node.position] == node.type_id):
-                    values.append(row[node.position])
-                else:
-                    values.append(row[types.index(node.type_id)])
-            return values
-        if isinstance(node, Map):
-            sources = self.evaluate(node.source, envs, [None] * len(envs), [None] * len(envs))
-            elements: list[Env] = []
-            element_demands: list[Demand] = []
-            element_decisions: list[Demand] = []
-            where: list[list[int | None]] = []
-            for sequence, (_, _, ledger), demand, decision in zip(sources, envs, demands,
-                                                                   decisions, strict=True):
-                slots: list[int | None] = []
-                for i, value in enumerate(sequence):
-                    element_demand = _element(demand, i, len(sequence))
-                    if element_demand == NOTHING:
-                        slots.append(None)
-                    else:
-                        slots.append(len(elements))
-                        elements.append(((value,), (node.element,), ledger))
-                        element_demands.append(element_demand)
-                        element_decisions.append(_element(decision, i, len(sequence)))
-                where.append(slots)
-            results = (self.evaluate(node.body, elements, element_demands, element_decisions)
-                       if elements else [])
-            return [[None if j is None else results[j] for j in slots] for slots in where]
-        module = node.module
-        check_effects(module.manifest.effects)
-        declare = getattr(module, "demand", None)
-        decides = getattr(module, "decides", None) or declare
-        columns: list[list[Any]] = []
-        for i, arg in enumerate(node.args):
-            arg_demands = [effect_call(module.manifest.effects, declare, i, d)
-                           if declare is not None else None for d in demands]
-            arg_decisions = [effect_call(module.manifest.effects, decides, i, d)
-                             if decides is not None else None for d in decisions]
-            read = [j for j, d in enumerate(arg_demands) if d != NOTHING]
-            column: list[Any] = [None] * len(envs)
-            if read:
-                values = self.evaluate(arg, [envs[j] for j in read],
-                                       [arg_demands[j] for j in read],
-                                       [arg_decisions[j] for j in read])
-                for j, value in zip(read, values, strict=True):
-                    column[j] = value
-            columns.append(column)
-        outputs = self.apply(module, columns, envs)
-        for j, ((_, _, ledger), decision) in enumerate(zip(envs, decisions, strict=True)):
-            charge(ledger, module, outputs[j], decision, [column[j] for column in columns])
-        return outputs
+
+def _element(demand: Demand, place: int, length: int) -> Demand:
+    return demand.element(place, length) if isinstance(demand, SequenceDemand) else demand
+
+
+def _known(cache: ResultCache, key: Any) -> tuple[int, Any]:
+    hit, stored = cache.lookup(key)
+    return (_CHECKED if cache.sample() else _USED, stored) if hit else (_UNKNOWN, None)
+
+
+def _keep(cache: ResultCache, key: Any, output: Any, known: list[Any]) -> None:
+    if known:
+        cache.check(key, known[0], output)
+    else:
+        cache.store(key, output)
+
+
+def _key(cache: ResultCache, module: Module, inputs: Row, ledgers: list[RiskLedger] | None) -> Any:
+    return result_key(cache, ledgers[0] if ledgers else None, module, inputs)
+
+
+def _refuse(module: Module) -> NoReturn:
+    raise NotCompilable(f"{module.manifest.ref} needs the kernel")
 
 
 def compile_route(plan: Plan, available: Sequence[TypeId], demand: Demand = None
@@ -190,18 +110,28 @@ def compile_route(plan: Plan, available: Sequence[TypeId], demand: Demand = None
     takes an optional ``cache`` and an optional list of ``ledgers``, one per
     row, used as ``execute`` uses them.
     """
-    _check(plan)
-    types = tuple(available)
+    kernel, columns = native.required("compiled"), columns_of(plan)
+    if max(columns.inside, default=-1) >= 0:
+        raise NotCompilable("inline experts require the ordinary runtime")
+    if columns.slots:
+        node: Any = columns.plans[min(columns.slots)]
+        raise NotCompilable(f"{node.module.manifest.ref} has slots")
+    types = array("q", map(columns.kind, available))
 
     def run(rows: Sequence[Row], cache: ResultCache | None = None,
             ledgers: Sequence[RiskLedger] | None = None) -> list[Any]:
         if ledgers is not None and len(ledgers) != len(rows):
             raise ValueError(f"expected {len(rows)} ledgers, got {len(ledgers)}")
-        for row in rows:
-            if len(row) != len(types):
-                raise ValueError(f"expected {len(types)} inputs per row, got {len(row)}")
-        envs = [(tuple(row), types, None if ledgers is None else ledgers[j])
-                for j, row in enumerate(rows)]
-        return _Batch(cache).evaluate(plan, envs, [demand] * len(rows), [demand] * len(rows))
+        if wrong := {len(row) for row in rows} - {len(types)}:
+            raise ValueError(f"expected {len(types)} inputs per row, got {min(wrong)}")
+        caller = (_admitted, _asked, _together, _wanted, _element, partial(_key, cache), partial(_known, cache),
+                  partial(_keep, cache), charge, _refuse, NOTHING, (Generator, Request), None)
+        answers = kernel.answer_cases(
+            caller, columns.nodes, columns.links, columns.root, columns.modules, types,
+            [None, *(value for row in rows for value in row)], len(rows), demand, cache is not None,
+            None if ledgers is None else list(ledgers))
+        if len(answers) != len(rows):
+            raise ValueError("the route reads a type that is not available")
+        return answers
 
     return run
