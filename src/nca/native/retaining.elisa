@@ -9,6 +9,7 @@ include "./retention/certifying/python_gates.elisa.inc"
 include "./retention/certifying/python_acquisition.elisa.inc"
 include "./retention/certifying/python_tests.elisa.inc"
 include "./retention/certifying/python_votes.elisa.inc"
+include "./retention/certifying/python_routes.elisa.inc"
 
 struct KeptPlasticity:
     memory: owned region
@@ -16,7 +17,7 @@ struct KeptPlasticity:
 
 struct KeptCases:
     memory: owned region
-    state: mutable CaseTable @memory
+    state: mutable ReasonCases @memory
 
 struct KeptDue:
     memory: owned region
@@ -59,16 +60,16 @@ def allocate(kept: KeptPlasticity&, budget: i64) -> darray[i64] can[Memory.Alloc
 
 def open_cases(latest: usize, low: f64, nearly: f64, half: f64, delta: f64) -> KeptCases can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
-    KeptCases{memory: move memory, state: CaseTables::empty(latest, ReasonLevels{low: low, nearly: nearly, half: half, delta: delta})}
+    KeptCases{memory: move memory, state: ReasonTables::empty(latest, ReasonLevels{low: low, nearly: nearly, half: half, delta: delta})}
 
 def note_case(kept: mutable KeptCases&, key: i64, failed: bool, familiar: bool) -> void can[Memory.Allocate, Abort.Panic]:
-    CaseTables::noted(&kept.state, key, failed, familiar)
+    ReasonTables::noted(&kept.state, key, failed, familiar)
 
 def shown_cases(kept: KeptCases&, key: i64) -> ShownCases can[Abort.Panic]:
-    CaseTables::shown(&kept.state, key, -1.0)
+    ReasonTables::shown(&kept.state, key, -1.0)
 
 def settle_cases(kept: mutable KeptCases&, key: i64) -> void can[Memory.Allocate, Abort.Panic]:
-    CaseTables::settled(&kept.state, key)
+    ReasonTables::settled(&kept.state, key)
 
 def allowance(earlier: i64, latest: i64, delta: f64) -> f64:
     SurpriseReasons::allowance(earlier, latest, delta)
@@ -98,6 +99,8 @@ export pymodule retaining:
     class Acquirer = KeptAcquirer
     class Screen = KeptScreen
     class Search = KeptSearch
+    class Routes = KeptRoutes
+    class Signatures = KeptSignatures
     fn open_gate
     fn gate_add
     fn gate_knows
@@ -141,3 +144,12 @@ export pymodule retaining:
     fn screen_cases
     fn screen_counts
     fn screen_result
+    fn open_routes
+    fn copy_routes
+    fn routes_asking
+    fn route_experts
+    fn check_experts
+    fn change_routes
+    fn sample_routes
+    fn bind_routes
+    fn bound_route

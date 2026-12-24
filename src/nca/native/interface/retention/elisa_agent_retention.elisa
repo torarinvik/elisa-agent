@@ -54,7 +54,7 @@ struct HostReadiness:
 
 struct HostSurprises:
     memory: owned region
-    state: mutable CaseTable @memory
+    state: mutable ReasonCases @memory
 
 module HostGates:
     private:
@@ -173,21 +173,21 @@ module HostRegulation:
             wanted: ReasonLevels = ReasonLevels{low: levels[0], nearly: levels[1], half: levels[2], delta: levels[3]}
             return Setting if not SurpriseReasons::levels_fit(wanted)
             region memory(4096)
-            Handles::settled[HostSurprises](HostSurprises{memory: move memory, state: CaseTables::empty(latest.usize(), wanted)}, surprises)
+            Handles::settled[HostSurprises](HostSurprises{memory: move memory, state: ReasonTables::empty(latest.usize(), wanted)}, surprises)
 
         def noted(surprises: mutable HostSurprises&, key: i64, failed: bool, familiar: bool) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if key < 0
-            CaseTables::noted(&surprises.state, key, failed, familiar)
+            ReasonTables::noted(&surprises.state, key, failed, familiar)
             0
 
         def reason(surprises: HostSurprises&, key: i64, elsewhere: f64, reason: mutable view[i32]) -> i32 can[Abort.Panic]:
             return Shape if reason.len != 1
             return Setting if elsewhere != -1.0 and not share(elsewhere)
-            reason[0] <- SurpriseReasons::reason(CaseTables::shown(&surprises.state, key, elsewhere), surprises.state.levels).i32()
+            reason[0] <- SurpriseReasons::reason(ReasonTables::shown(&surprises.state, key, elsewhere), surprises.state.levels).i32()
             0
 
         def forgotten(surprises: mutable HostSurprises&, key: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            CaseTables::settled(&surprises.state, key)
+            ReasonTables::settled(&surprises.state, key)
 
 module HostLosses:
     private:

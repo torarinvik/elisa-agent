@@ -1,6 +1,5 @@
 """
-What a table of routes (`plan_routes.elisa`) is told and says, and what it asks of whoever holds the plans, their experts and the
-evidence.
+What a table of routes (`plan_routes.elisa`) is told and says, and what it asks of the program.
 """
 include "../kernel_types.elisa"
 include "../kept_cases.elisa"
@@ -86,6 +85,8 @@ error PlanRouteError:
     # A run could not be judged, for this reason, which says nothing about the plan. No route was changed, but cases that a
     # gate had drawn are used up.
     Stopped(route: i64, reason: KernelError)
+    # Whoever tries the plans of the route gave up, for a reason of its own.
+    Interrupted(route: i64)
     # The program has no values for a case of the route.
     Valueless(route: i64)
     # The gate refused. Cases that it had drawn are used up.
@@ -100,13 +101,3 @@ effect RouteTrials:
 effect ExpertContents:
     # What an expert is now, as a digest or another text that differs when it does. Empty where nobody can tell.
     def content(expert: ExpertNumber) -> darray[u8]
-
-effect RoutedPlans:
-    # Whether there is such a plan, and it takes values of these types and gives one of that.
-    def fits(plan: Kernels::PlanNumber, inputs: view[sview], output: sview) -> bool
-    # The experts that a run of the plan may ask, each once.
-    def reach(plan: Kernels::PlanNumber) -> darray[ExpertNumber]
-
-effect RouteEvidence:
-    # In which cases a route is attested to be right or wrong now, each case once, by whomever the program trusts.
-    def attested(route: RouteNumber, name: sview) -> darray[KeptCase] error[PlanRouteError]

@@ -147,10 +147,12 @@ def test_candidates_prefer_drawn_cases_then_append_order(memory: Memory) -> None
 
 
 def test_inherited_catalog_reuses_immutable_protection(memory: Memory) -> None:
-    _, refs = memory
+    store, refs = memory
     catalog, _ = catalog_and_gate(refs)
     original = protected(catalog)
-    inherited = RouteCatalog(tuple(catalog.routes.values()), None, _previous=catalog)
+    inherited = catalog.replan({"root": Apply(Incumbent(), (Given("key", 0),))}, store, {"lab"}, max_cases=20,
+                               budget=1, max_losses=20).catalog
+    assert inherited is not catalog
     exposed = catalog.retained[0].claim.get("records")
     assert isinstance(exposed, list)
     exposed.clear()

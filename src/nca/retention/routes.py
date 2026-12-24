@@ -1,4 +1,8 @@
-"""Immutable route snapshots with complete explicit-dependency replay (§43.5).
+"""Protected routes and changes of them that lose no retained case (§43.5).
+
+``RouteCatalog`` is a handle on the table of routes that Elisa keeps (``native/retention/route_tables.elisa.inc``): which
+route rests on which experts, what a change needs, how it does on the retained cases and whether it is made. Python has
+the plans, experts and codecs, whose numbers the table holds, and runs a plan on a case when it is asked to.
 
 Opaque experts and resolvers remain pinned objects. Only explicit plan wiring is
 rewritten; changing a hidden implementation requires a new outer expert version.
@@ -8,38 +12,31 @@ irreversible actions during replay. This is not a host-language sandbox.
 
 from __future__ import annotations
 
-import json
 import math
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from functools import cached_property
+from array import array
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from itertools import accumulate, chain
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from nca import native
-from nca.abi import Contract, Manifest, Message, Module, TypeId
-from nca.evidence import EVALUATION, Issuers, trusted
-from nca.evidence.trust import Trust
-from nca.evidence.attestations import _issuer_allowed
-from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
-from nca.objects import Attestation, Ref, canonical, object_from
+from nca.abi import Contract, Message, Module, TypeId
+from nca.evidence import Issuers
+from nca.memory import MemoryBackend, MemoryRecord
+from nca.objects import Attestation, Ref, canonical
 from nca.planner import Apply, Map, Plan, output_type
 from nca.planner.terms import plan_postorder
-from nca.retention import (
-    ReplayGate, ReplayResult, _Baseline, _EvaluationRow, _merge_baselines, _read_baseline, _replay_limits, _score_route,
-)
-from nca.retention.graph import (
-    GraphReplayBinding, ReplayPayload, _AdmittedGraph, _IndexedEvidence, admit_indexed_candidate, exact_bytes, score_graph_route,
-)
-from nca.retention.sampled import SampledDecision, SampledGate
+from nca.retention import _MOST, ReplayGate, ReplayResult, _replay_limits
+from nca.retention.graph import GraphReplayBinding, ReplayPayload, exact_bytes, modules_of
+from nca.retention.route_replay import KnownExperts, RetainedEvidence, RouteEvidence, RouteReplay, compiled
+from nca.retention.sampled import SampledDecision, SampledGate, SampledRoute, packed
 from nca.router import infer
-from nca.runtime import Resolver, RiskLedger, execute
+from nca.runtime import Resolver
 from nca.runtime.columns import columns_of
-from nca.workspace import Workspace
 
 if TYPE_CHECKING:
     from nca.episodes import PreparedGraph
-
 
 @dataclass(frozen=True)
 class ReplayContext:
@@ -113,6 +110,8 @@ def _rewrite(plan: Plan, changes: Mapping[int, Module], memo: dict[int, Plan]) -
 
 @dataclass(frozen=True)
 class GuardedUpdate:
+    """What came of a change. ``affected`` and the results of both gates are in the order of the catalog's routes."""
+
     previous: RouteCatalog
     catalog: RouteCatalog
     affected: tuple[str, ...]
@@ -128,179 +127,87 @@ class GuardedUpdate:
         return self.retained.accepted and self.current.accepted
 
 
-@dataclass(frozen=True)
-class _RetainedEvidence:
-    """Share immutable bytes and their eviction index across inherited catalogs."""
+def _offered(routes: Iterable[ProtectedRoute], experts: KnownExperts, checked: bool = False) -> dict[str, object]:
+    """The plans of routes as Elisa takes them. Those that were ``checked`` are known to be well typed."""
+    fits, asked, ends = bytearray(), array("q"), array("q")
+    for route in routes:
+        modules = modules_of(tuple(plan_postorder(route.plan)))
+        fits.append(checked or _well_typed(route, modules))
+        asked.extend(map(experts.number, modules))
+        ends.append(len(asked))
+    return dict(fits=fits, experts=asked, ends=ends)
 
-    encoded: tuple[bytes, ...]
-    _checked: dict[int, tuple[str, _EvaluationRow]] = field(default_factory=dict, init=False, repr=False, compare=False)
-    _indexed: dict[tuple[int, ...], _IndexedEvidence] = field(default_factory=dict, init=False, repr=False, compare=False)
 
-    def read(self, index: int) -> Attestation:
-        attestation = object_from(json.loads(self.encoded[index]))
-        if not isinstance(attestation, Attestation) or attestation.kind != EVALUATION:
-            raise ValueError("expected a retained evaluation")
-        return attestation
-
-    def _verify_issuer(self, index: int, issuers: Issuers, cached: tuple[str, _EvaluationRow] | None) -> None:
-        if isinstance(issuers, Trust):
-            # Verification still consults current keys and scheme registrations.
-            allowed = trusted(self.read(index), issuers)
-        else:
-            issuer = cached[0] if cached is not None else self.read(index).issuer
-            allowed = _issuer_allowed(issuer, issuers)
-        if not allowed:
-            raise ValueError("replay requires trusted evaluation attestations")
-
-    def baselines(self, positions: Sequence[int], issuers: Issuers, max_cases: int) -> dict[str, _Baseline]:
-        staged: dict[int, tuple[str, _EvaluationRow]] = {}
-        for index in positions:
-            cached = self._checked.get(index)
-            self._verify_issuer(index, issuers, cached)
-            if cached is None:
-                attestation = self.read(index)
-                staged[index] = attestation.issuer, _read_baseline(attestation)
-        merged = _merge_baselines([(staged.get(index) or self._checked[index])[1] for index in positions],
-                                  max_cases=max_cases)
-        self._checked.update(staged)
-        return merged
-
-    def indexed_baseline(self, anchor: str, positions: tuple[int, ...], issuers: Issuers, max_cases: int) -> _IndexedEvidence:
-        cached = self._indexed.get(positions)
-        if cached is None:
-            cached = _IndexedEvidence(*self.baselines(positions, issuers, max_cases)[anchor])
-            self._indexed[positions] = cached
-        else:
-            for index in positions:
-                self._verify_issuer(index, issuers, self._checked[index])
-            if len(cached.references) > max_cases:
-                raise ValueError("retained replay exceeds case budget")
-        return cached
-
-    @cached_property
-    def records(self) -> tuple[tuple[str, tuple[Ref, ...]], ...]:
-        evidence = []
-        for index in range(len(self.encoded)):
-            attestation = self.read(index)
-            identity = attestation.claim["identity"]
-            records = attestation.claim.get("records")
-            if not isinstance(identity, str):
-                raise ValueError("retained evaluation must name a route")
-            if records is None:
-                continue
-            if not isinstance(records, list):
-                raise ValueError("retained records must be a list")
-            references: list[Ref] = []
-            for reference in records:
-                if not isinstance(reference, str):
-                    raise ValueError("retained record references must be strings")
-                references.append(reference)
-            evidence.append((identity, tuple(references)))
-        return tuple(evidence)
-
-    @cached_property
-    def references(self) -> frozenset[Ref]:
-        return frozenset(ref for _, records in self.records for ref in records)
+def _well_typed(route: ProtectedRoute, modules: tuple[Module, ...]) -> bool:
+    goal = output_type(route.plan)
+    Contract(route.available, goal)
+    return infer(modules, route.available, route.plan) == goal
 
 
 class RouteCatalog:
-    """Registered pinned routes, generalized to an immutable multi-root snapshot.
+    """Registered pinned routes and the retained evaluations that protect them, as an immutable snapshot.
 
-    The reverse index covers arguments, maps and slots, without opening expert
-    implementations. Retained metadata is snapshotted as canonical bytes. Public
+    A change makes another snapshot, and this one stays as it is. Dependencies are the experts that a plan itself names,
+    in arguments, maps and slots; implementations are not opened. Retained metadata is kept as canonical bytes. Public
     route maps are read-only. Live expert objects must obey version immutability.
     """
 
-    _retained: _RetainedEvidence
-    _metadata: MappingProxyType[int, tuple[Module, Manifest]]
-    _dependencies: MappingProxyType[str, frozenset[int]]
-    _by_anchor: Mapping[str, tuple[int, ...]]
-    _graph_nodes: MappingProxyType[str, tuple[Plan, ...]]
+    _routes: Mapping[str, ProtectedRoute]
+    _anchors: tuple[str, ...]
+    """The names of the routes by their numbers."""
+    _table: Any
+    _experts: KnownExperts
+    _retained: RetainedEvidence
     _graph_tapes: dict[str, tuple[int, float | None, PreparedGraph]]
 
-    def __init__(
-        self,
-        routes: Sequence[ProtectedRoute],
-        retained: Sequence[Attestation] | None,
-        *,
-        _previous: RouteCatalog | None = None,
-    ) -> None:
-        entries: dict[str, ProtectedRoute] = {}
-        dependents: dict[int, set[str]] = {}
-        dependencies: dict[str, frozenset[int]] = {}
-        metadata: dict[int, tuple[Module, Manifest]] = {}
-        graph_nodes: dict[str, tuple[Plan, ...]] = {}
+    def __init__(self, routes: Sequence[ProtectedRoute], retained: Sequence[Attestation]) -> None:
+        rows, experts = tuple(routes), KnownExperts()
+        types = [(*route.available, output_type(route.plan)) for route in rows]
+        kernel = native.required("retaining")
+        try:
+            table = kernel.open_routes(experts.stands, *packed(route.anchor for route in rows),
+                                       *packed(chain.from_iterable(types)), array("q", accumulate(map(len, types))),
+                                       _offered(rows, experts))
+        except kernel.RouteTableError as error:
+            _refuse(error, "duplicate protected route anchor")
+        positions: dict[str, list[int]] = {}
+        entries = {route.anchor: route for route in rows}
+        encoded = tuple(canonical(attestation.data()) for attestation in retained)
+        for index, attestation in enumerate(map(RetainedEvidence(encoded, {}).read, range(len(encoded)))):
+            identity = attestation.claim.get("identity")
+            if not isinstance(identity, str) or identity not in entries:
+                raise ValueError("retained evaluation does not name a registered anchor")
+            positions.setdefault(identity, []).append(index)
+        self._hold(entries, table, experts, RetainedEvidence(
+            encoded, {anchor: tuple(indices) for anchor, indices in positions.items()}), {})
 
-        def remember(module: Module) -> None:
-            key = id(module)
-            if key in metadata:
-                return
-            declared = module.manifest
-            previous = None if _previous is None else _previous._metadata.get(key)
-            if previous is not None and declared != previous[1]:
-                raise ValueError("active expert manifest changed in place")
-            metadata[key] = (module, declared)
-
-        for route in tuple(routes):
-            if route.anchor in entries:
-                raise ValueError("duplicate protected route anchor")
-            if _previous is not None and _previous.routes.get(route.anchor) is route:
-                # Exact unchanged roots reuse their earlier type/dependency checks.
-                keys = _previous._dependencies[route.anchor]
-                for key in keys:
-                    remember(_previous._metadata[key][0])
-                if route.anchor in _previous._graph_nodes:
-                    graph_nodes[route.anchor] = _previous._graph_nodes[route.anchor]
-            else:
-                nodes = tuple(plan_postorder(route.plan))
-                modules = {
-                    id(node.module): node.module for node in nodes if isinstance(node, Apply)
-                }
-                for module in modules.values():
-                    remember(module)
-                goal = output_type(route.plan)
-                Contract(route.available, goal)
-                if infer(tuple(modules.values()), route.available, route.plan) != goal:
-                    raise ValueError("protected route is not well typed")
-                keys = frozenset(modules)
-                if type(route.graph_replay) is GraphReplayBinding:
-                    graph_nodes[route.anchor] = nodes
-            entries[route.anchor] = route
-            dependencies[route.anchor] = keys
-            for key in keys:
-                dependents.setdefault(key, set()).add(route.anchor)
-        if retained is None:
-            if _previous is None or entries.keys() != _previous.routes.keys():
-                raise ValueError("inherited evidence requires the same previous anchor set")
-            evidence = _previous._retained
-            by_anchor = _previous._by_anchor
-        else:
-            encoded = tuple(canonical(attestation.data()) for attestation in tuple(retained))
-            evidence = _RetainedEvidence(encoded)
-            positions: dict[str, list[int]] = {}
-            for index in range(len(encoded)):
-                identity = evidence.read(index).claim.get("identity")
-                if not isinstance(identity, str) or identity not in entries:
-                    raise ValueError("retained evaluation does not name a registered anchor")
-                positions.setdefault(identity, []).append(index)
-            by_anchor = MappingProxyType(
-                {anchor: tuple(indices) for anchor, indices in positions.items()}
-            )
-        self._routes = MappingProxyType(entries)
-        self._dependents = {key: frozenset(anchors) for key, anchors in dependents.items()}
-        self._retained = evidence
-        self._by_anchor = by_anchor
-        self._dependencies = MappingProxyType(dependencies)
-        self._metadata = MappingProxyType(metadata)
-        self._graph_nodes = MappingProxyType(graph_nodes)
-        self._graph_tapes = {} if _previous is None else {
-            anchor: tape for anchor, tape in _previous._graph_tapes.items()
-            if entries.get(anchor) is _previous.routes[anchor]
-        }
+    def _hold(self, routes: Mapping[str, ProtectedRoute], table: Any, experts: KnownExperts, retained: RetainedEvidence,
+              tapes: dict[str, tuple[int, float | None, PreparedGraph]]) -> None:
+        self._routes, self._anchors = MappingProxyType(dict(routes)), tuple(routes)
+        self._table, self._experts, self._retained, self._graph_tapes = table, experts, retained, tapes
 
     def dependents(self, module: Module) -> frozenset[str]:
         """The anchors of protected routes whose explicit plans use ``module``."""
-        return self._dependents.get(id(module), frozenset())
+        return frozenset(map(self._anchors.__getitem__, self._asking([module])))
+
+    def _asking(self, modules: Iterable[Module]) -> array[int]:
+        known = array("q", (number for module in modules
+                            if (number := self._experts.numbers.get(id(module))) is not None))
+        return array("q", native.required("retaining").routes_asking(self._table, known))
+
+    def bound(self, anchors: Iterable[str]) -> Any:
+        """What finds each of these routes by the types it takes and gives, for ``answering``."""
+        kernel, wanted = native.required("retaining"), frozenset(anchors)
+        try:
+            return kernel.bind_routes(self._table, array("q", (
+                number for number, anchor in enumerate(self._anchors) if anchor in wanted)))
+        except kernel.RouteTableError as error:
+            _refuse(error)
+
+    def answering(self, signatures: Any, available: Sequence[TypeId], goal: TypeId) -> str | None:
+        """The route among those ``bound`` that takes and gives these types, in this snapshot or a later one."""
+        number = native.required("retaining").bound_route(signatures, *packed((*available, goal)))
+        return None if number < 0 else self._anchors[number]
 
     @property
     def routes(self) -> Mapping[str, ProtectedRoute]:
@@ -339,14 +246,18 @@ class RouteCatalog:
         work are outside those invocation budgets. Correctness is checked against both
         original trusted outcomes and actual current outcomes, protecting newly
         acquired retained successes too. Case limits count distinct route/record
-        pairs; this method performs two executions per pair. Exceptions publish
-        nothing. Snapshot copying/index rebuilding can cost linear catalog work.
+        pairs; this method performs two executions per pair.
+
+        A plan that fails by itself on a case, by an expert's exception or a request that nobody
+        resolves, is wrong there. What says nothing about the plan stops the change and is raised:
+        a budget that ended, an effect that was not granted, too little memory, or a file or library
+        that is missing. So does whatever a codec raises. Exceptions publish nothing.
         """
         substitutions: dict[int, Module] = {}
-        affected: set[str] = set()
-        for old, new in tuple(changes):
-            known = self._metadata.get(id(old))
-            if known is not None and old.manifest != known[1]:
+        changes = tuple(changes)
+        for old, new in changes:
+            number = self._experts.numbers.get(id(old))
+            if number is not None and not self._experts.stands(number):
                 raise ValueError("active expert manifest changed in place")
             old_version = getattr(old, "identity", None) or old.manifest.ref
             new_version = getattr(new, "identity", None) or new.manifest.ref
@@ -360,14 +271,11 @@ class RouteCatalog:
                     "replacement needs unique sources, matching contracts and new versions"
                 )
             substitutions[id(old)] = new
-            affected.update(self._dependents.get(id(old), ()))
-        anchors = tuple(anchor for anchor in self.routes if anchor in affected)
         memo: dict[int, Plan] = {}
         proposed = {
-            anchor: replace(
-                self.routes[anchor], plan=_rewrite(self.routes[anchor].plan, substitutions, memo)
-            )
-            for anchor in anchors
+            number: replace(route, plan=_rewrite(route.plan, substitutions, memo))
+            for number in self._asking(old for old, _ in changes)
+            for route in (self.routes[self._anchors[number]],)
         }
         return self._publish(
             proposed,
@@ -382,9 +290,11 @@ class RouteCatalog:
 
     def validate_versions(self) -> None:
         """Refuse metadata drift before activating or changing this snapshot."""
-        for module, declared in self._metadata.values():
-            if module.manifest != declared:
-                raise ValueError("active expert manifest changed in place")
+        kernel = native.required("retaining")
+        try:
+            kernel.check_experts(self._table, self._experts.stands)
+        except kernel.RouteTableError as error:
+            _refuse(error)
 
     def replan(
         self,
@@ -403,13 +313,12 @@ class RouteCatalog:
         Available inputs, output type, codec and scorer stay attached to the root.
         Different internal wiring is allowed; opaque old objects are never edited.
         """
-        proposed = {}
-        for anchor, candidate in tuple(plans.items()):
-            route = self.routes[anchor]
-            if output_type(candidate) != output_type(route.plan):
+        given = dict(plans)
+        for anchor, candidate in given.items():
+            if output_type(candidate) != output_type(self.routes[anchor].plan):
                 raise ValueError("candidate changes the protected route output type")
-            if candidate is not route.plan:
-                proposed[anchor] = replace(route, plan=candidate)
+        proposed = {number: replace(self.routes[anchor], plan=given[anchor]) for number, anchor in enumerate(self._anchors)
+                    if anchor in given and given[anchor] is not self.routes[anchor].plan}
         return self._publish(
             proposed,
             memory,
@@ -423,7 +332,7 @@ class RouteCatalog:
 
     def _publish(
         self,
-        proposed: Mapping[str, ProtectedRoute],
+        proposed: Mapping[int, ProtectedRoute],
         memory: MemoryBackend,
         issuers: Issuers,
         *,
@@ -437,161 +346,94 @@ class RouteCatalog:
             raise ValueError("budget must be a nonnegative integer")
         if cost_budget is not None and (not math.isfinite(cost_budget) or cost_budget < 0):
             raise ValueError("cost_budget must be finite and nonnegative")
-        self.validate_versions()
-        anchors = tuple(anchor for anchor in self.routes if anchor in proposed)
-        covered = ({anchor for anchor in anchors if sampler.knows(anchor)} if sampler is not None
-                   else self._by_anchor.keys() & proposed.keys())
-        if covered != set(proposed):
-            raise ValueError("an affected route has no retained evaluation")
-        if sampler is None and len(anchors) == 1 and isinstance(memory, IndexedRecords):
-            anchor = anchors[0]
-            route = proposed[anchor]
-            binding = route.graph_replay
-            if type(binding) is GraphReplayBinding and type(route.decode) is ReplayPayload:
-                _replay_limits(max_cases, max_losses)
-                evidence = self._retained.indexed_baseline(anchor, self._by_anchor[anchor], issuers, max_cases)
-                nodes = tuple(plan_postorder(route.plan))
-                modules = {id(node.module): node.module for node in nodes if isinstance(node, Apply)}
-                current_tape = self._compile_replay(anchor, binding, budget, cost_budget)
-                retained, incumbent, admitted = admit_indexed_candidate(
-                    memory, route, evidence, current_tape, nodes, tuple(modules.values()),
-                    binding, budget, cost_budget, max_losses)
-                catalog = self
-                if admitted is not None:
-                    catalog = self._publish_indexed_route(route, nodes, modules, admitted, budget, cost_budget)
-                return GuardedUpdate(self, catalog, anchors, ReplayGate((retained,)), ReplayGate((incumbent,)))
-        candidate_catalog = (
-            RouteCatalog(
-                tuple(proposed.get(anchor, route) for anchor, route in self.routes.items()),
-                None,
-                _previous=self,
-            )
-            if anchors
-            else self
-        )
-        baseline: dict[str, list[bool]] = {anchor: [] for anchor in anchors}
-
-        def run(anchor: str, plan: Plan, record: MemoryRecord) -> bool:
-            route = self.routes[anchor]
-            messages, label = route.decode(record)
-            messages = tuple(messages)
-            if tuple(message.type_id for message in messages) != route.available:
-                raise ValueError("decoded memory inputs do not match the protected route")
-            output = execute(
-                plan,
-                messages,
-                Workspace(),
-                budget,
-                route.resolver,
-                cost_budget,
-                ledger=RiskLedger(),
-            ).payload
-            correct = route.correct(output, label)
-            if type(correct) is not bool:
-                raise TypeError("route correctness must be boolean")
-            return correct
-
-        def score(anchor: str, record: MemoryRecord) -> bool:
-            baseline[anchor].append(run(anchor, self.routes[anchor].plan, record))
-            return run(anchor, candidate_catalog.routes[anchor].plan, record)
-
-        if sampler is not None:
-            if max_losses:
-                raise ValueError("sampled admission requires zero losses")
-
-            def loss(anchor: str, record: MemoryRecord, original: bool) -> bool:
-                # Lost if the candidate fails where the original baseline or
-                # the current route succeeds; the current route runs only when
-                # the candidate fails and the original baseline did too.
-                if run(anchor, candidate_catalog.routes[anchor].plan, record):
-                    return False
-                return original or run(anchor, self.routes[anchor].plan, record)
-
-            decision = sampler.decide(anchors, loss)
-            catalog = candidate_catalog if decision.accepted else self
-            empty = ReplayGate(())
-            return GuardedUpdate(self, catalog, anchors, empty, empty, decision)
-
+        if sampler is not None and max_losses:
+            raise ValueError("sampled admission requires zero losses")
         _replay_limits(max_cases, max_losses)
-        positions = sorted(index for anchor in anchors for index in self._by_anchor[anchor])
-        frozen = self._retained.baselines(positions, issuers, max_cases)
-        graphs = {
-            anchor: (self._compile_replay(anchor, binding, budget, cost_budget),
-                     candidate_catalog._compile_replay(anchor, binding, budget, cost_budget))
-            for anchor in frozen
-            if (binding := self.routes[anchor].graph_replay) is not None
-        }
-        retained_results, current_results = [], []
-        for anchor, evidence in frozen.items():
-            prepared = graphs.get(anchor)
-            if prepared is not None:
-                route = self.routes[anchor]
-                assert route.graph_replay is not None
-                original, incumbent = score_graph_route(
-                    memory, route, evidence, *prepared, max_losses, route.graph_replay)
-            else:
-                original = _score_route(memory, anchor, evidence, score, max_losses)
-                losses, wins = native.required("gating").compare_outcomes(bytes(baseline[anchor]), bytes(original.outcomes))
-                incumbent = ReplayResult(anchor, original.records, original.outcomes, losses, wins,
-                                         losses <= max_losses)
-            retained_results.append(original)
-            current_results.append(incumbent)
-        retained, current = ReplayGate(tuple(retained_results)), ReplayGate(tuple(current_results))
-        catalog = candidate_catalog if retained.accepted and current.accepted else self
-        return GuardedUpdate(self, catalog, anchors, retained, current)
-
-    def _publish_indexed_route(self, route: ProtectedRoute, nodes: tuple[Plan, ...], modules: dict[int, Module],
-                               admitted: _AdmittedGraph, budget: int, cost_budget: float | None) -> RouteCatalog:
-        """Install the exact checked plan and update only its dependency entries."""
-        # Indexed reads can release the GIL. Check the declarations whose tapes ran
-        # before making the new snapshot visible to the caller.
         self.validate_versions()
-        anchor = route.anchor
-        old_keys, new_keys = self._dependencies[anchor], frozenset(modules)
-        metadata, dependents = self._metadata.copy(), self._dependents.copy()
-        for key in old_keys - new_keys:
-            remaining = dependents[key] - {anchor}
-            if remaining:
-                dependents[key] = remaining
+        kernel, experts = native.required("retaining"), KnownExperts(self._experts.entries)
+        replay = RouteReplay(self, proposed, memory, budget, cost_budget)
+        table, numbers = kernel.copy_routes(self._table), array("q", proposed)
+        plans = _offered(proposed.values(), experts, sampler is None and replay.native_proposal)
+        anchors = tuple(route.anchor for route in proposed.values())
+        try:
+            if sampler is not None:
+                found = kernel.sample_routes(table, sampler._kept, replay.tried_drawn, experts.stands, numbers, plans)
+                decision = _decision(found, anchors, replay.drawn)
+                accepted, gates = decision.accepted, (ReplayGate(()), ReplayGate(()), decision)
             else:
-                del dependents[key]
-                del metadata[key]
-        for (key, module), declared in zip(modules.items(), admitted.manifests, strict=True):
-            known = self._metadata.get(key)
-            if module.manifest != declared or (known is not None and known[1] != declared):
-                raise ValueError("proposed expert manifest changed during replay")
-            if key not in old_keys:
-                dependents[key] = dependents.get(key, frozenset()) | {anchor}
-                metadata[key] = module, declared
+                evidence = [self._retained.of_route(anchor, issuers) for anchor in anchors]
+                ends = array("q", accumulate(len(each.bits) for each in evidence))
+                right = bytearray(2 * (ends[-1] if ends else 0))
+                replay.evidence, replay.max_losses = dict(zip(numbers, evidence)), max_losses
+                replay.right = {number: memoryview(right)[2 * (end - len(each.bits)):2 * end]
+                                for number, each, end in zip(numbers, evidence, ends, strict=True)}
+                found = kernel.change_routes(
+                    table, (replay.replay, replay.record, replay.tried), experts.stands, numbers, plans,
+                    dict(once=b"".join(each.bits for each in evidence), ends=ends, right=right),
+                    min(max_cases, _MOST), min(max_losses, _MOST))
+                accepted, gates = found["accepted"], (*_gates(found, anchors, evidence, ends, max_losses), None)
+        except kernel.RouteTableError as error:
+            _refuse(error, active=self._experts)
+        catalog = self
+        if accepted and anchors:
+            tapes = {anchor: tape for anchor, tape in self._graph_tapes.items() if anchor not in anchors}
+            catalog = object.__new__(RouteCatalog)
+            catalog._hold(self._routes | {route.anchor: route for route in proposed.values()}, table,
+                          experts.only(kernel.route_experts(table)), self._retained, tapes | replay.tapes)
+        return GuardedUpdate(self, catalog, anchors, *gates)
 
-        routes, dependencies, graph_nodes = self._routes.copy(), self._dependencies.copy(), self._graph_nodes.copy()
-        routes[anchor], dependencies[anchor], graph_nodes[anchor] = route, new_keys, nodes
-        snapshot = object.__new__(RouteCatalog)
-        snapshot._routes = MappingProxyType(routes)
-        snapshot._dependents = dependents
-        snapshot._dependencies = MappingProxyType(dependencies)
-        snapshot._metadata = MappingProxyType(metadata)
-        snapshot._graph_nodes = MappingProxyType(graph_nodes)
-        snapshot._retained = self._retained
-        snapshot._by_anchor = self._by_anchor
-        snapshot._graph_tapes = self._graph_tapes | {anchor: (budget, cost_budget, admitted.tape)}
-        return snapshot
-
-    def _compile_replay(self, anchor: str, binding: GraphReplayBinding,
-                        budget: int, cost_budget: float | None) -> PreparedGraph:
-        known = self._graph_tapes.get(anchor)
+    def _compile_replay(self, route: ProtectedRoute, budget: int, cost_budget: float | None) -> PreparedGraph:
+        known = self._graph_tapes.get(route.anchor)
         if known is not None and known[0] == budget and known[1] == cost_budget:
             return known[2]
-        route = self.routes[anchor]
-        modules = self._replay_modules(anchor)
-        if type(binding) is GraphReplayBinding:
-            graph = binding._compile_nodes(self._graph_nodes[anchor], modules, route.available, budget=budget,
-                                           cost_budget=cost_budget)
-        else:
-            graph = binding.compile(route.plan, modules, route.available, budget=budget, cost_budget=cost_budget)
-        self._graph_tapes[anchor] = budget, cost_budget, graph
+        graph = compiled(route, budget, cost_budget)
+        self._graph_tapes[route.anchor] = budget, cost_budget, graph
         return graph
 
-    def _replay_modules(self, anchor: str) -> tuple[Module, ...]:
-        keys = self._dependencies[anchor]
-        return tuple(module for key, (module, _) in self._metadata.items() if key in keys)
+
+def _gates(found: Mapping[str, Any], anchors: tuple[str, ...], evidence: Sequence[RouteEvidence], ends: array[int],
+           max_losses: int) -> tuple[ReplayGate, ReplayGate]:
+    """How the proposed plans did against what was attested and against the present plans."""
+    outcomes = []
+    for each, end in zip(evidence, ends, strict=True):
+        right = bytes(found["right"][end - len(each.bits):end])
+        outcomes.append(each.outcomes if right == each.bits else tuple(map(bool, right)))
+
+    def gate(kind: str) -> ReplayGate:
+        return ReplayGate(tuple(
+            ReplayResult(anchor, each.references, right, losses, wins, losses <= max_losses)
+            for anchor, each, right, losses, wins in zip(
+                anchors, evidence, outcomes, found[f"{kind}_losses"], found[f"{kind}_wins"], strict=True)))
+
+    return gate("retained"), gate("present")
+
+
+def _decision(found: Mapping[str, Any], anchors: tuple[str, ...], drawn: Mapping[int, list[Ref]]) -> SampledDecision:
+    if found["decision"] < 0:
+        return SampledDecision(None, found["cases"], (), tuple(
+            anchor for anchor, losses in zip(anchors, found["losses"], strict=True) if losses < 0))
+    return SampledDecision(found["decision"], found["cases"], tuple(
+        SampledRoute(anchor, tuple(records), losses)
+        for anchor, records, losses in zip(anchors, drawn.values(), found["losses"], strict=True)))
+
+
+def _refuse(error: Any, named: str = "there is no such route", active: KnownExperts | None = None) -> NoReturn:
+    """Raise for Python what the table of routes refused."""
+    match error.variant:
+        case "Types":
+            raise ValueError("protected route is not well typed") from None
+        case "Unproven":
+            raise ValueError("an affected route has no retained evaluation") from None
+        case "Limits":
+            raise ValueError("retained replay exceeds case budget") from None
+        case "Changed" if active is None or error.payload["expert"] in active.entries:
+            raise ValueError("active expert manifest changed in place") from None
+        case "Changed":
+            raise ValueError("proposed expert manifest changed during replay") from None
+        case "Gate":
+            raise ValueError("no number of cases is known to show so small a loss rate") from None
+        case "Ambiguous":
+            raise ValueError("ambiguous protected signature needs explicit bindings") from None
+        case "Route":
+            raise ValueError(named) from None
+    raise error

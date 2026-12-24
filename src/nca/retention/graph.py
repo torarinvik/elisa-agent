@@ -5,7 +5,6 @@ from __future__ import annotations
 from array import array
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from functools import cached_property
 from math import floor
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict
@@ -16,7 +15,6 @@ from nca.episodes import GraphSession, Packed, PortExpert, PreparedGraph, Worksp
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Ref
 from nca.planner.terms import Apply, Plan, output_type, plan_postorder
-from nca.retention import ReplayResult, _Baseline
 from nca.retention.native import PayloadSlices, _ordered_records
 
 if TYPE_CHECKING:
@@ -38,20 +36,6 @@ class _IndexedReplayResult(TypedDict):
     outcomes: bytes
     program: NotRequired[bytes]
 
-
-class _AdmittedGraph(NamedTuple):
-    tape: PreparedGraph
-    manifests: tuple[Manifest, ...]
-
-
-@dataclass(frozen=True)
-class _IndexedEvidence:
-    references: tuple[Ref, ...]
-    bits: bytes
-
-    @cached_property
-    def outcomes(self) -> tuple[bool, ...]:
-        return tuple(map(bool, self.bits))
 
 def _program(graph: PreparedGraph) -> dict[str, object]:
     if graph._map_scratch is not None:
@@ -137,6 +121,11 @@ class ReplayPayload:
         return (Message(self.input_type, value, record.producer),), label
 
 
+def modules_of(nodes: tuple[Plan, ...]) -> tuple[Module, ...]:
+    """The experts that steps of a plan name, each object once."""
+    return tuple({id(node.module): node.module for node in nodes if isinstance(node, Apply)}.values())
+
+
 class _GraphRegistration(NamedTuple):
     kernel: ModuleType
     inputs: tuple[TypeId, ...]
@@ -178,11 +167,7 @@ class GraphReplayBinding:
 
     def compile(self, plan: Plan, modules: tuple[Module, ...], available: tuple[TypeId, ...], *,
                 budget: int, cost_budget: float | None) -> PreparedGraph:
-        return self._compile_nodes(tuple(plan_postorder(plan)), modules, available, budget=budget,
-                                   cost_budget=cost_budget)
-
-    def _compile_nodes(self, nodes: tuple[Plan, ...], modules: tuple[Module, ...], available: tuple[TypeId, ...], *,
-                       budget: int, cost_budget: float | None) -> PreparedGraph:
+        nodes = tuple(plan_postorder(plan))
         registration = self._registration_for(nodes, modules, available, cost_budget)
         graph = registration.session._prepare_plan_nodes(
             nodes, steps=0, capacity=self.capacity, budget=budget, confidence=0.0, scratch=bytearray(),
@@ -299,50 +284,44 @@ def _call_indexed_graph(memory: IndexedRecords, codec: ReplayPayload, references
     return result
 
 
-def _score_graph_pages(pages: Iterator[tuple[Packed, Packed]], bits: memoryview,
-                       current: PreparedGraph, candidate: PreparedGraph, max_losses: int,
-                       scratch_bytes: int) -> tuple[GraphReplayVerdict, bytearray]:
-    incumbent, outcomes = bytearray(), bytearray()
+def _score_graph_pages(pages: Iterator[tuple[Packed, Packed]], bits: memoryview, current: PreparedGraph,
+                       candidate: PreparedGraph, scratch_bytes: int, right: memoryview) -> None:
     replay: PreparedGraphReplay | None = None
-    previous_count = 0
+    start, previous_count = 0, 0
     for inputs, labels in pages:
         count = len(labels.ends)
         if replay is None or previous_count != count:
             replay = PreparedGraphReplay(current, candidate, steps=count, scratch_bytes=scratch_bytes)
             previous_count = count
-        start = len(outcomes)
-        replay.gate(inputs, labels, bits[start:start + count], max_losses=min(max_losses, count))
-        for held, answered in zip((incumbent, outcomes), replay.outcomes(), strict=True):
-            held.extend(answered)
-    compare = native.required("gating").compare_outcomes
-    (retained_losses, retained_wins), (current_losses, current_wins) = (
-        compare(bits[:len(outcomes)], outcomes), compare(incumbent, outcomes))
-    return GraphReplayVerdict(retained_losses <= max_losses and current_losses <= max_losses,
-                              retained_losses, retained_wins, current_losses, current_wins), outcomes
+        replay.gate(inputs, labels, bits[start:start + count], max_losses=count)
+        for first, answered in zip((start, len(bits) + start), replay.outcomes(), strict=True):
+            right[first:first + count] = answered
+        start += count
+    if start != len(bits):
+        raise RuntimeError("graph replay did not score every retained case")
 
 
-def score_graph_route(memory: MemoryBackend, route: ProtectedRoute, baseline: _Baseline,
-                      current: PreparedGraph, candidate: PreparedGraph,
-                      max_losses: int, binding: GraphReplayBinding) -> tuple[ReplayResult, ReplayResult]:
-    """Use one immutable attested ordering for both versions, and one limit across all pages."""
-    references, bits = baseline
+def score_graph_route(memory: MemoryBackend, route: ProtectedRoute, references: tuple[Ref, ...], bits: bytes,
+                      current: PreparedGraph, candidate: PreparedGraph, binding: GraphReplayBinding,
+                      right: memoryview) -> None:
+    """Write whether each version answers each case rightly: all cases of the current one, then of the candidate."""
     if references and type(route.decode) is ReplayPayload and isinstance(memory, IndexedRecords):
         result = _call_indexed_graph(memory, route.decode, references, bits, *_graph_programs(current, candidate),
-                                     max_losses, binding)
-        verdict, outcomes = GraphReplayVerdict(**result["verdict"]), result["outcomes"]
+                                     len(references), binding)
+        right[:] = result["outcomes"]
     else:
-        verdict, outcomes = _score_graph_pages(_graph_cases(memory, route, references, binding.batch_cases),
-                                               memoryview(bits), current, candidate, max_losses, binding.scratch_bytes)
-    return _graph_results(route.anchor, references, verdict, outcomes, max_losses)
+        _score_graph_pages(_graph_cases(memory, route, references, binding.batch_cases), memoryview(bits),
+                           current, candidate, binding.scratch_bytes, right)
 
 
-def admit_indexed_candidate(memory: IndexedRecords, route: ProtectedRoute, evidence: _IndexedEvidence,
-                            current: PreparedGraph, nodes: tuple[Plan, ...], modules: tuple[Module, ...],
-                            binding: GraphReplayBinding, budget: int, cost_budget: float | None,
-                            max_losses: int) -> tuple[ReplayResult, ReplayResult, _AdmittedGraph | None]:
-    """Return the checked tape and the manifests used to prepare it on acceptance."""
+def admit_indexed_candidate(memory: IndexedRecords, route: ProtectedRoute, references: tuple[Ref, ...], bits: bytes,
+                            current: PreparedGraph, binding: GraphReplayBinding, budget: int,
+                            cost_budget: float | None, max_losses: int, right: memoryview) -> PreparedGraph | None:
+    """Prepare the plan of ``route`` and score it as ``score_graph_route`` does, in one native call. The tape that was
+    checked is returned if neither comparison loses more than ``max_losses`` cases."""
     assert type(route.decode) is ReplayPayload
-    registration = binding._registration_for(nodes, modules, route.available, cost_budget)
+    nodes = tuple(plan_postorder(route.plan))
+    registration = binding._registration_for(nodes, modules_of(nodes), route.available, cost_budget)
     session = registration.session
     price = None if cost_budget is None else floor(cost_budget)
     proposal = session._explicit_plan(nodes, capacity=binding.capacity, budget=budget, confidence=0.0,
@@ -351,30 +330,12 @@ def admit_indexed_candidate(memory: IndexedRecords, route: ProtectedRoute, evide
     contract = current.contract
     if contract is None or contract.inputs != route.available or contract.output != proposal.goal:
         raise ValueError("graph replay requires matching typed graph contracts")
-    row = _call_indexed_graph(memory, route.decode, evidence.references, evidence.bits, _program(current),
+    row = _call_indexed_graph(memory, route.decode, references, bits, _program(current),
                               session._indexed_proposal(proposal), max_losses, binding, budget=budget,
                               cost_budget=price)
-    verdict = GraphReplayVerdict(**row["verdict"])
-    retained, incumbent = _graph_results(route.anchor, evidence.references, verdict, row["outcomes"], max_losses,
-                                         evidence=evidence)
+    right[:] = row["outcomes"]
     object.__setattr__(binding, "_registration", registration)
-    admitted = None
-    if retained.accepted and incumbent.accepted:
-        tape = session._prepared_graph(row["program"], proposal.goal, binding.capacity, 0.0, bytearray(),
-                                       Workspace(0, binding.capacity))
-        admitted = _AdmittedGraph(tape, tuple(manifest for _, manifest, _ in registration.experts))
-    return retained, incumbent, admitted
-
-
-def _graph_results(anchor: str, references: tuple[Ref, ...], verdict: GraphReplayVerdict,
-                   outcomes: bytes | bytearray, max_losses: int, *,
-                   evidence: _IndexedEvidence | None = None) -> tuple[ReplayResult, ReplayResult]:
-    if len(outcomes) != len(references):
-        raise RuntimeError("graph replay did not score every retained case")
-    scored = evidence.outcomes if evidence is not None and outcomes == evidence.bits else tuple(map(bool, outcomes))
-    return (
-        ReplayResult(anchor, references, scored, verdict.retained_losses, verdict.retained_wins,
-                     verdict.retained_losses <= max_losses),
-        ReplayResult(anchor, references, scored, verdict.current_losses, verdict.current_wins,
-                     verdict.current_losses <= max_losses),
-    )
+    if not row["verdict"]["accepted"]:
+        return None
+    return session._prepared_graph(row["program"], proposal.goal, binding.capacity, 0.0, bytearray(),
+                                   Workspace(0, binding.capacity))

@@ -102,6 +102,12 @@ handler static Versions(world: World&) for ExpertContents:
         version: u8 = world.versions[expert.number]
         [version for _ in 0..<1 if version > 0]
 
+# Every expert is another one once it was asked for so many times.
+handler static VersionsUntil(world: World&, asked: mutable i64&, most: i64) for ExpertContents:
+    def content(expert: ExpertNumber) -> darray[u8]:
+        asked <- asked + 1
+        [(world.versions[expert.number] + (0 if asked <= most else 1)).u8()]
+
 struct Plans:
     whole: Kernels::PlanNumber
     whole_better: Kernels::PlanNumber
@@ -210,6 +216,7 @@ def reason_of(reason: PlanRouteError) -> i64:
         PlanRouteError.Ambiguous(route): 140 + route
         PlanRouteError.Valueless(route): 150 + route
         PlanRouteError.Disagree(route): 160 + route
+        PlanRouteError.Interrupted(route): 190 + route
         PlanRouteError.Inside(route): 170 + route
         PlanRouteError.Limits: 180
         PlanRouteError.Stopped(route, KernelError.Calls): 200 + route
@@ -356,6 +363,36 @@ def notices_other_experts(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteE
         every.versions[BeginsBetter.number] <- 8
         back: RouteProposal[1] = [RouteProposal{route: Whole, plan: plans.whole}]
         return 0 if refusal(&table, kernel, &store, &every, back[:], Asking{trusted: believed()}) == 1000 + BeginsBetter.number else 53
+
+def changed_while(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, world: World&, proposals: view[RouteProposal], most: i64) -> RouteChange error[PlanRouteError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    asked: mutable i64 = 0
+    can Global{Read,Write}:
+        can ExpertContents with VersionsUntil(world, &asked, most):
+            can OwnExperts with OnBytes(world):
+                can RouteExamples with ByteCases():
+                    can RouteTrials with TrialsOfBytes(kernel, Allowance{calls: 10}, Kernels::Granted.Everything):
+                        return try PlanRoutes::changed(table, kernel, store, believed(), proposals, ReplayLimits{cases: 100})
+
+# The three experts of the plans are asked for before anything is judged. One that is another by the end was not what was judged.
+def notices_experts_that_change_meanwhile(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        store: PackageStore = try attested()
+        every: World = world()
+        table: mutable PlanRouteTable = try table_of(kernel, &store, plans, &every, believed())
+        proposal: RouteProposal[1] = [RouteProposal{route: Whole, plan: plans.whole_better}]
+        reason: i64 =
+            catch changed_while(&table, kernel, &store, &every, proposal[:], 3):
+                _: 0
+                error reason: reason_of(reason)
+        return 54 if reason != 1000 + BeginsBetter.number or PlanRoutes::plan(&table, Whole).number != plans.whole.number
+        return 55 if not (try changed_while(&table, kernel, &store, &every, proposal[:], 4)).accepted
+        # Nothing rests any longer on what no plan asks, so it may be another when it comes back.
+        back: RouteProposal[1] = [RouteProposal{route: Whole, plan: plans.whole}]
+        later: mutable World = world()
+        later.versions[Begins.number] <- 9
+        return 56 if not (try changed(&table, kernel, &store, &later, back[:], Asking{trusted: believed()})).accepted
+        asking: darray[RouteNumber] = PlanRoutes::asking(&table, Begins)
+        0 if asking.count == 1 and asking[0].number == Whole.number and PlanRoutes::asking(&table, BeginsBetter).count == 0 else 57
 
 def exchange_refusal(table: PlanRouteTable&, kernel: mutable Kernel&, change: ExpertChange) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     changes: ExpertChange[1] = [change]
@@ -504,9 +541,9 @@ def all_right() -> i32 error[PlanRouteError, PackageStoreError, AttestationError
     can Global{Read,Write}:
         kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
         plans: Plans = try installed(&kernel)
-        codes: i32[9] = [
+        codes: i32[10] = [
             try finds_routes(&kernel, plans), try changes_together(&kernel, plans), try keeps_the_bar(&kernel, plans, Silent), try keeps_the_bar(&kernel, plans, Fails), try stops(&kernel, plans),
-            try loses_trust(&kernel, plans), try notices_other_experts(&kernel, plans), try samples(&kernel, plans), try all_agree(&kernel, plans)]
+            try loses_trust(&kernel, plans), try notices_other_experts(&kernel, plans), try notices_experts_that_change_meanwhile(&kernel, plans), try samples(&kernel, plans), try all_agree(&kernel, plans)]
         for code in codes:
             return code if code != 0
         exchanged: i32 = try exchanges_experts(&kernel, plans)

@@ -595,13 +595,18 @@ attest of it (`Attestations::retained`), asked for anew at each change; where a 
 can't change before somebody attests it again. `changed` runs the present and the proposed plans on all these cases, `sampled` has a
 `SampledGate` draw some that no decision has seen, and `exchanges` proposes plans in which one expert gives way to another
 (`runtime/exchanged_plans.elisa.inc`). A change is made for all routes or for none, and going back is one like any other. The table
-([`retention/route_tables.elisa.inc`](src/nca/native/retention/route_tables.elisa.inc)) neither holds plans nor runs them: it asks through
-`RoutedPlans` which there are, through `RouteEvidence` what is attested, and through `RouteTrials` how plans do, for which [`route_trials.elisa`](src/nca/native/public/routes/route_trials.elisa) has a
-handler on bytes, case by case, and one on a program's own messages, all cases together. `PlanFailures::is_own` says for all of them,
-and for `PlanReplays`, what counts as wrong and what stops the change. Through `ExpertContents` the table asks whether an expert is
-what it was when its plan came in; `packages/packaged_experts.elisa` checks the libraries of a folder by their digests.
-`tests/native/evidence/plan_routes.elisa` compares both handlers with a count by hand in random worlds. `RouteCatalog` in Python
-still has a loop of its own.
+([`retention/route_tables.elisa.inc`](src/nca/native/retention/route_tables.elisa.inc)) neither holds plans nor runs them. It asks through
+`RouteTrials` how plans do, for which [`route_trials.elisa`](src/nca/native/public/routes/route_trials.elisa) has a handler on bytes,
+case by case, and one on a program's own messages, all cases together. `PlanFailures::is_own` says for all of them, and for
+`PlanReplays`, what counts as wrong and what stops the change. Through `ExpertContents` the table asks whether an expert is what it
+was when its plan came in, and once more before a change is made; `packages/packaged_experts.elisa` checks the libraries of a folder
+by their digests. `tests/native/evidence/plan_routes.elisa` compares both handlers with a count by hand in random worlds.
+
+`RouteCatalog` and `Router` in Python are handles on the same table
+([`retention/certifying/python_routes.elisa.inc`](src/nca/native/retention/certifying/python_routes.elisa.inc)). Python has the plans,
+experts and codecs, and tries a plan on a record when Elisa asks. A catalog is a snapshot: a change is made on a copy of the table,
+and all snapshots share the retained evaluations. An expert's exception counts as wrong, except for `BudgetExceeded`, `MemoryError`,
+`OSError` (which `EffectDenied` is) and `ImportError`: these stop the change.
 
 **Answering selectively from Elisa.** `Refining` in
 [`ladder/refining.elisa.inc`](src/nca/native/ladder/refining.elisa.inc) reads items by ladders of calibrated experts until

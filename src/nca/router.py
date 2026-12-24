@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Lock
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 from nca import native
 from nca.abi import Module, TypeId
@@ -52,7 +52,8 @@ class ReplayRejected(RuntimeError):
 class _RouterState:
     pins: dict[TypeId, Plan]
     catalog: RouteCatalog | None
-    bindings: Mapping[RouteKey, str]
+    signatures: Any
+    """What Elisa finds a protected route by, or None."""
     receipt: GuardedUpdate | None
 
 
@@ -67,7 +68,7 @@ class Router:
     def __init__(
         self, catalog: RouteCatalog | None = None, *, bindings: Mapping[RouteKey, str] | None = None
     ) -> None:
-        self._state = _RouterState({}, None, MappingProxyType({}), None)
+        self._state = _RouterState({}, None, None, None)
         self._update_lock = Lock()
         if catalog is not None:
             self.protect(catalog, bindings=bindings)
@@ -87,7 +88,7 @@ class Router:
             if state.catalog is not None:
                 raise PermissionError("protected pins are managed through the catalog")
             self._state = _RouterState(
-                pins if isinstance(pins, dict) else dict(pins), None, state.bindings, None
+                pins if isinstance(pins, dict) else dict(pins), None, None, None
             )
 
     @property
@@ -122,41 +123,31 @@ class Router:
             if state.catalog is not None:
                 raise PermissionError("router protection is already active")
             catalog.validate_versions()
-            selected = {}
-            if bindings is None:
-                for anchor, route in catalog.routes.items():
-                    key = (route.available, output_type(route.plan))
-                    if key in selected:
-                        raise ValueError("ambiguous protected signature needs explicit bindings")
-                    selected[key] = anchor
-            else:
-                for (available, goal), anchor in tuple(bindings.items()):
-                    route = catalog.routes.get(anchor)
-                    key = (tuple(available), goal)
-                    if route is None or key != (route.available, output_type(route.plan)):
-                        raise ValueError("protected binding does not match its route")
-                    selected[key] = anchor
+            selected = tuple(catalog.routes) if bindings is None else tuple(bindings.values())
+            if bindings is not None and any(
+                    anchor not in catalog.routes
+                    or (tuple(available), goal) != (catalog.routes[anchor].available, output_type(catalog.routes[anchor].plan))
+                    for (available, goal), anchor in bindings.items()):
+                raise ValueError("protected binding does not match its route")
+            signatures = catalog.bound(selected)
             for goal, pin in state.pins.items():
-                if not any(
-                    key[1] == goal and catalog.routes[anchor].plan is pin
-                    for key, anchor in selected.items()
-                ):
+                if not any(catalog.routes[anchor].plan is pin and output_type(pin) == goal for anchor in selected):
                     raise ValueError("protection would discard an existing pin")
-            self._state = _RouterState({}, catalog, MappingProxyType(selected), None)
+            self._state = _RouterState({}, catalog, signatures, None)
 
     def route(
         self, modules: Sequence[Module], available: Sequence[TypeId], goal: TypeId, fuel: int = 8
     ) -> Plan | None:
         state = self._state
         if state.catalog is not None:
-            anchor = state.bindings.get((tuple(available), goal))
+            anchor = state.catalog.answering(state.signatures, available, goal)
             return None if anchor is None else state.catalog.routes[anchor].plan
         return state.pins.get(goal) or plan_stable(modules, available, goal, fuel)
 
     def _finish(self, state: _RouterState, update: GuardedUpdate) -> None:
         if self._state is not state or update.previous is not state.catalog:
             raise RuntimeError("router snapshot changed during replay")
-        self._state = _RouterState({}, update.catalog, state.bindings, update)
+        self._state = _RouterState({}, update.catalog, state.signatures, update)
 
     def _replan(
         self,
@@ -168,7 +159,7 @@ class Router:
     ) -> Plan:
         if replay is None:
             raise PermissionError("protected route changes require replay context")
-        anchor = state.bindings.get((tuple(available), goal))
+        anchor = None if state.catalog is None else state.catalog.answering(state.signatures, available, goal)
         if anchor is None or state.catalog is None:
             raise PermissionError("signature has no protected route")
         previous = state.catalog.routes[anchor].plan

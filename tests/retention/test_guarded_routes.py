@@ -240,7 +240,7 @@ def test_untrusted_and_missing_records_never_publish(
 def test_retained_columns_are_reused_but_issuer_and_case_limits_are_rechecked(
     memory: tuple[MemoryBackend, tuple[str, ...]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from nca.retention import routes as implementation
+    from nca.retention import route_replay as implementation
 
     store, refs = memory
     old, replacement = Version("1"), Version("2")
@@ -259,7 +259,7 @@ def test_retained_columns_are_reused_but_issuer_and_case_limits_are_rechecked(
         catalog.replace(changes, store, issuers, max_cases=1, budget=1)
     assert seen == ["lab"]
     accepted = catalog.replace(changes, store, issuers, max_cases=2, budget=1)
-    assert accepted.accepted and seen == ["lab", "lab"]
+    assert accepted.accepted and seen == ["lab"]
     with pytest.raises(ValueError, match="case budget"):
         catalog.replace(changes, store, issuers, max_cases=1, budget=1)
     issuers.clear()
@@ -267,7 +267,7 @@ def test_retained_columns_are_reused_but_issuer_and_case_limits_are_rechecked(
         catalog.replace(changes, store, issuers, max_cases=2, budget=1)
     issuers.add("lab")
     assert accepted.catalog.replace(((replacement, Version("3")),), store, issuers, max_cases=2, budget=1).accepted
-    assert seen == ["lab", "lab"]
+    assert seen == ["lab"]
 
 
 def test_retained_columns_do_not_cache_or_share_a_trust_policy_decision(
@@ -474,7 +474,7 @@ def test_in_place_manifest_changes_cannot_reuse_validation(
     assert old.calls == []
 
 
-def test_indexed_evidence_preserves_family_order_and_copy_isolation(
+def test_routes_are_replayed_in_their_order_and_evidence_is_copied(
     memory: tuple[MemoryBackend, tuple[str, ...]],
 ) -> None:
     store, refs = memory
@@ -493,13 +493,61 @@ def test_indexed_evidence_preserves_family_order_and_copy_isolation(
     catalog = RouteCatalog((first, second), (claim("second", refs[1:]), claim("first", refs[:1])))
     result = catalog.replace(((old, new),), store, {"lab"}, max_cases=2, budget=1)
     assert result.accepted
-    assert tuple(row.identity for row in result.retained.routes) == ("second", "first")
-    assert visited == ["second", "second", "first", "first"]
+    assert tuple(row.identity for row in result.retained.routes) == ("first", "second")
+    assert visited == ["first", "first", "second", "second"]
     result.catalog.retained[0].claim["outcomes"] = "0"
     assert catalog.retained[0].claim["outcomes"] == "1"
     assert result.catalog.retained[0].claim["outcomes"] == "1"
 
 
-def test_evidence_inheritance_is_not_an_unchecked_public_constructor() -> None:
-    with pytest.raises(ValueError, match="inherited evidence"):
-        RouteCatalog((), None)
+class Failing(Version):
+    """Raises on the inputs that it does not match."""
+
+    failure: type[Exception] = ArithmeticError
+
+    def invoke(self, value: bytes) -> bytes:
+        if self.matches is not None and value not in self.matches:
+            raise self.failure("no answer")
+        return super().invoke(value)
+
+
+def test_a_plan_that_fails_by_itself_is_wrong_there(memory: tuple[MemoryBackend, tuple[str, ...]]) -> None:
+    store, refs = memory
+    old = Version("1")
+    catalog = RouteCatalog((route("root", old),), (claim("root", refs),))
+    lost = catalog.replace(((old, Failing("2", matches=(b"a",))),), store, {"lab"}, max_cases=2, budget=1)
+    assert not lost.accepted and lost.catalog is catalog
+    assert lost.retained.routes[0].outcomes == (True, False) and lost.current.routes[0].losses == 1
+    # What was once right stays right, whatever the present plan does now.
+    broken = Failing("1", matches=())
+    unable = RouteCatalog((route("root", broken),), (claim("root", refs),))
+    still = unable.replace(((broken, Version("3", matches=(b"a",))),), store, {"lab"}, max_cases=2, budget=1)
+    assert not still.retained.accepted and still.current.accepted and not still.accepted
+    assert (still.current.routes[0].losses, still.current.routes[0].wins) == (0, 1)
+    assert unable.replace(((broken, Version("4")),), store, {"lab"}, max_cases=2, budget=1).accepted
+
+
+@pytest.mark.parametrize("failure", [MemoryError, FileNotFoundError, PermissionError, ImportError])
+@pytest.mark.parametrize("present", [False, True])
+def test_a_run_that_cannot_be_judged_stops_the_change(
+    memory: tuple[MemoryBackend, tuple[str, ...]], failure: type[Exception], present: bool
+) -> None:
+    store, refs = memory
+    sound, short = Version("1"), Failing("2", matches=(b"a",))
+    short.failure = failure
+    old, new = (short, sound) if present else (sound, short)
+    catalog = RouteCatalog((route("root", old),), (claim("root", refs),))
+    with pytest.raises(failure):
+        catalog.replace(((old, new),), store, {"lab"}, max_cases=2, budget=1)
+    assert catalog.routes["root"].plan.module is old and catalog.dependents(old) == {"root"}
+
+
+def test_an_expert_that_no_route_asks_any_more_is_forgotten(memory: tuple[MemoryBackend, tuple[str, ...]]) -> None:
+    store, refs = memory
+    old, new, newest = Version("1"), Version("2"), Version("3")
+    catalog = RouteCatalog((route("root", old),), (claim("root", refs),))
+    first = catalog.replace(((old, new),), store, {"lab"}, max_cases=2, budget=1)
+    old.version = "changed"
+    assert first.catalog.replace(((new, newest),), store, {"lab"}, max_cases=2, budget=1).accepted
+    with pytest.raises(ValueError, match="changed in place"):
+        catalog.validate_versions()
