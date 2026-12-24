@@ -234,7 +234,7 @@ def last_written(given: WorkingMemory, channels: Senses&) -> i64 error[MemoryErr
 
 def on_disk(path: cstr) -> i32 error[KernelError, MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     memory: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{entries: 2, notes: 2})
-    channels: Senses = senses(&memory, null)
+    channels: Senses = try senses(&memory, null)
     status: i32 =
         for check in 0..<6 |memory, status: i32 = 0| -> status:
             status <- try (checked(check, &memory, &channels) can Global{Read,Write})
@@ -250,7 +250,7 @@ def overtaken(rival: mutable WorkingMemory&, step: i64) -> bool can[StoreAccess,
 # Another process finds all that the first one wrote, and goes on in its last step.
 def gone_on(path: cstr) -> i32 error[MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
     memory: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{})
-    channels: Senses = senses(&memory, null)
+    channels: Senses = try senses(&memory, null)
     return 90 if WorkingMemories::step(&memory) != 13
     for step in 0..<10 |memory|:
         return 91 if (try warmth_at(&memory, channels.warmths, step)) != step * step
