@@ -14,7 +14,7 @@ until it is within the limit or nobody can do better.
 An expert keeps what it was refined to, so a program that has many cases gets the later ones cheaper: `each_within`. A result that
 is kept from before is not a better one, so runs with a `ResultCache` have no place here.
 """
-include "../run_history.elisa"
+include "../runs/run_history.elisa"
 include "./evidence_types.elisa"
 
 # At most `runs` runs for a case, each within an allowance of its own.
