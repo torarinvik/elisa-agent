@@ -827,6 +827,9 @@ are internal: they move and change without notice, and no package includes them.
   rule for keeping them should have foretold (`lessons.elisa`). `eviction.elisa` chooses which records leave a full
   memory and tells the evidence of each; the program answers for its store and its gates.
   `records.elisa` has the records of a store: values with their origin, written, looked up, replayed and removed.
+  `working.elisa` has working memory itself: channels by step or key, in memory or paged to a store, pins, notes and the rule by
+  which pages leave. `typed_channels.elisa` gives its channels types of the program's own, and `kernel_channels.elisa` has a
+  `Kernel` answer from what they hold and writes the answer to one.
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
   support, `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in

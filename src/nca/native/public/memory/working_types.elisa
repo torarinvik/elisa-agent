@@ -1,0 +1,36 @@
+"""
+What a working memory (`working.elisa`) gives and is told.
+"""
+
+# Which pages leave memory when they take too much. This changes what a read costs and never what it gives.
+const enum KeepingRule of u8:
+    # The page touched longest ago leaves.
+    Oldest = 0
+    # The page read longest ago leaves, or written where it was not read.
+    Recent = 1
+    # The program scores the pages.
+    Asked = 2
+
+# What a channel was written at a step.
+struct MemoryEntry:
+    step: i64
+    bytes: darray[u8]
+
+# A page that is missed is fetched with up to `partners` pages of its channel that were read in the same steps as it, each in at
+# least `share` of its uses and `least` times. That is counted for the `items` pages read last, and of the reads of one
+# step for no more than the first `most`.
+struct FetchingAhead:
+    partners: i64 = 8
+    share: f64 = 0.5
+    least: i64 = 2
+    items: i64 = 65536
+    most: i64 = 16
+
+# What a memory's pages take, and what reading them has cost.
+struct MemoryPaging:
+    resident_bytes: i64
+    resident_entries: i64
+    disk_reads: i64
+    misses: i64
+    fetched_ahead: i64
+    disk_microseconds: u64

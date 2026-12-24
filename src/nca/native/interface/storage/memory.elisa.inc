@@ -46,22 +46,22 @@ module MemoryInterface:
     private:
         const Shape: i32 = 20
 
-        def at(handle: uintptr) -> mutable HostMemory& can[Unsafe.PointerCast]:
+        def at(handle: uintptr) -> mutable WorkingMemory& can[Unsafe.PointerCast]:
             requires handle != 0
-            handle.cast[mutable HostMemory&] can Unsafe.PointerCast
+            handle.cast[mutable WorkingMemory&] can Unsafe.PointerCast
 
         # Move a memory to an address of its own.
-        def settled(memory: HostMemory, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
+        def settled(memory: WorkingMemory, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             handle[0] <-
-                address = calloc(1, size_of(HostMemory))
+                address = calloc(1, size_of(WorkingMemory))
                 assert address != 0
                 _ =
-                    place: mutable HostMemory& = at(address)
+                    place: mutable WorkingMemory& = at(address)
                     place[0] <- move memory
                 address
             0
 
-        def dropped(memory: HostMemory) -> void can[Memory.Release]:
+        def dropped(memory: WorkingMemory) -> void can[Memory.Release]:
             destroy memory
 
     public:
@@ -69,12 +69,12 @@ module MemoryInterface:
             return Shape if handle.len != 1 or bytes < -1 or entries < -1 or history < 0 or notes < -1 or notes == 0
             catch HostMemories::opened(path, CacheLimits{bytes: bytes, entries: entries, spare: 0.0, history: history}, notes):
                 memory: settled(move memory, handle)
-                error reason: StoreStatuses::of(reason)
+                error reason: MemoryStatuses::of(reason)
 
         def close(handle: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
             return if handle == 0
             region place_scope:
-                place: mutable HostMemory& = at(handle)
+                place: mutable WorkingMemory& = at(handle)
                 dropped(move place[0])
             free(handle.cast[heap void&] can Unsafe.PointerCast)
 
@@ -115,7 +115,7 @@ module MemoryInterface:
             Shape if handle == 0 else HostMemories::rule(at(handle), rule)
 
         def ahead(handle: uintptr, partners: i64, share: f64, least: i64, items: i64, most: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::fetch_ahead(at(handle), TogetherLimits{partners: partners, share: share, least: least, items: items, most: most})
+            Shape if handle == 0 else HostMemories::fetch_ahead(at(handle), FetchingAhead{partners: partners, share: share, least: least, items: items, most: most})
 
         def owed(handle: uintptr, count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Shape if handle == 0 else HostMemories::owed(at(handle), count)

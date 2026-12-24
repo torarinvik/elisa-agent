@@ -1,0 +1,10 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Working memory: its state, the scratchpad, and the pages that are read together.
+"""
+include "./memory.elisa"
+include "./storage.elisa"
+include "../../memory/working.elisa.inc"
+include "../../memory/notes.elisa.inc"
+include "../../memory/together.elisa.inc"

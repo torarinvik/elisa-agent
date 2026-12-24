@@ -1,0 +1,326 @@
+"""
+Working memory as a program outside the core uses it (see test_working_memories.py):
+
+    working STORE          make STORE and use a memory on it, one without a store, and a kernel that answers from it
+    working STORE again    go on where the first run closed its memory
+    working STORE write    take steps in STORE until the process is stopped
+    working STORE check    exit with 0 if every step of STORE is whole, and there is one
+
+It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "channel_store.elisa"
+include "memory/typed_channels.elisa"
+include "memory/kernel_channels.elisa"
+
+const Identity: u64 = 11
+
+# A value of the program's own: what was measured, and where.
+struct Reading:
+    warmth: i64
+    place: darray[u8]
+
+def warmth_of(bytes: view[u8]) -> i64 can[Abort.Panic]:
+    (sum | (bytes[place].i64() << (8 * place.i64())) for place in 0..<8 with sum: i64 = 0)
+
+impl RememberedValue for Reading:
+    def type_name() -> sview:
+        "example.reading"
+
+    def remembered(self: Self&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        bytes: mutable darray[u8] = [((self.warmth >> (8 * place)) & 255).u8() for place in 0..<8]
+        bytes.extend(self.place[:])
+        bytes
+
+    def recalled(bytes: view[u8]) -> Reading? can[Memory.Allocate, Abort.Panic]:
+        return null if bytes.len < 8
+        Reading{warmth: warmth_of(bytes), place: bytes[8:].clone()}
+
+def reading(warmth: i64, place: sview = "roof") -> Reading can[Memory.Allocate, Abort.Panic]:
+    Reading{warmth: warmth, place: place.clone()}
+
+struct Senses:
+    warmths: ValueChannel[Reading]
+    changes: usize
+    # Kept in memory alone.
+    glances: ValueChannel[Reading]
+
+# The same channels in the same order, each time the store is opened.
+def senses(memory: mutable WorkingMemory&, serves: i64?) -> Senses can[Memory.Allocate, Abort.Panic]:
+    warmths: ValueChannel[Reading] = ValueChannels::added[Reading](memory, "warmths", serves, true)
+    changes: usize = WorkingMemories::channel(memory, "changes", null, true)
+    Senses{warmths: warmths, changes: changes, glances: ValueChannels::added[Reading](memory, "glances", 2)}
+
+def warmth_at(memory: mutable WorkingMemory&, channel: ValueChannel[Reading], step: i64) -> i64 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    found: Reading = get (try ValueChannels::at(memory, channel, step)) else return -1
+    found.warmth
+
+# Ten steps in which the warmth is the square of the step, with room for two pages in memory.
+def stepped(memory: mutable WorkingMemory&, channels: Senses&) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    for step in 0..<10 |memory|:
+        measured: Reading = reading(step * step, "roof" if step % 2 == 0 else "cellar")
+        try ValueChannels::write(memory, channels.warmths, &measured, measured.place[:])
+        try ValueChannels::write(memory, channels.glances, &measured)
+        return 10 if (try WorkingMemories::advanced(memory)) != step + 1
+    0
+
+def looked_back(memory: mutable WorkingMemory&, channels: Senses&) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    return 11 if WorkingMemories::paging(memory).resident_entries > 2
+    for step in 0..<10 |memory|:
+        return 12 if (try warmth_at(memory, channels.warmths, step)) != step * step
+        return 13 if (try warmth_at(memory, channels.glances, step)) != (step * step if step == 9 else -1)
+    return 14 if WorkingMemories::paging(memory).misses == 0
+    return 15 if not (try recent_right(memory, channels.warmths)) or not (try newest_right(memory, channels.warmths))
+    0
+
+def recent_right(memory: mutable WorkingMemory&, channel: ValueChannel[Reading]) -> bool error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    moments: darray[RememberedMoment[Reading]] = try ValueChannels::recent(memory, channel, 4)
+    moments.count == 3 and (all place, moment in moments.enumerate() where moment.step == 7 + place.i64() and moment.value.warmth == moment.step * moment.step)
+
+def newest_right(memory: mutable WorkingMemory&, channel: ValueChannel[Reading]) -> bool error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    found: RememberedMoment[Reading] = get (try ValueChannels::newest(memory, channel, "roof"[:])) else return false
+    earlier: Reading = get (try ValueChannels::back(memory, channel, 2)) else return false
+    found.step == 8 and found.value.place[:].sview() == "roof" and earlier.warmth == 64 and (try ValueChannels::newest(memory, channel, "attic"[:])) == null
+
+# What a memory has to refuse, and that nothing changes then.
+def refusals(memory: mutable WorkingMemory&, channels: Senses&) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    measured: Reading = reading(100)
+    try ValueChannels::write(memory, channels.warmths, &measured)
+    catch ValueChannels::write(memory, channels.warmths, &measured):
+        _: return 20
+        error reason:
+            return 21 if reason != MemoryError.Refused
+            pass
+    catch ValueChannels::recent(memory, channels.glances, 3):
+        _: return 22
+        error reason:
+            return 23 if reason != MemoryError.NotServed
+            pass
+    # What another type wrote is no reading.
+    try WorkingMemories::write(memory, channels.changes, "short"[:])
+    catch ValueChannels::back(memory, ValueChannel[Reading]{number: channels.changes}, 0):
+        _: return 24
+        error reason:
+            return 25 if reason != MemoryError.OtherType
+            pass
+    0
+
+def limits() -> MemoryLimits:
+    MemoryLimits{entries: 2, notes: 2}
+
+def notes_right(memory: mutable WorkingMemory&) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    return 30 if not WorkingMemories::note(memory, "plan", "wait"[:]) or not WorkingMemories::note(memory, "soon", "go"[:], 1)
+    return 31 if WorkingMemories::note(memory, "third", "no room"[:])
+    _ = try WorkingMemories::advanced(memory)
+    return 32 if WorkingMemories::recalled(memory, "soon") != null
+    plan: MemoryNote = get WorkingMemories::recalled(memory, "plan") else return 33
+    0 if plan.age == 1 and plan.bytes[:].sview() == "wait" else 34
+
+# A pinned entry stays when its channel no longer serves it, until it is released.
+def pins_hold(memory: mutable WorkingMemory&, channel: ValueChannel[Reading]) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    measured: Reading = reading(7)
+    step: i64 = WorkingMemories::step(memory)
+    try ValueChannels::write(memory, channel, &measured)
+    return 40 if not (try WorkingMemories::pin(memory, channel.number, step)) or (try WorkingMemories::pin(memory, channel.number, step + 1))
+    for _ in 0..<3 |memory|:
+        _ = try WorkingMemories::advanced(memory)
+    return 41 if (try warmth_at(memory, channel, step)) != 7
+    try WorkingMemories::release(memory, channel.number, step)
+    0 if (try warmth_at(memory, channel, step)) == -1 else 42
+
+# The pages of the least warmth leave first, whatever was touched last.
+handler static ColdestFirst(least: i64) for PageScores:
+    def scored(pages: view[MemoryPage], step: i64) -> darray[f64]:
+        [(1.0 if page.step < least else 0.0) for page in pages]
+
+def ruled(memory: mutable WorkingMemory&, channel: ValueChannel[Reading]) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    WorkingMemories::keep_by(memory, KeepingRule.Asked)
+    for step in 7..<10 |memory|:
+        return 50 if (try warmth_at(memory, channel, 16 - step)) != (16 - step) * (16 - step)
+        can PageScores with ColdestFirst(8):
+            WorkingMemories::make_room(memory)
+    WorkingMemories::keep_by(memory, KeepingRule.Oldest)
+    0 if not WorkingMemories::over_full(memory) and WorkingMemories::use_of(memory, channel.number, 9) != null else 51
+
+# A memory anew has the channels and none of what was only in memory.
+def restarted(memory: mutable WorkingMemory&, channels: Senses&, step: i64) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    return 60 if WorkingMemories::step(memory) != step or WorkingMemories::channels(memory) != 3
+    return 61 if WorkingMemories::recalled(memory, "plan") != null or WorkingMemories::paging(memory).resident_entries != 0
+    return 62 if (try warmth_at(memory, channels.warmths, 3)) != (9 if step > 0 else -1)
+    measured: Reading = reading(5)
+    try ValueChannels::write(memory, channels.glances, &measured)
+    0 if (try warmth_at(memory, channels.glances, step)) == 5 else 63
+
+# How much warmer it is than before, from two readings, and how warm it was at most, which this expert sees in the memory itself.
+struct Watching:
+    change: ExpertNumber
+    peak: ExpertNumber
+
+def kept(value: i64) -> OwnAnswer can[Memory.Allocate]:
+    OwnAnswer.Value([(value & 255).u8()], 1.0)
+
+def change_of(later: view[u8], earlier: view[u8]) -> OwnAnswer can[Memory.Allocate, Abort.Panic]:
+    kept(warmth_of(later) - warmth_of(earlier))
+
+handler static Changes(watching: Watching, peak: i64) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        change_of(inputs[0], inputs[1]) if expert.number == watching.change.number else kept(peak)
+
+def installed(kernel: mutable Kernel&) -> Watching error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    change: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.change", version: "1", inputs: ["example.reading", "example.reading"], output: "example.difference", effects: []}) can Global{Read,Write})
+    peak: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.peak", version: "1", inputs: ["example.difference"], output: "example.peak", effects: []}) can Global{Read,Write})
+    Watching{change: change, peak: peak}
+
+# The first byte of the answer to a goal, given what the channel was written at two ages, or -1 where an age has nothing.
+def asked(kernel: mutable Kernel&, watching: Watching, memory: mutable WorkingMemory&, channels: Senses&, wanted: sview, ages: i64[2]) -> i64 error[KernelError, MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    peak: i64 = (moment.value.warmth if moment.value.warmth > most else most for moment in try ValueChannels::recent(memory, channels.warmths, 11) with most: i64 = 0)
+    given: RememberedInput[2] = [KernelChannels::input(channels.warmths, ages[place]) for place in 0..<2]
+    can OwnExperts with Changes(watching, peak):
+        answer: Kernels::Answer = get (try (KernelChannels::answer_with(kernel, memory, given[:], wanted, channels.changes, Allowance{calls: 4}) can Global{Read,Write})) else return -1
+        return answer.bytes[0].i64()
+
+# Whether a channel was written this one byte at a step.
+def holds(memory: mutable WorkingMemory&, channel: usize, step: i64, byte: u8) -> bool error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    bytes: darray[u8] = get (try WorkingMemories::at(memory, channel, step)) else return false
+    bytes.count == 1 and bytes[0] == byte
+
+# A kernel is given what the memory holds, and the memory holds what it answered.
+def answered(memory: mutable WorkingMemory&, channels: Senses&) -> i32 error[KernelError, MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    watching: Watching = try (installed(&kernel) can Global{Read,Write})
+    return 70 if (try (asked(&kernel, watching, memory, channels, "example.difference", [1, 99]) can Global{Read,Write})) != -1
+    return 71 if (try (asked(&kernel, watching, memory, channels, "example.difference", [1, 3]) can Global{Read,Write})) != 81 - 49
+    return 72 if not (try holds(memory, channels.changes, 10, 32))
+    _ = try WorkingMemories::advanced(memory)
+    return 74 if (try (asked(&kernel, watching, memory, channels, "example.peak", [2, 3]) can Global{Read,Write})) != 81
+    0 if (try WorkingMemories::advanced(memory)) == 12 else 75
+
+# One of the checks on a store, in their order.
+def checked(check: i32, memory: mutable WorkingMemory&, channels: Senses&) -> i32 error[KernelError, MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    if check == 0:
+        try stepped(memory, channels)
+    elif check == 1:
+        try looked_back(memory, channels)
+    elif check == 2:
+        try ruled(memory, channels.warmths)
+    elif check == 3:
+        try (answered(memory, channels) can Global{Read,Write})
+    elif check == 4:
+        try refusals(memory, channels)
+    else:
+        try notes_right(memory)
+
+# What waits to be written when a memory begins anew is given up, and what `closed` ends with is not.
+def ended(given: WorkingMemory, channels: Senses&) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    memory: mutable WorkingMemory = move given
+    status: i32 = |memory|
+        waiting: Reading = reading(1)
+        try ValueChannels::write(&memory, channels.warmths, &waiting)
+        memory <- try WorkingMemories::anew(&memory)
+        try restarted(&memory, channels, 13)
+    if status != 0:
+        status
+    elif (try warmth_at(&memory, channels.warmths, 13)) != -1:
+        80
+    else:
+        0 if (try last_written(move memory, channels)) == 13 else 81
+
+def last_written(given: WorkingMemory, channels: Senses&) -> i64 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    memory: mutable WorkingMemory = move given
+    last: Reading = reading(-12)
+    try ValueChannels::write(&memory, channels.warmths, &last)
+    try WorkingMemories::closed(move memory)
+
+def on_disk(path: cstr) -> i32 error[KernelError, MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    memory: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{entries: 2, notes: 2})
+    channels: Senses = senses(&memory, null)
+    status: i32 =
+        for check in 0..<6 |memory, status: i32 = 0| -> status:
+            status <- try (checked(check, &memory, &channels) can Global{Read,Write})
+            break if status != 0
+    status if status != 0 else (try ended(move memory, &channels))
+
+# Whether a memory that another has gone past is refused its step, and stays where it is.
+def overtaken(rival: mutable WorkingMemory&, step: i64) -> bool can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    catch WorkingMemories::advanced(rival):
+        _: false
+        error reason: reason == MemoryError.Conflict and WorkingMemories::step(rival) == step
+
+# Another process finds all that the first one wrote, and goes on in its last step.
+def gone_on(path: cstr) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    memory: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{})
+    channels: Senses = senses(&memory, null)
+    return 90 if WorkingMemories::step(&memory) != 13
+    for step in 0..<10 |memory|:
+        return 91 if (try warmth_at(&memory, channels.warmths, step)) != step * step
+    return 92 if (try warmth_at(&memory, channels.warmths, 13)) != -12 or (try warmth_at(&memory, channels.glances, 9)) != -1
+    rival: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{})
+    0 if (try WorkingMemories::advanced(&memory)) == 14 and overtaken(&rival, 13) else 94
+
+def in_memory() -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    memory: mutable WorkingMemory = WorkingMemories::empty(MemoryLimits{notes: 2})
+    glances: ValueChannel[Reading] = ValueChannels::added[Reading](&memory, "glances", 2)
+    status: i32 = |memory|
+        try pins_hold(&memory, glances)
+    memory <- try WorkingMemories::anew(&memory)
+    status if status != 0 else 0 if WorkingMemories::step(&memory) == 0 and WorkingMemories::named(&memory, "glances") and (try warmth_at(&memory, glances, 0)) == -1 else 95
+
+# Each step has a value in both channels that says which step it is, at two lengths, so a step in parts would show.
+def written_on(path: cstr) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    memory: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{entries: 4})
+    left: usize = WorkingMemories::channel(&memory, "left", 50, true)
+    right: usize = WorkingMemories::channel(&memory, "right", 50, true)
+    while step >= 0 |memory, step: i64 = WorkingMemories::step(&memory)| -> 98:
+        value: Reading = reading(step)
+        try WorkingMemories::write(&memory, left, value.remembered()[:])
+        try WorkingMemories::write(&memory, right, value.remembered()[0:8])
+        step <- try WorkingMemories::advanced(&memory)
+
+def whole(path: cstr) -> i32 error[MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    memory: mutable WorkingMemory = try WorkingMemories::opened(path, MemoryLimits{})
+    left: ValueChannel[Reading] = ValueChannels::added[Reading](&memory, "left", 50, true)
+    right: ValueChannel[Reading] = ValueChannels::added[Reading](&memory, "right", 50, true)
+    last: i64 = WorkingMemories::step(&memory) - 1
+    return 96 if last < 0
+    for step in (last - 48 if last > 48 else 0)..<(last + 1) |memory, status: i32 = 0| -> status:
+        status <- 97 if (try warmth_at(&memory, left, step)) != step or (try warmth_at(&memory, right, step)) != step else status
+
+def reason_code(reason: MemoryError) -> i32:
+    match reason:
+        MemoryError.Conflict: 101
+        MemoryError.Storage: 102
+        MemoryError.OtherType: 103
+        _: 104
+
+def made(path: cstr) -> bool can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+    catch ChannelStores::created(path, Identity, 100000000):
+        _: true
+        error _: false
+
+def on_disk_status(path: cstr) -> i32 can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (on_disk(path) can Global{Read,Write}):
+        status: status
+        error _: 100
+
+def used(path: cstr) -> i32 can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 1 if not made(path)
+    status: i32 = on_disk_status(path) can Global{Read,Write}
+    return status if status != 0
+    catch in_memory():
+        status: status
+        error reason: reason_code(reason)
+
+def one_part(path: cstr, word: sview) -> i32 can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    if word == "write":
+        _ = made(path)
+    catch written_on(path) if word == "write" else whole(path) if word == "check" else gone_on(path):
+        status: status
+        error reason: reason_code(reason)
+
+def main(count: i32, given: mutable void&) -> i32 can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    arguments: mutable cstr&& = given.cast[mutable cstr&&]
+    if count == 2:
+        used(arguments[1].cast[cstr]) can Global{Read,Write}
+    else:
+        one_part(arguments[1].cast[cstr], arguments[2].cast[cstr][:]) can Global{Read,Write}
