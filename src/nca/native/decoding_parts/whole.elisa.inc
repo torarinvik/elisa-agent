@@ -106,6 +106,11 @@ module Whole:
         def bounded(height: i64) -> ShapeTables? can[Memory.Allocate, Abort.Panic]:
             tables(PriorShapes::bounded(height))
 
+        # The band within HALF of CENTRE, or without a centre every state that counts.
+        def band_limits(log_weights: view[f64], alphabet: view[i64], centre: view[i64], half: i64) -> BandLimits error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+            raise DecodingError.Shape if alphabet.len == 0
+            try KeptCursors::limits_of(rows_of(log_weights, alphabet), centre, half)
+
         # The states from LOW to HIGH count, before each position and after the last.
         def cursor(log_weights: view[f64], alphabet: view[i64], low: view[i64], high: view[i64]) -> KeptCursor error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             try KeptCursors::within(rows_of(log_weights, alphabet), low, high)

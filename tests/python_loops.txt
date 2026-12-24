@@ -7,12 +7,12 @@
 2 19 src/nca/asking/unsure.py
 3 15 src/nca/cache.py
 1 8 src/nca/catalog.py
-9 56 src/nca/choosing/__init__.py
+8 54 src/nca/choosing/__init__.py
 1 13 src/nca/choosing/native.py
 3 19 src/nca/compile.py
 2 15 src/nca/cost.py
 4 19 src/nca/decoding/__init__.py
-5 28 src/nca/decoding/cursors.py
+5 25 src/nca/decoding/cursors.py
 14 144 src/nca/episodes.py
 13 44 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
