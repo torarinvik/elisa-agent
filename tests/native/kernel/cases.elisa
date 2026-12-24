@@ -18,6 +18,8 @@ struct Items:
     # How often experts were asked about one case, and about many together.
     single: mutable i64
     together: mutable i64
+    # The expert that gives back lists, or none.
+    sifts: mutable i64?
 
 const Count: i64 = 40
 
@@ -42,7 +44,14 @@ def answer_of(items: Items&, expert: ExpertNumber, inputs: view[ValueNumber]) ->
     else:
         number_of(items, inputs[0]) * number_of(items, inputs[1])
 
+# Gives back a list, but has no answer for one of two numbers.
+def sifted(items: Items&, list: ValueNumber) -> Asked can[Abort.Panic]:
+    match items.kept[list.number]:
+        Item.List(places): Asked.Abstained if places.count == 2 else Asked.Answered(list)
+        _: Asked.Abstained
+
 def answered(items: mutable Items&, expert: ExpertNumber, inputs: view[ValueNumber]) -> Asked can[Memory.Allocate, Abort.Panic]:
+    return sifted(items, inputs[0]) if expert.number == (get items.sifts else -1)
     items.kept.push(Item.Number(get answer_of(items, expert, inputs) else return Asked.Abstained))
     Asked.Answered(ValueNumber{number: items.kept.count.i64() - 1})
 
@@ -99,7 +108,7 @@ def installed(kernel: mutable Kernel&, calls: i64?, effects: darray[sview]) -> K
 
 # Lists of up to four numbers below `most`, each with a small number. Every ninth is no list, if some are to be wrong.
 def begun(seed: i64, most: i64, wrong: bool) -> Items can[Memory.Allocate, Abort.Panic]:
-    for case in 0..<Count |items: Items = Items{kept: [], single: 0, together: 0}, state: i64 = seed| -> items:
+    for case in 0..<Count |items: Items = Items{kept: [], single: 0, together: 0, sifts: null}, state: i64 = seed| -> items:
         if wrong and case % 9 == 4:
             items.kept.push(Item.Number(3))
         else:
@@ -114,11 +123,11 @@ def given() -> darray[ValueNumber] can[Memory.Allocate]:
     for at in 0..<2 * Count |values: darray[ValueNumber] = []| -> values:
         values.push(ValueNumber{number: 6 * (at / 2) + at % 2})
 
-def ran_together(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&, types: view[sview], allowed: Allowance) -> darray[Kernels::HostedAttempt] can[Memory.Allocate, Abort.Panic]:
+def ran_together(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&, types: view[sview], allowed: Allowance) -> darray[Kernels::HostedAttempt] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     values: darray[ValueNumber] = given()
     can MessageHost with Hosting(items):
         can CaseHost with Together(items):
-            return KernelCases::run(kernel, plan, types, CaseTable{values: values[:], arity: 2, count: Count}, allowed)
+            return KernelCases::run(kernel, plan, types, CaseTable{values: values[:], arity: 2, count: Count}, allowed) can Global{Read,Write}
 
 def ran_alone(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&, types: view[sview], case: i64, allowed: Allowance) -> Kernels::HostedAttempt can[Memory.Allocate, Abort.Panic]:
     messages: Kernels::Message[2] = [Kernels::Message{type_name: types[0], message: ValueNumber{number: 6 * case}}, Kernels::Message{type_name: types[1], message: ValueNumber{number: 6 * case + 1}}]
@@ -141,6 +150,79 @@ def code(reason: KernelError) -> i64:
         KernelError.Allowance: 5
         _: 9
 
+# What a program knows of earlier answers by its keys, and how many answers it heard of each case.
+struct Follower:
+    answers: mutable dict[i64, i64]
+    heard: mutable darray[i64]
+    asked: mutable i64
+
+handler static Follows(items: mutable Items&, follower: mutable Follower&) for CaseFollowing:
+    def alike(expert: ExpertNumber, cases: CaseTable, keys: mutable view[i64]) -> bool:
+        # The experts on lists are asked about every row.
+        lists: bool = expert.number == 2 or expert.number == (get items.sifts else -1)
+        if not lists:
+            for row in 0..<cases.count |keys|:
+                keys[row] <- (1000 * key + number_of(items, value) for value in cases.values[row * cases.arity:(row + 1) * cases.arity] with key: i64 = expert.number)
+        not lists
+
+    def kept(expert: ExpertNumber, keys: view[i64], answers: mutable view[ValueNumber?]) -> void:
+        for place, key in keys.enumerate() |answers|:
+            known: i64 = get follower.answers[key] else -1
+            answers[place] <- ValueNumber{number: known} if known >= 0 else null
+
+    def keep(expert: ExpertNumber, keys: view[i64], answers: view[ValueNumber?]) -> void:
+        follower.asked <- follower.asked + keys.len.i64()
+        for place, key in keys.enumerate() |follower|:
+            if answers[place] is answer:
+                follower.answers <- follower.answers.put(key, answer.number) can Global{Read,Write}
+
+    def answered(expert: ExpertNumber, cases: CaseTable, owners: view[i64], answers: view[ValueNumber]) -> void:
+        for owner in owners |follower|:
+            follower.heard[owner] <- follower.heard[owner] + 1
+
+def followed(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&, follower: mutable Follower&, types: view[sview], allowed: Allowance) -> darray[Kernels::HostedAttempt] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    values: darray[ValueNumber] = given()
+    can MessageHost with Hosting(items):
+        can CaseHost with Together(items):
+            can CaseFollowing with Follows(items, follower):
+                return KernelCases::run_followed(kernel, plan, types, CaseTable{values: values[:], arity: 2, count: Count}, allowed) can Global{Read,Write}
+
+# A followed run ends in every case as one that is not. The program hears each answer once with its case, the calls but for the
+# one that only widens a type. Rows that are alike are asked once, and none the second time.
+def follows_right(kernel: Kernel&, plan: Kernels::PlanNumber, allowed: Allowance, wrong: bool, sifts: i64? = null) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    types: sview[2] = ["seq[example.number]" if sifts == null else "seq[example.raw]", "example.small"]
+    items: mutable Items = begun(17, 14 if wrong else 12, wrong)
+    items.sifts <- sifts
+    follower: mutable Follower = Follower{answers: {}, heard: [0 for _ in 0..<Count], asked: 0}
+    plain: darray[Ended] = |items|
+        attempts: darray[Kernels::HostedAttempt] = ran_together(kernel, plan, &items, types[:], allowed) can Global{Read,Write}
+        all_told(&items, attempts[:])
+    return false if not (follows_as(kernel, plan, &items, &follower, types[:], allowed, plain[:]) can Global{Read,Write})
+    return false if any case in 0..<plain.count where plain[case].answered and follower.heard[case] != plain[case].calls - 1
+    asked: i64 = follower.asked
+    (follows_as(kernel, plan, &items, &follower, types[:], allowed, plain[:]) can Global{Read,Write}) and asked > 0 and (wrong or follower.asked == asked)
+
+# Whether a followed run ends like this in every case.
+def follows_as(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&, follower: mutable Follower&, types: view[sview], allowed: Allowance, expected: view[Ended]) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    ended: darray[Ended] = |items, follower|
+        attempts: darray[Kernels::HostedAttempt] = followed(kernel, plan, items, follower, types, allowed) can Global{Read,Write}
+        all_told(items, attempts[:])
+    ended.count == expected.len and (all case in 0..<expected.len where alike(ended[case], expected[case]))
+
+struct Ended:
+    answered: bool
+    number: i64
+    calls: i64
+    cost: f64
+
+def alike(first: Ended, second: Ended) -> bool:
+    first.answered == second.answered and first.number == second.number and first.calls == second.calls and first.cost == second.cost
+
+def all_told(items: Items&, attempts: view[Kernels::HostedAttempt]) -> darray[Ended] can[Memory.Allocate, Abort.Panic]:
+    for attempt in attempts |all: darray[Ended] = []| -> all:
+        answered, number, calls, cost = told(items, attempt)
+        all.push(Ended{answered: answered, number: number, calls: calls, cost: cost})
+
 struct Seen:
     answered: i64
     stopped: i64
@@ -148,9 +230,9 @@ struct Seen:
     single: i64
 
 # How many cases were answered and how many stopped, or null where one differs from its run alone.
-def compared(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], seed: i64, most: i64, wrong: bool, allowed: Allowance) -> Seen? can[Memory.Allocate, Abort.Panic]:
+def compared(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], seed: i64, most: i64, wrong: bool, allowed: Allowance) -> Seen? can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     items: mutable Items = begun(seed, most, wrong)
-    attempts: darray[Kernels::HostedAttempt] = ran_together(kernel, plan, &items, types, allowed)
+    attempts: darray[Kernels::HostedAttempt] = ran_together(kernel, plan, &items, types, allowed) can Global{Read,Write}
     together, single = (items.together, items.single)
     return null if attempts.count.i64() != Count
     for case, attempt in attempts.enumerate() |items, seen: Seen = Seen{answered: 0, stopped: 0, together: together, single: single}| -> seen:
@@ -162,26 +244,26 @@ def compared(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], see
         seen <- Seen{answered: seen.answered + (1 if answered else 0), stopped: seen.stopped + (0 if answered else 1), together: together, single: single}
 
 # Every setting and allowance on random cases, some of which stop and some of which do not.
-def all_agree(kernel: Kernel&, plan: Kernels::PlanNumber, together: bool) -> bool can[Memory.Allocate, Abort.Panic]:
+def all_agree(kernel: Kernel&, plan: Kernels::PlanNumber, together: bool) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     types: sview[2] = ["seq[example.number]", "example.small"]
     allowances: Allowance[4] = [Allowance{}, Allowance{calls: 7}, Allowance{funds: 10.0}, Allowance{calls: 9, funds: 9.0}]
     for allowed in allowances |right: bool = true| -> right:
         for seed in 1..<6 |right|:
-            seen: Seen = get compared(kernel, plan, types[:], seed * 7919, 20, true, allowed) else return false
+            seen: Seen = get (compared(kernel, plan, types[:], seed * 7919, 20, true, allowed) can Global{Read,Write}) else return false
             right <- right and seen.answered > 0 and seen.stopped > 0 and (seen.together > 0) == together
 
 # Nothing is answered without calls, with an allowance that is none or from a type that the kernel does not know.
-def stops_right(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic]:
+def stops_right(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     tried: (name: sview, allowed: Allowance)[3] = [("example.small", Allowance{calls: 0}), ("example.small", Allowance{calls: -1}), ("example.strange", Allowance{})]
     for row in tried |right: bool = true| -> right:
         types: sview[2] = ["seq[example.number]", row.name]
-        right <- right and (get compared(kernel, plan, types[:], 5, 12, false, row.allowed) else return false).answered == 0
+        right <- right and (get (compared(kernel, plan, types[:], 5, 12, false, row.allowed) can Global{Read,Write}) else return false).answered == 0
 
 # Where every case is answered, each of the four experts is asked once and none about a case alone.
-def asked_once(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic]:
+def asked_once(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     seen: Seen =
         types: sview[2] = ["seq[example.number]", "example.small"]
-        get compared(kernel, plan, types[:], 11, 12, false, Allowance{}) else return false
+        get (compared(kernel, plan, types[:], 11, 12, false, Allowance{}) can Global{Read,Write}) else return false
     seen.answered == Count and seen.together == 4 and seen.single == 0
 
 # Whether all is right where the way to the total has this allowance, if it is a plan of its own, and `doubled` these effects.
@@ -189,12 +271,65 @@ def right_with(calls: i64?, effects: darray[sview], answers_all: bool) -> bool e
     kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
     pure: bool = effects.count == 0
     plan: Kernels::PlanNumber = try (installed(&kernel, calls, effects) can Global{Read,Write})
-    all_agree(&kernel, plan, pure) and stops_right(&kernel, plan) and (not answers_all or asked_once(&kernel, plan))
+    (all_agree(&kernel, plan, pure) can Global{Read,Write}) and (stops_right(&kernel, plan) can Global{Read,Write}) and (not answers_all or (asked_once(&kernel, plan) can Global{Read,Write}))
+
+def followed_right(calls: i64?) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    plan: Kernels::PlanNumber = try (installed(&kernel, calls, []) can Global{Read,Write})
+    return false if not (follows_right(&kernel, plan, Allowance{}, false) can Global{Read,Write})
+    (follows_right(&kernel, plan, Allowance{calls: 9}, true) can Global{Read,Write}) and (follows_right(&kernel, plan, Allowance{}, true) can Global{Read,Write})
+
+# The same where an expert stops some cases before a plan of its own is asked about the rest.
+def sifted_right() -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    _ = try (installed(&kernel, 20, []) can Global{Read,Write})
+    sifts: ExpertNumber = try (own(&kernel, Kernels::shared(), "example.sifted", ["seq[example.raw]"], "seq[example.number]", 0.25, []) can Global{Read,Write})
+    inputs: sview[2] = ["seq[example.raw]", "example.small"]
+    plan: Kernels::PlanNumber = try (planned(&kernel, Kernels::shared(), inputs[:], "example.scaled") can Global{Read,Write})
+    follows_right(&kernel, plan, Allowance{}, false, sifts.number) can Global{Read,Write}
+
+# How often experts were asked alone and together for the first case, whose messages are the first ones.
+def asked_for_one(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], first: i64) -> (single: i64, together: i64) can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    items: mutable Items = begun(200000, 12, false)
+    answered: bool = |items|
+        ran_one(kernel, plan, &items, types, first) can Global{Read,Write}
+    (items.single, items.together) if answered else (-1, -1)
+
+def ran_one(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&, types: view[sview], first: i64) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    values: darray[ValueNumber] = [ValueNumber{number: first + place.i64()} for place in 0..<types.len]
+    can MessageHost with Hosting(items):
+        can CaseHost with Together(items):
+            attempts: darray[Kernels::HostedAttempt] = KernelCases::run(kernel, plan, types, CaseTable{values: values[:], arity: types.len.i64(), count: 1}, Allowance{}) can Global{Read,Write}
+            return attempts.count == 1 and attempts[0] is Kernels::HostedAttempt.Answered(_)
+
+# A single case is run alone, unless a map gives experts several elements to answer together.
+def single_right() -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    mapped: Kernels::PlanNumber = try (installed(&kernel, null, []) can Global{Read,Write})
+    number: sview[1] = ["example.number"]
+    plain: Kernels::PlanNumber = try (planned(&kernel, Kernels::shared(), number[:], "example.twice") can Global{Read,Write})
+    types: sview[2] = ["seq[example.number]", "example.small"]
+    (asked_for_one(&kernel, plain, number[:], 2) can Global{Read,Write}) == (2, 0) and (asked_for_one(&kernel, mapped, types[:], 0) can Global{Read,Write}) == (0, 4)
+
+# A plan that may have an effect is not followed, and no case of it runs.
+def effects_refused() -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    plan: Kernels::PlanNumber = try (installed(&kernel, null, ["io"]) can Global{Read,Write})
+    items: mutable Items = begun(17, 14, false)
+    follower: mutable Follower = Follower{answers: {}, heard: [0 for _ in 0..<Count], asked: 0}
+    types: sview[2] = ["seq[example.number]", "example.small"]
+    attempts: darray[Kernels::HostedAttempt] = followed(&kernel, plan, &items, &follower, types[:], Allowance{}) can Global{Read,Write}
+    items.single == 0 and items.together == 0 and (all attempt in attempts where attempt is Kernels::HostedAttempt.Stopped(KernelError.Denied(_), _, _))
 
 def checked() -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     return 1 if not (try (right_with(null, [], true) can Global{Read,Write}))
     return 2 if not (try (right_with(5, [], false) can Global{Read,Write}))
     return 3 if not (try (right_with(20, [], true) can Global{Read,Write}))
+    return 5 if not (try (followed_right(null) can Global{Read,Write}))
+    return 6 if not (try (followed_right(20) can Global{Read,Write}))
+    return 10 if not (try (sifted_right() can Global{Read,Write}))
+    return 7 if not (try (effects_refused() can Global{Read,Write}))
+    return 8 if not (try (single_right() can Global{Read,Write}))
     # What has effects is asked case by case.
     0 if (try (right_with(null, ["io"], false) can Global{Read,Write})) else 4
 

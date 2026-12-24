@@ -15,6 +15,10 @@ extend KernelLibrary:
                     has_none(effects(state, plan)) and not (any expert in state.plans[plan.number].table.experts where state.experts[expert.number].kind is ExpertKind.Asker(_, _))
                 error _: false
 
+        # Whether an expert may be asked about several elements of one case. Where not, a single case is run alone, which is cheaper.
+        def has_map(plan: KernelPlan&) -> bool can[Abort.Panic]:
+            any node in 0..<plan.table.nodes.count / 6 where plan.table.nodes[6 * node] == PlanKind.Map.i64()
+
         def has_none(effects: darray[sview]?) -> bool:
             (get effects else return false).count == 0
 
@@ -23,26 +27,27 @@ extend KernelLibrary:
                 ExpertKind.Plan(_, allowed): allowed
                 _: Allowance{}
 
-        def case_experts(state: KernelState&, plan: KernelPlan&) -> CaseExperts can[Memory.Allocate, Abort.Panic]:
+        def case_experts(state: KernelState&, plan: KernelPlan&, followed: bool) -> CaseExperts can[Memory.Allocate, Abort.Panic]:
             CaseExperts{
+                followed: followed,
                 costs: [state.experts[expert.number].cost for expert in plan.table.experts],
                 allowed: [allowance_of(state.experts[expert.number].kind) for expert in plan.table.experts],
                 passes: [state.experts[expert.number].kind is ExpertKind.Refinement for expert in plan.table.experts]}
 
-        def answered_together(state: KernelState&, plan: KernelPlan&, names: view[sview], cases: CaseTable, allowed: Allowance) -> darray[Kernels::HostedAnswer?] can[CaseHost, MessageHost, Memory.Allocate, Abort.Panic]:
-            experts: CaseExperts = case_experts(state, plan)
-            PlanCases::together(plan, &experts, [Places::of(&state.types, name[:]) for name in names], cases, allowed)
+        def answered_together(state: KernelState&, plan: KernelPlan&, names: view[sview], cases: CaseTable, allowed: Allowance, followed: bool) -> darray[Kernels::HostedAnswer?] can[CaseHost, CaseFollowing, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            experts: CaseExperts = case_experts(state, plan, followed)
+            PlanCases::together(plan, &experts, [Places::of(&state.types, name[:]) for name in names], cases, allowed) can Global{Read,Write}
 
         def alone(state: KernelState&, plan: Kernels::PlanNumber, names: view[sview], cases: CaseTable, case: usize, allowed: Allowance, granted: Kernels::Granted) -> Kernels::HostedAttempt can[MessageHost, Memory.Allocate, Abort.Panic]:
             given: darray[Kernels::Message] = [Kernels::Message{type_name: name, message: cases.values[case * names.len + place]} for place, name in names.enumerate()]
             hosted_attempt(state, plan, given[:], allowed, granted)
 
     public:
-        # Runs a plan on every case, for a host that has their messages.
-        def case_attempts(state: KernelState&, plan: Kernels::PlanNumber, names: view[sview], cases: CaseTable, allowed: Allowance, granted: Kernels::Granted) -> darray[Kernels::HostedAttempt] can[CaseHost, MessageHost, Memory.Allocate, Abort.Panic]:
+        # Runs a plan on every case, for a host that has their messages and may follow the run.
+        def case_attempts(state: KernelState&, plan: Kernels::PlanNumber, names: view[sview], cases: CaseTable, allowed: Allowance, granted: Kernels::Granted, followed: bool) -> darray[Kernels::HostedAttempt] can[CaseHost, CaseFollowing, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             answers: darray[Kernels::HostedAnswer?] =
-                if runs_together(state, plan, names, allowed, granted):
-                    answered_together(state, &state.plans[plan.number], names, cases, allowed)
+                if runs_together(state, plan, names, allowed, granted) and (followed or cases.count > 1 or has_map(&state.plans[plan.number])):
+                    answered_together(state, &state.plans[plan.number], names, cases, allowed, followed) can Global{Read,Write}
                 else:
                     [null for _ in 0..<cases.count]
             for case, answer in answers.enumerate() |attempts: darray[Kernels::HostedAttempt] = []| -> attempts:

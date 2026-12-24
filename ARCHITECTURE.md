@@ -551,7 +551,9 @@ likes. `tests/native/kernel/hosted.elisa` is such a program.
 `KernelCases` in [`public/runs/kernel_cases.elisa`](src/nca/native/public/runs/kernel_cases.elisa) runs a plan on many cases and asks each
 expert about all of them at once, within a map about the elements of all sequences (THEORY §34). Each case gets what a run alone
 gives it. Where an expert may have an effect, the cases run one after another
-([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)).
+([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)). `run_followed` also asks the program which
+answers it has, asks an expert once about rows that are alike, and says which case each answer belongs to
+([`runtime/followed_cases.elisa.inc`](src/nca/native/runtime/followed_cases.elisa.inc)).
 
 `RecordedKernels` in [`public/runs/run_history.elisa`](src/nca/native/public/runs/run_history.elisa) runs plans on the messages of a
 `RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it
