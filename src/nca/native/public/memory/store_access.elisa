@@ -66,22 +66,16 @@ module StoreAccesses:
         # An expert of the program's own.
         handler static Within(rights: StoreRights&) for StoreAccess:
             def leave(effect: sview) -> StoreLeave:
-                StoreLeave.Allowed if (any own in rights.effects where own == effect) else StoreLeave.Refused(rights.expert)
+                StoreLeave.Allowed if Grants::among(rights.effects[:], effect) else StoreLeave.Refused(rights.expert)
 
         # What the expert declares, as far as the run grants it. That is nothing for one that does not say what it does.
         def rights(authority: Authority) -> StoreRights can[Memory.Allocate, Abort.Panic]:
             manifest: ExpertManifest = try Manifests::read(authority.description) else panic("an expert was asked that has no description")
             declared: darray[sview] = get manifest.effects else []
-            StoreRights{expert: authority.expert, effects: [effect for effect in declared if effect.len > 0 and grants(authority.granted, effect)]}
+            StoreRights{expert: authority.expert, effects: [effect for effect in declared if effect.len > 0 and Grants::allows(authority.granted, effect)]}
 
         # For the stores here: who works now and may not have the effect, or null where whoever works may.
         def refused(effect: view[u8]) -> ExpertNumber? can[StoreAccess]:
             match StoreAccess.leave(effect.sview()):
                 StoreLeave.Allowed: null
                 StoreLeave.Refused(expert): expert
-
-    private:
-        def grants(granted: Kernels::Granted, effect: sview) -> bool:
-            match granted:
-                Kernels::Granted.Everything: true
-                Kernels::Granted.Only(effects): any allowed in effects where allowed == effect

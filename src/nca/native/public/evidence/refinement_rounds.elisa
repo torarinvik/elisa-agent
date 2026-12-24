@@ -2,7 +2,7 @@
 Many cases at a time until each is at most so likely to be wrong (THEORY §33.3, §34.4), however the program runs them.
 
 In each round the program runs all cases that are not settled, together if it can. A case is settled when what its experts
-reported sums to the limit at most. Of any other the expert with the greatest report is asked to do better, and the case comes
+reported (`risk_ledger.elisa`) sums to the limit at most. Of any other the expert with the greatest report is asked to do better, and the case comes
 into the next round. An expert that several cases asked about the same inputs is refined once in a round.
 
     can RefinableRuns with Batched(&runner):
@@ -12,6 +12,7 @@ into the next round. An expert that several cases asked about the same inputs is
 """
 include "../internal/case_tests.elisa"
 include "./evidence_types.elisa"
+include "./risk_ledger.elisa"
 
 enum CaseEnd:
     Within
@@ -35,8 +36,8 @@ struct RefinedRounds:
 effect RefinableRuns:
     # Runs these cases, also those that ran before, or answers false where it cannot.
     def run(cases: view[i64]) -> bool
-    # What the last run of a case risks: the sum of its reports, or null where an expert that may err gave none.
-    def risk(case: i64) -> f64?
+    # What the experts that may err reported in the last run of a case.
+    def ledger(case: i64) -> RiskLedger
     # How many answers were reported on in that run, and what was reported on each.
     def report_count(case: i64) -> i64
     def report(case: i64, answer: i64) -> f64
@@ -72,13 +73,10 @@ module RefinementRounds:
 
         # How a case ends after a run, or null where it goes on.
         def ended(case: i64, limit: f64, last: bool, asked: mutable dict[i64, bool]&) -> CaseEnd? can[RefinableRuns, Memory.Allocate, Abort.Panic]:
-            risk: f64 = get RefinableRuns.risk(case) else return CaseEnd.Unreported
-            if risk <= limit:
-                CaseEnd.Within
-            elif last or not improved(case, asked):
-                CaseEnd.Above
-            else:
-                null
+            match RiskLedgers::verdict(RefinableRuns.ledger(case), limit):
+                RiskVerdict.Within: CaseEnd.Within
+                RiskVerdict.Unreported: CaseEnd.Unreported
+                RiskVerdict.Above: CaseEnd.Above if last or not improved(case, asked) else null
 
     public:
         # Runs so many cases until each is settled, in `rounds` rounds at most.

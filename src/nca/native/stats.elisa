@@ -12,7 +12,8 @@ export pymodule stats:
     fn decision_cutoff
     fn decision_cutoffs
     fn negative_log_upper
-    fn nonnegative_add_upper
+    fn ledger_charged
+    fn ledger_allows
     fn poisson_binomial_pmf
     fn poisson_binomial_upper
     fn pair_risk_upper

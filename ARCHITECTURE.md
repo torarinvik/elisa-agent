@@ -246,7 +246,7 @@ approximates the benefit before other observations arrive.
 | [§30 Selection by evidence](theory/evidence/30-selection-by-evidence.md) | `Selection`, `Calibration` | `evidence` |
 | [§31 Composing uncertainty](theory/reliability/31-composing-uncertainty.md) | `Risk`, `Pareto` | `evidence.route_risk`, `evidence.error_bound`, `evidence.rates`, `evidence.route_bound`, `packages.charge`, `optimize.plan_pareto` |
 | [§32 Trust](theory/evidence/32-trust.md) | `Trust`, `Spot` | `evidence.trust`, `objects.Attestation.signature`, `evidence.Issuers`, `cache.ResultCache` (checks), `evidence.purity` |
-| [§33 Per-input risk on any route](theory/reliability/33-per-input-risk.md) | `Selective`, `Risk` | `runtime.RiskLedger`, `ladder.Calibrated`, `evidence.answer_within`, `evidence.exact_by`, `evidence.refine_within`, `modules.refinement.Escalating` |
+| [§33 Per-input risk on any route](theory/reliability/33-per-input-risk.md) | `Selective`, `Risk` | `RiskLedgers` in [`public/evidence/risk_ledger.elisa`](src/nca/native/public/evidence/risk_ledger.elisa), `runtime.RiskLedger`, `ladder.Calibrated`, `evidence.answer_within`, `evidence.exact_by`, `evidence.refine_within`, `modules.refinement.Escalating` |
 | [§34 Compiled routes](theory/foundations/34-compiled-routes.md) | `Batch` | `compile.compile_route`, `compile.NotCompilable`, `evidence.refine_batch`, `loader.LazyExpert.invoke_batch` |
 | [§35 Calibration audits](theory/reliability/35-calibration-audits.md) | `Audit` | `evidence.Audit`, `evidence.audit`, `evidence.recalibrate` |
 | [§36 Acquiring experts](theory/evidence/36-acquisition.md) | `Acquire` | `evidence.hotspots`, `evidence.acquire`, `evidence.Acquisition` |
@@ -581,7 +581,9 @@ came from. One history serves many runs, says what they cost and has a saved for
 What fills a slot is said in a run of its own, whose messages
 [`runtime/slot_trails.elisa.inc`](src/nca/native/runtime/slot_trails.elisa.inc) puts before the answer of the expert that called the
 slot, so `RefinedAnswers` charges them like any other (Theorem 33.1). A history from a file of version 1 lacks them:
-`RefinedAnswers::reported` gives no sum for its answers.
+`RefinedAnswers::reported` gives no sum for its answers. What the reports come to, rounded up, and whether an answer may be given under a
+limit is decided by `RiskLedgers` alone ([`public/evidence/risk_ledger.elisa`](src/nca/native/public/evidence/risk_ledger.elisa)), also for the
+Python kernel.
 
 `CachedKernels` in [`public/runs/cached_kernel.elisa`](src/nca/native/public/runs/cached_kernel.elisa) runs plans with the results that a
 `ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect

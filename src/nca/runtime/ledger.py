@@ -31,17 +31,6 @@ def _report_upper(value: Any, *, allow_infinite: bool = False) -> float:
     return result
 
 
-def _add_upper(a: float, b: float) -> float:
-    """The sum of two charges, rounded up where it is not exact."""
-    if a < 0 or b < 0 or math.isnan(a) or math.isnan(b):
-        raise ValueError("risk ledger operands must be nonnegative")
-    if a == 0:
-        return b
-    if b == 0 or math.isinf(a):
-        return a
-    return float(_kernel().nonnegative_add_upper(a, b))
-
-
 def _never(module: Module) -> bool:
     return False
 
@@ -79,6 +68,10 @@ class RiskLedger:
     def certified(self) -> bool:
         return not self.uncertified
 
+    def allows(self, limit: float) -> bool:
+        """Whether every expert reported and the charge is at most ``limit`` (Theorem 33.2)."""
+        return bool(_kernel().ledger_allows(self.charge, len(self.uncertified), limit))
+
 
 _LEDGER: ContextVar[RiskLedger | None] = ContextVar("nca_risk_ledger", default=None)
 
@@ -93,7 +86,7 @@ def charge(ledger: RiskLedger | None, module: Module, payload: Any, decision: De
                 effect_call(module.manifest.effects, report, payload, *values))
     if reported is not None:
         reported = _report_upper(reported)
-        ledger.charge = _add_upper(ledger.charge, reported)
+        ledger.charge = _kernel().ledger_charged(ledger.charge, reported)
         ledger.entries.append((module, tuple(values), reported))
         answering = getattr(module, "answering", None)
         expert = (module if answering is None else

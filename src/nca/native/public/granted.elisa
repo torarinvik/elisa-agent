@@ -20,3 +20,21 @@ struct Authority:
     # How it describes itself, as bytes.
     description: view[u8]
     granted: Kernels::Granted
+
+# The rules by which every kernel and store decides.
+module Grants:
+    public:
+        # Whether an effect is among these.
+        def among(effects: view[sview], effect: sview) -> bool:
+            any own in effects where own == effect
+
+        def allows(granted: Kernels::Granted, effect: sview) -> bool:
+            match granted:
+                Kernels::Granted.Everything: true
+                Kernels::Granted.Only(effects): among(effects, effect)
+
+        # The first of an expert's effects that isn't granted, or null where it may be asked.
+        def refused(granted: Kernels::Granted, declared: view[sview]) -> sview?:
+            for effect in declared:
+                return effect if not allows(granted, effect)
+            null

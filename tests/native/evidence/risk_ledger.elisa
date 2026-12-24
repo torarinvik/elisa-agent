@@ -1,0 +1,39 @@
+"""
+A program without Python that sums what experts reported. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/risk_ledger.elisa"
+
+# Less than half the distance from 0.5 to the next number, so that a sum that is rounded to the nearest does not see it.
+const Tiny: f64 = 5.0e-17
+
+# A hundred small risks are lost without a trace where each sum is rounded to the nearest.
+def counts_small_risks() -> bool can[Memory.Allocate, Abort.Panic]:
+    small: darray[f64] = [Tiny for _ in 0..<100]
+    nearest: f64 = (sum + risk for risk in small with sum: f64 = 0.5)
+    ledger: RiskLedger = (RiskLedgers::charged(held, risk) for risk in small with held: RiskLedger = RiskLedgers::of([0.5][:]))
+    nearest == 0.5 and ledger.charge >= 0.5 + 100.0 * Tiny and ledger.charge < 0.5 + 1.0e-13
+
+# Where a sum is exact nothing is added to it.
+def adds_no_more() -> bool can[Abort.Panic]:
+    RiskLedgers::of([0.25, 0.25, 0.0][:]).charge == 0.5 and RiskLedgers::empty().charge == 0.0
+
+# 1 - risk is exact for each of these, and must not be above the confidence.
+def rounds_risks_up() -> bool:
+    fine: bool = all step in 0..<1001 where 1.0 - RiskLedgers::risk_of(step.f64() / 1000.0) <= step.f64() / 1000.0
+    fine and RiskLedgers::risk_of(1.0) == 0.0 and RiskLedgers::risk_of(0.0) == 1.0 and RiskLedgers::risk_of(0.75) == 0.25 and RiskLedgers::risk_of(Tiny) == 1.0
+
+def judges() -> bool can[Abort.Panic]:
+    known: RiskLedger = RiskLedgers::of([0.25, 0.25][:])
+    silent: RiskLedger = RiskLedgers::charged(RiskLedgers::empty(), null)
+    return false if RiskLedgers::verdict(known, 0.5) != RiskVerdict.Within or RiskLedgers::verdict(known, 0.49) != RiskVerdict.Above
+    # Nobody who may give an answer is given one with a report missing, whatever the limit.
+    return false if RiskLedgers::verdict(silent, 1.0) != RiskVerdict.Unreported or RiskLedgers::risk(silent) != null
+    (get RiskLedgers::risk(known) else 1.0) == 0.5 and not RiskLedgers::is_report(-0.5) and not RiskLedgers::is_report(1.0 / 0.0) and RiskLedgers::is_report(0.0)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 1 if not counts_small_risks()
+    return 2 if not adds_no_more()
+    return 3 if not rounds_risks_up()
+    0 if judges() else 4

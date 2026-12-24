@@ -31,9 +31,8 @@ handler static Halved(state: mutable Halving&) for RefinableRuns:
             state.shown[case] <- state.halved[subject_of(case)]
         state.runs <= state.able
 
-    def risk(case: i64) -> f64?:
-        return null if case == state.silent
-        first_risk(state, case) + 0.1
+    def ledger(case: i64) -> RiskLedger:
+        RiskLedgers::charged(RiskLedgers::charged(RiskLedgers::empty(), null if case == state.silent else 0.1), first_risk(state, case))
 
     def report_count(case: i64) -> i64:
         2

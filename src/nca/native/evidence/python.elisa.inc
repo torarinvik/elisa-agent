@@ -5,6 +5,7 @@ include "./signing.elisa.inc"
 include "./calibration.elisa.inc"
 include "../public/beliefs/competing_explanations.elisa"
 include "./voting.elisa.inc"
+include "../public/evidence/risk_ledger.elisa"
 
 struct TestedPair:
     accepted: bool
@@ -23,6 +24,14 @@ struct AuditedRisk:
     failures: i64
     reported: f64
     chance: f64
+
+# What the ledger of a caller holds after another report, a finite number that is not negative.
+def ledger_charged(charge: f64, risk: f64) -> f64:
+    RiskLedgers::charged(RiskLedger{charge: charge, unreported: 0}, risk).charge
+
+# Whether an answer with this ledger may be given under a limit.
+def ledger_allows(charge: f64, unreported: i64, limit: f64) -> bool:
+    RiskLedgers::verdict(RiskLedger{charge: charge, unreported: unreported}, limit) == RiskVerdict.Within
 
 def rate_interval(successes: i64, cases: i64, deviations: f64) -> Interval:
     requires successes >= 0 and successes <= cases and deviations >= 0.0

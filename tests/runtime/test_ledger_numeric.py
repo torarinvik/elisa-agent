@@ -43,7 +43,7 @@ def test_upper_add_matches_exact_binary64_sums() -> None:
             values.append(value)
     pairs = [*product(edges, repeat=2), *zip(values, reversed(values), strict=True)]
     for a, b in pairs:
-        total = accounting._add_upper(a, b)
+        total = accounting._kernel().ledger_charged(a, b)
         exact = Fraction(a) + Fraction(b)
         assert total >= max(a, b)
         if math.isinf(total):
@@ -55,10 +55,10 @@ def test_upper_add_matches_exact_binary64_sums() -> None:
     # ledger_fold_upper: each stored prefix bounds all exact binary reports.
     charge, exact = 0.0, Fraction()
     for report in [0.5, *([2.0 ** -54] * 100), math.ulp(0.0)]:
-        charge = accounting._add_upper(charge, report)
+        charge = accounting._kernel().ledger_charged(charge, report)
         exact += Fraction(report)
         assert Fraction(charge) >= exact
-    assert accounting._add_upper(0.25, 0.25) == 0.5  # No gratuitous padding.
+    assert accounting._kernel().ledger_charged(0.25, 0.25) == 0.5  # No gratuitous padding.
 
 
 @pytest.mark.parametrize("report", [-0.5, float("nan"), float("inf"), -float("inf"),

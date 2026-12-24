@@ -19,6 +19,8 @@ module PythonRefinements:
     private:
         # A caller sets no limit: its experts can do better only so often (THEORY §33.3).
         const Rounds: i64 = 9223372036854775807
+        # What a case has after its function raised, so that nothing more is asked about it.
+        const Nothing: RiskLedger = RiskLedger{charge: 0.0, unreported: 1}
 
         # What a caller has: its functions, a ledger for each case, and a dictionary with the numbers of the keys it gave.
         struct RunsHeld:
@@ -47,17 +49,16 @@ module PythonRefinements:
             Py_DecRef(get PyObject_CallOneArg((try held(runs, RefiningHeld.Run)), numbers) else raise NumberingError.Raised)
             true
 
-        # The charge of a case's ledger, or null where an expert that is not exact reported nothing.
-        def charge(runs: RunsHeld, case: i64) -> f64? error[NumberingError]:
+        # A case's ledger.
+        def ledger_of(runs: RunsHeld, case: i64) -> RiskLedger error[NumberingError]:
             ledger: py::Object = try PythonCalls::listed(runs.ledgers, case)
-            certified: py::Object = try PythonCalls::part(ledger, "certified")
+            unreported: py::Object = try PythonCalls::part(ledger, "uncertified")
             defer block:
-                Py_DecRef(certified)
-            return null if not try PythonCalls::truth(certified)
+                Py_DecRef(unreported)
             charge: py::Object = try PythonCalls::part(ledger, "charge")
             defer block:
                 Py_DecRef(charge)
-            try real(charge)
+            RiskLedger{charge: try real(charge), unreported: PyList_Size(unreported).i64()}
 
         # The entries of a case's ledger, a list that lives as long as the ledger.
         def entries(runs: RunsHeld, case: i64) -> py::Object error[NumberingError]:
@@ -90,11 +91,11 @@ module PythonRefinements:
                     done: done
                     error _: false
 
-            def risk(case: i64) -> f64?:
-                return null if has_raised()
-                catch charge(runs, case):
-                    charge: charge
-                    error _: null
+            def ledger(case: i64) -> RiskLedger:
+                return Nothing if has_raised()
+                catch ledger_of(runs, case):
+                    ledger: ledger
+                    error _: Nothing
 
             def report_count(case: i64) -> i64:
                 return 0 if has_raised()
