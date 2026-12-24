@@ -11,8 +11,8 @@ module TurnAlignment:
         # Materialize one aligned row per judgement without expanding the turn table.
         def apply(raw: view[i64], probes: usize, turns: view[i64], chosen: view[i64], aligned: mutable view[i64]) -> void can[Abort.Panic]:
             for row, turn in chosen.enumerate() |aligned|:
-                for probe in 0..<probes |aligned|:
-                    aligned[row * probes + probe] <- raw[row * probes + turns[turn.usize() * probes + probe].usize()]
+                aligned[row * probes:(row + 1) * probes] <-
+                    [raw[row * probes + turns[turn.usize() * probes + probe].usize()] for probe in 0..<probes]
 
         # The judgements: `raw` holds `probes` codes a row, `actions` each row's action, numbered
         # from 0 by first judgement, `good` each verdict; `turns` holds `probes` places a turn,

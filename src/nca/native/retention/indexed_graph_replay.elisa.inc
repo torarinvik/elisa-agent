@@ -83,8 +83,7 @@ extend IndexedPages:
                         result: result
                         error failure: raise IndexedGraphReplayError.Execution(failure)
                 (verdict, count, columns.next_window)
-            for row, bit in buffers.bits[count:2 * count].enumerate() |outcomes|:
-                outcomes[first + row] <- bit
+            outcomes[first:first + count] <- buffers.bits[count:2 * count]
             (verdict, count, next_window)
 
     public:

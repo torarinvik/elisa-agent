@@ -34,8 +34,7 @@ module ProbeCosts:
             kept: darray[i64] =
                 chosen: darray[i64] = explaining(judged, view[0..<length], members[:], ends[:], price)
                 [view[place] for place in 0..<length if any set in chosen where set >= 0 and (any member in members[ends[set.usize()].usize()..<ends[set.usize() + 1].usize()] where member == place.i64())]
-            for place, probe in kept.enumerate() |view|:
-                view[place] <- probe
+            view[0:kept.len] <- kept
             kept.count
 
         # The set that explains each action most cheaply, the earliest of equals.
@@ -157,8 +156,8 @@ module FirstImages:
             for row in 0..<(codes.len / probes) |turned|:
                 reading: view[i64] = codes[row * probes..<(row + 1) * probes]
                 chosen: usize = earliest(reading, order, width, images)
-                for place in 0..<probes |turned|:
-                    turned[row * probes + place] <- reading[turns[chosen * probes + place].usize()]
+                turned[row * probes:(row + 1) * probes] <-
+                    [reading[turns[chosen * probes + place].usize()] for place in 0..<probes]
 
         def well_formed(codes: view[i64], probes: usize, turns: view[i64], order: view[i64], width: usize, turned: view[i64]) -> bool can[Abort.Panic]:
             return false if:

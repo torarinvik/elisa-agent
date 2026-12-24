@@ -113,8 +113,7 @@ module RelevanceState:
                     _ = |chosen|
                         pivot = remaining - 1
                         first = chosen[pivot] + 1
-                        for place in pivot..<size |chosen|:
-                            chosen[place] <- first + (place - pivot).i64()
+                        chosen[pivot:size] <- [first + (place - pivot).i64() for place in pivot..<size]
 
         # Counts the judgements in order: TableFull or RecordsFull, changing nothing, when
         # the table could fill past half or an action has no records.
@@ -174,8 +173,7 @@ module RelevanceState:
             classes.used[0] <- 0
 
     def fill_column[T](column: mutable view[T], start: usize, initial: T) -> void can[Abort.Panic]:
-        for index in start..<column.len |column|:
-            column[index] <- initial
+        column[start:column.len] <- [initial for _ in start..<column.len]
 
     def recorded(records: Records&, action: i64, sets: usize) -> bool can[Abort.Panic]:
         return action.usize() < records.alive.len / sets if records.contexts.len == 0

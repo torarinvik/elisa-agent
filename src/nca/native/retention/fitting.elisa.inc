@@ -83,8 +83,7 @@ extend Native:
                 length: i64 = spans[2 * version + 1] - spans[2 * version]
                 spans[2 * version] <- moved.firsts[version]
                 spans[2 * version + 1] <- moved.firsts[version] + length if moved.firsts[version] != PlainVersion else PlainVersion
-            for index, byte in moved.bytes.enumerate() |arena|:
-                arena[index] <- byte
+            arena[0:moved.bytes.len] <- moved.bytes
             moved.bytes.count.i64()
 
         # Consolidate a route by fitting: record what its current version answers on `cases`, have
@@ -108,8 +107,7 @@ extend Native:
                     try fitted_bytes(path, gathered.inputs[:], gathered.ends[:], recorded, answer_ends[:], arena[fitting.room_first.usize():fitting.room_stop.usize()]) can Global{Read,Write}
             room: i64 = fitting.room_stop - fitting.room_first
             if written < 0 or written > room:
-                for column in 0..<verdict.len |verdict|:
-                    verdict[column] <- 0
+                verdict[:] <- [0 for _ in verdict]
                 Fitted{status: FittedStatus::Declined if written < 0 else FittedStatus::NeedsRoom, bytes: written if written > room else 0}
             else:
                 spans[2 * fitting.slot] <- fitting.room_first

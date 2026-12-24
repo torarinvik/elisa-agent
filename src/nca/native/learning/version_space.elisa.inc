@@ -130,8 +130,7 @@ extend Native:
                         staying[index] <- 1 if tried.agreed else 0
                         asked, sound <- (asked + tried.asked, sound and tried.sound)
             try concluded(sound) can Global{Read,Write}
-            for index in 0..<kept.len |kept|:
-                kept[index] <- staying[index]
+            kept[:] <- staying[0:kept.len]
             row: i64[2] = [asked, (count + mark.i64() for mark in staying with count: i64 = 0)]
             counted(counters, row[0:2])
             row[1]
@@ -257,8 +256,7 @@ extend Native:
                     step: Narrowed = narrowed(libraries, staying, packed_piece(cases.inputs, cases.input_ends, case), packed_piece(cases.labels, cases.label_ends, case), answer[0:answer.count], hypotheses.confidence)
                     staying, remaining, sound <- (step.staying, step.remaining, step.sound)
             try concluded(sound) can Global{Read,Write}
-            for index in 0..<kept.len |kept|:
-                kept[index] <- staying[index]
+            kept[:] <- staying[0:kept.len]
             row: i64[2] = [asked, read]
             counted(counters, row[0:2])
             for index in 0..<staying.count |first: mutable i64 = -1| -> first:

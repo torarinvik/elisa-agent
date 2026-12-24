@@ -120,8 +120,8 @@ module Relevances:
                 towards: f64 = direction(state, component)
                 continue if towards == 0.0 or ranks.len == 0
                 values: darray[i64] = RelevanceParts::dense(ranks, kept, component, ordered)
-                for index, value in values.enumerate() |reached|:
-                    reached[index] <- reached[index] + towards * value.f64()
+                reached[0:values.len] <- [reached_value + towards * value.f64()
+                                          for value, reached_value in values.zip(reached[0:values.len])]
 
         # For each action and ordered component how many of the actions read a smaller value.
         def ranked(state: RelevanceKnown&, codes: view[i64], count: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

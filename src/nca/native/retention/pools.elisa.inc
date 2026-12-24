@@ -160,8 +160,7 @@ module PoolBooks:
             raise PoolError.Shape if lost.len != pools.pools.count
             region scratch(4096):
                 gone: PageLedger = named_once(numbers)
-                for place in 0..<pools.pools.count |pools, lost|:
-                    lost[place] <- without(pools, place, &gone)
+                lost[0:pools.pools.count] <- [without(pools, place, &gone) for place in 0..<pools.pools.count]
 
     private:
         def named_once(numbers: view[i64]) -> PageLedger can[Memory.Allocate, Abort.Panic]:

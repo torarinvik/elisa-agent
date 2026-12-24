@@ -151,8 +151,7 @@ module InquiryParts:
 
         def cleared(column: mutable darray[i64]&, count: usize) -> void can[Memory.Allocate, Abort.Panic]:
             column.resize(count)
-            for place in 0..<count |column|:
-                column[place] <- 0
+            column[0:count] <- [0 for _ in 0..<count]
 
         # A copy of the judgements to count while the learner changes.
         def table(state: InquiryState&, codes: view[i64], kinds: view[i64]) -> InquiryTable can[Memory.Allocate, Abort.Panic]:
