@@ -835,7 +835,8 @@ are internal: they move and change without notice, and no package includes them.
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came.
   [`public/teaching`](src/nca/native/public/teaching) has machines that a teacher makes by taking over:
   `takeovers.elisa` teaches one and lets one practise, `apprentices.elisa` learns from episode after episode where the
-  teacher may be late, and `machines.elisa` runs a taught machine and keeps it as bytes.
+  teacher may be late, `amendable.elisa` shows the parts of a machine more where they are used, and `machines.elisa` runs
+  a taught machine and keeps it as bytes.
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
   [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:

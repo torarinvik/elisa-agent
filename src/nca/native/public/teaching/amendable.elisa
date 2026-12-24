@@ -1,0 +1,181 @@
+"""
+Machines whose parts are shown more where they are used (THEORY §52.13). A machine may leave its action to one taught earlier. Where
+the teacher takes over at such a step, either the choice of the part was wrong or the part was. Both readings are weighed, and the one
+stays that leaves the fewest states in the machine and all its parts.
+
+    machines: mutable AmendableMachines = AmendedTeaching::opened()
+    part: AmendableNumber = try AmendedTeaching::merged(&machines, shown[:], [])
+    begun: AmendableNumber = try AmendedTeaching::merged(&machines, [], [MachineHelper.Machine(part)])
+    taught: AmendedOutcome = try AmendedTeaching::taught(&machines, begun, AmendingTerms{clean: 20, episodes: 1000})
+
+A machine never changes: one that was shown more is another, with parts of its own, and the first stays as it was. The program
+handles `TakeoverTeacher`, whose `help` also answers for its own helpers when machines are merged. All machines go to bytes together.
+"""
+include "./takeovers.elisa"
+include "../internal/amending.elisa"
+
+# A machine among those of an `AmendableMachines`.
+struct AmendableNumber:
+    number: i64
+
+enum MachineHelper:
+    # A helper of the program's, by its number in `TakeoverTeacher.help`. It stays as it is.
+    Program(helper: i64)
+    # A machine, which may be shown more.
+    Machine(machine: AmendableNumber)
+
+struct AmendableMachines:
+    held: mutable AmendedMachines
+
+# Teaching ends after so many clean episodes in a row, or so many episodes or takeovers, where null is no limit.
+struct AmendingTerms:
+    clean: i64
+    episodes: i64
+    takeovers: i64? = null
+
+struct AmendedOutcome:
+    machine: AmendableNumber
+    passed: bool
+    effort: TeachingEffort
+
+module AmendedTeaching:
+    private:
+        def told(reason: TeachingError) -> TeachingRefusal:
+            TeachingRefusal.Terms if reason == TeachingError.Malformed else TeachingRefusal.Stopped
+
+        # What a helper of the program's answers, as teaching takes it.
+        def helped(helper: i64, seen: view[i64]) -> i64 can[TakeoverTeacher]:
+            catch TakeoverTeacher.help(helper, seen):
+                answer: match answer:
+                    HelperAnswer.Action(action): MachineNumbers::choice(MachineAnswer.Action(action)) if action >= 0 else TeachingAnswers::Stopped
+                    HelperAnswer.Refused: TeachingAnswers::Refused
+                error _: TeachingAnswers::Stopped
+
+        handler static ProgramHelpers() for AmendingCaller:
+            def help(helper: i64, history: view[i64]) -> i64 can[TakeoverTeacher]:
+                helped(helper, history)
+
+        def helper_number(helper: MachineHelper) -> i64:
+            match helper:
+                MachineHelper.Program(number): number
+                MachineHelper.Machine(machine): -1 - machine.number
+
+        def added(machines: mutable AmendedMachines&, episode: ShownEpisode&) -> i64 error[TeachingRefusal] can[Memory.Allocate, Abort.Panic]:
+            raise TeachingRefusal.Terms if any known in episode.right where (get known else 0) < 0
+            right: darray[i64] = [right_number(known) for known in episode.right]
+            catch Amending::add_episode(machines, episode.seen[:], right[:]):
+                number: number
+                error _: raise TeachingRefusal.Terms
+
+        def right_number(known: i64?) -> i64:
+            action: i64 = get known else return -1
+            action + 1
+
+        def made(machines: mutable AmendedMachines&, episodes: view[i64], helpers: view[i64]) -> i64 error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            can AmendingCaller with ProgramHelpers():
+                catch Amending::add_machine(machines, episodes, helpers):
+                    number: return number
+                    error reason: raise told(reason)
+
+        def shown_more(machines: mutable AmendedMachines&, machine: i64, episode: i64) -> i64 error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            can AmendingCaller with ProgramHelpers():
+                catch Amending::amended(machines, machine, episode):
+                    number: return number
+                    error reason: raise told(reason)
+
+        # What the helper of the machine that is taught says, whose answer teaching keeps.
+        def says(machines: mutable AmendedMachines&, helper: i64, seen: view[i64]) -> i64 can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            can AmendingCaller with ProgramHelpers():
+                return catch Amending::says(machines, helper, seen):
+                    answer: answer
+                    error _: TeachingAnswers::Stopped
+
+        # The teacher as `Takeovers` asks them, but for what helpers say, which the machines know. These change while this handler
+        # stands, so that it holds where they are.
+        handler static AskedAmended(machines: uintptr, step: mutable TeachingStep&) for TeachingCaller:
+            def ask(question: i64, number: i64, history: view[i64]) -> i64 can[TakeoverTeacher]:
+                if question == TeachingQuestion.Help.i64():
+                    says((machines.cast[mutable AmendedMachines&] can Unsafe.PointerCast), number, history)
+                elif question == TeachingQuestion.Act.i64():
+                    TeacherQuestions::acted(Amending::taken((machines.cast[AmendedMachines&] can Unsafe.PointerCast), number) - 1)
+                else:
+                    TeacherQuestions::answered(step, question, number, history)
+
+        def taught_in(machines: mutable AmendedMachines&, teaching: mutable Teaching&, machine: i64, rule: AmendingRule) -> TeachingCounts error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            step: mutable TeachingStep = TeacherQuestions::nothing()
+            can AmendingCaller with ProgramHelpers():
+                can TeachingCaller with AskedAmended((machines.cast[uintptr] can Unsafe.PointerCast), &step):
+                    catch Amending::teach(machines, teaching, machine, rule):
+                        counts: return counts
+                        error reason: raise told(reason)
+
+    public:
+        def opened() -> AmendableMachines can[Memory.Allocate]:
+            AmendableMachines{held: Amending::opened()}
+
+        def count(machines: AmendableMachines&) -> i64:
+            machines.held.shown.count.i64()
+
+        # Merges a machine from episodes. Its states may leave their action to one of these helpers.
+        def merged(machines: mutable AmendableMachines&, episodes: view[ShownEpisode], helpers: view[MachineHelper]) -> AmendableNumber error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            raise TeachingRefusal.Terms if any helper in helpers where (helper is MachineHelper.Program(number) and number < 0) or (helper is MachineHelper.Machine(machine) and machine.number < 0)
+            shown: darray[i64] =
+                for place in 0..<episodes.len |machines, shown: darray[i64] = []| -> shown:
+                    shown.push(try added(&machines.held, &episodes[place]))
+            numbers: darray[i64] = [helper_number(helper) for helper in helpers]
+            AmendableNumber{number: try made(&machines.held, shown[:], numbers[:])}
+
+        # The machine shown one more episode, with its parts shown what leaves the whole smallest.
+        def amended(machines: mutable AmendableMachines&, machine: AmendableNumber, episode: ShownEpisode&) -> AmendableNumber error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            requires machine.number >= 0 and machine.number < count(machines)
+            AmendableNumber{number: try shown_more(&machines.held, machine.number, (try added(&machines.held, episode)))}
+
+        # Lets a machine act under a teacher who has one right action after each history, and shows it each episode that they took
+        # over.
+        def taught(machines: mutable AmendableMachines&, machine: AmendableNumber, terms: AmendingTerms) -> AmendedOutcome error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            requires machine.number >= 0 and machine.number < count(machines)
+            counts: TeachingCounts = |machines|
+                teaching: mutable Teaching = Lessons::opened()
+                try taught_in(&machines.held, &teaching, machine.number, AmendingRule{clean: terms.clean, episodes: terms.episodes, takeovers: get terms.takeovers else TeacherQuestions::Limits})
+            AmendedOutcome{machine: AmendableNumber{number: machines.held.learner}, passed: counts.run >= terms.clean, effort: TeacherQuestions::effort_of(counts, 0)}
+
+        # What the state after these observations holds.
+        def answer(machines: AmendableMachines&, machine: AmendableNumber, seen: view[i64]) -> MachineAnswer can[Abort.Panic]:
+            requires machine.number >= 0 and machine.number < count(machines)
+            MachineNumbers::answer(Amending::choice(&machines.held, machine.number, seen))
+
+        # The action after these observations, a helper's where the state leaves it to one. Null where there is none.
+        def action(machines: AmendableMachines&, machine: AmendableNumber, seen: view[i64]) -> i64? error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            requires machine.number >= 0 and machine.number < count(machines)
+            said: i64 = try whole_answer(&machines.held, machine.number, seen)
+            said - 1 if said > 0 else null
+
+        # How many states the machine and all the parts beneath it have.
+        def states(machines: AmendableMachines&, machine: AmendableNumber) -> i64 can[Abort.Panic]:
+            requires machine.number >= 0 and machine.number < count(machines)
+            machines.held.states[machine.number]
+
+        def helpers(machines: AmendableMachines&, machine: AmendableNumber) -> darray[MachineHelper] can[Memory.Allocate, Abort.Panic]:
+            requires machine.number >= 0 and machine.number < count(machines)
+            [MachineHelper.Program(helper) if helper >= 0 else MachineHelper.Machine(AmendableNumber{number: -1 - helper}) for helper in Rows::row(&machines.held.helpers, machine.number)]
+
+        # The machine by itself, whose helpers are numbered as `helpers` lists them.
+        def machine(machines: AmendableMachines&, number: AmendableNumber) -> LearnedMachine can[Memory.Allocate, Abort.Panic]:
+            requires number.number >= 0 and number.number < count(machines)
+            LearnedMachine{held: Machines::made_of(Rows::row(&machines.held.moves, number.number), Rows::row(&machines.held.answers, number.number))}
+
+        # All the machines with the episodes that they were shown.
+        def saved(machines: AmendableMachines&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            AmendedImages::written(&machines.held)
+
+        def resumed(image: view[u8]) -> AmendableMachines error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+            catch AmendedImages::read(image):
+                held: AmendableMachines{held: move held}
+                error _: raise MachineRefusal.Damaged
+
+    private:
+        def whole_answer(machines: AmendedMachines&, machine: i64, seen: view[i64]) -> i64 error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            can AmendingCaller with ProgramHelpers():
+                catch Amending::answered(machines, -1 - machine, seen):
+                    answer: return answer
+                    error reason: raise told(reason)
