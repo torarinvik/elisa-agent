@@ -69,7 +69,7 @@ module Worlds:
                     world.heard <- Unknown
                     world.funds_missed <- reason is KernelError.Funds
 
-handler static Minds(world: World&) for Concepts:
+handler static Minds(world: mutable World&, byte: u8) for Concepts:
     def cost(place: usize) -> f64? error[ThinkingError]:
         1.0 if place == 0 else null
 
@@ -83,8 +83,9 @@ handler static Minds(world: World&) for Concepts:
         hypothesis is Hypothesis.Asking(_)
 
     def serve(hypothesis: Hypothesis, left: f64) -> f64 error[ThinkingError]:
-        # The kernel serves between two turns.
-        raise ThinkingError.Stopped
+        catch (Worlds::serve(world, byte, left) can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}):
+            cost: cost
+            error _: raise ThinkingError.Stopped
 
 struct Tried:
     byte: u8
@@ -96,24 +97,11 @@ struct Tried:
     expected: i64
     cost: f64
 
-def turn_of(world: World&, turns: mutable ThinkingTurns&) -> ThinkingTurn error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
-    can Concepts with Minds(world):
-        catch Thinking::turn(turns):
-            turn: return turn
-            error reason: raise reason
-
-# A step from its first turn to its last.
 def thought(world: mutable World&, byte: u8, budget: f64) -> ThinkingState error[ThinkingError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-    turns: mutable ThinkingTurns = try Thinking::turns(ThinkingRule{budget: budget})
-    while true |world, turns|:
-        turn: ThinkingTurn = try turn_of(world, &turns)
-        return turn.state if turn.asking == null
-        cost: f64 =
-            catch (Worlds::serve(world, byte, Thinking::left(&turns)) can Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}):
-                cost: cost
-                error _: raise ThinkingError.Stopped
-        try Thinking::charge(&turns, cost)
-    raise ThinkingError.Stopped
+    can Concepts with Minds(world, byte):
+        catch Thinking::think(ThinkingRule{budget: budget}):
+            state: return state
+            error reason: raise reason
 
 def put_out(state: ThinkingState&) -> i64:
     return Nothing if not state.taken
