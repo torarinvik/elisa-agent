@@ -48,6 +48,7 @@
 2 9 src/nca/learning/indexed_inquiry.py
 44 128 src/nca/learning/inquiry.py
 3 62 src/nca/learning/interfaces.py
+14 29 src/nca/learning/learned.py
 12 49 src/nca/learning/native_search.py
 1 6 src/nca/learning/numeric.py
 3 22 src/nca/learning/portfolio.py

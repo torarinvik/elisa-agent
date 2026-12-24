@@ -1,0 +1,25 @@
+"""Learned programs and models of values for a Python caller, and the kernel of experts in libraries that runs them (THEORY §20.22, §36, §45.6)."""
+include "./learned/python_learned.elisa.inc"
+
+export pymodule learned:
+    class Kernel = Kernel
+    class ModelShelf = ModelShelf
+    class LearningDecisions = LearningDecisions
+    class OpenModel = OpenModel
+    fn open_kernel = PythonKernels::opened
+    fn install_library = PythonKernels::install
+    fn answer_goal = PythonKernels::answer
+    fn open_decisions = PythonDecisions::opened
+    fn saved_decisions = PythonDecisions::saved
+    fn restored_decisions = PythonDecisions::restored
+    fn decision_counts = PythonDecisions::counts
+    fn learn_program = PythonPrograms::learned
+    fn describe_program = PythonPrograms::described
+    fn install_program = PythonPrograms::install
+    fn model_shelf = PythonModels::shelf
+    fn fit_models = PythonModels::fitted
+    fn learn_model = PythonModels::learned
+    fn open_model = PythonModels::opened
+    fn answer_model = PythonModels::answer
+    fn model_confidence = PythonModels::confidence
+    fn install_model = PythonModels::install
