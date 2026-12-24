@@ -40,7 +40,8 @@ writes one. A distribution that ships such a folder contributes it with
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Generator, Sequence
+from array import array
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -50,6 +51,7 @@ from nca.abi import (App, Calls, Contract, Manifest, Message, Module, Slot, form
 from nca.kernel import Kernel
 from nca.loader import ExpertStore, LazyExpert
 from nca.objects import Composite, Constructor, Names, Primitive, Ref, Store
+from nca.objects import references as object_references
 from nca.objects.store import refused
 from nca.native import library_path, load
 from nca.optimize import slot_calls
@@ -102,25 +104,19 @@ class Upcast:
         return value
 
 
-def charge(node: Plan, length: int, unit: Callable[[Module], float], *,
-           strict: bool = False) -> float:
+def charge(node: Plan, length: int, unit: Callable[[Module], float]) -> float:
     """Sum of ``unit`` over the invocations of ``node`` at sequence length
     ``length``: map bodies once per element, slot fillings by their declared
-    calls (THEORY §28.3, §31.2). A slot of an expert that declares no calls
-    is counted once, or, with ``strict``, is an error."""
+    calls (THEORY §28.3). A slot of an expert that declares no calls is counted once."""
     if isinstance(node, Given):
         return 0.0
     if isinstance(node, Map):
-        return (charge(node.source, length, unit, strict=strict)
-                + length * charge(node.body, length, unit, strict=strict))
+        return charge(node.source, length, unit) + length * charge(node.body, length, unit)
     calls = slot_calls(node.module.manifest, length)
     if not calls and node.slots:
-        if strict:
-            raise ValueError(f"{node.module.manifest.module_id} declares no slot calls")
         calls = [1.0] * len(node.slots)
-    return (unit(node.module) + sum(charge(arg, length, unit, strict=strict) for arg in node.args)
-            + sum(n * charge(sub, length, unit, strict=strict)
-                  for n, sub in zip(calls, node.slots)))
+    return (unit(node.module) + sum(charge(arg, length, unit) for arg in node.args)
+            + sum(n * charge(sub, length, unit) for n, sub in zip(calls, node.slots)))
 
 
 def _affine(count: Callable[[int], float]) -> Calls | None:
@@ -208,12 +204,12 @@ def install(store: Store, ref: Ref, experts: ExpertStore | None = None, *,
 
 def install_scopes(store: Store, references: Sequence[Ref], experts: ExpertStore | None = None, *,
                    budget: int = 10_000, length: int = 1, fuel: int = 8) -> tuple[list[Module], ...]:
-    """Install ordered roots with shared primitive wrappers across scopes (§36.55).
+    """Install ordered roots with shared parts across scopes (§28.11, §36.55).
 
-    Return one scope per input reference, in order. Sharing is scoped to this
-    call; independent calls into one residency pool can conflict deliberately.
-    Child scopes suspend parent continuations on an explicit stack. Export
-    occurrences remain distinct; installation does not load implementations.
+    Return one scope per input reference, in order. A primitive, a refinement and an export of a
+    composite are each one expert to every scope of this call that has them, and stand in a scope
+    once; independent calls into one residency pool can conflict deliberately. The kernel finds what
+    has to be installed, and installation does not load implementations.
 
     Primitives become lazy experts in ``experts`` (a fresh unbounded store by
     default), each with its reference as identity, so a primitive shared by
@@ -224,70 +220,44 @@ def install_scopes(store: Store, references: Sequence[Ref], experts: ExpertStore
     invocations of one call of an export, and ``length`` is the sequence
     length at which exports declare their cost.
     """
-    experts = experts if experts is not None else ExpertStore()
-    made: dict[Ref, Module] = {}
-    made_upcasts: dict[Ref, list[Module]] = {}
+    residents = experts if experts is not None else ExpertStore()
+    roots = tuple(references)
+    found = store.scopes(roots)
+    refs = object_references(found["objects"])
+    objects, scopes = list(map(store.get, refs)), dict(zip(refs, _rows(found["offered"], found["offered_ends"]), strict=True))
+    parts: list[Module] = []
 
-    def scope(node: Ref) -> Generator[Ref, list[Module], list[Module]]:
-        obj = store.get(node)
+    def offered(ref: Ref) -> list[Module]:
+        return list(map(parts.__getitem__, scopes[ref]))
+
+    # Each part stands after those that it is made of.
+    numbers = iter(found["parts"])
+    for place, index, used in zip(numbers, numbers, _rows(found["uses"], found["use_ends"]), strict=True):
+        obj, beneath = objects[place], tuple(map(parts.__getitem__, used))
         if isinstance(obj, Primitive):
-            if node in made:
-                return [made[node]]
-            resolved: dict[Ref, tuple[Module, ...]] = {}
-            for dependency in obj.dependencies:
-                if dependency not in resolved:
-                    resolved[dependency] = tuple((yield dependency))
-            prerequisites = dict.fromkeys(
-                ref for dependency in obj.dependencies for ref in store.walk(dependency)
-                if isinstance(store.get(ref), Primitive))
-            for prerequisite in prerequisites:
-                if prerequisite not in made:
-                    yield prerequisite
-            expert = LazyExpert(obj.manifest, lambda: obj.load(resolved.__getitem__),
-                                obj.size, experts, identity=node,
-                                dependencies=tuple(made[ref] for ref in prerequisites),
-                                accounts_inside=obj.accounts_inside)
-            expert.demand = _forward(expert, "demand", None)
-            expert.relevant = _forward(expert, "relevant", True)
-            expert.risk = _forward(expert, "risk", None)
-            made[node] = expert
-            return [expert]
-        if isinstance(obj, Constructor):
-            if node not in made_upcasts:
-                made_upcasts[node] = [Upcast(obj, i) for i in range(len(obj.refines))]
-            return made_upcasts[node]
-        if not isinstance(obj, Composite):
-            raise ValueError("only experts, composites and constructors can be installed")
-        seen: set[int] = set()
-        inner = []
-        for member in obj.members:
-            for expert in (yield member):
-                if id(expert) not in seen:
-                    seen.add(id(expert))
-                    inner.append(expert)
-        if obj.exports is None:
-            return inner
-        return [Export(obj, i, inner, budget=budget, length=length, fuel=fuel)
-                for i in range(len(obj.exports))]
+            parts.append(_lazy(obj, refs[place], beneath, residents, offered))
+        elif isinstance(obj, Constructor):
+            parts.append(Upcast(obj, index))
+        else:
+            assert isinstance(obj, Composite)
+            parts.append(Export(obj, index, beneath, budget=budget, length=length, fuel=fuel))
+    return tuple(map(offered, roots))
 
-    def resolve(root: Ref) -> list[Module]:
-        # A child scope suspends its parent instead of using Python recursion.
-        pending = [scope(root)]
-        result: list[Module] | None = None
-        while pending:
-            try:
-                requested = (next(pending[-1]) if result is None
-                             else pending[-1].send(result))
-            except StopIteration as completed:
-                pending.pop()
-                result = completed.value
-            else:
-                pending.append(scope(requested))
-                result = None
-        assert result is not None
-        return result
 
-    return tuple(resolve(ref) for ref in tuple(references))
+def _rows(numbers: array[int], ends: array[int]) -> list[array[int]]:
+    return [numbers[start:end] for start, end in zip([0, *ends], ends)]
+
+
+def _lazy(obj: Primitive, ref: Ref, beneath: tuple[Module, ...], experts: ExpertStore,
+          offered: Callable[[Ref], list[Module]]) -> LazyExpert:
+    """A primitive as an expert that is loaded on first use, with what its dependencies offer."""
+    resolved = {dependency: tuple(offered(dependency)) for dependency in obj.dependencies}
+    expert = LazyExpert(obj.manifest, lambda: obj.load(resolved.__getitem__), obj.size, experts, identity=ref,
+                        dependencies=beneath, accounts_inside=obj.accounts_inside)
+    expert.demand = _forward(expert, "demand", None)
+    expert.relevant = _forward(expert, "relevant", True)
+    expert.risk = _forward(expert, "risk", None)
+    return expert
 
 
 def resolve_binding(store: Store, reference: Ref, index: int, expected: Module) -> Module:

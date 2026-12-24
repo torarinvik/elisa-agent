@@ -105,8 +105,7 @@ module Calibration:
             raise CalibrationError.Unfitted if:
                 any weight in weights where not (weight >= 0.0 and weight - weight == 0.0)
                 not (any weight in weights where weight > 0.0)
-            for index, weight in weights.enumerate() |output|:
-                output[index] <- log(weight if weight > 0.0 else nextafter(0.0, 1.0))
+            output[0:weights.len] <- [log(weight if weight > 0.0 else nextafter(0.0, 1.0)) for weight in weights]
 
         # The temperature under which the observations best foretell their labels' groups. LOGITS holds one row of
         # WIDTH log weights for each label. Rows whose label the decision does not range over are left out.

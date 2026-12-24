@@ -160,7 +160,6 @@ module RouteBatches:
                 goal: Goal = try goal_of(planner, requests, 0, requests.text)
                 raise PlannerError.Unknown if not may_be_missing(planner, goal, rows.optional) or rows.masks.len != rows.optional.len * rows.lengths.len or costs.len != rows.lengths.len
                 try RoutePlans::ways(&planner.state, excluded, goal, WordTables::intern(&planner.state.search.tables.lists, rows.optional))
-            for index in 0..<costs.len |costs|:
-                costs[index] <- 0.0 / 0.0
+            costs[:] <- [0.0 / 0.0 for _ in costs]
             return if order < 0
             try RoutePlans::priced_subsets(&planner.state, order, rows, costs)

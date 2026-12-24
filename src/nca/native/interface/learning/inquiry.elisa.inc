@@ -87,8 +87,7 @@ module InquiryInterface:
 
         def numbered(output: mutable view[i64], values: view[i64]) -> i32 can[Abort.Panic]:
             requires output.len >= values.len
-            for index, value in values.enumerate() |output|:
-                output[index] <- value
+            output[0:values.len] <- values
             Success
 
         def counted(output: mutable view[i64], first: usize, second: usize) -> i32 can[Abort.Panic]:
@@ -211,8 +210,7 @@ module InquiryInterface:
             saved: darray[u8] = InquiryImage::saved(Handles::at[InquiryLearner](handle).state)
             size[0] <- saved.count.i64()
             return Small if saved.count > image.len
-            for index, byte in saved.enumerate() |image|:
-                image[index] <- byte
+            image[0:saved.len] <- saved
             Success
 
         def resume(image: view[u8], handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

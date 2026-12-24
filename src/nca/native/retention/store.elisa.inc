@@ -270,8 +270,8 @@ module ReplayStores:
             raise StoreError.Unknown if not StoreParts::is_route(store, route) or not StoreParts::is_version(store, version)
             replaced: i64 = store.routes.places[2 * route]
             store.routes.places[2 * route] <- version
-            for place, owner in store.cases.owners.enumerate() |store|:
-                store.cases.known[place] <- 0 if owner == route else store.cases.known[place]
+            store.cases.known[0:store.cases.owners.len] <-
+                [0 if owner == route else store.cases.known[place] for place, owner in store.cases.owners.enumerate()]
             StoreVersions::retired(store, replaced) if not StoreParts::is_serving(store, replaced)
             replaced
 

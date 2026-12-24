@@ -68,8 +68,7 @@ def family(learner: RelevanceLearner&) -> Family can[Memory.Allocate, Abort.Pani
 # Give a learner what counts against larger and smaller values of each ordered component, after so many preferences.
 def restore(learner: mutable RelevanceLearner&, against: view[f64], preferences: i64) -> void error[EpisodeError] can[Abort.Panic]:
     raise EpisodeError.InvalidContract if against.len != learner.state.against.count or preferences < 0
-    for index, share in against.enumerate() |learner|:
-        learner.state.against[index] <- share
+    learner.state.against[0:against.len] <- against
     learner.state.preferences <- preferences
 
 # The bytes the judgements and the classes take.

@@ -28,8 +28,7 @@ module StatesInterface:
             sizes[0] <- coded.states.ends.count.i64()
             sizes[1] <- text.count.i64()
             return Small if meaning.len < text.count
-            for node, code in coded.codes.enumerate() |codes|:
-                codes[node] <- code
+            codes[0:coded.codes.len] <- coded.codes
             for place, byte in text.enumerate() |meaning| -> Success:
                 meaning[place] <- byte
 

@@ -36,8 +36,8 @@ module LogFormat:
         def forward_pass(rows: ReadRows, offsets: view[i64], open: view[bool], length: i64) -> (masses: darray[f64], choices: darray[i64])? can[Memory.Allocate, Abort.Panic]:
             for k in 0..<length |masses: darray[f64] = [0.0 if place == 1 else UNREACHABLE for place in 0..<offsets[length + 1]], best: darray[f64] = [0.0 if place == 1 else UNREACHABLE for place in 0..<(2 * offsets.len.i64())], choices: darray[i64] = [0 for _ in 0..<offsets[length + 1]]| -> (masses, choices):
                 step = step_at(k, offsets)
-                for state in 0..<(step.next_top + 1) |best|:
-                    best[step.rolling_next + state] <- UNREACHABLE
+                best[step.rolling_next:step.rolling_next + step.next_top + 1] <-
+                    [UNREACHABLE for _ in 0..<step.next_top + 1]
                 for j in 0..<SequenceRows::width(rows) |masses, best, choices|:
                     arity: i64 = rows.alphabet[j]
                     reading: f64 = rows.weights[k * SequenceRows::width(rows) + j]
@@ -65,8 +65,8 @@ module LogFormat:
         def shares(rows: ReadRows, offsets: view[i64], masses: view[f64], length: i64) -> darray[f64]? can[Memory.Allocate, Abort.Panic]:
             for back in 0..<length |marginals: darray[f64] = [0.0 for _ in rows.weights], backward: darray[f64] = [0.0 if place == (length % 2) * offsets.len.i64() else UNREACHABLE for place in 0..<(2 * offsets.len.i64())]| -> marginals:
                 step = step_at(length - 1 - back, offsets)
-                for state in 0..<(step.top + 1) |backward|:
-                    backward[step.rolling_here + state] <- UNREACHABLE
+                backward[step.rolling_here:step.rolling_here + step.top + 1] <-
+                    [UNREACHABLE for _ in 0..<step.top + 1]
                 for j in 0..<SequenceRows::width(rows) |marginals, backward|:
                     continue if rows.alphabet[j] > step.next_top
                     marginal: f64 = |backward|

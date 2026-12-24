@@ -173,8 +173,8 @@ module AttemptInterface:
             return Malformed if learners < 0 or cases < 0 or every < 1
             standings: mutable LearnerStandings = LearnerPortfolios::unranked()
             defer block:
-                for learner, score in standings.scores.enumerate() |scores|:
-                    scores[learner] <- (known.i64() if score is known else -1)
+                scores[0:standings.scores.len] <-
+                    [(known.i64() if score is known else -1) for score in standings.scores]
             offer: LearnerOffer = LearnerOffer{learners: learners.usize(), cases: cases.usize(), every: every.usize()}
             catch ranked(&standings, offer, (ask.cast[void&] can Unsafe.PointerCast), context):
                 _:

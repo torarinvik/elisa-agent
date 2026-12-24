@@ -128,8 +128,7 @@ module AskingBooks:
         def restore(book: mutable AskingBook&, place: i64, asking: i64, later: i64, table: view[f64]) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
             raise AskingError.Shape if table.len != book.bands * book.bands or (any value in table where not counted(value))
             first: usize = (try way(book, place, asking, later)).usize() * table.len
-            for at, value in table.enumerate() |book|:
-                book.counts[first + at] <- value
+            book.counts[first:first + table.len] <- table
 
         # Sets how many answers were judged at a place and what they were paid, as another record has them.
         def restore_answers(book: mutable AskingBook&, place: i64, table: view[f64]) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
@@ -137,8 +136,7 @@ module AskingBooks:
             try opened_place(book, place)
             if not was_judged(book, place) and any at in 0..<book.bands where table[2 * at] > 0.0:
                 book.judged.push(place)
-            for at, value in table.enumerate() |book|:
-                book.answers[2 * place.usize() * book.bands + at] <- value
+            book.answers[2 * place.usize() * book.bands:2 * place.usize() * book.bands + table.len] <- table
 
         # Notes that an answer was paid a share.
         def judge(book: mutable AskingBook&, place: i64, chance: f64, paid: f64) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:

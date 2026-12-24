@@ -46,8 +46,7 @@ module HomesInterface:
         def given(bytes: view[u8], output: mutable view[u8], size: mutable view[u64], whole: i32) -> i32 can[Abort.Panic]:
             size[0] <- bytes.len.u64()
             return Small if bytes.len > output.len
-            for place, byte in bytes.enumerate() |output|:
-                output[place] <- byte
+            output[0:bytes.len] <- bytes
             whole
 
         def rowed(texts: view[u8]) -> bool can[Abort.Panic]:

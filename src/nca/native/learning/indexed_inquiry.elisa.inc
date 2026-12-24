@@ -50,8 +50,7 @@ module IndexedInquiries:
         # The batches of a schedule in order, and how many probes are looked at in the end. A schedule that is not
         # whole teaches nothing. Where a batch fails, those before it stay learned, with their lengths and votes.
         def replay(state: mutable InquiryState&, schedule: InquirySchedule&, output: mutable ScheduleVotes&) -> usize error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            for index in 0..<output.lengths.len |output|:
-                output.lengths[index] <- -1
+            output.lengths[:] <- [-1 for _ in output.lengths]
             raise EpisodeError.InvalidContract if:
                 not whole(state, schedule.batch, output.tallies) or not room_for(state, output.probes.len)
                 output.lengths.len != schedule.ends.len or schedule.ends.len != schedule.query_ends.len

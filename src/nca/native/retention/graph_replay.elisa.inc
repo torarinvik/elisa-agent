@@ -84,8 +84,7 @@ extend Native:
                     try replay_graph_answers(&candidate_graph, &cases, &work, count) can Global{Read,Write}
                 for row, baseline in cases.baseline.enumerate() |counts: mutable i64[4] = []| -> counts:
                     tallied(counts[:], 0, baseline == 1, work.staged[row] == 1, work.staged[count + row] == 1)
-            for index, bit in work.staged.enumerate() |outcomes|:
-                outcomes[index] <- bit
+            outcomes[0:work.staged.len] <- work.staged
             GraphReplayVerdict{accepted: tallies[0] <= max_losses and tallies[2] <= max_losses,
                                retained_losses: tallies[0], retained_wins: tallies[1],
                                current_losses: tallies[2], current_wins: tallies[3]}

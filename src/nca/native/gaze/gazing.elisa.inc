@@ -81,14 +81,12 @@ module Gazing:
         def find_corner(work: mutable GazeWork&, value: i64, reach: i64) -> bool error[LookingEnd] can[LookCaller, Memory.Allocate, Abort.Panic]:
             for axis in 0..<work.memory.axes |work|:
                 return false if not try go_back(work, value, axis, reach)
-            for axis in 0..<work.memory.axes |work|:
-                work.place.corner[axis] <- work.place.at[axis]
+            work.place.corner[0:work.memory.axes] <- work.place.at[0:work.memory.axes]
             true
 
         # How far a value runs from its corner along an axis.
         def run(work: mutable GazeWork&, value: i64, axis: usize, reach: i64) -> i64 error[LookingEnd] can[LookCaller, Memory.Allocate, Abort.Panic]:
-            for other in 0..<work.memory.axes |work|:
-                work.place.at[other] <- work.place.corner[other]
+            work.place.at[0:work.memory.axes] <- work.place.corner[0:work.memory.axes]
             while length <= reach and (try see(work)) == value |work, length: i64 = 0| -> length:
                 work.place.at[axis] <- work.place.at[axis] + 1
                 length <- length + 1
@@ -134,8 +132,7 @@ module Gazing:
         def know(memory: mutable GazeMemory&, corner: view[i64], value: i64) -> void can[Memory.Allocate, Abort.Panic]:
             memory.found.push(value) if not memory.marks.known[value]
             memory.marks.known[value] <- true
-            for axis, coordinate in corner.enumerate() |memory|:
-                memory.places.corners[value.usize() * memory.axes + axis] <- coordinate
+            memory.places.corners[value.usize() * memory.axes:value.usize() * memory.axes + corner.len] <- corner
 
         def elsewhere(work: GazeWork&, value: i64) -> bool can[Abort.Panic]:
             work.memory.marks.known[value] and any axis in 0..<work.memory.axes where work.memory.places.corners[value.usize() * work.memory.axes + axis] != work.place.corner[axis]
@@ -153,8 +150,8 @@ module Gazing:
                 try measure(work, value, reach)
 
         def meet_numbered(work: mutable GazeWork&, scene: GazeScene&, number: i64) -> void error[LookingEnd] can[LookCaller, Memory.Allocate, Abort.Panic]:
-            for axis in 0..<work.memory.axes |work|:
-                work.place.at[axis] <- GazeScenes::coordinate(scene, number, axis)
+            work.place.at[0:work.memory.axes] <-
+                [GazeScenes::coordinate(scene, number, axis) for axis in 0..<work.memory.axes]
             try meet(work, scene.reach)
 
         # Looks where a remembered block would be, once the position is set.
@@ -168,8 +165,7 @@ module Gazing:
         def guess_moved(work: mutable GazeWork&, value: i64, reach: i64) -> Guess error[LookingEnd] can[LookCaller, Memory.Allocate, Abort.Panic]:
             axes: usize = work.memory.axes
             return Guess.Elsewhere if not work.memory.marks.moving[value] or not any axis in 0..<axes where work.memory.places.moves[value.usize() * axes + axis] != 0
-            for axis in 0..<axes |work|:
-                work.place.turn[axis] <- axis.i64()
+            work.place.turn[0:axes] <- [axis.i64() for axis in 0..<axes]
             while turning |work, turning: bool = true| -> Guess.Elsewhere:
                 for way in 0..<2 |work|:
                     for axis in 0..<axes |work|:
@@ -200,8 +196,7 @@ module Gazing:
 
         # Guesses that a block did not move, or by how much a step of the ring says.
         def guess_near(work: mutable GazeWork&, scene: GazeScene&, value: i64) -> Guess error[LookingEnd] can[LookCaller, Memory.Allocate, Abort.Panic]:
-            for axis in 0..<work.memory.axes |work|:
-                work.place.at[axis] <- work.place.was[axis]
+            work.place.at[0:work.memory.axes] <- work.place.was[0:work.memory.axes]
             stayed: Guess = try guess(work, value, scene.reach)
             stayed if stayed != Guess.Elsewhere else try guess_ring(work, scene, value)
 

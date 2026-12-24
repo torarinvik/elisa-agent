@@ -173,8 +173,7 @@ module Residency:
             journal = try pack_journal(points, sizes, accesses) can Global{Read,Write}
             match journal:
                 Journal.Compact(codes):
-                    for index, code in codes.enumerate() |output|:
-                        output[index] <- code
+                    output[0:codes.len] <- codes
                 Journal.Wide(_):
                     raise ResidencyError.InvalidOutput
 
@@ -184,8 +183,7 @@ module Residency:
             journal = try pack_journal(points, sizes, accesses, true) can Global{Read,Write}
             match journal:
                 Journal.Wide(codes):
-                    for index, code in codes.enumerate() |output|:
-                        output[index] <- code
+                    output[0:codes.len] <- codes
                 Journal.Compact(_):
                     raise ResidencyError.InvalidOutput
 
@@ -633,8 +631,7 @@ module ReadGroups:
                                 if not (any previous in output[index.i64() * width:index.i64() * width + used] where previous == peer):
                                     output[index.i64() * width + used] <- peer
                                     used += 1
-                    for column in used..<width |output|:
-                        output[index.i64() * width + column] <- -1
+                    output[index.i64() * width + used:index.i64() * width + width] <- [-1 for _ in used..<width]
                     total + used
 
         # Dense page codes increase with address within each channel.

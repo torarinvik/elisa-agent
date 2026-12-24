@@ -68,8 +68,7 @@ module PlanInterface:
 
         def written[T](values: view[T], output: mutable view[T]) -> void can[Abort.Panic]:
             requires values.len <= output.len
-            for index, value in values.enumerate() |output|:
-                output[index] <- value
+            output[0:values.len] <- values
 
     public:
         def seal(probabilities: view[f64], least: f64, scores: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:

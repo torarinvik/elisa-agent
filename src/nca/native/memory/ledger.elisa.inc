@@ -60,8 +60,7 @@ module PageLedgers:
         # Forget every page. The arrays keep their room.
         def cleared(ledger: mutable PageLedger&) -> void can[Abort.Panic]:
             ledger.rows.clear()
-            for slot in 0..<ledger.heads.count |ledger|:
-                ledger.heads[slot] <- -1
+            ledger.heads[:] <- [-1 for _ in ledger.heads]
             ledger.vacant <- -1
             ledger.held <- RowOrder{first: -1, last: -1, count: 0}
             ledger.gone <- RowOrder{first: -1, last: -1, count: 0}
@@ -155,8 +154,7 @@ module PageLedgers:
         # Twice as many hashes, with every row in use under its own.
         def spread(ledger: mutable PageLedger&) -> void can[Memory.Allocate, Abort.Panic]:
             ledger.heads.extend([-1 for _ in 0..<(ledger.heads.count if ledger.heads.count > 0 else FirstHeads)])
-            for slot in 0..<ledger.heads.count |ledger|:
-                ledger.heads[slot] <- -1
+            ledger.heads[:] <- [-1 for _ in ledger.heads]
             for row in 0..<ledger.rows.count |ledger|:
                 if ledger.rows[row].place != LedgerPlace.Vacant:
                     hashed(ledger, row.i64())

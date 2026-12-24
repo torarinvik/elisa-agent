@@ -167,8 +167,7 @@ extend Native:
             for row, value in explorer.allowances.enumerate() |exploration|:
                 exploration.allowances[row] <- value
                 exploration.given_up[row] <- explorer.given_up[row]
-            for cell, value in explorer.trust.enumerate() |exploration|:
-                exploration.trust[cell] <- value
+            exploration.trust[0:explorer.trust.len] <- explorer.trust
             for index, count in explorer.taken.enumerate() |exploration|:
                 exploration.taken[index] <- count
                 exploration.last[index] <- explorer.last[index]

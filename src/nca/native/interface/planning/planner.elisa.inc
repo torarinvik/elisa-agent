@@ -322,10 +322,8 @@ module PlannerInterface:
                         RoutePlans::described(&at(handle).state, numbers[:])
                     sizes[0] <- answers.plans.count.i64()
                     sizes[1] <- words.count.i64()
-                    for index, reason in answers.statuses.enumerate() |statuses|:
-                        statuses[index] <- status_of(reason)
-                    for index, end in answers.ends.enumerate() |ends|:
-                        ends[index] <- end
+                    statuses[0:answers.statuses.len] <- [status_of(reason) for reason in answers.statuses]
+                    ends[0:answers.ends.len] <- answers.ends
                     return Small if answers.plans.count > plans.len
                     for index, found in answers.plans.enumerate() |plans, costs, risks|:
                         plans[index] <- found.plan

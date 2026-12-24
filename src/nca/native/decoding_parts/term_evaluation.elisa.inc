@@ -100,8 +100,8 @@ module TermEvaluations:
                     nothing: darray[f64] = [0.0 for _ in among]
                     try marks(state, term, among, nothing[:])
                 [risk if marked[position] else 0.0 for position, risk in among.enumerate()]
-            for position, share in shares.enumerate() |charges|:
-                charges[position] <- RoundedSums::upper_add(share, counted[position])
+            charges[0:shares.len] <- [RoundedSums::upper_add(share, counted_value)
+                                      for share, counted_value in shares.zip(counted[0:shares.len])]
 
         def detected(detection: TermDetection, arities: view[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
             markov: darray[f64] = RoundedSums::markov_shares(arities)
@@ -117,16 +117,15 @@ module TermEvaluations:
             if state.rule.detection is TermDetection.Unused:
                 classes: darray[f64] = try risks_of(term.arities.count, TermDecision.Class)
                 marked: darray[bool] = try marks(state, term, classes[:], arities[:])
-                for position, risk in classes.enumerate() |charges|:
-                    charges[position] <- risk if marked[position] else arities[position]
+                charges[0:classes.len] <-
+                    [risk if marked[position] else arities[position] for position, risk in classes.enumerate()]
             else:
                 shares: darray[f64] = detected(state.rule.detection, arities[:])
                 among: darray[f64] = try risks_among(state, term)
                 try with_risks(state, term, shares[:], among[:], charges)
 
         def cleared[T](values: mutable view[T], value: T) -> void can[Abort.Panic]:
-            for place in 0..<values.len |values|:
-                values[place] <- value
+            values[:] <- [value for _ in values]
 
         # Asks for the chances of the positions whose version is another than before.
         def refresh(state: mutable TermEvaluation&, count: usize) -> void error[TermHostError] can[TermHost, Memory.Allocate, Abort.Panic]:

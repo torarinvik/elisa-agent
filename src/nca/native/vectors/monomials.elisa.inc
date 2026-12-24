@@ -28,8 +28,7 @@ module MonomialBases:
                     end <- end - 1
             return if position == 0
             next: i64 = powers[position - 1] + 1
-            for index in position - 1..<powers.len |powers|:
-                powers[index] <- next
+            powers[position - 1:powers.len] <- [next for _ in position - 1..<powers.len]
 
         def multiplied(values: view[f64], factors: view[i64]) -> f64 can[Abort.Panic]:
             (product * values[factor] for factor in factors with product: f64 = 1.0)

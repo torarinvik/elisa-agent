@@ -175,8 +175,7 @@ module Lessons:
             width: usize = numbers[2].usize()
             lesson: Lesson = Lesson{settings: numbers[3:11], labels: keys(numbers[11:11 + cases]), said: keys(numbers[11 + cases:]), vectors: VectorCases{values: reals[0:cases * width], width: width}, others: reals[cases * width:]}
             made: darray[f64] = get answered(numbers[0], &lesson) else return -1
-            for place, number in made.enumerate() |written|:
-                written[place] <- number
+            written[0:made.len] <- made
             made.count.i64()
 
 export fn learned_fits(numbers: view[i64], reals: view[f64], written: mutable view[f64]) -> i64 = Lessons::told

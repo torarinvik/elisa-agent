@@ -8,8 +8,7 @@ def fit(inputs: view[u8], input_ends: view[i64], answers: view[u8], answer_ends:
     return parameters.len.i64() + 1 if key == 255
     size: usize = 1 + key.usize()
     if parameters.len >= size:
-        for place in 0..<size |parameters|:
-            parameters[place] <- key
+        parameters[0:size] <- [key for _ in 0..<size]
     size.i64()
 
 def apply(parameters: view[u8], input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:

@@ -1,5 +1,6 @@
 """Stores of package objects for a Python caller, who names objects by reference and holds a store by a handle."""
 include "../public/packages/package_folders.elisa"
+include "../public/packages/package_scopes.elisa"
 
 # A store and the memory that it lives in.
 struct ObjectStore:
@@ -10,6 +11,16 @@ struct ObjectStore:
 struct AppliedConstructors:
     references: darray[u8]
     arguments: darray[i64]
+
+# What installing objects takes (`package_scopes.elisa`). `objects` has the references of those that are reached, 71 bytes each. A
+# part has two numbers: its object's place among these, and its place within the object. `uses` has the parts of which each part is made, and `offered` those that each object offers; the ends of these rows stand beside them.
+struct StoredScopes:
+    objects: darray[u8]
+    parts: darray[i64]
+    uses: darray[i64]
+    use_ends: darray[i64]
+    offered: darray[i64]
+    offered_ends: darray[i64]
 
 module ObjectStores:
     public:
@@ -61,6 +72,16 @@ module ObjectStores:
         def experts(store: ObjectStore&, reference: view[u8]) -> darray[u8] error[PackageError] can[Abort.Panic, Memory.Allocate]:
             joined(store, PackageStores::experts(&store.kept, try number_of(store, reference)))
 
+        # What installing the objects of some references takes, which stand one after another.
+        def scopes(store: ObjectStore&, references: view[u8]) -> StoredScopes error[PackageError] can[Abort.Panic, Memory.Allocate]:
+            roots: darray[usize] =
+                for place in 0..<references.len / ReferenceBytes |roots: mutable darray[usize] = []| -> roots:
+                    roots.push(try number_of(store, references[place * ReferenceBytes:(place + 1) * ReferenceBytes]))
+            found: InstallScopes = try PackageScopes::of(&store.kept, roots[:]) else raise PackageError.Kind
+            uses, use_ends = parts_used(store, &found)
+            offered, offered_ends = rows_of([object.offered for object in found.objects][:])
+            StoredScopes{objects: joined(store, [object.object for object in found.objects]), parts: part_numbers(store, &found), uses: uses, use_ends: use_ends, offered: offered, offered_ends: offered_ends}
+
         # The first reference in an encoding to what the store lacks; empty where there is none.
         def missing(store: ObjectStore&, encoding: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             get PackageStores::missing(&store.kept, encoding) else []
@@ -89,6 +110,61 @@ module ObjectStores:
                 error reason: raise refusal(reason)
 
     private:
+        const ReferenceBytes: usize = 71
+
+        def rows_of(rows: view[darray[usize]]) -> (numbers: darray[i64], ends: darray[i64]) can[Memory.Allocate]:
+            for row in rows |numbers: mutable darray[i64] = [], ends: mutable darray[i64] = []| -> (numbers, ends):
+                for number in row |numbers|:
+                    numbers.push(number.i64())
+                ends.push(numbers.count.i64())
+
+        # The place of every object of the store among those that are reached, or null.
+        def places_of(store: ObjectStore&, scopes: InstallScopes&) -> darray[usize?] can[Abort.Panic, Memory.Allocate]:
+            for place, object in scopes.objects.enumerate() |places: mutable darray[usize?] = [null for _ in 0..<PackageStores::count(&store.kept)]| -> places:
+                places[object.object] <- place
+
+        def place_in(places: view[usize?], object: usize) -> usize can[Abort.Panic]:
+            get places[object] else panic("the object of a part was reached")
+
+        def part_numbers(store: ObjectStore&, scopes: InstallScopes&) -> darray[i64] can[Abort.Panic, Memory.Allocate]:
+            for part in scopes.parts |numbers: mutable darray[i64] = [], places: darray[usize?] = places_of(store, scopes)| -> numbers:
+                object, place = match part:
+                    ScopePart.Expert(object): (object, 0)
+                    ScopePart.Refinement(object, place): (object, place)
+                    ScopePart.Export(object, place): (object, place)
+                numbers.extend([place_in(places[:], object).i64(), place.i64()][:])
+
+        # The parts of which each part is made: what is private to an export, and the experts beneath an expert.
+        def parts_used(store: ObjectStore&, scopes: InstallScopes&) -> (numbers: darray[i64], ends: darray[i64]) can[Abort.Panic, Memory.Allocate]:
+            rows: darray[darray[usize]] =
+                places: darray[usize?] = places_of(store, scopes)
+                for part in scopes.parts |rows: mutable darray[darray[usize]] = []| -> rows:
+                    rows.push(parts_of(store, scopes, places[:], part))
+            rows_of(rows[:])
+
+        def parts_of(store: ObjectStore&, scopes: InstallScopes&, places: view[usize?], part: ScopePart) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            match part:
+                ScopePart.Expert(object): beneath(store, scopes, places, object)
+                ScopePart.Refinement(_, _): []
+                ScopePart.Export(object, _): scopes.objects[place_in(places, object)].inner.clone()
+
+        # The experts on which an expert depends, themselves or by what they are part of, each once.
+        def beneath(store: ObjectStore&, scopes: InstallScopes&, places: view[usize?], object: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            dependencies: darray[usize] = PackageStores::parts(&store.kept, object)
+            return [] if dependencies.count == 0
+            for dependency in dependencies |found: mutable darray[usize] = [], met: mutable darray[bool] = [false for _ in scopes.parts]| -> found:
+                for one in PackageStores::needed(&store.kept, dependency) |found, met|:
+                    if own_expert(scopes, places[one]) is part:
+                        found.push(part) if not met[part]
+                        met[part] <- true
+
+        # The part that a reached object is itself, if it is an expert.
+        def own_expert(scopes: InstallScopes&, reached: usize?) -> usize? can[Abort.Panic]:
+            place: usize = get reached else return null
+            return null if scopes.objects[place].offered.count != 1
+            part: usize = scopes.objects[place].offered[0]
+            part if scopes.parts[part] is ScopePart.Expert(object) and object == scopes.objects[place].object else null
+
         def text_of[@owner](texts: view[u8] @owner, ends: view[i64], at: usize) -> sview @owner error[PackageError] can[Abort.Panic]:
             start: usize = 0 if at == 0 else ends[at - 1].usize()
             raise PackageError.Listing if start > ends[at].usize()

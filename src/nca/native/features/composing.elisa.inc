@@ -189,8 +189,7 @@ module Composing:
                         scored.push(ScoredRule{rule: rule, place: scored.count.i64(), score: try score_of(rule)})
             sort[ScoredRule](scored, higher)
             book.order.resize(scored.count)
-            for place, one in scored.enumerate() |book|:
-                book.order[place] <- one.rule
+            book.order[0:scored.len] <- [one.rule for one in scored]
 
         def score_of(rule: i64) -> f64 error[ComposingError] can[LibraryCaller, Abort.Panic]:
             score: mutable f64 = 0.0

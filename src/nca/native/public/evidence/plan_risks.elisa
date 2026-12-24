@@ -149,20 +149,23 @@ module PlanRisks:
                 Kernels::StepKind.Expert(expert): null if Kernels::is_refinement(kernel, expert) else expert
                 _: null
 
-        def is_exact(proven: ProvenExpert?) -> bool:
-            if proven is known:
+        handler static OfCases(proofs: view[ProvenExpert?]) for ColumnProofs:
+            def exact(column: i64) -> bool:
+                known: ProvenExpert = get proofs[column] else return false
                 known.proof is ExpertProof.Exact
-            else:
-                false
 
-        # A bound on an expert's rate at its share of the level, or -1 where nothing is known. One that is never asked is
-        # charged for nothing.
-        def rate_of(proven: ProvenExpert?, share: f64) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
-            return 0.0 if share == 0.0
-            known: ProvenExpert = get proven else return StepRisks::Unknown
-            match known.proof:
+            def bound(column: i64, chance: f64) -> f64?:
+                known: ProvenExpert = get proofs[column] else return null
+                rate_of(known, chance)
+
+        # A bound on an expert's rate that is wrong with at most this chance.
+        def rate_of(proven: ProvenExpert, chance: f64) -> f64? can[Memory.Allocate, Abort.Panic]:
+            match proven.proof:
                 ExpertProof.Exact: 0.0
-                ExpertProof.Cases(right): try EvidenceDecisions::failure_bound(EvidenceDecisions::flags(right)[:], share)
+                ExpertProof.Cases(right):
+                    catch EvidenceDecisions::failure_bound(EvidenceDecisions::flags(right)[:], chance):
+                        rate: rate
+                        error _: null
 
         def proof_of(proven: view[ProvenExpert], expert: ExpertNumber) -> ProvenExpert? error[EvidenceError] can[Abort.Panic]:
             for known in proven |found: ProvenExpert? = null| -> found:
@@ -221,10 +224,6 @@ module PlanRisks:
             charges: PlanCharges =
                 steps: darray[Kernels::PlanStep] = try Kernels::steps(kernel, plan)
                 try charges_of(kernel, steps[:], null)
-            rates: darray[f64] =
-                proofs: darray[ProvenExpert?] = [try proof_of(proven, column.expert) for column in charges.columns]
-                parts: darray[f64] =
-                    exact: darray[bool] = [is_exact(proof) for proof in proofs]
-                    try StepRisks::shares((try StepRisks::times(&charges.steps, length))[:], exact[:], level)
-                [try rate_of(proof, parts[column]) for column, proof in proofs.enumerate()]
-            try StepRisks::total(&charges.steps, rates[:], length)
+            proofs: darray[ProvenExpert?] = [try proof_of(proven, column.expert) for column in charges.columns]
+            can ColumnProofs with OfCases(proofs[:]):
+                return try StepRisks::bounded(&charges.steps, level, length)

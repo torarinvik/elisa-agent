@@ -29,8 +29,8 @@ def offers(step: i64, rows: mutable view[i64]) -> i64 can[Abort.Panic]:
     return -2 - Offered * (1 + Probes) if rows.len.i64() < Offered * (1 + Probes)
     for offer in 0..<Offered |rows|:
         rows[offer * (1 + Probes)] <- offer
-        for probe in 0..<Probes |rows|:
-            rows[offer * (1 + Probes) + 1 + probe] <- reading(step, offer, probe)
+        rows[offer * (1 + Probes) + 1:offer * (1 + Probes) + 1 + Probes] <-
+            [reading(step, offer, probe) for probe in 0..<Probes]
     Offered
 
 def world(step: i64, chosen: i64, rows: mutable view[i64]) -> i64 can[Abort.Panic]:

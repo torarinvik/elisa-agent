@@ -105,10 +105,10 @@ def traversal_trial(shape: str, iterative: bool, flatten: bool) -> dict[str, flo
 def recursive_install_scopes(store: Store, references: Sequence[Ref],
                              experts: ExpertStore | None = None, *, budget: int = 10_000,
                              length: int = 1, fuel: int = 8) -> tuple[list[Module], ...]:
-    """Pre-28.11 recursive installer, retained solely as a benchmark reference."""
+    """An installer that calls itself for every scope, as a reference."""
     experts = experts if experts is not None else ExpertStore()
     made: dict[Ref, Module] = {}
-    made_upcasts: dict[Ref, list[Module]] = {}
+    made_scopes: dict[Ref, list[Module]] = {}
 
     def module(node: Ref) -> Module:
         if node not in made:
@@ -146,16 +146,18 @@ def recursive_install_scopes(store: Store, references: Sequence[Ref],
         if isinstance(obj, Primitive):
             return [module(node)]
         if isinstance(obj, Constructor):
-            if node not in made_upcasts:
-                made_upcasts[node] = [Upcast(obj, i) for i in range(len(obj.refines))]
-            return made_upcasts[node]
+            if node not in made_scopes:
+                made_scopes[node] = [Upcast(obj, i) for i in range(len(obj.refines))]
+            return made_scopes[node]
         if not isinstance(obj, Composite):
             raise ValueError("only experts, composites and constructors can be installed")
         if obj.exports is None:
             return members(obj)
-        inner = members(obj)
-        return [Export(obj, i, inner, budget=budget, length=length, fuel=fuel)
-                for i in range(len(obj.exports))]
+        if node not in made_scopes:
+            inner = members(obj)
+            made_scopes[node] = [Export(obj, i, inner, budget=budget, length=length, fuel=fuel)
+                                 for i in range(len(obj.exports))]
+        return made_scopes[node]
 
     return tuple(scope(ref) for ref in tuple(references))
 

@@ -144,6 +144,15 @@ class Store:
         """Every reachable object once, dependencies first, without recursion."""
         return iter(_api.references(self._asked(self._kernel.needed, ref)))
 
+    def scopes(self, references: Sequence[_api.Ref]) -> dict[str, Any]:
+        """What installing objects takes, as Elisa finds it (``StoredScopes`` in ``python_objects.elisa.inc``)."""
+        try:
+            return self._kernel.scopes(self._held, "".join(references).encode("utf-8", "replace"))
+        except self._kernel.PackageError as error:
+            if error.variant == "Missing":
+                list(map(self.encoding, references))  # names the one that is missing
+            raise ValueError("only experts, composites and constructors can be installed") from error
+
     def save(self, directory: Path) -> None:
         """Publish complete files without overwriting existing artifact names.
 

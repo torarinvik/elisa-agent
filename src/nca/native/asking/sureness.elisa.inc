@@ -45,8 +45,7 @@ module Sureness:
         def read_all(stated: view[f64], power: f64, output: mutable view[f64]) -> void error[AskingError] can[Abort.Panic]:
             raise AskingError.Shape if stated.len != output.len
             raise AskingError.Setting if not (power > 0.0)
-            for index, chance in stated.enumerate() |output|:
-                output[index] <- read(chance, power)
+            output[0:stated.len] <- [read(chance, power) for chance in stated]
 
         # How the chances of the answers held changed over the askings, read through POWER.
         def drifted(before: view[f64], after: view[f64], power: f64) -> Drift error[AskingError] can[Abort.Panic]:

@@ -10,8 +10,7 @@ def observe(storage: view[u8], starts: view[i64], stops: view[i64], previous: vi
     match data.len:
         8:
             return -1 if output.len < 8
-            for index, byte in data.enumerate() |output|:
-                output[index] <- byte ^ 128 if index == 7 else byte
+            output[0:data.len] <- [byte ^ 128 if index == 7 else byte for index, byte in data.enumerate()]
             8
         40:
             return -1 if output.len < 16
@@ -20,8 +19,7 @@ def observe(storage: view[u8], starts: view[i64], stops: view[i64], previous: vi
                 for position, expected in headers[:].enumerate():
                     start: usize = 0 if position == 0 else 8 + (position - 1) * 16
                     return 0 if data[start] != expected or any byte in data[start + 1:start + 8] where byte != 0
-            for index, byte in data[32:40].enumerate() |output|:
-                output[index] <- byte
+            output[0:8] <- data[32:40]
             for index, byte in data[16:24].enumerate() |output| -> 16:
                 output[8 + index] <- byte
         _:

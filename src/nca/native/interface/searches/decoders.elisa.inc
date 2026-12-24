@@ -14,8 +14,7 @@ module DecoderInterface:
         const Malformed: i32 = 200
 
         def write(places: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
-            for key, place in places.enumerate() |output|:
-                output[key] <- place
+            output[0:places.len] <- places
 
     public:
         def fit(keys: view[i64], labels: view[i64], labels_met: i64, places: mutable view[i64], fallback: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:

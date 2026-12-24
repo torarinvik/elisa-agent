@@ -398,8 +398,7 @@ extend IndexedPages:
         def evict_candidates(path: cstr, name: view[u8], transaction: u64, count: usize, needed: u64, forced: bool, charges: mutable view[u64], budget: usize, payload_bytes: usize) -> EvictionSummary error[RootError] can[EvictionSource, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             raise RootError.Conflict if transaction == 0 or count.u64() > 0xffffffffffffffff - transaction
             raise RootError.Exhausted if charges.len < count
-            for index in 0..<count |charges|:
-                charges[index] <- 0
+            charges[0:count] <- [0 for _ in 0..<count]
             if forced:
                 can RecordProtection with WithdrawEvidence():
                     return try evict_prefix(path, name, transaction, count, needed, charges, budget, payload_bytes)

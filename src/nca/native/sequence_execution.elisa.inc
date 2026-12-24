@@ -39,8 +39,7 @@ module PackedSequence:
 
         def write_word(word: i64, output: mutable view[u8], offset: i64) -> void can[Abort.Panic]:
             requires word >= 0 and offset >= 0 and offset <= output.len.i64() - 8
-            for byte in 0..<8 |output|:
-                output[offset + byte] <- ((word >> (8 * byte)) & 255).u8()
+            output[offset:offset + 8] <- [((word >> (8 * byte)) & 255).u8() for byte in 0..<8]
 
         # Writes a word whose place the caller has not proved. A word that
         # does not fit is a resource limit and leaves the output unchanged.
@@ -54,8 +53,7 @@ module PackedSequence:
             try place_word(lengths.len.i64(), output, 0)
             for row, size in lengths.enumerate() |offset: mutable i64 = 8, output| -> offset:
                 try place_word(size, output, offset)
-                for index, byte in items[row.i64() * stride:row.i64() * stride + size].enumerate() |output|:
-                    output[offset + 8 + index.i64()] <- byte
+                output[offset + 8:offset + 8 + size] <- items[row.i64() * stride:row.i64() * stride + size]
                 offset += 8 + size
 
 

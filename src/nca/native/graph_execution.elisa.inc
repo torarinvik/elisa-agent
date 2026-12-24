@@ -86,8 +86,7 @@ extend Native:
                     for index, byte in data.enumerate() |output| -> data.len.i64():
                         output[offset + index.i64()] <- byte
                 return Traversal{cost: 0, calls: 0, choice: -1, length: length, failure: Failure.None}
-            for index, byte in payload.enumerate() |scratch|:
-                scratch[index] <- byte
+            scratch[0:payload.len] <- payload
             frame.values.clear()
             for position, code in codes.enumerate() |loaded, scratch, frame, output, used: mutable i64 = payload.len.i64(), score: mutable f64 = 1.0, cost: mutable i64 = 0, calls: mutable i64 = 0, choice: mutable i64 = -1, length: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Traversal{cost: cost, calls: calls, choice: choice, length: length, failure: failure}:
                 if code < 0:
@@ -201,8 +200,7 @@ extend Native:
                         lengths[row] <- result.length
                         if remember:
                             previous_length <- result.length
-                            for index, byte in output[offset:offset + result.length].enumerate() |previous|:
-                                previous[index] <- byte
+                            previous[0:result.length] <- output[offset:offset + result.length]
             raise EpisodeError.Unavailable if failure == Failure.Unavailable
             raise EpisodeError.InvalidResponse if failure == Failure.InvalidResponse
             outcome

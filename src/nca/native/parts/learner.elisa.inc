@@ -108,8 +108,7 @@ module PartLearning:
         def refit(learner: mutable PartLearner&, kept: KeptRules&) -> void error[PartsError] can[PartsCaller, Memory.Allocate, Abort.Panic]:
             learner.recalled <- false
             learner.plainer <- false
-            for place in 0..<learner.own.cases.count |learner|:
-                learner.own.cases[place] <- -1
+            learner.own.cases[:] <- [-1 for _ in learner.own.cases]
             if learner.answers > 0:
                 _ = try PartsAnswers::asked(PartsQuestion.Fit, learner.name, PartRules::Whole, -1, learner.order[0:0], 0)
             for at in 0..<learner.order.count |learner|:
@@ -238,8 +237,8 @@ module PartLearning:
         def unify(learner: mutable PartLearner&, firsts: view[i64]) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
             raise PartsError.Malformed if any case in learner.given.cases where case - learner.compared >= firsts.len.i64()
             if any place in 0..<firsts.len where firsts[place] != learner.compared + place.i64():
-                for at, case in learner.given.cases.enumerate() |learner|:
-                    learner.given.cases[at] <- firsts[case - learner.compared] if case >= learner.compared else case
+                learner.given.cases[:] <- [firsts[case - learner.compared] if case >= learner.compared else case
+                                           for case in learner.given.cases]
                 group(learner)
             learner.compared <- learner.compared + firsts.len.i64()
 

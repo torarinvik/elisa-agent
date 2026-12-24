@@ -87,8 +87,7 @@ module ActingInterface:
         def copied(states: view[i64], output: mutable view[i64], count: mutable view[usize]) -> i32 can[Abort.Panic]:
             count[0] <- states.len
             return Small if output.len < states.len
-            for place, state in states.enumerate() |output|:
-                output[place] <- state
+            output[0:states.len] <- states
             Success
 
     public:

@@ -154,8 +154,7 @@ extend Native:
                 if limit - first > output.len.i64():
                     state.failure <- Failure.InvalidResponse
                     return Answer{length: 0, confidence: 0.0, choice: -1}
-                for position, byte in storage[first.usize():limit.usize()].enumerate() |output|:
-                    output[position] <- byte
+                output[0:limit - first] <- storage[first.usize():limit.usize()]
                 return Answer{length: limit - first, confidence: 1.0, choice: -1}
             if body.direct:
                 # The checked program consumes each input once in its original
@@ -173,8 +172,7 @@ extend Native:
         def composed_body(state: mutable SlotState&, body: Body, storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8]) -> Answer can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             intermediate: i64 = state.episode.intermediate_capacity
             arena: mutable darray[u8] = [0 for _ in 0..<(storage.len.i64() + (body.applications - 1) * intermediate + 1)]
-            for position, byte in storage.enumerate() |arena|:
-                arena[position] <- byte
+            arena[0:storage.len] <- storage
             # Keep the operand stack in the ABI's two span columns. The checked
             # high-water mark covers every push, including zero-port calls.
             firsts: mutable darray[i64] = [0 for _ in 0..<body.peak]
@@ -258,8 +256,7 @@ extend Native:
                     accepted += 1
                     lengths[row] <- answer.length
                     previous_length <- answer.length
-                    for position, byte in output[offset.usize():(offset + answer.length).usize()].enumerate() |previous|:
-                        previous[position] <- byte
+                    previous[0:answer.length] <- output[offset.usize():(offset + answer.length).usize()]
 
         # A batch's state before its first program: its calls, nothing loaded, its limits.
         def batch_state(calls: darray[SlottedCall], episode: GraphEpisode) -> SlotState can[Memory.Allocate, Abort.Panic]:

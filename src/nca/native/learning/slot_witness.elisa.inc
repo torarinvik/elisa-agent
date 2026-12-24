@@ -75,9 +75,7 @@ extend Native:
                     slot_answer(frame, slot, storage, starts, stops) can[Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]
                 if answer is value:
                     return -1 if value.count > output.len
-                    _ =
-                        for position, byte in value.enumerate() |output|:
-                            output[position] <- byte
+                    output[0:value.len] <- value
                     confidence <- 1.0
                     return value.count.i64()
             -1

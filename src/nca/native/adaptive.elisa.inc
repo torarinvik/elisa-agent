@@ -136,10 +136,8 @@ module AdaptivePlanning:
                         values.push(planned.value)
                         steps.push(planned.charged)
                     next_visits[context] += 1
-            for context, count in next_visits.enumerate() |visits|:
-                visits[context] <- count
-            for index, loss in next_losses.enumerate() |losses|:
-                losses[index] <- loss
+            visits[0:next_visits.len] <- next_visits
+            losses[0:next_losses.len] <- next_losses
             AdaptiveEpisode{actions: picks, depths: selected, values: values, steps: steps}
 
     public:

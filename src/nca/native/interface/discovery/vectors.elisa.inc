@@ -96,8 +96,7 @@ module VectorInterface:
                 VectorError.Unfitted: 226
 
         def write[T](numbers: view[T], output: mutable view[T]) -> void can[Abort.Panic]:
-            for place, number in numbers.enumerate() |output|:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
 
         def measured(cases: i64, measure: void&, context: uintptr) -> MeasuredVectors error[VectorError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             can VectorCaller with CalledVectors(measure, context):

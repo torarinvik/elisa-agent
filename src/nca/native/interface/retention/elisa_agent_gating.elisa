@@ -71,8 +71,7 @@ module GatingInterface:
             return Shape if route_ends.len.u64() != routes_count or places.len != records.len
             catch KeptEvidence::merged(Evaluations{routes: routes, ends: ends, records: records, right: right}, routes_count.usize(), standing, capacity):
                 merged:
-                    for route, stop in merged.ends.enumerate() |route_ends|:
-                        route_ends[route] <- stop
+                    route_ends[0:merged.ends.len] <- merged.ends
                     for place, given in merged.places.enumerate() |places| -> 0:
                         places[place] <- given
                 error reason: status(reason)
