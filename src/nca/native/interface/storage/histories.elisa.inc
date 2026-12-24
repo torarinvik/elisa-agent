@@ -69,8 +69,7 @@ module HistoryInterface:
             known: darray[darray[u8]] = RefusalIndexes::in_order(&held.state.refusals)
             return Small if ends.len < known.count or keys.len < (sum + key.count for key in known with sum: usize = 0)
             for place, key in known.enumerate() |keys, ends, first: usize = 0| -> Success:
-                for offset, byte in key.enumerate() |keys|:
-                    keys[first + offset] <- byte
+                keys[first:first + key.len] <- key
                 first <- first + key.count
                 ends[place] <- first.i64()
 

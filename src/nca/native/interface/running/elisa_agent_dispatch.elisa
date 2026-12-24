@@ -184,19 +184,16 @@ module DispatchInterface:
             told: i64[5] =
                 stop: DispatchStop = get report.stop else DispatchStop{end: CaseEnd.Answered, case: -1, expert: ExpertNumber{number: -1}, step: null}
                 [report.answered, report.calls, stop.case if stop.end == CaseEnd.Stopped else -1, stop.expert.number, get stop.step else -1]
-            for place, number in told.enumerate() |numbers|:
-                numbers[place] <- number
+            numbers[0:told.len] <- told
             cost[0] <- report.cost
             Success
 
         def told_ends(came: view[CaseEnd], ends: mutable view[i64]) -> void can[Abort.Panic]:
-            for case, end in came.enumerate():
-                ends[case] <- end.i64()
+            ends[0:came.len] <- [end.i64() for end in came]
 
         def nothing_ran(refusal: Refusal, report: mutable view[i64], cost: mutable view[f64]) -> i32 can[Abort.Panic]:
             told: i64[5] = [0, 0, -1, refusal.first, refusal.second]
-            for place, number in told.enumerate() |report|:
-                report[place] <- number
+            report[0:told.len] <- told
             cost[0] <- 0.0
             refusal.status
 
@@ -276,8 +273,7 @@ module DispatchInterface:
             catch asked(dispatcher_at(experts), revision, numbers[:], DeclaredEffects{known: scoped != 0, effects: allowances[:]}, allowance(calls, funds), given[:], value_ends, made[:], came[:], host, context):
                 done:
                     told_ends(came[:], ends)
-                    for case, answer in made.enumerate():
-                        answers[case] <- answer.number
+                    answers[0:made.len] <- [answer.number for answer in made]
                     reported(done, report, cost)
                 error reason: nothing_ran(of_dispatch(reason), report, cost)
 

@@ -31,8 +31,7 @@ module PrototypeInterface:
         const Numeric: i32 = 219
 
         def write[T](numbers: view[T], output: mutable view[T]) -> void can[Abort.Panic]:
-            for place, number in numbers.enumerate() |output|:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
 
         def told(growth: PrototypeGrowth&, allowances: mutable view[i64], ends: mutable view[i64], prototypes: mutable view[f64], sizes: mutable view[i64]) -> i32 can[Abort.Panic]:
             sizes[0] <- growth.allowances.values.count.i64()

@@ -12,8 +12,7 @@ module TrustInterface:
 
         def heard(unsure: mutable UnsureInquiry&, trust: mutable TrustBook&, said: SourceWords, by_namer: bool, chances: mutable view[f64]) -> void error[TrustError] can[Memory.Allocate, Abort.Panic]:
             found: darray[f64] = try UnsureInquiries::heard(unsure, trust, said, by_namer)
-            for at, chance in found.enumerate() |chances|:
-                chances[at] <- chance
+            chances[0:found.len] <- found
 
     public:
         def open(namer: i64, believed: f64, start: f64, pull: f64, every: i64, coin: f64, seed: u64, trust: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

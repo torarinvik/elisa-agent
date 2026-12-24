@@ -59,8 +59,7 @@ module SignInterface:
 
         def write_weights(learner: SignLearner&, boards: SignBoards&, weights: mutable view[f64]) -> void error[SignError] can[Memory.Allocate, Abort.Panic]:
             found: darray[f64] = try SignLearning::weights(learner, boards, false)
-            for way, weight in found.enumerate() |weights|:
-                weights[way] <- weight
+            weights[0:found.len] <- found
 
     public:
         def open(rule: ElisaAgentSignRule&, holds: view[f64], signs: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

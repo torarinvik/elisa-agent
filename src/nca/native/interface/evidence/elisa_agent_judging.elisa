@@ -55,8 +55,7 @@ module JudgingInterface:
         def listed(found: Exchanges&, made: mutable view[i64], chances: mutable view[f64], order: mutable view[i64]) -> i64 can[Abort.Panic]:
             for place, exchange in found.made.enumerate() |made, chances|:
                 numbers: i64[4] = [exchange.incumbent, exchange.challenger, exchange.wins, exchange.losses]
-                for column in 0..<4 |made|:
-                    made[4 * place + column] <- numbers[column]
+                made[4 * place:4 * place + 4] <- numbers[0:4]
                 chances[2 * place] <- exchange.chance
                 chances[2 * place + 1] <- exchange.level
             for place, expert in found.order.enumerate() |order| -> found.made.count.i64():

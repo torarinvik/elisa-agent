@@ -79,8 +79,7 @@ module LearnerInterface:
 
         def given(output: mutable view[i64], values: view[i64]) -> i32 can[Abort.Panic]:
             requires output.len == values.len
-            for index in 0..<values.len |output|:
-                output[index] <- values[index]
+            output[0:values.len] <- values
             Success
 
         def noted(output: mutable view[i64], value: i64) -> i32 can[Abort.Panic]:
@@ -196,8 +195,7 @@ module LearnerInterface:
             saved: darray[u8] = LearnerImage::saved(at(handle))
             size[0] <- saved.count.i64()
             return Small if saved.count > image.len
-            for index, byte in saved.enumerate() |image|:
-                image[index] <- byte
+            image[0:saved.len] <- saved
             Success
 
         def resume(image: view[u8], handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

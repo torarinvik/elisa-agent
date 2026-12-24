@@ -159,8 +159,7 @@ module PartsInterface:
             counts[0] <- told.count
             counts[1] <- 1 if PartLearning::by_parts(Handles::at[PartLearner](learner)) else 0
             return Small if rows.len < told.count
-            for at, number in told.enumerate() |rows|:
-                rows[at] <- number
+            rows[0:told.len] <- told
             Success
 
         def believed(learner: uintptr, peer: i64, share: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:

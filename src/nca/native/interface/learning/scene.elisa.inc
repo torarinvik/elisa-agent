@@ -29,16 +29,13 @@ module SceneInterface:
         const Large: i32 = 88
 
         def written(found: SceneAnchors&, marks: mutable view[u8], corners: mutable view[i64]) -> i32 can[Abort.Panic]:
-            for value, mark in found.marks.enumerate() |marks|:
-                marks[value] <- 1 if mark else 0
-            for place, corner in found.corners.enumerate() |corners|:
-                corners[place] <- corner
+            marks[0:found.marks.len] <- [1 if mark else 0 for mark in found.marks]
+            corners[0:found.corners.len] <- found.corners
             Success
 
         def copied(read: view[i64], codes: mutable view[i64]) -> i32 can[Abort.Panic]:
             return Shape if read.len != codes.len
-            for probe, code in read.enumerate() |codes|:
-                codes[probe] <- code
+            codes[0:read.len] <- read
             Success
 
         def told(found: view[i64], output: mutable view[i64], size: mutable view[i64]) -> i32 can[Abort.Panic]:
