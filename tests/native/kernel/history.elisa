@@ -1,6 +1,6 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../../src/nca/native/public/run_history.elisa"
+include "../../../src/nca/native/public/runs/run_history.elisa"
 
 """
 What a program reads of its runs: the messages of an answer, of a map and of a run that stops, which experts gave them, what they

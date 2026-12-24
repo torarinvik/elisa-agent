@@ -12,8 +12,8 @@ history for as many runs as it likes. It adds what it knows, and a run takes mes
 
 The answer of one run may be given to the next. Where a run stops, what was said until then stays, and the program may cut it off.
 """
-include "./kernel.elisa"
-include "./internal/keeping.elisa"
+include "../kernel.elisa"
+include "../internal/keeping.elisa"
 
 # The place of a message among all of its history, from nought. It comes only from messages with lower numbers.
 struct MessageNumber:
