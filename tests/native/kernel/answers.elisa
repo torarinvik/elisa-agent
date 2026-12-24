@@ -38,8 +38,8 @@ def goal_answered(folder: cstr, types: view[sview], payload: view[u8], ends: vie
         try (Kernels::answer(&kernel, given[:], types[ends.len], allowed) can Global{Read,Write})
     spent[0] <- answer.calls.f64()
     spent[1] <- answer.cost
-    for place, byte in answer.bytes.enumerate() |output, spent| -> answer.bytes.count.i64():
-        output[place] <- byte
+    output[0:answer.bytes.len] <- answer.bytes
+    answer.bytes.count.i64()
 
 # The length of the answer, or below nought why there is none. `spent` receives the calls and their cost.
 def answers(folder: cstr, types: view[u8], payload: view[u8], ends: view[i64], calls: i64, funds: f64, output: mutable view[u8], spent: mutable view[f64]) -> i64 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:

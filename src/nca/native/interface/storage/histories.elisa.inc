@@ -40,8 +40,8 @@ module HistoryInterface:
             HeldHistory{memory: move memory, state: AcquisitionHistories::opened(path, channel, kind, producer, entries, Room, Room)}
 
         def given(reference: view[u8], output: mutable view[u8]) -> i32 can[Abort.Panic]:
-            for place, byte in reference.enumerate() |output| -> Success:
-                output[place] <- byte
+            output[0:reference.len] <- reference
+            Success
 
         def attempted(held: HeldHistory&, key: view[u8], decision: mutable view[u64], reference: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             catch AcquisitionHistories::attempted(&held.state, key):
@@ -62,8 +62,9 @@ module HistoryInterface:
 
         def counted(held: HeldHistory&, counts: mutable view[u64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             known: darray[darray[u8]] = RefusalIndexes::in_order(&held.state.refusals)
-            for number, place in [known.count.u64(), (sum + key.count.u64() for key in known with sum: u64 = 0), held.state.position].enumerate() |counts| -> Success:
-                counts[number] <- place
+            counts[0:3] <-
+                [known.count.u64(), (sum + key.count.u64() for key in known with sum: u64 = 0), held.state.position]
+            Success
 
         def listed(held: HeldHistory&, keys: mutable view[u8], ends: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             known: darray[darray[u8]] = RefusalIndexes::in_order(&held.state.refusals)

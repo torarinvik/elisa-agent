@@ -148,8 +148,7 @@ module PartsInterface:
                 taken:
                     counts[0] <- 1 if taken else 0
                     counts[1] <- Handles::at[PartLearner](learner).wrong.count.i64()
-                    for at, case in Handles::at[PartLearner](learner).wrong.enumerate() |wrong|:
-                        wrong[at] <- case
+                    wrong[0:Handles::at[PartLearner](learner).wrong.count] <- Handles::at[PartLearner](learner).wrong
                     Success
                 error reason: status(reason)
 

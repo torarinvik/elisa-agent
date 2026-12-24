@@ -128,8 +128,9 @@ module StoreRoots:
                 words: u64[7] = [Magic, root.store, root.generation, root.transaction, root.offset, root.length, root.checksum]
                 for index, word in words.enumerate() |bytes: mutable u8[64] = []| -> bytes:
                     bytes[index * 8:(index + 1) * 8] <- [word_byte(word, shift.usize()) for shift in 0..<8]
-            for shift in 0..<8 |record, digest: u64 = checksum(record[0:56])| -> record:
-                record[56 + shift] <- word_byte(digest, shift.usize())
+            digest: u64 = checksum(record[0:56])
+            record[56:64] <- [word_byte(digest, shift.usize()) for shift in 0..<8]
+            record
 
         # Only a torn or absent slot may be skipped. An intact newer descriptor
         # pointing outside the file is evidence of lost data, not an older commit.

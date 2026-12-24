@@ -93,6 +93,9 @@ error ManifestError:
 # Bytes of the type grammar: `name`, `?variable` and `name[term,...]` with no spaces.
 module TypeBytes:
     public:
+        # How many brackets of a type may be open at once. A manifest may come from anyone, and reading, comparing and
+        # writing a type take some stack for each: this many fit many times over in the 512 KiB that a thread may have.
+        const Deepest: i64 = 256
         const Question: u8 = 63
         const Open: u8 = 91
         const Close: u8 = 93
@@ -161,7 +164,7 @@ module Manifests:
                 manifest.costs.calls.count != manifest.contract.slots.count
                 (get manifest.costs.expected else manifest.costs.calls).count != manifest.contract.slots.count
 
-        # Whether `text` is a type identifier in canonical form.
+        # Whether `text` is a type identifier in canonical form, nested no deeper than a type may be.
         def canonical_type(text: sview) -> bool can[Abort.Panic]:
             scan: TypeScan = (scanned(cursor, byte) for byte in text with cursor: TypeScan = TypeScan{state: ScanState.Term, depth: 0})
             scan.depth == 0 and (scan.state == ScanState.Variable or scan.state == ScanState.Name or scan.state == ScanState.Closed)
@@ -354,7 +357,7 @@ module Manifests:
                 ScanState.Name:
                     if TypeBytes::continues_name(byte):
                         TypeScan{state: ScanState.Name, depth: cursor.depth}
-                    elif byte == TypeBytes::Open:
+                    elif byte == TypeBytes::Open and cursor.depth < TypeBytes::Deepest:
                         TypeScan{state: ScanState.Term, depth: cursor.depth + 1}
                     else:
                         separated(cursor, byte)

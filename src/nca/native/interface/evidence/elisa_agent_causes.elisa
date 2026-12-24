@@ -65,15 +65,15 @@ module CausesInterface:
 
         def given(numbers: view[f64], output: mutable view[f64]) -> i32 can[Abort.Panic]:
             return Shape if numbers.len != output.len
-            for place, number in numbers.enumerate() |output| -> Success:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
+            Success
 
         # The records without their count, which comes first.
         def listed(records: view[i64], graphs: mutable view[i64], size: mutable view[i64]) -> i32 can[Abort.Panic]:
             size[0] <- records.len.i64() - 1
             return Small if graphs.len + 1 < records.len
-            for place, number in records[1:].enumerate() |graphs| -> Success:
-                graphs[place] <- number
+            graphs[0:records.len - 1] <- records[1:]
+            Success
 
     public:
         def infer(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], questions: view[i64], most_cases: i64, chances: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:

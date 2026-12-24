@@ -225,8 +225,8 @@ module RegionInterface:
             sizes[1] <- Handles::at[HeldOffers](offers).boundaries.count.i64()
             return Small if routers.len.i64() < sizes[0] or boundaries.len.i64() < sizes[1]
             write(Handles::at[HeldOffers](offers).routers[:], routers)
-            for place, boundary in Handles::at[HeldOffers](offers).boundaries.enumerate() |boundaries| -> Success:
-                boundaries[place] <- boundary
+            boundaries[0:sizes[1].usize()] <- Handles::at[HeldOffers](offers).boundaries
+            Success
 
         def offers(offers: uintptr, pairs: mutable view[i64], ends: mutable view[i64], seeds: mutable view[i64], sizes: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if offers == 0 or sizes.len != 3

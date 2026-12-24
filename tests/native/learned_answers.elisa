@@ -388,8 +388,7 @@ module Answers:
             for case, answer in made.enumerate() |answers, lengths, first: usize = 0, answered: i64 = 0| -> answered:
                 continue if ends[case] != CaseEnd.Answered
                 lengths[case] <- state.values[answer.number].numbers.count.i64()
-                for place, said in state.values[answer.number].numbers.enumerate() |answers|:
-                    answers[first + place] <- said
+                answers[first:first + state.values[answer.number].numbers.count] <- state.values[answer.number].numbers
                 first <- first + state.values[answer.number].numbers.count
                 answered <- answered + 1
 

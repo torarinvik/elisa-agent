@@ -162,8 +162,8 @@ module HostRegulation:
             return Shape if budget < 0
             shares: darray[i64] = PlasticityTables::allocated(&readiness.state, budget)
             return Shape if granted.len < shares.count
-            for place in 0..<granted.len |granted| -> 0:
-                granted[place] <- shares[place] if place < shares.count else -1
+            granted[:] <- [(shares[place] if place < shares.count else -1) for place in 0..<granted.len]
+            0
 
         def surprises(latest: u64, levels: view[f64], surprises: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if surprises.len != 1 or levels.len != 4 or latest == 0

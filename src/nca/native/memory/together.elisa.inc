@@ -62,8 +62,7 @@ module Together:
         def shortened(table: mutable TogetherTable&, row: i64, limit: i64) -> usize can[Memory.Allocate, Memory.Release, Abort.Panic]:
             region scratch(4096):
                 best: darray[PartnerCount] = leading(table.partners[row][:], limit)
-                for place, partner in best.enumerate() |table|:
-                    table.partners[row][place] <- partner
+                table.partners[row][0:best.len] <- best
                 return best.count
 
     public:

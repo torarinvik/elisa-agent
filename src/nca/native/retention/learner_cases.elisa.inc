@@ -167,7 +167,7 @@ module LearnerCases:
             chosen: Chosen = try taken(learner, cases, needed, forced)
             for route in 0..<lost.len |lost|:
                 lost[route] <- (count + 1 for place in 0..<chosen.evidence.count if chosen.evidence[place] and learner.evidence.owners[place] == route.i64() with count: i64 = 0)
-            learner.routes.lost[0:lost.len] += [value for value in lost]
+            learner.routes.lost[0:lost.len] += lost[:]
             without(&learner.experience, chosen.experience[:])
             without(&learner.evidence, chosen.evidence[:])
             flagged(&learner.known, chosen.evidence[:])

@@ -235,8 +235,8 @@ module AskerImages:
 
     public:
         def saved(asker: Asker&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            learned: darray[u8] =
-                record: darray[u8] = AskingBytes::with_record(LearnerBytes::with_number(with_rule(asker.rule), LearnerBytes::flag(asker.learns)), &asker.book)
+            learned: mutable darray[u8] =
+                record: mutable darray[u8] = AskingBytes::with_record(LearnerBytes::with_number(with_rule(asker.rule), LearnerBytes::flag(asker.learns)), &asker.book)
                 AskingBytes::with_sureness(AskingBytes::with_uses(record, &asker.uses), &asker.sure)
             LearnerBytes::sealed(AskingBytes::with_promise(AskingBytes::with_trust(learned, &asker.trust), &asker.promise))
 

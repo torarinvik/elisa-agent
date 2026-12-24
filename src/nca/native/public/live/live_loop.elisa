@@ -79,8 +79,8 @@ module AgentLoops:
             lengths: mutable darray[i64] = [0 for _ in answers]
             loop.held <- |lengths, bytes|
                 try Live::stepped(loop.held, sizes, entries, lengths[:], bytes) can Global{Read,Write}
-            for place, length in lengths.enumerate() |answers| -> loop:
-                answers[place] <- answer_of(length)
+            answers[0:lengths.len] <- [answer_of(length) for length in lengths]
+            loop
 
         # Take steps until `turns` are taken or the host stops.
         def run(loop: mutable AgentLoop, turns: u64, sizes: mutable view[i64], entries: mutable view[u8], answers: mutable view[RouteAnswer], bytes: mutable view[u8]) -> AgentLoop error[LoopError] can[LoopTurns, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

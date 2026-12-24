@@ -33,6 +33,8 @@ struct ClosureTable:
     fired: mutable darray[i64]
     # For a closure and a type of it, how many rules in a row it takes at least; 0 for what is given.
     levels: mutable NumberMap
+    # How many closures are being computed within each other.
+    nested: mutable usize
 
 # What follows from a selection of rules alone, computed when first asked.
 struct SelectionTable:
@@ -58,6 +60,9 @@ module Closures:
 
         # Beyond this many ways to bind the inputs of a rule whose output is a bare variable, its closure counts as total.
         const MostBindings: usize = 1024
+        # A slot asks for the closure of its inputs, and that rule may ask again from there. The closure this deep inside
+        # others counts as total, so that a rule whose slot takes larger and larger types comes to an end.
+        const MostNested: usize = 32
         const PairWidth: i64 = 4294967296
 
         # A closure while it grows. The types from `next` on have not been handed to the rules that take them.
@@ -163,7 +168,7 @@ module Closures:
         def slot_opened(rules: RuleTable&, tables: mutable SearchTables&, growth: Growth&, chosen: RuleSelection, slot: i64, binding: view[i64], found: mutable darray[i64]&) -> bool can[Memory.Allocate, Abort.Panic]:
             inner: i64 = |tables|
                 inputs: darray[i64] = [TypeTerms::substituted(&tables.types, term, binding) for term in Rows::row(&rules.slots.inputs, slot)]
-                return false if any term in inputs where not TypeTerms::ground(&tables.types, term)
+                return false if any term in inputs where not TypeTerms::ground(&tables.types, term) or TypeTerms::too_deep(&tables.types, term)
                 return true if all term in inputs where within(tables, growth.number, term)
                 reached(rules, tables, chosen, WordTables::intern(&tables.lists, inputs[:]))
             found.extend(members(tables, inner))
@@ -187,7 +192,7 @@ module Closures:
             seeded(rules, tables, growth, chosen, list)
             grows(rules, tables, growth, chosen)
             tables.closures.facts[growth.number] <- |tables, growth|
-                standing: ClosureStanding = ClosureStanding.Total if opens(rules, tables, growth, chosen) else ClosureStanding.Bounded
+                standing: ClosureStanding = ClosureStanding.Total if (tables.closures.nested > MostNested and has_open(rules, chosen)) or opens(rules, tables, growth, chosen) else ClosureStanding.Bounded
                 ClosureFacts{standing: standing, first: tables.closures.members.count.i64(), stop: (tables.closures.members.count + growth.members.count).i64(), fired: tables.closures.fired.count.i64(), fired_stop: (tables.closures.fired.count + growth.fired.count).i64()}
             tables.closures.members.extend(growth.members[:])
             tables.closures.fired.extend(ascending(growth.fired[:])[:])
@@ -216,7 +221,7 @@ module Closures:
 
     public:
         def empty() -> SearchTables can[Memory.Allocate, Abort.Panic]:
-            SearchTables{types: TypeTerms::empty(), lists: WordTables::empty(), selections: SelectionTable{keys: WordTables::empty(), covered: NumberMaps::empty(), source_rows: NumberMaps::empty(), sources: Rows::empty()}, closures: ClosureTable{keys: WordTables::empty(), facts: [], members: [], fired: [], levels: NumberMaps::empty()}, bindings: Unification::empty()}
+            SearchTables{types: TypeTerms::empty(), lists: WordTables::empty(), selections: SelectionTable{keys: WordTables::empty(), covered: NumberMaps::empty(), source_rows: NumberMaps::empty(), sources: Rows::empty()}, closures: ClosureTable{keys: WordTables::empty(), facts: [], members: [], fired: [], levels: NumberMaps::empty(), nested: 0}, bindings: Unification::empty()}
 
         # `excluded` rules past the limit make no difference, so they do not count.
         def selected(tables: mutable SearchTables&, limit: i64, apart: i64, excluded: view[i64]) -> RuleSelection can[Memory.Allocate, Abort.Panic]:
@@ -254,7 +259,7 @@ module Closures:
         def meets_output(rules: RuleTable&, tables: mutable SearchTables&, rule: i64, pattern: Pattern) -> bool can[Memory.Allocate, Abort.Panic]:
             mark: BindingMark = Unification::marked(&tables.bindings)
             own: Pattern = Pattern{term: rules.outputs[rule], base: Unification::fresh(&tables.bindings, Rows::size(&rules.variables, rule))}
-            Unification::undone(&tables.bindings, mark, Unification::unified(&tables.types, &tables.bindings, pattern, own))
+            Unification::undone(&tables.bindings, mark, Unification::unifiable(&tables.types, &tables.bindings, pattern, own))
 
         # The number of the closure of a list of types.
         def reached(rules: RuleTable&, tables: mutable SearchTables&, chosen: RuleSelection, list: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
@@ -267,9 +272,11 @@ module Closures:
                 tables.closures.facts.push(ClosureFacts{standing: ClosureStanding.Unfinished, first: 0, stop: 0, fired: 0, fired_stop: 0})
                 number: i64 = tables.closures.facts.count.i64() - 1
                 # Its lists would otherwise stay in the tables' memory.
+                tables.closures.nested <- tables.closures.nested + 1
                 region growing:
                     growth: mutable Growth = Growth{number: number, members: [], fired: [], next: 0, met: NumberMaps::empty()}
                     _ = completed(rules, tables, &growth, chosen, list)
+                tables.closures.nested <- tables.closures.nested - 1
                 number
 
         def is_total(tables: SearchTables&, closure: i64) -> bool can[Abort.Panic]:

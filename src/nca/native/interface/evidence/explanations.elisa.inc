@@ -44,8 +44,8 @@ module ExplanationsInterface:
 
         def told(held: HostExplanations&, weights: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if weights.len != held.state.logs.count
-            for place, weight in ExplanationBooks::weights(&held.state).enumerate() |weights| -> 0:
-                weights[place] <- weight
+            weights[:] <- ExplanationBooks::weights(&held.state)
+            0
 
         def spread_out(held: mutable HostExplanations&) -> i32 can[Memory.Allocate, Abort.Panic]:
             ExplanationBooks::spread(&held.state)

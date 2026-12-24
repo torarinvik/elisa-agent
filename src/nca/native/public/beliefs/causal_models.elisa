@@ -157,7 +157,7 @@ Causal models as bytes.
 module CausalModelImages:
     public:
         def saved(model: CausalModel&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            shape: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_number([], Format), model.domains[:]), model.parents[:]), model.parent_ends[:])
+            shape: mutable darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_number([], Format), model.domains[:]), model.parents[:]), model.parent_ends[:])
             LearnerBytes::sealed(LearnerBytes::with_numbers(LearnerBytes::with_numbers(KeptNumbers::written(shape, model.noise[:]), model.noise_ends[:]), model.made[:]))
 
         def opened(image: view[u8]) -> CausalModel error[CausalError] can[Memory.Allocate, Abort.Panic]:

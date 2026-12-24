@@ -21,7 +21,7 @@ module Elements:
 
         # The elements of the sequence types among `list` and among the outputs of the chosen rules, each once.
         def direct(rules: RuleTable&, tables: SearchTables&, chosen: RuleSelection, list: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            given: darray[i64] =
+            given: mutable darray[i64] =
                 for term in WordTables::entry(&tables.lists, list) |found: darray[i64] = []| -> found:
                     found <- with_new(found, tables.types.elements[term])
             for rule in rules.index.sequences |found: darray[i64] = given| -> found:
@@ -108,7 +108,7 @@ module Elements:
             return true if TypeTerms::is_variable(&tables.types, goal.term) or TypeTerms::constructor(&tables.types, goal.term) == TypeTerms::Sequence
             closure: i64 = Closures::reached(rules, tables, chosen, list)
             return true if Closures::is_total(tables, closure)
-            term: i64 = Unification::closed(&tables.types, &tables.bindings, goal)
+            term: i64 = try Unification::closed(&tables.types, &tables.bindings, goal) else return true
             if term >= 0:
                 Closures::within(tables, closure, term) or Closures::covers(rules, tables, chosen, term)
             else:

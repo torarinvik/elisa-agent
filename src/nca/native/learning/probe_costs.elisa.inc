@@ -90,9 +90,9 @@ module ProbeCosts:
 
     # Records the set whose classes are `classes` (`count` of them), then each set it grows into.
     def visit(judged: Judgements&, view_probes: view[i64], classes: darray[i64], count: usize, start: usize, remaining: i64, price: f64, best: mutable darray[f64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
-        recorded: darray[f64] = with_each_probe(judged, classes[0..<classes.count], count, price, best)
+        recorded: mutable darray[f64] = with_each_probe(judged, classes[0..<classes.count], count, price, best)
         return recorded if remaining <= 0
-        for next in start..<view_probes.len |recorded: mutable darray[f64] = recorded| -> recorded:
+        for next in start..<view_probes.len |recorded| -> recorded:
             recorded <-
                 refined, refined_count = refine(judged, classes[0..<classes.count], count, view_probes[next].usize())
                 visit(judged, view_probes, refined, refined_count, next + 1, remaining - 1, price, recorded)

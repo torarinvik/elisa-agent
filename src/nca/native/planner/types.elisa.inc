@@ -6,17 +6,20 @@ A type is written as a constructor's name, which may take arguments in brackets,
 `pair[a,seq[b]]`, or as a variable, `?a`. A term's words are its constructor's number and then
 its arguments' term numbers. Within one contract the variables are numbered in the order of
 their names, and variable k is the term with the one word -1 - k.
+
+A text nests at most `TypeBytes::Deepest` deep. What a search makes of such types can be deeper, so it
+asks `too_deep` before it goes on from one, and every walk over a term stays short.
 """
 include "../abi/manifest.elisa"
 include "../planning_parts/word_table.elisa.inc"
 include "./rows.elisa.inc"
 
 error PlannerError:
-    # Text that is no type or no contract.
+    # Text that is no type or no contract, or a type that nests deeper than any may.
     Malformed
     # A request asks from or for a type with a variable.
     Open
-    # The search took more steps, or nested deeper, than it may.
+    # The search took more steps, or nested itself or a type deeper, than it may.
     Exceeded
     # No expert has this number, or an input is out of range.
     Unknown
@@ -33,10 +36,11 @@ struct TypeTable:
     terms: mutable WordTable
     roots: mutable WordTable
     # For each term: one more than its greatest variable or 0, its element where it is a
-    # sequence or -1, and its root or -1 for a variable.
+    # sequence or -1, its root or -1 for a variable, and how deep its brackets nest.
     spans: mutable darray[i64]
     elements: mutable darray[i64]
     root_of: mutable darray[i64]
+    depths: mutable darray[i64]
 
 module TypeTerms:
     public:
@@ -50,13 +54,17 @@ module TypeTerms:
 
         def empty() -> TypeTable can[Memory.Allocate, Abort.Panic]:
             root: darray[i64] = [Sequence, 1]
-            TypeTable{names: starting(widened("seq")[:]), terms: WordTables::empty(), roots: starting(root[:]), spans: [], elements: [], root_of: []}
+            TypeTable{names: starting(widened("seq")[:]), terms: WordTables::empty(), roots: starting(root[:]), spans: [], elements: [], root_of: [], depths: []}
 
         def ground(types: TypeTable&, term: i64) -> bool can[Abort.Panic]:
             types.spans[term] == 0
 
         def is_variable(types: TypeTable&, term: i64) -> bool can[Abort.Panic]:
             types.root_of[term] < 0
+
+        # Whether a term nests deeper than a text may spell.
+        def too_deep(types: TypeTable&, term: i64) -> bool can[Abort.Panic]:
+            types.depths[term] > TypeBytes::Deepest
 
         # Whether a term, no variable, is the type of a sequence.
         def is_sequence(types: TypeTable&, term: i64) -> bool can[Abort.Panic]:
@@ -84,6 +92,7 @@ module TypeTerms:
                 types.elements.push(words[1] if words.len == 2 and words[0] == Sequence else -1)
                 types.root_of.push(root(types, words))
                 types.spans.push(-words[0] if words[0] < 0 else (types.spans[part] if types.spans[part] > widest else widest for part in words[1:] with widest: i64 = 0))
+                types.depths.push((max(deepest, types.depths[part] + 1) for part in words[1:] with deepest: i64 = 0))
                 WordTables::append(&types.terms, words)
                 types.spans.count.i64() - 1
 
@@ -133,21 +142,7 @@ module TypeTerms:
 
         # The type in canonical form that starts at `start`. `variables` names the variables it may use.
         def read(types: mutable TypeTable&, text: view[u8], start: usize, variables: view[i64]) -> ReadTerm error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            raise PlannerError.Malformed if start >= text.len
-            if text[start] == TypeBytes::Question:
-                stop: usize = name_end(text, start + 1)
-                raise PlannerError.Malformed if stop == start + 1
-                place: i64 = |types|
-                    name: i64 = WordTables::find(&types.names, widened(text[start + 1:stop])[:])
-                    (index.i64() if known == name else found for index, known in variables.enumerate() with found: i64 = -1)
-                raise PlannerError.Open if place < 0
-                ReadTerm{term: variable(types, place), next: stop}
-            else:
-                words, next = |types|
-                    stop: usize = name_end(text, start)
-                    raise PlannerError.Malformed if stop == start
-                    try arguments(types, text, stop, variables, [WordTables::intern(&types.names, widened(text[start:stop])[:])])
-                ReadTerm{term: intern(types, words[:]), next: next}
+            try read_inside(types, text, start, variables, TypeBytes::Deepest)
 
         # Types without variables in the order of their names.
         def by_name(types: TypeTable&, terms: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
@@ -225,13 +220,32 @@ module TypeTerms:
             key: i64[2] = [words[0], words.len.i64() - 1]
             WordTables::intern(&types.roots, key[:])
 
+        # The same where `left` more brackets may be open.
+        def read_inside(types: mutable TypeTable&, text: view[u8], start: usize, variables: view[i64], left: i64) -> ReadTerm error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            raise PlannerError.Malformed if start >= text.len
+            if text[start] == TypeBytes::Question:
+                stop: usize = name_end(text, start + 1)
+                raise PlannerError.Malformed if stop == start + 1
+                place: i64 = |types|
+                    name: i64 = WordTables::find(&types.names, widened(text[start + 1:stop])[:])
+                    (index.i64() if known == name else found for index, known in variables.enumerate() with found: i64 = -1)
+                raise PlannerError.Open if place < 0
+                ReadTerm{term: variable(types, place), next: stop}
+            else:
+                words, next = |types|
+                    stop: usize = name_end(text, start)
+                    raise PlannerError.Malformed if stop == start
+                    try arguments(types, text, stop, variables, left, [WordTables::intern(&types.names, widened(text[start:stop])[:])])
+                ReadTerm{term: intern(types, words[:]), next: next}
+
         # `words` with the arguments that follow a constructor's name at `start`, and where they end.
-        def arguments(types: mutable TypeTable&, text: view[u8], start: usize, variables: view[i64], words: mutable darray[i64]) -> (words: darray[i64], next: usize) error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        def arguments(types: mutable TypeTable&, text: view[u8], start: usize, variables: view[i64], left: i64, words: mutable darray[i64]) -> (words: darray[i64], next: usize) error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             return (words, start) if start >= text.len or text[start] != TypeBytes::Open
+            raise PlannerError.Malformed if left == 0
             while text[next] != TypeBytes::Close |types, words, next: usize = start| -> (words, next + 1):
                 raise PlannerError.Malformed if next > start and text[next] != TypeBytes::Comma
                 next <- |types, words|
-                    part: ReadTerm = try read(types, text, next + 1, variables)
+                    part: ReadTerm = try read_inside(types, text, next + 1, variables, left - 1)
                     words.push(part.term)
                     part.next
                 raise PlannerError.Malformed if next >= text.len

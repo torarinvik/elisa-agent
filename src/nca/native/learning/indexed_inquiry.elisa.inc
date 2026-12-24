@@ -65,8 +65,8 @@ module IndexedInquiries:
 
         # Write the probes looked at, and give how many there are.
         def looked_at(state: InquiryState&, probes: mutable view[i64]) -> usize can[Abort.Panic]:
-            for place, probe in state.view.enumerate() |probes| -> state.view.count:
-                probes[place] <- probe
+            probes[0:state.view.len] <- state.view
+            state.view.count
 
         # Whether there is room for as many probes as may be looked at.
         def room_for(state: InquiryState&, room: usize) -> bool:

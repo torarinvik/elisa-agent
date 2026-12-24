@@ -109,18 +109,17 @@ extend Native:
             cases.count
 
         # Opens the libraries of an expert and of all that it calls. `works` says that the caller does composites' own work.
-        def open_steps(dispatcher: ExpertDispatcher&, expert: ExpertNumber, works: bool, steps: darray[BoundStep?]) -> darray[BoundStep?] error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
+        def open_steps(dispatcher: ExpertDispatcher&, expert: ExpertNumber, works: bool, steps: mutable darray[BoundStep?]) -> darray[BoundStep?] error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
             entry: InstalledExpert = dispatcher.catalog.experts[expert.number]
             return steps if entry.steps == 0 and steps[expert.number] != null
             if entry.steps == 0:
-                opened: mutable darray[BoundStep?] = steps
-                opened[expert.number] <- (try library_step(&dispatcher.ports, expert) can Global{Read,Write})
-                opened
+                steps[expert.number] <- (try library_step(&dispatcher.ports, expert) can Global{Read,Write})
+                steps
             else:
-                for step in dispatcher.catalog.steps[entry.first_step:entry.first_step + entry.steps] |opened: darray[BoundStep?] = steps| -> opened:
+                for step in dispatcher.catalog.steps[entry.first_step:entry.first_step + entry.steps] |steps| -> steps:
                     raise PortError.Unhosted(expert) if not works and (step.kind == StepKind.Own or step.kind == StepKind.Branch)
                     if step.kind == StepKind.Call:
-                        opened <- (try open_steps(dispatcher, ExpertNumber{number: step.number}, works, opened) can Global{Read,Write})
+                        steps <- (try open_steps(dispatcher, ExpertNumber{number: step.number}, works, steps) can Global{Read,Write})
 
         def library_step(ports: PortTable&, expert: ExpertNumber) -> BoundStep error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
             path: cstr = (&ports.paths[ports.path_starts[expert.number]]).cast[cstr] can Unsafe.PointerCast

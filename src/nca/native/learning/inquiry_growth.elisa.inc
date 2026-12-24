@@ -133,8 +133,8 @@ module InquiryGrowth:
         def offers(state: InquiryState&, offered: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             requires offered.len == state.settings.probes
             if state.settings.probes == 0 or InquiryParts::judgements(state) == 0:
-                for probe in 0..<offered.len |offered| -> 0.0:
-                    offered[probe] <- 0.0
+                offered[:] <- [0.0 for _ in offered]
+                0.0
             else:
                 table: InquiryTable = InquiryParts::table(state, InquiryParts::codes(state), InquiryParts::kinds(state))
                 ProbeCosts::costs(InquiryParts::judged(table), state.view[:], max(state.settings.largest, 1).i64(), state.settings.price, offered)

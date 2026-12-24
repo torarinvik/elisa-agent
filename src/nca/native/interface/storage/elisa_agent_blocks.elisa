@@ -57,23 +57,23 @@ module HostShelves:
             output[0] <- asked.number
             output[1] <- 1 if asked.held else 0
             output[2] <- let_go.len.i64()
-            for place, number in let_go.enumerate() |gone| -> 0:
-                gone[place] <- number
+            gone[0:let_go.len] <- let_go
+            0
 
         def listed(found: darray[i64], numbers: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic]:
             return Shape if count.len != 1
             count[0] <- found.count.i64()
             return Small if numbers.len < found.count
-            for place, number in found.enumerate() |numbers| -> 0:
-                numbers[place] <- number
+            numbers[0:found.len] <- found
+            0
 
     public:
         def copied(text: view[u8], output: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic]:
             return Shape if size.len != 1
             size[0] <- text.len.u64()
             return Small if output.len < text.len
-            for place, byte in text.enumerate() |output| -> 0:
-                output[place] <- byte
+            output[0:text.len] <- text
+            0
 
         def opened(folder: cstr, room: i64, library: u32, blocks: mutable view[uintptr]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
             return Shape if room < 1 or blocks.len != 1 or library > 1
@@ -214,8 +214,8 @@ module HostKeyFiles:
             catch KeyFiles::nearest(&keys.state, query, places.len):
                 found:
                     count[0] <- found.count.i64()
-                    for index, place in found.enumerate() |places| -> 0:
-                        places[index] <- place.i64()
+                    places[0:found.len] <- [place.i64() for place in found]
+                    0
                 error reason:
                     status(reason)
 

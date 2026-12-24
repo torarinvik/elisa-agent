@@ -38,8 +38,7 @@ def rank_learners(cases: i64, scores: mutable view[i64], caller: py::Object) -> 
     requires cases >= 0
     standings: mutable LearnerStandings = LearnerPortfolios::unranked()
     defer block:
-        for learner, score in standings.scores.enumerate() |scores|:
-            scores[learner] <- (known.i64() if score is known else -1)
+        scores[0:standings.scores.len] <- [(known.i64() if score is known else -1) for score in standings.scores]
     can OfferedLearners with AskedLearners(caller):
         try LearnerPortfolios::rank(&standings, LearnerOffer{learners: scores.len, cases: cases.usize()})
     [learner.i64() for learner in standings.order]

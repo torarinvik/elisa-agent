@@ -82,13 +82,13 @@ def accounting(askers: darray[NestedRequests::Asker]&) -> bool can[RequestStorag
                 return false if immediate(candidates, limits(1, 1), 0) != 1000
             _ =
                 invalid =
-                    prior = NestedRequests::Ledger{spent: -1, exchanges: []}
+                    prior: mutable NestedRequests::Ledger = NestedRequests::Ledger{spent: -1, exchanges: []}
                     NestedRequests::served(askers, limits(0, 1), signature(2), ports(0), [], prior)
                 return false if invalid.reply.answered or invalid.ledger.spent != -1
             _ =
                 exhausted =
-                    exact =
-                        prior = NestedRequests::Ledger{spent: 9223372036854775806, exchanges: []}
+                    exact: mutable NestedRequests::Served =
+                        prior: mutable NestedRequests::Ledger = NestedRequests::Ledger{spent: 9223372036854775806, exchanges: []}
                         NestedRequests::served(askers, limits(9223372036854775807, 1), signature(2), ports(0), [], prior)
                     return false if not exact.reply.answered or exact.ledger.spent != 9223372036854775807
                     NestedRequests::served(askers, limits(9223372036854775807, 1), signature(2), ports(0), [], exact.ledger)
@@ -126,12 +126,25 @@ def continued(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]
     can RequestStorage:
         can Outside with Nobody():
             combined: NestedRequests::Served =
-                first: NestedRequests::Served = NestedRequests::served(askers, limits(3, 3), signature(2), ports(2), [], NestedRequests::unused())
+                first: mutable NestedRequests::Served = NestedRequests::served(askers, limits(3, 3), signature(2), ports(2), [], NestedRequests::unused())
                 NestedRequests::served(askers, limits(36, 33), signature(2), ports(32), [], first.ledger)
             return false if not combined.reply.answered or combined.ledger.spent != 36 or combined.ledger.exchanges.count != 34
             return false if not repeats(NestedRequests::replayed_result(askers, combined, ports(32)), combined.reply)
             return false if not separate(askers, combined.ledger.exchanges[:])
             return all index in 0..<34 where ordered(combined.ledger.exchanges[index], (index if index < 2 else index - 2).i64(), (2 if index < 2 else 32))
+
+# Two inquiries go on from the same one, each with a copy of its history, and keep their own.
+def branched(askers: darray[NestedRequests::Asker]) -> bool can[RequestStorage]:
+    can RequestStorage:
+        can Outside with Nobody():
+            begun: NestedRequests::Ledger = NestedRequests::served(askers, limits(6, 6), signature(2), ports(5), [], NestedRequests::unused()).ledger
+            shorter: NestedRequests::Ledger = NestedRequests::served(askers, limits(9, 6), signature(2), ports(2), [], NestedRequests::Ledger{spent: begun.spent, exchanges: begun.exchanges.clone()}).ledger
+            longer: NestedRequests::Ledger = NestedRequests::served(askers, limits(10, 6), signature(2), ports(3), [], NestedRequests::Ledger{spent: begun.spent, exchanges: begun.exchanges.clone()}).ledger
+            return begun.exchanges.count == 5 and goes_on(shorter.exchanges[:], 2) and goes_on(longer.exchanges[:], 3)
+
+# Whether the history of five questions is followed by that of so many MORE.
+def goes_on(rows: view[NestedRequests::Exchange], more: i64) -> bool can[Abort.Panic]:
+    rows.len.i64() == 5 + more and all index in 0..<rows.len where ordered(rows[index], (index if index < 5 else index - 5).i64(), (5 if index < 5 else more))
 
 # Both roots use the same depth and registration. Their ledger slices must
 # replay independently, even when the catalog also has an identical expert.
@@ -325,6 +338,7 @@ def served_rightly(askers: darray[NestedRequests::Asker], pair_handle: void&) ->
         return 19 if not accounting(askers)
         return 20 if not checks_ports(askers[0].library)
         return 15 if not continued(askers)
+        return 17 if not branched(askers)
         return 13 if immediate(askers, limits(129, 129), 128) != 1280129128
         for _ in 0..<1000:
             return 11 if immediate(askers, limits(100, 100), 5) != 50006005

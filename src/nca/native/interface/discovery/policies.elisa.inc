@@ -80,8 +80,8 @@ module PolicyInterface:
             held: darray[Audit] = audits_of(audits)
             catch Certifying::ordered(held[:], level):
                 places:
-                    for at, place in places.enumerate() |order| -> Success:
-                        order[at] <- place
+                    order[0:places.len] <- places
+                    Success
                 error _: Malformed
 
 export fn elisa_agent_stopping_open(way: ElisaAgentStoppingWay&, states: view[ElisaAgentRefiningState], ends: view[i64], answered: view[f64], costs: view[f64], rule: mutable view[uintptr]) -> i32 = PolicyInterface::open
