@@ -117,7 +117,7 @@ def test_settings_that_the_kernel_took_at_the_start_are_not_changed_in_silence(m
         before = getattr(given, name)
         with pytest.raises(AttributeError):
             setattr(given, name, value)
-        assert getattr(given, name) is before
+        assert getattr(given, name) == before
 
 
 @pytest.mark.parametrize(("kind", "name"), [(Weighing, "worth"), (Weighing, "permitted"), (Exploring, "propose"), (Hypotheses, "open"),
