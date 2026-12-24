@@ -21,8 +21,7 @@ def teach(clean: i64, episodes: i64, takeovers: i64, states: i64, helpers: i64, 
         row: i64[6] =
             told: TeachingCounts = try taught_by(&teaching, TeachingRule{clean: clean, episodes: episodes, takeovers: takeovers, states: states, helpers: helpers, unjudged: unjudged, answering: answering, delayed: delayed, judging: judging}, function)
             [told.run, told.takeovers, told.demonstrated, teaching.table.questions, told.episodes, told.mistakes]
-        for place, count in row.enumerate() |counts|:
-            counts[place] <- count
+        counts[0:row.len] <- row
     Machines::finished(&teaching.machine)
 
 def practised_by(teaching: mutable Teaching&, rule: TeachingRule, moves: view[i64], answers: view[i64], function: fn(i64, i64, view[i64]) -> i64) -> TeachingCounts error[TeachingError] can[Memory.Allocate, Abort.Panic]:
@@ -37,8 +36,7 @@ def practise(moves: view[i64], answers: view[i64], clean: i64, episodes: i64, he
         row: i64[6] =
             told: TeachingCounts = try practised_by(&teaching, TeachingRule{clean: clean, episodes: episodes, takeovers: 1, states: 1, helpers: helpers, unjudged: 0, answering: false, delayed: false, judging: false}, moves, answers, function)
             [told.run, told.takeovers, told.demonstrated, 0, told.episodes, told.mistakes]
-        for place, count in row.enumerate() |counts|:
-            counts[place] <- count
+        counts[0:row.len] <- row
 
 # The machine's moves, three numbers each: a state, an observation and the state it leads to.
 def taught_moves(machine: FinishedMachine&) -> darray[i64] can[Memory.Allocate]:
@@ -119,8 +117,7 @@ def teach_amended(machines: mutable AmendedMachines&, machine: i64, clean: i64, 
     _ = |machines, counts|
         teaching: mutable Teaching = Lessons::opened()
         told: TeachingCounts = try taught_with_parts(machines, &teaching, machine, AmendingRule{clean: clean, episodes: episodes, takeovers: takeovers}, caller, function) can Unsafe.PointerCast
-        for place, count in [told.run, told.takeovers, told.demonstrated, told.episodes].enumerate() |counts|:
-            counts[place] <- count
+        counts[0:4] <- [told.run, told.takeovers, told.demonstrated, told.episodes]
     machines.learner
 
 def amended_moves(machines: AmendedMachines&, machine: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

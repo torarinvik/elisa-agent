@@ -20,8 +20,8 @@ module Subsets:
     private:
         # Writes numbers that follow on each other from a place on.
         def counted_on(chosen: mutable darray[i64]&, start: usize, first: i64) -> bool can[Abort.Panic]:
-            for at in start..<chosen.count |chosen| -> true:
-                chosen[at] <- first + (at - start).i64()
+            chosen[start:chosen.count] <- [first + place.i64() for place in 0..<chosen.count - start]
+            true
 
         # Steps to the next choice of as many of `count`, in order, or says that there is none.
         def stepped(chosen: mutable darray[i64]&, count: i64) -> bool can[Abort.Panic]:

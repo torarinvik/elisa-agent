@@ -9,8 +9,8 @@ def digest(value: py::Object, kinds: py::Object, output: mutable view[u8]) -> bo
         spelling: mutable darray[u8] = []
         return false if not (try ValueLabels::spelled(&spelling, value, (try ValueLabels::of(kinds))))
         Sha256::digest(spelling[:])
-    for place, byte in hashed[:].enumerate() |output| -> true:
-        output[place] <- byte
+    output[0:32] <- hashed[:]
+    true
 
 export pymodule digests:
     fn digest

@@ -73,8 +73,7 @@ module PythonSteps:
                 Py_DecRef(said)
             length: i64 = try PythonValues::whole(said)
             raise NumberingError.Malformed if PyByteArray_Size(answer) != output.len.isize() or PyByteArray_Size(sureness) != 8
-            for place, byte in filled(answer, output.len).enumerate() |output|:
-                output[place] <- byte
+            output[:] <- filled(answer, output.len)
             confidence[0] <- Binary64::little_endian(filled(sureness, 8))
             length
 
