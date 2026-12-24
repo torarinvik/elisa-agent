@@ -110,6 +110,12 @@ def load(name: str, package: str = __name__) -> ModuleType | None:
         if mode == "required" or error.name != qualified:
             raise
         return None
+    spec = getattr(module, "__spec__", None)
+    if spec is not None and spec.origin is None and spec.submodule_search_locations is not None:
+        # The folder of a kernel's sources, which Python takes for a package where the kernel is not built.
+        if mode == "required":
+            raise ModuleNotFoundError(f"No module named {qualified!r}", name=qualified)
+        return None
     if mode == "required" and not isinstance(getattr(module.__spec__, "loader", None),
                                              importlib.machinery.ExtensionFileLoader):
         raise ImportError(f"{qualified} is not a compiled extension")

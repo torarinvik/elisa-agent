@@ -14,6 +14,7 @@ from nca import native
 from nca.learning.apprentice import Apprentice
 from nca.learning.exchange import Proposed, least_met
 from nca.learning.gaze import Gaze
+from nca.learning.learned import Decisions, LearnedModel, LearnedProgram, LibraryKernel
 from nca.learning.relevance import Relevance
 from nca.learning.rounds import doubling_rounds, first_of
 from nca.learning.signs import Signed
@@ -241,6 +242,11 @@ def _learning_without_kernels() -> Iterator[tuple[str, Callable[[], object]]]:
     yield "signs", lambda: Signed(lambda met: (), lambda met: ())
     yield "credit", lambda: Proposed(lambda place, met: (), lambda way: .5)
     yield "credit", lambda: least_met([], [], lambda one: (), 1)
+    yield "learned", LibraryKernel
+    yield "learned", lambda: Decisions(1, 0.5, 0.5)
+    yield "learned", lambda: LearnedModel(b"")
+    yield "learned", lambda: LearnedProgram(b"")
+    yield "learned", lambda: LearnedModel.fit("a", "b", [], [])
     yield "teaching", Apprentice
     yield "teaching", lambda: merge_states([])
     yield "teaching", lambda: merge_choices([])
@@ -258,6 +264,8 @@ def test_learning_without_its_kernel_says_what_to_build() -> None:
 def test_required_backend_distinguishes_absence_from_optional_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NCA_NATIVE", raising=False)
     assert native.load("missing_hypothetical_kernel") is None
+    # A folder of sources is no kernel.
+    assert native.load("abi") is None
     monkeypatch.setenv("NCA_NATIVE", "required")
     with pytest.raises(ModuleNotFoundError, match="missing_hypothetical_kernel"):
         native.load("missing_hypothetical_kernel")

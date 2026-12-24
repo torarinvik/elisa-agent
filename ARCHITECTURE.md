@@ -873,7 +873,7 @@ are internal: they move and change without notice, and no package includes them.
   may take another's place wins and loses on known cases (with `plan_failures.elisa` and `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
-  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out.
+  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out, or for a single expert.
   [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:
   `step_choosers.elisa`, the likeliest first for its cost, those that others lead to among them, and at times one
   out of its turn.
@@ -4241,6 +4241,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |
 | `public/loaded_experts.elisa` | The same for Elisa programs, which load and drop their experts in a handler of `ExpertLoading`, with what each expert may ask (`caching/described_experts.elisa.inc`) |
 | `asking.elisa` | `asking`: the record of askings and what it says they are worth, what is learned from one's own askings and from names, and which asking an inquiry sets beside its answers (§76.13–76.23). Elisa and C callers number places, askings and sources themselves |
+| `learned.elisa` | `learning.learned`: programs and models of values that Elisa learned, tested and kept, and the `Kernel` that runs programs for a Python caller |
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
 | `wayfinding.elisa` | `planner.dynamics`, `planner.waypoints`: shortest ways over predictions, ways through learned waypoints, and what is kept of the way followed |
 | `residency.elisa` | `memory.ResidencyReplay`: one-pass miss counts across byte budgets. `memory.hindsight` draws the lessons of a log (`PageLessons` in `public/memory/lessons.elisa`), and `memory.hindsight_into` writes those of a packed trace. |
