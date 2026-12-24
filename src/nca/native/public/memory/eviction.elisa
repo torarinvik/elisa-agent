@@ -11,6 +11,7 @@ The program answers for its store and its gates with `RecordShelf`.
 Records go by their names, which are the program's texts and are not copied. The program keeps them unchanged for as long as
 it uses what `candidates` gave, and until `evicted` has ended, also while its own `RecordShelf` runs.
 """
+include "std:collections.elisa"
 
 error EvictionError:
     # The store has no record of this name.

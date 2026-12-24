@@ -9,6 +9,7 @@ require, and into sequences and their elements. The same part of a plan is a ste
 What the walk cannot follow has an unknown origin, which nobody can vouch for, and a form that it does not know has an unknown
 charge as well. Values that an expert makes are taken to be such as the rates were measured on.
 """
+include "std:collections.elisa"
 include "./step_risks.elisa.inc"
 
 # What a value is beside the type that it goes by.

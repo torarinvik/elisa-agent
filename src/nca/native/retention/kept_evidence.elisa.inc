@@ -1,5 +1,6 @@
 # What retained evaluations say of routes, and how a proposal compares with it (§43.4, §43.9). Routes, records and keys
 # are numbers of the caller's.
+include "std:collections.elisa"
 include "../public/kept_cases.elisa"
 
 error GateError:
