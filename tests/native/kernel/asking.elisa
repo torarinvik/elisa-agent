@@ -1,7 +1,7 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
 include "../../../src/nca/native/public/hosted_kernel.elisa"
-include "../../../src/nca/native/public/run_history.elisa"
+include "../../../src/nca/native/public/runs/run_history.elisa"
 
 """
 A program whose libraries ask others in their course (`ASKING` in `test_native_kernel.py`). From a number, `total` asks for a

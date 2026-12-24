@@ -86,7 +86,7 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::plan_installed(&kernel.held, scope.number, plan, expert) can Global{Read,Write})
 
-        # Lets results of an expert be kept and used again (`cached_kernel.elisa`) under a name for its content, for instance the
+        # Lets results of an expert be kept and used again (`runs/cached_kernel.elisa`) under a name for its content, for instance the
         # digest of its library. Experts that answer differently must not share a name. An expert that has effects, does not
         # say what it does or asks others is refused.
         def identify(kernel: mutable Kernel&, expert: ExpertNumber, name: view[u8]) -> void error[KernelError] can[Memory.Allocate, Abort.Panic]:

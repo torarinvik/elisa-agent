@@ -551,18 +551,18 @@ with slots are refused when they are installed.
 that handles `MessageHost` ([`public/message_host.elisa`](src/nca/native/public/message_host.elisa)) itself. Experts that
 `Kernels::install_own` adds are part of the program and get its values as they are; the host numbers its messages as it
 likes. `tests/native/kernel/hosted.elisa` is such a program.
-`KernelCases` in [`public/kernel_cases.elisa`](src/nca/native/public/kernel_cases.elisa) runs a plan on many cases and asks each
+`KernelCases` in [`public/runs/kernel_cases.elisa`](src/nca/native/public/runs/kernel_cases.elisa) runs a plan on many cases and asks each
 expert about all of them at once, within a map about the elements of all sequences (THEORY §34). Each case gets what a run alone
 gives it. Where an expert may have an effect, the cases run one after another
 ([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)).
 
-`RecordedKernels` in [`public/run_history.elisa`](src/nca/native/public/run_history.elisa) runs plans on the messages of a
+`RecordedKernels` in [`public/runs/run_history.elisa`](src/nca/native/public/runs/run_history.elisa) runs plans on the messages of a
 `RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it
 came from. One history serves many runs, says what they cost and has a saved form. A run keeps a trail
 ([`runtime/run_trails.elisa.inc`](src/nca/native/runtime/run_trails.elisa.inc)) only for such a caller, and
 [`runtime/recorded_runs.elisa.inc`](src/nca/native/runtime/recorded_runs.elisa.inc) adds it to the history when the run ends.
 
-`CachedKernels` in [`public/cached_kernel.elisa`](src/nca/native/public/cached_kernel.elisa) runs plans with the results that a
+`CachedKernels` in [`public/runs/cached_kernel.elisa`](src/nca/native/public/runs/cached_kernel.elisa) runs plans with the results that a
 `ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect
 `AnswerStore` ([`runtime/answer_store.elisa.inc`](src/nca/native/runtime/answer_store.elisa.inc)); one that is found is no call.
 
