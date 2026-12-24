@@ -122,6 +122,14 @@ def checks_right() -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, 
     known: darray[ResultChecks] = ResultCaches::checks(&cache)
     known.count == 2 and known[0].checked == 1 and known[0].mismatches == 0 and known[1].mismatches == 1 and known[1].refuted and ResultCaches::size(&cache).results == 1
 
+# What is known of an expert comes back with every number in its place.
+def keeps_checks() -> bool error[ResultError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{})
+    ResultKeeping::known(&cache.kept, identity(1), ExpertChecks{checked: 5, mismatches: 3, refuted: true}) can Global{Read,Write}
+    again: ResultCache = try (ResultCaches::resumed(ResultCaches::saved(&cache)[:], ResultTerms{}) can Global{Read,Write})
+    known: darray[ResultChecks] = ResultCaches::checks(&again)
+    known.count == 1 and known[0].checked == 5 and known[0].mismatches == 3 and known[0].refuted
+
 # A result that is kept again takes the place of the one before.
 def replaced() -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{})
@@ -185,6 +193,7 @@ def checked(path: cstr) -> i32 error[ResultError, SavedLearnerError] can[Memory{
     return 3 if not (refused(ResultTerms{entries: -1}) and refused(ResultTerms{bytes: -1}) and refused(ResultTerms{check_rate: 1.5}))
     return 5 if not (try (replaced() can Global{Read,Write}))
     return 6 if not (try (outlasts() can Global{Read,Write}))
+    return 7 if not (try (keeps_checks() can Global{Read,Write}))
     0 if (try (damage_refused() can Global{Read,Write})) else 4
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:

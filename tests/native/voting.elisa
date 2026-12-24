@@ -102,12 +102,29 @@ def reopened(search: EnsembleSearch&) -> i32 can[Memory.Allocate, Abort.Panic]:
         _: 11
         error _: 0
 
+# A search with a different number in every field comes back with each in its place.
+def is_kept() -> bool error[CertificationError] can[Memory.Allocate, Abort.Panic]:
+    search: mutable EnsembleSearch =
+        counts: i64[3] = [1, 2, 3]
+        try EnsembleSearches::opened(CertificationTerms{tolerance: 0.05, confidence: 0.1, validation_cases: 500, batch_limit: 600, known_decisions: 700}, counts[:], 4, 8)
+    search.decisions <- 11
+    search.requests <- 12
+    search.labels <- 13
+    search.evaluations <- 14
+    search.tests <- 15
+    image: darray[u8] = SearchImages::saved(&search)
+    again: EnsembleSearch = try SearchImages::restored(image[:])
+    SearchImages::saved(&again)[:].sview() == image[:].sview()
+
 def checks() -> i32 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
     search: mutable EnsembleSearch = try opened()
     _ = |search|
         failed: i32 = try grows(&search)
         return failed if failed != 0
-    try later_checks(&search)
+    _ = |search|
+        failed: i32 = try later_checks(&search)
+        return failed if failed != 0
+    0 if (try is_kept()) else 12
 
 def later_checks(search: mutable EnsembleSearch&) -> i32 error[CertificationError] can[Memory.Allocate, Abort.Panic]:
     _ = |search|

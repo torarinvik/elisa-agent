@@ -1,0 +1,51 @@
+"""
+A learner that retains what it learned, kept in a file (see test_saved_learners.py):
+
+    retained FILE
+
+Every table of it is another, so that one which came back in the place of its neighbor would be noticed. The program exits with
+the number of the first check that fails.
+"""
+include "../../../src/nca/native/libraries/resident.elisa.inc"
+include "../../../src/nca/native/retention/learner_image.elisa.inc"
+include "./kept_bytes.elisa.inc"
+
+def evidence() -> CasePool can[Memory.Allocate]:
+    CasePool{numbers: [1, 4], owners: [0, 1], inputs: [1, 2, 3], input_ends: [1, 3], labels: [4, 5, 6], label_ends: [2, 3], baseline: [0, 1]}
+
+def experience() -> CasePool can[Memory.Allocate]:
+    CasePool{numbers: [2, 5, 6], owners: [1, 0, 1], inputs: [7, 8, 9, 10], input_ends: [1, 2, 4], labels: [11, 12, 13], label_ends: [1, 2, 3], baseline: [0, 0, 0]}
+
+# An expert library, a fitting library and an expert that was fitted by it. Routes go by the first and the last of them.
+def learner() -> RetainedLearner error[LearnerError] can[Memory.Allocate, Abort.Panic]:
+    made: mutable RetainedLearner = try LearnerImage::opened(LearnerSettings{answer_bytes: 3, case_bytes: 1000, confidence: 0.25, screening: 0.05})
+    made.progress.cases <- 9
+    made.progress.screenings <- 7
+    made.evidence <- evidence()
+    made.experience <- experience()
+    made.versions <- VersionTable{
+        paths: [97, 0, 98, 0, 99, 99, 0], ends: [2, 4, 7], spans: [-1, -1, -1, -1, 1, 3], parameters: [14, 15, 16, 17], kinds: [LearnerParts::ExpertLibrary, LearnerParts::FittingLibrary, 1]
+    }
+    made.routes <- RouteTable{places: [2, 0, 0, -1], lost: [1, 2], screened: [3, 4], tallies: [5, 6, 7, 8, 9, 10, 11, 12]}
+    move made
+
+def in_place(made: RetainedLearner&) -> bool can[Abort.Panic]:
+    counts: bool = made.progress.cases == 9 and made.progress.screenings == 7 and made.settings.answer_bytes == 3 and made.settings.case_bytes == 1000
+    cases: bool = made.evidence.owners[1] == 1 and made.evidence.input_ends[0] == 1 and made.evidence.label_ends[0] == 2 and made.experience.numbers[0] == 2
+    counts and cases and made.settings.confidence == 0.25 and made.versions.spans[4] == 1 and made.routes.lost[0] == 1 and made.routes.screened[0] == 3
+
+def checked(path: cstr) -> i32 error[LearnerError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    image: darray[u8] =
+        made: RetainedLearner = try learner()
+        LearnerImage::saved(&made)
+    return 1 if not KeptBytes::written(path, image[:])
+    bytes: darray[u8] = get KeptBytes::read(path) else return 2
+    again: RetainedLearner = try LearnerImage::resumed(bytes[:])
+    return 3 if not in_place(&again)
+    0 if LearnerImage::saved(&again)[:].sview() == image[:].sview() else 4
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc != 2
+    catch checked(argv.cast[mutable cstr&&][1].cast[cstr]):
+        status: status
+        error _: 40

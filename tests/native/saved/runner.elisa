@@ -1,0 +1,70 @@
+"""
+The record of what the runner learned, kept in a file (see test_saved_learners.py):
+
+    runner FILE
+
+The program also reads a configuration as a host writes it. Every number in both is another, so that one which came back in the
+place of its neighbor would be noticed. It exits with the number of the first check that fails.
+"""
+include "../../../src/nca/native/libraries/resident.elisa.inc"
+include "../../../src/nca/native/runner/common.elisa.inc"
+include "./kept_bytes.elisa.inc"
+
+const Done: i64 = 10
+
+# Records are built with method calls on the bytes packed so far.
+using Packing
+
+def learned() -> ChooserLearned can[Memory.Allocate]:
+    ChooserLearned{
+        confirmed: [1, 2], paid: [0.5, 1.5], taken: [3, 4], last: [5, 6], allowances: [2.5, 3.5], given_up: [4.5, 5.5], trust: [6.5, 7.5], tally: [7, 8], usual: [8.5, 9.5]
+    }
+
+def in_place(state: SavedState&) -> bool can[Abort.Panic]:
+    counts: bool = state.done == Done and state.learned.confirmed[1] == 2 and state.learned.taken[0] == 3 and state.learned.last[0] == 5 and state.learned.tally[1] == 8
+    explored: bool = state.learned.paid[0] == 0.5 and state.learned.allowances[0] == 2.5 and state.learned.given_up[1] == 5.5
+    counts and explored and state.learned.trust[1] == 7.5 and state.learned.usual[1] == 9.5
+
+# Whether the record is refused to a runner with other experts.
+def refused(record: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    other: u8[32] = [8 for _ in 0..<32]
+    catch Saving::resumed(record, other[:]):
+        _: false
+        error reason: reason == RunnerError.State
+
+# A configuration in the order that the format has: no experts, one exploring and the terms of a run.
+def configured() -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    groups: i64[2] = [4, 5]
+    limits: i64[5] = [20, 21, 22, 23, 24]
+    signals: i64[1] = [DoubtSignal.Seldom.i64()]
+    allowance: f64[7] = [0.25, 6.0, 0.5, 0.75, 0.05, 0.02, 7.0]
+    described: darray[u8] = Packing::header(Configurations::Magic).text("experts"[:]).text("describer"[:]).integer(3).number(14.0).integers(signals[:]).number(50.0)
+    described.count(0).count(1).integers(groups[:]).numbers(allowance[:]).text("source"[:]).text("sink"[:]).integers(limits[:]).number(0.875)
+
+def settings_in_place() -> bool error[RunnerError] can[Memory.Allocate, Abort.Panic]:
+    bytes: darray[u8] = configured()
+    configuration: RunnerConfiguration = try Configurations::read(bytes[:])
+    exploring: ConfiguredExploring = configuration.explorings[0]
+    return false if configuration.width != 3 or configuration.sharpness != 14.0 or configuration.lasting != 50.0 or exploring.groups[1] != 5
+    return false if exploring.rate != 0.25 or exploring.cap != 6.0 or exploring.start != 0.5 or exploring.trust != 0.75 or exploring.floor != 0.05 or exploring.pace != 0.02 or exploring.opportunities != 7.0
+    terms: RunTerms = configuration.terms
+    terms.budget == 20 and terms.step_budget == 21 and terms.capacity == 22 and terms.situation_capacity == 23 and terms.offered == 24 and terms.confidence == 0.875
+
+def checked(path: cstr) -> i32 error[RunnerError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    identity: u8[32] = [9 for _ in 0..<32]
+    record: darray[u8] =
+        held: ChooserLearned = learned()
+        try Saving::state_record(Done, &held, identity[:])
+    return 1 if not KeptBytes::written(path, record[:])
+    bytes: darray[u8] = get KeptBytes::read(path) else return 2
+    state: SavedState = try Saving::resumed(bytes[:], identity[:])
+    return 3 if not in_place(&state)
+    return 4 if (try Saving::state_record(state.done, &state.learned, identity[:]))[:].sview() != bytes[:].sview()
+    return 5 if not refused(bytes[:])
+    0 if (try settings_in_place()) else 6
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+    return 50 if argc != 2
+    catch checked(argv.cast[mutable cstr&&][1].cast[cstr]):
+        status: status
+        error _: 40

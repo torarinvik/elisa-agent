@@ -39,11 +39,18 @@ def asked_until(chooser: mutable ProgramChooser&, wanted: i64) -> i64 error[Prog
             return -1 if (get (try ProgramChoosers::judge(chooser, 1.0, true)) else -1) != wanted
             break
 
+# Whether a chooser that is saved and opened again is saved as the same bytes.
+def is_kept(chooser: ProgramChooser&) -> bool can[Memory.Allocate, Abort.Panic]:
+    image: darray[u8] = ProgramChooserImages::saved(chooser)
+    opened: ProgramChooser = get ProgramChooserImages::opened(image[:]) else return false
+    ProgramChooserImages::saved(&opened)[:].sview() == image[:].sview()
+
 # The expert with the key that points nearest is asked first, and an expert that another leads to is found.
 def orders() -> i32 error[ProgramChoosingError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     chooser: mutable ProgramChooser = try keyed(ChoosingRule{})
     return 1 if (try asked_until(&chooser, 0)) != 1 or (try asked_until(&chooser, 1)) != 1
     return 2 if (try asked_until(&chooser, Inner)) != 4
+    return 4 if not is_kept(&chooser)
     ProgramChoosers::begin(&chooser)
     0 if ProgramChoosers::next(&chooser) == null else 3
 

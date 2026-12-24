@@ -112,6 +112,15 @@ def recalled(bytes: view[u8], tables: mutable view[i64]) -> i32 error[PartsError
         try learned(&learner, &kept, 0, 4, tables)
     0 if all_right(&learner, tables) else 21
 
+# How often a rule was kept and how many questions it asks come back apart.
+def keeps_counts() -> bool error[PartsError] can[Memory.Allocate, Abort.Panic]:
+    kept: mutable KeptRules = PartLearners::no_rules()
+    for _ in 0..<3 |kept|:
+        try PartLearners::keep(&kept, 0, 2)
+    image: darray[u8] = PartLearners::saved_rules(&kept)
+    again: KeptRules = try PartLearners::resumed_rules(image[:]) else return false
+    PartLearners::saved_rules(&again)[:].sview() == image[:].sview()
+
 def goes_on(learner: mutable PartLearner&, bytes: view[u8], kept: KeptRules&, tables: mutable view[i64]) -> i32 error[PartsError] can[Memory.Allocate, Abort.Panic]:
     opened: mutable PartLearner = try PartLearners::resumed(bytes) else return 15
     return 16 if not alike(learner, &opened) or not all_right(&opened, tables)
@@ -139,4 +148,5 @@ def kept_in(path: cstr) -> i32 error[PartsError] can[Memory{Allocate,Release}, A
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     return 50 if argc != 2
+    return 18 if not (try keeps_counts() else false)
     try kept_in(argv.cast[mutable cstr&&][1].cast[cstr]) else 40

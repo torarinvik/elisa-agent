@@ -22,7 +22,7 @@ def built(name: str, output: Path, kind: str) -> Path:
     return output
 
 
-@pytest.mark.parametrize("name", ["credit", "gaze", "parts", "results", "signs"])
+@pytest.mark.parametrize("name", ["credit", "gaze", "parts", "results", "retained", "runner", "signs"])
 def test_a_program_saves_what_it_has_and_goes_on_with_it(name: str, tmp_path: Path) -> None:
     program = built(name, tmp_path / name, "exe")
     assert subprocess.run([program, tmp_path / "learner"], check=False, timeout=30).returncode == 0

@@ -63,10 +63,23 @@ def continues(chooser: mutable RoutedChooser&) -> i32 error[ChooserError] can[Me
         saved: ChooserState = try ChooserStates::opened(image[:])
         return 3 if not (try same_continues(&saved))
         return 4 if not (try other_refuses(&saved))
+        return 6 if not (try is_kept())
     image[40] <- image[40] ^ 1
     catch ChooserStates::opened(image[:]):
         _: 5
         error _: 0
+
+# A state whose numbers are all different comes back with each in its place.
+def is_kept() -> bool error[ChooserError] can[Memory.Allocate, Abort.Panic]:
+    image: darray[u8] =
+        learned: ChooserLearned = ChooserLearned{
+            confirmed: [1, 2], paid: [0.5, 1.5], taken: [3, 4], last: [5, 6], allowances: [2.5, 3.5], given_up: [4.5, 5.5], trust: [6.5, 7.5], tally: [7, 8], usual: [8.5, 9.5]
+        }
+        state: ChooserState = ChooserState{learned: learned, configuration: [9, 8]}
+        ChooserStates::saved(&state)
+    again: ChooserState = try ChooserStates::opened(image[:])
+    in_place: bool = again.learned.confirmed[0] == 1 and again.learned.taken[0] == 3 and again.learned.last[0] == 5 and again.learned.tally[0] == 7 and again.learned.paid[0] == 0.5
+    in_place and again.learned.trust[0] == 6.5 and ChooserStates::saved(&again)[:].sview() == image[:].sview()
 
 def same_continues(saved: ChooserState&) -> bool error[ChooserError] can[Memory.Allocate, Abort.Panic]:
     again: mutable RoutedChooser = try chooser(1)

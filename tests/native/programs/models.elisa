@@ -133,6 +133,13 @@ def tables() -> i32 error[ModelError] can[Memory.Allocate, Abort.Panic]:
     return 2 if not LearnedModels::right(&ready, "bb"[:], "y"[:]) or not LearnedModels::right(&ready, "a"[:], "x"[:])
     0 if LearnedModels::right(&ready, "new"[:], "x"[:]) else 3
 
+# Work of every kind that has several whole numbers comes back with each in its place.
+def keeps_places() -> i32 error[ModelError] can[Memory.Allocate, Abort.Panic]:
+    model: LearnedModel = LearnedModel{input: Point[:].clone(), output: Side[:].clone(), works: [LearnedWork.Products(2, 3, 10), LearnedWork.Line(1.5, 0.5)], labels: [], confidence: 0.75}
+    image: darray[u8] = ModelImages::saved(&model)
+    again: LearnedModel = try ModelImages::opened(image[:])
+    0 if ModelImages::saved(&again)[:].sview() == image[:].sview() else 1
+
 def refusals() -> i32 error[ModelError] can[Memory.Allocate, Abort.Panic]:
     learners: ModelLearner[1] = [ModelLearner.Directions(1)]
     wrong: ModelOutcome = get (try learned(Kind.Side, Training.usize() + 1, learners[:])) else return 1
@@ -160,9 +167,9 @@ def checked() -> i32 error[ModelError, KernelError] can[Memory.Allocate, Abort.P
     curved: ModelLearner[2] = [ModelLearner.Directions(1), ModelLearner.Products([2], 20, 1)]
     affine: ModelLearner[1] = [ModelLearner.Map]
     curve: ModelLearner[1] = [ModelLearner.Curve(ProductGrowth{degree: 2, products: 20, tolerance: 0.000001})]
-    results: i32[6] = [
+    results: i32[7] = [
         try (learns(Kind.Side, straight[:], 0.0) can Global{Read,Write}), try (learns(Kind.Near, curved[:], 0.0) can Global{Read,Write}),
-        try (learns(Kind.Image, affine[:], 0.000001) can Global{Read,Write}), try (learns(Kind.Product, curve[:], 0.000001) can Global{Read,Write}), try tables(), try refusals()
+        try (learns(Kind.Image, affine[:], 0.000001) can Global{Read,Write}), try (learns(Kind.Product, curve[:], 0.000001) can Global{Read,Write}), try tables(), try refusals(), try keeps_places()
     ]
     for place, result in results[:].enumerate():
         return 10 * (place.i32() + 1) + result if result != 0

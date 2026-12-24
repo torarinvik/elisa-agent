@@ -212,10 +212,22 @@ def apprentice() -> i32 error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
         error reason: reason == MachineRefusal.Damaged
     0 if refused else 83
 
+# An apprentice whose terms are all different comes back with each in its place.
+def keeps_terms() -> i32 error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+    first: Apprentice = try LearnedApprentices::opened(ApprenticeTerms{unjudged: 1, needed: 3, share: 0.5, rounds: 5})
+    image: darray[u8] = LearnedApprentices::saved(&first)
+    second: Apprentice = try LearnedApprentices::resumed(image[:])
+    0 if LearnedApprentices::saved(&second)[:].sview() == image[:].sview() else 85
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     checks: i32[7] = [shows(), late(), answers(), judges(), helped(), kept(), refusals()]
     for status in checks:
         return status if status != 0
-    catch apprentice():
+    learned: i32 =
+        catch apprentice():
+            status: status
+            error _: 84
+    return learned if learned != 0
+    catch keeps_terms():
         status: status
-        error _: 84
+        error _: 86

@@ -202,8 +202,20 @@ def takes_turns() -> i32 can[Memory.Allocate, Abort.Panic]:
     fresh: mutable World = Worlds::new(4, 3, 0.001)
     0 if right_in_turns(&fresh, &third, 0) == null and fresh.served == 0 else 27
 
+# The tests that changed and those that are not to be asked for come back each in their place.
+def keeps_places() -> i32 can[Memory.Allocate, Abort.Panic]:
+    first: mutable Wondering =
+        catch Wonderings::opened(WonderingRule{}):
+            wondering: wondering
+            error _: return 31
+    first.state.changed <- [3]
+    first.state.refused <- [4, 5]
+    image: darray[u8] = WonderingImages::saved(&first)
+    second: Wondering = get WonderingImages::opened(image[:]) else return 32
+    0 if WonderingImages::saved(&second)[:].sview() == image[:].sview() else 33
+
 def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) -> i32 can[Memory.Allocate, Abort.Panic]:
     check() if status == 0 else status
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
-    asks_until_certain().and_then(answers_at_once).and_then(takes_turns).and_then(weighs_itself)
+    asks_until_certain().and_then(answers_at_once).and_then(takes_turns).and_then(weighs_itself).and_then(keeps_places)

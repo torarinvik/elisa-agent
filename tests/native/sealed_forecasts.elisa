@@ -41,6 +41,15 @@ def afterwards(image: view[u8], episode: view[i64]) -> f64 error[ForecastError] 
     again: mutable SealedForecasts = try ForecastImages::opened(image)
     try ForecastBooks::scored(&again, episode)
 
+# One model of three actions and two outcomes comes back with every number in its place.
+def is_kept() -> bool error[ForecastError] can[Memory.Allocate, Abort.Panic]:
+    chances: f64[6] = [0.9, 0.1, 0.2, 0.8, 0.5, 0.5]
+    weights: f64[2] = [log(0.4), log(0.6)]
+    held: SealedForecasts = try ForecastBooks::sealed(3, 2, chances[:], weights[:], ForecastTerms{least: 0.001, broad: log(0.5), share: 0.1})
+    image: darray[u8] = ForecastImages::saved(&held)
+    again: SealedForecasts = try ForecastImages::opened(image[:])
+    ForecastImages::saved(&again)[:].sview() == image[:].sview()
+
 def refused(least: f64, share: f64) -> bool can[Memory.Allocate, Abort.Panic]:
     catch sealed(least, share):
         _: false
@@ -56,7 +65,12 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
                     failed: failed
                     error _: 10
             return failed if failed != 0
-            catch continued(&held):
-                failed: failed
-                error _: 20
+            after: i32 =
+                catch continued(&held):
+                    failed: failed
+                    error _: 20
+            return after if after != 0
+            catch is_kept():
+                kept: 0 if kept else 8
+                error _: 21
         error _: 30

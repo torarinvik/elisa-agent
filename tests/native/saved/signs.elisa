@@ -55,6 +55,20 @@ def kept(path: cstr) -> i32 error[SignLearnerError] can[Memory{Allocate,Release}
     bytes: darray[u8] = get KeptBytes::read(path) else return 12
     try goes_on(&learner, bytes[:])
 
+# What is counted within a context comes back apart from what signs speak for.
+def keeps_contexts() -> bool error[SignLearnerError] can[Memory.Allocate, Abort.Panic]:
+    learner: mutable SignLearner =
+        holds: darray[f64] = [1.0]
+        try SignLearners::opened(SignLearners::usual_rule(), holds[:], true)
+    _ = |learner|
+        _ = try SignLearners::name_part(&learner, AnswerPart{slot: 0})
+        _ = try SignLearners::name_part(&learner, AnswerPart{slot: 0, context: 0})
+        cases: darray[AnsweredCase] = answered(0, 5)
+        _ = try SignLearners::learn(&learner, cases[:])
+    image: darray[u8] = SignLearners::saved(&learner)
+    again: SignLearner = try SignLearners::resumed(image[:]) else return false
+    SignLearners::saved(&again)[:].sview() == image[:].sview()
+
 def damage_checked(path: cstr) -> i32 can[Memory.Allocate, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
     bytes: mutable darray[u8] = get KeptBytes::read(path) else return 20
     bytes[bytes.count / 2] <- bytes[bytes.count / 2] ^ 1
@@ -64,6 +78,7 @@ def damage_checked(path: cstr) -> i32 can[Memory.Allocate, Abort.Panic, Blocking
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     return 50 if argc != 2
+    return 18 if not (try keeps_contexts() else false)
     path: cstr = argv.cast[mutable cstr&&][1].cast[cstr]
     catch kept(path):
         status: status if status != 0 else damage_checked(path)

@@ -54,6 +54,15 @@ def kept(path: cstr) -> i32 error[DecodingError] can[Memory{Allocate,Release}, A
     return 17 if refused(bytes[:], 2) or not refused(bytes[:], 3) or not refused(bytes[1:], 2)
     try goes_on(&selection, bytes[:])
 
+# A rule whose numbers are all different comes back with each in its place.
+def keeps_rule() -> bool error[DecodingError] can[Memory.Allocate, Abort.Panic]:
+    base: darray[f64] = [log(share) for share in Base]
+    alphabet: i64[3] = [0, 1, 2]
+    selection: KeptSelection = try PriorSelection::opened(base[:], alphabet[:], 2, SelectionRule{tolerance: 0.0, clip: 4.0, alpha: 0.5})
+    image: darray[u8] = PriorSelection::saved(&selection)
+    again: KeptSelection = try PriorSelection::resumed(image[:], 2) else return false
+    PriorSelection::saved(&again)[:].sview() == image[:].sview()
+
 def refused(bytes: view[u8], candidates: usize) -> bool can[Memory.Allocate, Abort.Panic]:
     catch (PriorSelection::resumed(bytes, candidates)):
         _: false
@@ -61,4 +70,5 @@ def refused(bytes: view[u8], candidates: usize) -> bool can[Memory.Allocate, Abo
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     return 50 if argc != 2
+    return 18 if not (try keeps_rule() else false)
     try kept(argv.cast[mutable cstr&&][1].cast[cstr]) else 40

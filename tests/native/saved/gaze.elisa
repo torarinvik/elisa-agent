@@ -38,6 +38,19 @@ def goes_on(scene: mutable GazeScene&, last: Gazed&, bytes: view[u8]) -> i32 err
     unaware: Gazed = try frame(scene, &Gazes::opened(2), 2, 12)
     16 if found(&unaware, 2) else 0
 
+# What is remembered of two blocks comes back with every number in its place.
+def keeps_places() -> bool can[Memory.Allocate, Abort.Panic]:
+    last: mutable Gazed = Gazes::opened(2)
+    last.kept.marks <- GazeMarks{anchored: [true, true], ignored: [false, false], known: [true, true], doubted: [false, true], strode: [true, true], moving: [true, false]}
+    last.kept.places <- GazePlaces{corners: [1, 2, 3, 4], origins: [2, 3, 4, 5], moves: [3, 4, 5, 6], strides: [4, 5, 6, 7]}
+    last.kept.sides <- [2, 3]
+    last.kept.passed <- [4, 5]
+    last.kept.sided <- [0, 1]
+    last.kept.found <- [1, 0]
+    image: darray[u8] = Gazes::saved(&last)
+    again: Gazed = try Gazes::resumed(image[:]) else return false
+    Gazes::saved(&again)[:].sview() == image[:].sview()
+
 def kept(path: cstr) -> i32 error[GazeError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
     scene: mutable GazeScene =
         shape: i64[2] = [Side, Side]
@@ -48,6 +61,7 @@ def kept(path: cstr) -> i32 error[GazeError] can[Memory{Allocate,Release}, Abort
     second: Gazed = try frame(&scene, &first, 1, 1000)
     return 11 if not found(&second, 1) or not KeptBytes::written(path, Gazes::saved(&second)[:])
     bytes: darray[u8] = get KeptBytes::read(path) else return 12
+    return 17 if not keeps_places()
     try goes_on(&scene, &second, bytes[:])
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

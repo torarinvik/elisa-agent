@@ -143,6 +143,7 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
         assert initial == {(1, 0): configuration, (2, 0): rows[1][2], (2, 1): rows[2][2],
                            (2, 2): rows[2][2][:2]}
         with_host = native.load("indexed_pages") is not None
+        importing = with_host and native.load("old_stores") is not None
         if with_host:
             hosted = tmp_path / "hosted"
             host = IndexedStore(hosted)
@@ -235,7 +236,7 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
             assert state[0][1].startswith(header(b"NCAS", 2) + struct.pack("<q", done)
                                            + text(hashlib.sha256(configuration).digest())
                                            + integers(done) + numbers(float(done - 1)))
-            if with_host and done == 1:
+            if importing and done == 1:
                 imported = tmp_path / "imported"
                 workspace = tmp_path / "import-work"
                 whole = import_sqlite_runner(path, tmp_path / "whole", workspace=tmp_path / "whole-work", upgrade=upgrade)
@@ -264,7 +265,7 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
                                      trust_legacy_configuration=True)
                 assert old_db.read_bytes() == original_bytes
                 subprocess.run([runner, converted, "1"], check=True, timeout=5)
-            if with_host and done == 2:
+            if importing and done == 2:
                 for migrated_path in (imported, converted):
                     output = bytearray(len(result) + len(state[0][1]))
                     migrated_points: list[PageLookup] = [dict(channel=3, address=1), dict(channel=4, address=2)]
@@ -319,3 +320,5 @@ def test_restart_and_failed_batch(tmp_path: Path) -> None:
         assert not store.read("results", 2, 2)
     finally:
         store.close()
+    if not importing:
+        pytest.skip("all but the import of an earlier runner's store was tested: that needs the kernels indexed_pages and old_stores")
