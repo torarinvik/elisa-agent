@@ -1,6 +1,7 @@
 include "std:arena.elisa"
 include "std:effects.elisa"
 include "../abi/request_turns.elisa"
+include "../abi/shortages.elisa"
 include "../libraries/handles.elisa.inc"
 
 """
