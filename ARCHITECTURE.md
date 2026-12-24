@@ -642,7 +642,7 @@ version 2 with a `SlotCalls` table, declared with `Slots::call` in
 [`native/abi/expert_abi.elisa`](src/nca/native/abi/expert_abi.elisa),
 which every kernel and expert build finds through `-I`. The call has the effect `Global`, since what fills the slot runs in
 the program that asked and may use the libraries which that holds open.
-[`nca.runtime.slots.SlotRoute`](src/nca/runtime/slots.py) compiles a
+[`nca.runtime.slots.SlotRoute`](src/nca/runtime/slots.py) has Elisa compile a
 ground plan, maps excepted, once into bodies as §20.27 lays them out, and
 `run_slotted_graph` ([`native/graphs/slots.elisa.inc`](src/nca/native/graphs/slots.elisa.inc))
 runs a batch in one call. A slot call runs its filling's body in Elisa,
@@ -662,10 +662,15 @@ the three result counters. In five samples, `execution.slots:choosing`
 reported 0.75–0.95% outside Elisa at 0.121–0.131 ms per batch of 4,096
 observations and 10,240 applications, with one crossing per batch.
 
-The compiled runtime uses explicit worklists. The Python adapter opens slot
-fillings depth first. Elisa delays each application until its arguments
-have been emitted and requires every child to precede its parent in the
-encoded plan. Compilation depth therefore depends on available storage.
+The compiled runtime uses explicit worklists.
+[`SlotPrograms::of`](src/nca/native/planner/slot_programs.elisa.inc) writes one
+body after another, those of slot fillings in the order in which their
+applications are written, and delays each application until its arguments
+have been emitted. It asks for the parts of a plan by the effect `PlanParts`,
+so a planner's plans and those of a Python caller have one compiler. A plan is
+refused for the first thing that is wrong with it in that order, where an
+application is looked at before its arguments. Compilation depth depends on
+available storage.
 During execution, nested ABI 3 callbacks still consume native stack.
 
 Planned batches reach the runtime without decoding a plan.

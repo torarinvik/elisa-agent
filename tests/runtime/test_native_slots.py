@@ -216,6 +216,19 @@ def test_routes_are_refused_before_they_run(implementations: dict[str, PortExper
     assert getattr(refused.value, "code") == 1
 
 
+def test_a_plan_is_refused_for_the_first_thing_that_is_wrong(implementations: dict[str, PortExpert]) -> None:
+    missing = Apply(Declaration("missing", Contract(("x",), "x")), (Given("x", 7),))
+    astray = Apply(FLIP, (Given("x", 7),))
+    for plan, reason in (
+            (missing, LookupError),  # An application comes before its arguments,
+            (Apply(CHOOSE, (missing,), (astray, Given("x"))), LookupError),  # the arguments before what fills the slots,
+            (Apply(CHOOSE, (astray,), (missing, Given("x"))), ValueError),
+            (Apply(CHOOSE, (Given("x"),), (astray, missing)), ValueError),  # and the first of these before the second.
+            (Apply(CHOOSE, (Given("x"),), (missing, astray)), LookupError)):
+        with pytest.raises(reason):
+            SlotRoute(plan, implementations, ("x",))
+
+
 # A library to plan over: steps between plain types that flip a byte, a generic chooser whose
 # slots run from the bound type to `c`, and a step nothing implements.
 STEPS = (Declaration("ab", Contract(("a",), "b")), Declaration("bc", Contract(("b",), "c")))

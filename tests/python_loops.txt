@@ -126,7 +126,7 @@
 6 56 src/nca/runtime/columns.py
 22 150 src/nca/runtime/executing.py
 2 21 src/nca/runtime/process.py
-9 121 src/nca/runtime/slots.py
+6 60 src/nca/runtime/slots.py
 28 135 src/nca/selective.py
 1 5 src/nca/shares.py
 3 10 src/nca/testing.py
