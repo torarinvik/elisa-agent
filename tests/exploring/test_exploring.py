@@ -186,7 +186,7 @@ def test_wondering_proposes_only_what_is_new_and_fits(tmp_path: Path) -> None:
     assert hypotheses.next_test([1, 2]) == 2
 
 
-def _wondering(tmp_path: Path, price: float, truth: dict[int, bool]) -> tuple[Wondering, WorkingMemory, Kernel]:
+def _wondering(tmp_path: Path, price: float, truth: dict[int, bool], weighing: Weighing = Weighing()) -> tuple[Wondering, WorkingMemory, Kernel]:
     hypotheses = Hypotheses(_store(tmp_path))
     for name, rule in {"even": {n: n % 2 == 0 for n in range(8)}, "small": {n: n < 4 for n in range(8)},
                        "all": dict.fromkeys(range(8), True), "none": dict.fromkeys(range(8), False)}.items():
@@ -196,7 +196,7 @@ def _wondering(tmp_path: Path, price: float, truth: dict[int, bool]) -> tuple[Wo
     kernel = Kernel([SimpleNamespace(manifest=Manifest("probe", "1", Contract(("test.hypothetical",), "shown.hypothetical")),
                                      invoke=lambda test: truth[test])])
     concept = Wondering(hypotheses, lambda memory: memory.back("wanted", 0), lambda memory: range(8),
-                        lambda test: Request("shown.hypothetical", (("test.hypothetical", test),)), price=price)
+                        lambda test: Request("shown.hypothetical", (("test.hypothetical", test),)), price=price, weighing=weighing)
     return concept, held, kernel
 
 
@@ -217,6 +217,25 @@ def test_a_test_that_costs_more_than_it_tells_is_not_made(tmp_path: Path) -> Non
     thought = think([concept], held, Thresholds(prob=0.9), ask=through(kernel, Workspace(), budget=2), rounds=6)
     assert thought.out is None and thought.asks == 0 and thought.chance == pytest.approx(0.5)
     assert concept.hypotheses.shown == {}
+
+
+class Unwilling(Weighing):
+    """Does not make the test 4, however much it would tell."""
+
+    def worth(self, offer: Offer) -> float | None:
+        return None if offer.name == 4 else super().worth(offer)
+
+
+def test_the_worth_that_a_program_sees_in_a_test_decides(tmp_path: Path) -> None:
+    truth, shown = {n: n % 2 == 0 for n in range(8)}, []
+    for name, weighing in (("rule", Weighing()), ("own", Unwilling())):
+        (tmp_path / name).mkdir()
+        concept, held, kernel = _wondering(tmp_path / name, 0.05, truth, weighing)
+        thought = think([concept], held, Thresholds(prob=0.9), ask=through(kernel, Workspace(), budget=2), rounds=6)
+        assert thought.out is True and thought.chance == 1.0
+        shown.append(set(concept.hypotheses.shown))
+    # The first of the tests that tell the outcome of 6 for sure is 4, and the next is 6 itself.
+    assert shown == [{4}, {6}]
 
 
 def test_a_test_that_shows_another_outcome_is_reported_and_left(tmp_path: Path) -> None:

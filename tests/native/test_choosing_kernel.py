@@ -12,6 +12,7 @@ from repeated import growth
 
 from nca import native
 from nca.exploring import Exploring, Offer, Practice, Weighing, Windows
+from nca.exploring.allowance import Taken
 
 kernel = native.load("choosing")
 pytestmark = pytest.mark.skipif(kernel is None, reason="the choosing kernel is not built")
@@ -53,7 +54,7 @@ def test_the_allowance_pays_for_the_same_actions(seed: int) -> None:
         said = array("d", [draw.uniform(-0.2, 1.2) for _ in range(count * signals)])
         speaking = tuple(partial(lambda signal, action: said[action * signals + signal], signal) for signal in range(signals))
         opportunities, limit = draw.choice([0.0, 2.0]), draw.random()
-        found = kernel.propose(mine, list(range(count)), rows, speaking, opportunities, limit)
+        found = kernel.propose(mine, list(range(count)), rows, speaking, opportunities, limit, None)
         assert found == reference.propose(theirs, rows, said, opportunities, limit)
         assert kernel.worthiest(rows, opportunities, limit) == reference.worthiest(rows, opportunities, limit)
         if found["place"] >= 0:
@@ -125,6 +126,54 @@ def test_offers_are_weighed_and_explored_as_their_terms_say() -> None:
             asked.clear()
 
 
+class Hurried(Weighing):
+    """Sees in an offer only what it pays now, and takes none of the name 0."""
+
+    def worth(self, offer: Offer) -> float | None:
+        HEARD.append(offer)
+        return None if offer.name == 0 else offer.usefulness
+
+
+HEARD: list[Offer] = []
+
+
+def test_a_weighing_of_the_callers_own_is_asked_once_for_each_offer_within_the_limit() -> None:
+    for seed in range(300):
+        draw = random.Random(seed)
+        offers, limit = [refused(draw) for _ in range(draw.randrange(7))], draw.random()
+        weighing, within = Hurried(3.0, limit), [offer for offer in offers if offer.risk <= limit]
+        open_ones = [offer for offer in within if offer.name != 0]
+        best = max(open_ones, key=lambda offer: offer.usefulness, default=None)
+        explorings = [Exploring(weighing, {}, rate=.1, cap=1.0) for _ in range(2)]
+        rows = array("d", [term for offer in offers for term in (offer.usefulness, offer.knowledge, offer.cost, offer.risk, offer.harm)])
+        for found in (lambda: weighing.permitted(offers), lambda: weighing.choose(offers), lambda: explorings[0].propose(offers),
+                      lambda: explorings[1].weigh([offer.name for offer in offers], rows, offers.__getitem__)):
+            HEARD.clear()
+            answer = found()
+            assert HEARD == within and all(one is other for one, other in zip(HEARD, within, strict=True))
+            if isinstance(answer, list):
+                assert answer == open_ones
+            elif isinstance(answer, Taken):
+                assert best is not None and answer.offer is best and answer.worth == best.usefulness
+            else:
+                assert answer is best
+
+
+def test_what_a_weighing_of_the_callers_own_raises_ends_the_choice() -> None:
+    class Failing(Weighing):
+        def worth(self, offer: Offer) -> float | None:
+            raise LookupError("not known")
+
+    class Wordy(Weighing):
+        def worth(self, offer: Offer) -> float | None:
+            return "much"  # type: ignore[return-value]
+    for kind, error in ((Failing, LookupError), (Wordy, TypeError)):
+        exploring = Exploring(kind(), {"doubt": hash}, rate=.1, cap=1.0)
+        for ask in (kind().choose, kind().permitted, exploring.propose):
+            with pytest.raises(error):
+                ask([Offer("one")])
+
+
 class Speeds:
     """Windows that are asked for each thing."""
 
@@ -191,9 +240,13 @@ def test_choosing_keeps_no_memory() -> None:
 from nca.exploring import Exploring, Offer, Practice, Weighing
 offers = [Offer(str(place), place * .5) for place in range(20)]
 exploring, practice = Exploring(Weighing(), {"doubt": len, "other": hash}, rate=.1, cap=1.0), Practice()
+class Own(Weighing):
+    def worth(self, offer):
+        return None if offer.usefulness > 5 else offer.usefulness + .25
 def once():
     exploring.choose(offers)
     Weighing().choose(offers)
+    Own().choose(offers)
     practice.note(practice.next(offers), 1.0)
 """
     assert growth(prepare, "once()", 1000, 30000) < .05

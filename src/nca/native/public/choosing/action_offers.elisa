@@ -1,0 +1,72 @@
+"""
+One worth for every action open to a program (THEORY §87.1). An answer, a test, a lesson and a look round are offered alike: each
+with what it is expected to pay now, what it is expected to add to each later opportunity, its cost, its risk and the harm, all in
+one unit of the program's. The offer worth most is taken.
+
+    rule: WeighingRule = WeighingRule{opportunities: 20.0, risk_limit: 0.05}
+    place: i64? = ActionOffers::best_by(offers[:], rule)
+
+A program that sees more in an action than these amounts says itself what each is worth, in a handler for `OfferWeighing`, and that
+an action must not be taken at all:
+
+    can OfferWeighing with Hurried(deadline):
+        place: i64? = try ActionOffers::best(offers[:])
+"""
+
+error WeighingError:
+    # The program can't go on.
+    Stopped
+
+struct ActionOffer:
+    usefulness: f64 = 0.0
+    # What it adds to each opportunity to come.
+    knowledge: f64 = 0.0
+    cost: f64 = 0.0
+    # The chance that it does harm, and the harm.
+    risk: f64 = 0.0
+    harm: f64 = 0.0
+
+struct WeighingRule:
+    # How many opportunities to come knowledge is counted over.
+    opportunities: f64 = 1.0
+    # The chance of harm above which no action is taken, whatever it is worth.
+    risk_limit: f64 = 1.0
+
+effect OfferWeighing:
+    # What the offer at a place is worth, or null where it must not be taken.
+    def worth(place: i64, offer: ActionOffer) -> f64? error[WeighingError]
+
+handler static WeighedByRule(rule: WeighingRule) for OfferWeighing:
+    def worth(place: i64, offer: ActionOffer) -> f64? error[WeighingError]:
+        ActionOffers::by_rule(rule, offer)
+
+module ActionOffers:
+    public:
+        # usefulness + opportunities x knowledge - cost - risk x harm, or null above the limit on risk.
+        def by_rule(rule: WeighingRule, offer: ActionOffer) -> f64?:
+            return null if not (offer.risk <= rule.risk_limit)
+            offer.usefulness + rule.opportunities * offer.knowledge - offer.cost - offer.risk * offer.harm
+
+        # What each offer is worth, or null for one that must not be taken. Each is asked about once.
+        def worths(offers: view[ActionOffer]) -> darray[f64?] error[WeighingError] can[OfferWeighing, Memory.Allocate]:
+            [try OfferWeighing.worth(place.i64(), offer) for place, offer in offers.enumerate()]
+
+        def worths_by(offers: view[ActionOffer], rule: WeighingRule) -> darray[f64?] can[Memory.Allocate]:
+            [by_rule(rule, offer) for offer in offers]
+
+        # The place of the greatest worth, the first of those that tie, or null where no offer may be taken.
+        def worthiest(worths: view[f64?]) -> i64?:
+            for place, known in worths.enumerate() |best: i64? = null, most: f64 = 0.0| -> best:
+                if known is worth:
+                    if best == null or worth > most:
+                        best <- place.i64()
+                        most <- worth
+
+        # The place of the offer to take, or null for none.
+        def best(offers: view[ActionOffer]) -> i64? error[WeighingError] can[OfferWeighing, Memory.Allocate]:
+            weighed: darray[f64?] = try worths(offers)
+            worthiest(weighed[:])
+
+        def best_by(offers: view[ActionOffer], rule: WeighingRule) -> i64? can[Memory.Allocate]:
+            weighed: darray[f64?] = worths_by(offers, rule)
+            worthiest(weighed[:])

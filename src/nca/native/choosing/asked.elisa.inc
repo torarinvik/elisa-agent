@@ -49,11 +49,11 @@ module AskedChoices:
             PracticeBooks::fastest(speeds[:], costs[:])
 
     public:
-        # What each signal says of each action, a row for each. Of an action above the limit on risk nobody is asked.
-        def signalled(offers: view[ActionOffer], signals: i64, risk_limit: f64) -> darray[f64] error[AskedError] can[SignalCaller, Memory.Allocate]:
-            for action, offer in offers.enumerate() |rows: darray[f64] = []| -> rows:
+        # What each signal says of each action, a row for each. Of an action that must not be taken nobody is asked.
+        def signalled(worths: view[f64?], signals: i64) -> darray[f64] error[AskedError] can[SignalCaller, Memory.Allocate]:
+            for action, worth in worths.enumerate() |rows: darray[f64] = []| -> rows:
                 for signal in 0..<signals |rows|:
-                    rows.push((try doubted(action.i64(), signal)) if offer.risk <= risk_limit else 0.0)
+                    rows.push((try doubted(action.i64(), signal)) if worth != null else 0.0)
 
         # The place of the thing to practise at the turn that this begins. Every BACK-th returns to the one longest unpractised.
         def practised(book: mutable PracticeBook&, back: i64, numbers: view[i64]) -> i64 error[AskedError] can[PracticeCaller, Memory.Allocate, Abort.Panic]:

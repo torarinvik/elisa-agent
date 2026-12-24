@@ -35,7 +35,7 @@ def compile_object(source: str, directory: Path) -> Path:
     return target
 
 
-PLANNERS = ("branching", "horizon", "adaptive", "rolling_prefix", "goal_model", "causal", "combined_experts",
+PLANNERS = ("action_offers", "branching", "horizon", "adaptive", "rolling_prefix", "goal_model", "causal", "combined_experts",
             "causal_worlds", "composed_plans", "contingent_models", "delayed_feedback", "dispatching", "eviction", "forecasting",
             "kernel_askings", "learned_experts", "learner_portfolio", "own_worths", "page_budgets", "page_lessons", "planning",
             "policy_versions", "repairs", "residency", "routes", "step_choosers", "unsure", "wondering")

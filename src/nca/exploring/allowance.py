@@ -11,11 +11,12 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from itertools import repeat
 from math import isfinite
 from typing import Any, Final
 
-from nca.exploring.worth import PARTS, Offer, Weighing, kernel
+from nca.exploring.worth import PARTS, Offer, Weighing, _listed, kernel
 from nca.held import Held, Reported
 
 Signal = Callable[[Hashable], float]
@@ -30,6 +31,10 @@ class Taken:
     worth: float
     gap: float
     shares: Mapping[str, float]
+
+
+def _made(offer: Callable[[int], Offer], place: int, *_: float) -> Offer:
+    return offer(place)
 
 
 class Counts:
@@ -132,12 +137,13 @@ class Exploring(Held, settled=("cap", "floor", "pace", "rate"), decided=("commit
         """Rank a prospective choice without changing the allowance or trust."""
         offers = list(offers)
         return self._taken(self._kernel.propose_offers(self._kept, offers, PARTS, tuple(self.signals.values()), self.weighing.opportunities,
-                                                       self.weighing.risk_limit), offers.__getitem__)
+                                                       self.weighing.risk_limit, self.weighing.asked(partial(_listed, offers))),
+                           offers.__getitem__)
 
     def weigh(self, names: Sequence[Hashable], terms: array[float], offer: Callable[[int], Offer]) -> Taken | None:
         """Rank offers that are given by their names and terms. ``offer`` makes the one at a place."""
         return self._taken(self._kernel.propose(self._kept, list(names), terms, tuple(self.signals.values()), self.weighing.opportunities,
-                                                self.weighing.risk_limit), offer)
+                                                self.weighing.risk_limit, self.weighing.asked(partial(_made, offer))), offer)
 
     def _taken(self, found: Mapping[str, Any], offer: Callable[[int], Offer]) -> Taken | None:
         if found["place"] < 0:

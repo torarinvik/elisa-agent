@@ -133,6 +133,31 @@ def answers_at_once() -> i32 can[Memory.Allocate, Abort.Panic]:
     chance: f64 = get right_with(&world, &wondering) else return 12
     0 if world.served == 0 and chance == 3.0 / 5.0 else 13
 
+# A program that makes no test after some place, however cheap it is.
+handler static Unwilling(last: i64) for OfferWeighing:
+    def worth(place: i64, offer: ActionOffer) -> f64? error[WeighingError]:
+        offer.usefulness + offer.knowledge - offer.cost if place <= last else null
+
+# The place of the test that the concept asks for, or -1.
+def asked_after(last: i64) -> i64 error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+    world: mutable World = Worlds::new(4, 3, 0.001)
+    wondering: mutable Wondering = try Wonderings::opened(WonderingRule{})
+    can Wonders with Looking(&world):
+        can TestPricing with Priced(0.001):
+            can OfferWeighing with Unwilling(last):
+                _ = try Wonderings::think_by(&wondering)
+    get wondering.state.asked else -1
+
+# The program itself may say what a test is worth.
+def weighs_itself() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch asked_after(-1):
+        none:
+            return 31 if none != -1
+            catch asked_after(7):
+                any_test: 32 if any_test < 0 else 0
+                error _: 33
+        error _: 34
+
 # The chance of the right answer where the program serves the askings between turns, or null.
 def right_in_turns(world: mutable World&, wondering: mutable Wondering&, rounds: i64) -> f64? can[Memory.Allocate, Abort.Panic]:
     turns: mutable ThinkingTurns =
@@ -181,4 +206,4 @@ def and_then(status: i32, check: fn() -> i32 can[Memory.Allocate, Abort.Panic]) 
     check() if status == 0 else status
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
-    asks_until_certain().and_then(answers_at_once).and_then(takes_turns)
+    asks_until_certain().and_then(answers_at_once).and_then(takes_turns).and_then(weighs_itself)

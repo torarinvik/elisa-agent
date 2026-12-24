@@ -20,6 +20,8 @@ const enum WonderingHeld of i64:
     Answer = 6
     # A list for the hypotheses made up at this step.
     Proposals = 7
+    # What says what a test is worth, given its place and the amounts of its offer, or None for the rule.
+    Weighing = 8
 
 module WonderingHost:
     private:
@@ -62,6 +64,9 @@ module WonderingHost:
 
         def pricing(host: py::Object) -> py::Object error[NumberingError]:
             try held(host, WonderingHeld.Pricing)
+
+        def weighing(host: py::Object) -> py::Object error[NumberingError]:
+            try held(host, WonderingHeld.Weighing)
 
         def answer(host: py::Object) -> TestAnswer error[NumberingError]:
             came: py::Object = get PyObject_CallNoArgs(try held(host, WonderingHeld.Answer)) else raise NumberingError.Raised
@@ -169,11 +174,19 @@ module PythonWondering:
                 pricing: pricing
                 error _: raise ThinkingError.Stopped
 
+        def weighing(host: py::Object) -> py::Object error[ThinkingError]:
+            catch WonderingHost::weighing(host):
+                weighing: weighing
+                error _: raise ThinkingError.Stopped
+
         def thought(book: mutable HypothesisBook&, state: mutable WonderingState&, host: py::Object, following: mutable i64&) -> Opinion error[ThinkingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             tested: py::Object = try pricing(host)
+            ask: py::Object = try weighing(host)
+            rule: WeighingRule = WeighingRule{opportunities: state.rule.opportunities, risk_limit: state.rule.risk_limit}
             can Wonders with AskedWonders(host, following):
                 can TestPricing with AskedTests(tested):
-                    return try WonderingSteps::think(book, state)
+                    can OfferWeighing with WeighedInPython(ask, rule):
+                        return try WonderingSteps::think(book, state)
 
     public:
         def opened(opportunities: f64, risk_limit: f64) -> WonderingHandle error[ThinkingError] can[Memory.Allocate]:

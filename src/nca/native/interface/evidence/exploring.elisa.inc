@@ -48,9 +48,9 @@ module AllowanceInterface:
             requires rows.len % Columns == 0
             [ActionOffer{usefulness: rows[Columns * place], knowledge: rows[Columns * place + 1], cost: rows[Columns * place + 2], risk: rows[Columns * place + 3], harm: rows[Columns * place + 4]} for place in 0..<rows.len / Columns]
 
-        def signalled(offers: view[ActionOffer], signals: i64, limit: f64, doubt: void&, context: uintptr) -> darray[f64] error[AskedError] can[Memory.Allocate, Unsafe.PointerCast]:
+        def signalled(worths: view[f64?], signals: i64, doubt: void&, context: uintptr) -> darray[f64] error[AskedError] can[Memory.Allocate, Unsafe.PointerCast]:
             can SignalCaller with CalledSignals(doubt, context):
-                return try AskedChoices::signalled(offers, signals, limit)
+                return try AskedChoices::signalled(worths, signals)
 
         def told(choice: ActionChoice&, place: mutable view[i64], worths: mutable view[f64], shares: mutable view[f64]) -> i32 can[Abort.Panic]:
             place[0] <- choice.place
@@ -61,10 +61,12 @@ module AllowanceInterface:
 
         def proposed(book: AllowanceBook&, rows: view[f64], opportunities: f64, limit: f64, doubt: void&, context: uintptr, place: mutable view[i64], worths: mutable view[f64], shares: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if shares.len != book.trust.count
-            offers: darray[ActionOffer] = read(rows)
-            catch signalled(offers[:], book.trust.count.i64(), limit, doubt, context):
+            weighed: darray[f64?] =
+                offers: darray[ActionOffer] = read(rows)
+                ActionOffers::worths_by(offers[:], WeighingRule{opportunities: opportunities, risk_limit: limit})
+            catch signalled(weighed[:], book.trust.count.i64(), doubt, context):
                 said:
-                    choice: ActionChoice = Allowances::proposed(book, offers[:], said[:], opportunities, limit)
+                    choice: ActionChoice = Allowances::proposed(book, weighed[:], said[:])
                     told(&choice, place, worths, shares)
                 error _: Stopped
 

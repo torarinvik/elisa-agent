@@ -63,7 +63,7 @@ module HypothesisEntryInterface:
 
         def chosen(book: HypothesisBook&, wanted: i64, tests: view[i64], now: f64, opportunities: f64, limit: f64, terms: void&, context: uintptr) -> i64 error[TestingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             can TestPricing with CalledTests(terms, context):
-                return try Testing::chosen(book, wanted, tests, now, opportunities, limit)
+                return try Testing::chosen_by(book, wanted, tests, now, WeighingRule{opportunities: opportunities, risk_limit: limit})
 
     public:
         def shown(test: view[u8], outcome: view[u8], entry: mutable view[u8], size: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:

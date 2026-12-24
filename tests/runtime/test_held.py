@@ -123,7 +123,7 @@ def test_settings_that_the_kernel_took_at_the_start_are_not_changed_in_silence(m
         assert getattr(given, name) == before
 
 
-@pytest.mark.parametrize(("kind", "name"), [(Weighing, "worth"), (Weighing, "permitted"), (Exploring, "propose"), (Hypotheses, "open"),
+@pytest.mark.parametrize(("kind", "name"), [(Weighing, "permitted"), (Exploring, "propose"), (Hypotheses, "open"),
                                             (Askings, "band"), (Signed, "share"), (Plans, "worth_of"), (Relevance, "votes")])
 def test_another_method_that_the_kernel_would_not_ask_for_is_refused(kind: type, name: str) -> None:
     with pytest.raises(TypeError, match=f"Own replaces {name}"):

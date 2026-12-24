@@ -8,6 +8,7 @@ it is one more hypothesis, with the chance one. Tests and outcomes are numbers o
 which test is in question, are its own affair, asked through the effects `Wonders` and `TestPricing`.
 """
 include "./wonders.elisa"
+include "../choosing/action_offers.elisa"
 include "../internal/thinking/wondering.elisa"
 
 struct Wondering:
@@ -46,6 +47,11 @@ module Wonderings:
 
         # What the concept holds at a step, for `Concepts.opinion`. An answer is an outcome and an asking a test.
         def think(wondering: mutable Wondering&) -> Opinion error[ThinkingError] can[Wonders, TestPricing, Memory.Allocate, Abort.Panic]:
+            try WonderingSteps::think_by_rule(&wondering.hypotheses, &wondering.state)
+
+        # The same where the program says itself what each test is worth, given as an offer whose usefulness is that of answering
+        # now. The opportunities and the limit on risk of the concept's rule then count only as far as the program has them count.
+        def think_by(wondering: mutable Wondering&) -> Opinion error[ThinkingError] can[Wonders, TestPricing, OfferWeighing, Memory.Allocate, Abort.Panic]:
             try WonderingSteps::think(&wondering.hypotheses, &wondering.state)
 
 """

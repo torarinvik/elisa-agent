@@ -14,7 +14,7 @@ from functools import partial
 from nca import native
 from nca.abi import Request
 from nca.exploring.hypotheses import _UNPAIRED, Hypotheses, Maker
-from nca.exploring.worth import UNSOUND, Weighing
+from nca.exploring.worth import UNSOUND, Weighing, _named
 from nca.held import Held
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion
@@ -26,7 +26,8 @@ class Wondering(Held, decided=("weighing",)):
     ``question`` reads the test whose outcome is wanted, or ``None`` where there is none; ``tests`` gives the
     tests that could be made now; ``asking`` makes the request that has the kernel make one, answered by its
     outcome. ``price`` is what a test costs as a share of what a right answer is worth, one number or one for
-    each test. ``weighing`` holds the limit on risk and the opportunities knowledge is counted over, and
+    each test. ``weighing`` holds the limit on risk and the opportunities knowledge is counted over, or says itself what
+    a test is worth, given as an offer with the name of the test and the usefulness of answering now, and
     ``risk`` gives a test's chance of harm and the harm. Given a ``maker``, new hypotheses are proposed from
     what was shown whenever none is open. ``changed`` holds the tests that showed another outcome than was kept.
     """
@@ -39,6 +40,7 @@ class Wondering(Held, decided=("weighing",)):
         self.hypotheses, self.question, self.tests, self.asking = hypotheses, question, tests, asking
         self.price, self.risk, self.maker, self.cost = price, risk, maker, cost
         self._kernel = native.required("hypotheses")
+        self._weighing = weighing
         self._state = self._kernel.open_wondering(weighing.opportunities, weighing.risk_limit)
         self._request: Request | None = None
 
@@ -59,9 +61,10 @@ class Wondering(Held, decided=("weighing",)):
     def think(self, memory: WorkingMemory) -> Opinion:
         """The outcomes of the test in question with their chances, and an asking where a test is worth more."""
         hypotheses: list[object] = []
+        tests: list[Hashable] = []
         # In the order in which the kernel reads it (`WonderingHeld`).
-        host = (self.hypotheses._caller, memory, self.question, self.tests, ([], self.price, self.risk, _UNPAIRED), self.maker,
-                partial(self._came, memory), [])
+        host = (self.hypotheses._caller, memory, self.question, self.tests, (tests, self.price, self.risk, _UNPAIRED), self.maker,
+                partial(self._came, memory), [], self._weighing.asked(partial(_named, tests)))
         try:
             chances = self._kernel.wonder_on(self.hypotheses._book, self._state, host, hypotheses)
         except self._kernel.ThinkingError as error:
