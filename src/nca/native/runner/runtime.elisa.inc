@@ -6,52 +6,64 @@ module Runner:
         # unless it is negative, and return how many are done.
         def run(path: cstr, limit: i64) -> i64 error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             store: mutable BatchStore = try BatchStorage::opened(path)
-            table, start, identity =
-                page: Found = get (try BatchStorage::latest(&store, BatchChannel.Configuration, 0, 0)) else raise RunnerError.Malformed
-                raise RunnerError.Malformed if page.bytes.count > Saving::PageBudget
-                configuration: RunnerConfiguration = try Configurations::read(page.bytes[0:page.bytes.count])
-                identity: u8[32] = Sha256::digest(page.bytes[0:page.bytes.count])
-                start: Resumed = try resumed(&store, &configuration, identity[0:32])
-                ((try Tables::built(&configuration) can Global{Read,Write}), start, identity)
-            while limit < 0 or done - start.done < limit |store, learned: mutable Learned = start.learned, done: mutable i64 = start.done| -> done:
+            page: Found = get (try BatchStorage::latest(&store, BatchChannel.Configuration, 0, 0)) else raise RunnerError.Malformed
+            raise RunnerError.Malformed if page.bytes.count > Saving::PageBudget
+            configuration: RunnerConfiguration = try Configurations::read(page.bytes[:])
+            identity: u8[32] = Sha256::digest(page.bytes[:])
+            chooser, start =
+                saved: SavedState? = try resumed(&store, &configuration, identity[:])
+                chooser: mutable RoutedChooser = try (ConfiguredChoosers::opened(&configuration) can Global{Read,Write})
+                if saved is state:
+                    try taken_up(&chooser, state.learned)
+                    (chooser, state.done)
+                else:
+                    (chooser, 0)
+            while limit < 0 or done - start < limit |store, chooser: mutable RoutedChooser = chooser, done: i64 = start| -> done:
                 # A batch number is an address, so never below nought.
                 raise RunnerError.State if done < 0
                 waiting: Found? = try BatchStorage::latest(&store, BatchChannel.Batches, done, done)
                 if waiting is batch:
                     raise RunnerError.State if done == Saving::LastAddress
-                    store, learned <- try ran(store, &table, learned, done, &batch, identity[0:32]) can Global{Read,Write}
+                    store <- try (ran(store, &chooser, ConfiguredChoosers::terms(&configuration), done, &batch, identity[:]) can Global{Read,Write})
                     done += 1
                 else:
                     break
 
     private:
-        # What the store saved of the run, or a fresh start.
-        def resumed(store: BatchStore&, configuration: RunnerConfiguration&, identity: view[u8]) -> Resumed error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+        # What the store saved of the run, or null for a fresh start.
+        def resumed(store: BatchStore&, configuration: RunnerConfiguration&, identity: view[u8]) -> SavedState? error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             requires identity.len == 32
-            saved: Found? = try BatchStorage::latest(store, BatchChannel.LearnedState, 0, Saving::LastAddress)
-            if saved is page:
-                try Saving::checked(&page, configuration, identity)
-            else:
-                Resumed{done: 0, learned: Tables::fresh(configuration)}
+            page: Found = get (try BatchStorage::latest(store, BatchChannel.LearnedState, 0, Saving::LastAddress)) else return null
+            try Saving::checked(&page, configuration, identity)
+
+        # Go on from what was learned under the same page of configuration.
+        def taken_up(chooser: mutable RoutedChooser&, learned: ChooserLearned) -> void error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+            state: ChooserState = ChooserState{learned: learned, configuration: RoutedChoosers::state(chooser).configuration}
+            catch RoutedChoosers::restored(chooser, &state):
+                _: pass
+                error _: raise RunnerError.State
 
         # Run batch `index` and save its results and what was learned by then.
-        def ran(store: BatchStore, table: Table&, learned: mutable Learned, index: i64, page: Found&, identity: view[u8]) -> (store: BatchStore, learned: Learned) error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def ran(store: BatchStore, chooser: mutable RoutedChooser&, terms: ChoosingTerms, index: i64, page: Found&, identity: view[u8]) -> BatchStore error[RunnerError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires identity.len == 32 and index >= 0 and index < Saving::LastAddress
-            updated: BatchStore =
-                results: darray[u8] =
-                    batch: Batch = try Configurations::batch(page.bytes[0:page.bytes.count])
-                    observations: usize = batch.ends.count
-                    raise RunnerError.Batch if observations > 4294967295 / table.routing.capacity.usize()
-                    output: mutable darray[u8] = [0 for _ in 0..<(observations * table.routing.capacity.usize())]
-                    lengths: mutable darray[i64] = [0 for _ in 0..<observations]
-                    choices: mutable darray[i64] = [0 for _ in 0..<observations]
-                    fixed: Fixed = table.fixed
-                    exploration: Exploration = Exploration{parameters: fixed.parameters[0:fixed.parameters.count], allowances: learned.allowances[0:learned.allowances.count], given_up: learned.given_up[0:learned.given_up.count], trust: learned.trust[0:learned.trust.count], groups: fixed.groups[0:fixed.groups.count], kinds: fixed.kinds[0:fixed.kinds.count], lasting: fixed.lasting[0:fixed.lasting.count], given: fixed.given[0:fixed.given.count], taken: learned.taken[0:learned.taken.count], last: learned.last[0:learned.last.count], tally: learned.tally[0:learned.tally.count], usual: learned.usual[0:learned.usual.count]}
-                    catch (Native::run_routed(table.paths[0:table.paths.count], table.columns[0:table.columns.count], table.describer[0:table.describer.count], table.keys[0:table.keys.count], table.owners[0:table.owners.count], learned.confirmed[0:learned.confirmed.count], learned.paid[0:learned.paid.count], table.routing, exploration, batch.payload, batch.ends[0:observations], batch.feedback[0:observations], output[0:output.count], lengths[0:observations], choices[0:observations]) can Global{Read,Write}):
-                        result:
-                            try Saving::results_record(result, choices[0:choices.count], lengths[0:lengths.count], output[0:output.count])
-                        error failure:
-                            raise RunnerError.Batch
-                state: darray[u8] = try Saving::state_record(index + 1, &learned, identity)
-                try BatchStorage::saved(store, index, results[0:results.count], state[0:state.count])
-            (updated, learned)
+            results: darray[u8] = |chooser|
+                batch: Batch = try Configurations::batch(page.bytes[:])
+                try (answered(chooser, terms, &batch) can Global{Read,Write})
+            state: darray[u8] = try Saving::state_record(index + 1, &chooser.learned, identity)
+            try BatchStorage::saved(store, index, results[:], state[:])
+
+        # The record of what the experts, which are all libraries, answer to a batch.
+        def answered(chooser: mutable RoutedChooser&, terms: ChoosingTerms, batch: Batch&) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            raise RunnerError.Batch if batch.ends.count > 4294967295 / terms.capacity.usize()
+            output: mutable darray[u8] = [0 for _ in 0..<(batch.ends.count * terms.capacity.usize())]
+            lengths: mutable darray[i64] = [0 for _ in batch.ends]
+            choices: mutable darray[i64] = [0 for _ in batch.ends]
+            outcome: ChoosingOutcome = |output, lengths, choices|
+                try (chosen(chooser, terms, batch, AnswerRoom{output: output[:], lengths: lengths[:], choices: choices[:]}) can Global{Read,Write})
+            try Saving::results_record(outcome, choices[:], lengths[:], output[:])
+
+        def chosen(chooser: mutable RoutedChooser&, terms: ChoosingTerms, batch: Batch&, room: AnswerRoom) -> ChoosingOutcome error[RunnerError] can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            can ExpertSteps with NoSteps():
+                return catch (RoutedChoosers::chosen(chooser, ObservationBatch{payload: batch.payload, ends: batch.ends[:], feedback: batch.feedback[:]}, terms, room) can Global{Read,Write}):
+                    outcome: outcome
+                    error _: raise RunnerError.Batch

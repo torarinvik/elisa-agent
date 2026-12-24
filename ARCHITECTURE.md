@@ -1115,6 +1115,9 @@ Keep configuration and trusted libraries fixed across restarts. The runner
 discovers experts by identity and version and accepts unary ABI v1 steps with
 positive integral costs, no slots and an explicitly empty effect list.
 The describer is supplied separately by path.
+It asks them through a `RoutedChooser` of
+[`routed_choosing.elisa`](src/nca/native/public/routed_choosing.elisa), as
+any Elisa program can.
 
 The learned record (`NCAS` version 2) stores the completed batch count,
 then a length-prefixed 32-byte SHA-256 digest of the exact configuration

@@ -573,9 +573,3 @@ extend Native:
                 confirmed[index] <- counts[index]
                 paid[index] <- rewards[index]
             outcome
-
-        # Choose and ask library experts for a batch of observations; an expert without a library is
-        # unavailable.
-        def run_routed(paths: view[u8], columns: view[i64], describer: view[u8], keys: view[f64], owners: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], routing: Routing, exploration: Exploration, payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            can ExpertSteps with NoSteps():
-                return run_routed_controlled(paths, columns, describer, keys, owners, confirmed, paid, routing, exploration, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}

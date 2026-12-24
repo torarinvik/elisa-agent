@@ -54,7 +54,7 @@ extend BatchStorage:
                     bound
                 (state, try Saving::resumed(state[0:state.count], identity[0:32]))
             settings: RunnerConfiguration = try Configurations::read(configuration.bytes[0:configuration.bytes.count])
-            if Tables::fits(&learned.learned, &settings):
+            if ConfiguredChoosers::fits(&learned.learned, &settings):
                 state
             else:
                 raise RunnerError.State

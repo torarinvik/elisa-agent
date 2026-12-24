@@ -22,7 +22,7 @@ struct ConfiguredExpert:
     # Its keys, `width` numbers each.
     keys: darray[f64]
 
-# Groups exploring on one allowance, with the terms of `NativeChooser.explore`.
+# Groups exploring on one allowance, with the terms of `RoutedChoosers::explored`.
 struct ConfiguredExploring:
     groups: darray[i64]
     rate: f64
@@ -53,7 +53,7 @@ struct RunnerConfiguration:
     width: i64
     sharpness: f64
     # What each signal reads of an expert.
-    kinds: darray[Native::SignalKind]
+    kinds: darray[DoubtSignal]
     lasting: f64
     experts: darray[ConfiguredExpert]
     explorings: darray[ConfiguredExploring]
@@ -82,7 +82,7 @@ module Configurations:
                 explorings: Unpacking::Read[darray[ConfiguredExploring]] = try explorings_from(bytes, experts.next)
                 terms: Unpacking::Read[RunTerms] = try terms_from(bytes, explorings.next)
                 try Unpacking::ended(bytes, terms.next)
-                RunnerConfiguration{folder: folder.value, describer: describer.value, width: width.value, sharpness: sharpness.value, kinds: [get Native::SignalKind.from_value(number) else raise RunnerError.Configuration for number in kinds.value], lasting: lasting.value, experts: experts.value, explorings: explorings.value, terms: terms.value}
+                RunnerConfiguration{folder: folder.value, describer: describer.value, width: width.value, sharpness: sharpness.value, kinds: [get DoubtSignal.from_value(number) else raise RunnerError.Configuration for number in kinds.value], lasting: lasting.value, experts: experts.value, explorings: explorings.value, terms: terms.value}
             try checked(configuration)
             configuration
 
@@ -97,7 +97,7 @@ module Configurations:
 
         # How many of the signals read a value given with each expert.
         def given_signals(configuration: RunnerConfiguration&) -> usize can[Abort.Panic]:
-            (count + (1 if kind == Native::SignalKind.Given else 0) for kind in configuration.kinds with count: usize = 0)
+            (count + (1 if kind == DoubtSignal.Given else 0) for kind in configuration.kinds with count: usize = 0)
 
     private:
         def experts_from(bytes: view[u8], at: usize) -> Unpacking::Read[darray[ConfiguredExpert]] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
@@ -137,7 +137,7 @@ module Configurations:
         def finite_and_not_negative(value: f64) -> bool:
             finite(value) and value >= 0.0
 
-        # What `NativeChooser` refuses when it is configured; routing checks the rest of a batch.
+        # What a chooser refuses when it is configured; routing checks the rest of a batch.
         def checked(configuration: RunnerConfiguration) -> void error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             raise RunnerError.Configuration if:
                 configuration.width <= 0 or not (finite(configuration.sharpness) and configuration.sharpness > 0.0)

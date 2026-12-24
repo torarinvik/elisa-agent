@@ -6,24 +6,10 @@ it has learned (magic `NCAS`) at address b + 1 of `learned`, which keeps only it
 run resumes after the batches the latest page counts as done.
 """
 
-# What routing updates and the runner saves, as `NativeChooser` keeps it: the records of what
-# each expert was paid, each exploring's allowance, what it gave up and how far it trusts each
-# signal, and how often and when each expert was asked.
-struct Learned:
-    confirmed: darray[i64]
-    paid: darray[f64]
-    allowances: darray[f64]
-    given_up: darray[f64]
-    trust: darray[f64]
-    taken: darray[i64]
-    last: darray[i64]
-    tally: darray[i64]
-    usual: darray[f64]
-
-# What the store held of a run: how many batches were done and what was learned by then.
-struct Resumed:
+# What a learned record holds: how many batches were done and what was learned by then.
+struct SavedState:
     done: i64
-    learned: Learned
+    learned: ChooserLearned
 
 # The latest page of a channel in a range of addresses, if there is one.
 struct Found:
@@ -56,7 +42,7 @@ module Saving:
         # The most bytes a page of the runner's channels may hold.
         const PageBudget: usize = 1073741824
 
-        def state_record(done: i64, learned: Learned&, identity: view[u8]) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+        def state_record(done: i64, learned: ChooserLearned&, identity: view[u8]) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             requires done >= 0 and identity.len == 32
             raise RunnerError.State if learned.confirmed.count >= Packing::CountLimit or learned.paid.count >= Packing::CountLimit or learned.allowances.count >= Packing::CountLimit
             raise RunnerError.State if learned.given_up.count >= Packing::CountLimit or learned.trust.count >= Packing::CountLimit or learned.taken.count >= Packing::CountLimit
@@ -67,17 +53,17 @@ module Saving:
 
         # What a batch gave: what it spent, how many experts it asked and how many answers it
         # accepted, then each observation's choice, the length of its answer and the answers.
-        def results_record(outcome: Outcome, choices: view[i64], lengths: view[i64], output: view[u8]) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+        def results_record(outcome: ChoosingOutcome, choices: view[i64], lengths: view[i64], output: view[u8]) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             raise RunnerError.Batch if choices.len >= Packing::CountLimit or lengths.len >= Packing::CountLimit or output.len >= Packing::CountLimit
             Packing::header(ResultsMagic).integer(outcome.spent).integer(outcome.attempts).integer(outcome.accepted).integers(choices).integers(lengths).text(output)
 
-        def checked(page: Found&, configuration: RunnerConfiguration&, identity: view[u8]) -> Resumed error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+        def checked(page: Found&, configuration: RunnerConfiguration&, identity: view[u8]) -> SavedState error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             requires identity.len == 32
-            state: Resumed = try resumed(page.bytes[0:page.bytes.count], identity)
-            raise RunnerError.State if state.done != page.address or not Tables::fits(&state.learned, configuration)
+            state: SavedState = try resumed(page.bytes[0:page.bytes.count], identity)
+            raise RunnerError.State if state.done != page.address or not ConfiguredChoosers::fits(&state.learned, configuration)
             state
 
-        def resumed(bytes: view[u8], identity: view[u8]) -> Resumed error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+        def resumed(bytes: view[u8], identity: view[u8]) -> SavedState error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             requires identity.len == 32
             done, start =
                 progress: Unpacking::Read[i64] = try Unpacking::integer_from(bytes, try Unpacking::header_from(bytes, StateMagic, StateVersion))
@@ -96,4 +82,4 @@ module Saving:
             tally: Unpacking::Read[darray[i64]] = try Unpacking::integers_from(bytes, last.next)
             usual: Unpacking::Read[darray[f64]] = try Unpacking::numbers_from(bytes, tally.next)
             try Unpacking::ended(bytes, usual.next)
-            Resumed{done: done, learned: Learned{confirmed: confirmed.value, paid: paid.value, allowances: allowances.value, given_up: given_up.value, trust: trust.value, taken: taken.value, last: last.value, tally: tally.value, usual: usual.value}}
+            SavedState{done: done, learned: ChooserLearned{confirmed: confirmed.value, paid: paid.value, allowances: allowances.value, given_up: given_up.value, trust: trust.value, taken: taken.value, last: last.value, tally: tally.value, usual: usual.value}}
