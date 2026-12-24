@@ -67,6 +67,8 @@ module HostRuns:
                 RunError.Shape: Shape
                 RunError.Calls: 240
                 RunError.Cost: 241
+                # A host's experts have no allowance of their own.
+                RunError.Limited: Shape
                 RunError.Unbound: 242
 
     public:

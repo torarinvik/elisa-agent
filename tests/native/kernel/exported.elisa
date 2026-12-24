@@ -40,8 +40,8 @@ def attempted(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber, name
     can OwnExperts with Arithmetic(numbers):
         return Kernels::attempt_with(kernel, plan, given[:], allowed, granted) can Global{Read,Write}
 
-# What came of a run in one number: its answer, 100 and the expert that abstained, or 200 where the calls ran out and 300
-# where the funds did. The calls and the cost have to be these.
+# What came of a run in one number: its answer, 100 and the expert that abstained, or 200 where the calls ran out, 300
+# where the funds did, and 500 and the expert that used up its own. The calls and the cost have to be these.
 def outcome(attempt: Kernels::Attempt, calls: i64, cost: f64) -> i64 can[Abort.Panic]:
     match attempt:
         Kernels::Attempt.Answered(answer): answer.bytes[0].i64() if answer.calls == calls and answer.cost == cost and answer.confidence == 0.5 else -1
@@ -52,6 +52,7 @@ def code(reason: KernelError) -> i64:
         KernelError.Abstained(expert): 100 + expert.number
         KernelError.Calls: 200
         KernelError.Funds: 300
+        KernelError.Limited(expert): 500 + expert.number
         KernelError.Denied(expert): 400 + expert.number
         _: -3
 
@@ -89,25 +90,27 @@ def single_right(kernel: mutable Kernel&, numbers: Numbers, both: ExpertNumber) 
 def nested(kernel: mutable Kernel&, numbers: Numbers, calls: i64?, identity: sview) -> i64 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     inner: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared(), "seq[example.a]", "example.sum") can Global{Read,Write})) else return -4
     outer: Kernels::ScopeNumber = Kernels::scope(kernel)
-    _ = |kernel|
+    twice: ExpertNumber = |kernel|
         twice: ExpertNumber = try (exported(kernel, inner, identity, "seq[example.a]", "example.sum", Allowance{calls: calls}, 3.0) can Global{Read,Write})
         return -5 if not (try described_right(kernel, inner, twice, 13.0))
         try (Kernels::enter(kernel, outer, twice) can Global{Read,Write})
+        twice
     plan: Kernels::PlanNumber = get (try (planned(kernel, outer, "seq[example.a]", "example.sum") can Global{Read,Write})) else return -6
     bytes: u8[35] = [3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0, 0, 9]
     attempt: Kernels::Attempt = attempted(kernel, numbers, plan, "seq[example.a]", bytes[:], Allowance{}, Kernels::Granted.Everything) can Global{Read,Write}
-    outcome(attempt, 7 if calls == null else 6, 13.0 if calls == null else 9.0)
+    outcome(attempt, 7 if calls == null else 6, 13.0 if calls == null else 9.0) - (0 if calls == null else twice.number)
 
 # An expert whose plan may ask one expert less than it has to.
 def strict_stops(kernel: mutable Kernel&, numbers: Numbers, plan: Kernels::PlanNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     alone: Kernels::ScopeNumber = Kernels::scope(kernel)
-    _ = |kernel|
+    strict: ExpertNumber = |kernel|
         strict: ExpertNumber = try (exported(kernel, plan, "example.strict", "example.a", "example.c", Allowance{calls: 1}, 1.0) can Global{Read,Write})
         try (Kernels::enter(kernel, alone, strict) can Global{Read,Write})
+        strict
     found: Kernels::PlanNumber = get (try (planned(kernel, alone, "example.a", "example.c") can Global{Read,Write})) else return false
     bytes: u8[1] = [7]
     attempt: Kernels::Attempt = attempted(kernel, numbers, found, "example.a", bytes[:], Allowance{}, Kernels::Granted.Everything) can Global{Read,Write}
-    outcome(attempt, 1, 1.0) == 200
+    outcome(attempt, 1, 1.0) == 500 + strict.number
 
 # What does not fit is refused: a plan that is none, types that the plan does not run on, and an allowance below nought.
 def refusals_right(kernel: mutable Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -187,7 +190,7 @@ def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory{Alloca
     return 12 if not (try (required_right(kernel) can Global{Read,Write}))
     return 13 if not (try (missing_right(kernel) can Global{Read,Write}))
     return 6 if (try (nested(kernel, numbers, null, "example.whole") can Global{Read,Write})) != 8
-    return 7 if (try (nested(kernel, numbers, 6, "example.short") can Global{Read,Write})) != 200
+    return 7 if (try (nested(kernel, numbers, 6, "example.short") can Global{Read,Write})) != 500
     0 if (try (strict_stops(kernel, numbers, plan) can Global{Read,Write})) else 8
 
 def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:

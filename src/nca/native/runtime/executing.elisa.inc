@@ -123,6 +123,8 @@ error RunError:
     Calls
     # What is left does not pay for the expert.
     Cost
+    # The allowance of the run would do, but an expert that is a plan has used up its own.
+    Limited
     # The plan reads an input that is not there.
     Unbound
 
@@ -336,8 +338,9 @@ module PlanRuns:
             finished(run, taken(run))
 
         def spend(run: mutable PlanRun&, cost: f64) -> void error[RunError] can[Abort.Panic]:
-            raise RunError.Cost if cost > run.spending.funds or (any limit in run.limits where cost > limit.funds)
-            raise RunError.Calls if run.spending.calls == 0 or (any limit in run.limits where limit.calls == 0)
+            raise RunError.Cost if cost > run.spending.funds
+            raise RunError.Calls if run.spending.calls == 0
+            raise RunError.Limited if any limit in run.limits where cost > limit.funds or limit.calls == 0
             run.spending.funds <- run.spending.funds - cost
             run.spending.paid <- run.spending.paid + cost
             run.spending.calls <- run.spending.calls - 1

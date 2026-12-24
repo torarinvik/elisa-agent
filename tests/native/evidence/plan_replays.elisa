@@ -70,11 +70,12 @@ def remembers() -> bool error[KernelError, EvidenceError] can[Memory.Allocate, A
         third: PlanReplay = try replayed(ReplayAsked{present: 0, proposed: 2, allowed: Allowance{calls: 9}, before: [false, true, true, false, false]})
         return changed(again.retained, 2, 0) and changed(again.since_present, 0, 0) and not PlanReplays::accepted(&again, 1) and changed(third.retained, 1, 3) and changed(third.since_present, 1, 3) and not PlanReplays::accepted(&third, 0)
 
-# Without a call no run ends, so that every case is wrong.
-def runs_within_its_allowance() -> bool error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-    can Global{Read,Write}:
-        found: PlanReplay = try replayed(ReplayAsked{present: 1, proposed: 1, allowed: Allowance{calls: 0}, before: [true, false, false, false, false]})
-        return equal(found.proposed, [false, false, false, false, false]) and changed(found.retained, 1, 0)
+# Without a call no run ends, which says nothing about either plan.
+def stops_without_calls() -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (replayed(ReplayAsked{present: 1, proposed: 1, allowed: Allowance{calls: 0}, before: [true, false, false, false, false]}) can Global{Read,Write}):
+        _: false
+        KernelError.Calls: true
+        error _: false
 
 def refuses_shapes() -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     catch (replayed(ReplayAsked{present: 0, proposed: 1, allowed: Allowance{calls: 9}, before: [true]}) can Global{Read,Write}):
@@ -103,7 +104,7 @@ def checked() -> i32 error[KernelError, EvidenceError] can[Memory.Allocate, Abor
             return 1
         elif not (try remembers()):
             return 2
-        elif not (try runs_within_its_allowance()):
+        elif not stops_without_calls():
             return 3
         elif not refuses_shapes():
             return 4

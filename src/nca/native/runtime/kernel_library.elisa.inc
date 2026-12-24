@@ -199,11 +199,12 @@ module KernelLibrary:
             _ = Manifests::written(manifest, bytes[:])
             bytes
 
-        def failed_at(reason: HostedError) -> KernelError:
+        def failed_at(reason: HostedError, experts: view[ExpertNumber]) -> KernelError can[Abort.Panic]:
             match reason:
                 HostedError.Shape: KernelError.Unknown
                 HostedError.Calls: KernelError.Calls
                 HostedError.Funds: KernelError.Funds
+                HostedError.Limited(place): KernelError.Limited(experts[place])
                 HostedError.Unbound: KernelError.Input
                 HostedError.Abstained(expert): KernelError.Abstained(expert)
                 HostedError.Failed(expert): KernelError.Failed(expert)
@@ -212,7 +213,7 @@ module KernelLibrary:
                 HostedError.Sequence(_): KernelError.Sequence
 
         def store_refused(reason: PortError) -> KernelError:
-            KernelError.Failed(expert) if reason is PortError.Unavailable(expert) else KernelError.Input
+            KernelError.Unavailable(expert) if reason is PortError.Unavailable(expert) else KernelError.Input
 
         def store_of(state: KernelState&, experts: view[ExpertNumber], given: view[Kernels::Value]) -> ByteMessages error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
             payload, ends =
@@ -333,7 +334,7 @@ module KernelLibrary:
             following: Following = |run|
                 catch Native::followed_from(&run, &store, keeping.trail):
                     following: following
-                    error reason: raise failed_at(reason)
+                    error reason: raise failed_at(reason, plan.table.experts[:])
             stored: darray[bool] = [keeping.results and identity(state, expert).len > 0 for expert in plan.table.experts]
             questions: QuestionTable = try (question_table(state, plan) can Global{Read,Write})
             RunWork{most: most, asking: ByteRun{run: run, experts: plan.table.experts, by: asked_by(state, plan.table.experts[:], stored[:]), questions: questions, waiting: [], stored: stored, slots: plan.table.slots, filled: keeping.slots, level: 0}, following: following, store: store}
@@ -359,7 +360,7 @@ module KernelLibrary:
         def attempt_of(work: mutable RunWork&) -> Kernels::Attempt can[AskedExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             catch (Native::ended_with(&work.asking, &work.following, &work.store) can Global{Read,Write}):
                 bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: work.store.confidence, calls: calls_made(work), cost: work.asking.run.spending.paid})
-                error reason: Kernels::Attempt.Stopped(failed_at(reason), calls_made(work), work.asking.run.spending.paid)
+                error reason: Kernels::Attempt.Stopped(failed_at(reason, work.asking.experts[:]), calls_made(work), work.asking.run.spending.paid)
 
         def calls_made(work: RunWork&) -> i64:
             work.most - work.asking.run.spending.calls
@@ -374,7 +375,7 @@ module KernelLibrary:
             libraries, inputs =
                 for expert in plan.table.experts |libraries: darray[RequestLibrary?] = [], inputs: NumberRows = Rows::empty()| -> (libraries, inputs):
                     if state.experts[expert.number].kind is ExpertKind.Asker(first, count):
-                        libraries.push(get (Native::request_library(&state.ports, expert) can Global{Read,Write}) else raise KernelError.Failed(expert))
+                        libraries.push(get (Native::request_library(&state.ports, expert) can Global{Read,Write}) else raise KernelError.Unavailable(expert))
                         for question in state.questions[first:first + count] |inputs|:
                             Rows::add(&inputs, question.inputs[:])
                     else:
@@ -392,7 +393,7 @@ module KernelLibrary:
             by: darray[Answers] = answering(state, plan.table.experts[:], Answers.Host)
             catch HostedRuns::message(&run, plan.table.experts[:], by[:], messages[:]):
                 message: Kernels::HostedAttempt.Answered(Kernels::HostedAnswer{message: message, calls: most - run.spending.calls, cost: run.spending.paid})
-                error reason: Kernels::HostedAttempt.Stopped(failed_at(reason), most - run.spending.calls, run.spending.paid)
+                error reason: Kernels::HostedAttempt.Stopped(failed_at(reason, plan.table.experts[:]), most - run.spending.calls, run.spending.paid)
 
         # The number of a plan that may run with these effects.
         def admitted(state: KernelState&, plan: Kernels::PlanNumber, granted: Kernels::Granted) -> i64 error[KernelError] can[Memory.Allocate, Abort.Panic]:

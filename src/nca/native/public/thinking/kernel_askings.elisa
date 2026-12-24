@@ -111,5 +111,6 @@ module AskingPlans:
             match reason:
                 KernelError.Calls: reason
                 KernelError.Funds: reason
+                KernelError.Limited(_): reason
                 KernelError.Abstained(_): reason
                 _: raise reason

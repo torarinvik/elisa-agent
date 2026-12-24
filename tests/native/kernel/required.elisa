@@ -47,8 +47,8 @@ def requiring(kernel: mutable Kernel&, required: Kernels::Slot) -> Kernels::Scop
 def leaving(kernel: mutable Kernel&, plan: Kernels::PlanNumber, identity: sview, input: sview, output: sview, required: Kernels::Slot, allowed: Allowance = Allowance{}) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     try (Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: identity, version: "1", inputs: [input], output: output, allowed: allowed, length: 3.0, slots: [required]}) can Global{Read,Write})
 
-# What came of a run in one number: the last byte of its answer, 100 and the expert that abstained, 200 where the calls ran out
-# and 300 where a slot has no filling. The calls and the cost have to be these.
+# What came of a run in one number: the last byte of its answer, 100 and the expert that abstained, 200 where the calls ran
+# out, 400 where those of an expert did, and 300 where a slot has no filling. The calls and the cost have to be these.
 def outcome(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber, name: sview, bytes: view[u8], calls: i64, cost: f64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     given: Kernels::Value[1] = [Kernels::Value{type_name: name, bytes: bytes}]
     can OwnExperts with Arithmetic(numbers):
@@ -63,6 +63,7 @@ def stopped(reason: KernelError) -> i64:
     match reason:
         KernelError.Abstained(expert): 100 + expert.number
         KernelError.Calls: 200
+        KernelError.Limited(_): 400
         KernelError.Input: 300
         _: -3
 
@@ -152,7 +153,7 @@ def run(kernel: mutable Kernel&, numbers: Numbers, inner: Kernels::ScopeNumber) 
         return 12 if not risk_right(kernel, plan, (get Kernels::expert(kernel, "example.each@1") else return 13), numbers.doubled)
         three: darray[u8] = sequence(1, 2, 3)
         # What fills the slot counts within the five calls that `each` may make.
-        return 10 if (outcome(kernel, numbers, plan, "seq[example.a]", three[:], 5, 13.0) can Global{Read,Write}) != 200
+        return 10 if (outcome(kernel, numbers, plan, "seq[example.a]", three[:], 5, 13.0) can Global{Read,Write}) != 400
         two: darray[u8] =
             bytes: mutable darray[u8] = three[0:26].clone()
             bytes[0] <- 2

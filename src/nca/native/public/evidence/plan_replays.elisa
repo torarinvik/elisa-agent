@@ -31,7 +31,8 @@ struct PlanReplay:
 module PlanReplays:
     public:
         # Runs both plans on all cases, each run within an allowance of its own. `before` says on which cases the route was once
-        # right. A run that has no answer, fails or uses its allowance up is wrong on its case.
+        # right. A run that has no answer or fails is wrong on its case (`PlanFailures::is_own`), and one that uses its
+        # allowance up is an error.
         def replayed(kernel: Kernel&, present: Kernels::PlanNumber, proposed: Kernels::PlanNumber, cases: KnownCases, before: view[bool], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> PlanReplay error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             try checked(cases, before)
             old: darray[bool] = [try is_right((Kernels::attempt(kernel, present, given_to(cases, case), allowed, granted) can Global{Read,Write}), cases.answers[case]) for case in 0..<cases.answers.len]
@@ -60,7 +61,7 @@ module PlanReplays:
             match attempt:
                 Kernels::Attempt.Answered(given): given.bytes[:].sview() == answer.sview()
                 Kernels::Attempt.Stopped(reason, _, _):
-                    raise reason if not PlanFailures::befell(reason)
+                    raise reason if not PlanFailures::is_own(reason)
                     false
 
         def compared(present: darray[bool], proposed: darray[bool], before: view[bool]) -> PlanReplay can[Abort.Panic]:

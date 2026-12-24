@@ -1,6 +1,6 @@
 """
-Which refusals of a `Kernel` are failures of a run (`route_votes.elisa`, `plan_replays.elisa`), and which say that a plan cannot be run
-so at all.
+Which refusals of a `Kernel` are failures of a run (`route_votes.elisa`), which of them count against its plan
+(`plan_replays.elisa`), and which say that a plan cannot be run so at all.
 """
 include "../kernel_types.elisa"
 
@@ -13,4 +13,18 @@ module PlanFailures:
                 KernelError.Failed(_): true
                 KernelError.Calls: true
                 KernelError.Funds: true
+                KernelError.Limited(_): true
+                _: false
+
+        # Whether the plan itself is at fault, so that it counts as wrong in the case. Anything else, such as an allowance of the
+        # run that ran out, a library that can't be opened or an effect that isn't granted, says nothing about the plan, and
+        # whoever judges stops for it. What an expert lacks while it answers, such as memory or a file, can't be told from a
+        # failure yet.
+        def is_own(reason: KernelError) -> bool:
+            match reason:
+                KernelError.Abstained(_): true
+                KernelError.Failed(_): true
+                KernelError.Limited(_): true
+                KernelError.Undeclared(_): true
+                KernelError.Sequence: true
                 _: false

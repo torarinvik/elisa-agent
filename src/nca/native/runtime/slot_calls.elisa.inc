@@ -26,20 +26,16 @@ struct SlotWork:
 extend PlanRuns:
     public:
         # A run of the plan that ends at a node, on messages of these types, for the expert that is invoked now. It may spend
-        # what is left around it.
+        # what is left around it, and the experts whose plans are running no more than they may.
         def aside(run: PlanRun&, node: i64, kinds: view[i64]) -> PlanRun error[RunError] can[Memory.Allocate, Abort.Panic]:
             within: mutable PlanRun = PlanRun{
                 nodes: run.nodes.clone(), links: run.links.clone(), experts: run.experts.clone(), messages: [], bound: [], chains: [], fillings: run.fillings.clone(), tasks: [], values: [],
-                spending: left_to_spend(run), limits: [], cached: false, told: []}
+                spending: RunSpending{calls: run.spending.calls, funds: run.spending.funds, paid: 0.0}, limits: run.limits.clone(), cached: false, told: []}
             _ = |within|
                 inputs: RunScope = with_inputs(&within, kinds, -1, top(run).scope.fillings, Everything, false)
                 _ = begun(&within, TaskStep.Ending, -1, inputs, 0)
                 _ = begun(&within, TaskStep.Visit, node, inputs, 0)
             within
-
-        def left_to_spend(run: PlanRun&) -> RunSpending can[Abort.Panic]:
-            for limit in run.limits |left: RunSpending = RunSpending{calls: run.spending.calls, funds: run.spending.funds, paid: 0.0}| -> left:
-                left <- RunSpending{calls: min(left.calls, limit.calls), funds: min(left.funds, limit.funds), paid: 0.0}
 
         # Counts what such a run has spent, which had so many calls to spend.
         def counted(run: mutable PlanRun&, within: PlanRun&, had: i64) -> void can[Abort.Panic]:
