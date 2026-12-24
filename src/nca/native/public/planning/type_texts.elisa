@@ -14,8 +14,8 @@ error TypeTextError:
     Malformed
     # A type has a variable where it may have none.
     Open
-    # What the variables stand for makes a type that nests deeper than any may.
-    Deep
+    # What the variables stand for makes a type that is larger than any may be.
+    Large
 
 # A variable by its name, without the question mark, and the type it stands for.
 struct BoundVariable:
@@ -49,7 +49,7 @@ module TypeTexts:
                     place: i64 = try place_of(&table, names[:], variable.name[:])
                     values[place] <- try whole(&table, variable.bound[:], names[:])
                 TypeTerms::substituted(&table, pattern, values[:])
-            raise TypeTextError.Deep if TypeTerms::too_deep(&table, term)
+            raise TypeTextError.Large if TypeTerms::too_large(&table, term)
             TypeTerms::spelling(&table, term, names[:])
 
         # What the variables of `pattern`, in the order of their names, stand for where it becomes `goal`, which has none,

@@ -37,7 +37,7 @@ module StoredValues:
             own == kind
 
         def deeper(level: i32) -> void error[ValueTextError]:
-            raise ValueTextError.Deep if ValueTexts::too_deep(level)
+            raise ValueTextError.Deep if ValueTexts::too_large(level)
             raise ValueTextError.Raised if Py_EnterRecursiveCall(" while reading a tuple") != 0
 
         # A value that is no tuple, once more in use. It must be one that JSON can write.

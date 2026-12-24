@@ -81,13 +81,13 @@ module PlanTypes:
             else:
                 term if place < list.len.i64() and list[place] == term else -1
 
-        # A type, or -1 for one that nests deeper than any may.
-        def shallow(types: TypeTable&, term: i64) -> i64 can[Abort.Panic]:
-            -1 if TypeTerms::too_deep(types, term) else term
+        # A type, or -1 for one that is larger than any may be.
+        def bounded(types: TypeTable&, term: i64) -> i64 can[Abort.Panic]:
+            -1 if TypeTerms::too_large(types, term) else term
 
         def mapped_type(search: mutable RouteSearch&, element: i64, body: i64, source: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             return -1 if body < 0 or source != TypeTerms::sequence_of(&search.tables.types, element)
-            shallow(&search.tables.types, TypeTerms::sequence_of(&search.tables.types, body))
+            bounded(&search.tables.types, TypeTerms::sequence_of(&search.tables.types, body))
 
         # The output of a rule's instance, or -1 where a part has another type than it takes.
         def applied_type(rules: RuleTable&, search: mutable RouteSearch&, scoped: ScopedNodes&, made: view[i64], words: view[i64], list: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
@@ -99,7 +99,7 @@ module PlanTypes:
                 goal: Goal = Planner::slot_goal(rules, search, slot, values, 0)
                 filling: i64 = words[1 + (Rows::size(&rules.inputs, words[0]) + slot - first).usize()]
                 return -1 if found(scoped, made, filling, goal.list) != goal.term
-            shallow(&search.tables.types, TypeTerms::substituted(&search.tables.types, rules.outputs[words[0]], values))
+            bounded(&search.tables.types, TypeTerms::substituted(&search.tables.types, rules.outputs[words[0]], values))
 
         # The type a node makes from a list, once its parts have theirs, or -1.
         def type_of(rules: RuleTable&, search: mutable RouteSearch&, plan: NumberRows&, scoped: ScopedNodes&, made: view[i64], node: i64, list: i64) -> i64 can[Memory.Allocate, Abort.Panic]:

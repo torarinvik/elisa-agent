@@ -15,7 +15,7 @@ include "./contracts.elisa.inc"
 error ProposalError:
     # A contract, a type or a request that cannot be read.
     Malformed
-    # Goals, or the types they are of, nest deeper than the search may.
+    # Goals nest deeper than the search may, or are of types too large to go on from.
     Nested
     # The caller ended the search, or answered what was not asked.
     Stopped
@@ -216,7 +216,7 @@ module ProposalGoals:
 
         # Notes the goal that the reply describes at `at` for a scope and an output, and tells where the next begins.
         def add_goal(tables: mutable ProposalTables&, state: mutable ProposalState&, at: usize, source: i64, output: i64) -> usize error[ProposalError] can[ProposalCaller, Memory.Allocate, Abort.Panic]:
-            raise ProposalError.Nested if TypeTerms::too_deep(&tables.types, output) or (any term in WordTables::entry(&tables.lists, source) where TypeTerms::too_deep(&tables.types, term))
+            raise ProposalError.Nested if TypeTerms::too_large(&tables.types, output) or (any term in WordTables::entry(&tables.lists, source) where TypeTerms::too_large(&tables.types, term))
             goal: ProposalGoal = |tables|
                 examples, key = (ProposalCaller.told(at), ProposalCaller.told(at + 1))
                 raise ProposalError.Stopped if examples < 0 or key < -1

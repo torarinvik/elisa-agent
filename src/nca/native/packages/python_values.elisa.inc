@@ -50,7 +50,7 @@ module ValueTexts:
             number if overflow == 0 else null
 
         def add_tuple(value: py::Object, kinds: view[py::Object], level: i32, text: mutable darray[u8]&) -> void error[ValueTextError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            raise ValueTextError.Deep if too_deep(level)
+            raise ValueTextError.Deep if too_large(level)
             raise ValueTextError.Raised if Py_EnterRecursiveCall(" while writing a tuple") != 0
             defer block:
                 Py_LeaveRecursiveCall()
@@ -80,7 +80,7 @@ module ValueTexts:
         const TupleKind: usize = 5
 
         # Whether a tuple lies in so many others that a reader in Python, which takes two calls for each, could not take it in.
-        def too_deep(level: i32) -> bool:
+        def too_large(level: i32) -> bool:
             level >= Py_GetRecursionLimit() / 2
 
         # Refuses a value that is no tuple and that JSON cannot write.
