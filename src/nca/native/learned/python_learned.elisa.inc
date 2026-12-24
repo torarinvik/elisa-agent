@@ -4,6 +4,7 @@ each ending at its number, and what may be missing comes back without bytes, whi
 """
 include "../public/learned/programs.elisa"
 include "../public/learned/models.elisa"
+include "../public/planning/composed_plans.elisa"
 
 # Why nothing came of a call, as Python raises it.
 error LearnedRefusal:
@@ -55,6 +56,11 @@ struct AllowedRow:
     # Below nought for no limit.
     calls: i64
     funds: f64
+
+# An expert that was installed, and the plan that asks it and no other.
+struct InstalledRow:
+    expert: i64
+    plan: i64
 
 struct AnswerRow:
     bytes: darray[u8]
@@ -148,6 +154,20 @@ module PythonKernels:
                 catch (Kernels::plan(kernel, Kernels::Goal{inputs: names[:], output: output.sview(), required: nothing[0:0]}) can Global{Read,Write}):
                     plan: get plan else raise LearnedRefusal.Unreachable
                     error reason: raise LearnedRefusals::of_kernel(reason)
+            try (run(kernel, plan, names[:], values, value_ends, allowed) can Global{Read,Write})
+
+        # The answer of a plan to values of the types that it takes.
+        def ask(kernel: Kernel&, plan: i64, values: view[u8], value_ends: view[i64], allowed: AllowedRow) -> AnswerRow error[LearnedRefusal] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            _ = try PythonTexts::parted(values, value_ends)
+            names: darray[sview] =
+                catch Kernels::steps(kernel, Kernels::PlanNumber{number: plan}):
+                    steps: [step.output for step in steps if step.kind is Kernels::StepKind.Required(_)]
+                    error reason: raise LearnedRefusals::of_kernel(reason)
+            raise LearnedRefusal.Cases if names.count != value_ends.len
+            try (run(kernel, Kernels::PlanNumber{number: plan}, names[:], values, value_ends, allowed) can Global{Read,Write})
+
+    private:
+        def run(kernel: Kernel&, plan: Kernels::PlanNumber, names: view[sview], values: view[u8], value_ends: view[i64], allowed: AllowedRow) -> AnswerRow error[LearnedRefusal] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             given: darray[Kernels::Value] = [Kernels::Value{type_name: name, bytes: values[(value_ends[place - 1] if place > 0 else 0):value_ends[place]]} for place, name in names.enumerate()]
             allowance: Allowance = Allowance{calls: allowed.calls if allowed.calls >= 0 else null, funds: allowed.funds if allowed.funds >= 0.0 else null}
             match (Kernels::attempt(kernel, plan, given[:], allowance) can Global{Read,Write}):
@@ -174,11 +194,15 @@ module PythonPrograms:
             program: LearnedProgram = try opened(image)
             ProgramRow{given: [name.clone() for name in program.given], experts: [reference.clone() for reference in program.experts], output: program.steps[program.steps.count - 1].output.clone()}
 
-        def install(kernel: mutable Kernel&, image: view[u8], identity: view[u8], version: view[u8]) -> i64 error[LearnedRefusal] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+        def install(kernel: mutable Kernel&, image: view[u8], identity: view[u8], version: view[u8]) -> InstalledRow error[LearnedRefusal] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             program: LearnedProgram = try opened(image)
-            catch (LearnedPrograms::install(kernel, &program, identity.sview(), version.sview()) can Global{Read,Write}):
-                expert: expert.number
-                error reason: raise LearnedRefusals::of_program(reason)
+            expert: ExpertNumber = |kernel|
+                catch (LearnedPrograms::install(kernel, &program, identity.sview(), version.sview()) can Global{Read,Write}):
+                    expert: expert
+                    error reason: raise LearnedRefusals::of_program(reason)
+            catch (ComposedPlans::of_expert(kernel, expert) can Global{Read,Write}):
+                plan: InstalledRow{expert: expert.number, plan: plan.number}
+                error _: raise LearnedRefusal.Unsupported
 
     private:
         def opened(image: view[u8]) -> LearnedProgram error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:

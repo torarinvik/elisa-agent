@@ -118,6 +118,22 @@ class Answer:
     cost: float
 
 
+@dataclass(frozen=True)
+class Installed:
+    """An expert of a kernel by its number there, and that of the plan that asks it alone."""
+
+    expert: int
+    plan: int
+
+
+def _allowed(calls: int | None, funds: float | None) -> dict[str, float]:
+    return {"calls": -1 if calls is None else calls, "funds": -1.0 if funds is None else funds}
+
+
+def _answer(row: dict[str, Any]) -> Answer:
+    return Answer(bytes(row["bytes"]), row["confidence"], row["calls"], row["cost"])
+
+
 def numbers(*values: float) -> bytes:
     """Numbers as the bytes that models read and give."""
     return struct.pack(f"<{len(values)}d", *values)
@@ -265,19 +281,24 @@ class LibraryKernel:
         """Add the expert of a library that describes itself, and give its number."""
         return self._native.install_library(self._held, os.fsencode(path) + b"\0")
 
-    def install(self, learned: LearnedProgram, identity: str, version: str = "1") -> int:
-        """Add a program as an expert, which costs what its experts cost, and give its number."""
-        return self._native.install_program(self._held, learned.image, identity.encode(), version.encode())
+    def install(self, learned: LearnedProgram, identity: str, version: str = "1") -> Installed:
+        """Add a program as an expert, which costs what its experts cost. Plans use it where it is the cheapest for a type;
+        ``ask`` runs it itself."""
+        return Installed(**self._native.install_program(self._held, learned.image, identity.encode(), version.encode()))
+
+    def ask(self, expert: Installed, *values: bytes, calls: int | None = None, funds: float | None = None) -> Answer:
+        """The answer of an expert that was installed, and of no other."""
+        joined, ends = _joined(values)
+        return _answer(self._native.ask_plan(self._held, expert.plan, joined, ends, _allowed(calls, funds)))
 
     def answer(self, given: Sequence[tuple[str, bytes]], output: str, *, calls: int | None = None,
                funds: float | None = None) -> Answer:
-        """The answer of the plan that Elisa finds from these typed values to ``output``. ``LearnedRefusal`` says why there is
+        """The answer of the cheapest plan that Elisa finds from these typed values to ``output``. ``LearnedRefusal`` says why there is
         none: no plan leads there, the allowance ran out, or an expert abstained or failed."""
         types, type_ends = _joined(name.encode() for name, _ in given)
         values, ends = _joined(value for _, value in given)
-        row = self._native.answer_goal(self._held, types, type_ends, values, ends, output.encode(),
-                                       {"calls": -1 if calls is None else calls, "funds": -1.0 if funds is None else funds})
-        return Answer(bytes(row["bytes"]), row["confidence"], row["calls"], row["cost"])
+        return _answer(self._native.answer_goal(self._held, types, type_ends, values, ends, output.encode(),
+                                                _allowed(calls, funds)))
 
     def learn(self, inputs: Sequence[str], output: str, cases: Iterable[Case], decisions: Decisions, *, largest: int = 7,
               work: int = 100000, depth: int = 8, expansions: int = 10000, value_bytes: int = 65536) -> LearnedProgram | None:

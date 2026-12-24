@@ -8,6 +8,7 @@ export pymodule learned:
     fn open_kernel = PythonKernels::opened
     fn install_library = PythonKernels::install
     fn answer_goal = PythonKernels::answer
+    fn ask_plan = PythonKernels::ask
     fn open_decisions = PythonDecisions::opened
     fn saved_decisions = PythonDecisions::saved
     fn restored_decisions = PythonDecisions::restored

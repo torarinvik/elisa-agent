@@ -98,11 +98,17 @@ def test_a_program_is_learned_kept_and_run_by_a_kernel(tmp_path: Path) -> None:
     assert isinstance(again, LearnedProgram)
     assert (again.inputs, again.output) == ((byte, byte), boxed)
     assert sorted(again.experts) == ["example.box@1", "example.sum@1", "example.turn@1"]
-    kernel.install(again, "example.learned")
+    installed = kernel.install(again, "example.learned")
+    assert kernel.ask(installed, b"\x09", b"\x04").value == b"\x0e"
+    # By its type alone a goal gets the cheapest plan, which only boxes the first value.
     given = [(byte, b"\x09"), (byte, b"\x04")]
-    assert kernel.answer(given, boxed).value == b"\x0e"
+    assert kernel.answer(given, boxed).value == b"\x09"
     refusal = native.required("learned").LearnedRefusal
     with pytest.raises(refusal):
         kernel.answer(given, boxed, calls=0)
+    with pytest.raises(refusal):
+        kernel.ask(installed, b"\x09", b"\x04", calls=1)
+    with pytest.raises(refusal):
+        kernel.ask(installed, b"\x09")
     with pytest.raises(refusal):
         kernel.answer(given, "example.other")
