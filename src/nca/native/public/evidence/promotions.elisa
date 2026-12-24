@@ -1,0 +1,87 @@
+"""
+Which expert has a place in a library, decided by what the experts got right (THEORY §30, §36.1).
+
+Of the experts for one place the first is the incumbent and the others are challengers. All answered the same cases. A challenger
+takes the place if it is right where the incumbent errs more often than luck explains: the exact sign test on the cases
+where only one of them is right, at a level that the challengers share. A place then goes to a challenger that is no better than
+the incumbent with a chance of `level` at most.
+
+    library: PromotedLibrary = try Promotions::exchanged(experts[:], 0.05)
+
+`Promotions::acquired` runs a whole attempt: the program makes a challenger from the first half of its cases, and the other
+half, which the challenger has not seen, decides.
+"""
+include "../internal/case_tests.elisa"
+include "../expert_number.elisa"
+include "./evidence_types.elisa"
+
+# An expert, the number of the place it could have, and which of the place's cases it got right, or null where nobody evaluated it.
+# Such an expert is neither tested nor tested against.
+struct EvaluatedExpert:
+    expert: ExpertNumber
+    place: i64
+    right: view[bool]?
+
+struct Promotion:
+    incumbent: ExpertNumber
+    challenger: ExpertNumber
+    # In how many cases only the challenger was right, and in how many only the incumbent.
+    wins: i64
+    losses: i64
+    # The chance of at least so many wins if neither is better, and the level that it was held to.
+    chance: f64
+    level: f64
+
+struct PromotedLibrary:
+    # The experts as they came, but with a promoted challenger and its incumbent in each other's place.
+    order: darray[ExpertNumber]
+    promotions: darray[Promotion]
+
+# What a challenger did beside the incumbent in the cases that neither was made from.
+struct ChallengedPlace:
+    promotion: Promotion?
+    incumbent_right: darray[bool]
+    challenger_right: darray[bool]
+
+# A program with cases whose answers are known, numbered from 0.
+effect ChallengerHost:
+    # Makes a challenger from the cases before this one, or gives null.
+    def challenger(cases: i64) -> ExpertNumber?
+    # Whether an expert is right in a case.
+    def right(expert: ExpertNumber, case: i64) -> bool
+
+module Promotions:
+    public:
+        # Gives each place to the best challenger that the evidence supports. The first of equals wins.
+        def exchanged(experts: view[EvaluatedExpert], level: f64) -> PromotedLibrary error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            starts, lengths, outcomes =
+                for expert in experts |starts: darray[i64] = [], lengths: darray[i64] = [], outcomes: darray[u8] = []| -> (starts, lengths, outcomes):
+                    if expert.right is right:
+                        starts.push(outcomes.count.i64())
+                        lengths.push(right.len.i64())
+                        outcomes.extend(EvidenceDecisions::flags(right)[:])
+                    else:
+                        starts.push(-1)
+                        lengths.push(0)
+            found: Exchanges =
+                places: darray[i64] = [expert.place for expert in experts]
+                try ExpertChoices::exchanged(places[:], starts[:], lengths[:], outcomes[:], level)
+            PromotedLibrary{
+                order: [experts[place].expert for place in found.order],
+                promotions: [Promotion{incumbent: experts[exchange.incumbent].expert, challenger: experts[exchange.challenger].expert, wins: exchange.wins, losses: exchange.losses, chance: exchange.chance, level: exchange.level} for exchange in found.made]}
+
+        # Has the program make a challenger from the first half of its cases, and lets the other half decide. Null where the
+        # program made none.
+        def acquired(incumbent: ExpertNumber, cases: i64, level: f64) -> ChallengedPlace? error[EvidenceError] can[ChallengerHost, Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Shape if cases < 2
+            raise EvidenceError.Setting if not (level > 0.0 and level < 1.0)
+            challenger: ExpertNumber = get ChallengerHost.challenger(cases / 2) else return null
+            before: darray[bool] = [ChallengerHost.right(incumbent, case) for case in cases / 2..<cases]
+            after: darray[bool] = [ChallengerHost.right(challenger, case) for case in cases / 2..<cases]
+            ChallengedPlace{promotion: try compared(incumbent, challenger, before[:], after[:], level), incumbent_right: before, challenger_right: after}
+
+        # The promotion of a challenger over an incumbent on the same cases, or null where they do not support it at this level.
+        def compared(incumbent: ExpertNumber, challenger: ExpertNumber, incumbent_right: view[bool], challenger_right: view[bool], level: f64) -> Promotion? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            tested = try EvidenceDecisions::sign_test(EvidenceDecisions::flags(incumbent_right)[:], EvidenceDecisions::flags(challenger_right)[:], level)
+            return null if not tested.test.accepted
+            Promotion{incumbent: incumbent, challenger: challenger, wins: tested.counts.wins.i64(), losses: tested.counts.losses.i64(), chance: tested.test.chance, level: level}

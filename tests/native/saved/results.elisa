@@ -1,0 +1,195 @@
+"""
+A cache of results that a program keeps in a file (see test_saved_learners.py):
+
+    results FILE    keep results, save them to FILE, open the file and go on
+
+Every step is compared with a list of what should be there, in the order of its use. The program exits with the number of the
+first check that fails.
+"""
+include "result_cache.elisa"
+include "./kept_bytes.elisa.inc"
+
+struct Entry:
+    expert: i64
+    input: i64
+    size: i64
+
+struct Model:
+    entries: mutable darray[Entry]
+    refuted: mutable bool[4]
+
+const Identities: sview = "abcd"
+
+def bytes_of(entry: Entry) -> darray[u8] can[Memory.Allocate]:
+    bytes: darray[u8] = [(entry.expert * 50 + entry.input + place).u8() for place in 0..<entry.size]
+    bytes
+
+def found(model: Model&, expert: i64, input: i64) -> i64? can[Abort.Panic]:
+    for place, entry in model.entries.enumerate():
+        return place.i64() if entry.expert == expert and entry.input == input
+    null
+
+def without(model: mutable Model&, gone: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    left: darray[Entry] = [entry for place, entry in model.entries.enumerate() if place.i64() != gone]
+    model.entries <- left
+
+# Makes an entry the one used last.
+def used(model: mutable Model&, place: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    entry: Entry = model.entries[place]
+    without(model, place)
+    model.entries.push(entry)
+
+def taken(model: Model&) -> i64:
+    (sum + entry.size for entry in model.entries with sum: i64 = 0)
+
+def kept(model: mutable Model&, entry: Entry, terms: ResultTerms) -> void can[Memory.Allocate, Abort.Panic]:
+    return if model.refuted[entry.expert] or entry.size > (get terms.bytes else entry.size)
+    if found(model, entry.expert, entry.input) is before:
+        without(model, before)
+    model.entries.push(entry)
+    while model.entries.count.i64() > (get terms.entries else 1000) or taken(model) > (get terms.bytes else 1000000) |model|:
+        without(model, 0)
+
+def same(cache: ResultCache&, result: ResultNumber, entry: Entry) -> bool can[Memory.Allocate, Abort.Panic]:
+    expected: darray[u8] = bytes_of(entry)
+    ResultCaches::bytes(cache, result).sview() == expected[:].sview() and ResultCaches::confidence(cache, result) == 1.0 / (1 + entry.size).f64()
+
+def identity(expert: i64) -> view[u8] can[Abort.Panic]:
+    Identities[expert:expert + 1][:]
+
+# Looks for a result, and keeps one of this size where there is none.
+def asked(cache: mutable ResultCache&, model: mutable Model&, entry: Entry, terms: ResultTerms) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    input: u8[1] = [entry.input.u8()]
+    inputs: view[u8][1] = [input[:]]
+    place: i64? = found(model, entry.expert, entry.input)
+    match ResultCaches::find(cache, identity(entry.expert), inputs[:]):
+        ResultFound.Kept(result):
+            if place is before:
+                return false if not same(cache, result, model.entries[before])
+                used(model, before)
+                true
+            else:
+                false
+        ResultFound.Check(_): false
+        ResultFound.None:
+            return false if place != null
+            _ = |cache, model|
+                bytes: darray[u8] = bytes_of(entry)
+                ResultCaches::keep(cache, identity(entry.expert), inputs[:], bytes[:], 1.0 / (1 + entry.size).f64()) can Global{Read,Write}
+                kept(model, entry, terms)
+            true
+
+# Also that the room does not grow with what was given up.
+def agrees(cache: ResultCache&, model: Model&) -> bool can[Abort.Panic]:
+    results, bytes = ResultCaches::size(cache)
+    results == model.entries.count.i64() and bytes == taken(model) and cache.shelf.bytes.count.i64() <= 2 * bytes + 80000
+
+# The cache that the file of a saved one gives, which holds the same in the same order.
+def reopened(cache: ResultCache&, terms: ResultTerms, path: cstr) -> ResultCache error[ResultError, SavedLearnerError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    raise SavedLearnerError.Damaged if not KeptBytes::written(path, ResultCaches::saved(cache)[:])
+    bytes: darray[u8] = get KeptBytes::read(path) else raise SavedLearnerError.Damaged
+    try (ResultCaches::resumed(bytes[:], terms) can Global{Read,Write})
+
+# An entry of up to twelve bytes, or of many, which is more than some caches may have.
+def drawn(draw: i64, large: bool) -> Entry:
+    Entry{expert: draw % 4, input: draw / 4 % 9, size: draw / 36 % 13 + (900 if large else 0)}
+
+def compared(terms: ResultTerms, seed: i64, path: cstr) -> bool error[ResultError, SavedLearnerError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(terms)
+    model: mutable Model = Model{entries: [], refuted: [false, false, false, false]}
+    for step in 0..<3000 |cache, model, state: i64 = seed|:
+        state <- (state * 1103515245 + 12345) % 2147483648
+        return false if not (asked(&cache, &model, drawn(state / 65536, step % 7 == 0), terms) can Global{Read,Write})
+        if step == 1500:
+            ResultCaches::refute(&cache, identity(2)) can Global{Read,Write}
+            model.refuted[2] <- true
+            left: darray[Entry] = [entry for entry in model.entries if entry.expert != 2]
+            model.entries <- left
+        if step == 2000:
+            cache <- (try (reopened(&cache, terms, path) can Global{Read,Write}))
+        return false if not agrees(&cache, &model)
+    ResultCaches::refutes(&cache, identity(2)) and not ResultCaches::refutes(&cache, identity(1))
+
+# At a rate of 1 every result found is to be checked. One that differs refutes its expert alone.
+def checks_right() -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{check_rate: 1.0})
+    nothing: view[u8][1] = [identity(0)]
+    for expert in 0..<2 |cache|:
+        ResultCaches::keep(&cache, identity(expert), nothing[:], identity(3)) can Global{Read,Write}
+        return false if not (ResultCaches::find(&cache, identity(expert), nothing[:]) is ResultFound.Check(_))
+        ResultCaches::compared(&cache, identity(expert), expert == 0) can Global{Read,Write}
+    ResultCaches::keep(&cache, identity(1), nothing[:], identity(3)) can Global{Read,Write}
+    known: darray[ResultChecks] = ResultCaches::checks(&cache)
+    known.count == 2 and known[0].checked == 1 and known[0].mismatches == 0 and known[1].mismatches == 1 and known[1].refuted and ResultCaches::size(&cache).results == 1
+
+# A result that is kept again takes the place of the one before.
+def replaced() -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{})
+    nothing: view[u8][1] = [identity(0)]
+    ResultCaches::keep(&cache, identity(0), nothing[:], Identities[:][:]) can Global{Read,Write}
+    ResultCaches::keep(&cache, identity(0), nothing[:], identity(3)) can Global{Read,Write}
+    size: (results: i64, bytes: i64) = ResultCaches::size(&cache)
+    match ResultCaches::find(&cache, identity(0), nothing[:]):
+        ResultFound.Kept(result): size.results == 1 and size.bytes == 1 and ResultCaches::bytes(&cache, result).sview() == identity(3).sview()
+        _: false
+
+# A small result that is used again and again stays right while many large ones come and go, the first of them before it.
+def outlasts() -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{entries: 2})
+    small: view[u8][1] = [identity(0)]
+    _ = |cache|
+        large_kept(&cache, 0) can Global{Read,Write}
+        ResultCaches::keep(&cache, identity(0), small[:], Identities[:][:]) can Global{Read,Write}
+    for round in 1..<400 |cache, right: bool = true| -> right:
+        large_kept(&cache, round) can Global{Read,Write}
+        kept: bool = match ResultCaches::find(&cache, identity(0), small[:]):
+            ResultFound.Kept(result): ResultCaches::bytes(&cache, result).sview() == Identities
+            _: false
+        right <- right and kept
+
+def large_kept(cache: mutable ResultCache&, round: i64) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    large: darray[u8] = [round.u8() for _ in 0..<1000]
+    number: u8[2] = [(round % 256).u8(), (round / 256).u8()]
+    inputs: view[u8][1] = [number[:]]
+    ResultCaches::keep(cache, identity(1), inputs[:], large[:]) can Global{Read,Write}
+
+# Two inputs are not one that has the bytes of both.
+def inputs_apart() -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{})
+    whole: view[u8][1] = [Identities[0:2][:]]
+    parts: view[u8][2] = [identity(0), identity(1)]
+    ResultCaches::keep(&cache, identity(0), whole[:], identity(3)) can Global{Read,Write}
+    ResultCaches::find(&cache, identity(0), parts[:]) is ResultFound.None and not (ResultCaches::find(&cache, identity(0), whole[:]) is ResultFound.None)
+
+def refused(terms: ResultTerms) -> bool can[Memory.Allocate]:
+    catch ResultCaches::opened(terms):
+        _: false
+        error _: true
+
+def damage_refused() -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    image: mutable darray[u8] =
+        cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{})
+        ResultCaches::saved(&cache)
+    image[3] <- image[3] ^ 1
+    catch (ResultCaches::resumed(image[:], ResultTerms{}) can Global{Read,Write}):
+        _: false
+        error _: true
+
+def checked(path: cstr) -> i32 error[ResultError, SavedLearnerError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    _ =
+        limits: ResultTerms[5] = [ResultTerms{}, ResultTerms{entries: 5}, ResultTerms{bytes: 40}, ResultTerms{entries: 7, bytes: 50}, ResultTerms{entries: 0}]
+        for place, terms in limits.enumerate():
+            return 10 + place.i32() if not (try (compared(terms, 77 + place.i64(), path) can Global{Read,Write}))
+    return 1 if not (try (checks_right() can Global{Read,Write}))
+    return 2 if not (try (inputs_apart() can Global{Read,Write}))
+    return 3 if not (refused(ResultTerms{entries: -1}) and refused(ResultTerms{bytes: -1}) and refused(ResultTerms{check_rate: 1.5}))
+    return 5 if not (try (replaced() can Global{Read,Write}))
+    return 6 if not (try (outlasts() can Global{Read,Write}))
+    0 if (try (damage_refused() can Global{Read,Write})) else 4
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
+    return 50 if argc != 2
+    path: cstr = argv.cast[mutable cstr&&][1].cast[cstr]
+    catch (checked(path) can Global{Read,Write}):
+        status: status
+        error _: 40

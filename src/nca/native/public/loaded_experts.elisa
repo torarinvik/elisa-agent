@@ -1,0 +1,166 @@
+"""
+Which experts stay in memory within a budget of bytes (THEORY §12), for experts that a program loads when they are needed: networks
+from files, for instance. The program numbers its experts, for a `Kernel` as the kernel does, and describes each. It keeps what it
+has loaded itself, in a handler of `ExpertLoading`:
+
+    loads: mutable LoadedExperts = try ExpertLoads::opened(budget: 2000000000)
+    try ExpertLoads::describe(&loads, expert, size: 700000000)
+    can ExpertLoading with MyNetworks(&networks):
+        try ExpertLoads::acquire(&loads, expert)
+
+What was used least recently makes room. The experts of a prepared route stay until the next one is prepared.
+"""
+include "./expert_number.elisa"
+include "./internal/loads.elisa"
+
+effect ExpertLoading:
+    # Loads an expert, and says whether it could.
+    def load(expert: ExpertNumber) -> bool
+    # Lets go of an expert that was loaded.
+    def drop(expert: ExpertNumber) -> void
+
+error LoadingError:
+    # An expert that was not described, or that was described before.
+    Unknown(expert: ExpertNumber)
+    Known(expert: ExpertNumber)
+    # A size or a budget below nought.
+    Size
+    # What is held or prepared takes more than the new budget.
+    Budget
+    # An expert takes more than the budget, or more than the prepared route leaves of it.
+    Large(expert: ExpertNumber)
+    Room(expert: ExpertNumber)
+    # A route takes more than the budget.
+    Route
+    # The program could not load an expert.
+    Failed(expert: ExpertNumber)
+
+# Which experts are loaded. What was loaded is the program's own.
+struct LoadedExperts:
+    memory: owned region
+    state: mutable HeldExperts @memory
+    described: mutable DescribedExperts @memory
+
+module ExpertLoads:
+    public:
+        # Holds no more than so many bytes. Null is no limit.
+        def opened(budget: i64? = null) -> LoadedExperts error[LoadingError] can[Memory.Allocate]:
+            raise LoadingError.Size if (get budget else 0) < 0
+            region memory(4096)
+            LoadedExperts{memory: move memory, state: Holding::empty(get budget else -1), described: ExpertDescriptions::none()}
+
+        # Says how many bytes an expert takes once it is loaded, and which others it may ask while it works.
+        def describe(loads: mutable LoadedExperts&, expert: ExpertNumber, size: i64, needs: darray[ExpertNumber] = []) -> void error[LoadingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            raise LoadingError.Size if size < 0
+            raise LoadingError.Known(expert) if loads.described.places.contains(expert.number)
+            _ = |loads|
+                numbers: darray[i64] = [other.number for other in needs]
+                ExpertDescriptions::add(&loads.described, expert.number, size, numbers[:]) can Global{Read,Write}
+
+        # Changes the budget, for which nothing is given up.
+        def limit(loads: mutable LoadedExperts&, budget: i64?) -> void error[LoadingError] can[Abort.Panic]:
+            raise LoadingError.Size if (get budget else 0) < 0
+            try Holding::limited(&loads.state, get budget else -1) else raise LoadingError.Budget
+
+        # Has an expert loaded unless it is, and makes it the one used last.
+        def acquire(loads: mutable LoadedExperts&, expert: ExpertNumber) -> void error[LoadingError] can[ExpertLoading, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            place: usize = get loads.described.places[expert.number] else raise LoadingError.Unknown(expert)
+            try (acquired(loads, place) can Global{Read,Write})
+
+        # Keeps the experts of a route, and all that they may ask, until the next is prepared, and has them loaded now or, if
+        # `now` is false, when they are acquired. Where one cannot be loaded, the route before stays prepared, as far as its
+        # experts are still there.
+        def prepare(loads: mutable LoadedExperts&, experts: view[ExpertNumber], now: bool = true) -> void error[LoadingError] can[ExpertLoading, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            _ = |loads|
+                places: darray[i64] = try route_of(loads, experts)
+                missing: darray[i64] = |loads|
+                    try (pinned(loads, places[:], now) can Global{Read,Write})
+                if now:
+                    try (all_loaded(loads, places[:], missing[:]) can Global{Read,Write})
+
+        # Lets go of every expert, prepared or not.
+        def release(loads: mutable LoadedExperts&) -> void can[ExpertLoading, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            Holding::emptied(&loads.state) can Global{Read,Write}
+            dropped(loads)
+
+        def holds(loads: LoadedExperts&, expert: ExpertNumber) -> bool can[Abort.Panic]:
+            name: u8[8] = name_of(expert.number)
+            Holding::held(&loads.state, name[:]) >= 0
+
+        # The experts that are loaded, the one used longest ago first.
+        def held(loads: LoadedExperts&) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            [ExpertNumber{number: loads.state.experts[place].owner} for place in UseOrders::listed(&loads.state.uses)]
+
+        # The experts of the route that is prepared, each before those that it may ask.
+        def prepared(loads: LoadedExperts&) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            [ExpertNumber{number: loads.state.experts[place].owner} for place in loads.state.pins]
+
+        def bytes(loads: LoadedExperts&) -> i64:
+            loads.state.bytes
+
+        # How many experts were loaded and given up, and how many bytes were loaded in all and held at most.
+        def counts(loads: LoadedExperts&) -> HoldingCounts:
+            loads.state.counts
+
+    private:
+        def name_of(number: i64) -> u8[8] can[Abort.Panic]:
+            name: u8[8] = [((number.u64() >> (8 * place.u64())) & 255).u8() for place in 0..<8]
+            name
+
+        # The places of what a route needs.
+        def route_of(loads: LoadedExperts&, experts: view[ExpertNumber]) -> darray[i64] error[LoadingError] can[Memory.Allocate, Abort.Panic]:
+            closure: ExpertClosure =
+                numbers: darray[i64] = [expert.number for expert in experts]
+                ExpertDescriptions::closed(&loads.described, numbers[:])
+            match closure:
+                ExpertClosure.Places(places): places
+                ExpertClosure.Unknown(number): raise LoadingError.Unknown(ExpertNumber{number: number})
+
+        # Which of a route's experts are to be loaded, by where they stand in it.
+        def pinned(loads: mutable LoadedExperts&, places: view[i64], now: bool) -> darray[i64] error[LoadingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            names, ends =
+                for place in places |names: darray[u8] = [], ends: darray[i64] = []| -> (names, ends):
+                    _ = |names|
+                        name: u8[8] = name_of(loads.described.numbers[place])
+                        names.extend(name[:])
+                    ends.push(names.count.i64())
+            owners: darray[i64] = [loads.described.numbers[place] for place in places]
+            sizes: darray[i64] = [loads.described.sizes[place] for place in places]
+            catch (Holding::prepared(&loads.state, names[:], ends[:], owners[:], sizes[:], now) can Global{Read,Write}):
+                missing: missing
+                error _: raise LoadingError.Route
+
+        def all_loaded(loads: mutable LoadedExperts&, places: view[i64], missing: view[i64]) -> void error[LoadingError] can[ExpertLoading, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            for index in missing |loads|:
+                catch (acquired(loads, places[index].usize()) can Global{Read,Write}):
+                    _: continue
+                    error reason:
+                        Holding::restored(&loads.state) can Global{Read,Write}
+                        raise reason
+            Holding::settled(&loads.state) can Global{Read,Write}
+
+        def acquired(loads: mutable LoadedExperts&, place: usize) -> void error[LoadingError] can[ExpertLoading, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            _ = |loads|
+                expert: ExpertNumber = ExpertNumber{number: loads.described.numbers[place]}
+                size: i64 = loads.described.sizes[place]
+                name: u8[8] = name_of(expert.number)
+                return if (try (readied(loads, expert, name[:], size) can Global{Read,Write})) >= 0
+                dropped(loads)
+                if not ExpertLoading.load(expert):
+                    Holding::failed(&loads.state)
+                    raise LoadingError.Failed(expert)
+                _ = try (Holding::loaded(&loads.state, name[:], expert.number, size) can Global{Read,Write}) else raise LoadingError.Failed(expert)
+
+        # The place of an expert that is held, or below nought once there is room for it.
+        def readied(loads: mutable LoadedExperts&, expert: ExpertNumber, name: view[u8], size: i64) -> i64 error[LoadingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            catch (Holding::acquired(&loads.state, name, expert.number, size) can Global{Read,Write}):
+                place: place
+                error reason: raise refused(reason, expert)
+
+        # Has the program let go of those given up.
+        def dropped(loads: mutable LoadedExperts&) -> void can[ExpertLoading, Memory.Allocate, Abort.Panic]:
+            for place in Holding::given_up(&loads.state) |loads|:
+                ExpertLoading.drop(ExpertNumber{number: loads.state.experts[place].owner})
+
+        def refused(reason: HoldingError, expert: ExpertNumber) -> LoadingError:
+            LoadingError.Large(expert) if reason == HoldingError.Large else LoadingError.Room(expert)

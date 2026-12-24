@@ -1,0 +1,8 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Machines whose parts are amended, and the bytes that they are saved as.
+"""
+include "./teaching.elisa"
+include "../../teaching/amending.elisa.inc"
+include "../../teaching/amending_image.elisa.inc"

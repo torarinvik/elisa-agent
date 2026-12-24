@@ -56,12 +56,12 @@ module Testing:
 extend Native:
     private:
         # A frozen expert and its judge, opened for one call.
-        struct Asked:
+        struct OpenedLibraries:
             expert: ExpertStep
             judge: Loaded?
 
         # Answers judged so far: their kinds, the calls made and whether one broke its contract.
-        struct Answers:
+        struct JudgedAnswers:
             right: i64
             wrong: i64
             abstained: i64
@@ -74,7 +74,7 @@ extend Native:
             verdict: i64
             drawn: i64
             whole: i64
-            answers: Answers
+            answers: JudgedAnswers
 
         # A library's path as the loader reads it: not empty, and ended by a zero byte.
         def library_path(path: view[u8]) -> cstr error[EpisodeError] can[Abort.Panic, Unsafe.PointerCast]:
@@ -87,12 +87,12 @@ extend Native:
 
         # The expert and its judge opened: the expert's version 1 step, or the fitted step of the
         # learner at its path with `parameters` (expert_abi.elisa).
-        def opened(examining: Examining, parameters: view[u8]?) -> Asked error[EpisodeError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def opened(examining: Examining, parameters: view[u8]?) -> OpenedLibraries error[EpisodeError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             judge: Loaded? = (load(try library_path(examining.judge), "nca_judge_v1") can Global{Read,Write}) if examining.judge.len > 0 else null
             raise EpisodeError.Unavailable if examining.judge.len > 0 and judge == null
             expert: ExpertStep? = load_step(try library_path(examining.expert), parameters) can Global{Read,Write}
             if expert is step:
-                Asked{expert: step, judge: judge}
+                OpenedLibraries{expert: step, judge: judge}
             else:
                 raise EpisodeError.Unavailable
 
@@ -101,22 +101,22 @@ extend Native:
             payload[(ends[index - 1].usize() if index > 0 else 0):ends[index].usize()]
 
         # The answers with case `index` asked and judged, its outcome written where there is room.
-        def with_case(answers: Answers, expert: ExpertStep, examining: Examining, cases: LabelledCases, index: usize, answer: mutable view[u8], outcomes: mutable view[u8]) -> Answers can[AnswerCheck, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def with_case(answers: JudgedAnswers, expert: ExpertStep, examining: Examining, cases: LabelledCases, index: usize, answer: mutable view[u8], outcomes: mutable view[u8]) -> JudgedAnswers can[AnswerCheck, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires index < cases.input_ends.len
             reply: Reply = invoke(expert, cases.inputs[0:0], packed_piece(cases.inputs, cases.input_ends, index), answer, 0, answer.len, 0, 0)
             if reply.length < 0 or reply.length.usize() > answer.len:
-                Answers{right: answers.right, wrong: answers.wrong, abstained: answers.abstained, calls: answers.calls + 1, valid: false}
+                JudgedAnswers{right: answers.right, wrong: answers.wrong, abstained: answers.abstained, calls: answers.calls + 1, valid: false}
             elif reply.length == 0 or not (reply.confidence >= examining.confidence):
                 if index < outcomes.len:
                     outcomes[index] <- Testing::Abstained
-                Answers{right: answers.right, wrong: answers.wrong, abstained: answers.abstained + 1, calls: answers.calls + 1, valid: answers.valid}
+                JudgedAnswers{right: answers.right, wrong: answers.wrong, abstained: answers.abstained + 1, calls: answers.calls + 1, valid: answers.valid}
             else:
                 judgement: Judged = AnswerCheck.compare(answer[0:reply.length.usize()], packed_piece(cases.labels, cases.label_ends, index))
                 if index < outcomes.len and judgement.verdict >= 0:
                     outcomes[index] <- Testing::Right if judgement.verdict == 1 else Testing::Wrong
-                Answers{right: answers.right + (1 if judgement.verdict == 1 else 0), wrong: answers.wrong + (1 if judgement.verdict == 0 else 0), abstained: answers.abstained, calls: answers.calls + 1 + judgement.calls, valid: answers.valid and judgement.verdict >= 0}
+                JudgedAnswers{right: answers.right + (1 if judgement.verdict == 1 else 0), wrong: answers.wrong + (1 if judgement.verdict == 0 else 0), abstained: answers.abstained, calls: answers.calls + 1 + judgement.calls, valid: answers.valid and judgement.verdict >= 0}
 
-        def errors(answers: Answers) -> i64:
+        def errors(answers: JudgedAnswers) -> i64:
             answers.wrong + answers.abstained
 
         # The cases of the batch after one of `previous` cases, 0 before the first, with `tested` done.
@@ -135,7 +135,7 @@ extend Native:
 
         # A loss test of an opened expert: its verdict, the cases drawn, those in whole batches, and its
         # answers. The caller concludes the call.
-        def tested_opened(asked: Asked, examining: Examining, test: LibraryTest, cases: LabelledCases) -> Examined can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def tested_opened(asked: OpenedLibraries, examining: Examining, test: LibraryTest, cases: LabelledCases) -> Examined can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires test.cases >= 1 and test.max_errors >= 0 and test.max_errors < test.cases and test.batch_limit >= 0
             requires test.first >= 0 and test.first.usize() <= cases.input_ends.len
             if asked.judge is judging:
@@ -150,15 +150,15 @@ extend Native:
             answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
             unscored: mutable darray[u8] = []
             available: i64 = cases.input_ends.len.i64() - test.first
-            while true |answer, unscored, previous: mutable i64 = 0, progress: mutable Examined = Examined{verdict: Testing::Admitted, drawn: 0, whole: 0, answers: Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}}| -> progress:
+            while true |answer, unscored, previous: mutable i64 = 0, progress: mutable Examined = Examined{verdict: Testing::Admitted, drawn: 0, whole: 0, answers: JudgedAnswers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}}| -> progress:
                 break if progress.whole >= test.cases
                 previous <- batch_size(test, previous, progress.whole)
                 if previous > available - progress.drawn:
                     progress <- Examined{verdict: Testing::Inconclusive, drawn: available, whole: progress.whole, answers: progress.answers}
                     break
                 progress <- |answer, unscored|
-                    answers: Answers =
-                        for index in progress.whole..<progress.drawn + previous |answer, unscored, tally: mutable Answers = progress.answers| -> tally:
+                    answers: JudgedAnswers =
+                        for index in progress.whole..<progress.drawn + previous |answer, unscored, tally: mutable JudgedAnswers = progress.answers| -> tally:
                             tally <- with_case(tally, expert, examining, cases, (test.first + index).usize(), answer[0:answer.count], unscored[0:0])
                             break if not tally.valid or errors(tally) > test.max_errors
                     Examined{verdict: Testing::Rejected if not answers.valid or errors(answers) > test.max_errors else progress.verdict, drawn: progress.drawn + previous, whole: progress.drawn + previous, answers: answers}
@@ -208,8 +208,8 @@ extend Native:
         def score(examining: Examining, cases: LabelledCases, outcomes: mutable view[u8], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len != Testing::ScoreCounters or outcomes.len != cases.input_ends.len
             try check_examining(examining, cases)
-            answers: Answers =
-                asked: Asked = try opened(examining, null) can Global{Read,Write}
+            answers: JudgedAnswers =
+                asked: OpenedLibraries = try opened(examining, null) can Global{Read,Write}
                 scored_range(examining, asked, cases, 0, outcomes.len, outcomes)
             try concluded(answers.valid) can Global{Read,Write}
             score_counted(counters, answers)
@@ -222,23 +222,23 @@ extend Native:
             try check_examining(examining, cases)
             raise EpisodeError.InvalidContract if any first in firsts where first < 0 or first > cases.input_ends.len.i64() - count
             valid: bool = |counters, outcomes|
-                asked: Asked = try opened(examining, null) can Global{Read,Write}
+                asked: OpenedLibraries = try opened(examining, null) can Global{Read,Write}
                 for index, first in firsts.enumerate() |counters, outcomes, valid: bool = true| -> valid:
                     valid <- |counters, outcomes|
-                        answers: Answers = scored_range(examining, asked, cases, first.usize(), (first + count).usize(), outcomes)
+                        answers: JudgedAnswers = scored_range(examining, asked, cases, first.usize(), (first + count).usize(), outcomes)
                         score_counted(counters[Testing::ScoreCounters * index..<Testing::ScoreCounters * (index + 1)], answers)
                         answers.valid
                     break if not valid
             try concluded(valid) can Global{Read,Write}
 
     private:
-        def score_counted(counters: mutable view[i64], answers: Answers) -> void can[Abort.Panic]:
+        def score_counted(counters: mutable view[i64], answers: JudgedAnswers) -> void can[Abort.Panic]:
             row: i64[4] = [answers.right, answers.wrong, answers.abstained, answers.calls]
             counted(counters, row[0:4])
 
         # Ask the expert cases `first` up to `last`, writing each outcome, and give the right,
         # wrong and abstained answers and the calls made. The caller concludes the call.
-        def scored_range(examining: Examining, asked: Asked, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> Answers can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def scored_range(examining: Examining, asked: OpenedLibraries, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> JudgedAnswers can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first <= last and last <= cases.input_ends.len
             if asked.judge is judging:
                 can AnswerCheck with LibraryJudge(judging.step):
@@ -246,9 +246,9 @@ extend Native:
             can AnswerCheck with ExactAnswer():
                 return score_cases(asked.expert, examining, cases, first, last, outcomes)
 
-        def score_cases(expert: ExpertStep, examining: Examining, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> Answers can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def score_cases(expert: ExpertStep, examining: Examining, cases: LabelledCases, first: usize, last: usize, outcomes: mutable view[u8]) -> JudgedAnswers can[AnswerCheck, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first <= last and last <= cases.input_ends.len
             answer: mutable darray[u8] = [0 for _ in 0..<examining.capacity]
-            for index in first..<last |answer, outcomes, tally: mutable Answers = Answers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> tally:
+            for index in first..<last |answer, outcomes, tally: mutable JudgedAnswers = JudgedAnswers{right: 0, wrong: 0, abstained: 0, calls: 0, valid: true}| -> tally:
                 tally <- with_case(tally, expert, examining, cases, index, answer[:], outcomes)
                 break if not tally.valid

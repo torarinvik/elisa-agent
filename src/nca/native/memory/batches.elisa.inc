@@ -55,4 +55,4 @@ module MemoryBatches:
             free if free < asked else asked
 
         def target_of(state: WorkingState&, bytes: i64, entries: i64) -> BatchTarget can[Memory.Allocate, Abort.Panic]:
-            BatchTarget{channels: [WorkingMemories::batch_channel(state, channel) for channel in WorkingMemories::paged_channels(state)], names: [WorkingMemories::name_of(state, channel).sview() for channel in WorkingMemories::paged_channels(state)], resident: ResidentBudget{bytes: left(state.limits.bytes, state.cache.ledger.bytes, bytes), entries: left(state.limits.entries, state.cache.ledger.held.count, entries)}}
+            BatchTarget{channels: [WorkingStates::batch_channel(state, channel) for channel in WorkingStates::paged_channels(state)], names: [WorkingStates::name_of(state, channel).sview() for channel in WorkingStates::paged_channels(state)], resident: ResidentBudget{bytes: left(state.limits.bytes, state.cache.ledger.bytes, bytes), entries: left(state.limits.entries, state.cache.ledger.held.count, entries)}}

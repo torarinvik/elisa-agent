@@ -3,20 +3,12 @@ What is used together (THEORY §85.4): for each item the ones it was used with a
 numbers, as a page is by its channel and step. Counts are kept for the items used last.
 """
 include "./ledger.elisa.inc"
+include "../public/memory/working_types.elisa"
 
 struct PartnerCount:
     channel: i64
     address: i64
     count: mutable i64
-
-# Up to PARTNERS partners are given, each in at least SHARE of the item's uses and LEAST times. ITEMS items keep their
-# counts, and of the items of one use no more than the first MOST are counted.
-struct TogetherLimits:
-    partners: i64
-    share: f64
-    least: i64
-    items: i64
-    most: i64
 
 struct TogetherTable:
     ledger: mutable PageLedger
@@ -52,7 +44,7 @@ module Together:
                 partners.push(PartnerCount{channel: partner.channel, address: partner.address, count: 1})
 
         # Count one item's use beside the others.
-        def used(table: mutable TogetherTable&, item: PartnerCount, items: view[PartnerCount], limits: TogetherLimits) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
+        def used(table: mutable TogetherTable&, item: PartnerCount, items: view[PartnerCount], limits: FetchingAhead) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
             row: i64 =
                 known: i64 = PageLedgers::held_row(&table.ledger, item.channel, item.address)
                 known if known >= 0 else PageLedgers::hold(&table.ledger, item.channel, item.address, 0)
@@ -79,7 +71,7 @@ module Together:
             TogetherTable{ledger: PageLedgers::empty(), partners: []}
 
         # Count items that were used together, given in the order of their use.
-        def counted(table: mutable TogetherTable&, items: view[ReadPage], limits: TogetherLimits) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
+        def counted(table: mutable TogetherTable&, items: view[ReadPage], limits: FetchingAhead) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
             region scratch(4096):
                 distinct: darray[PartnerCount] =
                     for item in items |distinct: darray[PartnerCount] = []| -> distinct:
@@ -95,7 +87,7 @@ module Together:
                 PageLedgers::leave(&table.ledger, oldest, 0)
 
         # The partners of an item, the most frequent first.
-        def partners_of(table: TogetherTable&, channel: i64, address: i64, limits: TogetherLimits) -> darray[ReadPage] can[Memory.Allocate, Abort.Panic]:
+        def partners_of(table: TogetherTable&, channel: i64, address: i64, limits: FetchingAhead) -> darray[ReadPage] can[Memory.Allocate, Abort.Panic]:
             row: i64 = PageLedgers::held_row(&table.ledger, channel, address)
             return [] if row < 0
             uses: i64 = table.ledger.rows[row].use.reads

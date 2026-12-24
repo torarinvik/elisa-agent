@@ -115,10 +115,13 @@ def test_a_host_answers_its_status_or_signal_while_other_threads_run(tmp_path: P
     assert run(sys.executable, "-c", "raise SystemExit(7)") == 7
     assert run(sys.executable, "-c", f"import os; os.kill(os.getpid(), {signal.SIGKILL.value})", number=1) == -signal.SIGKILL
     seen: list[int] = []
-    waiting = Thread(target=lambda: seen.append(run(sys.executable, "-c", "import time; time.sleep(.5)", number=1)))
+    # The program says that it runs. The lock's file would not: the run before has left it there.
+    running = tmp_path / "running"
+    program = f"import pathlib, time; pathlib.Path({str(running)!r}).touch(); time.sleep(.5)"
+    waiting = Thread(target=lambda: seen.append(run(sys.executable, "-c", program, number=1)))
     waiting.start()
-    while not (tmp_path / "agents" / "worker" / "instances" / "1" / ".host.lock").exists():
-        pass
+    while waiting.is_alive() and not running.exists():
+        sleep(0.001)
     with pytest.raises(kernel.HomeError):
         while waiting.is_alive():
             run(sys.executable, "-c", "", number=1)

@@ -1,0 +1,8 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+How a `ResultCache` keeps its results.
+"""
+include "./keeping.elisa"
+include "../../caching/kept_results.elisa.inc"
+include "../../caching/result_shelf.elisa.inc"

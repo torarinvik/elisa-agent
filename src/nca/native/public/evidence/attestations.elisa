@@ -1,0 +1,80 @@
+"""
+What issuers attest of experts in a `PackageStore`, and whom of them a program believes (THEORY §30, §32).
+
+An evaluation says on which samples of a benchmark an expert was right, `exact` that it never fails on right inputs, and
+`purity` how many of its kept outputs another run did not give. An expert is named by its identity: the reference of its object
+in the store, or that of a composite with `#` and the export behind it. A benchmark is named by the digest of its samples. A claim
+is nobody's until it is `named`. A signature signs the encoding of the claim without one, and stands in it in hexadecimal digits.
+
+    evaluated: ClaimObject = try Attestations::evaluation(adder, benchmark, right[:])
+    _ = try PackageStores::put(&store, PackageObject.Claim(Attestations::named(evaluated, "laboratory")))
+    proof: ExpertProof? = try Attestations::proof(&store, adder, benchmark, TrustedIssuers.Named(names[:]))
+
+What an issuer says is believed for its signature or its name. Whether it is true remains the issuer's word.
+"""
+include "std:cryptography/ed25519.elisa"
+include "../internal/attesting.elisa"
+include "../packages/package_stores.elisa"
+include "./evidence_types.elisa"
+
+module Attestations:
+    public:
+        # Whether an expert was right on each sample of a benchmark, or null where nobody trusted evaluated it there.
+        def outcomes(store: PackageStore&, identity: sview, benchmark: sview, trusted: TrustedIssuers) -> darray[bool]? error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+            try Evaluations::outcomes(claims_about(store, identity)[:], identity, benchmark, trusted)
+
+        # Whether somebody trusted attests that an expert never fails.
+        def exact(store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+            Evaluations::exact(claims_about(store, identity)[:], identity, trusted)
+
+        # Whether somebody trusted found an output of an expert that another run did not give. One is enough to refute that it
+        # always answers alike.
+        def refuted(store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+            Evaluations::refuted(claims_about(store, identity)[:], identity, trusted)
+
+        # Why an expert is taken to be right, for `PlanRisks::bounded`, or null where nobody trusted says. The benchmark is to
+        # have samples like the inputs that the expert gets in the plan.
+        def proof[@owner](store: PackageStore&, identity: sview, benchmark: sview, trusted: TrustedIssuers) -> ExpertProof? @owner error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+            return ExpertProof.Exact if exact(store, identity, trusted)
+            right: darray[bool] @owner =
+                found: darray[bool] = get (try outcomes(store, identity, benchmark, trusted)) else return null
+                found.clone()
+            ExpertProof.Cases(right[:])
+
+        # That an expert was right or wrong on each sample of a benchmark.
+        def evaluation[@owner](identity: sview, benchmark: sview, right: view[bool]) -> ClaimObject @owner error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+            spelled: darray[u8] = [(49 if one else 48) for one in right]
+            try about(identity, "evaluation", [CanonicalField{name: "benchmark", value: try CanonicalValues::text(benchmark)}, CanonicalField{name: "outcomes", value: try CanonicalValues::text(spelled[:].sview())}])
+
+        # That an expert never fails on right inputs, by this reason: a proof, or how it is made.
+        def exactness[@owner](identity: sview, reason: sview) -> ClaimObject @owner error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+            try about(identity, "exact", [CanonicalField{name: "reason", value: try CanonicalValues::text(reason)}])
+
+        # How many of an expert's kept outputs were asked for again, and how many came out otherwise.
+        def purity[@owner](identity: sview, checked: i64, mismatches: i64) -> ClaimObject @owner error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+            requires mismatches >= 0 and mismatches <= checked
+            try about(identity, "purity", [CanonicalField{name: "checked", value: CanonicalValues::whole(checked)}, CanonicalField{name: "mismatches", value: CanonicalValues::whole(mismatches)}])
+
+        # A claim issued under a name, which nothing authenticates.
+        def named[@owner](claim: ClaimObject, issuer: sview) -> ClaimObject @owner:
+            ClaimObject{subject: claim.subject, kind: claim.kind, claim: claim.claim, issuer: issuer, signature: null}
+
+        # The name that a key issues under, for `TrustedIssuers.Signed`.
+        def issuer(key: Ed25519::SigningKey&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            hexadecimal(Ed25519::public_key(key)[:], "ed25519:")
+
+    private:
+        def hexadecimal(bytes: view[u8], before: sview = "") -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            for byte in bytes |digits: mutable darray[u8] = before[:].clone()| -> digits:
+                digits.push(CanonicalJson::hexadecimal(byte / 16))
+                digits.push(CanonicalJson::hexadecimal(byte % 16))
+
+        # A claim about the object that an identity names. The identity is a field beside `said`.
+        def about[@owner](identity: sview, kind: sview, said: darray[CanonicalField]) -> ClaimObject @owner error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+            fields: darray[CanonicalField] = [CanonicalField{name: "identity", value: try CanonicalValues::text(identity)}, ...said]
+            ClaimObject{subject: Evaluations::subject(identity), kind: kind, claim: try CanonicalValues::object(fields[:]), issuer: "", signature: null}
+
+        # Everything that is claimed about the object an identity names, which borrows from the store.
+        def claims_about[@storage](store: PackageStore& @storage, identity: sview) -> darray[ArtifactObject] @storage can[Abort.Panic, Memory.Allocate]:
+            subject: usize = get PackageStores::find(store, Evaluations::subject(identity)) else return []
+            [(try ArtifactStore::decoded(PackageStores::encoding(store, claim)) else panic("a store holds only objects that can be read")) for claim in PackageStores::claims(store, subject)]

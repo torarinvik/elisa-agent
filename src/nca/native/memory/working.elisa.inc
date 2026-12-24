@@ -80,12 +80,7 @@ struct WorkingState:
     session: mutable StoreSession
     stored: mutable bool
 
-# A page with the step it was written at.
-struct StepPage:
-    step: i64
-    bytes: darray[u8]
-
-module WorkingMemories:
+module WorkingStates:
     public:
         const NoCache: i64 = -1
         # The most bytes one read takes from the store.
@@ -164,8 +159,8 @@ module WorkingMemories:
                 try read_missing(state, channel, first, held_from(state, channel, first)[:])
 
         # A channel's pages in memory from step FIRST to this one, oldest first.
-        def stretch(state: WorkingState&, channel: i64, first: i64) -> darray[StepPage] can[Memory.Allocate, Abort.Panic]:
-            [StepPage{step: step, bytes: PageCaches::page(&state.cache, PageCaches::row(&state.cache, channel, step)).clone()} for step in held_from(state, channel, first)]
+        def stretch(state: WorkingState&, channel: i64, first: i64) -> darray[MemoryEntry] can[Memory.Allocate, Abort.Panic]:
+            [MemoryEntry{step: step, bytes: PageCaches::page(&state.cache, PageCaches::row(&state.cache, channel, step)).clone()} for step in held_from(state, channel, first)]
 
         # Let pages go by the rules known here. Where the host's rule decides, the host does it.
         def settled(state: mutable WorkingState&) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
@@ -260,6 +255,10 @@ module WorkingMemories:
         # What a host that listens is told the last step read, each page once and in the order they were first read.
         def step_reads(state: WorkingState&) -> darray[ReadPage] can[Memory.Allocate, Abort.Panic]:
             distinct(state.reads[:])
+
+        def paging(state: WorkingState&) -> MemoryPaging:
+            counts: PagingCounts = state.counts
+            MemoryPaging{resident_bytes: state.cache.ledger.bytes, resident_entries: state.cache.ledger.held.count, disk_reads: counts.disk_reads, misses: counts.misses, fetched_ahead: counts.fetched_ahead, disk_microseconds: counts.disk_microseconds}
 
         # The host was told what the last step read.
         def reads_told(state: mutable WorkingState&) -> void:

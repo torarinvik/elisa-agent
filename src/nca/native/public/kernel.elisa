@@ -86,6 +86,12 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::plan_installed(&kernel.held, scope.number, plan, expert) can Global{Read,Write})
 
+        # Lets results of an expert be kept and used again (`cached_kernel.elisa`) under a name for its content, for instance the
+        # digest of its library. Experts that answer differently must not share a name. An expert that has effects, does not
+        # say what it does or asks others is refused.
+        def identify(kernel: mutable Kernel&, expert: ExpertNumber, name: view[u8]) -> void error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            try KernelLibrary::identified(&kernel.held, expert, name)
+
         # What the experts of a plan cost by their own accounts, where every sequence has so many elements. What they may ask of
         # others in their course is not in it, since they need not ask; a run counts it.
         def price(kernel: Kernel&, plan: PlanNumber, length: f64) -> f64 error[KernelError] can[Memory.Allocate, Abort.Panic]:
@@ -105,6 +111,10 @@ extend Kernels:
         # How an expert describes itself. The texts are the kernel's and live as long as it does, until experts are added.
         def manifest[@storage](kernel: Kernel& @storage, expert: ExpertNumber) -> ExpertManifest @storage can[Memory.Allocate, Abort.Panic]:
             KernelLibrary::manifest(&kernel.held, expert)
+
+        # Whether an expert is a refinement, which gives back what it is given.
+        def is_refinement(kernel: Kernel&, expert: ExpertNumber) -> bool can[Abort.Panic]:
+            KernelLibrary::is_refinement(&kernel.held, expert)
 
         # The plan for a goal, or null where the experts lead to none. No expert is asked.
         def plan(kernel: mutable Kernel&, goal: Goal, scope: ScopeNumber = shared()) -> PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:

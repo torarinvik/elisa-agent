@@ -556,6 +556,16 @@ expert about all of them at once, within a map about the elements of all sequenc
 gives it. Where an expert may have an effect, the cases run one after another
 ([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)).
 
+`RecordedKernels` in [`public/run_history.elisa`](src/nca/native/public/run_history.elisa) runs plans on the messages of a
+`RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it
+came from. One history serves many runs, says what they cost and has a saved form. A run keeps a trail
+([`runtime/run_trails.elisa.inc`](src/nca/native/runtime/run_trails.elisa.inc)) only for such a caller, and
+[`runtime/recorded_runs.elisa.inc`](src/nca/native/runtime/recorded_runs.elisa.inc) adds it to the history when the run ends.
+
+`CachedKernels` in [`public/cached_kernel.elisa`](src/nca/native/public/cached_kernel.elisa) runs plans with the results that a
+`ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect
+`AnswerStore` ([`runtime/answer_store.elisa.inc`](src/nca/native/runtime/answer_store.elisa.inc)); one that is found is no call.
+
 **Routes that change without harm.** `Routes` in [`public/expert_routes.elisa`](src/nca/native/public/expert_routes.elisa)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
 proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
@@ -820,6 +830,8 @@ are internal: they move and change without notice, and no package includes them.
   adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
   `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
   `library_acquiring.elisa` has a learner from a shared library fit an expert and tests it on fresh cases.
+  `programs.elisa` learns programs from examples: compositions of a kernel's experts, tested on fresh cases, that go to
+  bytes and are installed as experts.
   A program includes one as `learned/experts.elisa`.
   [`public/live`](src/nca/native/public/live) has an agent stepped by its host (`live_loop.elisa`, with
   `loop_types.elisa`).
@@ -827,14 +839,27 @@ are internal: they move and change without notice, and no package includes them.
   rule for keeping them should have foretold (`lessons.elisa`). `eviction.elisa` chooses which records leave a full
   memory and tells the evidence of each; the program answers for its store and its gates.
   `records.elisa` has the records of a store: values with their origin, written, looked up, replayed and removed.
+  `working.elisa` has working memory itself: channels by step or key, in memory or paged to a store, pins, notes and the rule by
+  which pages leave. `typed_channels.elisa` gives its channels types of the program's own, and `kernel_channels.elisa` has a
+  `Kernel` answer from what they hold and writes the answer to one.
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
   support, `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
   `causal_errors.elisa`), `competing_explanations.elisa`, explanations weighed by the evidence,
   `foretelling.elisa`, models that foretell outcomes before acting and are believed by how well they did, and
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came.
+  [`public/teaching`](src/nca/native/public/teaching) has machines that a teacher makes by taking over:
+  `takeovers.elisa` teaches one and lets one practise, `apprentices.elisa` learns from episode after episode where the
+  teacher may be late, `amendable.elisa` shows the parts of a machine more where they are used, and `machines.elisa` runs
+  a taught machine and keeps it as bytes.
+  [`public/evidence`](src/nca/native/public/evidence) has what outcomes decide about experts: `promotions.elisa`, which
+  challenger takes an incumbent's place, `risk_audits.elisa`, whether reported risks hold and how often an expert or
+  a verifier fails, `plan_risks.elisa`, how often a plan of a `Kernel` answers wrongly at most, for all of its
+  steps or for those that the answer depends on, and `attestations.elisa`, what trusted issuers attest of experts in
+  a `PackageStore` (with `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
+  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out.
   [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:
   `step_choosers.elisa`, the likeliest first for its cost, those that others lead to among them, and at times one
   out of its turn.
@@ -4193,7 +4218,9 @@ strict floating-point compilation for conservative numeric bounds.
 | `choosing.elisa` | `choosing`, `exploring`: keys, the order of asking, offers weighed, the allowance for exploring and what to practise. `ChoiceSteps` (`choosing/choices.elisa.inc`) runs a step for `choosing.Chooser`, for Elisa programs and for C |
 | `hypotheses.elisa` | `exploring.hypotheses`: hypotheses and their entries, and the tests worth making. Python's equal values are one; `hypotheses/written.elisa.inc` numbers values for Elisa and C by what they are written as |
 | `results.elisa` | `cache.ResultCache`: which results of pure experts are kept within a limit, how often one is checked and which experts are refuted (§28.5, §32.3) |
+| `public/result_cache.elisa` | The same for Elisa programs, with the results as bytes, a limit of entries and of bytes, and a saved form (`caching/result_shelf.elisa.inc`) |
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |
+| `public/loaded_experts.elisa` | The same for Elisa programs, which load and drop their experts in a handler of `ExpertLoading`, with what each expert may ask (`caching/described_experts.elisa.inc`) |
 | `asking.elisa` | `asking`: the record of askings and what it says they are worth, what is learned from one's own askings and from names, and which asking an inquiry sets beside its answers (§76.13–76.23). Elisa and C callers number places, askings and sources themselves |
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
 | `wayfinding.elisa` | `planner.dynamics`, `planner.waypoints`: shortest ways over predictions, ways through learned waypoints, and what is kept of the way followed |

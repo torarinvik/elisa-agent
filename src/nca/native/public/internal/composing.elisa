@@ -1,0 +1,14 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Searches for compositions of expert libraries by examples.
+"""
+include "./acquiring.elisa"
+include "../../graphs/slots.elisa.inc"
+include "../../learning/version_space.elisa.inc"
+include "../../learning/witness_search.elisa.inc"
+include "../../learning/slot_witness.elisa.inc"
+include "../../learning/queried_witness.elisa.inc"
+include "../../learning/witness_rounds.elisa.inc"
+include "../../learning/enumeration.elisa.inc"
+include "../../searches/compositions.elisa.inc"

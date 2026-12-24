@@ -113,6 +113,11 @@ module Machines:
             machine.moves.extend([state, symbol, target])
             NumberMaps::put(&machine.places, HistoryTrees::key(state, symbol), target)
 
+        # The machine of these moves, three numbers each, and these answers.
+        def made_of(moves: view[i64], answers: view[i64]) -> TaughtMachine can[Memory.Allocate, Abort.Panic]:
+            for place in 0..<moves.len / 3 |machine: TaughtMachine = TaughtMachine{moves: [], places: NumberMaps::empty(), answers: answers.clone()}| -> machine:
+                add_move(&machine, moves[3 * place], moves[3 * place + 1], moves[3 * place + 2])
+
         # Puts a machine in the place of another.
         def replace(machine: mutable TaughtMachine&, made: FinishedMachine&) -> void can[Memory.Allocate, Abort.Panic]:
             cleared(machine)

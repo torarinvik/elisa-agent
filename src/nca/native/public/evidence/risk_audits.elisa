@@ -1,0 +1,52 @@
+"""
+What the outcomes of experts say about how often they fail, and whether the risks that they report hold (THEORY §31, §35, §36.1,
+§38.1, §41).
+
+An expert that reports the risk of each answer is audited by the failures that followed: `RiskAudits::audited` bounds the chance
+of so many if the reports were right. `sampled` chooses which answers to audit, and `hotspots` says at which expert a better
+one lowers the risk most.
+"""
+include "../internal/case_tests.elisa"
+include "../expert_number.elisa"
+include "./evidence_types.elisa"
+
+# A risk that an expert reported for one of its answers.
+struct ChargedAnswer:
+    expert: ExpertNumber
+    risk: f64
+
+module RiskAudits:
+    public:
+        # Compares each answer's reported risk with whether it was wrong. Where the failures are not `independent` of each other
+        # given what the experts saw, the weaker bound is taken that holds nevertheless.
+        def audited(risks: view[f64], failed: view[bool], independent: bool = true) -> RiskAudit error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            try EvidenceDecisions::audit(risks, EvidenceDecisions::flags(failed)[:], independent)
+
+        # Whether an audit refutes that the reports are right, which it does wrongly with a chance of `level` at most.
+        def refutes(audit: RiskAudit, level: f64) -> bool:
+            audit.chance <= level
+
+        # An upper bound on how often an expert fails, wrong with a chance of `level` at most. Without a case it is 1.
+        def failure_bound(right: view[bool], level: f64) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            try EvidenceDecisions::failure_bound(EvidenceDecisions::flags(right)[:], level)
+
+        # How often a verifier errs, from its verdicts on answers known to be right or wrong. Both bounds hold together but for a
+        # chance of `level`.
+        def verifier_rates(accepted: view[bool], right: view[bool], level: f64) -> VerifierRates error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            try EvidenceDecisions::verifier_rates(EvidenceDecisions::flags(accepted)[:], EvidenceDecisions::flags(right)[:], level)
+
+        # A bound on the risk of an answer that such a verifier accepted, given the risk it had before.
+        def verified_risk(risk: f64, rates: VerifierRates) -> f64:
+            requires risk >= 0.0 and risk <= 1.0
+            EvidenceDecisions::verified_risk(risk, rates)
+
+        # The sum of the risks that each expert reported, the greatest first and of equals the expert met first.
+        def hotspots(charged: view[ChargedAnswer]) -> darray[ChargedAnswer] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            experts: darray[i64] = [answer.expert.number for answer in charged]
+            risks: darray[f64] = [answer.risk for answer in charged]
+            [ChargedAnswer{expert: ExpertNumber{number: row.expert}, risk: row.total} for row in try ExpertChoices::hotspots(experts[:], risks[:])]
+
+        # The places of the answers to audit, each of `count` kept with a chance of `rate` by coins that `seed` alone decides.
+        def sampled(seed: u64, rate: f64, count: usize) -> darray[usize] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            generator: mutable Xoshiro256 = xoshiro256_new(seed)
+            try ExpertChoices::sampled(&generator, rate, count)

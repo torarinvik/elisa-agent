@@ -19,6 +19,10 @@ struct ByteMessages:
     cursors: mutable NumberMap
     # The least that an expert held its answer right with.
     confidence: mutable f64
+    # If each answer's own is kept: the messages that experts gave, and how sure each was.
+    reporting: mutable bool
+    answers: mutable darray[i64]
+    confidences: mutable darray[f64]
 
 extend Native:
     private:
@@ -36,13 +40,22 @@ extend Native:
             while store.room.starts.count < inputs.len |store|:
                 store.room.starts.push(0)
                 store.room.stops.push(0)
-            reply: Reply = |store|
-                place: i64 = NumberMaps::found(&store.places, expert.number, -1)
-                port_reply(get store.steps[place] else return Asked.Failed, store.capacities[place], inputs, &store.values, &store.room)
+            place: i64 = NumberMaps::found(&store.places, expert.number, -1)
+            step: BoundStep = get store.steps[place] else return Asked.Failed
+            reply_kept(store, port_reply(step, store.capacities[place], inputs, &store.values, &store.room))
+
+        def reply_kept(store: mutable ByteMessages&, reply: Reply) -> Asked can[Memory.Allocate, Abort.Panic]:
             return Asked.Abstained if reply.length == 0
             message: ValueNumber = get port_answer(reply, &store.values) else return Asked.Failed
-            store.confidence <- min(store.confidence, reply.confidence)
+            sure_of(store, message, reply.confidence)
             Asked.Answered(message)
+
+        # Counts how sure an expert was of its answer.
+        def sure_of(store: mutable ByteMessages&, message: ValueNumber, confidence: f64) -> void can[Memory.Allocate]:
+            store.confidence <- min(store.confidence, confidence)
+            if store.reporting:
+                store.answers.push(message.number)
+                store.confidences.push(confidence)
 
         def newest(values: ByteValues&) -> ValueNumber:
             ValueNumber{number: value_count(values) - 1}
@@ -52,16 +65,23 @@ extend Native:
             can MessageHost with ByteHost(store):
                 return try HostedRuns::followed(run, experts, by, following)
 
+        def bytes_of[@storage](store: ByteMessages& @storage, message: ValueNumber) -> view[u8] @storage can[Abort.Panic]:
+            store.values.bytes[store.values.bounds[message.number]:store.values.bounds[message.number + 1]]
+
+        def given_bytes[@storage](store: ByteMessages& @storage, inputs: view[ValueNumber]) -> darray[view[u8]] @storage can[Memory.Allocate, Abort.Panic]:
+            [bytes_of(store, input) for input in inputs]
+
         # Keeps what an expert of the program's own answers to these messages. Where it does not, `responsible` is named.
         def own_answer(store: mutable ByteMessages&, expert: ExpertNumber, responsible: ExpertNumber, inputs: view[ValueNumber]) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic]:
             answer: OwnAnswer =
-                given: darray[view[u8]] = [store.values.bytes[store.values.bounds[input.number]:store.values.bounds[input.number + 1]] for input in inputs]
+                given: darray[view[u8]] = given_bytes(store, inputs)
                 OwnExperts.invoke(expert, given[:])
             match answer:
                 OwnAnswer.Value(bytes, confidence):
                     raise HostedError.Failed(responsible) if bytes.count == 0 or not (confidence >= 0.0 and confidence <= 1.0)
-                    store.confidence <- min(store.confidence, confidence)
-                    message_kept(&store.values, bytes[:])
+                    message: ValueNumber = message_kept(&store.values, bytes[:])
+                    sure_of(store, message, confidence)
+                    message
                 OwnAnswer.Abstained: raise HostedError.Abstained(responsible)
                 OwnAnswer.Failed: raise HostedError.Failed(responsible)
 
@@ -123,4 +143,4 @@ extend Native:
                 for place, expert in experts.enumerate() |steps: darray[BoundStep?] = [], places: NumberMap = NumberMaps::empty()| -> (steps, places):
                     steps.push((try (library_step(ports, expert) can Global{Read,Write})) if ports.versions[expert.number] > 0 else null)
                     NumberMaps::put(&places, expert.number, place.i64())
-            ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: steps, capacities: [ports.capacities[expert.number] for expert in experts], places: places, cursors: NumberMaps::empty(), confidence: 1.0}
+            ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: steps, capacities: [ports.capacities[expert.number] for expert in experts], places: places, cursors: NumberMaps::empty(), confidence: 1.0, reporting: false, answers: [], confidences: []}

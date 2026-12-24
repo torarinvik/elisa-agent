@@ -23,10 +23,14 @@ module SignedClaims:
         # is of the scheme `ed25519` and wrong.
         def read(claim: ArtifactObject&, issuers: view[u8]) -> SignedClaim? can[Abort.Panic, Memory.Allocate]:
             requires claim.kind == ObjectKind.Claim
+            read_any(claim) if listed(issuers, CanonicalJson::text(&claim.document, ArtifactObjects::field(claim, "issuer"))[:]) else null
+
+        # The same whoever made the claim.
+        def read_any(claim: ArtifactObject&) -> SignedClaim? can[Abort.Panic, Memory.Allocate]:
+            requires claim.kind == ObjectKind.Claim
             signed: SignedClaim =
                 place: usize = get CanonicalJson::member(&claim.document, 0, "signature") else return null
                 issuer: darray[u8] = CanonicalJson::text(&claim.document, ArtifactObjects::field(claim, "issuer"))
-                return null if not listed(issuers, issuer[:])
                 SignedClaim{
                     scheme: issuer[0:scheme_length(issuer[:])].clone(),
                     key: (get unhexed(after_scheme(issuer[:])) else return null),

@@ -8,16 +8,9 @@ out the pages with their use, and takes back a score for each. A guard (§85.5) 
 it would have missed less than the fixed one: it follows both on pages of no content, each in its own order.
 """
 include "./ledger.elisa.inc"
+include "../public/memory/working_types.elisa"
 
 extern pow(base: f64, exponent: f64) -> f64
-
-const enum KeepingRule of u8:
-    # The page touched longest ago leaves.
-    Oldest = 0
-    # The page read longest ago leaves, or written where it was not read.
-    Recent = 1
-    # The host scores the pages.
-    Asked = 2
 
 struct PageCache:
     ledger: mutable PageLedger
