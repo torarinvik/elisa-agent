@@ -31,8 +31,7 @@ def answer_of(expert: ExpertNumber, value: i64) -> i64:
 handler static Sums() for ExpertHost:
     def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
         return 0 if expert.number == Stops.number
-        for value, case in cases.values.enumerate() |answers|:
-            answers[value] <- ValueNumber{number: answer_of(expert, case.number)}
+        answers[0:cases.values.len] <- [ValueNumber{number: answer_of(expert, case.number)} for case in cases.values]
         cases.count
     def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64:
         0
@@ -41,12 +40,11 @@ handler static Sums() for ExpertHost:
 
 handler static Kept() for ReplayHost:
     def values(route: RouteNumber, cases: view[RetainedCase], values: mutable view[ValueNumber]) -> bool:
-        for place, case in cases.enumerate() |values|:
-            values[place] <- ValueNumber{number: case.number}
+        values[0:cases.len] <- [ValueNumber{number: case.number} for case in cases]
         true
     def judged(route: RouteNumber, cases: view[RetainedCase], answers: view[ValueNumber], right: mutable view[bool]) -> void:
-        for place, case in cases.enumerate() |right|:
-            right[place] <- answers[place].number == 2 * case.number + (1 if route.number == 0 else 0)
+        right[0:cases.len] <- [answers[place].number == 2 * case.number + (1 if route.number == 0 else 0)
+                               for place, case in cases.enumerate()]
 
 # What an expert or a policy says that says nothing.
 def undeclared(effects: view[EffectNumber]) -> DeclaredEffects can[Abort.Panic]:
