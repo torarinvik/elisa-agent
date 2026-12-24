@@ -414,8 +414,7 @@ module PageJournal:
                 raise PageJournalError.Database(status)
 
         def publish(result: FetchedPages, rows: mutable view[i64], payload: mutable view[u8]) -> void can[Abort.Panic, Unsafe.PointerCast]:
-            for index, cell in result.rows[0:result.rows.count].enumerate() |rows|:
-                rows[index] <- cell
+            rows[0:result.rows.count] <- result.rows[0:result.rows.count]
             if result.payload.count > 0:
                 _ = memcpy((&payload[0]).cast[mutable void&], (&result.payload[0]).cast[void&], result.payload.count)
 

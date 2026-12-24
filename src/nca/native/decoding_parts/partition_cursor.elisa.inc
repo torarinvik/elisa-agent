@@ -25,8 +25,7 @@ module PartitionCursors:
         def fitted[T](kept: mutable darray[T]&, count: usize, empty: T) -> void can[Memory.Allocate, Abort.Panic]:
             while kept.count < count |kept|:
                 kept.push(empty)
-            for place in 0..<count |kept|:
-                kept[place] <- empty
+            kept[0:count] <- [empty for _ in 0..<count]
 
         # Lets go what was summed, and begins the tables for a reading of LENGTH positions.
         def begun(state: mutable PartitionCursor&, length: usize) -> void can[Memory.Allocate, Abort.Panic]:

@@ -229,8 +229,8 @@ extend Native:
         # The tallies with one case of `route` counted.
         def tallied(counted: mutable view[i64], route: usize, baseline_right: bool, current_right: bool, candidate_right: bool) -> void can[Abort.Panic]:
             changes: i64[4] = [1 if baseline_right and not candidate_right else 0, 1 if candidate_right and not baseline_right else 0, 1 if current_right and not candidate_right else 0, 1 if candidate_right and not current_right else 0]
-            for column in 0..<TallyColumns |counted|:
-                counted[TallyColumns * route + column] <- counted[TallyColumns * route + column] + changes[column]
+            counted[TallyColumns * route:TallyColumns * route + TallyColumns] +=
+                [change for change in changes[0:TallyColumns]]
 
         def within(counted: view[i64], candidates: view[i64], max_losses: i64) -> bool can[Abort.Panic]:
             for route in 0..<candidates.len |within: mutable bool = true| -> within:

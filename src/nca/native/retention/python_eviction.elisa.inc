@@ -65,8 +65,7 @@ handler static ShelfPython(caller: py::Object, freed: view[u64]) for RecordShelf
             catch PythonShelf::remove(caller, records, guarded, -1 if target > 0x7fffffffffffffff else target.i64()):
                 count: count.i64()
                 error _: -1
-        for place in 0..<records.len |charges|:
-            charges[place] <- freed[place]
+        charges[0:records.len] <- freed[0:records.len]
         raise EvictionError.Store if reached < 0
         reached.usize()
 

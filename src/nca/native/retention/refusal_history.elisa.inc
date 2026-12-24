@@ -132,5 +132,4 @@ module AcquisitionHistories:
             if any reference in known where reference.len != 0:
                 _ = try IndexedPages::retained_at_cursor(path_of(history), history.place.channel[:], Behind, known[:], answers, history.place.directory_bytes, history.place.page_bytes)
             else:
-                for place in 0..<answers.len |answers|:
-                    answers[place] <- 0
+                answers[:] <- [0 for _ in answers]

@@ -111,8 +111,7 @@ module WaitingLines:
         def out_of_turn(chances: view[f64], costs: view[f64], rows: mutable view[f64], saved: mutable view[f64]) -> void can[Abort.Panic]:
             requires costs.len == chances.len and saved.len == chances.len and rows.len == 5 * chances.len
             for place, chance in chances.enumerate() |rows, saved, chance_ahead: f64 = 0.0, cost_ahead: f64 = 0.0|:
-                for column in 0..<5 |rows|:
-                    rows[5 * place + column] <- 0.0
+                rows[5 * place:5 * place + 5] <- [0.0 for _ in 0..<5]
                 rows[5 * place] <-
                     lost: f64 = chance * cost_ahead - costs[place] * chance_ahead
                     lost if lost < 0.0 else 0.0

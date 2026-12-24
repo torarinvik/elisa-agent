@@ -8,8 +8,7 @@ def infer(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_
 def infer_into(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], requests: view[i64], max_cases: i64, masses: mutable view[f64]) -> void error[CausalError] can[Memory.Allocate, Abort.Panic]:
     distributions: darray[f64] = try Causal::infer(domains, parent_ends, parents, noise_ends, noise, responses, requests, max_cases) can[Memory.Allocate, Abort.Panic]
     raise CausalError.InvalidGraph if distributions.count != masses.len
-    for place in 0..<distributions.count |masses|:
-        masses[place] <- distributions[place]
+    masses[0:distributions.count] <- distributions
 
 def enumerate_structures(count: i64, most_parents: i64, max_graphs: i64) -> darray[i64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
     CausalGraphs::enumerate(count, most_parents, max_graphs) can[Memory.Allocate, Abort.Panic]

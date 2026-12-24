@@ -157,8 +157,7 @@ extend Native:
         def drawn_decision(libraries: mutable Libraries, routes: view[i64], candidates: view[i64], retained: RetainedCases, pools: Pools, cases: i64, sampling: Sampling, positions: mutable view[i64], losses: mutable view[i64], outcomes: mutable view[u8], answer: mutable view[u8]) -> Decided can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             index: i64 = positions[candidates.len]
             first: darray[i64] = [positions[route] for route in 0..<candidates.len]
-            for route in 0..<candidates.len |positions|:
-                positions[route] <- positions[route] + (cases if candidates[route] >= 0 else 0)
+            positions[0:candidates.len] += [(cases if value >= 0 else 0) for value in candidates]
             positions[candidates.len] <- index + 1
             for route in 0..<candidates.len |libraries, answer, outcomes, losses, calls: mutable i64 = 0, failure: mutable Failure = Failure.None| -> Decided{libraries: libraries, verdict: Sampled{index: index, cases: cases, accepted: failure == Failure.None and not (any loss in losses where loss > 0), calls: calls}, failure: failure}:
                 break if failure != Failure.None
@@ -194,8 +193,7 @@ extend Native:
 
         def recorded(verdicts: mutable view[i64], decision: usize, verdict: Sampled) -> void can[Abort.Panic]:
             row: i64[4] = [verdict.index, verdict.cases, 1 if verdict.accepted else 0, verdict.calls]
-            for column in 0..<VerdictColumns |verdicts|:
-                verdicts[VerdictColumns * decision + column] <- row[column]
+            verdicts[VerdictColumns * decision:VerdictColumns * decision + VerdictColumns] <- row[0:VerdictColumns]
 
         # One bit per retained case, kept after drawing. Validate every owner
         # before changing either buffer. Compact unseen cases in input order.

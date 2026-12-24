@@ -1,6 +1,5 @@
 def word(output: mutable view[u8], offset: i64, value: i64) -> void can[Abort.Panic]:
-    for byte in 0..<8 |output|:
-        output[offset + byte] <- ((value >> (8 * byte)) & 255).u8()
+    output[offset:offset + 8] <- [((value >> (8 * byte)) & 255).u8() for byte in 0..<8]
 
 def write_items(items: view[u8], output: mutable view[u8], first: i64) -> i64 can[Abort.Panic]:
     word(output, first, items.len.i64())

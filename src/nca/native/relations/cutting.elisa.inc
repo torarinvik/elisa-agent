@@ -92,8 +92,8 @@ module Cuts:
 
         # Puts the slots that a choice takes of those offered into the cut.
         def put(cutting: mutable Cutting&, offered: view[i64], choice: i64, target: i64) -> void can[Abort.Panic]:
-            for place in 0..<cutting.long - 1 |cutting|:
-                cutting.cut[target + place] <- offered[cutting.chosen[choice * (cutting.long - 1) + place]]
+            cutting.cut[target:target + cutting.long - 1] <-
+                [offered[cutting.chosen[choice * (cutting.long - 1) + place]] for place in 0..<cutting.long - 1]
 
         # Takes them out of the slots left, with those before the ones offered.
         def take_out(cutting: Cutting&, left: mutable darray[i64]&, choice: i64, before: i64) -> void can[Memory.Allocate, Abort.Panic]:
@@ -172,8 +172,8 @@ module Cuts:
             requires most >= 0 and cuts.len.i64() >= most * cutting.slots
             for taken in 0..<most |cutting, cuts| -> most:
                 return taken if not next(cutting)
-                for place in 0..<cutting.slots |cuts|:
-                    cuts[taken * cutting.slots + place] <- slot(cutting, place)
+                cuts[taken * cutting.slots:(taken + 1) * cutting.slots] <-
+                    [slot(cutting, place) for place in 0..<cutting.slots]
 
         # The slot at a place of the cut in hand: the slots of each line in their order, and then those before the last.
         def slot(cutting: Cutting&, place: i64) -> i64 can[Abort.Panic]:

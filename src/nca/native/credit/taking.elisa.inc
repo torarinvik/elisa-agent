@@ -117,8 +117,7 @@ module Taking:
             _ = |taking|
                 right: darray[bool] = right_now(learner, taking, cases, place)
                 return false if any case in 0..<right.count where taking.right[case] and not right[case]
-                for case, now in right.enumerate() |taking|:
-                    taking.right[case] <- now
+                taking.right[0:right.len] <- right
             true
 
         # Takes the rows of a place unless a case written right is then written wrong.
@@ -173,8 +172,7 @@ module Taking:
                     take_places(learner, &taking, &offered, cases)
                     undo(learner, &taking.journal, start) if fails(&taking)
                 left: view[i64] = offered.places if fails(&taking) else taking.refused[:]
-                for at, place in left.enumerate() |refused|:
-                    refused[at] <- place
+                refused[0:left.len] <- left
                 return left.len.i64()
 
         # What the learner believes, its own and what it was given, for a peer to take.

@@ -143,8 +143,7 @@ module RecordInterface:
 
     private:
         def received(found: PageReceipt, receipt: mutable view[u64]) -> i32 can[Abort.Panic]:
-            for place, word in [found.store, found.generation, found.transaction, found.clock, found.entries.u64()].enumerate() |receipt|:
-                receipt[place] <- word
+            receipt[0:5] <- [found.store, found.generation, found.transaction, found.clock, found.entries.u64()]
             Success
 
 export fn elisa_agent_records_open(path: cstr, channel: view[u8]) -> i32 = RecordInterface::open

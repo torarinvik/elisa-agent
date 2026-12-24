@@ -162,8 +162,8 @@ module AnswerChoices:
             cases, wrong =
                 for case, stratum in strata.enumerate() |cases: darray[u64] = [0 for _ in 0..<count], wrong: darray[u64] = [0 for _ in 0..<count * ranks]| -> (cases, wrong):
                     cases[stratum] <- cases[stratum] + 1
-                    for rank in 0..<ranks |wrong|:
-                        wrong[ranks * stratum.usize() + rank] <- wrong[ranks * stratum.usize() + rank] + (1 if right[ranks * case + rank] == 0 else 0)
+                    wrong[ranks * stratum.usize():ranks * stratum.usize() + ranks] +=
+                        [(1 if right[ranks * case + rank] == 0 else 0) for rank in 0..<ranks]
             [1.0 - EvidenceDecisions::failure_rate(wrong[cell], cases[cell / ranks], share) for cell in 0..<count * ranks]
 
     private:

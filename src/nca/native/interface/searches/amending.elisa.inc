@@ -81,8 +81,7 @@ module AmendingInterface:
             Success
 
         def copy_row(row: view[i64], output: mutable view[i64]) -> void can[Abort.Panic]:
-            for place, number in row.enumerate() |output|:
-                output[place] <- number
+            output[0:row.len] <- row
 
     public:
         def open(machines: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

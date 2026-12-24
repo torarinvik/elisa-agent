@@ -87,8 +87,7 @@ module KeyTables:
         # Twice as many hashes, with every string under its own.
         def spread(table: mutable KeyTable&) -> void can[Memory.Allocate, Abort.Panic]:
             table.heads.extend([-1 for _ in 0..<(table.heads.count if table.heads.count > 0 else FirstHeads)])
-            for slot in 0..<table.heads.count |table|:
-                table.heads[slot] <- -1
+            table.heads[:] <- [-1 for _ in table.heads]
             for row in 0..<table.rows.count |table|:
                 if table.rows[row].held:
                     hashed(table, row.i64())

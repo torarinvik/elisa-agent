@@ -31,8 +31,7 @@ module CausalGraphs:
                     true
                 elif size < capacity:
                     degrees[child] <- size + 1
-                    for index in 0..<(size + 1) |ranks|:
-                        ranks[base + index] <- index
+                    ranks[base:base + size + 1] <- [index for index in 0..<size + 1]
                     true
                 else:
                     false
@@ -41,8 +40,7 @@ module CausalGraphs:
             if degrees[child] == 0:
                 false
             else:
-                for variable in 0..<visited.len.i64() |visited|:
-                    visited[variable] <- 0
+                visited[:] <- [0 for _ in visited]
                 pending[0] <- child
                 for scan in 0..<visited.len.i64() |visited, pending, length: mutable i64 = 1|:
                     break if scan >= length

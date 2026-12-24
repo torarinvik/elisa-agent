@@ -114,11 +114,9 @@ module RepairInterface:
 
         # Writes what the repair said, which is taken once there was room for it.
         def told(host: mutable HostRepair&, step: mutable view[i64], words: mutable view[i64]) -> i32 can[Abort.Panic]:
-            for place in 0..<4 |step|:
-                step[place] <- host.step[place]
+            step[0:4] <- host.step[0:4]
             return Small if host.words.count > words.len
-            for place, word in host.words.enumerate() |words|:
-                words[place] <- word
+            words[0:host.words.len] <- host.words
             host.said <- false
             Success
 

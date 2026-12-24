@@ -133,8 +133,7 @@ module ProposalInterface:
 
         def search(handle: uintptr, request: view[u8], required: view[i64], rule: ElisaAgentProposalRule&, ask: uintptr, context: uintptr, route: mutable view[i64], counts: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if handle == 0 or ask == 0 or counts.len != 3 or rule.reserved != 0
-            for place in 0..<3 |counts|:
-                counts[place] <- 0
+            counts[0:3] <- [0 for _ in 0..<3]
             catch searched(at(handle), request, required, rule, (ask.cast[void&] can Unsafe.PointerCast), context, counts):
                 found:
                     counts[0] <- found.count.i64()

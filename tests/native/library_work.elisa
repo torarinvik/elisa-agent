@@ -21,13 +21,11 @@ handler static Working(dispatcher: ExpertDispatcher&, port_run: mutable PortRun&
         Native::asked(dispatcher, port_run, expert, cases, answers)
 
     def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64:
-        for value, case in cases.values.enumerate() |answers|:
-            answers[value] <- doubled(port_run, case)
+        answers[0:cases.values.len] <- [doubled(port_run, case) for case in cases.values]
         cases.count
 
     def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64:
-        for value, case in cases.values.enumerate() |choices|:
-            choices[value] <- (Native::value_bytes(port_run, case)[0] % 2).i64()
+        choices[0:cases.values.len] <- [(Native::value_bytes(port_run, case)[0] % 2).i64() for case in cases.values]
         cases.count
 
 def silent(effects: view[EffectNumber]) -> DeclaredEffects can[Abort.Panic]:

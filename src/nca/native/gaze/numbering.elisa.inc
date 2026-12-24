@@ -33,7 +33,6 @@ module LookNumbers:
         def rest(frame: GazeFrame&, scene: GazeScene&, look: py::Object, names: py::Object, first: i64) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             at: mutable darray[i64] = [0 for _ in scene.shape]
             for place in GazeReading::unseen(frame, scene) |at, numbers: darray[i64] = []| -> numbers:
-                for axis in 0..<at.count |at|:
-                    at[axis] <- GazeScenes::coordinate(scene, scene.order[place], axis)
+                at[:] <- [GazeScenes::coordinate(scene, scene.order[place], axis) for axis in 0..<at.count]
                 number: i64 = try seen(look, names, at[:])
                 numbers.push(number + first if number >= 0 else number)

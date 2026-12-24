@@ -82,14 +82,11 @@ module RouteInterface:
                     size[2] <- (catalogue.columns.count / PackedExperts::Columns).u64()
                     size[3] <- catalogue.name_ends.count.u64()
                     return Small if size[0] > numbers.len.u64() or size[1] > bytes.len.u64()
-                    for index, value in [Format, size[2], size[3], catalogue.paths.count.u64()].enumerate() |numbers|:
-                        numbers[index] <- value
-                    for index, value in catalogue.columns.enumerate() |numbers|:
-                        numbers[Header + index] <- value.u64()
+                    numbers[0:4] <- [Format, size[2], size[3], catalogue.paths.count.u64()]
+                    numbers[Header:Header + catalogue.columns.len] <- [value.u64() for value in catalogue.columns]
                     for index, value in catalogue.name_ends.enumerate() |numbers|:
                         numbers[Header + catalogue.columns.count + index] <- value.u64()
-                    for index, value in catalogue.paths.enumerate() |bytes|:
-                        bytes[index] <- value
+                    bytes[0:catalogue.paths.len] <- catalogue.paths
                     for index, value in catalogue.names.enumerate() |bytes| -> Success:
                         bytes[catalogue.paths.count + index] <- value
                 error _:

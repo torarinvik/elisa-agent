@@ -45,9 +45,7 @@ module PageWindow:
                 if sizes.len > 1:
                     sizes[cold] <- previous.len.u64()
             sizes[sizes.len - 1] <- current.len.u64()
-            for index, byte in previous.enumerate() |data|:
-                data[used + index] <- byte
+            data[used:used + previous.len] <- previous
             offset = used + previous.len
-            for index, byte in current.enumerate() |data|:
-                data[offset + index] <- byte
+            data[offset:offset + current.len] <- current
             offset + current.len

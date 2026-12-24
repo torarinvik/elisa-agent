@@ -92,8 +92,8 @@ module UnsureInquiries:
         # What each answer is had at: its chance as read, or for the best what answering here is had at, which none is above.
         # The greatest of these.
         def show(readings: view[f64], best: i64, held: f64, shown: mutable view[f64]) -> f64 can[Abort.Panic]:
-            for at, chance in readings.enumerate() |shown|:
-                shown[at] <- held if held < chance or at.i64() == best else chance
+            shown[0:readings.len] <-
+                [held if held < chance or at.i64() == best else chance for at, chance in readings.enumerate()]
             shown[greatest(shown)]
 
         # An inquiry that the coin chose is named before it is answered.

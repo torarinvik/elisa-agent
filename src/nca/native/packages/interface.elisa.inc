@@ -32,8 +32,7 @@ module PackageInterface:
         def given(bytes: view[u8], output: mutable view[u8], size: mutable view[u64]) -> i32 can[Abort.Panic]:
             size[0] <- bytes.len.u64()
             return Full if bytes.len > output.len
-            for index, byte in bytes.enumerate() |output|:
-                output[index] <- byte
+            output[0:bytes.len] <- bytes
             Success
 
         # Packs each package's folder and texts by name.
@@ -48,10 +47,8 @@ module PackageInterface:
             counts[1] <- joined.count.u64()
             counts[2] <- packages.objects.u64()
             return Full if joined.count > texts.len or ends.count > rows.len
-            for index, byte in joined.enumerate() |texts|:
-                texts[index] <- byte
-            for index, end in ends.enumerate() |rows|:
-                rows[index] <- end
+            texts[0:joined.len] <- joined
+            rows[0:ends.len] <- ends
             Success
 
     public:

@@ -97,8 +97,7 @@ module Choices:
                 try followed_worth(&worlds.alone.rows, &worlds.held, goal, question, -1),
                 try followed_worth(&worlds.among, &worlds.held, goal, question, -1),
                 try followed_worth(&worlds.among, &worlds.held, goal, question, question.default_action)]
-            for place, mean in means.enumerate() |parts|:
-                parts[place + 1] <- parts[place + 1] + share * mean
+            parts[1:1 + means.len] <- [parts[place + 1] + share * mean for place, mean in means.enumerate()]
 
         def valid(question: ChoiceQuestion, weights: view[f64]) -> bool can[Abort.Panic]:
             question.steps >= 1 and question.moves >= 1 and question.moves < AskedWorlds::States / 3 and question.default_action >= 0 and question.default_action <= question.moves and weights.len > 0 and not any weight in weights where not (weight >= 0.0)
@@ -116,8 +115,7 @@ module Choices:
                 among: AskedRows = try AskedWorlds::empty(question.moves + 1, question.moves + 1)
                 held: Prospects = try Prospecting::opened(weights.len.i64(), 2 * (question.moves + 1), question.moves, false)
                 ChoiceWorlds{alone: alone, among: among, held: held}
-            for place in 0..<parts.len |parts|:
-                parts[place] <- 0.0
+            parts[:] <- [0.0 for _ in parts]
             _ = |worlds, parts|
                 outcomes: darray[i64] = try AskedWorlds::reached(&worlds.alone.rows, question.start, question.steps)
                 raise ActingError.Malformed if outcomes.count == 0

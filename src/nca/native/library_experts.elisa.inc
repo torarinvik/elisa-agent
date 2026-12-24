@@ -344,8 +344,7 @@ module Native:
                                 if observation.len > episode.capacity.usize():
                                     failed <- Failure.InvalidResponse
                                     break
-                                for index, byte in observation.enumerate() |output|:
-                                    output[offset + index] <- byte
+                                output[offset:offset + observation.len] <- observation
                                 lengths[position] <- observation.len.i64()
                                 previous <- offset
                                 previous_length <- observation.len

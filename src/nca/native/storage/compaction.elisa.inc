@@ -127,8 +127,8 @@ extend IndexedPages:
                             words: u64[5] = [item.channel, item.address, offset, item.length, item.checksum]
                             offset += item.length
                             for field, word in words.enumerate() |bytes|:
-                                for shift in 0..<8 |bytes|:
-                                    bytes[40 * index + 8 * field + shift] <- StoreRoots::word_byte(word, shift.usize())
+                                bytes[40 * index + 8 * field:40 * index + 8 * field + 8] <-
+                                    [StoreRoots::word_byte(word, shift.usize()) for shift in 0..<8]
                         encoded: view[u8] = bytes[0:40 * leaf.block.count]
                         raise RootError.Corrupt if encoded.len == 0
                         try placed(target, layout.manifest + 16 + 40 * entries.u64(), encoded)

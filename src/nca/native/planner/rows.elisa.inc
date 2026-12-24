@@ -93,8 +93,7 @@ module NumberMaps:
             values: darray[i64] = map.values[:].clone()
             map.keys.resize(2 * keys.count)
             map.values.resize(2 * keys.count)
-            for place in 0..<map.keys.count |map|:
-                map.keys[place] <- -1
+            map.keys[:] <- [-1 for _ in map.keys]
             for place, key in keys.enumerate() |map|:
                 continue if key < 0
                 slot: usize = slot_of(map.keys[:], key)
@@ -116,8 +115,7 @@ module NumberMaps:
 
         # Forgets every key, and keeps the room.
         def clear(map: mutable NumberMap&) -> void can[Abort.Panic]:
-            for place in 0..<map.keys.count |map|:
-                map.keys[place] <- -1
+            map.keys[:] <- [-1 for _ in map.keys]
             map.used <- 0
 
         def put(map: mutable NumberMap&, key: i64, value: i64) -> void can[Memory.Allocate, Abort.Panic]:

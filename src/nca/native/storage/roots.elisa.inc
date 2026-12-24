@@ -127,8 +127,7 @@ module StoreRoots:
             record: mutable u8[64] =
                 words: u64[7] = [Magic, root.store, root.generation, root.transaction, root.offset, root.length, root.checksum]
                 for index, word in words.enumerate() |bytes: mutable u8[64] = []| -> bytes:
-                    for shift in 0..<8 |bytes|:
-                        bytes[index * 8 + shift] <- word_byte(word, shift.usize())
+                    bytes[index * 8:(index + 1) * 8] <- [word_byte(word, shift.usize()) for shift in 0..<8]
             for shift in 0..<8 |record, digest: u64 = checksum(record[0:56])| -> record:
                 record[56 + shift] <- word_byte(digest, shift.usize())
 

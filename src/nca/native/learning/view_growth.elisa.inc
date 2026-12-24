@@ -26,8 +26,7 @@ module ViewGrowth:
         # probes are not counted.
         def offered(judged: ProbeCosts::Judgements&, held: view[i64], growth: Growth&, offers: mutable view[f64], bounds: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             return ProbeCosts::bounded_costs(judged, held, growth.largest, growth.price, offers, bounds) if growth.shortlist < 0 or growth.largest <= 2 or judged.probes.i64() <= growth.shortlist + held.len.i64()
-            for kind in 0..<bounds.len |bounds|:
-                bounds[kind] <- 0.0
+            bounds[:] <- [0.0 for _ in bounds]
             _ = ProbeCosts::costs(judged, held, 2, growth.price, offers)
             listed: darray[i64] = [...held.clone(), ...shortlisted(held, offers, growth.shortlist.usize())]
             exact: mutable darray[f64] = [0.0 for _ in listed]
@@ -35,8 +34,7 @@ module ViewGrowth:
                 codes: darray[i64] = [judged.codes[row * judged.probes + probe.usize()] for row in 0..<judged.actions.len for probe in listed]
                 places: darray[i64] = [place.i64() for place in 0..<held.len]
                 ProbeCosts::costs(ProbeCosts::Judgements{codes: codes[:], actions: judged.actions, good: judged.good, probes: listed.count, values: judged.values, kinds: judged.kinds}, places[:], growth.largest, growth.price, exact[:])
-            for probe in 0..<offers.len |offers|:
-                offers[probe] <- -log(0.0)
+            offers[:] <- [-log(0.0) for _ in offers]
             for place, probe in listed.enumerate() |offers|:
                 offers[probe.usize()] <- exact[place]
             least
@@ -83,8 +81,8 @@ module ViewGrowth:
                 continue if any taken in view[0..<held] where taken == first.i64()
                 view[held] <- first.i64()
                 _ = offered(judged, view[0..<held + 1], growth, offers, beyond[:])
-                for kind, bound in beyond.enumerate() |bounds|:
-                    bounds[kind] <- min(bounds[kind], bound)
+                bounds[0:beyond.len] <-
+                    [min(bound_value, bound) for bound, bound_value in beyond.zip(bounds[0:beyond.len])]
                 chosen: usize = cheapest(view[0..<held + 1], offers)
                 continue if chosen >= offers.len or not (offers[chosen] < least)
                 least <- offers[chosen]
