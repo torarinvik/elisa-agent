@@ -69,6 +69,7 @@ export pymodule judging:
     fn route_charge = PythonCharges::charge
     fn route_bound = PythonCharges::bound
     fn promote = PythonPromotions::promote
+    fn acquire = PythonPromotions::acquire
     fn charged_most
     fn greatest_first
     fn weighed_cases

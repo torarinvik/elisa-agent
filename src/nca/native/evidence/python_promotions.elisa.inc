@@ -3,16 +3,22 @@ include "../credit/python_refusals.elisa.inc"
 include "../public/evidence/promotions.elisa"
 
 extern PyFloat_FromDouble(value: f64) -> py::Object?
+extern PyObject_CallNoArgs(function: py::Object) -> py::Object?
+extern PyBool_FromLong(value: i64) -> py::Object?
 
 # What the tuple of a caller holds for promotions.
 const enum PromotingHeld of i64:
-    # Gives which cases an expert got right, or None where nobody evaluated it.
+    # Gives which cases an expert got right, or None where nobody evaluated it. For an attempt with a challenger, whether an
+    # expert is right in a case.
     Outcomes = 0
     # Makes a promotion from the incumbent, the challenger, the wins, the losses, the chance and the level.
     Promotion = 1
-    # Tuples of the kind of error and the text for evaluations of different lengths, and for a level that is none.
+    # Tuples of the kind of error and the text for evaluations of different lengths or too few cases, and for a level that is
+    # none.
     Shape = 2
     Setting = 3
+    # Makes a challenger from the first half of the cases.
+    Challenger = 4
 
 module PythonPromotions:
     private:
@@ -63,8 +69,58 @@ module PythonPromotions:
             outcomes.right[:] if outcomes.evaluated else null
 
         def refused(caller: py::Object, reason: EvidenceError) -> PromotedLibrary error[NumberingError]:
-            try PythonRefusals::refuse(try held(caller, PromotingHeld.Shape if reason == EvidenceError.Shape else PromotingHeld.Setting))
+            try refuse(caller, reason)
             raise NumberingError.Raised
+
+        def refuse(caller: py::Object, reason: EvidenceError) -> void error[NumberingError]:
+            try PythonRefusals::refuse(try held(caller, PromotingHeld.Shape if reason == EvidenceError.Shape else PromotingHeld.Setting))
+
+        # Whether a function of the caller's has raised. After that nothing more is asked, and no answer is used.
+        def has_raised() -> bool:
+            PyErr_Occurred() != null
+
+        # Adds a challenger to the experts, of which the first is the incumbent.
+        def add_challenger(caller: py::Object, experts: py::Object) -> ExpertNumber error[NumberingError]:
+            try PythonCalls::append_new(experts, get PyObject_CallNoArgs(try held(caller, PromotingHeld.Challenger)) else raise NumberingError.Raised)
+            ExpertNumber{number: PyList_Size(experts).i64() - 1}
+
+        def is_right(caller: py::Object, experts: py::Object, expert: ExpertNumber, case: i64) -> bool error[NumberingError]:
+            place: py::Object = try PythonCalls::integer(case)
+            defer block:
+                Py_DecRef(place)
+            answer: py::Object = try PythonCalls::called((try held(caller, PromotingHeld.Outcomes)), (try PythonCalls::listed(experts, expert.number)), place)
+            defer block:
+                Py_DecRef(answer)
+            try PythonCalls::truth(answer)
+
+        handler static AskedExperts(caller: py::Object, experts: py::Object) for ChallengerHost:
+            def challenger(cases: i64) -> ExpertNumber?:
+                catch add_challenger(caller, experts):
+                    number: number
+                    error _: null
+
+            def right(expert: ExpertNumber, case: i64) -> bool:
+                return false if has_raised()
+                catch is_right(caller, experts, expert, case):
+                    right: right
+                    error _: false
+
+        def attempted(caller: py::Object, experts: py::Object, cases: i64, level: f64) -> ChallengedPlace? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            can ChallengerHost with AskedExperts(caller, experts):
+                return try Promotions::acquired(ExpertNumber{number: 0}, cases, level)
+
+        def challenged(caller: py::Object, experts: py::Object, cases: i64, level: f64) -> ChallengedPlace error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            catch attempted(caller, experts, cases, level):
+                found:
+                    raise NumberingError.Raised if has_raised()
+                    get found else raise NumberingError.Raised
+                error reason:
+                    try refuse(caller, reason)
+                    raise NumberingError.Raised
+
+        def add_flags(values: py::Object, flags: view[bool]) -> void error[NumberingError]:
+            for flag in flags:
+                try PythonCalls::append_new(values, get PyBool_FromLong(1 if flag else 0) else raise NumberingError.Raised)
 
     public:
         # A promotion as the caller makes it, which is the caller's to let go.
@@ -93,3 +149,13 @@ module PythonPromotions:
             for promotion in found.promotions:
                 incumbent: py::Object = try PythonCalls::listed(experts, promotion.incumbent.number)
                 try PythonCalls::append_new(promotions, try made(caller, incumbent, (try PythonCalls::listed(experts, promotion.challenger.number)), promotion))
+
+        # Has the caller make a challenger for the only expert of a list, which gets it as its second, and compares the two on
+        # the later half of so many cases. Which of those each got right goes to `before` and `after`, and a promotion that the
+        # cases support to `promotions`.
+        def acquire(caller: py::Object, experts: py::Object, cases: i64, level: f64, before: py::Object, after: py::Object, promotions: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            place: ChallengedPlace = try challenged(caller, experts, cases, level)
+            try add_flags(before, place.incumbent_right[:])
+            try add_flags(after, place.challenger_right[:])
+            if place.promotion is promotion:
+                try PythonCalls::append_new(promotions, try made(caller, (try PythonCalls::listed(experts, 0)), (try PythonCalls::listed(experts, 1)), promotion))
