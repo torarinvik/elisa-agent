@@ -1,6 +1,7 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
 include "../../../src/nca/native/public/hosted_kernel.elisa"
+include "../../../src/nca/native/public/run_history.elisa"
 
 """
 A program whose libraries ask others in their course (`ASKING` in `test_native_kernel.py`). From a number, `total` asks for a
@@ -142,11 +143,43 @@ def questions_refused(kernel: mutable Kernel&) -> bool can[Memory{Allocate,Relea
         _: false
         error reason: reason is KernelError.Questions
 
+# The total of 4 is 204 (see above). It came from what it was given and from the square, 103, that answered its question; the square
+# came from what the total gave it and from the half, 2. Nobody answered the other questions.
+def history_right(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    history: mutable RunHistory = RunHistories::opened()
+    _ = |history|
+        four: u8[1] = [4]
+        given: MessageNumber[1] = [RunHistories::add(&history, "example.n", four[:]) can Global{Read,Write}]
+        return false if not ((recorded(kernel, &history, numbers.half, plan, given[:]) can Global{Read,Write}) is RecordedAttempt.Answered(_, _, _, _))
+    # The total's question, the square's question, the half, the square and the total.
+    values: u8[6] = [4, 4, 4, 2, 103, 204]
+    parents: i64[6] = [0, 1, 2, 3, 24, 15]
+    return false if RunHistories::count(&history) != 6
+    all number in 0..<6 where (try last_byte(&history, number)) == values[number] and (try parents_of(&history, number)) == parents[number]
+
+def recorded(kernel: Kernel&, history: mutable RunHistory&, half: ExpertNumber, plan: Kernels::PlanNumber, given: view[MessageNumber]) -> RecordedAttempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can OwnExperts with Halving(half):
+        return RecordedKernels::attempt_with(kernel, history, plan, given, Allowance{}) can Global{Read,Write}
+
+def last_byte(history: RunHistory&, number: i64) -> u8 error[HistoryError] can[Abort.Panic]:
+    message: HistoryMessage = try RunHistories::message(history, MessageNumber{number: number})
+    message.bytes[message.bytes.len - 1]
+
+# The messages that one came from as the digits of a number, each one higher.
+def parents_of(history: RunHistory&, number: i64) -> i64 error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+    for parent in try RunHistories::parents(history, MessageNumber{number: number}) |digits: i64 = 0| -> digits:
+        digits <- 10 * digits + parent.number + 1
+
+def total_read(kernel: mutable Kernel&, numbers: Numbers) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared(), "example.n", "example.total") can Global{Read,Write})) else return false
+    try (history_right(kernel, numbers, plan) can Global{Read,Write}) else false
+
 def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     return 1 if not (questions_refused(kernel) can Global{Read,Write})
     numbers: Numbers = try (installed(kernel) can Global{Read,Write})
     status: i32 = |kernel|
         try (answers_right(kernel, numbers) can Global{Read,Write})
+    return 50 if status == 0 and not (try (total_read(kernel, numbers) can Global{Read,Write}))
     status if status != 0 else try (exported_right(kernel, numbers) can Global{Read,Write})
 
 def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:

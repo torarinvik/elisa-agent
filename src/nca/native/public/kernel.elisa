@@ -86,6 +86,12 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::plan_installed(&kernel.held, scope.number, plan, expert) can Global{Read,Write})
 
+        # Lets results of an expert be kept and used again (`cached_kernel.elisa`) under a name for its content, for instance the
+        # digest of its library. Experts that answer differently must not share a name. An expert that has effects, does not
+        # say what it does or asks others is refused.
+        def identify(kernel: mutable Kernel&, expert: ExpertNumber, name: view[u8]) -> void error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            try KernelLibrary::identified(&kernel.held, expert, name)
+
         # What the experts of a plan cost by their own accounts, where every sequence has so many elements. What they may ask of
         # others in their course is not in it, since they need not ask; a run counts it.
         def price(kernel: Kernel&, plan: PlanNumber, length: f64) -> f64 error[KernelError] can[Memory.Allocate, Abort.Panic]:

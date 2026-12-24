@@ -4,7 +4,7 @@ messages were posted, and its name keeps it. It comes from messages posted befor
 given to what came of it, and a log is only ever cut back at its end.
 """
 include "../caching/named_places.elisa.inc"
-include "../planner/rows.elisa.inc"
+include "./origins.elisa.inc"
 
 error LogError:
     # The name belongs to another message.
@@ -44,12 +44,7 @@ module MessageLogs:
         # Everything a message came from, however far back, and the message itself, in the order it was posted.
         def provenance(log: MessageLog&, number: i64) -> darray[i64] error[LogError] can[Memory.Allocate, Abort.Panic]:
             raise LogError.Unknown if number < 0 or number >= count(log)
-            needed: darray[bool] =
-                for back in 0..<number + 1 |needed: darray[bool] = [place == number for place in 0..<number + 1]| -> needed:
-                    continue if not needed[number - back]
-                    for parent in Rows::row(&log.parents, number - back) |needed|:
-                        needed[parent] <- true
-            [place.i64() for place, wanted in needed.enumerate() if wanted]
+            Origins::of(&log.parents, number)
 
         # Forgets every message but the first `kept`.
         def cut(log: mutable MessageLog&, kept: i64) -> void error[LogError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
