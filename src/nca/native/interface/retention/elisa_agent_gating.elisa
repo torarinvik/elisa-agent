@@ -48,8 +48,8 @@ module GatingInterface:
         def written(numbers: view[i64], output: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic]:
             count[0] <- numbers.len.i64()
             return Shape if output.len < numbers.len
-            for place, number in numbers.enumerate() |output| -> 0:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
+            0
 
         def begun(keys: view[i64]) -> HostPairing can[Memory.Allocate, Abort.Panic]:
             region memory(4096)
@@ -72,8 +72,8 @@ module GatingInterface:
             catch KeptEvidence::merged(Evaluations{routes: routes, ends: ends, records: records, right: right}, routes_count.usize(), standing, capacity):
                 merged:
                     route_ends[0:merged.ends.len] <- merged.ends
-                    for place, given in merged.places.enumerate() |places| -> 0:
-                        places[place] <- given
+                    places[0:merged.places.len] <- merged.places
+                    0
                 error reason: status(reason)
 
         def compare(earlier: view[u8], later: view[u8], losses: mutable view[i64], wins: mutable view[i64]) -> i32 can[Abort.Panic]:
@@ -89,8 +89,8 @@ module GatingInterface:
             return Shape if means.len != refuted.len
             catch KeptEvidence::surprises(keys, risks, refuted):
                 found:
-                    for key, mean in found.enumerate() |means| -> 0:
-                        means[key] <- mean
+                    means[0:found.len] <- found
+                    0
                 error reason: status(reason)
 
         def open(keys: view[i64], pairing: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

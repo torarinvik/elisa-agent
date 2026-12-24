@@ -107,8 +107,8 @@ module RouteInterface:
                     found[0] <- best.cost
                     found[1] <- best.indices.count.i64()
                     return Small if best.indices.count > path.len
-                    for index, expert in best.indices.enumerate() |path| -> Success:
-                        path[index] <- expert
+                    path[0:best.indices.len] <- best.indices
+                    Success
                 error reason:
                     refused(reason)
 

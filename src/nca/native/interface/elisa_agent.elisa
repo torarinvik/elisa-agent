@@ -127,8 +127,7 @@ module AgentInterface:
     private:
         # `rows` has a request, an address and the end of its bytes for each entry found.
         def placed(rows: view[i64], sizes: mutable view[i64]) -> i32 can[Abort.Panic]:
-            for index in 0..<sizes.len |sizes|:
-                sizes[index] <- -1
+            sizes[:] <- [-1 for _ in sizes]
             for row in 0..<(rows.len / 3) |sizes, start: mutable i64 = 0|:
                 sizes[rows[3 * row].usize()] <- rows[3 * row + 2] - start
                 start <- rows[3 * row + 2]
@@ -157,8 +156,7 @@ module AgentInterface:
 
         def given(receipt: PageReceipt, output: mutable view[u64]) -> i32 can[Abort.Panic]:
             values: u64[5] = [receipt.store, receipt.generation, receipt.transaction, receipt.clock, receipt.entries.u64()]
-            for index in 0..<5 |output|:
-                output[index] <- values[index]
+            output[0:5] <- values[0:5]
             Success
 
         def taken(values: view[u64]) -> PageReceipt can[Abort.Panic]:
@@ -409,8 +407,7 @@ module AgentInterface:
             catch WorkingChannel::recall(slot, WorkingChannel::Ticket{basis: basis(ticket), revision: ticket[3]}, basis(current)):
                 kept:
                     return Full if kept.len > value.len
-                    for index, byte in kept.enumerate() |value|:
-                        value[index] <- byte
+                    value[0:kept.len] <- kept
                     size[0] <- kept.len.u64()
                     Success
                 error reason:
