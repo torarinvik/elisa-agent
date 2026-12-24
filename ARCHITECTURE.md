@@ -881,7 +881,8 @@ are internal: they move and change without notice, and no package includes them.
   [`public/thinking`](src/nca/native/public/thinking) has the frame that asks concepts in turn until an answer is put
   out (`steps.elisa`), a concept that asks for tests of its hypotheses where they are worth it (`wondering.elisa`,
   which asks the program through the effects of `wonders.elisa` and `pricing.elisa`), and one that learns from where its
-  askings led when to ask while unsure of the answers (`unsure.elisa`, with the effect of `inquiries.elisa`).
+  askings led when to ask while unsure of the answers (`unsure.elisa`, with the effect of `inquiries.elisa`,
+  and that of `worths.elisa` for a program that states itself what askings are worth).
   `kernel_askings.elisa` has a `Kernel` serve the askings of a step within what is left of its budget.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may

@@ -117,7 +117,12 @@ module TrustBooks:
 
         # Keeps that an answer was named where the sources had said this. Fits the weights when enough names have come.
         def note(book: mutable TrustBook&, said: SourceWords, named: i64) -> void error[TrustError] can[Memory.Allocate, Abort.Panic]:
-            return if not book.learns
+            if try keep(book, said, named):
+                try fit(book)
+
+        # Keeps it alone, and says whether the weights are now to be fitted.
+        def keep(book: mutable TrustBook&, said: SourceWords, named: i64) -> bool error[TrustError] can[Memory.Allocate, Abort.Panic]:
+            return false if not book.learns
             book.answers <- try answers_with(book, said, named)
             for at, source in said.sources.enumerate() |book|:
                 if source != book.rule.namer:
@@ -125,8 +130,7 @@ module TrustBooks:
                     book.words.extend(said.words[at * said.answers:(at + 1) * said.answers])
             book.ends.push(book.entries.count.i64())
             book.named.push(named)
-            if book.named.count.i64() - book.fitted >= book.rule.every:
-                try fit(book)
+            book.named.count.i64() - book.fitted >= book.rule.every
 
         # Fits the weights to the names kept. A fit that fails leaves them as they were.
         def fit(book: mutable TrustBook&) -> void error[TrustError] can[Memory.Allocate, Abort.Panic]:

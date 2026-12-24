@@ -44,7 +44,7 @@ arithmetic while Python still holds the loop or the state. *Python* means there 
 | Retained cases, gates, readiness and surprises | Native; Python holds the routes, the graph and the loops of consolidation | yes | `make -C src/nca/native/interface test`, `tests/interface/test_learner.py`, `tests/retention` |
 | Decisions from outcomes: sign tests, promotion among challengers, audits, failure and verifier bounds | Native; Python holds the loops of promotion and of walks over risks | yes | `make -C src/nca/native/interface test`, `tests/evidence/test_native_decisions.py` |
 | Calibration, trust in signed claims, ladders and asking | Native, reading trusted evaluations from a store too | yes | `make -C src/nca/native/interface test`, `tests/evidence` |
-| Asking while unsure: what an asking is worth, how sure to be and whom to trust, learned over many inquiries and kept as bytes | Native (`public/thinking/unsure.elisa`); a `Kernel` serves the askings where the program wants it to (`public/thinking/kernel_askings.elisa`). Python holds the record and calls the same kernels | no | `tests/native/unsure.elisa`, `tests/native/kernel_askings.elisa`, `tests/runtime/test_asking.py` |
+| Asking while unsure: what an asking is worth, how sure to be and whom to trust, learned over many inquiries and kept as bytes | Native (`public/thinking/unsure.elisa`); a `Kernel` serves the askings where the program wants it to (`public/thinking/kernel_askings.elisa`). Python holds the record and calls the same kernels | no | `tests/native/unsure.elisa`, `tests/native/own_worths.elisa`, `tests/native/kernel_askings.elisa`, `tests/runtime/test_asking.py` |
 | Decoding symbols from readings, partitions, prefixes, priors, exact limits and tails of counts | Native (`public/decoding/decoding.elisa`, `public/decoding/term_evaluation.elisa`, whose risks and meanings are effects, and `public/decoding/prior_selection.elisa` with a saved form); Python passes on a caller's functions | yes | `make -C src/nca/native/interface test`, `tests/native/decoding`, `tests/decoding` |
 | Finding, checking and opening installed packages | Native; Python calls it too | yes | `make -C src/nca/native/interface test`, `tests/objects` |
 | Making, checking and keeping the objects of packages, and saving them to a folder | Native; Python describes objects by classes of its own and holds the store by a handle, C cannot make any yet | no | `tests/native/packages`, `tests/objects` |
@@ -117,7 +117,7 @@ folders, beside the sources of Elisa Learn. The comment that opens each module s
 | Keep either and open it again | the same | `ProgramImages::saved`, `opened`; `ModelImages::saved`, `opened` |
 | Learn specialists where an expert errs | `learned/regions.elisa` | `LearnedRegions::offers`, handling `RegionLearner` |
 | Install packages | `packages/package_kernels.elisa` | `InstalledPackages::install` |
-| Ask while unsure, and learn from it | `thinking/unsure.elisa` | `Askers::opened`, `inquire`, `think`, handling `Inquiring`; `AskerImages` |
+| Ask while unsure, and learn from it | `thinking/unsure.elisa` | `Askers::opened`, `inquire`, `think`, handling `Inquiring`; `think_by`, handling `Worths` (`thinking/worths.elisa`), to state itself what askings are worth; `AskerImages` |
 
 ## Moving a program off Python
 

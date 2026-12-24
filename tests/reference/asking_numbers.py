@@ -133,10 +133,6 @@ def asking_value(record: Tables, charges: Numbers, prices: Numbers, middles: np.
     cells[:] = np.concatenate([leaves.reshape(-1), rows.reshape(-1), paid.reshape(-1), wide.reshape(-1)])
 
 
-def _cell(valued: Tables, part: int, option: int, band: int) -> float:
-    return float(valued["cells"][(valued["places"] + part * valued["options"] + option) * valued["bands"] + band])
-
-
 def _judged(valued: Tables, place: int, chance: float) -> tuple[float, float]:
     at = 2 * (place * valued["bands"] + _band(chance, valued["bands"]))
     return (valued["answers"][at], valued["answers"][at + 1]) if at < len(valued["answers"]) else (0.0, 0.0)
@@ -145,36 +141,6 @@ def _judged(valued: Tables, place: int, chance: float) -> tuple[float, float]:
 def asking_answer(valued: Tables, place: int, chance: float, stated: float) -> float:
     given, paid = _judged(valued, place, chance)
     return float((paid + valued["pull"] * stated) / (given + valued["pull"]))
-
-
-def asking_offer(valued: Tables, place: int, chance: float, stated: float, open: Sequence[int],  # noqa: A002
-                 told: float) -> dict[str, Any]:
-    band, held = _band(chance, valued["bands"]), asking_answer(valued, place, chance, stated)
-    known = []
-    for at, option in enumerate(open):
-        worth = _cell(valued, 0, option, band)
-        if not math.isnan(worth):
-            leaf = float(valued["cells"][place * valued["bands"] + band])
-            known.append((min(worth, held) if worth <= leaf + WITHIN else worth, at))
-    taken = -1
-    if told < 0.0:
-        if known:
-            held, taken = max(known, key=lambda one: one[0])
-        return {"choice": taken, "worth": held}
-    wide = held * (1.0 - held) / (_judged(valued, place, chance)[0] + valued["pull"])
-    for worth, at in known:
-        scatter = _cell(valued, 2, open[at], band)
-        if worth - held > told * math.sqrt(wide + scatter):
-            held, wide, taken = worth, scatter, at
-    return {"choice": taken, "worth": held}
-
-
-def asking_had(valued: Tables, place: int, chance: float, stated: float, open: Sequence[int],  # noqa: A002
-               told: float) -> float:
-    offer, answer = asking_offer(valued, place, chance, stated, open, told), asking_answer(valued, place, chance, stated)
-    if offer["choice"] < 0 or offer["worth"] <= answer:
-        return answer
-    return _cell(valued, 1, open[offer["choice"]], _band(chance, valued["bands"]))
 
 
 def _read(chance: np.ndarray, power: float) -> np.ndarray:

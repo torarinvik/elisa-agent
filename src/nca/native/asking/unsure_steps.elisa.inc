@@ -3,6 +3,7 @@ A concept that asks while unsure, step by step (THEORY §76.13 to §76.21), over
 inquiry and handles `Inquiring`.
 """
 include "../public/thinking/inquiries.elisa"
+include "../public/thinking/worths.elisa"
 include "./inquiring.elisa.inc"
 
 # An asking that was taken, and the place where it was.
@@ -35,6 +36,70 @@ struct AskerHabits:
 struct ReadWorths:
     worths: mutable AskingWorths
     power: mutable f64?
+
+# What a program is told and says of the worth of askings, as the books have it.
+module WorthStands:
+    public:
+        # As the program numbers the place.
+        def standing_at(stand: AskingStand) -> WorthAt:
+            WorthAt{place: stand.place - 1, chance: stand.chance, read: stand.stated}
+
+        def offered(taken: AskingTaken, open: view[i64]) -> WorthOffer? can[Abort.Panic]:
+            return null if taken.choice < 0
+            WorthOffer{asking: open[taken.choice], worth: taken.worth}
+
+        # An offer by its place among the open askings, of which it has to be one.
+        def in_order(offer: WorthOffer?, open: view[i64]) -> AskingTaken error[AskingError] can[Abort.Panic]:
+            taken: WorthOffer = get offer else return AskingTaken{choice: -1, worth: 0.0}
+            for at, asking in open.enumerate():
+                return AskingTaken{choice: at.i64(), worth: taken.worth} if asking == taken.asking
+            raise AskingError.Unrecorded
+
+# The program says what the askings are worth, beside what the record says.
+handler static ProgramWorths(learning: AskingLearning&, worths: AskingWorths&, book: AskingBook&, promise: mutable PromiseBook&) for AskerBooks:
+    def untried(stand: AskingStand, open: view[i64], place: usize) -> bool error[AskingError]:
+        try AskingLearnings::untried(learning, book, stand.place, stand.chance, open[place])
+
+    def times(stand: AskingStand, open: view[i64], place: usize) -> f64 error[AskingError]:
+        try AskingBooks::times(book, stand.place, open[place], stand.chance)
+
+    def offer(stand: AskingStand, open: view[i64], tried: bool) -> AskingTaken error[AskingError] can[Worths]:
+        return AskingTaken{choice: -1, worth: 0.0} if tried
+        offer: WorthOffer? =
+            recorded: AskingTaken = try AskingValues::offer(worths, book, stand, open)
+            try Worths.offer(WorthStands::standing_at(stand), open, WorthStands::offered(recorded, open)) else raise AskingError.Stopped
+        try WorthStands::in_order(offer, open)
+
+    def answer(stand: AskingStand) -> f64 error[AskingError] can[Worths]:
+        recorded: f64 = try AskingValues::answer(worths, book, stand)
+        try Worths.answer(WorthStands::standing_at(stand), recorded) else raise AskingError.Stopped
+
+    def had(stand: AskingStand) -> f64 error[AskingError] can[Worths]:
+        recorded: f64 = try AskingValues::had(worths, book, stand)
+        try Worths.had(WorthStands::standing_at(stand), recorded) else raise AskingError.Stopped
+
+    def promised(share: f64) -> void error[AskingError]:
+        Promises::begin(promise, share)
+
+    def left_out() -> void error[AskingError]:
+        Promises::leave_out(promise)
+
+    def charged(recorded: f64) -> f64 error[AskingError]:
+        recorded
+
+    def held(share: f64) -> void error[AskingError]:
+        Promises::hold(promise, share)
+
+# The worths are those of the record.
+handler static RecordedWorths() for Worths:
+    def offer(here: WorthAt, open: view[i64], recorded: WorthOffer?) -> WorthOffer? error[ThinkingError]:
+        recorded
+
+    def answer(here: WorthAt, recorded: f64) -> f64 error[ThinkingError]:
+        recorded
+
+    def had(here: WorthAt, recorded: f64) -> f64 error[ThinkingError]:
+        recorded
 
 module UnsureSteps:
     private:
@@ -91,15 +156,19 @@ module UnsureSteps:
             if asking is one:
                 inquiry.asked <- AskedAt{asking: one, place: place}
 
-        def decided(inquiry: mutable Inquiry&, uses: AskingLearning&, worths: AskingWorths&, book: AskingBook&, promise: mutable PromiseBook&, here: UnsurePlace, answers: view[i64]) -> darray[Supposed] error[AskingError] can[Memory.Allocate, Abort.Panic]:
+        def decision(inquiry: mutable UnsureInquiry&, uses: AskingLearning&, worths: AskingWorths&, book: AskingBook&, promise: mutable PromiseBook&, here: UnsurePlace, shown: mutable view[f64]) -> UnsureChoice error[AskingError] can[Worths, Memory.Allocate, Abort.Panic]:
+            can AskerBooks with ProgramWorths(uses, worths, book, promise):
+                return try UnsureInquiries::decide_by(inquiry, here, shown)
+
+        def decided(inquiry: mutable Inquiry&, uses: AskingLearning&, worths: AskingWorths&, book: AskingBook&, promise: mutable PromiseBook&, here: UnsurePlace, answers: view[i64]) -> darray[Supposed] error[AskingError] can[Worths, Memory.Allocate, Abort.Panic]:
             shown: mutable darray[f64] = [chance for chance in here.chances]
-            taken: UnsureChoice = try UnsureInquiries::decide(&inquiry.state, uses, worths, book, promise, here, shown[:])
+            taken: UnsureChoice = try decision(&inquiry.state, uses, worths, book, promise, here, shown[:])
             stand(inquiry, here.place, here.open[taken.choice] if taken.choice >= 0 else null)
             answered: darray[Supposed] = [Supposed{hypothesis: Hypothesis.Answer(answers[at]), chance: chance} for at, chance in shown.enumerate()]
             answered.push(Supposed{hypothesis: Hypothesis.Asking(here.open[taken.choice]), chance: taken.worth}) if taken.choice >= 0 else answered
 
         # What is held at a place, once what led there is recorded.
-        def held(inquiry: mutable Inquiry&, habits: AskerHabits, uses: mutable AskingLearning&, book: mutable AskingBook&, read: mutable ReadWorths&, sure: mutable SurenessBook&, promise: mutable PromiseBook&, last: AskedAt?, here: UnsurePlace, answers: view[i64]) -> darray[Supposed] error[AskingError] can[Memory.Allocate, Abort.Panic]:
+        def held(inquiry: mutable Inquiry&, habits: AskerHabits, uses: mutable AskingLearning&, book: mutable AskingBook&, read: mutable ReadWorths&, sure: mutable SurenessBook&, promise: mutable PromiseBook&, last: AskedAt?, here: UnsurePlace, answers: view[i64]) -> darray[Supposed] error[AskingError] can[Worths, Memory.Allocate, Abort.Panic]:
             if last is one and habits.learns:
                 try arrive(inquiry, habits, uses, book, sure, one, here.place, here.chances)
             if habits.learns and AskingLearnings::due(uses, book):
@@ -113,7 +182,7 @@ module UnsureSteps:
                 return AskingLearnings::charge(uses, one.asking)
             0.0
 
-        def supposed_at(inquiry: mutable Inquiry&, last: AskedAt?, here: InquiryStanding&, habits: AskerHabits, uses: mutable AskingLearning&, book: mutable AskingBook&, read: mutable ReadWorths&, sure: mutable SurenessBook&, trust: mutable TrustBook&, promise: mutable PromiseBook&) -> darray[Supposed] error[ThinkingError] can[Memory.Allocate, Abort.Panic]:
+        def supposed_at(inquiry: mutable Inquiry&, last: AskedAt?, here: InquiryStanding&, habits: AskerHabits, uses: mutable AskingLearning&, book: mutable AskingBook&, read: mutable ReadWorths&, sure: mutable SurenessBook&, trust: mutable TrustBook&, promise: mutable PromiseBook&) -> darray[Supposed] error[ThinkingError] can[Worths, Memory.Allocate, Abort.Panic]:
             raise ThinkingError.Rule if any asking in here.open where asking < 0
             chances: darray[f64] = try chances_of(inquiry, habits, trust, here, last)
             raise ThinkingError.Chances if chances.count == 0 or here.answers.count != chances.count
@@ -143,6 +212,8 @@ module UnsureSteps:
                 AskingError.Shape: ThinkingError.Chances
                 AskingError.Setting: ThinkingError.Risk
                 AskingError.Charge: ThinkingError.Cost
+                AskingError.Unrecorded: ThinkingError.Rule
+                AskingError.Stopped: ThinkingError.Stopped
 
         # The asking that was taken last, which is so no longer.
         def left(inquiry: mutable Inquiry&) -> AskedAt?:
@@ -150,7 +221,7 @@ module UnsureSteps:
             inquiry.asked <- null
             asked
 
-        def think(inquiry: mutable Inquiry&, habits: AskerHabits, uses: mutable AskingLearning&, book: mutable AskingBook&, read: mutable ReadWorths&, sure: mutable SurenessBook&, trust: mutable TrustBook&, promise: mutable PromiseBook&) -> Opinion error[ThinkingError] can[Inquiring, Memory.Allocate, Abort.Panic]:
+        def think(inquiry: mutable Inquiry&, habits: AskerHabits, uses: mutable AskingLearning&, book: mutable AskingBook&, read: mutable ReadWorths&, sure: mutable SurenessBook&, trust: mutable TrustBook&, promise: mutable PromiseBook&) -> Opinion error[ThinkingError] can[Inquiring, Worths, Memory.Allocate, Abort.Panic]:
             last: AskedAt? = try served(inquiry)
             here: InquiryStanding = try Inquiring.standing()
             Opinion{supposed: try supposed_at(inquiry, last, &here, habits, uses, book, read, sure, trust, promise)}
