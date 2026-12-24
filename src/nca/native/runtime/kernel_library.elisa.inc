@@ -490,6 +490,19 @@ module KernelLibrary:
             requires has_plan(state, plan)
             KernelPlans::steps(&state.plans[plan.number], &state.types)
 
+        # The experts of a plan and of all that a run of it may come to, each once.
+        def reach(state: KernelState&, plan: Kernels::PlanNumber) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            requires has_plan(state, plan)
+            for expert in state.plans[plan.number].table.experts |found: mutable darray[ExpertNumber] = []| -> found:
+                found.push(expert) if not (any known in found where known.number == expert.number)
+
+        def expert_reach(state: KernelState&, expert: ExpertNumber) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            found: mutable darray[ExpertNumber] = [expert]
+            if state.experts[expert.number].kind is ExpertKind.Plan(plan, _):
+                inside: darray[ExpertNumber] = reach(state, Kernels::PlanNumber{number: plan})
+                found.extend(inside[:])
+            found
+
         # The contracts of single experts that a scope lacks for a goal, found in a planner of their own.
         def missing(state: mutable KernelState&, scope: i64, wanted: Kernels::Goal, inputs: i64) -> darray[Kernels::Contract] error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
             _ = |state|

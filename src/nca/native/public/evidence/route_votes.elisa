@@ -1,0 +1,118 @@
+"""
+Several routes of a `Kernel` to one goal that share no expert, a vote over them, and how often the vote is wrong at most (THEORY
+§31.7, §31.8). Any expert that fails spoils a route, so a long route fails often. A vote answers what more than half of its routes
+agree on and abstains otherwise, so it withstands the failure of a minority.
+
+    routes: darray[Kernels::PlanNumber] = try RouteVotes::disjoint(&kernel, goal, experts[:], [][:], 3)
+    voted: RouteVote = try RouteVotes::vote(&kernel, routes[:], given[:], Allowance{calls: 100})
+    risk: f64 = try RouteVotes::charged(&kernel, routes[:], rates[:], 20)
+
+That routes share no expert does not make them fail independently: their experts may have learned from the same cases, or find the
+same inputs hard. `risk` and `charged` therefore hold however the failures depend on one another, and never promise less than what
+that allows. `risk_assuming_independence` is far smaller and no bound unless the routes do fail independently, which nothing here
+shows. Its result has a type of its own, so that it does not pass for one.
+"""
+include "./plan_risks.elisa"
+
+struct RouteVote:
+    # What more than half of the routes gave, or null.
+    answer: darray[u8]?
+    # How many of them gave it, or nought.
+    agreeing: i64
+    routes: i64
+
+# How often a vote is wrong or abstains IF its routes fail independently of one another on the inputs of use. That is an assumption,
+# which neither other experts nor other cases to learn from establish. Where it does not hold this is no bound, and the true risk
+# may be as great as that of a single route.
+struct RiskAssumingIndependence:
+    if_independent: f64
+
+module RouteVotes:
+    public:
+        # Up to `count` plans for a goal from these experts, which are tried in this order. No expert that a run of one plan may
+        # ask can be asked in a run of another, also not within an expert that is a plan or to answer another's question, except
+        # the `shared` ones and what they are made of. Each search adds a scope to the kernel.
+        def disjoint(kernel: mutable Kernel&, goal: Kernels::Goal, experts: view[ExpertNumber], shared: view[ExpertNumber], count: i64) -> darray[Kernels::PlanNumber] error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            while routes.count.i64() < count |kernel, routes: mutable darray[Kernels::PlanNumber] = [], used: mutable darray[ExpertNumber] = []| -> routes:
+                more: darray[ExpertNumber] = |kernel, routes|
+                    route: Kernels::PlanNumber = get (try (route_without(kernel, goal, experts, shared, used[:]) can Global{Read,Write})) else return routes
+                    routes.push(route)
+                    unshared(try Kernels::reach(kernel, route), shared)
+                # A route of shared experts alone would be found again and again.
+                break if more.count == 0
+                used.extend(more[:])
+
+        # Runs the routes on the same values, each within an allowance of its own. One that has no answer, fails or uses its
+        # allowance up has no vote, but counts as a route all the same.
+        def vote(kernel: Kernel&, routes: view[Kernels::PlanNumber], given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> RouteVote error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            attempts: darray[Kernels::Attempt] = [Kernels::attempt(kernel, route, given, allowed, granted) can Global{Read,Write} for route in routes]
+            try decided(attempts[:])
+
+        # The same where some experts are the program's own, which handles `OwnExperts`.
+        def vote_with(kernel: Kernel&, routes: view[Kernels::PlanNumber], given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> RouteVote error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            attempts: darray[Kernels::Attempt] = [Kernels::attempt_with(kernel, route, given, allowed, granted) can Global{Read,Write} for route in routes]
+            try decided(attempts[:])
+
+        # At most how often a vote is wrong or abstains, from a bound on how often each of its routes is wrong, however their
+        # failures depend on one another. A vote without routes always abstains.
+        def risk(risks: view[f64]) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Setting if not VoteRisks::fit(risks)
+            VoteRisks::dependent(risks)
+
+        # What the risk would be if the routes failed independently of one another. This is not a bound: it assumes what nothing
+        # here has shown. Use `risk` for one.
+        def risk_assuming_independence(risks: view[f64]) -> RiskAssumingIndependence error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Setting if not VoteRisks::fit(risks)
+            RiskAssumingIndependence{if_independent: VoteRisks::independent(risks)}
+
+        # `risk` of these routes by the rates of their experts, as `PlanRisks::charged` charges each. A route with an expert that
+        # has no rate may always be wrong.
+        def charged(kernel: Kernel&, routes: view[Kernels::PlanNumber], rates: view[ExpertRate], length: i64, narrowed: view[NarrowedInputs]? = null) -> f64 error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            risks: darray[f64] = [at_most_one(try PlanRisks::charged(kernel, route, rates, length, narrowed)) for route in routes]
+            try risk(risks[:])
+
+    private:
+        def holds(experts: view[ExpertNumber], expert: ExpertNumber) -> bool:
+            any one in experts where one.number == expert.number
+
+        def unshared(experts: darray[ExpertNumber], shared: view[ExpertNumber]) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
+            [expert for expert in experts if not holds(shared, expert)]
+
+        def at_most_one(risk: f64?) -> f64:
+            known: f64 = get risk else return 1.0
+            known if known < 1.0 else 1.0
+
+        # The plan for a goal by the experts that come to none that is used, in a scope of their own.
+        def route_without(kernel: mutable Kernel&, goal: Kernels::Goal, experts: view[ExpertNumber], shared: view[ExpertNumber], used: view[ExpertNumber]) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            own: Kernels::ScopeNumber = Kernels::scope(kernel)
+            for expert in experts |kernel|:
+                if holds(shared, expert) or not comes_to(kernel, expert, used):
+                    try (Kernels::enter(kernel, own, expert) can Global{Read,Write})
+            try (Kernels::plan(kernel, goal, own) can Global{Read,Write})
+
+        def comes_to(kernel: Kernel&, expert: ExpertNumber, used: view[ExpertNumber]) -> bool can[Memory.Allocate, Abort.Panic]:
+            any inner in Kernels::expert_reach(kernel, expert) where holds(used, inner)
+
+        def decided(attempts: view[Kernels::Attempt]) -> RouteVote error[KernelError] can[Memory.Allocate, Abort.Panic]:
+            answers: darray[darray[u8]] =
+                for attempt in attempts |answers: mutable darray[darray[u8]] = []| -> answers:
+                    match attempt:
+                        Kernels::Attempt.Answered(answer): answers.push(answer.bytes)
+                        Kernels::Attempt.Stopped(reason, _, _):
+                            raise reason if not is_failure(reason)
+            best = AnswerChoices::majority(numbered(answers[:])[:], attempts.len.i64())
+            RouteVote{answer: answers[best.answer].clone() if best.answer >= 0 else null, agreeing: best.agreeing, routes: attempts.len.i64()}
+
+        # Whether a route stopped for what befell it, and not because it cannot be run so at all.
+        def is_failure(reason: KernelError) -> bool:
+            match reason:
+                KernelError.Abstained(_): true
+                KernelError.Failed(_): true
+                KernelError.Calls: true
+                KernelError.Funds: true
+                _: false
+
+        # A number for each answer, the same for the same: the place of the first like it.
+        def numbered(answers: view[darray[u8]]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for place, answer in answers.enumerate() |numbers: mutable darray[i64] = []| -> numbers:
+                numbers.push((numbers[before] if answers[before][:].sview() == answer[:].sview() else number for before in 0..<place with number: i64 = place.i64()))
