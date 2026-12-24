@@ -17,7 +17,7 @@
 16 56 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 8 40 src/nca/evidence/attestations.py
-56 205 src/nca/evidence/causes.py
+56 203 src/nca/evidence/causes.py
 6 28 src/nca/evidence/experiments.py
 3 16 src/nca/evidence/explanations.py
 3 19 src/nca/evidence/grouped.py

@@ -28,6 +28,22 @@ const enum MechanismHeld of i64:
     Noises = 2
     Chances = 3
 
+module MechanismParts:
+    public:
+        def part(mechanisms: py::Object, variable: isize, place: MechanismHeld) -> py::Object error[NumberingError]:
+            try PythonValues::item(try PythonValues::item(mechanisms, variable), place.i64().isize())
+
+        def parents(mechanisms: py::Object, variable: isize) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            parents: py::Object = try part(mechanisms, variable, MechanismHeld.Parents)
+            [try PythonValues::whole(try PythonValues::item(parents, place)) for place in 0..<PyTuple_Size(parents)]
+
+        def chances(mechanisms: py::Object, variable: isize) -> darray[f64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            found: darray[f64] =
+                chances: py::Object = try part(mechanisms, variable, MechanismHeld.Chances)
+                [PyFloat_AsDouble(try PythonValues::item(chances, place)) for place in 0..<PyTuple_Size(chances)]
+            raise NumberingError.Raised if PyErr_Occurred() != null
+            found
+
 module PythonMechanisms:
     private:
         # Makes the numbers of a variable whose parents are these.
@@ -35,9 +51,6 @@ module PythonMechanisms:
             held: MechanismsHeld
             variable: isize
             parents: view[i64]
-
-        def part(held: MechanismsHeld, variable: isize, place: MechanismHeld) -> py::Object error[NumberingError]:
-            try PythonValues::item(try PythonValues::item(held.mechanisms, variable), place.i64().isize())
 
         # The values that a choice of the parents' has, as the caller's function takes them.
         def chosen(making: Making, choice: view[i64]) -> py::Object error[NumberingError] can[Abort.Panic]:
@@ -53,8 +66,8 @@ module PythonMechanisms:
                 values: py::Object = try chosen(making, choice)
                 defer block:
                     Py_DecRef(values)
-                noises: py::Object = try part(making.held, making.variable, MechanismHeld.Noises)
-                try PythonCalls::called(try part(making.held, making.variable, MechanismHeld.Make), values, try PythonValues::item(noises, noise.isize()))
+                noises: py::Object = try MechanismParts::part(making.held.mechanisms, making.variable, MechanismHeld.Noises)
+                try PythonCalls::called(try MechanismParts::part(making.held.mechanisms, making.variable, MechanismHeld.Make), values, try PythonValues::item(noises, noise.isize()))
             defer block:
                 Py_DecRef(made)
             number: i64 = try PythonValues::number_held(try PythonValues::item(making.held.codes, making.variable), made)
@@ -70,20 +83,9 @@ module PythonMechanisms:
                     number: number
                     error _: -1
 
-        def parents_of(held: MechanismsHeld, variable: isize) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            parents: py::Object = try part(held, variable, MechanismHeld.Parents)
-            [try PythonValues::whole(try PythonValues::item(parents, place)) for place in 0..<PyTuple_Size(parents)]
-
-        def chances_of(held: MechanismsHeld, variable: isize) -> darray[f64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            found: darray[f64] =
-                chances: py::Object = try part(held, variable, MechanismHeld.Chances)
-                [PyFloat_AsDouble(try PythonValues::item(chances, place)) for place in 0..<PyTuple_Size(chances)]
-            raise NumberingError.Raised if PyErr_Occurred() != null
-            found
-
         def variable_of(held: MechanismsHeld, variable: isize) -> CausalVariable error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             values: py::Object = try PythonValues::item(held.values, variable)
-            CausalVariable{values: PyTuple_Size(values).i64(), parents: try parents_of(held, variable), noise: try chances_of(held, variable)}
+            CausalVariable{values: PyTuple_Size(values).i64(), parents: try MechanismParts::parents(held.mechanisms, variable), noise: try MechanismParts::chances(held.mechanisms, variable)}
 
         def with_made(model: CausalModel, held: MechanismsHeld, variable: isize) -> CausalModel error[NumberingError, CausalError] can[Memory.Allocate, Abort.Panic]:
             made: CausalVariable = try variable_of(held, variable)

@@ -63,9 +63,6 @@ def test_gain(chances: view[f64], after: view[f64], before: f64, opportunities: 
 def weighed_cases(ends: view[i64], chances: view[f64], first: i64, most: i64) -> WeighedCases error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     try CaseEnumeration::weighed(ends, chances, first, most)
 
-def value_shares(values: view[i64], masses: view[f64], count: usize) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
-    try CaseEnumeration::shares(values, masses, count)
-
 export pymodule judging:
     fn route_tables = PythonCharges::tables
     fn route_charge = PythonCharges::charge
@@ -77,7 +74,6 @@ export pymodule judging:
     fn charged_most
     fn greatest_first
     fn weighed_cases
-    fn value_shares
     fn sampled_places
     fn supported_answers
     fn verified_answers

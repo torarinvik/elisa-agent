@@ -1,8 +1,12 @@
 include "./evidence/structure_learner.elisa.inc"
 include "./evidence/python_mechanisms.elisa.inc"
+include "./evidence/python_worlds.elisa.inc"
 
 def install_mechanisms(mechanisms: py::Object, values: py::Object, codes: py::Object, stray: py::Object, refusal: py::Object) -> KeptMechanisms error[NumberingError] can[Memory.Allocate, Abort.Panic]:
     try PythonMechanisms::installed(MechanismsHeld{mechanisms: mechanisms, values: values, codes: codes, stray: stray}, refusal)
+
+def answer_worlds(mechanisms: py::Object, variable: i64, seen: py::Object, settings: py::Object, otherwise: bool, refusal: py::Object, found: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+    try PythonWorlds::answer(mechanisms, WorldsAsked{variable: variable, seen: seen, settings: settings, otherwise: otherwise}, refusal, found)
 
 # The chances for questions that are each a variable and then, for every variable, a value or -1: those made so in the cases
 # seen, those seen, and those made so in the cases asked about. A value that cannot occur has the chance -1.
@@ -34,6 +38,7 @@ export pymodule causal:
     fn learner_information = StructureLearners::information
     class Mechanisms = KeptMechanisms
     fn install_mechanisms
+    fn answer_worlds
     fn answered_mechanisms
     fn answer_mechanisms_into
     fn enumerate_structures
