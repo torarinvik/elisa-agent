@@ -3,9 +3,10 @@ Tells what experts are by the libraries of a folder, for test_installed_packages
 
     packaged_experts FOLDER OTHER REFERENCE...
 
-It installs the libraries of these objects from FOLDER, and a plan of the first of them as one more expert. For each it prints what
-it is by the libraries of OTHER, or an empty line.
+It installs these objects from FOLDER, and a plan of the first of them as one more expert. For each it prints what it is by the
+libraries of OTHER, or an empty line.
 """
+include "packages/package_kernels.elisa"
 include "packages/packaged_experts.elisa"
 include "planning/composed_plans.elisa"
 
@@ -16,21 +17,20 @@ def printed(text: sview) -> void can[Abort.Panic, Memory.Allocate, Blocking.IO, 
     line <- line.push(0)
     _ = puts((&line[0]).cast[cstr])
 
-def installed(kernel: mutable Kernel&, folder: view[u8], references: view[sview]) -> darray[ExpertNumber] error[KernelError, StepError, PackageFolderError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-    experts: mutable darray[ExpertNumber] =
-        for reference in references |kernel, experts: mutable darray[ExpertNumber] = []| -> experts:
-            path: darray[u8] = try WrittenPackages::library(folder, reference)
-            experts.push(try (Kernels::install_library(kernel, (&path[0]).cast[cstr]) can Global{Read,Write}))
+def installed(kernel: mutable Kernel&, folder: view[u8], store: PackageStore&, references: view[sview]) -> darray[ExpertNumber] error[KernelError, StepError, PackageInstallError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    experts: mutable darray[ExpertNumber] = |kernel|
+        roots: darray[usize] = [(get PackageStores::find(store, reference) else return []) for reference in references]
+        try (InstalledPackages::install(kernel, folder, store, roots[:], PackageTerms{}) can Global{Read,Write})
     whole: ExpertNumber = |kernel|
         plan: Kernels::PlanNumber = try (ComposedPlans::of_expert(kernel, experts[0]) can Global{Read,Write})
         try (Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: "example.whole", version: "1", inputs: ["a"], output: "b", allowed: Allowance{}}) can Global{Read,Write})
     experts.push(whole)
     experts
 
-def told(folder: view[u8], other: view[u8], references: view[sview]) -> void error[KernelError, StepError, PackageFolderError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+def told(folder: view[u8], other: view[u8], references: view[sview]) -> void error[KernelError, StepError, PackageFolderError, PackageInstallError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     opened: OpenedFolder = try (WrittenPackages::opened(folder) can Global{Read,Write})
     kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
-    experts: darray[ExpertNumber] = try (installed(&kernel, folder, references) can Global{Read,Write})
+    experts: darray[ExpertNumber] = try (installed(&kernel, folder, &opened.store, references) can Global{Read,Write})
     can ExpertContents with PackagedExperts(&kernel, other, &opened.store):
         for expert in experts:
             content: darray[u8] = ExpertContents.content(expert)
