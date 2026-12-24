@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Hashable, Mapping, Sequence
-from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -12,7 +11,7 @@ from nca import native
 from nca.abi import Request
 from nca.asking.readings import Promise, Reading, Sureness, Trust
 from nca.asking.record import LIMIT, OVER, Askings, Inquiry, Worth, refusing, uses_of
-from nca.held import Held, stated, states
+from nca.held import Held, Reported, stated, states
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion
 
@@ -65,8 +64,8 @@ class Learning(Held, settled=("charge", "every", "limit", "step", "told", "tries
     @property
     def price(self) -> Mapping[Hashable, float]:
         """What is added to the charge of each limited asking now."""
-        return MappingProxyType({asking: self.kernel.asking_price(self.uses, self.askings.numbers, asking)
-                                 for asking in self.limit})
+        return Reported({asking: self.kernel.asking_price(self.uses, self.askings.numbers, asking)
+                         for asking in self.limit})
 
     def _worked(self) -> Worth:
         self.read = None if self.sure is None else self.sure.reading()  # one reading for the worth and the answers

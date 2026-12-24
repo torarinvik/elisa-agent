@@ -1,6 +1,8 @@
 """Settings and methods that a native kernel would not hear of are refused, not ignored."""
 
 import copy
+import io
+import json
 import os
 import pickle
 from collections.abc import Callable, Hashable
@@ -8,11 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
 
 from nca.asking import Askings, Sureness
 from nca.cache import ResultCache
 from nca.exploring import Counts, Exploring, Hypotheses, Weighing
-from nca.held import Held, check_methods
+from nca.held import Held, Reported, check_methods
 from nca.learning.gaze import Gaze
 from nca.learning.inquiry import Inquiry
 from nca.learning.relevance import Relevance
@@ -141,6 +144,28 @@ def test_what_a_kernel_reports_is_read_and_not_written() -> None:
             found["one"] = 5
     assert counts.times == {"one": 1} and memory.capacities == {"seen": 2}
     assert isinstance(Gaze((4, 4), 8, reach=2).ignored, frozenset)
+
+
+def test_a_report_is_saved_and_copied_like_any_dictionary() -> None:
+    report = Reported({"one": [1], "two": [2]})
+    changes: list[Callable[[], object]] = [report.clear, report.popitem, lambda: report.pop("one"), lambda: report.update(one=3),
+                                           lambda: report.setdefault("three", 3), lambda: report.__delitem__("one"),
+                                           lambda: report.__ior__({"one": 3})]
+    for change in changes:
+        with pytest.raises(TypeError, match="change a copy"):
+            change()
+    kept = io.BytesIO()
+    torch.save(report, kept)
+    kept.seek(0)
+    copies: list[dict[str, list[int]]] = [dict(report), report.copy(), copy.copy(report), copy.deepcopy(report), report | {},
+                                          pickle.loads(pickle.dumps(report)), json.loads(json.dumps(report)),
+                                          torch.load(kept, weights_only=True)]
+    for other in copies:
+        assert other == report
+        other["one"] = [3]
+        assert report["one"] == [1]
+    copy.deepcopy(report)["two"].append(3)
+    assert report["two"] == [2]
 
 
 def test_a_store_with_reads_or_writes_of_its_own_is_refused_where_they_would_not_be_asked(tmp_path: Path) -> None:

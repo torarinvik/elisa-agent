@@ -119,7 +119,7 @@ class Explanations(Held, decided=("best", "drop")):
 
     @property
     def revisions(self) -> list[Revision]:
-        """Every time the explanation of greatest weight changed with an observation."""
+        """Every time the explanation of greatest weight changed with an observation. A copy: adding to it changes nothing here."""
         rows = iter(self._kernel.explanation_revisions(self._weighed))
         return [Revision(at, self._names[before], self._names[after]) for at, before, after in zip(rows, rows, rows, strict=True)]
 

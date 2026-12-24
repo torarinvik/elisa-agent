@@ -24,11 +24,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from operator import index
 from threading import RLock
-from types import MappingProxyType
 from typing import TypeVar, cast, overload
 
 from nca import native
-from nca.held import Held
+from nca.held import Held, Reported
 from nca.memory.backend import MemoryBackend
 from nca.memory.channels import Store
 from nca.memory.indexed import CachedPageReadResult, IndexedStore
@@ -265,7 +264,7 @@ class WorkingMemory(Held, settled=("accesses", "store"), decided=("flush",)):
     @property
     def capacities(self) -> Mapping[str, int | None]:
         """How many steps each channel holds, or ``None`` where it forgets nothing."""
-        return MappingProxyType(self._capacities)
+        return Reported(self._capacities)
 
     @property
     def step(self) -> int:
@@ -359,7 +358,7 @@ class WorkingMemory(Held, settled=("accesses", "store"), decided=("flush",)):
         """Add a channel at this step, for whoever is to write it. It holds from now on what a channel of that
         capacity there from the first step would hold of what is written to it, and no other channel is
         touched (§64.1). With a codec it is paged."""
-        if channel in self.capacities:
+        if channel in self._capacities:
             raise ValueError(f"channel {channel!r} is already there")
         if capacity is not None and (type(capacity) is not int or capacity < 1):
             raise ValueError("a channel's capacity must be a positive number of steps or None")
@@ -400,7 +399,7 @@ class WorkingMemory(Held, settled=("accesses", "store"), decided=("flush",)):
             del self._items[number]
         self.scratch.advance(step)
         if self._listeners:
-            columns, names = self._call(_NATIVE.step_reads), tuple(self.capacities)
+            columns, names = self._call(_NATIVE.step_reads), tuple(self._capacities)
             reads = tuple((names[channel], address) for channel, address in zip(*[iter(columns)] * 2, strict=True))
             for rule in self._listeners if reads else ():
                 rule.seen(previous, reads)
@@ -416,7 +415,7 @@ class WorkingMemory(Held, settled=("accesses", "store"), decided=("flush",)):
                 if (asked := self._call(_NATIVE.owed)) < 0:
                     return
                 cache, chosen = divmod(asked, 2)
-                pages, names = zip(*[iter(self._call(_NATIVE.candidates, cache))] * 9, strict=True), tuple(self.capacities)
+                pages, names = zip(*[iter(self._call(_NATIVE.candidates, cache))] * 9, strict=True), tuple(self._capacities)
                 keys, uses = [], []
                 for channel, address, written, reads, recalled, *last in pages:
                     keys.append((names[channel], address))
@@ -460,7 +459,7 @@ class WorkingMemory(Held, settled=("accesses", "store"), decided=("flush",)):
         """The shortest finite retention limit among these channels, or ``None`` if all retain their history."""
         if not channels:
             raise ValueError("at least one channel is required")
-        limits = (self.capacities[channel] for channel in channels)
+        limits = (self._capacities[channel] for channel in channels)
         return min((limit for limit in limits if limit is not None), default=None)
 
     def _entry(self, channel: str, step: int) -> Entry | None:

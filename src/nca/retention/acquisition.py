@@ -21,12 +21,11 @@ from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
-from types import MappingProxyType
 from typing import Any
 
 from nca.abi import Contract, Module
 from nca.effects import invoke_scoped
-from nca.held import Held
+from nca.held import Held, Reported
 from nca.native import required
 from nca.retention.certification import validate_batch_limit, validate_validation_cases
 from nca.retention.history import AcquisitionHistory
@@ -161,7 +160,7 @@ class CertifiedAcquirer(Held,
     @property
     def certified(self) -> Mapping[str, float]:
         """The certified error rate of each admitted expert."""
-        return MappingProxyType({name.decode(): self.tolerance for name in self._kernel.acquirer_names(self._kept)})
+        return Reported({name.decode(): self.tolerance for name in self._kernel.acquirer_names(self._kept)})
 
     def __call__(self, contract: Contract) -> Module | None:
         key, index, ticket = b"", -1, ""

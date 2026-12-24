@@ -44,11 +44,10 @@ from array import array
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from itertools import islice
-from types import MappingProxyType
 from typing import Any, Generic, TypeVar
 
 from nca import native
-from nca.held import Held
+from nca.held import Held, Reported
 
 X = TypeVar("X")
 Part = tuple[Hashable, Hashable]
@@ -82,6 +81,7 @@ class Signed(Held, Generic[X],
     context's count, whatever the belief in them (§82.21), and no sign bears on it.
     ``lead(part)`` may say which parts of a way name its expert (§82.22); without it every
     part does, and an expert is one way with the values it is offered for.
+    ``made``, ``first``, ``under`` and ``lead`` are asked once for each part or piece, and their answers are kept.
     """
 
     def __init__(self, propose: Callable[[X], Iterable[tuple[Way, Hashable]]], signs: Callable[[X], Iterable[Hashable]],
@@ -186,7 +186,7 @@ class Signed(Held, Generic[X],
         parts = list(self._parts)
         for part in self._native.right_parts(self._learner):
             kinds[parts[part][0]].add(parts[part])
-        return MappingProxyType(kinds)
+        return Reported(kinds)
 
     def _credited(self, kind: str, names: dict[Any, int], credit: Callable[[Any], Iterable[float]]) -> dict[Any, float]:
         """What has credit by name, and 0 for any other, read from the kernel once after every learning."""
@@ -198,22 +198,22 @@ class Signed(Held, Generic[X],
     @property
     def part(self) -> Mapping[Part, float]:
         """The credit of each part."""
-        return MappingProxyType(self._credited("part", self._parts, self._native.part_credit))
+        return Reported(self._credited("part", self._parts, self._native.part_credit))
 
     @property
     def slot(self) -> Mapping[Hashable, float]:
         """The credit of all the parts of each slot."""
-        return MappingProxyType(self._credited("slot", self._slots, self._native.slot_credit))
+        return Reported(self._credited("slot", self._slots, self._native.slot_credit))
 
     @property
     def counted(self) -> Mapping[Part, float]:
         """In how many right ways of its context each part was."""
-        return MappingProxyType(self._credited("counted", self._parts, self._native.counted_credit))
+        return Reported(self._credited("counted", self._parts, self._native.counted_credit))
 
     @property
     def context(self) -> Mapping[Hashable, float]:
         """How many cases had right ways with parts in each context."""
-        return MappingProxyType(self._credited("context", self._contexts, self._native.context_credit))
+        return Reported(self._credited("context", self._contexts, self._native.context_credit))
 
     def start(self, part: Part) -> float:
         """What a part is believed before any credit: the product of its pieces' shares, or

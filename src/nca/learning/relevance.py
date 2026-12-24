@@ -175,7 +175,7 @@ class Relevance(Held,
 
     @property
     def history(self) -> list[Judgement]:
-        """The verdicts in order, equal readings and actions as they were first named."""
+        """The verdicts in order, equal readings and actions as they were first named. A copy: adding to it changes nothing here."""
         rows = self._kernel.judged(self._learner)
         readings, actions = rows["codes"], rows["actions"]
         if not self.coded:

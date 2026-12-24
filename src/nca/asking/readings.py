@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Hashable, Mapping, Sequence
-from types import MappingProxyType
 from typing import Any
 
 import numpy as np
 
 from nca import native
 from nca.asking.record import refusing
-from nca.held import Held, check_methods, states
+from nca.held import Held, Reported, check_methods, states
 
 
 class Reading:
@@ -48,12 +47,12 @@ class Sureness(Held, settled=("errors", "shrink"), decided=("after", "before", "
 
     @property
     def before(self) -> list[float]:
-        """The chance of the answer held before each asking."""
+        """The chance of the answer held before each asking. A copy: adding to it changes nothing here."""
         return self._kernel.give_changes(self.book, False)
 
     @property
     def after(self) -> list[float]:
-        """The chance of the same answer after each asking."""
+        """The chance of the same answer after each asking. A copy: adding to it changes nothing here."""
         return self._kernel.give_changes(self.book, True)
 
     def note(self, before: float, after: float) -> None:
@@ -128,7 +127,7 @@ class Trust(Held, settled=("believed", "coin", "every", "pull", "start"), decide
         """The weight of each source the latest fit learned, or the weights given since; a source absent is at
         ``start``."""
         weights = self.kernel.give_weights(self.book, len(self.numbers[1]))
-        return MappingProxyType({source: weight for source, weight in zip(self.numbers[1], weights) if weight == weight})
+        return Reported({source: weight for source, weight in zip(self.numbers[1], weights) if weight == weight})
 
     @weights.setter
     def weights(self, weights: Mapping[Hashable, float]) -> None:

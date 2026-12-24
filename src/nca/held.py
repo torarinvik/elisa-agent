@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping
+from copy import deepcopy
 from functools import cache, lru_cache
 from inspect import getattr_static
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NoReturn, TypeVar
 
-__all__ = ["Held", "check_methods", "stated", "states"]
+__all__ = ["Held", "Reported", "check_methods", "stated", "states"]
+
+K = TypeVar("K")
+V = TypeVar("V")
 
 _NONE: frozenset[str] = frozenset()
 _NOTHING: Mapping[str, object] = {}
@@ -75,3 +80,26 @@ def stated(own: object, base: type) -> frozenset[str]:
 def states(own: object, base: type, *names: str) -> bool:
     """Whether an object states one of these methods itself."""
     return not stated(own, base).isdisjoint(names)
+
+
+def _refused(self: object, *_: object, **__: object) -> NoReturn:
+    raise TypeError("this is a report of what the kernel holds, which a change here would not reach: change a copy, dict(...)")
+
+
+class Reported(dict[K, V]):
+    """What a kernel holds, as a dictionary to read. A change is refused, since the kernel would not hear of it. A copy is
+    a plain dictionary, and a pickled one an ordered one."""
+
+    __slots__ = ()
+    __setitem__ = __delitem__ = __ior__ = _refused  # type: ignore[assignment]
+    clear = pop = popitem = setdefault = update = _refused  # type: ignore[assignment]
+
+    def __copy__(self) -> dict[K, V]:
+        return dict(self)
+
+    def __deepcopy__(self, copied: dict[int, Any]) -> dict[K, V]:
+        return deepcopy(dict(self), copied)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Torch, which loads no unknown types, takes an ordered dictionary.
+        return OrderedDict, (), None, None, iter(self.items())

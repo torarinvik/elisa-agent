@@ -68,7 +68,6 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from operator import attrgetter, is_
 from pathlib import Path
 from random import Random
-from types import MappingProxyType
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -85,7 +84,7 @@ from .indexed_inquiry import (
     replay_indexed_inquiry,
 )
 from .relevance import SelfCodes, _ActionCodes, _coded_rows
-from nca.held import Held
+from nca.held import Held, Reported
 
 __all__ = ["Case", "IndexedInquiryReplay", "IndexedInquiryRound", "IndexedInquiryScheduleError", "IndexedInquirySession",
            "Inquiry", "InquiryActionCatalog", "PreparedInquiryActions", "SelfCodes", "World", "WorldRun",
@@ -232,7 +231,7 @@ class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
 
     @property
     def cases(self) -> list[Case]:
-        """The judgements in order, as a list of its own: readings, action and verdict."""
+        """The judgements in order, readings, action and verdict. A copy: adding to it changes nothing here."""
         judged = self._kernel.judged(self._learner, 0)
         width, actions, names = len(self.probes), list(self._numbers), list(self._names)
         codes = judged["codes"]
@@ -242,7 +241,7 @@ class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
 
     @property
     def view(self) -> list[int]:
-        """The numbers of the probes looked at, in the order they were taken up."""
+        """The numbers of the probes looked at, in the order they were taken up. A copy: adding to it changes nothing here."""
         if self._view is None:
             self._view = self._kernel.looking(self._learner)
         return list(self._view)
@@ -257,11 +256,11 @@ class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
         """For each action judged, the one whose judgements it shares and the turn it is read through. Empty without
         turns."""
         if len(self.turns) == 1:
-            return MappingProxyType({})
+            return Reported({})
         labels, joins = list(self._numbers), self._kernel.joins(self._learner)
         judged = [labels[name] for name in joins["names"]]
-        return MappingProxyType({action: (judged[joins["frames"][2 * place]], joins["frames"][2 * place + 1])
-                                 for place, action in enumerate(judged)})
+        return Reported({action: (judged[joins["frames"][2 * place]], joins["frames"][2 * place + 1])
+                         for place, action in enumerate(judged)})
 
     @property
     def same(self) -> Mapping[Hashable, tuple[int, ...]]:
@@ -269,14 +268,14 @@ class Inquiry(Held, settled=("probes", "turns"), decided=("observe",)):
         labels, joins, turns = list(self._numbers), self._kernel.joins(self._learner), len(self.turns)
         found = {labels[name]: tuple(turn for turn in range(turns) if joins["same"][place * turns + turn])
                  for place, name in enumerate(joins["names"])}
-        return MappingProxyType({action: alike for action, alike in found.items() if alike})
+        return Reported({action: alike for action, alike in found.items() if alike})
 
     @property
     def pivot(self) -> Mapping[Hashable, int]:
         """The probe that tells the alike images of a shared action's situations apart."""
         labels, joins = list(self._numbers), self._kernel.joins(self._learner)
-        return MappingProxyType({labels[name]: pivot for name, pivot in zip(joins["names"], joins["pivots"], strict=True)
-                                 if pivot >= 0})
+        return Reported({labels[name]: pivot for name, pivot in zip(joins["names"], joins["pivots"], strict=True)
+                         if pivot >= 0})
 
     def frame(self, action: Hashable) -> tuple[Hashable, int]:
         """The action whose judgements ``action`` shares, and the turn it is read through."""

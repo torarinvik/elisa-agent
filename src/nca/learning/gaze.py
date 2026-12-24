@@ -47,13 +47,12 @@ from functools import cached_property
 from itertools import product
 from math import prod
 from random import Random
-from types import MappingProxyType
 from typing import Any
 
 from nca import native
 
 from .anchors import Scene
-from nca.held import Held
+from nca.held import Held, Reported
 
 Position = tuple[int, ...]
 Look = Callable[[Position], Hashable]
@@ -178,23 +177,23 @@ class Gaze(Held, settled=("reach", "shape")):
     @property
     def known(self) -> Mapping[Hashable, Position]:
         """The least corner of each block found in the last frame."""
-        return MappingProxyType(self._rows(0, len(self.shape)))
+        return Reported(self._rows(0, len(self.shape)))
 
     @property
     def moved(self) -> Mapping[Hashable, Position]:
         """How each block remembered was last displaced."""
-        return MappingProxyType(self._rows(1, len(self.shape)))
+        return Reported(self._rows(1, len(self.shape)))
 
     @property
     def strides(self) -> Mapping[Hashable, tuple[Position, Position]]:
         """The first corner of each block found, and what divides its displacements since along each axis."""
         axes = len(self.shape)
-        return MappingProxyType({value: (row[:axes], row[axes:]) for value, row in self._rows(2, 2 * axes).items()})
+        return Reported({value: (row[:axes], row[axes:]) for value, row in self._rows(2, 2 * axes).items()})
 
     @property
     def sides(self) -> Mapping[Hashable, int]:
         """The side of each block that was measured."""
-        return MappingProxyType({value: side for value, (side,) in self._rows(3, 1).items()})
+        return Reported({value: side for value, (side,) in self._rows(3, 1).items()})
 
     @property
     def anchored(self) -> frozenset[Hashable]:

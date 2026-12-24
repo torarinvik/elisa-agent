@@ -4,14 +4,13 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import Any, Protocol
 
 import numpy as np
 
 from nca import native
 from nca.abi import Request
-from nca.held import Held, states
+from nca.held import Held, Reported, states
 
 CHARGE, TRIES, LIMIT, PRICE = range(4)
 """Which number of an asking the kernel's ``set_shares`` is given."""
@@ -90,13 +89,13 @@ class Askings(Held, decided=("answers", "band", "counts", "noted")):
     @property
     def counts(self) -> Mapping[tuple[Hashable, Hashable, Hashable], np.ndarray]:
         tables = np.array(self.kernel.give_counts(self.book), dtype=np.float64).reshape(-1, self.bands, self.bands)
-        return MappingProxyType(dict(zip(self.kernel.way_keys(self.book, self.numbers), tables)))
+        return Reported(zip(self.kernel.way_keys(self.book, self.numbers), tables))
 
     @property
     def answers(self) -> Mapping[Hashable, np.ndarray]:
         tables = np.array(self.kernel.give_answers(self.book), dtype=np.float64).reshape(-1, self.bands, 2)
         judged = self.kernel.judged_places(self.book)
-        return MappingProxyType(dict(zip(map(self.numbers[1].__getitem__, judged), tables[judged])))
+        return Reported(zip(map(self.numbers[1].__getitem__, judged), tables[judged]))
 
     def band(self, chance: float | np.ndarray) -> np.ndarray:
         """The band a chance falls in; of several chances, each one's."""
