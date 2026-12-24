@@ -111,8 +111,8 @@ def error_bound(store: Store, identity: str, bench: Ref, issuers: Issuers,
 
 
 Shift = Callable[[Module, tuple[TypeId, ...]], float | None]
-"""A certificate ``c`` for an expert receiving inputs of the given types
-through upcasts: their distribution is at most ``c`` times the one its rate
+"""A certificate ``c`` for an expert whose inputs were made as values of the
+given types, before upcasts: their distribution is at most ``c`` times the one its rate
 was measured on (§29.7); ``None`` if nothing bounds it."""
 
 
@@ -135,12 +135,17 @@ def route_risk(plan: Plan, rate: Callable[[Module], float | None], length: int =
     its ``demand`` rule, a map's body is charged at each element's demand,
     and an invocation whose output has empty demand costs nothing.
 
-    Without ``shift``, rates of experts fed through upcasts are taken to be in
-    situ for the refined inputs. With it, such an expert is charged
+    Without ``shift``, rates of experts that refined values reach are taken to
+    be in situ for them. With it, an expert that receives a value which an
+    upcast refined, by whatever way (directly, through the route or the
+    requirement of a package, in a sequence or as an element of one), is charged
     ``min(1, c · rate)`` for its certificate ``c`` (``NCA.slot_risk_transfer``),
     and the risk is ``None`` where it has none, since a rate measured on
     general inputs bounds nothing on refined ones (``NCA.slot_risk_unbounded``).
-    The same holds in an export's own route, at every depth.
+    Where the way of a value is not known the risk is ``None`` too: an expert
+    may hand refined inputs on to its slots, and no certificate speaks of a
+    refined value that a slot gives. Values that an expert makes are taken to
+    be such as the rates were measured on.
     """
     if type(length) is not int or not 0 <= length < 2**63:
         return None
