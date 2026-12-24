@@ -30,11 +30,15 @@ handler static Looking(world: mutable World&) for Wonders:
     def tests() -> darray[i64] error[ThinkingError]:
         [test for test in 0..<Things if test != world.wanted]
 
-    def proposals() -> darray[ProposedRule] error[ThinkingError]:
+    def proposals(tests: view[i64], outcomes: view[i64]) -> darray[ProposedRule] error[ThinkingError]:
         [Worlds::rule(2 * half) for half in 0..<Rules]
 
-    def keep(entry: WonderEntry) -> void error[ThinkingError]:
+    def keep(test: i64, outcome: i64) -> void error[ThinkingError]:
         world.kept <- world.kept + 1
+
+    def accept(place: usize) -> bool error[ThinkingError]:
+        world.kept <- world.kept + 1
+        true
 
 handler static Priced(price: f64) for TestPricing:
     def terms(place: usize, test: i64) -> TestTerms error[TestingError]:
@@ -58,7 +62,7 @@ module Worlds:
 
 handler static Minds(world: mutable World&, wondering: mutable Wondering&) for Concepts:
     def cost(place: usize) -> f64? error[ThinkingError]:
-        wondering.rule.cost if place == 0 else null
+        wondering.state.rule.cost if place == 0 else null
 
     def opinion(place: usize) -> Opinion error[ThinkingError]:
         try Worlds::opinion(world, wondering)

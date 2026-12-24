@@ -130,15 +130,19 @@ module PythonHypotheses:
                 try write(caller, pair.first, kinds[:], &texts)
                 try write(caller, pair.second, kinds[:], &texts)
 
-        # Has the caller keep an entry, which comes after those of the book.
-        def keep(book: mutable HypothesisBook&, caller: py::Object, entry: view[u8]) -> void error[NumberingError] can[Abort.Panic, Unsafe.PointerArithmetic]:
-            address: py::Object = try PythonCalls::integer(book.following)
+        # Has the caller keep an entry at an address.
+        def keep_at(caller: py::Object, following: i64, entry: view[u8]) -> void error[NumberingError] can[Abort.Panic, Unsafe.PointerArithmetic]:
+            address: py::Object = try PythonCalls::integer(following)
             defer block:
                 Py_DecRef(address)
             bytes: py::Object = get PyBytes_FromStringAndSize(&entry[0], entry.len.isize()) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(bytes)
             Py_DecRef(try PythonCalls::called((try held(caller, KeepingHeld.Keep)), address, bytes))
+
+        # Has the caller keep an entry, which comes after those of the book.
+        def keep(book: mutable HypothesisBook&, caller: py::Object, entry: view[u8]) -> void error[NumberingError] can[Abort.Panic, Unsafe.PointerArithmetic]:
+            try keep_at(caller, book.following, entry)
             book.following <- book.following + 1
 
         # An entry in which values lie in one another too deeply for a reader is refused.
@@ -351,6 +355,10 @@ module PythonHypotheses:
                 try consider(book, caller, given, names)
             raise NumberingError.Raised if PyErr_Occurred() != null
 
+        # The outcomes of tests by their numbers, a dictionary, which is the caller's to let go.
+        def shown_by(caller: py::Object, tests: view[i64], outcomes: view[i64]) -> py::Object error[NumberingError] can[Abort.Panic]:
+            try paired(caller, tests, outcomes)
+
         # The outcome of each test shown, a dictionary.
         def shown(book: HypothesisBook&, caller: py::Object) -> py::Object error[NumberingError] can[Abort.Panic]:
             try paired(caller, book.tests[:], book.outcomes[:])
@@ -369,6 +377,53 @@ module PythonHypotheses:
                 defer block:
                     Py_DecRef(number)
                 raise NumberingError.Raised if PyDict_SetItem(shares, (try valued(caller, KeepingHeld.Outcomes, told[2 * place])), number) != 0
+
+        # The numbers of a test and of an outcome, which get one if they have none, and the values of such numbers.
+        def new_test_number(caller: py::Object, test: py::Object) -> i64 error[NumberingError]:
+            try numbered(caller, KeepingHeld.Tests, test)
+
+        def new_outcome_number(caller: py::Object, outcome: py::Object) -> i64 error[NumberingError]:
+            try numbered(caller, KeepingHeld.Outcomes, outcome)
+
+        def test_of(caller: py::Object, number: i64) -> py::Object error[NumberingError]:
+            try valued(caller, KeepingHeld.Tests, number)
+
+        def outcome_of(caller: py::Object, number: i64) -> py::Object error[NumberingError]:
+            try valued(caller, KeepingHeld.Outcomes, number)
+
+        # Has the caller keep what a test showed at an address, before the book takes it in.
+        def keep_shown(caller: py::Object, following: i64, test: i64, outcome: i64) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            entry: darray[u8] = try shown_entry(caller, (try test_of(caller, test)), (try outcome_of(caller, outcome)))
+            try keep_at(caller, following, entry[:])
+
+        # A hypothesis that a caller made up as a tuple of its name and a dictionary of its own, which is the caller's to let go.
+        def proposal(caller: py::Object, given: py::Object) -> py::Object error[NumberingError]:
+            pair: py::Object = try PythonPairs::unpacked(given, (try refusal(caller, 3)))
+            defer block:
+                Py_DecRef(pair)
+            rule: py::Object = try copied(try PythonValues::item(pair, 1))
+            defer block:
+                Py_DecRef(rule)
+            try PythonCalls::pair((try PythonValues::item(pair, 0)), rule)
+
+        def rule_of(caller: py::Object, proposal: py::Object) -> ProposedRule error[NumberingError] can[Memory.Allocate]:
+            values: py::Object = try PythonValues::item(proposal, 1)
+            for pair in (try pairs_of(values)) |tests: darray[i64] = [], outcomes: darray[i64] = []| -> ProposedRule{tests: tests, outcomes: outcomes}:
+                tests.push(try new_test_number(caller, pair.first))
+                outcomes.push(try new_outcome_number(caller, pair.second))
+
+        # Has the caller keep a hypothesis whose name is new, which then gets the next number. False for a known name.
+        def keep_proposal(caller: py::Object, following: i64, proposal: py::Object) -> bool error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            _ =
+                name: py::Object = try PythonValues::item(proposal, 0)
+                return false if (try number(caller, KeepingHeld.Names, name)) >= 0
+                _ =
+                    entry: darray[u8] =
+                        pairs: darray[PythonPair] = try pairs_of(try PythonValues::item(proposal, 1))
+                        try proposed_entry(caller, name, pairs[:])
+                    try keep_at(caller, following, entry[:])
+                try numbered(caller, KeepingHeld.Names, name)
+            true
 
         # Leaves a test out of those worth making.
         def refuse_test(book: mutable HypothesisBook&, caller: py::Object, test: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:

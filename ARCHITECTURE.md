@@ -865,8 +865,8 @@ are internal: they move and change without notice, and no package includes them.
   out of its turn.
   [`public/thinking`](src/nca/native/public/thinking) has the frame that asks concepts in turn until an answer is put
   out (`steps.elisa`), and a concept that asks for tests of its hypotheses where they are worth it (`wondering.elisa`,
-  with `pricing.elisa` for what a test costs and risks). `kernel_askings.elisa` has a `Kernel` serve the askings of a
-  step within what is left of its budget.
+  which asks the program through the effects of `wonders.elisa` and `pricing.elisa`). `kernel_askings.elisa` has a
+  `Kernel` serve the askings of a step within what is left of its budget.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
 include an internal file in the private part of its module, and no other public file then includes the same
