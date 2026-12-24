@@ -61,8 +61,7 @@ module BranchSearch:
         def child_row(states: i64, level: i64, actions: i64, action: i64, outcome: i64, targets: view[i64], observations: view[i64], beliefs: mutable view[f64]) -> bool can[Abort.Panic]:
             base: i64 = level * states
             child: i64 = base + states
-            for state in 0..<states |beliefs|:
-                beliefs[child + state] <- 0.0
+            beliefs[child:child + states] <- [0.0 for _ in 0..<states]
             for state in 0..<states |beliefs, present: mutable bool = false| -> present:
                 row: i64 = state * actions + action
                 if observations[row] == outcome and beliefs[base + state] > 0.0:
@@ -125,13 +124,11 @@ module BranchSearch:
         def stochastic_child(states: i64, level: i64, actions: i64, action: i64, outcome: i64, ends: view[i64], targets: view[i64], observations: view[i64], probabilities: view[f64], beliefs: mutable view[f64]) -> BranchMass error[BranchError] can[Abort.Panic]:
             base: i64 = level * states
             child: i64 = base + states
-            for state in 0..<states |beliefs|:
-                beliefs[child + state] <- 0.0
+            beliefs[child:child + states] <- [0.0 for _ in 0..<states]
             ordinary: f64 = accumulate_outcome(states, base, child, actions, action, outcome, ends, targets, observations, probabilities, beliefs, 0.0, false)
             if ordinary >= 1e-280:
                 raise BranchError.InvalidBelief if not finite(ordinary)
-                for state in 0..<states |beliefs|:
-                    beliefs[child + state] /= ordinary
+                beliefs[child:child + states] /= ordinary
                 BranchMass{probability: ordinary, log_probability: 0.0}
             else:
                 # Preserve the conditional policy even if its incoming
@@ -140,11 +137,9 @@ module BranchSearch:
                 if not finite(scale):
                     BranchMass{probability: -1.0, log_probability: 0.0}
                 else:
-                    for state in 0..<states |beliefs|:
-                        beliefs[child + state] <- 0.0
+                    beliefs[child:child + states] <- [0.0 for _ in 0..<states]
                     normalizer: f64 = accumulate_outcome(states, base, child, actions, action, outcome, ends, targets, observations, probabilities, beliefs, scale, true)
-                    for state in 0..<states |beliefs|:
-                        beliefs[child + state] /= normalizer
+                    beliefs[child:child + states] /= normalizer
                     BranchMass{probability: 0.0, log_probability: scale + log(normalizer)}
 
         def weighted(value: f64, mass: BranchMass) -> f64:
@@ -342,8 +337,7 @@ module BranchSearch:
             states: i64 = workspace.len.i64() / 2
             if ends.len > 0:
                 raise BranchError.InvalidBelief if (try stochastic_child(states, 0, actions, action, seen, ends, targets, observations, probabilities, workspace)).probability < 0.0
-                for index in 0..<states |workspace|:
-                    workspace[index] <- workspace[states + index]
+                workspace[0:states] <- workspace[states:2 * states]
             else:
                 raise BranchError.InvalidBelief if not child_row(states, 0, actions, action, seen, targets, observations, workspace)
                 mass: f64 =

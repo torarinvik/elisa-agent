@@ -46,8 +46,7 @@ module LearningDepths:
             raise HorizonError.InvalidModel if losses.len != learned.depths.count or visits < 0 or (any loss in losses where not ((loss >= 0.0 and loss - loss == 0.0) or loss == -1.0))
             try met(learned, context)
             learned.visits[context] <- visits
-            for column, loss in losses.enumerate() |learned|:
-                learned.losses[context.usize() * losses.len + column] <- loss
+            learned.losses[context.usize() * losses.len:context.usize() * losses.len + losses.len] <- losses
 
         # The depth to look to now in a context, which counts as a choice made there.
         def chosen(learned: mutable LearnedDepths&, context: i64) -> i64 error[HorizonError] can[Memory.Allocate, Abort.Panic]:

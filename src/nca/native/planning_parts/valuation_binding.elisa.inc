@@ -92,8 +92,7 @@ def inverse_features(states: py::Object, reached: py::Object, features: py::Obje
             member: i32 = PySet_Contains(reached, state)
             return false if member < 0
             if member == 0:
-                for column in 0..<width.usize() |output|:
-                    output[offset + column] <- 0.0
+                output[offset:offset + width.usize()] <- [0.0 for _ in 0..<width.usize()]
             else:
                 row: py::Object = get feature_row(features, state, width.usize(), tuple_type, list_type) else return false
                 defer block:

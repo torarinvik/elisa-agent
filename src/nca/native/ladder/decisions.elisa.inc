@@ -102,8 +102,7 @@ module DecidedRows:
 
         # The same into ROOM, with the largest of them.
         def gather[T](row: view[T], columns: view[i64], room: mutable view[f64]) -> f64 error[RungError] can[Abort.Panic]:
-            for place, column in columns.enumerate() |room|:
-                room[place] <- row[column].f64()
+            room[0:columns.len] <- [row[column].f64() for column in columns]
             try largest[f64](room)
 
         # The first largest of some numbers and its place, where there is one above nothing.
@@ -138,8 +137,8 @@ module DecidedRows:
         # The weights that the shares of a decision's columns are proportional to, the largest being one.
         def weigh[T](row: view[T], columns: view[i64], temperature: f64, room: mutable view[f64]) -> void error[RungError] can[Abort.Panic]:
             peak: f64 = try gather[T](row, columns, room)
-            for place in 0..<room.len |room|:
-                room[place] <- 1.0 if room[place] == peak else exp(Temperature::difference(room[place], peak, temperature))
+            room[:] <-
+                [1.0 if value == peak else exp(Temperature::difference(value, peak, temperature)) for value in room]
 
         # What a row gives the columns outside a group.
         def outside_share[T](row: view[T], decision: ResolvedDecision&, group: i64, temperature: f64, room: mutable view[f64]) -> f64 error[RungError] can[Abort.Panic]:
@@ -285,8 +284,7 @@ module DecidedRows:
         def marks(weights: view[i64], width: usize, unsigned: bool, decision: AskedDecision, output: mutable view[f64]) -> void error[RungError] can[Memory.Allocate, Abort.Panic]:
             raise RungError.Shape if width == 0 or weights.len % width != 0 or output.len != weights.len
             found: ResolvedDecision = try AskedDecisions::resolved(decision, width)
-            for place in 0..<output.len |output|:
-                output[place] <- 0.0
+            output[:] <- [0.0 for _ in output]
             for row in 0..<weights.len / width |output|:
                 chosen: i64 = try whole_top(weights[row * width:(row + 1) * width], unsigned, found.columns[:])
                 output[row * width + found.columns[chosen].usize()] <- 1.0
@@ -298,8 +296,7 @@ module DecidedRows:
             found: ResolvedDecision = try AskedDecisions::resolved(decision, width)
             for row in 0..<values.len / width |output|:
                 peak: i64 = (values[row * width + column.usize()] if exceeds(values[row * width + column.usize()], peak, unsigned) else peak for column in found.columns with peak: i64 = values[row * width + found.columns[0].usize()])
-                for place in row * width..<(row + 1) * width |output|:
-                    output[place] <- Nothing
+                output[row * width:(row + 1) * width] <- [Nothing for _ in 0..<width]
                 for column in found.columns |output|:
                     output[row * width + column.usize()] <- shifted_integer(values[row * width + column.usize()], peak, unsigned)
 
@@ -308,8 +305,7 @@ module DecidedRows:
             try checked[f64](rows, temperature)
             found: ResolvedDecision = try AskedDecisions::resolved(decision, rows.width)
             raise RungError.Shape if output.len != rows.values.len or wanted.len != rows.values.len / rows.width * found.entries
-            for place in 0..<output.len |output|:
-                output[place] <- 0.0
+            output[:] <- [0.0 for _ in output]
             for row in 0..<rows.values.len / rows.width |output|:
                 changes: darray[f64] =
                     logs: darray[f64] = gathered[f64](rows.values[row * rows.width:(row + 1) * rows.width], found.columns[:])
@@ -321,8 +317,7 @@ module DecidedRows:
             try checked[f64](rows, temperature)
             raise RungError.Shape if output.len != rows.values.len or weights.len != rows.values.len or wanted.len != rows.values.len / rows.width
             found: ResolvedDecision = try AskedDecisions::resolved(decision, rows.width)
-            for place in 0..<output.len |output|:
-                output[place] <- 0.0
+            output[:] <- [0.0 for _ in output]
             for row, wish in wanted.enumerate() |output|:
                 changes: darray[f64] =
                     chosen: i64 = try top(weights[row * rows.width:(row + 1) * rows.width], found.columns[:])

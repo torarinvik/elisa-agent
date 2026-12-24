@@ -75,8 +75,7 @@ extend PackedSequence:
                             try place_word(size, output, cursor)
                             _ = |output|
                                 first: i64 = row * stride
-                                for index, byte in items[first:first + size].enumerate() |output|:
-                                    output[cursor + 8 + index.i64()] <- byte
+                                output[cursor + 8:cursor + 8 + size] <- items[first:first + size]
                             row += 1
                             cursor + 8 + size
                     Part.Close:

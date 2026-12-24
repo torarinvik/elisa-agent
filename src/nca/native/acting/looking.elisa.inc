@@ -97,9 +97,8 @@ module Looking:
         # Writes the belief once a look has shown an outcome.
         def after(belief: view[f64], chances: view[f64], output: mutable view[f64]) -> void error[LookingError] can[Memory.Allocate, Abort.Panic]:
             raise LookingError.Shape if chances.len != belief.len or output.len != belief.len
-            for world in 0..<belief.len |output|:
-                output[world] <- belief[world] * chances[world]
+            output[0:belief.len] <-
+                [belief_value * chance for belief_value, chance in belief.zip(chances[0:belief.len])]
             total: f64 = ExactSum::of(output)
             raise LookingError.Impossible if not (total > 0.0)
-            for world in 0..<belief.len |output|:
-                output[world] <- output[world] / total
+            output[0:belief.len] /= total

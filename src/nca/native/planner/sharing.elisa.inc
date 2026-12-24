@@ -24,8 +24,7 @@ module Sharing:
 
         # Gives the inputs from `first` on to the first arguments with room.
         def refilled(walk: mutable AssignmentWalk&, first: usize) -> void can[Abort.Panic]:
-            for place in first..<walk.choice.count |walk|:
-                walk.choice[place] <- with_room(walk, place, 0)
+            walk.choice[first:walk.choice.count] <- [with_room(walk, place, 0) for place in first..<walk.choice.count]
 
         # The last input that can go to a later argument with room, or -1.
         def last_movable(walk: AssignmentWalk&) -> i64 can[Abort.Panic]:

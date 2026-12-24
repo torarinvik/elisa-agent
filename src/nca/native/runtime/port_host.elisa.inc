@@ -71,8 +71,7 @@ extend Native:
         def message_kept(values: mutable ByteValues&, bytes: view[u8]) -> ValueNumber can[Memory.Allocate, Abort.Panic]:
             _ = |values|
                 first: i64 = room_for(values, bytes.len.i64())
-                for place, byte in bytes.enumerate() |values|:
-                    values.bytes[first + place.i64()] <- byte
+                values.bytes[first:first + bytes.len] <- bytes
                 values.bounds.push(first + bytes.len.i64())
             ValueNumber{number: value_count(values) - 1}
 
@@ -154,8 +153,8 @@ extend Native:
                 else:
                     first: i64 = values.bounds[answer.number]
                     lengths[case] <- values.bounds[answer.number + 1] - first
-                    for place in 0..<lengths[case]:
-                        output[case.i64() * capacity + place] <- values.bytes[first + place]
+                    output[case.i64() * capacity:case.i64() * capacity + lengths[case]] <-
+                        values.bytes[first:first + lengths[case]]
 
     public:
         def dispatcher() -> ExpertDispatcher can[Memory.Allocate]:

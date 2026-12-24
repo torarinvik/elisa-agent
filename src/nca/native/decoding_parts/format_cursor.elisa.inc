@@ -116,8 +116,7 @@ module FormatCursors:
         def replace(state: mutable CursorState&, k: i64, log_row: view[f64]) -> void error[DecodingError] can[Abort.Panic]:
             raise DecodingError.Shape if k < 0 or k >= length(state) or log_row.len != state.alphabet.count
             raise DecodingError.Malformed if not LogWeights::valid(log_row)
-            for column, weight in log_row.enumerate() |state|:
-                state.weights[k * state.alphabet.count.i64() + column.i64()] <- weight
+            state.weights[k * state.alphabet.count.i64():k * state.alphabet.count.i64() + log_row.len] <- log_row
             state.place <- CursorPlace{ahead: k if state.place.ahead > k else state.place.ahead, behind: k + 1 if state.place.behind < k + 1 else state.place.behind, swept: state.place.swept}
 
         # Weigh a row for position K, and keep it.

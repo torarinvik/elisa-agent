@@ -4,8 +4,7 @@ include "./gazing.elisa.inc"
 module GazeReading:
     private:
         def number(frame: GazeFrame&, scene: GazeScene&, position: i64, at: mutable view[i64]) -> i64 can[Abort.Panic]:
-            for axis in 0..<at.len |at|:
-                at[axis] <- GazeScenes::coordinate(scene, position, axis)
+            at[:] <- [GazeScenes::coordinate(scene, position, axis) for axis in 0..<at.len]
             WordTables::find(&frame.seen, at)
 
         def wanted(memory: GazeMemory&, value: usize, kind: i64) -> bool can[Abort.Panic]:
@@ -60,8 +59,8 @@ module GazeReading:
                 raise GazeError.Malformed if places.count != values.len
                 at: mutable darray[i64] = [0 for _ in scene.shape]
                 for place, value in values.enumerate() |frame, at|:
-                    for axis in 0..<at.count |at|:
-                        at[axis] <- GazeScenes::coordinate(scene, scene.order[places[place]], axis)
+                    at[:] <-
+                        [GazeScenes::coordinate(scene, scene.order[places[place]], axis) for axis in 0..<at.count]
                     note(frame, at[:], value, true)
 
         # The value at each position of the scene, in its order, -1 for nothing and -2 where it was not looked at.

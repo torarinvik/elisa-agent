@@ -34,19 +34,17 @@ module Watchers:
             _ = |scores|
                 _ = |scores|
                     top: f64 = greatest(scores)
-                    for place in 0..<scores.len |scores|:
-                        scores[place] <- exp(scores[place] - top)
+                    scores[:] <- [exp(value - top) for value in scores]
                 total: f64 = ExactSum::of(scores)
-                for place in 0..<scores.len |scores|:
-                    scores[place] <- scores[place] / total
+                scores[:] /= total
 
         # Writes what each move counts for under a goal: the greatest is 0, so that no scale loses it.
         def score(watched: mutable WatchedGoals&, goal: i64, state: i64, left: i64) -> void error[ActingError] can[ActingCaller, Memory.Allocate, Abort.Panic]:
             try Prospecting::moves(&watched.prospects, goal, state, left, watched.scores[:])
             raise ActingError.Unbounded if any worth in watched.scores where not finite(worth)
             top: f64 = greatest(watched.scores[:])
-            for action in 0..<watched.scores.count |watched|:
-                watched.scores[action] <- Softmax::centered(watched.scores[action], top, watched.sureness)
+            watched.scores[:] <-
+                [Softmax::centered(score_value, top, watched.sureness) for score_value in watched.scores]
 
         # The log of the chance that the scores give a move.
         def log_chance(scores: mutable view[f64], action: i64) -> f64 can[Abort.Panic]:
@@ -74,16 +72,14 @@ module Watchers:
         def afresh(watched: mutable WatchedGoals&, weights: view[f64]) -> void error[ActingError] can[Abort.Panic]:
             given: view[f64] = weights if weights.len > 0 else watched.priors[:]
             raise ActingError.Malformed if given.len != watched.priors.count or not weighed(given)
-            for goal, weight in given.enumerate() |watched|:
-                watched.logs[goal] <- log(weight) if weight > 0.0 else -1.0 / 0.0
+            watched.logs[0:given.len] <- [log(weight) if weight > 0.0 else -1.0 / 0.0 for weight in given]
 
         # The chance of each move from a state with some steps to go, if a goal is the other's.
         def chances(watched: mutable WatchedGoals&, goal: i64, state: i64, left: i64, output: mutable view[f64]) -> void error[ActingError] can[ActingCaller, Memory.Allocate, Abort.Panic]:
             raise ActingError.Malformed if output.len != watched.scores.count
             try score(watched, goal, state, left)
             softened(watched.scores[:])
-            for action in 0..<output.len |output|:
-                output[action] <- watched.scores[action]
+            output[:] <- watched.scores[0:output.len]
 
         # Weighs the goals by a move seen. A refused move leaves the weights as they were.
         def seen(watched: mutable WatchedGoals&, state: i64, action: i64, left: i64) -> void error[ActingError] can[ActingCaller, Memory.Allocate, Abort.Panic]:
@@ -95,26 +91,22 @@ module Watchers:
                 watched.shares[goal] <- watched.logs[goal] + log_chance(watched.scores[:], action)
             top: f64 = greatest(watched.shares[:])
             raise ActingError.Impossible if not finite(top)
-            for goal in 0..<watched.logs.count |watched|:
-                watched.logs[goal] <- watched.shares[goal] - top
+            watched.logs[:] <- [share - top for share in watched.shares[0:watched.logs.count]]
 
         def weights(watched: WatchedGoals&, output: mutable view[f64]) -> void error[ActingError] can[Abort.Panic]:
             raise ActingError.Malformed if output.len != watched.logs.count
-            for goal in 0..<output.len |output|:
-                output[goal] <- watched.logs[goal]
+            output[:] <- watched.logs[0:output.len]
             softened(output)
 
         # The chance of each next move, over the goals as weighed.
         def expected(watched: mutable WatchedGoals&, state: i64, left: i64, output: mutable view[f64]) -> void error[ActingError] can[ActingCaller, Memory.Allocate, Abort.Panic]:
             raise ActingError.Malformed if output.len != watched.scores.count
-            for action in 0..<output.len |output|:
-                output[action] <- 0.0
-            for goal in 0..<watched.shares.count |watched|:
-                watched.shares[goal] <- watched.logs[goal]
+            output[:] <- [0.0 for _ in output]
+            watched.shares[:] <- watched.logs[0:watched.shares.count]
             softened(watched.shares[:])
             for goal in 0..<watched.shares.count |watched, output|:
                 continue if not (watched.shares[goal] > 0.0)
                 try score(watched, goal.i64(), state, left)
                 softened(watched.scores[:])
-                for action in 0..<output.len |output|:
-                    output[action] <- output[action] + watched.shares[goal] * watched.scores[action]
+                output[:] <- [output_value + watched.shares[goal] * score_value
+                              for output_value, score_value in output.zip(watched.scores[0:output.len])]

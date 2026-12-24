@@ -211,8 +211,7 @@ module ProposalGoals:
         # The number of the scope that a slot takes where the expert's variables have these values.
         def scope_of(tables: mutable ProposalTables&, terms: view[i64], values: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
             inputs: mutable darray[i64] = [0 for _ in terms]
-            for place, term in terms.enumerate() |tables, inputs|:
-                inputs[place] <- TypeTerms::substituted(&tables.types, term, values)
+            inputs[0:terms.len] <- [TypeTerms::substituted(&tables.types, term, values) for term in terms]
             WordTables::intern(&tables.lists, inputs[:])
 
         # Notes the goal that the reply describes at `at` for a scope and an output, and tells where the next begins.

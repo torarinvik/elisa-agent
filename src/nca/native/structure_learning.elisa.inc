@@ -129,8 +129,7 @@ module StructureLearning:
                 for candidate in 0..<logs.len.i64() |logs, peak: mutable f64 = log(0.0)| -> peak:
                     logs[candidate] += candidate_score(model, candidate, scores)
                     peak <- logs[candidate] if logs[candidate] > peak
-            for candidate in 0..<logs.len.i64() |logs|:
-                logs[candidate] -= peak
+            logs[:] -= peak
 
         # The choices of parents' values in these rows that nothing was counted for yet, by the first cell and the number of
         # their counts.

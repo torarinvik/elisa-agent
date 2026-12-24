@@ -28,8 +28,7 @@ handler static ForeseenRows(given: view[f64], models: view[i64], earliest: i64) 
         row: view[f64] =
             first: i64 = ((action - earliest) * models.len.i64() + place_among(models, model)) * chances.len.i64()
             given[first:first + chances.len.i64()]
-        for outcome, chance in row.enumerate() |chances|:
-            chances[outcome] <- chance
+        chances[0:row.len] <- row
         true
 
 # Where a model stands among models that all are there.

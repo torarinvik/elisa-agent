@@ -157,8 +157,7 @@ extend Native:
                     for chance in chances |total: f64 = 0.0| -> total:
                         total += chance
                 if total > 0.0:
-                    for index in 0..<chances.len |chances|:
-                        chances[index] <- chances[index] / total
+                    chances[:] /= total
             true
 
         # What a router led to, or the observation itself: the chance of getting there, the type and
