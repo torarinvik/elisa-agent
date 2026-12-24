@@ -1,0 +1,7 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+Folders of files under names, of which some are held, and of vectors under names.
+"""
+include "../../memory/shelves.elisa.inc"
+include "../../memory/key_columns.elisa.inc"

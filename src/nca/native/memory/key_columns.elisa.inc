@@ -5,18 +5,11 @@ killed writer left without a name is written over.
 """
 include "std:elisacore_json.elisa"
 include "./line_log.elisa.inc"
+include "../public/memory/block_errors.elisa"
 include "./pool.elisa.inc"
 
 @link_name("pwrite")
 extern keys_write(descriptor: i32, data: void&, count: usize, offset: i64) -> isize can[Blocking.IO]
-
-error KeyFileError:
-    # A key or a query has another width.
-    Width
-    # A file could not be read or written, or holds fewer keys than names.
-    File
-    # A line of the log is not a name, or a name is not UTF-8.
-    Name
 
 struct KeyColumns:
     width: usize
