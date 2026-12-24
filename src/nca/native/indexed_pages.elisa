@@ -298,7 +298,7 @@ export pymodule indexed_pages:
     fn history_remember
     fn history_position
     fn history_known
-    fn keep_libraries
+    fn keep_libraries = LibraryLimits::keep
     fn replay_indexed_graphs
     fn admit_indexed_graph
     class RecordRequest = KeptRequest

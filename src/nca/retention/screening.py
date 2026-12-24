@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, NoReturn
 
+from nca.held import Held
 from nca.native import required
 
 
@@ -49,7 +50,7 @@ def _binary64(value: Fraction, side: float) -> float:
     return nearest if Fraction(nearest) == value or (nearest < value) == (side < value) else math.nextafter(nearest, side)
 
 
-class FeasibilityScreen:
+class FeasibilityScreen(Held, settled=("cases", "confidence"), decided=("reject",)):
     """Spend a separate false-discard budget over this object's lifetime.
 
     A good fixed deterministic predictor is discarded with probability at

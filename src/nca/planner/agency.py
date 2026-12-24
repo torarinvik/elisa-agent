@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 from nca import native
+from nca.held import Held
 from nca.planner.asked import Asked, Model
 
 S = TypeVar("S", bound=Hashable)
@@ -36,7 +37,7 @@ def reachable(start: S, actions: Iterable[A], model: Model[S, A], steps: int) ->
     return frozenset(map(asked.states.__getitem__, asked(asked.kernel.reached, asked.asked, len(moves), start, steps)))
 
 
-class Plans(Generic[S, A]):
+class Plans(Held, Generic[S, A], settled=("actions", "along", "model", "value"), decided=("worth", "worth_of")):
     """The most a value can be expected to reach in a model with some steps left, and the action that reaches
     it, the first of those that tie; worked out for the states asked about, and kept, as are the caller's answers.
     The value is that of the last state or, ``along``, the sum over every state reached, so that sooner is better."""

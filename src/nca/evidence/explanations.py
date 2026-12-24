@@ -15,6 +15,7 @@ from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from nca.held import Held
 from nca.native import required
 
 
@@ -50,7 +51,7 @@ class Revision:
     after: Hashable
 
 
-class Explanations:
+class Explanations(Held, decided=("best", "drop")):
     """Named explanations and the open one, weighed by the evidence.
 
     ``open`` is the log likelihood the open explanation gives every observation, or a function giving it for

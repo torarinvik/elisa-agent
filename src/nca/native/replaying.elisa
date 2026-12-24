@@ -195,7 +195,7 @@ def decide_encoded(samples: mutable KeptSamples&, kept: mutable KeptStore&, cand
 export pymodule replaying:
     class KeptStore = KeptStore
     class KeptSamples = KeptSamples
-    fn keep_libraries
+    fn keep_libraries = LibraryLimits::keep
     fn open_store
     fn add_library
     fn add_learner

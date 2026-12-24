@@ -58,9 +58,7 @@ def test_request_entry_roles_are_not_interchangeable(tmp_path: Path) -> None:
     host = HERE.parents[2] / "src/nca/native/requests/foreign_requests.elisa.inc"
     source = tmp_path / "callbacks.elisa"
     for field in ("resume", "cancel"):
-        source.write_text(f'''@link_name("dlsym")
-extern lookup_symbol(library: void&, name: cstr) -> void&?
-include "{host}"
+        source.write_text(f'''include "{host}"
 def selected(actions: RequestActions) -> RequestResume:
     actions.{field}
 ''')

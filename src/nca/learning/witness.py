@@ -14,6 +14,7 @@ from typing import Any
 
 from nca import native
 from nca.abi import Contract, Manifest, Message, Module, TypeId, canonical_type, parse_type, type_variables
+from nca.held import Held
 from nca.objects import loaders
 from nca.planner import Apply, Given, Plan, uses
 from nca.planner.route_planner import contract_text
@@ -105,7 +106,7 @@ _END = object()
 _MISMATCHED = ValueError, "query inputs must match the task scope"
 
 
-class QuerySession:
+class QuerySession(Held, settled=("limit",), decided=("ask_steps", "bind")):
     """Budget and account for proposal labels from a caller-supplied oracle.
 
     This oracle must be separate from every fresh certification stream. Only

@@ -19,6 +19,7 @@ from typing import Any
 
 from nca.abi import Contract, Message, TypeId
 from nca.evidence.redundancy import Vote, route_answers
+from nca.held import Held
 from nca.native import required
 from nca.planner import Plan, output_type
 from nca.runtime import Resolver
@@ -110,7 +111,9 @@ def _failure(routes: tuple[Plan, ...], failed: Sequence[Any], level: float, draw
                        controls, training)
 
 
-class EnsembleSearch:
+class EnsembleSearch(Held,
+                     settled=("batch_limit", "confidence", "counts", "retain_controls", "retain_training", "tolerance",
+                              "validation_cases")):
     """Request routes until a declared vote size passes fresh certification.
 
     ``counts`` declares tested sizes (revision caps for ``revise``) before

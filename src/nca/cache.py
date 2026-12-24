@@ -27,12 +27,14 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from itertools import compress
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
 
 from nca import native
 from nca.abi import Choice
+from nca.held import Held
 
 try:
     import torch
@@ -69,14 +71,14 @@ def value_digest(value: Any) -> str | None:
     return "sha256:" + digest.hex() if native.required("digests").digest(value, _KINDS, digest) else None
 
 
-@dataclass
+@dataclass(frozen=True)
 class CacheStats:
     hits: int = 0
     misses: int = 0
     stored: int = 0
 
 
-@dataclass
+@dataclass(frozen=True)
 class Checks:
     """Spot checks of one expert's cached outputs."""
 
@@ -84,7 +86,7 @@ class Checks:
     mismatches: int = 0
 
 
-class ResultCache:
+class ResultCache(Held, settled=("check_rate", "limit")):
     """Outputs of pure experts by keys of the expert's identity and the
     digests of its inputs (``value_digest``), keeping at most
     ``limit`` entries, least recently used first out, and checking a
@@ -113,11 +115,11 @@ class ResultCache:
         return CacheStats(**self._kernel.counts(self._kept))
 
     @property
-    def checks(self) -> dict[str, Checks]:
+    def checks(self) -> Mapping[str, Checks]:
         """The checks of every expert that was checked, by its identity."""
         known = self._kernel.checks(self._kept)
-        return {name.decode(): Checks(checked, mismatches) for name, checked, mismatches
-                in zip(known["names"], known["checked"], known["mismatches"]) if checked}
+        return MappingProxyType({name.decode(): Checks(checked, mismatches) for name, checked, mismatches
+                                 in zip(known["names"], known["checked"], known["mismatches"]) if checked})
 
     @property
     def refuted(self) -> frozenset[str]:

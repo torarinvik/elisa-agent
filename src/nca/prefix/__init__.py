@@ -25,6 +25,7 @@ import torch
 
 from nca.abi import Manifest
 from nca.decoding import parse
+from nca.held import Held
 from nca.ladder import Decision, _lower_values
 from nca.ladder.engine import _above
 from nca.priors import ArityPrior, _kernel, _native_refusal
@@ -65,7 +66,7 @@ class CorrectionState:
             self.chances, self.risks = chances, risks
 
 
-class PrefixEvaluator:
+class PrefixEvaluator(Held, decided=("corrected", "symbols")):
     """The value of the most probable symbols, read as a prefix term; ``None``
     if their arities form no term.
 

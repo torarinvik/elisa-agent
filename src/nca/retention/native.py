@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from nca import native
 from nca.evidence import Issuers
+from nca.held import Held
 from nca.memory import IndexedRecords, MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref
 from nca.retention import _Baseline, _merge_cases, _validated_baselines
@@ -127,7 +128,7 @@ def _column(values: Sequence[int]) -> array[int]:
     return values if isinstance(values, array) and values.typecode == "q" else array("q", values)
 
 
-class NativeReplay:
+class NativeReplay(Held, settled=("capacity", "confidence", "max_cases")):
     """Retained cases of native routes, replayed in Elisa for each proposal.
 
     ``capacity`` bounds an answer's bytes and ``confidence`` is the least chance an answer needs to stand as its

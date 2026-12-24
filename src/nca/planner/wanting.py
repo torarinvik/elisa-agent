@@ -21,6 +21,7 @@ from math import isfinite
 from types import BuiltinFunctionType, ModuleType
 from typing import Generic, TypeVar
 
+from nca.held import Held
 from nca.planner.asked import Asked, Model
 from nca.planner.inverse import GoalBatch, InverseBatch
 
@@ -88,7 +89,7 @@ class NativeWatching(Generic[G]):
         return dict(zip(self._keys, weights, strict=True))
 
 
-class Watching(Generic[G, S, A]):
+class Watching(Held, Generic[G, S, A], settled=("actions", "model", "sureness"), decided=("chances", "weights")):
     """The weights of the goals another may have, narrowed by each move it is seen to make (92.1)."""
 
     def __init__(self, goals: Mapping[G, float], actions: Sequence[A], model: Model[S, A],
@@ -138,7 +139,7 @@ class Watching(Generic[G, S, A]):
         return dict(zip(self.actions, chances, strict=True))
 
 
-class MaximumEntropy(Generic[S, A]):
+class MaximumEntropy(Held, Generic[S, A], decided=("gradient", "policy")):
     """Weights on features of states, fitted to paths by the soft policy of greatest causal entropy (92.2)."""
 
     def __init__(self, actions: Sequence[A], model: Model[S, A], features: Callable[[S], Sequence[float]], *,

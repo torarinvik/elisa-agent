@@ -67,7 +67,7 @@ module Saving:
 
         # What a batch gave: what it spent, how many experts it asked and how many answers it
         # accepted, then each observation's choice, the length of its answer and the answers.
-        def results_record(outcome: Outcome, choices: view[i64], lengths: view[i64], output: view[u8]) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
+        def results_record(outcome: Experts::Outcome, choices: view[i64], lengths: view[i64], output: view[u8]) -> darray[u8] error[RunnerError] can[Abort.Panic, Memory.Allocate]:
             raise RunnerError.Batch if choices.len >= Packing::CountLimit or lengths.len >= Packing::CountLimit or output.len >= Packing::CountLimit
             Packing::header(ResultsMagic).integer(outcome.spent).integer(outcome.attempts).integer(outcome.accepted).integers(choices).integers(lengths).text(output)
 

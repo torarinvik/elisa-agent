@@ -15,6 +15,7 @@ from itertools import count
 from typing import Generic, Protocol, TypeVar
 
 from nca import native
+from nca.held import Held
 
 #: How many of an entry's latest reads its ``Use`` recalls.
 RECALLED = 4
@@ -85,7 +86,7 @@ class Recent:
         return None
 
 
-class Guarded:
+class Guarded(Held, settled=("rules", "window")):
     """Follow the candidate while its discounted miss count beats the fixed rule (§85.5).
 
     The memory that follows a guard keeps what each rule would have held, by

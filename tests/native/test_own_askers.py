@@ -219,12 +219,21 @@ def test_an_error_of_a_class_is_raised_as_it_is() -> None:
         Worth.offer(Broken(Askings(4), 0.0), "start", 0.5, ["look"])
 
 
-@pytest.mark.parametrize("base, name, given", [
-    (Askings, "band", ()), (Askings, "noted", ()), (Askings, "counts", ()), (Askings, "answers", ()),
-    (Learning, "price", (Askings(4), 0.1, 1)), (Sureness, "drift", ()), (Sureness, "before", ()), (Sureness, "after", ()),
-    (Trust, "weights", ("namer", 0.9)), (Trust, "named", ("namer", 0.9)), (Trust, "learns", ("namer", 0.9))])
-def test_what_would_not_be_asked_for_is_refused_when_it_is_made(base: type, name: str, given: tuple[object, ...]) -> None:
-    own = type("Own", (base,), {name: lambda self: None})
-    with pytest.raises(TypeError, match=f"Own.{name} would not be asked for"):
-        own(*given)
-    type("Own", (base,), {"further": 1})(*given)
+@pytest.mark.parametrize(("base", "name"), [(Askings, "band"), (Askings, "noted"), (Askings, "counts"), (Askings, "answers"),
+                                            (Learning, "price"), (Sureness, "drift"), (Sureness, "before"), (Sureness, "after"), (Trust, "named")])
+def test_a_class_that_would_not_be_asked_is_refused(base: type, name: str) -> None:
+    with pytest.raises(TypeError, match=f"Own replaces {name}"):
+        type("Own", (base,), {name: lambda self: None})
+
+
+@pytest.mark.parametrize("name", ["weights", "learns"])
+def test_a_trust_with_weights_of_its_own_is_refused_when_it_is_made(name: str) -> None:
+    with pytest.raises(TypeError, match=f"Own replaces {name}"):
+        type("Own", (Trust,), {name: None})("namer", 0.9)
+
+
+def test_what_a_worth_was_worked_out_with_is_not_changed_in_silence() -> None:
+    worth = Worth(Askings(4), 0.1)
+    for name, value in dict(bands=5, charge=0.2, price={}, pull=1.0, read=None, told=2.0).items():
+        with pytest.raises(AttributeError, match="is settled"):
+            setattr(worth, name, value)

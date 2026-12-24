@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final, Protocol
 
+from nca.held import Held
 from nca.native import required
 
 
@@ -70,7 +71,7 @@ def _unit(value: float, name: str) -> float:
     return value
 
 
-class PlasticityField:
+class PlasticityField(Held, settled=("close_at", "initial", "open_at", "regulator")):
     """Per-key plasticity with hysteresis; unseen keys start closed at ``initial``."""
 
     def __init__(self, regulator: Regulator | None = None, *, open_at: float = 0.6,

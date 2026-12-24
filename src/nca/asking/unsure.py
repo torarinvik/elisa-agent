@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Hashable, Mapping, Sequence
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -10,7 +11,8 @@ import numpy as np
 from nca import native
 from nca.abi import Request
 from nca.asking.readings import Promise, Reading, Sureness, Trust
-from nca.asking.record import LIMIT, OVER, Askings, Inquiry, Worth, refuse_own, refusing, stated, states, uses_of
+from nca.asking.record import LIMIT, OVER, Askings, Inquiry, Worth, refusing, uses_of
+from nca.held import Held, stated, states
 from nca.memory.working import WorkingMemory
 from nca.thinking import Opinion
 
@@ -19,7 +21,7 @@ _WEIGHED_BY = frozenset(("offer", "answer", "of", "had", "charged"))
 """The methods of a worth that a decision asks."""
 
 
-class Learning:
+class Learning(Held, settled=("charge", "every", "limit", "step", "told", "tries"), decided=("price",)):
     """A record that grows by the askings made from it (§76.14).
 
     The worth it gives is that of the record as it stands, worked out again once ``every`` further askings
@@ -42,7 +44,6 @@ class Learning:
     def __init__(self, askings: Askings, charge: float | Mapping[Hashable, float], tries: int | Mapping[Hashable, int],
                  every: int = 1, sure: Sureness | None = None, limit: Mapping[Hashable, float] | None = None,
                  step: float = 0.02, told: float | None = None) -> None:
-        refuse_own(self, Learning, "price")
         if any(type(count) is not int or count < 0 for count in (tries.values() if isinstance(tries, Mapping) else [tries])):
             raise ValueError("tries must be a nonnegative number of askings")
         if type(every) is not int or every < 1:
@@ -62,9 +63,10 @@ class Learning:
         self._worth = self._worked()
 
     @property
-    def price(self) -> dict[Hashable, float]:
+    def price(self) -> Mapping[Hashable, float]:
         """What is added to the charge of each limited asking now."""
-        return {asking: self.kernel.asking_price(self.uses, self.askings.numbers, asking) for asking in self.limit}
+        return MappingProxyType({asking: self.kernel.asking_price(self.uses, self.askings.numbers, asking)
+                                 for asking in self.limit})
 
     def _worked(self) -> Worth:
         self.read = None if self.sure is None else self.sure.reading()  # one reading for the worth and the answers
@@ -92,7 +94,7 @@ class Learning:
             return self.kernel.is_untried(self.uses, self.askings.book, self.askings.numbers, place, chance, asking)
 
 
-class Unsure:
+class Unsure(Held, settled=("promise", "trust", "worth")):
     """Asking while unsure, as a concept (§76.13).
 
     Asked, it gives the inquiry's answers with their chances and, beside them, the open asking worth most where
@@ -131,16 +133,10 @@ class Unsure:
         self._promised = self._kernel.open_promise() if promise is None else promise.book
         self._stood: tuple[Hashable] | None = None  # the place where the inquiry last stood
         self._asked: tuple[Hashable, Request, Hashable] | None = None  # the asking, its request and the place it was made at
-        # Whether a class states itself how it is recorded, tried, heard or weighed, and the worth that the last was read of.
-        learns = stated(worth, Learning) if isinstance(worth, Learning) else frozenset[str]()
-        kept = stated(worth.askings, Askings) if isinstance(worth, Learning) else frozenset[str]()
-        self._records_by = "made" in learns or "note" in kept or "judged" in kept
-        self._tries_by = ("untried" in learns or "seen" in kept or "visits" in kept
-                          or promise is not None and states(promise, Promise, "begun", "holds", "void"))
-        self._hears_by = trust is not None and states(trust, Trust, "note", "chances", "fit")
-        self._weighed: Worth | None = None
-        self._weighs_by = False
-        self._passed: list[Mapping[Hashable, Sequence[float]]] = []  # what the sources said, for a trust that states its own word
+        # What the sources said at each place, for a trust that says itself what follows from it.
+        self._passed: list[Mapping[Hashable, Sequence[float]]] | None = (
+            [] if trust is not None and states(trust, Trust, "note", "chances", "fit") else None)
+        self._records_by, self._tries_by = self._asked_by(worth, promise)
         self._state = self._kernel.open_inquiry(trust is not None and trust.tossed(), isinstance(worth, Learning))
         if isinstance(worth, Learning):
             worth.begun()
@@ -176,15 +172,19 @@ class Unsure:
         memory.scratch.drop(request.type_id)
         return None if answer is None else (place, asking)
 
-    def _decides_by(self, worth: Worth, learning: Learning | None) -> bool:
-        """Whether something decided by is said by a method that a class states itself."""
-        if worth is not self._weighed:
-            self._weighed, self._weighs_by = worth, not stated(worth, Worth).isdisjoint(_WEIGHED_BY)
-        return self._weighs_by or self._tries_by or learning is not None and worth.uses is not learning.uses
+    @staticmethod
+    def _asked_by(worth: Worth | Learning, promise: Promise | None) -> tuple[bool, bool]:
+        """Whether a class states itself how askings are noted, and whether one states which are tried or what is promised."""
+        promises = promise is not None and states(promise, Promise, "begun", "holds", "void")
+        if not isinstance(worth, Learning):
+            return False, promises
+        learns, kept = stated(worth, Learning), stated(worth.askings, Askings)
+        return ("made" in learns or "note" in kept or "judged" in kept,
+                promises or "untried" in learns or "worth" in learns or "seen" in kept or "visits" in kept)
 
     def _heard(self, said: Mapping[Hashable, Sequence[float]], trust: Trust, by_namer: bool) -> list[float]:
         """The chances of the answers from what the sources say."""
-        if not self._hears_by:
+        if self._passed is None:
             return self._kernel.hear_sources(self._state, trust.book, trust.numbers, tuple(said), tuple(said.values()), by_namer)
         named = (said[trust.namer],) if by_namer and trust.namer in said else ()
         chances = self._kernel.hear_by(self._state, trust, self._passed, said, named)
@@ -221,7 +221,7 @@ class Unsure:
             readings = chances if worth.read is None else np.ascontiguousarray(worth.read(np.array(chances)), dtype=np.float64)
             namer = open_here.index(trust.namer) if trust is not None and trust.namer in standing.open else -1
             taken: dict[str, Any]
-            if self._decides_by(worth, learning):
+            if self._tries_by or not _WEIGHED_BY.isdisjoint(stated(worth, Worth)):
                 taken = kernel.decide_by(self._state, worth, learning, self.promise, standing.place, standing.open, open_here,
                                          before, namer, chances, readings, shown)
             else:

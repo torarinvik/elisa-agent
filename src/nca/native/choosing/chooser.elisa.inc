@@ -16,14 +16,11 @@ struct ChooserTerms:
     # Whether an expert may be asked out of its turn.
     explores: bool
 
-# The signals of doubt: how seldom, and how long ago, an expert was asked.
-const DoubtSignals: usize = 2
-
 # What asking an expert before the others gives up, by the estimates, and each signal's part in it.
 struct ForwardTurn:
     worth: f64
     gap: f64
-    shares: f64[DoubtSignals]
+    shares: f64[ChooserPromotions::DoubtSignals]
 
 # What a chooser remembers of experts and of asking out of turn, and the proposals of the step.
 struct ChooserBooks:
@@ -41,6 +38,10 @@ struct StepChooser:
     step: mutable ChoiceStep
 
 module ChooserPromotions:
+    public:
+        # The signals of doubt: how seldom, and how long ago, an expert was asked.
+        const DoubtSignals: usize = 2
+
     private:
         # How far each signal doubts what is known of each expert.
         def doubts(books: ChooserBooks&, offers: view[WaitingOffer]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
@@ -94,7 +95,7 @@ handler static PromotedByBooks(books: mutable ChooserBooks&) for Promotions:
 module StepChoosers:
     public:
         def empty(terms: ChooserTerms, sharpness: f64, allowance: AllowanceTerms, start: f64, trust: f64) -> StepChooser can[Memory.Allocate]:
-            StepChooser{keys: KeyBooks::empty(sharpness), books: ChooserBooks{terms: terms, allowance: Allowances::empty(allowance, start, trust, DoubtSignals), pay: PayBooks::empty(), looks: LookBooks::empty(), proposals: []}, step: ChoiceSteps::empty()}
+            StepChooser{keys: KeyBooks::empty(sharpness), books: ChooserBooks{terms: terms, allowance: Allowances::empty(allowance, start, trust, ChooserPromotions::DoubtSignals), pay: PayBooks::empty(), looks: LookBooks::empty(), proposals: []}, step: ChoiceSteps::empty()}
 
         # Begin a step: nothing waits and nothing is held.
         def begun(chooser: mutable StepChooser&) -> void can[Abort.Panic]:

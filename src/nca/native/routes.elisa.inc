@@ -25,14 +25,14 @@ module Routes:
             Route{cost: cost, indices: indices}
 
     public:
-        def validate(experts: darray[Expert]&, source: i64, target: i64, budget: i64) -> void error[EpisodeError] can[Abort.Panic]:
+        def validate(experts: darray[Experts::Expert]&, source: i64, target: i64, budget: i64) -> void error[EpisodeError] can[Abort.Panic]:
             raise EpisodeError.InvalidContract if source < 0 or target < 0 or budget < 0
             for expert in experts:
                 raise EpisodeError.InvalidContract if expert.cost <= 0 or expert.input_type < 0 or expert.output_type < 0
 
         # ABI v1 consumes a single typed value. Its projection of a
         # packed witness is one given followed by unary applications.
-        def from_witness(experts: darray[Expert]&, source: i64, target: i64, budget: i64, given: view[i64], witness: view[i64]) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def from_witness(experts: darray[Experts::Expert]&, source: i64, target: i64, budget: i64, given: view[i64], witness: view[i64]) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try validate(experts, source, target, budget)
             if witness.len == 0:
                 return Route{cost: -1, indices: []}
@@ -43,7 +43,7 @@ module Routes:
                 raise EpisodeError.InvalidContract if code < 0 or witness[3 + token] != code
             raise EpisodeError.InvalidContract if witness.len - given.len == 3 and source != target
             while cursor < witness.len |cursor: mutable usize = given.len + 3, current: mutable i64 = source, cost: mutable i64 = 0, path: mutable darray[i64] = []| -> Route{cost: cost, indices: path}:
-                expert: Expert = |path|
+                expert: Experts::Expert = |path|
                     raise EpisodeError.InvalidContract if witness.len - cursor < 2
                     origin: i64 = witness[cursor]
                     raise EpisodeError.UnsupportedWitness if origin < 0 or witness[cursor + 1] != 1
@@ -64,7 +64,7 @@ module Routes:
 
         # Positive integer prices make settlement final. For equal costs take
         # the earliest final registration, then the earliest predecessor.
-        def minimum(experts: darray[Expert]&, source: i64, target: i64, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+        def minimum(experts: darray[Experts::Expert]&, source: i64, target: i64, budget: i64) -> Route error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try validate(experts, source, target, budget)
             for _ in experts |distance: mutable darray[i64] = [expert.cost if expert.input_type == source and expert.cost <= budget else -1 for expert in experts], settled: mutable darray[bool] = [false for _ in experts], previous: mutable darray[i64] = [-1 for _ in experts]| -> Route{cost: -1, indices: []}:
                 current: i64 = nearest(distance[0:distance.count], settled[0:settled.count])

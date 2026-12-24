@@ -1,6 +1,7 @@
 include "std:arena.elisa"
 include "std:effects.elisa"
 include "../abi/request_turns.elisa"
+include "../libraries/handles.elisa.inc"
 
 """
 Conversations with independently loaded experts that ask while they work
@@ -69,9 +70,9 @@ module ForeignRequests:
         # The entries of a library that starts its work at the entry BEGINNING, or null where it
         # does not export all three.
         def entries(handle: void&, beginning: cstr = "nca_request_begin_v1") -> RequestLibrary?:
-            begin: uintptr = address_of(lookup_symbol(handle, beginning))
-            resume: uintptr = address_of(lookup_symbol(handle, "nca_request_resume_v1"))
-            cancel: uintptr = address_of(lookup_symbol(handle, "nca_request_cancel_v1"))
+            begin: uintptr = address_of(LibraryHandles::symbol(handle, beginning))
+            resume: uintptr = address_of(LibraryHandles::symbol(handle, "nca_request_resume_v1"))
+            cancel: uintptr = address_of(LibraryHandles::symbol(handle, "nca_request_cancel_v1"))
             return null if begin == 0 or resume == 0 or cancel == 0
             RequestLibrary{begin: RequestBegin{address: begin},
                            actions: RequestActions{resume: RequestResume{address: resume},

@@ -6,16 +6,12 @@ include "./libraries/descriptions.elisa.inc"
 include "./libraries/manifests.elisa.inc"
 include "./libraries/registry.elisa.inc"
 
-type Expert = Experts::Expert
-type Episode = Experts::Episode
-type Outcome = Experts::Outcome
-
 module Outcomes:
     public:
         const Counters: usize = 3
 
         # A batch leaves its counters in Outcome's order for a caller that reuses one buffer.
-        def written(outcome: Outcome, counters: mutable view[i64]) -> void can[Abort.Panic]:
+        def written(outcome: Experts::Outcome, counters: mutable view[i64]) -> void can[Abort.Panic]:
             requires counters.len == Counters
             counters[0] <- outcome.spent
             counters[1] <- outcome.attempts
@@ -30,16 +26,16 @@ module PackedExperts:
         # Libraries are NUL-terminated paths laid end to end. Each expert has four columns: the
         # end of its path, its input and output types and its cost. The experts borrow their
         # paths from `paths`.
-        def unpacked(paths: view[u8], columns: view[i64]) -> darray[Expert] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def unpacked(paths: view[u8], columns: view[i64]) -> darray[Experts::Expert] error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise EpisodeError.InvalidContract if columns.len % Columns != 0
-            for row in 0..<(columns.len / Columns) |first: mutable i64 = 0, experts: mutable darray[Expert] = []| -> experts:
+            for row in 0..<(columns.len / Columns) |first: mutable i64 = 0, experts: mutable darray[Experts::Expert] = []| -> experts:
                 first <- |experts|
                     row_columns: view[i64] = columns[Columns * row:Columns * (row + 1)]
                     limit: i64 = row_columns[0]
                     raise EpisodeError.InvalidContract if limit <= first or limit.usize() > paths.len or paths[limit - 1] != 0 or paths[first] == 0
-                    expert: Expert =
+                    expert: Experts::Expert =
                         library: cstr = (&paths[first]).cast[cstr] can Unsafe.PointerCast
-                        Expert{library: library, input_type: row_columns[1], output_type: row_columns[2], cost: row_columns[3]}
+                        Experts::Expert{library: library, input_type: row_columns[1], output_type: row_columns[2], cost: row_columns[3]}
                     experts.push(expert)
                     limit
 
@@ -59,7 +55,7 @@ module Native:
 
         def load(path: cstr, symbol: cstr) -> Loaded? can[Abort.Panic, Memory.Allocate]:
             if (ResidentLibraries::opened(path) can Global{Read,Write}) is handle:
-                if lookup_symbol(handle, symbol) is step:
+                if LibraryHandles::symbol(handle, symbol) is step:
                     return Loaded{handle: handle, step: step}
             null
 
@@ -126,10 +122,10 @@ module Native:
         def reliability(confirmed: i64, paid: f64) -> f64:
             (paid + 1.0) / (confirmed.f64() + 1.0)
 
-        def applicable(expert: Expert, episode: Episode) -> bool:
+        def applicable(expert: Experts::Expert, episode: Experts::Episode) -> bool:
             expert.input_type == episode.input_type and expert.output_type == episode.output_type
 
-        def select_expert(experts: darray[Expert]&, confirmed: view[i64], paid: view[f64], episode: Episode, remaining: i64) -> i64 can[Abort.Panic]:
+        def select_expert(experts: darray[Experts::Expert]&, confirmed: view[i64], paid: view[f64], episode: Experts::Episode, remaining: i64) -> i64 can[Abort.Panic]:
             requires remaining >= 0
             for expert in experts |position: mutable i64 = 0, selected: mutable i64 = -1, best: mutable f64 = -1.0| -> selected:
                 if applicable(expert, episode) and expert.cost <= remaining:
@@ -187,7 +183,7 @@ module Native:
 
         # An empty path here denotes one dynamically selected expert. Unreachable
         # plans are rejected by the caller before any library is opened.
-        def traverse(carry: view[u8], experts: darray[Expert]&, loaded: mutable view[ExpertStep?], counts: view[i64], rewards: view[f64], path: view[i64], first: i64, threshold: f64, observation: view[u8], prior: usize, prior_length: usize, offset: usize, capacity: usize, output: mutable view[u8], scratch: mutable view[u8], alternate: mutable view[u8]) -> Traversal can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def traverse(carry: view[u8], experts: darray[Experts::Expert]&, loaded: mutable view[ExpertStep?], counts: view[i64], rewards: view[f64], path: view[i64], first: i64, threshold: f64, observation: view[u8], prior: usize, prior_length: usize, offset: usize, capacity: usize, output: mutable view[u8], scratch: mutable view[u8], alternate: mutable view[u8]) -> Traversal can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires first >= 0
             requires capacity > 0
             # An empty observation, a window or prior value outside the output, or missing
@@ -235,23 +231,23 @@ module Native:
                     break
 
     public:
-        def run(experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def run(experts: darray[Experts::Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Experts::Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             execute(false, episode.capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
-        def execute(minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def execute(minimum_cost: bool, intermediate_capacity: i64, experts: darray[Experts::Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Experts::Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             state: mutable i64[1] = []
             carry: mutable u8[1] = []
             advance(state[0:0], carry[0:0], minimum_cost, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
-        def advance(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def advance(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, experts: darray[Experts::Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Experts::Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             advance_selected(state, carry, minimum_cost, false, ends[0:0], ends[0:0], intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
-        def advance_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def advance_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Experts::Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Experts::Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             advance_selected(state, carry, false, true, given, witness, intermediate_capacity, experts, confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
 
         # Validate all global boundaries before opening an expert or writing
         # evidence. Each batch borrows its original offsets without rebasing.
-        def advance_batches(given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, payload: view[u8], ends: view[i64], batch_ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def advance_batches(given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Experts::Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Experts::Episode, payload: view[u8], ends: view[i64], batch_ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if counters.len % 3 != 0 or counters.len / 3 != batch_ends.len or episode.capacity <= 0
             try check_packed(payload, ends)
             raise EpisodeError.InvalidObservation if (batch_ends[batch_ends.len - 1] if batch_ends.len > 0 else 0) != ends.len.i64()
@@ -266,7 +262,7 @@ module Native:
                     state: mutable i64[1] = []
                     carry: mutable u8[1] = []
                     can ObservationSource with PackedObservations(payload, ends, first):
-                        outcome: Outcome = try advance_borrowed(state[0:0], carry[0:0], false, true, given, witness, intermediate_capacity, experts, confirmed, paid, episode, feedback[first:last], output[first * capacity:last * capacity], lengths[first:last], choices[first:last]) can Global{Read,Write}
+                        outcome: Experts::Outcome = try advance_borrowed(state[0:0], carry[0:0], false, true, given, witness, intermediate_capacity, experts, confirmed, paid, episode, feedback[first:last], output[first * capacity:last * capacity], lengths[first:last], choices[first:last]) can Global{Read,Write}
                         Outcomes::written(outcome, counters[3 * batch:3 * batch + 3])
                     first <- last
 
@@ -284,7 +280,7 @@ module Native:
             def observation(position: usize) -> view[u8]:
                 messages[position][:]
 
-        def advance_selected(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, from_witness: bool, given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def advance_selected(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, from_witness: bool, given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Experts::Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Experts::Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidObservation if observations.count != 0 and ends.len != 0
             try check_packed(payload, ends)
             raise EpisodeError.InvalidObservation if feedback.len != observations.count + ends.len
@@ -298,7 +294,7 @@ module Native:
 
         # Empty buffers denote an independent batch. A stream keeps its cumulative
         # spend and the length of the last accepted value in the two state cells.
-        def advance_borrowed(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, from_witness: bool, given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[ObservationSource, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def advance_borrowed(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, from_witness: bool, given: view[i64], witness: view[i64], intermediate_capacity: i64, experts: darray[Experts::Expert], confirmed: mutable view[i64], paid: mutable view[f64], episode: Experts::Episode, feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[ObservationSource, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if state.len != 0 and state.len != 2
             if state.len == 2:
                 raise EpisodeError.InvalidContract if:
@@ -379,7 +375,7 @@ module Native:
                 raise EpisodeError.InvalidResponse if failed == Failure.InvalidResponse
                 raise EpisodeError.InvalidObservation if failed == Failure.InvalidObservation
                 raise EpisodeError.ReleaseFailed if not released
-                (Outcome{spent: spent, attempts: attempts, accepted: accepted}, last, size)
+                (Experts::Outcome{spent: spent, attempts: attempts, accepted: accepted}, last, size)
             if state.len == 2:
                 state[0] <- state[0] + outcome.spent
                 if size > 0:

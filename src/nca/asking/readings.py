@@ -10,7 +10,8 @@ from typing import Any
 import numpy as np
 
 from nca import native
-from nca.asking.record import refuse_own, refusing, states
+from nca.asking.record import refusing
+from nca.held import Held, check_methods, states
 
 
 class Reading:
@@ -26,7 +27,7 @@ class Reading:
         return output
 
 
-class Sureness:
+class Sureness(Held, settled=("errors", "shrink"), decided=("after", "before", "drift")):
     """How sure to be, learned from one's own askings with no word on what was right (§76.16).
 
     It keeps, for each asking served, the stated chance of the answer held before and the stated chance of
@@ -38,7 +39,6 @@ class Sureness:
     lie too far out. A class may state ``note``, ``power`` and ``reading`` anew."""
 
     def __init__(self, shrink: float = 1.0, errors: float = 2.0) -> None:
-        refuse_own(self, Sureness, "drift", "before", "after")
         if not 0.0 <= shrink <= 1.0:
             raise ValueError("the shrink must lie between nought and one")
         if not errors >= 0.0:
@@ -78,7 +78,7 @@ class Sureness:
         return Reading(self._kernel.reading_power(self.book))
 
 
-class Trust:
+class Trust(Held, settled=("believed", "coin", "every", "pull", "start"), decided=("named",)):
     """How far each source's word is believed, learned from one source taken as naming what was right (§76.17).
 
     The chance of an answer is the pool of what the sources said of it, each at its weight: proportional to
@@ -97,7 +97,7 @@ class Trust:
 
     def __init__(self, namer: Hashable, believed: float, start: float = 0.0, pull: float = 1.0, coin: float = 0.0,
                  every: int = 1, seed: int = 0) -> None:
-        refuse_own(self, Trust, "weights", "named", "learns")
+        check_methods(self, Trust, "weights", "learns")
         if not 0.0 < believed < 1.0:
             raise ValueError("the namer's word is believed to a share strictly between nought and one")
         if not pull > 0.0:

@@ -5,12 +5,6 @@ given up, replay from the record, and the limits on nesting and spending. Exits 
 the number of the check that failed.
 """
 
-@link_name("dlopen")
-extern open_library(path: cstr, mode: i32) -> void&?
-@link_name("dlsym")
-extern lookup_symbol(library: void&, name: cstr) -> void&?
-@link_name("dlclose")
-extern close_library(library: void&) -> i32
 include "../../../src/nca/native/requests/nested_requests.elisa.inc"
 
 handler static Nobody() for Outside:
@@ -199,7 +193,7 @@ def given_up(askers: darray[NestedRequests::Asker]) -> void can[RequestStorage]:
 
 def endings(handle: void&) -> i64:
     trusted Unsafe.RawExtern, Unsafe.PointerCast, Unsafe.PointerArithmetic:
-        entry: void& = get lookup_symbol(handle, "ended_invocations") else return -1
+        entry: void& = get LibraryHandles::symbol(handle, "ended_invocations") else return -1
         nothing: i64 = 0
         return entry.call_as[fn(i64) -> i64](nothing)
 
@@ -339,9 +333,9 @@ def served_rightly(askers: darray[NestedRequests::Asker], pair_handle: void&) ->
 
 def main() -> i64:
     trusted Unsafe.RawExtern:
-        first: void& = get open_library("./counter.so", 2) else return 1
-        second: void& = get open_library("./pair.so", 2) else return 1
+        first: void& = get LibraryHandles::open("./counter.so") else return 1
+        second: void& = get LibraryHandles::open("./pair.so") else return 1
         result: i64 = checked(first, second) can [RequestStorage, Outside]
-        _ = close_library(second)
-        _ = close_library(first)
+        _ = LibraryHandles::close(second)
+        _ = LibraryHandles::close(first)
         return result

@@ -4,18 +4,17 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cache, lru_cache
+from types import MappingProxyType
 from typing import Any, Protocol
 
 import numpy as np
 
 from nca import native
 from nca.abi import Request
+from nca.held import Held, states
 
 CHARGE, TRIES, LIMIT, PRICE = range(4)
 """Which number of an asking the kernel's ``set_shares`` is given."""
-_NONE: frozenset[str] = frozenset()
-_NOTHING: Mapping[str, object] = {}
 _CHANCE = "a chance must lie between nought and one"
 
 
@@ -52,37 +51,7 @@ class Inquiry(Protocol):
     def take(self, asking: Hashable, answer: object) -> None: ...
 
 
-@lru_cache(maxsize=256)
-def _stated_by(kind: type, base: type) -> frozenset[str]:
-    return frozenset(name for name in _methods_of(base) if getattr(kind, name, None) is not getattr(base, name))
-
-
-@cache
-def _methods_of(base: type) -> frozenset[str]:
-    return frozenset(name for name in vars(base) if not name.startswith("_"))
-
-
-def stated(own: object, base: type) -> frozenset[str]:
-    """Which methods of ``base`` an object states itself, in its class or as attributes of its own."""
-    methods = _methods_of(base)
-    by_class = _NONE if type(own) is base else _stated_by(type(own), base)
-    given = getattr(own, "__dict__", _NOTHING)
-    return by_class if methods.isdisjoint(given) else by_class | methods.intersection(given)
-
-
-def states(own: object, base: type, *names: str) -> bool:
-    """Whether an object states one of these methods itself."""
-    return not stated(own, base).isdisjoint(names)
-
-
-def refuse_own(own: object, base: type, *names: str) -> None:
-    """Refuse a class that states anew what the kernel works out by itself, and so would not be asked for."""
-    for name in names:
-        if states(own, base, name):
-            raise TypeError(f"{type(own).__name__}.{name} would not be asked for: the kernel works out {base.__name__}.{name} itself")
-
-
-class Askings:
+class Askings(Held, decided=("answers", "band", "counts", "noted")):
     """Recorded askings (§76.13): how often, at a place with the best chance in one band, an asking led to a
     later place with the best chance in another band. ``bands`` equal bands divide the chances from nought to
     one. ``counts`` holds, for each place, asking and later place, a table with a row for each band before and
@@ -93,7 +62,6 @@ class Askings:
 
     def __init__(self, bands: int = 50, counts: Mapping[tuple[Hashable, Hashable, Hashable], np.ndarray] | None = None,
                  answers: Mapping[Hashable, np.ndarray] | None = None) -> None:
-        refuse_own(self, Askings, "band", "noted", "counts", "answers")
         if type(bands) is not int or bands < 1:
             raise ValueError("the chances must be divided into a positive number of bands")
         self.bands, self.kernel = bands, native.required("asking")
@@ -120,15 +88,15 @@ class Askings:
         return self.kernel.count_noted(self.book)
 
     @property
-    def counts(self) -> dict[tuple[Hashable, Hashable, Hashable], np.ndarray]:
+    def counts(self) -> Mapping[tuple[Hashable, Hashable, Hashable], np.ndarray]:
         tables = np.array(self.kernel.give_counts(self.book), dtype=np.float64).reshape(-1, self.bands, self.bands)
-        return dict(zip(self.kernel.way_keys(self.book, self.numbers), tables))
+        return MappingProxyType(dict(zip(self.kernel.way_keys(self.book, self.numbers), tables)))
 
     @property
-    def answers(self) -> dict[Hashable, np.ndarray]:
+    def answers(self) -> Mapping[Hashable, np.ndarray]:
         tables = np.array(self.kernel.give_answers(self.book), dtype=np.float64).reshape(-1, self.bands, 2)
         judged = self.kernel.judged_places(self.book)
-        return dict(zip(map(self.numbers[1].__getitem__, judged), tables[judged]))
+        return MappingProxyType(dict(zip(map(self.numbers[1].__getitem__, judged), tables[judged])))
 
     def band(self, chance: float | np.ndarray) -> np.ndarray:
         """The band a chance falls in; of several chances, each one's."""
@@ -213,7 +181,7 @@ def uses_of(askings: Askings, charge: float | Mapping[Hashable, float], tries: i
     return uses
 
 
-class Worth:
+class Worth(Held, settled=("bands", "charge", "price", "pull", "read", "told")):
     """What each recorded asking is worth at each place, under a charge for each asking (§76.13, §76.15).
 
     An asking is charged a share of what is to be had (§76.11) and is worth, less that, what is had at the place
@@ -258,7 +226,7 @@ class Worth:
         if states(self, Worth, "charged"):
             if uses is not None:
                 raise TypeError("a worth that states its own charges can't go by a record of charges that is there already")
-            charge = {asking: self.charged(asking) for asking in {way[1]: None for way in self.kernel.way_keys(askings.book, askings.numbers)}}
+            charge = self._own_charges()
         self.uses = uses if uses is not None else uses_of(askings, charge, 0, told=told)
         if uses is None and self.price:
             try:
@@ -274,6 +242,10 @@ class Worth:
     def charged(self, asking: Hashable) -> float:
         """The share ``asking`` is charged."""
         return self.charge[asking] if isinstance(self.charge, dict) else self.charge
+
+    def _own_charges(self) -> dict[Hashable, float]:
+        """What a class that states its own charges says of each recorded asking."""
+        return {asking: self.charged(asking) for _, asking, _ in self.kernel.way_keys(self.askings.book, self.askings.numbers)}
 
     def _recorded(self, place: Hashable, chance: float) -> tuple[Any, Any, Any, Hashable, float]:
         return self.worths, self.askings.book, self.askings.numbers, place, chance

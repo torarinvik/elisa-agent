@@ -21,11 +21,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from nca import native
+from nca.held import Held
 from nca.learning.state_machine import UNBOUNDED, Machine, Word
 from nca.learning.takeover import Numbers
 
 
-class Apprentice:
+class Apprentice(Held, settled=("needed", "rounds", "share", "unjudged")):
     """A machine taught by takeovers, with every mark of a bad action judged again after each one."""
 
     def __init__(self, *, unjudged: int = 2, needed: int = 2, share: float = 0.25, rounds: int = 4) -> None:

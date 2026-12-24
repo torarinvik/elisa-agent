@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from nca.held import Held
 from nca.priors.symbols import (
     _integer_symbols as _integer_symbols,
     _dense_alphabet_needed as _dense_alphabet_needed,
@@ -29,7 +30,7 @@ from nca.priors.arithmetic import (
 
 
 @dataclass(frozen=True)
-class ArityPrior:
+class ArityPrior(Held, decided=("decode", "log_normalizer", "partition", "supports")):
     """Weighted deterministic arity automaton (§27).
 
     Missing transitions are -1. Log edge and final weights may be -inf.
