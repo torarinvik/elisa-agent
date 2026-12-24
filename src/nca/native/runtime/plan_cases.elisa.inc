@@ -25,7 +25,7 @@ struct CaseRows:
     values: darray[ValueNumber]
     types: darray[i64]
     owners: darray[i64]
-    # The case of the whole run that each row belongs to.
+    # The case of the whole run that each row belongs to, if somebody follows it.
     cases: darray[i64]
 
 # What each case has cost, and whether it has stopped.
@@ -78,32 +78,47 @@ module PlanCases:
                     Element.Malformed: return null
 
         # The elements of all sequences as rows of their own, and where those of each row end.
-        def opened(rows: CaseRows&, wanted: view[CaseDemand], sequences: view[ValueNumber], kind: i64, spending: mutable CaseSpending&) -> (elements: CaseRows, demands: darray[CaseDemand], ends: darray[i64]) can[CaseDemands, MessageHost, Memory.Allocate, Abort.Panic]:
-            values, owners, cases, demands, ends =
-                for row, owner in rows.owners.enumerate() |spending, values: darray[ValueNumber] = [], owners: darray[i64] = [], cases: darray[i64] = [], demands: darray[CaseDemand] = [], ends: darray[i64] = []| -> (values, owners, cases, demands, ends):
+        def opened(rows: CaseRows&, sequences: view[ValueNumber], kind: i64, spending: mutable CaseSpending&) -> (elements: CaseRows, ends: darray[i64]) can[MessageHost, Memory.Allocate, Abort.Panic]:
+            values, owners, cases, ends =
+                for row, owner in rows.owners.enumerate() |spending, values: darray[ValueNumber] = [], owners: darray[i64] = [], cases: darray[i64] = [], ends: darray[i64] = []| -> (values, owners, cases, ends):
                     if not spending.stopped[owner]:
                         if elements_of(sequences[row]) is found:
-                            for place, element in found.enumerate() |values, owners, cases, demands|:
+                            for element in found |values, owners, cases|:
                                 values.push(element)
                                 owners.push(owner)
-                                cases.push(rows.cases[row])
-                                if wanted.len > 0:
-                                    demands.push(CaseDemands.of_element(wanted[row], place.i64(), found.count.i64()))
+                                if rows.cases.count > 0:
+                                    cases.push(rows.cases[row])
                         else:
                             spending.stopped[owner] <- true
                     ends.push(values.count.i64())
-            (CaseRows{values: values, types: [kind], owners: owners, cases: cases}, demands, ends)
+            (CaseRows{values: values, types: [kind], owners: owners, cases: cases}, ends)
+
+        # What is done with the elements of the rows' sequences, which end at `ends`.
+        def element_demands(wanted: view[CaseDemand], ends: view[i64]) -> darray[CaseDemand] can[CaseDemands, Memory.Allocate, Abort.Panic]:
+            for row, demand in wanted.enumerate() |demands: darray[CaseDemand] = []| -> demands:
+                first: i64 = ends[row - 1] if row > 0 else 0
+                demands.extend([CaseDemands.of_element(demand, place, ends[row] - first) for place in 0..<ends[row] - first])
+
+        # The sequences of a map, which are read whole.
+        def source_column(plan: KernelPlan&, experts: CaseExperts&, source: i64, rows: CaseRows&, wanted: view[CaseDemand], spending: mutable CaseSpending&) -> darray[ValueNumber] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            return (worked_out(plan, experts, source, rows, wanted, spending) can Global{Read,Write}) if wanted.len == 0
+            whole: darray[CaseDemand] = [Everything for _ in wanted]
+            worked_out(plan, experts, source, rows, whole[:], spending) can Global{Read,Write}
+
+        # What a map makes of the elements of the rows' sequences, which end at `ends`.
+        def element_column(plan: KernelPlan&, experts: CaseExperts&, body: i64, elements: CaseRows&, ends: view[i64], wanted: view[CaseDemand], spending: mutable CaseSpending&) -> darray[ValueNumber] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            return (worked_out(plan, experts, body, elements, wanted, spending) can Global{Read,Write}) if wanted.len == 0
+            demands: darray[CaseDemand] = element_demands(wanted, ends)
+            read_column(plan, experts, body, elements, demands[:], spending) can Global{Read,Write}
 
         def mapped(plan: KernelPlan&, experts: CaseExperts&, place: i64, rows: CaseRows&, wanted: view[CaseDemand], spending: mutable CaseSpending&) -> darray[ValueNumber] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             source, body, kind =
                 row: view[i64] = plan.table.nodes[6 * place:6 * place + 6]
                 (plan.table.links[row[3]], plan.table.links[row[3] + 1], row[2])
-            elements, demands, ends = |spending|
-                sequences: darray[ValueNumber] =
-                    whole: darray[CaseDemand] = [Everything for _ in wanted]
-                    worked_out(plan, experts, source, rows, whole[:], spending) can Global{Read,Write}
-                opened(rows, wanted, sequences[:], kind, spending)
-            answers: darray[ValueNumber] = read_column(plan, experts, body, &elements, demands[:], spending) can Global{Read,Write}
+            elements, ends = |spending|
+                sequences: darray[ValueNumber] = source_column(plan, experts, source, rows, wanted, spending) can Global{Read,Write}
+                opened(rows, sequences[:], kind, spending)
+            answers: darray[ValueNumber] = element_column(plan, experts, body, &elements, ends[:], wanted, spending) can Global{Read,Write}
             for row, owner in rows.owners.enumerate() |joined: darray[ValueNumber] = []| -> joined:
                 first: i64 = ends[row - 1] if row > 0 else 0
                 joined.push(MessageHost.joined(answers[first:ends[row]]) if not spending.stopped[owner] else Nothing)
@@ -136,11 +151,16 @@ module PlanCases:
             return wanted.clone() if experts.passes[expert]
             [CaseDemands.of_input(plan.table.experts[expert], input, demand) for demand in wanted]
 
+        # What an expert is given at one of its inputs.
+        def input_column(plan: KernelPlan&, experts: CaseExperts&, expert: i64, input: i64, part: i64, rows: CaseRows&, wanted: view[CaseDemand], spending: mutable CaseSpending&) -> darray[ValueNumber] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            return (worked_out(plan, experts, part, rows, wanted, spending) can Global{Read,Write}) if wanted.len == 0
+            demands: darray[CaseDemand] = input_demands(experts, plan, expert, input, wanted)
+            read_column(plan, experts, part, rows, demands[:], spending) can Global{Read,Write}
+
         # What the experts are given in the rows that go on.
         def arguments(plan: KernelPlan&, experts: CaseExperts&, expert: i64, parts: view[i64], rows: CaseRows&, wanted: view[CaseDemand], spending: mutable CaseSpending&) -> darray[darray[ValueNumber]] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             for input, part in parts.enumerate() |spending, columns: darray[darray[ValueNumber]] = []| -> columns:
-                demands: darray[CaseDemand] = input_demands(experts, plan, expert, input.i64(), wanted)
-                columns.push((read_column(plan, experts, part, rows, demands[:], spending) can Global{Read,Write}))
+                columns.push((input_column(plan, experts, expert, input.i64(), part, rows, wanted, spending) can Global{Read,Write}))
 
         # Charges an expert that is no plan for the rows that go on, and gives those that still do.
         def charged(rows: CaseRows&, own: bool, cost: f64, spending: mutable CaseSpending&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
@@ -150,7 +170,7 @@ module PlanCases:
             going_on(rows, spending)
 
         def applied(plan: KernelPlan&, experts: CaseExperts&, place: i64, rows: CaseRows&, wanted: view[CaseDemand], spending: mutable CaseSpending&) -> darray[ValueNumber] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            going, table, demands, expert = |spending|
+            going, table, expert = |spending|
                 expert: i64 = plan.table.nodes[6 * place + 2]
                 parts: view[i64] = links_of(plan, place)
                 columns: darray[darray[ValueNumber]] = (arguments(plan, experts, expert, parts, rows, wanted, spending) can Global{Read,Write})
@@ -159,11 +179,17 @@ module PlanCases:
                     values: [columns[at % parts.len][going[at / parts.len]] for at in 0..<going.count * parts.len],
                     types: [plan.table.nodes[6 * part + 1] for part in parts],
                     owners: [row.i64() for row in 0..<going.count],
-                    cases: [rows.cases[row] for row in going]}, [wanted[row] for row in going if wanted.len > 0], expert)
-            answers: darray[ValueNumber?] = answers_of(plan, experts, expert, &table, demands[:], rows, going[:], spending) can Global{Read,Write}
+                    cases: [rows.cases[row] for row in going if experts.followed]}, expert)
+            answers: darray[ValueNumber?] = answers_of(plan, experts, expert, &table, wanted, rows, going[:], spending) can Global{Read,Write}
             spread(answers[:], going[:], rows, spending)
 
+        # The answers to the rows that go on; `wanted` is what is done with those to all rows.
         def answers_of(plan: KernelPlan&, experts: CaseExperts&, expert: i64, table: CaseRows&, wanted: view[CaseDemand], rows: CaseRows&, going: view[i64], spending: mutable CaseSpending&) -> darray[ValueNumber?] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            return (answers_wanted(plan, experts, expert, table, wanted, rows, going, spending) can Global{Read,Write}) if wanted.len == 0
+            demands: darray[CaseDemand] = [wanted[row] for row in going]
+            answers_wanted(plan, experts, expert, table, demands[:], rows, going, spending) can Global{Read,Write}
+
+        def answers_wanted(plan: KernelPlan&, experts: CaseExperts&, expert: i64, table: CaseRows&, wanted: view[CaseDemand], rows: CaseRows&, going: view[i64], spending: mutable CaseSpending&) -> darray[ValueNumber?] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             if experts.passes[expert]:
                 [value for value in table.values]
             elif plan.table.inside[expert] >= 0:
@@ -210,8 +236,8 @@ module PlanCases:
         def together(plan: KernelPlan&, experts: CaseExperts&, types: darray[i64], cases: CaseTable, wanted: CaseDemand, allowed: Allowance) -> darray[Kernels::HostedAnswer?] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             spending: mutable CaseSpending = unspent(cases.count.usize(), allowed)
             messages: darray[ValueNumber] = |spending|
-                rows: CaseRows = CaseRows{values: cases.values.clone(), types: types, owners: [case for case in 0..<cases.count], cases: [case for case in 0..<cases.count]}
-                demands: darray[CaseDemand] = [wanted for _ in 0..<cases.count if experts.unread != null]
+                rows: CaseRows = CaseRows{values: cases.values.clone(), types: types, owners: [case for case in 0..<cases.count], cases: [case for case in 0..<cases.count if experts.followed]}
+                demands: darray[CaseDemand] = [wanted for _ in 0..<cases.count] if experts.unread != null else []
                 worked_out(plan, experts, plan.root, &rows, demands[:], &spending) can Global{Read,Write}
             for case, answer in messages.enumerate() |answers: darray[Kernels::HostedAnswer?] = []| -> answers:
                 answers.push(Kernels::HostedAnswer{message: answer, calls: spending.calls[case], cost: spending.funds[case]} if not spending.stopped[case] else null)

@@ -6,20 +6,25 @@ include "../planner/rows.elisa.inc"
 
 module FollowedCases:
     public:
-        # The answer to each row, or null where there is none. `cases` says which case each row belongs to, and `wanted` what is
-        # done with its answer, or nothing where all of it is wanted.
+        # The answer to each row, or null where there is none. If the run is followed, `cases` says which case each row belongs to,
+        # and `wanted` what is done with its answer, or nothing where all of it is wanted.
         def asked(expert: ExpertNumber, table: CaseTable, cases: view[i64], wanted: view[CaseDemand], followed: bool) -> darray[ValueNumber?] can[CaseHost, CaseFollowing, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            return answers_to(expert, table, cases) if not followed or table.count == 0
+            return answers_to(expert, table) if not followed or table.count == 0
             answers: darray[ValueNumber?] = answers_once(expert, table, cases) can Global{Read,Write}
             heard(expert, table, cases, wanted, answers[:])
             answers
 
     private:
-        def answers_to(expert: ExpertNumber, table: CaseTable, cases: view[i64]) -> darray[ValueNumber?] can[CaseHost, Memory.Allocate, Abort.Panic]:
+        def answers_to(expert: ExpertNumber, table: CaseTable) -> darray[ValueNumber?] can[CaseHost, Memory.Allocate, Abort.Panic]:
             answers: mutable darray[Asked] = [Asked.Failed for _ in 0..<table.count]
             if answers.count > 0:
-                CaseHost.invoke_all(expert, table, cases, answers[:])
+                CaseHost.invoke_all(expert, table, answers[:])
             [message(answer) for answer in answers]
+
+        # The same for a host that follows, which hears first which cases it is about.
+        def asked_for(expert: ExpertNumber, table: CaseTable, cases: view[i64]) -> darray[ValueNumber?] can[CaseHost, CaseFollowing, Memory.Allocate, Abort.Panic]:
+            CaseFollowing.asking(expert, cases)
+            answers_to(expert, table)
 
         def message(answer: Asked) -> ValueNumber?:
             match answer:
@@ -34,7 +39,7 @@ module FollowedCases:
                 distinct: darray[ValueNumber?] = answers_by_key(expert, table, cases, keys[:], firsts[:]) can Global{Read,Write}
                 [distinct[place] for place in places]
             else:
-                answers_to(expert, table, cases)
+                asked_for(expert, table, cases)
 
         # The answer to each key, which stands first in the row of `firsts`.
         def answers_by_key(expert: ExpertNumber, table: CaseTable, cases: view[i64], keys: view[i64], firsts: view[i64]) -> darray[ValueNumber?] can[CaseHost, CaseFollowing, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -54,7 +59,7 @@ module FollowedCases:
             answers: darray[ValueNumber?] =
                 values: darray[ValueNumber] = values_of(table, rows)
                 owners: darray[i64] = [cases[row] for row in rows]
-                answers_to(expert, CaseTable{values: values[:], arity: table.arity, count: rows.len.i64()}, owners[:])
+                asked_for(expert, CaseTable{values: values[:], arity: table.arity, count: rows.len.i64()}, owners[:])
             _ =
                 asked: darray[i64] = [keys[row] for row in rows]
                 CaseFollowing.keep(expert, asked[:], answers[:]) can Global{Read,Write}
