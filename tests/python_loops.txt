@@ -42,7 +42,7 @@
 12 21 src/nca/learning/correspondence.py
 24 142 src/nca/learning/discovery.py
 2 23 src/nca/learning/evaluation.py
-33 83 src/nca/learning/exchange.py
+31 69 src/nca/learning/exchange.py
 8 41 src/nca/learning/features.py
 8 39 src/nca/learning/gaze.py
 2 9 src/nca/learning/indexed_inquiry.py
