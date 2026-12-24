@@ -54,11 +54,12 @@ extend Native:
         def slot_called(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate]:
             confidence <- 0.0
             if context is place:
-                answer: SlotAnswer =
-                    work: mutable SlotWork& = place.cast[mutable SlotWork&] can Unsafe.PointerCast
-                    filling_told(work, slot, storage, starts, stops, output) can[Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]
-                confidence <- answer.confidence
-                return answer.length
+                # The library has the context of `slots_reply` alone, whose work lives until the library has answered. What the
+                # filling's libraries are given is checked as in every run.
+                trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                    answer: SlotAnswer = filling_told(place.cast[mutable SlotWork&], slot, storage, starts, stops, output) can Global{Read,Write}
+                    confidence <- answer.confidence
+                    return answer.length
             -1
 
         # What the library is told of a call: an answer without bytes where the filling abstained, and -1 for its length where

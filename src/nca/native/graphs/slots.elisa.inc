@@ -227,11 +227,11 @@ extend Native:
         def slot_call(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate]:
             confidence <- 0.0
             if context is place:
-                answer: Answer =
-                    state: mutable SlotState& = place.cast[mutable SlotState&] can Unsafe.PointerCast
-                    answer_slot(state, slot, storage, starts, stops, output) can[Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]
-                confidence <- answer.confidence
-                return answer.length
+                # The library has the context that it was called with, whose state lives until the library has answered.
+                trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                    answer: Answer = answer_slot(place.cast[mutable SlotState&], slot, storage, starts, stops, output) can Global{Read,Write}
+                    confidence <- answer.confidence
+                    return answer.length
             -1
 
         def walk_slotted(state: mutable SlotState&, given_count: i64, payload: view[u8], ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
