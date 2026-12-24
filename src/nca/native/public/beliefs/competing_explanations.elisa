@@ -182,8 +182,7 @@ module ExplanationBooks:
 
         def revised(held: mutable WeighedExplanations&, joint: view[f64], whole: f64) -> WeighedObservation error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
             raise ExplanationError.Impossible if whole - whole != 0.0
-            for place, value in joint.enumerate() |held|:
-                held.logs[place] <- value - whole
+            held.logs[0:joint.len] <- [value - whole for value in joint]
             before: i64 = held.best
             held.best <- greatest(held.logs[:])
             held.observed <- held.observed + 1

@@ -53,8 +53,7 @@ module WorkingChannel:
 
         def put(bytes: mutable view[u8], value: u64) -> void can[Abort.Panic]:
             requires bytes.len == 8
-            for index in 0..<8 |bytes|:
-                bytes[index] <- (value >> ((7 - index) * 8).u64()).u8()
+            bytes[0:8] <- [(value >> ((7 - index) * 8).u64()).u8() for index in 0..<8]
 
 # A separate, caller-owned scratchpad slot. The owner serializes commits
 # and supplies current versions independently of the pending computation.
@@ -85,8 +84,8 @@ extend WorkingChannel:
             put(slot[16:24], current.observations)
             put(slot[24:32], current.model)
             put(slot[32:40], value.len.u64())
-            for index in 0..<(slot.len - NoteHeader) |slot|:
-                slot[NoteHeader + index] <- value[index] if index < value.len else 0
+            slot[NoteHeader:slot.len] <-
+                [value[index] if index < value.len else 0 for index in 0..<slot.len - NoteHeader]
             put(slot[0:8], revision)
             Ticket{basis: current, revision: revision}
 
