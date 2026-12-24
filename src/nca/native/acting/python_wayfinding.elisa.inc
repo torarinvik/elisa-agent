@@ -106,7 +106,7 @@ module Wayfinding:
 
         # The step for a state, from the way kept or from a new search.
         def proposed(followed: mutable FollowedWay&, asked: py::Object, state: py::Object, most_calls: i64, most_states: i64, step: py::Object) -> i64 error[WayError] can[Memory.Allocate, Abort.Panic]:
-            _ =
+            _ = |followed|
                 found: i64 = try matched(followed, asked, state, step)
                 return found if found != Nowhere
             caller: WayObjects = try objects(asked)

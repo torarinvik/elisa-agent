@@ -45,7 +45,7 @@ module Together:
 
         # Count one item's use beside the others.
         def used(table: mutable TogetherTable&, item: PartnerCount, items: view[PartnerCount], limits: FetchingAhead) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
-            row: i64 =
+            row: i64 = |table|
                 known: i64 = PageLedgers::held_row(&table.ledger, item.channel, item.address)
                 known if known >= 0 else PageLedgers::hold(&table.ledger, item.channel, item.address, 0)
             PageLedgers::read(&table.ledger, row, 0)

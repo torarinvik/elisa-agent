@@ -71,7 +71,7 @@ extend KernelLibrary:
 
         # The same, where the host may have `results` of the experts that were identified.
         def attempted_in_storing(state: KernelState&, record: mutable RunRecord&, plan: Kernels::PlanNumber, given: view[i64], allowed: Allowance, granted: Kernels::Granted, results: bool) -> (attempt: Kernels::Attempt, number: i64) can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            attempt, number =
+            attempt, number = |record|
                 catch (worked_in(state, record, plan, given, allowed, granted, results) can Global{Read,Write}):
                     ended: ended
                     error reason: (Kernels::Attempt.Stopped(reason, 0, 0.0), -1)

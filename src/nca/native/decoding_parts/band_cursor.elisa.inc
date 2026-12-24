@@ -52,7 +52,7 @@ module BandCursors:
             null
 
         def answered(state: mutable CertifiedCursor&, k: i64, score: BandScore) -> BandAnswer? error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            risk, best =
+            risk, best = |state|
                 log_x: f64 = get (try certified(state, k, score, true)) else return null
                 best: BestInBand = try FormatCursors::best(&state.cursor, k)
                 log_upper: f64 = get state.certificate.log_upper else raise DecodingError.Uncertified

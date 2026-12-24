@@ -88,7 +88,7 @@ module Judgements:
 module Apprentices:
     private:
         def tallied(tally: mutable TransitionTally&, state: i64, symbol: i64, action: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
-            place: i64 =
+            place: i64 = |tally|
                 words: i64[3] = [state, symbol, action]
                 WordTables::intern(&tally.places, words[:])
             if place == tally.good.count.i64():

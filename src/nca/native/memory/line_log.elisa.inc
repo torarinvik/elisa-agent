@@ -47,7 +47,7 @@ module LineLogs:
 
         # The whole lines behind those read so far, which then count as read.
         def unread(log: mutable LineLog&, stream: mutable void&) -> darray[u8] error[LogError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
-            bytes: mutable darray[u8] =
+            bytes: mutable darray[u8] = |stream|
                 end: u64 = try length(stream)
                 raise LogError.File if end < log.size
                 [0 for _ in 0..<(end - log.size).usize()]

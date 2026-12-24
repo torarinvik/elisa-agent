@@ -311,7 +311,7 @@ extend Native:
         def port_answer(arguments: darray[darray[u8]]&, room: usize, accepts_empty: bool) -> darray[u8]? can[Memory.Allocate, Abort.Panic, ExpertPorts]:
             return null if room == 0
             output: mutable darray[u8] = [0.u8() for _ in 0..<room]
-            written: i64 =
+            written: i64 = |output|
                 storage = joined(arguments)
                 edges = port_edges(arguments)
                 confidence: mutable f64 = 0.0

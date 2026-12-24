@@ -122,7 +122,7 @@ module ExplanationBooks:
         # Let a newcomer in behind the others with a share of the open explanation's weight. The lightest makes room.
         def proposed(held: mutable WeighedExplanations&, share: f64) -> EnteredExplanation error[ExplanationError] can[Memory.Allocate, Abort.Panic]:
             raise ExplanationError.Setting if not (share > 0.0 and share < 1.0)
-            dropped_number: i64? =
+            dropped_number: i64? = |held|
                 full: bool = held.logs.count.i64() > (get held.room else held.logs.count.i64())
                 (try dropped(held, lightest(held))) if full else null
             held.logs.push(held.logs[Open] + log(share))

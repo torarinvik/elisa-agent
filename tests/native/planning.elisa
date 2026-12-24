@@ -164,7 +164,7 @@ def weighed(planner: mutable RoutePlanner&, goal: Goal, unsure: f64) -> darray[P
 def judged_slots() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
     planner: mutable RoutePlanner = RoutePlans::created(10000, 100)
     goal: Goal = try slotted(&planner) else return 170
-    _ =
+    _ = |planner|
         # The cheap rule twice, and the cheap one first with the dear one where that is unsure.
         found: darray[PricedPlan] = try weighed(&planner, goal, 0.25) else return 171
         return 172 if found.count != 2 or found[0].cost != 1.25 or found[0].risk != 0.5

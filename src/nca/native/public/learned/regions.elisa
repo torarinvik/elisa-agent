@@ -133,7 +133,7 @@ module LearnedRegions:
 
         handler static GivenSignals(given: Signalled, heard: mutable HeardSignals&) for RoutingCaller:
             def signal(row: i64, fails: mutable bool&) -> i64 can[RegionLearner]:
-                wrong: bool =
+                wrong: bool = |heard|
                     catch RegionLearner.right(given.incumbent, row):
                         right: not right
                         error reason:

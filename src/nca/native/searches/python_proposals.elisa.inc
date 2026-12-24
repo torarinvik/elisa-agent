@@ -472,7 +472,7 @@ module PythonProposals:
     private:
         # Searches for a route, and gives the caller its plan.
         def searched(library: ProposalLibrary&, search: PythonSearch&, request: view[u8], limits: ProposalLimits, values: mutable ValueTable&, kinds: view[py::Object], counts: mutable view[i64], found: py::Object) -> void error[ProposalError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            examples, key, required =
+            examples, key, required = |values|
                 catch PythonProposing::described_target((try target_of(search)), values, kinds):
                     described: described
                     error _: raise ProposalError.Stopped

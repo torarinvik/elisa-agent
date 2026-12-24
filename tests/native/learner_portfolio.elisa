@@ -122,7 +122,7 @@ def taken_so(student: mutable Student&, standings: LearnerStandings&, rank: usiz
 def ranks_and_takes() -> i32 can[Memory.Allocate, Abort.Panic]:
     student: mutable Student = Students::new(20, 100)
     standings: mutable LearnerStandings = LearnerPortfolios::unranked()
-    ranked: bool =
+    ranked: bool = |student, standings|
         catch Ranking::ranked(&student, &standings, 20):
             _: ranked_so(&standings)
             error _: false

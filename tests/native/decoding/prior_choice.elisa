@@ -38,7 +38,7 @@ def goes_on(first: mutable KeptSelection&, bytes: view[u8]) -> i32 error[Decodin
     second: mutable KeptSelection = try PriorSelection::resumed(bytes, 2) else return 12
     return 13 if PriorSelection::saved(&second)[:].sview() != bytes.sview()
     return 14 if (try PriorSelection::chosen(&second)).index != 1
-    _ = |second|
+    _ = |second, first|
         try observe_both(first, &second)
     return 15 if (try PriorSelection::chosen(&second)).index != 0 or (try PriorSelection::chosen(first)).count != 6
     16 if PriorSelection::saved(first)[:].sview() != PriorSelection::saved(&second)[:].sview() else 0
