@@ -1,0 +1,189 @@
+"""
+Causal models of finitely many values: what goes with what, what doing something would lead to, and what would have been in a
+case already seen had something been otherwise (THEORY §91.1).
+
+Variables have numbers from nought in the order they were added, and each variable's values have numbers from nought too. A
+variable is made from its parents, which stand before it, and from a noise of its own, independent of all others.
+
+    model: mutable CausalModel = CausalModels::empty()
+    model <- try CausalModels::with_variable(model, CausalVariable{values: 2, parents: [], noise: [0.8, 0.2]}, [0, 1])
+    can CausalMechanism with Following():
+        model <- try CausalModels::with_mechanism(model, CausalVariable{values: 2, parents: [0], noise: [0.9, 0.1]})
+    chances: darray[f64] = try CausalModels::watched(&model, 0, [VariableValue{variable: 1, value: 1}])
+
+An answer has a chance for each value of the variable asked about. It goes through every choice of the noises, `most_cases` at
+most. What would have been is a claim about the mechanisms, which no experiment on many cases settles.
+
+`CausalModel` is a value, and `CausalModelImages` keeps it as bytes.
+"""
+include "./causal_errors.elisa"
+include "../internal/keeping.elisa"
+include "../internal/causes.elisa"
+
+struct VariableValue:
+    variable: i64
+    value: i64
+
+# A variable that a model is to have.
+struct CausalVariable:
+    # How many values it has.
+    values: i64
+    parents: darray[i64]
+    # The chance of each value of its noise, all above nought and one together.
+    noise: darray[f64]
+
+struct CausalModel:
+    # How many values each variable has.
+    domains: mutable darray[i64]
+    # The parents of all variables end to end, and where those of each end.
+    parents: mutable darray[i64]
+    parent_ends: mutable darray[i64]
+    # The chances of all noises end to end, and where those of each variable end.
+    noise: mutable darray[f64]
+    noise_ends: mutable darray[i64]
+    # What each variable is made to be, for every choice of its parents' values and, changing fastest, of its noise.
+    made: mutable darray[i64]
+
+effect CausalMechanism:
+    # The value of the variable that is being added, where its parents have these values and its noise is this one.
+    def made(parents: view[i64], noise: i64) -> i64
+
+module CausalModels:
+    private:
+        const MostCases: i64 = 9223372036854775807
+        # The most choices of parents' values and noise that a mechanism is asked about.
+        const MostMade: i64 = 1073741824
+
+        def parents_of[@storage](model: CausalModel& @storage, variable: usize) -> view[i64] @storage can[Abort.Panic]:
+            first: i64 = 0 if variable == 0 else model.parent_ends[variable - 1]
+            model.parents[first:model.parent_ends[variable]]
+
+        def repeats(numbers: view[i64]) -> bool can[Abort.Panic]:
+            any place in 0..<numbers.len where (any earlier in numbers[0:place] where earlier == numbers[place])
+
+        # A question that goes on with a value for each variable, or -1 where nothing is said of it.
+        def with_row(question: mutable darray[i64], model: CausalModel&, values: darray[VariableValue]) -> darray[i64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            _ = |question|
+                row: darray[i64] = try row_of(model, values)
+                question.extend(row[:])
+            question
+
+        def row_of(model: CausalModel&, values: darray[VariableValue]) -> darray[i64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            for one in values |row: mutable darray[i64] = [-1 for _ in model.domains]| -> row:
+                raise CausalError.InvalidGraph if one.variable < 0 or one.variable >= row.count.i64()
+                raise CausalError.InvalidGraph if one.value < 0 or one.value >= model.domains[one.variable] or row[one.variable] >= 0
+                row[one.variable] <- one.value
+
+        # The chances of a variable's values where `settings` are made so, in the cases that show `seen` while `present` holds.
+        def asked(model: CausalModel&, variable: i64, present: darray[VariableValue], seen: darray[VariableValue], settings: darray[VariableValue], most_cases: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            chances: darray[f64] =
+                question: darray[i64] = try with_row(try with_row(try with_row([variable], model, present), model, seen), model, settings)
+                try Causal::infer(model.domains[:], model.parent_ends[:], model.parents[:], model.noise_ends[:], model.noise[:], model.made[:], question[:], most_cases)
+            [chance if chance > 0.0 else 0.0 for chance in chances]
+
+    public:
+        def empty() -> CausalModel can[Memory.Allocate]:
+            CausalModel{domains: [], parents: [], parent_ends: [], noise: [], noise_ends: [], made: []}
+
+        # Adds a variable. `made` has its value for every choice of its parents' values, of which the last parent's change
+        # fastest, and within each choice for every value of its noise.
+        def with_variable(model: mutable CausalModel, variable: CausalVariable, made: darray[i64]) -> CausalModel error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            model.domains.push(variable.values)
+            model.parents.extend(variable.parents[:])
+            model.parent_ends.push(model.parents.count.i64())
+            model.noise.extend(variable.noise[:])
+            model.noise_ends.push(model.noise.count.i64())
+            model.made.extend(made[:])
+            _ = try cases(&model)
+            model
+
+        # The same for a variable whose values the program makes, by its handler for `CausalMechanism`.
+        def with_mechanism(model: CausalModel, variable: CausalVariable) -> CausalModel error[CausalError] can[CausalMechanism, Memory.Allocate, Abort.Panic]:
+            made: darray[i64] =
+                choices: i64 = try choices_of(&model, &variable)
+                for choice in 0..<choices |made: mutable darray[i64] = []| -> made:
+                    chosen: darray[i64] = chosen_values(&model, variable.parents[:], choice)
+                    for number in 0..<variable.noise.count.i64() |made|:
+                        made.push(CausalMechanism.made(chosen[:], number))
+            try with_variable(model, variable, made)
+
+        # How many choices of the noises there are, all of which a question goes through. A model whose tables do not fit is
+        # refused.
+        def cases(model: CausalModel&) -> i64 error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            found: i64 = try Causal::count_cases(model.domains[:], model.parent_ends[:], model.parents[:], model.noise_ends[:], model.noise[:], model.made[:], MostCases)
+            raise CausalError.InvalidGraph if any variable in 0..<model.domains.count where repeats(parents_of(model, variable))
+            found
+
+        # Watching: the chance of each value of a variable in the cases that show `seen`.
+        def watched(model: CausalModel&, variable: i64, seen: darray[VariableValue], most_cases: i64 = MostCases) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            try asked(model, variable, [], seen, [], most_cases)
+
+        # Doing: the same where `settings` are made so, whatever would have made them otherwise, and `seen` shows after that.
+        def done(model: CausalModel&, variable: i64, settings: darray[VariableValue], seen: darray[VariableValue] = [], most_cases: i64 = MostCases) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            try asked(model, variable, settings, seen, settings, most_cases)
+
+        # What would have been: the chance of each value that a variable would have had, in the case that showed `seen`, had
+        # `settings` been made so.
+        def would_have_been(model: CausalModel&, variable: i64, seen: darray[VariableValue], settings: darray[VariableValue], most_cases: i64 = MostCases) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            try asked(model, variable, [], seen, settings, most_cases)
+
+    private:
+        # How many choices of its parents' values a variable has, as many as its mechanism may be asked about.
+        def choices_of(model: CausalModel&, variable: CausalVariable&) -> i64 error[CausalError] can[Abort.Panic]:
+            choices: i64 =
+                for parent in variable.parents |choices: i64 = 1| -> choices:
+                    raise CausalError.InvalidGraph if parent < 0 or parent >= model.domains.count.i64()
+                    raise CausalError.ResourceLimit if choices > MostMade / model.domains[parent]
+                    choices <- choices * model.domains[parent]
+            raise CausalError.ResourceLimit if variable.noise.count.i64() > MostMade / choices
+            choices
+
+        # The parents' values in a choice of them, of which the last parent's change fastest.
+        def chosen_values(model: CausalModel&, parents: view[i64], choice: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            for place in 0..<parents.len |chosen: mutable darray[i64] = [0 for _ in parents], left: i64 = choice| -> chosen:
+                parent: usize = parents.len - 1 - place
+                chosen[parent] <- left % model.domains[parents[parent]]
+                left <- left / model.domains[parents[parent]]
+
+"""
+Causal models as bytes.
+"""
+module CausalModelImages:
+    public:
+        def saved(model: CausalModel&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            shape: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_number([], Format), model.domains[:]), model.parents[:]), model.parent_ends[:])
+            LearnerBytes::sealed(LearnerBytes::with_numbers(LearnerBytes::with_numbers(KeptNumbers::written(shape, model.noise[:]), model.noise_ends[:]), model.made[:]))
+
+        def opened(image: view[u8]) -> CausalModel error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            read: CausalModel =
+                catch read_from(image):
+                    read: read
+                    error _: raise CausalError.Damaged
+            raise CausalError.Damaged if not fits(&read)
+            read
+
+    private:
+        # "CAUSALM" with the format's number.
+        const Format: i64 = 0x014D4C4153554143
+
+        # The tables of a model without variables are empty. All others say by themselves whether they fit.
+        def fits(model: CausalModel&) -> bool can[Memory.Allocate, Abort.Panic]:
+            return model.parents.count + model.parent_ends.count + model.noise.count + model.noise_ends.count + model.made.count == 0 if model.domains.count == 0
+            catch CausalModels::cases(model):
+                _: true
+                error _: false
+
+        def read_from(image: view[u8]) -> CausalModel error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            read, stop =
+                place: mutable usize = 0
+                raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(LearnerBytes::body(image), &place)) != Format
+                domains: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                parents: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                parent_ends: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                noise: darray[f64] = try KeptNumbers::at(LearnerBytes::body(image), &place)
+                noise_ends: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                made: darray[i64] = try LearnerBytes::numbers_at(LearnerBytes::body(image), &place)
+                (CausalModel{domains: domains, parents: parents, parent_ends: parent_ends, noise: noise, noise_ends: noise_ends, made: made}, place)
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len
+            read

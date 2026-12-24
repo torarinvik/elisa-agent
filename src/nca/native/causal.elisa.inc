@@ -111,6 +111,11 @@ module Causal:
                 scaled[index] <- weight / total if weight >= 0.0
 
     public:
+        # How many choices of the noises there are, once all tables fit each other.
+        def count_cases(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], max_cases: i64) -> i64 error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            enumeration: Enumeration = try tables(domains, parent_ends, parents, noise_ends, noise, responses, max_cases)
+            enumeration.cases
+
         # Each query is target, factual settings, evidence, hypothetical
         # settings. A negative-one slot means no observation or setting.
         def infer(domains: view[i64], parent_ends: view[i64], parents: view[i64], noise_ends: view[i64], noise: view[f64], responses: view[i64], requests: view[i64], max_cases: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:

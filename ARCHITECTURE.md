@@ -844,7 +844,8 @@ are internal: they move and change without notice, and no package includes them.
   `Kernel` answer from what they hold and writes the answer to one.
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
-  support, `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
+  support, `causal_models.elisa`, what watching shows, doing leads to and would have been in a causal model,
+  `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
   `causal_errors.elisa`), `competing_explanations.elisa`, explanations weighed by the evidence,
   `foretelling.elisa`, models that foretell outcomes before acting and are believed by how well they did, and
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came.
