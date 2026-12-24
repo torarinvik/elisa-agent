@@ -1,5 +1,5 @@
 """Stores of package objects for a Python caller, who names objects by reference and holds a store by a handle."""
-include "../public/package_folders.elisa"
+include "../public/packages/package_folders.elisa"
 
 # A store and the memory that it lives in.
 struct ObjectStore:
@@ -114,6 +114,7 @@ module ObjectStores:
                 PackageFolderError.Changed: PackageError.Changed
                 PackageFolderError.Listing: PackageError.Listing
                 PackageFolderError.Missing: PackageError.Missing
+                PackageFolderError.Library: PackageError.Library
 
         def number_of(store: ObjectStore&, reference: view[u8]) -> usize error[PackageError] can[Abort.Panic]:
             get PackageStores::find(&store.kept, reference.sview()) else raise PackageError.Missing

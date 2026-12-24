@@ -1,0 +1,186 @@
+"""
+Packages that a `Kernel` answers goals with, for programs written in Elisa (THEORY §28.3, §29.3).
+
+    folder: OpenedFolder = try WrittenPackages::opened(path)
+    roots: usize[1] = [WrittenPackages::package(&folder, 0).object]
+    _ = try InstalledPackages::install(&kernel, path, &folder.store, roots[:], PackageTerms{})
+
+An expert is run by the library that it names as its weights, and a constructor lets values of its type count as values of the
+types that it refines. A composite without exports brings what its members bring. One with exports brings one expert for each,
+named after the composite and the export's place, which runs a plan of the members; the members stand in a scope of their own,
+where no other plan finds them.
+
+Plans of a scope prefer what stands earlier: the objects come in the order in which they are given, and members in the order
+in which a composite names them. What an expert depends on is not brought along: its library calls that by itself.
+"""
+include "./package_folders.elisa"
+include "./package_scopes.elisa"
+include "../kernel.elisa"
+
+struct PackageTerms:
+    # What the plan of an export may spend each time that it is asked.
+    allowed: Allowance = Allowance{calls: 10000}
+    # How many elements every sequence has where an export says what it costs.
+    length: f64 = 1.0
+
+error PackageInstallError:
+    # A claim cannot be installed.
+    Claim
+    # The composite requires something of its surroundings, or an export has slots, which a kernel cannot serve yet.
+    Slots(object: usize)
+    # The expert has no library in the folder, or not the one that its object describes.
+    Library(object: usize, reason: PackageFolderError)
+    # The members of the composite do not lead to what its export at this place promises.
+    Unreachable(object: usize, place: usize)
+    # The kernel refused an expert, a refinement or an export, such as one whose name the scope has.
+    Refused(object: usize, reason: KernelError)
+
+module InstalledPackages:
+    public:
+        # Adds what some objects of a folder's store offer to a kernel's scope, each part once, and gives the kernel's numbers
+        # of these parts. Every library is found and checked first. Where the kernel then refuses a part, what came before it
+        # stays.
+        def install(kernel: mutable Kernel&, folder: view[u8], store: PackageStore&, roots: view[usize], terms: PackageTerms, scope: Kernels::ScopeNumber = Kernels::shared()) -> darray[ExpertNumber] error[PackageInstallError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            requires all root in roots where root < PackageStores::count(store)
+            progress: mutable InstallProgress = |kernel|
+                scopes: InstallScopes = try PackageScopes::of(store, roots) else raise PackageInstallError.Claim
+                progress: mutable InstallProgress = try progress_begun(folder, store, &scopes, offers(&scopes, roots))
+                for object in scopes.objects |kernel, progress| -> progress:
+                    if exports_wanted(&progress, object):
+                        try (composite_planned(kernel, &progress, object, terms) can Global{Read,Write})
+            for part in progress.offered.clone() |kernel, progress, experts: mutable darray[ExpertNumber] = []| -> experts:
+                experts.push(try (placed(kernel, &progress, part, terms, scope) can Global{Read,Write}))
+
+    private:
+        # A part with all that the kernel needs to take it.
+        enum ReadyPart:
+            # Nothing that is installed needs it.
+            Unused
+            Library(object: usize, path: darray[u8])
+            Refinement(object: usize, texts: RefinementTexts)
+            Export(object: usize, contract: ExportTexts)
+
+        struct ExportTexts:
+            name: darray[u8]
+            version: darray[u8]
+            inputs: darray[darray[u8]]
+            output: darray[u8]
+
+        # The parts of the scopes, and what became of each so far.
+        struct InstallProgress:
+            # What the roots offer, in order.
+            offered: darray[usize]
+            parts: darray[ReadyPart]
+            experts: mutable darray[ExpertNumber?]
+            plans: mutable darray[Kernels::PlanNumber?]
+
+        # What the roots offer together, each part once, at its first place.
+        def offers(scopes: InstallScopes&, roots: view[usize]) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            for root in roots |numbers: mutable darray[usize] = []| -> numbers:
+                place: usize = get PackageScopes::scope(scopes, root) else panic("every root was reached")
+                for part in scopes.objects[place].offered |numbers|:
+                    numbers.push(part) if not (any known in numbers where known == part)
+
+        # Which parts the offered ones need. What an object is made of stands before it, so one pass from the end finds all.
+        def needed(scopes: InstallScopes&, offered: view[usize]) -> darray[bool] can[Abort.Panic, Memory.Allocate]:
+            marks: mutable darray[bool] = [any part in offered where part == place for place in 0..<scopes.parts.count]
+            for turn in 0..<scopes.objects.count |marks| -> marks:
+                object: ObjectScope = scopes.objects[scopes.objects.count - 1 - turn]
+                if any part in object.offered where marks[part]:
+                    for part in object.inner |marks|:
+                        marks[part] <- marks[part] or is_export(scopes, object)
+
+        # Whether an object offers exports of its own.
+        def is_export(scopes: InstallScopes&, object: ObjectScope) -> bool can[Abort.Panic]:
+            return false if object.offered.count == 0
+            match scopes.parts[object.offered[0]]:
+                ScopePart.Export(number, _): number == object.object
+                _: false
+
+        def progress_begun(folder: view[u8], store: PackageStore&, scopes: InstallScopes&, offered: darray[usize]) -> InstallProgress error[PackageInstallError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}]:
+            marks: darray[bool] = needed(scopes, offered[:])
+            InstallProgress{
+                offered: offered,
+                parts: [(try ready(folder, store, part)) if marks[place] else ReadyPart.Unused for place, part in scopes.parts.enumerate()],
+                experts: [null for _ in scopes.parts], plans: [null for _ in scopes.parts]
+            }
+
+        def ready(folder: view[u8], store: PackageStore&, part: ScopePart) -> ReadyPart error[PackageInstallError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}]:
+            match part:
+                ScopePart.Expert(object):
+                    reference: darray[u8] = PackageStores::reference(store, object)
+                    catch WrittenPackages::library(folder, reference[:].sview()):
+                        path: ReadyPart.Library(object, path)
+                        error reason: raise PackageInstallError.Library(object, reason)
+                ScopePart.Refinement(object, place): ReadyPart.Refinement(object, PackageScopes::refinement(store, object, place))
+                ScopePart.Export(object, place): ReadyPart.Export(object, try export_texts(store, object, place))
+
+        def export_texts(store: PackageStore&, object: usize, place: usize) -> ExportTexts error[PackageInstallError] can[Abort.Panic, Memory.Allocate]:
+            match PackageStores::object(store, object):
+                PackageObject.Composite(composite):
+                    contract: ManifestContract = (get composite.exports else panic("an export stands among the exports"))[place].signature
+                    raise PackageInstallError.Slots(object) if composite.requires.count + contract.slots.count > 0
+                    ExportTexts{name: PackageScopes::export_name(composite.name, place), version: composite.version[:].clone(), inputs: [input[:].clone() for input in contract.inputs], output: contract.output[:].clone()}
+                _: panic("only a composite has exports")
+
+        # Whether something that is installed needs an export of this object.
+        def exports_wanted(progress: InstallProgress&, object: ObjectScope) -> bool can[Abort.Panic]:
+            any part in object.offered where is_own_export(progress.parts[part], object.object)
+
+        def is_own_export(part: ReadyPart, object: usize) -> bool:
+            match part:
+                ReadyPart.Export(number, _): number == object
+                _: false
+
+        # Gives what a composite's members offer a scope of their own, and finds the plan of each export that is needed there.
+        def composite_planned(kernel: mutable Kernel&, progress: mutable InstallProgress&, object: ObjectScope, terms: PackageTerms) -> void error[PackageInstallError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            inner: Kernels::ScopeNumber = Kernels::scope(kernel)
+            for part in object.inner |kernel, progress|:
+                _ = try (placed(kernel, progress, part, terms, inner) can Global{Read,Write})
+            for place, part in object.offered.enumerate() |kernel, progress|:
+                if progress.parts[part] is ReadyPart.Export(_, contract):
+                    progress.plans[part] <- try (export_planned(kernel, object.object, place, contract, inner) can Global{Read,Write})
+
+        def export_planned(kernel: mutable Kernel&, object: usize, place: usize, contract: ExportTexts, inner: Kernels::ScopeNumber) -> Kernels::PlanNumber error[PackageInstallError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            inputs: darray[sview] = [input[:].sview() for input in contract.inputs]
+            nothing: i64[1] = [0]
+            goal: Kernels::Goal = Kernels::Goal{inputs: inputs[:], output: contract.output[:].sview(), required: nothing[0:0]}
+            catch (Kernels::plan(kernel, goal, inner) can Global{Read,Write}):
+                found: get found else raise PackageInstallError.Unreachable(object, place)
+                error reason: raise PackageInstallError.Refused(object, reason)
+
+        # Has a scope plan with a part, which joins the kernel where it is needed first.
+        def placed(kernel: mutable Kernel&, progress: mutable InstallProgress&, part: usize, terms: PackageTerms, scope: Kernels::ScopeNumber) -> ExpertNumber error[PackageInstallError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            object: usize = object_of(progress.parts[part])
+            if progress.experts[part] is known:
+                catch (Kernels::enter(kernel, scope, known) can Global{Read,Write}):
+                    _: known
+                    error reason: raise PackageInstallError.Refused(object, reason)
+            else:
+                catch (added(kernel, progress.parts[part], progress.plans[part], terms, scope) can Global{Read,Write}):
+                    expert:
+                        progress.experts[part] <- expert
+                        expert
+                    error reason: raise PackageInstallError.Refused(object, reason)
+
+        def object_of(part: ReadyPart) -> usize can[Abort.Panic]:
+            match part:
+                ReadyPart.Library(object, _): object
+                ReadyPart.Refinement(object, _): object
+                ReadyPart.Export(object, _): object
+                ReadyPart.Unused: panic("a part that is needed was made ready")
+
+        def added(kernel: mutable Kernel&, part: ReadyPart, plan: Kernels::PlanNumber?, terms: PackageTerms, scope: Kernels::ScopeNumber) -> ExpertNumber error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            match part:
+                ReadyPart.Library(_, path): try (Kernels::install_library(kernel, (&path[0]).cast[cstr], scope) can Global{Read,Write})
+                ReadyPart.Refinement(_, texts):
+                    refinement: Kernels::Refinement = Kernels::Refinement{identity: texts.name[:].sview(), version: texts.version[:].sview(), input: texts.input[:].sview(), output: texts.output[:].sview()}
+                    try (Kernels::install_refinement(kernel, refinement, scope) can Global{Read,Write})
+                ReadyPart.Export(_, contract):
+                    expert: Kernels::PlanExpert = Kernels::PlanExpert{
+                        identity: contract.name[:].sview(), version: contract.version[:].sview(), inputs: [input[:].sview() for input in contract.inputs],
+                        output: contract.output[:].sview(), allowed: terms.allowed, length: terms.length
+                    }
+                    found: Kernels::PlanNumber = get plan else panic("an export is planned before it is needed")
+                    try (Kernels::install_plan(kernel, found, expert, scope) can Global{Read,Write})
+                ReadyPart.Unused: panic("a part that is needed was made ready")

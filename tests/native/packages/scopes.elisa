@@ -5,7 +5,7 @@ What installing the objects of a folder takes, as a program outside the core fin
 
 It exits with the number of the first check that fails.
 """
-include "package_scopes.elisa"
+include "packages/package_scopes.elisa"
 
 extern puts(text: cstr) -> i32 can[Blocking.IO]
 
