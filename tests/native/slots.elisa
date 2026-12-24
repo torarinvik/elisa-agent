@@ -4,27 +4,27 @@ include "expert_abi.elisa"
 # applies its first slot twice, otherwise its second slot once. Its confidence is the
 # product of the answers it used; it abstains when a slot gives no answer.
 
-def twice(storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], slots: SlotCalls&) -> SlotAnswer error[SlotError] can[Abort.Panic, Memory.Allocate, Global{Read,Write}]:
+def twice(storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], slots: SlotCalls&) -> SlotAnswer error[SlotError] can[Abort.Panic, Memory.Allocate, Global{Read,Write}, SharedLibrary.Load]:
     requires slots.slots == 2 and starts.len == stops.len
     middle: mutable darray[u8] = [0 for _ in 0..<output.len]
-    first: SlotAnswer = try (Slots::call(slots, 0, storage, starts, stops, middle[0:middle.count]) can Global{Read,Write})
+    first: SlotAnswer = try (Slots::call(slots, 0, storage, starts, stops, middle[0:middle.count]) can[Global{Read,Write}, SharedLibrary.Load])
     second: SlotAnswer =
         beginning: darray[i64] = [0]
         ending: darray[i64] = [first.length]
-        try (Slots::call(slots, 0, middle[0:first.length.usize()], beginning[0:1], ending[0:1], output) can Global{Read,Write})
+        try (Slots::call(slots, 0, middle[0:first.length.usize()], beginning[0:1], ending[0:1], output) can[Global{Read,Write}, SharedLibrary.Load])
     SlotAnswer{length: second.length, confidence: first.confidence * second.confidence}
 
-def answered(storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], slots: SlotCalls&) -> SlotAnswer error[SlotError] can[Abort.Panic, Memory.Allocate, Global{Read,Write}]:
+def answered(storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], slots: SlotCalls&) -> SlotAnswer error[SlotError] can[Abort.Panic, Memory.Allocate, Global{Read,Write}, SharedLibrary.Load]:
     requires slots.slots == 2 and starts.len == stops.len
     if storage[starts[0]] % 2 == 0:
-        return try (twice(storage, starts, stops, output, slots) can Global{Read,Write})
-    try (Slots::call(slots, 1, storage, starts, stops, output) can Global{Read,Write})
+        return try (twice(storage, starts, stops, output, slots) can[Global{Read,Write}, SharedLibrary.Load])
+    try (Slots::call(slots, 1, storage, starts, stops, output) can[Global{Read,Write}, SharedLibrary.Load])
 
-def choose(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&, slots: SlotCalls&) -> i64 can[Abort.Panic, Memory.Allocate, Global{Read,Write}]:
+def choose(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&, slots: SlotCalls&) -> i64 can[Abort.Panic, Memory.Allocate, Global{Read,Write}, SharedLibrary.Load]:
     confidence <- 0.0
     return -1 if starts.len != 1 or stops.len != 1 or slots.slots != 2
     return -1 if starts[0] < 0 or stops[0] <= starts[0] or stops[0] > storage.len.i64()
-    reply: SlotAnswer = catch (answered(storage, starts, stops, output, slots) can Global{Read,Write}):
+    reply: SlotAnswer = catch (answered(storage, starts, stops, output, slots) can[Global{Read,Write}, SharedLibrary.Load]):
         answer:
             answer
         SlotError.Abstained:
