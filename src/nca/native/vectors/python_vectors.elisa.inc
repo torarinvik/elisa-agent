@@ -76,15 +76,15 @@ module PythonVectors:
             try read(float, untyped, copy, values)
 
         # The numbers of equal labels in the order in which they come.
-        def numbered(given: py::Object) -> LabelledCases error[NumberingError] can[Memory.Allocate]:
+        def numbered(given: py::Object) -> LabelledVectors error[NumberingError] can[Memory.Allocate]:
             numbers: py::Object = get PyDict_New() else raise NumberingError.Raised
             defer block:
                 Py_DecRef(numbers)
             labels: darray[i64] = [(try PythonValues::value_number((try PythonValues::item(given, at)), numbers, PyDict_Size(numbers).i64())) for at in 0..<PyTuple_Size(given)]
-            LabelledCases{labels: labels, classes: PyDict_Size(numbers).i64()}
+            LabelledVectors{labels: labels, classes: PyDict_Size(numbers).i64()}
 
         # The same for one who is told of vectors alone. Python has the error of what stopped.
-        def cases(labels: py::Object) -> LabelledCases error[VectorError] can[Memory.Allocate, Abort.Panic]:
+        def cases(labels: py::Object) -> LabelledVectors error[VectorError] can[Memory.Allocate, Abort.Panic]:
             catch numbered(labels):
                 cases: cases
                 error _: raise VectorError.Stopped

@@ -831,7 +831,8 @@ are internal: they move and change without notice, and no package includes them.
   `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
   `library_acquiring.elisa` has a learner from a shared library fit an expert and tests it on fresh cases.
   `programs.elisa` learns programs from examples: compositions of a kernel's experts, tested on fresh cases, that go to
-  bytes and are installed as experts.
+  bytes and are installed as experts. `models.elisa` does the same for models of one value, made of tables, cuts,
+  directions, prototypes and affine maps; `learning_cases.elisa` has the cases that both learn from.
   A program includes one as `learned/experts.elisa`.
   [`public/live`](src/nca/native/public/live) has an agent stepped by its host (`live_loop.elisa`, with
   `loop_types.elisa`).

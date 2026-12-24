@@ -1,4 +1,4 @@
-"""An Elisa program learns programs from examples over the experts of a kernel, keeps them and uses them (§20.22, §45.6)."""
+"""Elisa programs learn programs and models of values from examples, keep them and use them in a kernel (§20.22, §36, §45.6)."""
 from __future__ import annotations
 
 import os
@@ -60,13 +60,24 @@ def folder(at: Path, experts: list[tuple[dict[str, str], str]]) -> Path:
     return at
 
 
+def finished(name: str, at: Path, level: str, *arguments: Path) -> int:
+    """How a program of this folder ends."""
+    program = at / name
+    subprocess.run([os.environ["ELISA_STAGE1"], *native.compile_flags(), level, "-emit", "obj", "-o", program.with_suffix(".o"),
+                    HERE / f"{name}.elisa"], check=True, timeout=120, env=native.object_environment())
+    subprocess.run(["cc", program.with_suffix(".o"), os.environ["ELISA_RUNTIME_OBJ"], "-lm", "-ldl", "-o", program], check=True, timeout=30)
+    return subprocess.run([program, *arguments], timeout=60).returncode
+
+
 @pytest.mark.parametrize("level", ("-O0", "-O2"))
 def test_programs_are_learned_kept_and_used_without_python(tmp_path: Path, level: str) -> None:
     plain = folder(tmp_path / "plain", [(SUM, ""), (TURN, ""), (BOX, ""), (DOES, "")])
     guided = folder(tmp_path / "guided", [(SUM, ""), ({**TURN, "entries": f'{STEP}, "nca_witness_v1"'}, WITNESS)])
-    program = tmp_path / "learned"
-    subprocess.run([os.environ["ELISA_STAGE1"], *native.compile_flags(), level, "-emit", "obj", "-o", program.with_suffix(".o"),
-                    HERE / "learned.elisa"], check=True, timeout=120, env=native.object_environment())
-    subprocess.run(["cc", program.with_suffix(".o"), os.environ["ELISA_RUNTIME_OBJ"], "-lm", "-ldl", "-o", program], check=True, timeout=30)
-    done = subprocess.run([program, plain, guided], timeout=60)
-    assert done.returncode == 0
+    assert finished("learned", tmp_path, level, plain, guided) == 0
+
+
+@pytest.mark.parametrize("level", ("-O0", "-O2"))
+def test_models_are_learned_kept_and_used_without_python(tmp_path: Path, level: str) -> None:
+    if not os.environ.get("ELISA_STAGE1") or not os.environ.get("ELISA_RUNTIME_OBJ"):
+        pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ to run the native integration tests")
+    assert finished("models", tmp_path, level) == 0

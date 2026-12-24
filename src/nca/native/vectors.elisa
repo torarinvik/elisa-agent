@@ -76,13 +76,13 @@ def map_vector(value: py::Object, weights: view[f64], width: usize, float: py::O
 
 # The differences between the means of the first pairs of categories.
 def fit_directions(measured: MeasuredVectors&, labels: py::Object, pairs: i64, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
-    cases: LabelledCases = try PythonVectors::cases(labels)
+    cases: LabelledVectors = try PythonVectors::cases(labels)
     directions: darray[f64] = try Directions::fitted(measured, &cases, pairs)
     try PythonAnswers::give_vectors(directions[:], measured.width, given)
 
 # The same with a cut each, also among the products of the vectors up to each of `degrees` if there are any.
 def cut_directions(measured: MeasuredVectors&, labels: py::Object, degrees: view[i64], products: usize, pairs: i64, once: bool, placing: i64, caller: py::Object, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
-    cases: LabelledCases = try PythonVectors::cases(labels)
+    cases: LabelledVectors = try PythonVectors::cases(labels)
     rule: DirectionRule = DirectionRule{pairs: pairs, once: once, placing: BoundaryPlacing.Upper if placing == 0 else BoundaryPlacing.Middle if placing == 1 else BoundaryPlacing.Asked, products: products}
     can VectorCaller with AskedVectors(caller):
         can IntervalCaller with AskedIntervals(caller):
@@ -106,13 +106,13 @@ def grow_polynomials(measured: MeasuredVectors&, targets: view[f64], degree: usi
 
 # The prototypes of the categories without those that are alike, `most` with these.
 def fit_prototypes(measured: MeasuredVectors&, labels: py::Object, most: i64, allowance: i64, steps: i64, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
-    cases: LabelledCases = try PythonVectors::cases(labels)
+    cases: LabelledVectors = try PythonVectors::cases(labels)
     prototypes: darray[f64] = try VectorPrototypes::fitted(measured, &cases, most, allowance, steps)
     try PythonAnswers::give_prototypes(prototypes[:], measured.width, given)
 
 # Candidates with more and more prototypes: for each the allowances of the categories and the prototypes.
 def grow_prototypes(measured: MeasuredVectors&, labels: py::Object, of_category: i64, of_all: i64, wrong: i64, steps: i64, by_wrong: bool, trials: i64, given: py::Object) -> void error[VectorError] can[Memory.Allocate, Abort.Panic]:
-    cases: LabelledCases = try PythonVectors::cases(labels)
+    cases: LabelledVectors = try PythonVectors::cases(labels)
     limits: GrowthLimits = GrowthLimits{of_category: of_category, of_all: of_all, wrong: wrong, steps: steps, by_wrong: by_wrong, trials: trials}
     catch PrototypeGrowing::grown(measured.values[:], measured.width, cases.labels[:], cases.classes, &limits):
         growth: try PythonAnswers::give_growth(&growth, measured.width, given)

@@ -1,0 +1,509 @@
+"""
+Models of values learned from examples (THEORY §36, §45.6): what cuts, directions, prototypes, tables and affine maps make of the
+bytes of one value, as an expert of a `Kernel` that its plans use like any other.
+
+    learners: ModelLearner[2] = [ModelLearner.Directions(10), ModelLearner.Prototypes(8, 1, 3)]
+    goal: ModelGoal = ModelGoal{input: "example.vector", output: "example.kind"}
+    cases: mutable LearningCases = LearningCases{values: bytes, ends: ends}
+    learned: ModelOutcome = try LearnedModels::learned(goal, &cases, ModelSearch{learners: learners[:]}, &acquirer)
+    if learned is ModelOutcome.Certified(model):
+        expert: ExpertNumber = try LearnedModels::install(&kernel, &models, &model, ModelName{identity: "example.sorting", version: "1"})
+    can OwnExperts with OfModels(&models):
+        answer: Kernels::Answer = try Kernels::run_with(&kernel, plan, given[:], Allowance{calls: 10})
+
+A value that a learner measures is numbers of eight bytes each, little-endian, as many in every case. Every other value is a
+label, equal to those of the same bytes. `ModelImages` keeps a model as bytes for any program and any kernel.
+"""
+include "../kernel.elisa"
+include "../certified_acquiring.elisa"
+include "./vectors.elisa"
+include "./fitting.elisa"
+include "../internal/modelling.elisa"
+
+error ModelError:
+    # The cases do not end one after another within their bytes, are no whole number of cases or none, have a value without
+    # bytes, or have others than a learner measures.
+    Cases
+    # A search has no learner, may offer no candidate, or has a tolerance below nought.
+    Limits
+    # A learner that the search names refuses its own limits or the cases.
+    Learner(place: usize, reason: LearningError)
+    # A work cannot follow the one before it, names a label that there is not, or the last gives a code. Or a label stands
+    # twice, or the confidence is not between 0 and 1.
+    Unsound
+    Kernel(reason: KernelError)
+    Certification(reason: CertificationError)
+    # These are not the bytes of a model, or some have changed.
+    Damaged
+
+enum ModelLearner:
+    # The commonest answer to each value, and the commonest of all to one that no case has.
+    Table
+    # At most so many intervals of a number.
+    Intervals(most: usize)
+    # A cut along the direction between two labels' vectors, for at most so many pairs of labels.
+    Directions(pairs: usize)
+    # The same among the products of a vector's numbers up to each of these degrees, of which there may be `most`.
+    Products(degrees: darray[usize], most: usize, pairs: usize)
+    # The label of the nearest of at most `most` prototypes, `each` for one label, moved to the middle of
+    # their cases so many times.
+    Prototypes(most: usize, each: usize, steps: usize)
+    # The line that comes nearest to a number for each number.
+    Line
+    # The affine map that comes nearest to a vector for each vector.
+    Map
+    # A number for each vector, from products of its numbers.
+    Curve(growth: ProductGrowth)
+
+struct ModelGoal:
+    # The types of what a model takes and gives.
+    input: sview
+    output: sview
+
+struct ModelSearch:
+    learners: view[ModelLearner]
+    # How many models are tested at most, those that are right on the most training cases first. They share the level.
+    candidates: usize = 4
+    # How far each number of an answer may be from the case's.
+    within: f64 = 0.0
+    # Where a cut between two numbers is put.
+    placing: CutPlacing = CutPlacing.Upper
+
+# Works one after another. In tables `LearnedModels::label_key` stands for one of the labels, and `code_key` for a code.
+struct LearnedModel:
+    input: darray[u8]
+    output: darray[u8]
+    works: darray[LearnedWork]
+    # The bytes of each label.
+    labels: darray[darray[u8]]
+    # How sure the model says it is of each answer. A fitted one has the share of its own cases on which it is right, which it
+    # has seen, and a certified one what the test vouches for.
+    confidence: f64
+
+struct ModelName:
+    identity: sview
+    version: sview
+    cost: f64 = 1.0
+
+enum ModelOutcome:
+    # Its rate of errors is at most the tolerance, at the level that the acquirer gave this decision.
+    Certified(model: LearnedModel)
+    Refused(reason: RefusalReason)
+
+# A model that is ready to answer.
+struct OpenModel:
+    chain: WorkChain
+    confidence: f64
+
+# The models of a program by the numbers of their experts in its kernel.
+struct ModelSet:
+    models: mutable darray[OpenModel]
+    places: mutable NumberMap
+
+# Answers for a program whose own experts are all models. One that has others asks `LearnedModels::answered` first.
+handler static OfModels(models: ModelSet&) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        get LearnedModels::answered(models, expert, inputs) else OwnAnswer.Failed
+
+module LearnedModels:
+    public:
+        def label_key(place: usize) -> ValueKey:
+            WorkChains::label_key(place)
+
+        def code_key(code: usize) -> ValueKey:
+            WorkChains::code_key(code)
+
+        # Numbers as the bytes that models read and give, and back. There are eight bytes to a number.
+        def encoded(numbers: view[f64]) -> darray[u8] can[Memory.Allocate]:
+            WorkChains::bytes_of(numbers)
+
+        def decoded(bytes: view[u8]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
+            requires bytes.len % 8 == 0
+            WorkChains::numbers_in(bytes)
+
+        # What the learners make of all of these cases, those that are right on the most of them first. A learner that finds
+        # nothing offers nothing, and nothing vouches for a model yet.
+        def fitted(goal: ModelGoal, values: view[u8], ends: view[i64], search: ModelSearch) -> darray[LearnedModel] error[ModelError] can[Memory.Allocate, Abort.Panic]:
+            drawn: mutable DrawnCases =
+                cases: LearningCases = LearningCases{values: values, ends: ends}
+                try sound(&cases, search)
+                CaseDraws::begun(&cases, 2)
+            count: i64 = CaseDraws::draw(&drawn, (ends.len / 2).i64())
+            try models_of(goal, &drawn, count, search)
+
+        # Decides about a goal: fits models to the training cases of each of the acquirer's stages, and tests them on fresh
+        # ones. The decision's cases are drawn from where `cases` stands, which then moves on.
+        def learned(goal: ModelGoal, cases: mutable LearningCases&, search: ModelSearch, acquirer: mutable CertifiedAcquirer&) -> ModelOutcome error[ModelError] can[Memory.Allocate, Abort.Panic]:
+            try sound(cases, search)
+            trial: mutable ModelTrial = ModelTrial{goal: goal, search: search, cases: CaseDraws::begun(cases, 2), found: [], ready: null, failure: null}
+            decided: Acquired? = |trial, acquirer|
+                decision(&trial, acquirer)
+            cases.position <- trial.cases.next
+            if trial.failure is failure:
+                raise failure
+            match get decided else panic("a decision that fails says why"):
+                Acquired.Admitted(_, rank): ModelOutcome.Certified(certified(trial.found[rank], 1.0 - acquirer.terms.tolerance))
+                Acquired.Refused(reason): ModelOutcome.Refused(reason)
+
+        def opened(model: LearnedModel&) -> OpenModel error[ModelError] can[Memory.Allocate, Abort.Panic]:
+            raise ModelError.Unsound if not (model.confidence >= 0.0 and model.confidence <= 1.0) or (any label in model.labels where label.count == 0)
+            chain: WorkChain = get WorkChains::opened(model.works[:], model.labels[:]) else raise ModelError.Unsound
+            raise ModelError.Unsound if not WorkChains::ends_well(&chain)
+            OpenModel{chain: chain, confidence: model.confidence}
+
+        # What a model makes of a value, or null where it makes nothing of it.
+        def answer(model: OpenModel&, given: view[u8]) -> darray[u8]? can[Memory.Allocate, Abort.Panic]:
+            WorkChains::answer(&model.chain, given)
+
+        # Whether it answers so, each number at most `within` away.
+        def right(model: OpenModel&, given: view[u8], wanted: view[u8], within: f64 = 0.0) -> bool can[Memory.Allocate, Abort.Panic]:
+            said: darray[u8] = get answer(model, given) else return false
+            CaseDraws::same_bytes(said[:], wanted) or (WorkChains::gives_numbers(&model.chain) and near(said[:], wanted, within))
+
+        def none() -> ModelSet can[Memory.Allocate]:
+            ModelSet{models: [], places: NumberMaps::empty()}
+
+        # Adds a model to a scope as an expert of the program's own that does nothing besides.
+        def install(kernel: mutable Kernel&, models: mutable ModelSet&, model: LearnedModel&, name: ModelName, scope: Kernels::ScopeNumber = Kernels::shared()) -> ExpertNumber error[ModelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            ready: OpenModel = try opened(model)
+            own: Kernels::OwnExpert = Kernels::OwnExpert{identity: name.identity, version: name.version, inputs: [model.input[:].sview()], output: model.output[:].sview(), cost: name.cost, effects: []}
+            expert: ExpertNumber = |kernel|
+                catch (Kernels::install_own(kernel, own, scope) can Global{Read,Write}):
+                    number: number
+                    error reason: raise ModelError.Kernel(reason)
+            NumberMaps::put(&models.places, expert.number, models.models.count.i64())
+            models.models.push(ready)
+            expert
+
+        # What the model answers that is this expert, or null where none of them is.
+        def answered(models: ModelSet&, expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer? can[Memory.Allocate, Abort.Panic]:
+            place: i64 = NumberMaps::found(&models.places, expert.number, -1)
+            return null if place < 0
+            return OwnAnswer.Failed if inputs.len != 1
+            said: darray[u8] = get answer(&models.models[place], inputs[0]) else return OwnAnswer.Abstained
+            OwnAnswer.Value(said, models.models[place].confidence)
+
+    private:
+        # Within a decision: the models of the last stage, and the one that is tested.
+        struct ModelTrial:
+            goal: ModelGoal
+            search: ModelSearch
+            cases: mutable DrawnCases
+            found: mutable darray[LearnedModel]
+            ready: mutable OpenModel?
+            failure: mutable ModelError?
+
+        handler static ModelTrials(trial: mutable ModelTrial&) for Acquiring:
+            def draw(count: i64) -> i64 error[CertificationError]:
+                CaseDraws::draw(&trial.cases, count)
+
+            def keep(count: i64) -> void error[CertificationError]:
+                CaseDraws::keep(&trial.cases, count)
+
+            def fit(count: i64) -> i64 error[CertificationError]:
+                catch models_of(trial.goal, &trial.cases, count, trial.search):
+                    found:
+                        trial.found <- found
+                        trial.found.count.i64()
+                    error reason:
+                        trial.failure <- reason
+                        raise CertificationError.Stopped
+
+            def build(rank: i64) -> bool error[CertificationError]:
+                catch opened(&trial.found[rank]):
+                    ready:
+                        trial.ready <- ready
+                        true
+                    error _: false
+
+            def right(case: i64) -> bool error[CertificationError]:
+                tried(trial, case)
+
+            def examine(plan: TestPlan, room: i64) -> CandidateTest? error[CertificationError]:
+                null
+
+            def name() -> darray[u8] error[CertificationError]:
+                []
+
+        # What came of the decision, or null where it failed and the trial says why.
+        def decision(trial: mutable ModelTrial&, acquirer: mutable CertifiedAcquirer&) -> Acquired? can[Memory.Allocate, Abort.Panic]:
+            screen: mutable FeasibilityScreen = FeasibilityScreens::none()
+            can Acquiring with ModelTrials(trial):
+                can Screening with Unscreened():
+                    can AttemptLog with Unlogged():
+                        catch CertifiedAcquirers::acquired(acquirer, &screen):
+                            acquired: return acquired
+                            error reason:
+                                trial.failure <- trial.failure if trial.failure != null else ModelError.Certification(reason)
+                                return null
+
+        def tried(trial: ModelTrial&, case: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+            if trial.ready is ready:
+                right(&ready, CaseDraws::value(&trial.cases, case, 0), CaseDraws::value(&trial.cases, case, 1), trial.search.within)
+            else:
+                false
+
+        def certified(model: LearnedModel, confidence: f64) -> LearnedModel:
+            LearnedModel{input: model.input, output: model.output, works: model.works, labels: model.labels, confidence: confidence}
+
+        def sound(cases: LearningCases&, search: ModelSearch) -> void error[ModelError] can[Abort.Panic]:
+            raise ModelError.Limits if search.learners.len == 0 or search.candidates == 0 or not (search.within >= 0.0)
+            raise ModelError.Cases if cases.ends.len == 0 or not CaseDraws::sound(cases, 2) or (any place in 0..<cases.ends.len where cases.ends[place] == (cases.ends[place - 1] if place > 0 else 0))
+
+        def near(said: view[u8], wanted: view[u8], within: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if said.len != wanted.len
+            numbers: darray[f64] = WorkChains::numbers_in(said)
+            others: darray[f64] = WorkChains::numbers_in(wanted)
+            all place in 0..<numbers.count where numbers[place] - others[place] <= within and others[place] - numbers[place] <= within
+
+        # The best of what the learners make of the first `count` cases drawn. Of those that are right as often, the one that was
+        # offered before stands before.
+        def models_of(goal: ModelGoal, drawn: DrawnCases&, count: i64, search: ModelSearch) -> darray[LearnedModel] error[ModelError] can[Memory.Allocate, Abort.Panic]:
+            for place, learner in search.learners.enumerate() |models: darray[LearnedModel] = []| -> models:
+                offered: darray[LearnedModel] =
+                    catch ModelFitting::offered(goal, drawn, count, learner, search.placing):
+                        offered: offered
+                        error reason: raise (ModelError.Cases if reason == LearningError.Cases else ModelError.Learner(place, reason))
+                for model in offered |models|:
+                    models <- ranked(models, certified(model, get share_right(&model, drawn, count, search.within) else continue), search.candidates)
+
+        # On which share of the cases a model is right, or null where its numbers make no model.
+        def share_right(model: LearnedModel&, drawn: DrawnCases&, count: i64, within: f64) -> f64? can[Memory.Allocate, Abort.Panic]:
+            hits: i64 =
+                ready: OpenModel =
+                    catch opened(model):
+                        ready: ready
+                        error _: return null
+                (hits + (1 if right(&ready, CaseDraws::value(drawn, case, 0), CaseDraws::value(drawn, case, 1), within) else 0) for case in 0..<count with hits: i64 = 0)
+            hits.f64() / count.f64()
+
+        def ranked(models: darray[LearnedModel], model: LearnedModel, most: usize) -> darray[LearnedModel] can[Memory.Allocate, Abort.Panic]:
+            place: usize = (before + (1 if kept.confidence >= model.confidence else 0) for kept in models with before: usize = 0)
+            [(models[at] if at < place else (model if at == place else models[at - 1])) for at in 0..<min(models.count + 1, most)]
+
+"""
+What each learner makes of cases as bytes.
+"""
+module ModelFitting:
+    private:
+        # The keys of values by their bytes, whose places in the table are the labels'.
+        def keys_in(table: mutable KeyTable&, drawn: DrawnCases&, count: i64, value: usize) -> darray[ValueKey] can[Memory.Allocate, Abort.Panic]:
+            for case in 0..<count |table, keys: darray[ValueKey] = []| -> keys:
+                bytes: view[u8] = CaseDraws::value(drawn, case, value)
+                known: i64 = KeyTables::number(table, 0, bytes)
+                keys.push(WorkChains::label_key((known if known >= 0 else KeyTables::added(table, 0, bytes)).usize()))
+
+        # The numbers of a value of each case, of which there are as many in every one.
+        def vectors_in(drawn: DrawnCases&, count: i64, value: usize) -> (numbers: darray[f64], width: usize) error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            length: usize = CaseDraws::value(drawn, 0, value).len
+            raise LearningError.Cases if length % WorkChains::NumberBytes != 0 or (any case in 0..<count where CaseDraws::value(drawn, case, value).len != length)
+            numbers: darray[f64] = [number for case in 0..<count for number in WorkChains::numbers_in(CaseDraws::value(drawn, case, value))]
+            raise LearningError.Numbers if not Vectors::finite(numbers[:])
+            (numbers, length / WorkChains::NumberBytes)
+
+        # The same where a learner takes one number of each.
+        def numbers_in(drawn: DrawnCases&, count: i64, value: usize) -> darray[f64] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            numbers, width = try vectors_in(drawn, count, value)
+            raise LearningError.Cases if width != 1
+            numbers
+
+        # What works make of each case, or null where they make nothing of one.
+        def after(works: view[LearnedWork], drawn: DrawnCases&, count: i64) -> darray[ChainValue]? can[Memory.Allocate, Abort.Panic]:
+            nobody: darray[darray[u8]] = []
+            chain: WorkChain = get WorkChains::opened(works, nobody[:]) else return null
+            for case in 0..<count |made: darray[ChainValue] = []| -> made:
+                made.push(get WorkChains::made(&chain, CaseDraws::value(drawn, case, 0)) else return null)
+
+        # Works that give a code, with the commonest answer to each.
+        def headed(works: darray[LearnedWork], drawn: DrawnCases&, count: i64, answers: view[ValueKey]) -> darray[LearnedWork] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            codes: darray[ValueKey] =
+                for value in get after(works[:], drawn, count) else raise LearningError.Unfitted |codes: darray[ValueKey] = []| -> codes:
+                    codes.push(WorkChains::code_key(value.code if value is ChainValue.Code(_) else raise LearningError.Unfitted))
+            followed(works, [try LearnedFitting::table(codes[:], answers)])
+
+        # Works that give one number, with the line from it that comes nearest to the answers.
+        def lined(works: darray[LearnedWork], drawn: DrawnCases&, count: i64, answers: view[f64]) -> darray[LearnedWork] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            measured: darray[f64] =
+                for value in get after(works[:], drawn, count) else raise LearningError.Unfitted |measured: darray[f64] = []| -> measured:
+                    match value:
+                        ChainValue.Numbers(numbers): measured.extend(numbers[:])
+                        _: raise LearningError.Unfitted
+            followed(works, [try LearnedFitting::line(measured[:], answers)])
+
+        def followed(works: darray[LearnedWork], more: darray[LearnedWork]) -> darray[LearnedWork] can[Memory.Allocate, Abort.Panic]:
+            [(works[place] if place < works.count else more[place - works.count]) for place in 0..<works.count + more.count]
+
+        def cut_works(cuts: darray[LearnedCut]) -> darray[darray[LearnedWork]] can[Memory.Allocate, Abort.Panic]:
+            [followed(cut.works, [cut.head]) for cut in cuts]
+
+        # The rows of works that a learner offers whose answers are labels.
+        def labelling(learner: ModelLearner, placing: CutPlacing, drawn: DrawnCases&, count: i64, table: mutable KeyTable&) -> darray[darray[LearnedWork]]? error[LearningError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            match learner:
+                ModelLearner.Table:
+                    said: darray[ValueKey] = keys_in(table, drawn, count, 0)
+                    answers: darray[ValueKey] = keys_in(table, drawn, count, 1)
+                    [[try LearnedFitting::table(said[:], answers[:])]]
+                ModelLearner.Intervals(most):
+                    measured: darray[f64] = try numbers_in(drawn, count, 0)
+                    code: LearnedCode = try LearnedFitting::intervals(measured[:], keys_in(table, drawn, count, 1)[:], most, placing)
+                    [[code.code, code.head]]
+                ModelLearner.Directions(pairs):
+                    numbers, width = try vectors_in(drawn, count, 0)
+                    cut_works(try LearnedVectors::cut_directions(VectorCases{values: numbers[:], width: width}, keys_in(table, drawn, count, 1)[:], pairs, placing))
+                ModelLearner.Products(degrees, most, pairs):
+                    numbers, width = try vectors_in(drawn, count, 0)
+                    cut_works(try LearnedVectors::cut_products(VectorCases{values: numbers[:], width: width}, keys_in(table, drawn, count, 1)[:], degrees[:], most, pairs, placing))
+                ModelLearner.Prototypes(most, each, steps):
+                    numbers, width = try vectors_in(drawn, count, 0)
+                    answers: darray[ValueKey] = keys_in(table, drawn, count, 1)
+                    nearest: LearnedWork = try LearnedVectors::prototypes(VectorCases{values: numbers[:], width: width}, answers[:], most, each, steps)
+                    [try headed([nearest], drawn, count, answers[:])]
+                _: null
+
+        # The rows of works of one whose answers are numbers.
+        def measuring(learner: ModelLearner, drawn: DrawnCases&, count: i64) -> darray[darray[LearnedWork]] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            match learner:
+                ModelLearner.Line:
+                    inputs: darray[f64] = try numbers_in(drawn, count, 0)
+                    [[try LearnedFitting::line(inputs[:], (try numbers_in(drawn, count, 1))[:])]]
+                ModelLearner.Map:
+                    numbers, width = try vectors_in(drawn, count, 0)
+                    targets, height = try vectors_in(drawn, count, 1)
+                    [[try LearnedVectors::map(VectorCases{values: numbers[:], width: width}, VectorCases{values: targets[:], width: height}, count.usize())]]
+                ModelLearner.Curve(growth):
+                    numbers, width = try vectors_in(drawn, count, 0)
+                    targets: darray[f64] = try numbers_in(drawn, count, 1)
+                    [try lined(slope, drawn, count, targets[:]) for slope in try LearnedVectors::product_slopes(VectorCases{values: numbers[:], width: width}, targets[:], growth)]
+                _: []
+
+        def works_of(learner: ModelLearner, placing: CutPlacing, drawn: DrawnCases&, count: i64, table: mutable KeyTable&) -> darray[darray[LearnedWork]] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            can LearnedHost with CodeKeys():
+                if (try labelling(learner, placing, drawn, count, table)) is works:
+                    return works
+            try measuring(learner, drawn, count)
+
+    public:
+        # The models that a learner offers, or none where it finds nothing or its limits have no room for what it finds.
+        def offered(goal: ModelGoal, drawn: DrawnCases&, count: i64, learner: ModelLearner, placing: CutPlacing) -> darray[LearnedModel] error[LearningError] can[Memory.Allocate, Abort.Panic]:
+            raise LearningError.Cases if count < 1
+            table: mutable KeyTable = KeyTables::empty()
+            rows: darray[darray[LearnedWork]] = |table|
+                catch works_of(learner, placing, drawn, count, &table):
+                    rows: rows
+                    error reason:
+                        raise reason if reason != LearningError.Unfitted and reason != LearningError.Crowded
+                        return []
+            [LearnedModel{input: goal.input[:].clone(), output: goal.output[:].clone(), works: works, labels: [KeyTables::key(&table, row).clone() for row in 0..<table.count.i64()], confidence: 0.0} for works in rows]
+
+# What stands for a kind of work in the bytes of a model.
+const enum WorkKind of i64:
+    Table = 0
+    Products = 1
+    Projection = 2
+    Cuts = 3
+    Line = 4
+    Map = 5
+    Nearest = 6
+
+"""
+A model as bytes, to be kept and opened again, in any process and for any kernel.
+"""
+module ModelImages:
+    public:
+        def saved(model: LearnedModel&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            body: darray[u8] =
+                labelled: darray[u8] =
+                    head: darray[u8] = LearnerBytes::with_flags(LearnerBytes::with_flags(LearnerBytes::with_number([], Format), model.input[:]), model.output[:])
+                    for label in model.labels |body: darray[u8] = LearnerBytes::with_number(with_reals(head, [model.confidence][:]), model.labels.count.i64())| -> body:
+                        body <- LearnerBytes::with_flags(body, label[:])
+                for work in model.works |body: darray[u8] = LearnerBytes::with_number(labelled, model.works.count.i64())| -> body:
+                    body <- with_work(body, work)
+            LearnerBytes::sealed(body)
+
+        def opened(image: view[u8]) -> LearnedModel error[ModelError] can[Memory.Allocate, Abort.Panic]:
+            catch read(image):
+                model: model
+                error _: raise ModelError.Damaged
+
+    private:
+        # "MODEL" with the format's number.
+        const Format: i64 = 0x01004C45444F4D
+
+        def with_reals(output: darray[u8], numbers: view[f64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            LearnerBytes::with_numbers(output, [learner_number_bits(number).i64() for number in numbers][:])
+
+        # Work as its kind, then its whole numbers, and then its others.
+        def with_parts(output: darray[u8], kind: WorkKind, whole: darray[i64], numbers: view[f64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            with_reals(LearnerBytes::with_numbers(LearnerBytes::with_number(output, kind.i64()), whole[:]), numbers)
+
+        def with_work(output: darray[u8], work: LearnedWork) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            none: f64[1] = [0.0]
+            match work:
+                LearnedWork.Table(entries, otherwise):
+                    keys: darray[i64] = [(entries[place / 2].key if place % 2 == 0 else entries[place / 2].target).number.i64() for place in 0..<2 * entries.count]
+                    with_parts(output, WorkKind.Table, [(otherwise.number.i64() if place == 0 else keys[place - 1]) for place in 0..<keys.count + 1], none[0:0])
+                LearnedWork.Products(dimension, degree, most): with_parts(output, WorkKind.Products, [dimension.i64(), degree.i64(), most.i64()], none[0:0])
+                LearnedWork.Projection(direction): with_parts(output, WorkKind.Projection, [], direction[:])
+                LearnedWork.Cuts(cuts): with_parts(output, WorkKind.Cuts, [], cuts[:])
+                LearnedWork.Line(slope, offset): with_parts(output, WorkKind.Line, [], [slope, offset][:])
+                LearnedWork.Map(width, weights): with_parts(output, WorkKind.Map, [width.i64()], weights[:])
+                LearnedWork.Nearest(dimension, centers): with_parts(output, WorkKind.Nearest, [dimension.i64()], centers[:])
+
+        def read(image: view[u8]) -> LearnedModel error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            model, stop = try model_to(LearnerBytes::body(image))
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len
+            model
+
+        # The model at the front of the bytes, and where it ends.
+        def model_to(body: view[u8]) -> (model: LearnedModel, stop: usize) error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            stop: mutable usize = 0
+            model: LearnedModel = |stop|
+                try model_at(body, &stop)
+            (model, stop)
+
+        def model_at(body: view[u8], place: mutable usize&) -> LearnedModel error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(body, place)) != Format
+            input: darray[u8] = try LearnerBytes::flags_at(body, place)
+            output: darray[u8] = try LearnerBytes::flags_at(body, place)
+            confidence: f64 = |place|
+                sure: darray[f64] = try reals_at(body, place)
+                raise SavedLearnerError.Damaged if sure.count != 1
+                sure[0]
+            labels: darray[darray[u8]] =
+                for _ in 0..<try LearnerBytes::number_at(body, place) |place, labels: darray[darray[u8]] = []| -> labels:
+                    labels.push(try LearnerBytes::flags_at(body, place))
+            works: darray[LearnedWork] =
+                for _ in 0..<try LearnerBytes::number_at(body, place) |place, works: darray[LearnedWork] = []| -> works:
+                    works.push(try work_at(body, place))
+            LearnedModel{input: input, output: output, works: works, labels: labels, confidence: confidence}
+
+        def reals_at(body: view[u8], place: mutable usize&) -> darray[f64] error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            [learner_number(bits.u64()) for bits in try LearnerBytes::numbers_at(body, place)]
+
+        def work_at(body: view[u8], place: mutable usize&) -> LearnedWork error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            kind: i64 = try LearnerBytes::number_at(body, place)
+            whole: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            raise SavedLearnerError.Damaged if any number in whole where number < 0
+            get work_of(kind, [number.usize() for number in whole], try reals_at(body, place)) else raise SavedLearnerError.Damaged
+
+        # The work of a kind, or null where that has other numbers.
+        def work_of(kind: i64, whole: darray[usize], numbers: darray[f64]) -> LearnedWork? can[Memory.Allocate, Abort.Panic]:
+            if kind == WorkKind.Table.i64():
+                return null if whole.count % 2 != 1 or numbers.count != 0
+                entries: darray[Keyed[ValueKey]] = [Keyed[ValueKey]{key: ValueKey{number: whole[2 * entry + 1]}, target: ValueKey{number: whole[2 * entry + 2]}} for entry in 0..<whole.count / 2]
+                LearnedWork.Table(entries, ValueKey{number: whole[0]})
+            elif kind == WorkKind.Products.i64():
+                LearnedWork.Products(whole[0], whole[1], whole[2]) if whole.count == 3 and numbers.count == 0 else null
+            elif kind == WorkKind.Projection.i64():
+                LearnedWork.Projection(numbers) if whole.count == 0 else null
+            elif kind == WorkKind.Cuts.i64():
+                LearnedWork.Cuts(numbers) if whole.count == 0 else null
+            elif kind == WorkKind.Line.i64():
+                LearnedWork.Line(numbers[0], numbers[1]) if whole.count == 0 and numbers.count == 2 else null
+            elif kind == WorkKind.Map.i64():
+                LearnedWork.Map(whole[0], numbers) if whole.count == 1 else null
+            elif kind == WorkKind.Nearest.i64():
+                LearnedWork.Nearest(whole[0], numbers) if whole.count == 1 else null
+            else:
+                null

@@ -52,7 +52,7 @@ def answered(kernel: mutable Kernel&, plan: Kernels::PlanNumber) -> i64 can[Memo
 def learns(kernel: mutable Kernel&) -> darray[u8] error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     inputs: sview[2] = [Byte, Byte]
     values, ends = written(Cases)
-    cases: mutable ProgramCases = ProgramCases{values: values[:], ends: ends[:]}
+    cases: mutable LearningCases = LearningCases{values: values[:], ends: ends[:]}
     learner: mutable CertifiedAcquirer = get acquirer() else return []
     outcome: LearningOutcome = |kernel, cases, learner|
         try (LearnedPrograms::learned(kernel, ProgramGoal{inputs: inputs[:], output: Boxed}, &cases, ProgramSearch{}, &learner) can Global{Read,Write})
@@ -103,7 +103,7 @@ def shares_steps(kernel: Kernel&) -> bool error[ProgramError] can[Memory.Allocat
 def refusal(kernel: mutable Kernel&, wrong_from: usize, output: sview) -> RefusalReason? error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     inputs: sview[2] = [Byte, Byte]
     values, ends = written(wrong_from)
-    cases: mutable ProgramCases = ProgramCases{values: values[:], ends: ends[:]}
+    cases: mutable LearningCases = LearningCases{values: values[:], ends: ends[:]}
     learner: mutable CertifiedAcquirer = get acquirer() else return null
     outcome: LearningOutcome = |kernel, cases, learner|
         try (LearnedPrograms::learned(kernel, ProgramGoal{inputs: inputs[:], output: output}, &cases, ProgramSearch{work: 5000}, &learner) can Global{Read,Write})

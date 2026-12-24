@@ -105,7 +105,7 @@ module VectorInterface:
 
         def cut_of(vectors: MeasuredVectors&, labels: view[i64], degrees: view[i64], rule: ElisaAgentDirectionRule&) -> CutDirections error[VectorError] can[Memory.Allocate, Abort.Panic]:
             raise VectorError.Malformed if labels.len.i64() != vectors.rows
-            cases: LabelledCases = LabelledCases{labels: [label for label in labels], classes: rule.categories}
+            cases: LabelledVectors = LabelledVectors{labels: [label for label in labels], classes: rule.categories}
             wanted: DirectionRule = DirectionRule{pairs: rule.pairs, once: true, placing: BoundaryPlacing.Middle if rule.middle != 0 else BoundaryPlacing.Upper, products: rule.products}
             can VectorCaller with KeptVectors():
                 can IntervalCaller with PlacedCuts():

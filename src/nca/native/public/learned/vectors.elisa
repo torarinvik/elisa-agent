@@ -58,9 +58,9 @@ module LearnedVectors:
                     held: return move held
                     error reason: raise told(reason)
 
-        def labelled(labels: view[ValueKey]) -> LabelledCases can[Memory.Allocate, Abort.Panic]:
+        def labelled(labels: view[ValueKey]) -> LabelledVectors can[Memory.Allocate, Abort.Panic]:
             numbers: darray[i64] = LearnedCases::numbered(labels)
-            LabelledCases{labels: numbers, classes: LearnedCases::count(numbers[:])}
+            LabelledVectors{labels: numbers, classes: LearnedCases::count(numbers[:])}
 
         # The rows of a table of numbers, each as a direction.
         def directions_of(numbers: view[f64], width: usize) -> darray[LearnedWork] can[Memory.Allocate, Abort.Panic]:
@@ -90,7 +90,7 @@ module LearnedVectors:
         def rule(pairs: usize, products: usize, placing: CutPlacing) -> DirectionRule:
             DirectionRule{pairs: LearnedCases::limit(pairs), once: true, placing: LearnedCases::placed(placing), products: products}
 
-        def cuts_of(held: MeasuredVectors&, vectors: VectorCases, cases: LabelledCases&, degrees: view[usize], limits: DirectionRule&) -> CutDirections error[LearningError] can[Memory.Allocate, Abort.Panic]:
+        def cuts_of(held: MeasuredVectors&, vectors: VectorCases, cases: LabelledVectors&, degrees: view[usize], limits: DirectionRule&) -> CutDirections error[LearningError] can[Memory.Allocate, Abort.Panic]:
             asked: darray[i64] = [LearnedCases::limit(degree) for degree in degrees]
             can IntervalCaller with NobodyMeasures():
                 can VectorCaller with GivenVectors(vectors):
@@ -107,7 +107,7 @@ module LearnedVectors:
             raise LearningError.Cases if limits.pairs < 1
             cuts: CutDirections =
                 held: MeasuredVectors = try measured(vectors, labels.len)
-                cases: LabelledCases = labelled(labels)
+                cases: LabelledVectors = labelled(labels)
                 try cuts_of(&held, vectors, &cases, degrees, limits)
             for place in 0..<cuts.boundaries.count |found: darray[LearnedCut] = []| -> found:
                 head: LearnedWork = try sides(&cuts, place, labels)
@@ -132,7 +132,7 @@ module LearnedVectors:
         def directions(vectors: VectorCases, labels: view[ValueKey], pairs: usize) -> darray[LearnedWork] error[LearningError] can[Memory.Allocate, Abort.Panic]:
             raise LearningError.Cases if pairs == 0
             held: MeasuredVectors = try measured(vectors, labels.len)
-            cases: LabelledCases = labelled(labels)
+            cases: LabelledVectors = labelled(labels)
             catch Directions::fitted(&held, &cases, LearnedCases::limit(pairs)):
                 numbers: directions_of(numbers[:], vectors.width)
                 error reason: raise told(reason)
@@ -180,7 +180,7 @@ module LearnedVectors:
         def prototypes(vectors: VectorCases, labels: view[ValueKey], most: usize, each: usize = 1, steps: usize = 3) -> LearnedWork error[LearningError] can[Memory.Allocate, Abort.Panic]:
             raise LearningError.Cases if most == 0 or each == 0 or vectors.width == 0
             held: MeasuredVectors = try measured(vectors, labels.len)
-            cases: LabelledCases = labelled(labels)
+            cases: LabelledVectors = labelled(labels)
             catch VectorPrototypes::fitted(&held, &cases, LearnedCases::limit(most), LearnedCases::limit(each), LearnedCases::limit(steps)):
                 centers: LearnedWork.Nearest(vectors.width, centers)
                 error reason: raise told(reason)
@@ -190,7 +190,7 @@ module LearnedVectors:
         def grown_prototypes(vectors: VectorCases, labels: view[ValueKey], limits: PrototypeLimits) -> darray[LearnedWork] error[LearningError] can[Memory.Allocate, Abort.Panic]:
             raise LearningError.Cases if vectors.width == 0 or limits.of_category == 0 or limits.of_all == 0 or (limits.trials is trials and (trials == 0 or not limits.by_wrong))
             held: MeasuredVectors = try measured(vectors, labels.len)
-            cases: LabelledCases = labelled(labels)
+            cases: LabelledVectors = labelled(labels)
             bounds: GrowthLimits = GrowthLimits{of_category: LearnedCases::limit(limits.of_category), of_all: LearnedCases::limit(limits.of_all), wrong: LearnedCases::limit(limits.wrong), steps: LearnedCases::limit(limits.steps), by_wrong: limits.by_wrong, trials: LearnedCases::limit(get limits.trials else 0)}
             catch PrototypeGrowing::grown(held.values[:], vectors.width, cases.labels[:], cases.classes, &bounds):
                 growth: candidates(growth.prototypes[:], growth.ends[:], vectors.width)

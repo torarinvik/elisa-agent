@@ -2,7 +2,7 @@
 Programs learned from examples (THEORY §20.22, §45.6): compositions of the experts of a `Kernel` that answer as cases say.
 
     goal: ProgramGoal = ProgramGoal{inputs: inputs[:], output: "example.count"}
-    cases: mutable ProgramCases = ProgramCases{values: bytes, ends: ends}
+    cases: mutable LearningCases = LearningCases{values: bytes, ends: ends}
     learned: LearningOutcome = try LearnedPrograms::learned(&kernel, goal, &cases, ProgramSearch{}, &acquirer)
     if learned is LearningOutcome.Certified(program):
         expert: ExpertNumber = try LearnedPrograms::install(&kernel, program, "example.counting", "1")
@@ -17,6 +17,7 @@ that has these experts. There it is a plan like any other.
 include "../planning/composed_plans.elisa"
 include "../certified_acquiring.elisa"
 include "../internal/composing.elisa"
+include "../internal/modelling.elisa"
 
 error ProgramError:
     # A type of the goal or of the search is none in canonical form, or stands for more choices than a search may have.
@@ -39,13 +40,6 @@ error ProgramError:
 struct ProgramGoal:
     inputs: view[sview]
     output: sview
-
-# Cases end to end, each the bytes of its inputs and then of its answer. A value ends at each of `ends`.
-struct ProgramCases:
-    values: view[u8]
-    ends: view[i64]
-    # The first case that no decision has drawn.
-    position: mutable i64 = 0
 
 struct ProgramSearch:
     # The most experts and inputs that a program has where the search goes by size, and what it may spend.
@@ -103,12 +97,12 @@ module LearnedPrograms:
 
         # Decides about a goal: searches with the training cases of each of the acquirer's stages, and tests what was found on
         # fresh ones. The decision's cases are drawn from where `cases` stands, which then moves on.
-        def learned(kernel: mutable Kernel&, goal: ProgramGoal, cases: mutable ProgramCases&, search: ProgramSearch, acquirer: mutable CertifiedAcquirer&, scope: Kernels::ScopeNumber = Kernels::shared()) -> LearningOutcome error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            try sound(cases, goal.inputs.len + 1)
-            trial: mutable ProgramTrial = ProgramTrial{goal: goal, scope: scope, search: search, values: cases.values, ends: cases.ends, next: cases.position, drawn: [], found: null, plan: null, failure: null}
+        def learned(kernel: mutable Kernel&, goal: ProgramGoal, cases: mutable LearningCases&, search: ProgramSearch, acquirer: mutable CertifiedAcquirer&, scope: Kernels::ScopeNumber = Kernels::shared()) -> LearningOutcome error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            raise ProgramError.Cases if not CaseDraws::sound(cases, goal.inputs.len + 1)
+            trial: mutable ProgramTrial = ProgramTrial{goal: goal, scope: scope, search: search, cases: CaseDraws::begun(cases, goal.inputs.len + 1), found: null, plan: null, failure: null}
             decided: Acquired? = |kernel, trial, acquirer|
                 decision(kernel, &trial, acquirer) can Global{Read,Write}
-            cases.position <- trial.next
+            cases.position <- trial.cases.next
             if trial.failure is failure:
                 raise failure
             match get decided else panic("a decision that fails says why"):
@@ -152,10 +146,7 @@ module LearnedPrograms:
             goal: ProgramGoal
             scope: Kernels::ScopeNumber
             search: ProgramSearch
-            values: view[u8]
-            ends: view[i64]
-            next: mutable i64
-            drawn: mutable darray[i64]
+            cases: mutable DrawnCases
             found: mutable LearnedProgram?
             plan: mutable Kernels::PlanNumber?
             failure: mutable ProgramError?
@@ -238,13 +229,6 @@ module LearnedPrograms:
         # What the first round of a search by witnesses may spend on going by size.
         const FirstFallback: i64 = 64
 
-        def sound(cases: ProgramCases&, arity: usize) -> void error[ProgramError] can[Abort.Panic]:
-            raise ProgramError.Cases if cases.ends.len % arity != 0 or cases.position < 0 or cases.position > (cases.ends.len / arity).i64()
-            for end in cases.ends |before: i64 = 0|:
-                raise ProgramError.Cases if end < before
-                before <- end
-            raise ProgramError.Cases if (cases.ends[cases.ends.len - 1] if cases.ends.len > 0 else 0) != cases.values.len.i64()
-
         handler static RouteKept(route: mutable darray[i64]&) for Native::WitnessOutput:
             def write(start: usize, found: view[i64]) -> void:
                 for entry in found |route|:
@@ -252,10 +236,10 @@ module LearnedPrograms:
 
         handler static ProgramTrials(kernel: mutable Kernel&, trial: mutable ProgramTrial&) for Acquiring:
             def draw(count: i64) -> i64 error[CertificationError]:
-                drawn(trial, count)
+                CaseDraws::draw(&trial.cases, count)
 
             def keep(count: i64) -> void error[CertificationError]:
-                trial.drawn.resize(count.usize())
+                CaseDraws::keep(&trial.cases, count)
 
             def fit(count: i64) -> i64 error[CertificationError]:
                 catch (fitted(kernel, trial, count) can Global{Read,Write}):
@@ -288,18 +272,13 @@ module LearnedPrograms:
                                 trial.failure <- trial.failure if trial.failure != null else ProgramError.Certification(reason)
                                 return null
 
-        # The bytes of a drawn case's value at a place, of which the last is the answer.
-        def value_of(trial: ProgramTrial&, case: i64, place: usize) -> view[u8] can[Abort.Panic]:
-            value: usize = trial.drawn[case].usize() * (trial.goal.inputs.len + 1) + place
-            trial.values[(trial.ends[value - 1] if value > 0 else 0):trial.ends[value]]
-
         # Finds a program for the first cases drawn, and says whether there is one that the kernel can run.
         def fitted(kernel: mutable Kernel&, trial: mutable ProgramTrial&, count: i64) -> bool error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             trial.found <-
                 values, ends =
                     for case in 0..<count |values: darray[u8] = [], ends: darray[i64] = []| -> (values, ends):
                         for place in 0..<trial.goal.inputs.len + 1 |values, ends|:
-                            values.extend(value_of(trial, case, place))
+                            values.extend(CaseDraws::value(&trial.cases, case, place))
                             ends.push(values.count.i64())
                 try (searched(kernel, trial.goal, values[:], ends[:], trial.search, trial.scope) can Global{Read,Write})
             trial.plan <-
@@ -310,21 +289,10 @@ module LearnedPrograms:
         # Whether the program answers a case as it says. One that has no answer is wrong.
         def right(kernel: Kernel&, trial: ProgramTrial&, case: i64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             plan: Kernels::PlanNumber = get trial.plan else return false
-            given: darray[Kernels::Value] = [Kernels::Value{type_name: name, bytes: value_of(trial, case, place)} for place, name in trial.goal.inputs.enumerate()]
+            given: darray[Kernels::Value] = [Kernels::Value{type_name: name, bytes: CaseDraws::value(&trial.cases, case, place)} for place, name in trial.goal.inputs.enumerate()]
             match (Kernels::attempt(kernel, plan, given[:], Allowance{}) can Global{Read,Write}):
-                Kernels::Attempt.Answered(answer): same_bytes(answer.bytes[:], value_of(trial, case, trial.goal.inputs.len))
+                Kernels::Attempt.Answered(answer): CaseDraws::same_bytes(answer.bytes[:], CaseDraws::value(&trial.cases, case, trial.goal.inputs.len))
                 Kernels::Attempt.Stopped(_, _, _): false
-
-        # Draws so many cases, or as many as there are.
-        def drawn(trial: mutable ProgramTrial&, count: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
-            came: i64 = min(count, (trial.ends.len / (trial.goal.inputs.len + 1)).i64() - trial.next)
-            for case in trial.next..<trial.next + came |trial|:
-                trial.drawn.push(case)
-            trial.next <- trial.next + came
-            came
-
-        def same_bytes(left: view[u8], right: view[u8]) -> bool can[Abort.Panic]:
-            left.len == right.len and all place in 0..<left.len where left[place] == right[place]
 
 # An expert as a search reads it.
 struct SearchedExpert:
