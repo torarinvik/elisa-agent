@@ -13,7 +13,7 @@ from enum import Enum
 from functools import partial
 
 from nca import native
-from nca.exploring.worth import UNSOUND, Weighing
+from nca.exploring.worth import UNSOUND, Weighing, _named
 from nca.held import Held, Reported
 from nca.memory.channels import Store
 from nca.value_codec import KINDS, REFUSED
@@ -138,7 +138,7 @@ class Hypotheses(Held, decided=("open", "propose", "refuting", "show", "wonder")
         try:
             # In the order in which the kernel reads it (`TestingHeld`).
             place = self._kernel.choose_test(self._book, self._caller, wanted, (tests, price, risk, _UNPAIRED), now, weighing.opportunities,
-                                             weighing.risk_limit)
+                                             weighing.risk_limit, weighing.asked(partial(_named, tests)))
         except self._kernel.TestingError as error:
             raise ValueError(UNSOUND[error.variant]) from None
         return None if place < 0 else (tests[place],)

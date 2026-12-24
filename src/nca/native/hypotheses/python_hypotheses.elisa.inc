@@ -5,6 +5,7 @@ This is so for Python alone: `written.elisa.inc` numbers values by what they are
 """
 include "./entries.elisa.inc"
 include "./testing.elisa.inc"
+include "../choosing/python_weighing.elisa.inc"
 include "../credit/calls.elisa.inc"
 include "../credit/python_refusals.elisa.inc"
 include "../packages/python_reading.elisa.inc"

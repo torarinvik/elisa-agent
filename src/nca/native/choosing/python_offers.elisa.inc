@@ -1,8 +1,7 @@
 """Actions and things of a Python caller, read and asked about here (THEORY §87.1 to §87.3)."""
 include "./asked.elisa.inc"
-include "../credit/calls.elisa.inc"
+include "./python_weighing.elisa.inc"
 
-extern PyFloat_AsDouble(value: py::Object) -> f64
 extern PyObject_GetAttr(value: py::Object, name: py::Object) -> py::Object?
 
 # What the tuple of a caller holds who has the next thing to practise chosen.

@@ -3,14 +3,7 @@ Taking, at times, an action that is not the one of greatest worth, on an allowan
 RATE at every choice up to CAP, and what an action gives up is paid from it. Several signals say which estimates are in
 doubt, each trusted by what the actions it spoke for were found to pay.
 """
-
-# An action is worth usefulness + opportunities x knowledge - cost - risk x harm, and is not taken above the limit on risk.
-struct ActionOffer:
-    usefulness: f64
-    knowledge: f64
-    cost: f64
-    risk: f64
-    harm: f64
+include "../public/choosing/action_offers.elisa"
 
 struct AllowanceTerms:
     rate: f64
@@ -65,13 +58,16 @@ module Allowances:
             requires place >= 0
             signals[place.usize() * book.trust.count:(place.usize() + 1) * book.trust.count]
 
+        # What the action at a place that may be taken is worth.
+        def worth_at(worths: view[f64?], place: i64) -> f64 can[Abort.Panic]:
+            get worths[place] else panic("an action that may be taken has a worth")
+
         # The permitted action of greatest worth and bonus, and its bonus.
-        def best_spoken(book: AllowanceBook&, offers: view[ActionOffer], signals: view[f64], opportunities: f64, risk_limit: f64) -> (place: i64, bonus: f64) can[Memory.Allocate, Abort.Panic]:
-            for place, offer in offers.enumerate() |chosen: i64 = -1, best: f64 = 0.0, bonus: f64 = 0.0| -> (chosen, bonus):
-                if offer.risk <= risk_limit:
+        def best_spoken(book: AllowanceBook&, worths: view[f64?], signals: view[f64]) -> (place: i64, bonus: f64) can[Memory.Allocate, Abort.Panic]:
+            for place, known in worths.enumerate() |chosen: i64 = -1, best: f64 = 0.0, bonus: f64 = 0.0| -> (chosen, bonus):
+                if known is value:
                     said: f64 = carried(spoken(book, signals_of(book, signals, place.i64()))[:])
-                    value: f64 = worth(offer, opportunities)
-                    if chosen < 0 or value + said > best or (value + said == best and value > worth(offers[chosen], opportunities)):
+                    if chosen < 0 or value + said > best or (value + said == best and value > worth_at(worths, chosen)):
                         chosen <- place.i64()
                         best <- value + said
                         bonus <- said
@@ -81,26 +77,19 @@ module Allowances:
             requires terms.rate >= 0.0 and terms.cap >= 0.0 and terms.floor >= 0.0 and terms.pace > 0.0 and terms.pace <= 1.0
             AllowanceBook{terms: terms, allowance: lesser(start, terms.cap), given_up: 0.0, trust: [greater(trust, terms.floor) for _ in 0..<signals]}
 
-        def worth(offer: ActionOffer, opportunities: f64) -> f64:
-            offer.usefulness + opportunities * offer.knowledge - offer.cost - offer.risk * offer.harm
-
-        # The permitted action of greatest worth, the first of those that tie, or -1.
-        def worthiest(offers: view[ActionOffer], opportunities: f64, risk_limit: f64) -> i64 can[Abort.Panic]:
-            for place, offer in offers.enumerate() |best: i64 = -1| -> best:
-                best <- place.i64() if offer.risk <= risk_limit and (best < 0 or worth(offer, opportunities) > worth(offers[best], opportunities)) else best
-
         # The permitted action of greatest worth and bonus, the one of greater worth of those that tie, where the allowance
-        # covers what it gives up, and else the one of greatest worth. SIGNALS has a row for each action.
-        def proposed(book: AllowanceBook&, offers: view[ActionOffer], signals: view[f64], opportunities: f64, risk_limit: f64) -> ActionChoice can[Memory.Allocate, Abort.Panic]:
-            requires signals.len == offers.len * book.trust.count
-            chosen, bonus = best_spoken(book, offers, signals, opportunities, risk_limit)
+        # covers what it gives up, and else the one of greatest worth. An action that must not be taken has no worth. SIGNALS has a
+        # row for each action.
+        def proposed(book: AllowanceBook&, worths: view[f64?], signals: view[f64]) -> ActionChoice can[Memory.Allocate, Abort.Panic]:
+            requires signals.len == worths.len * book.trust.count
+            chosen, bonus = best_spoken(book, worths, signals)
             return ActionChoice{place: -1, worth: 0.0, gap: 0.0, shares: []} if chosen < 0
             shares: darray[f64] = [part / bonus if bonus > 0.0 else 0.0 for part in spoken(book, signals_of(book, signals, chosen))]
             top, taken =
-                first: i64 = worthiest(offers, opportunities, risk_limit)
-                top: f64 = worth(offers[first], opportunities)
-                (top, first if top - worth(offers[chosen], opportunities) > coverage(book) else chosen)
-            ActionChoice{place: taken, worth: worth(offers[taken], opportunities), gap: top - worth(offers[taken], opportunities), shares: shares}
+                first: i64 = get ActionOffers::worthiest(worths) else chosen
+                top: f64 = worth_at(worths, first)
+                (top, first if top - worth_at(worths, chosen) > coverage(book) else chosen)
+            ActionChoice{place: taken, worth: worth_at(worths, taken), gap: top - worth_at(worths, taken), shares: shares}
 
         # Whether a proposal still fits when it is to be carried out.
         def covers(book: AllowanceBook&, gap: f64) -> bool:

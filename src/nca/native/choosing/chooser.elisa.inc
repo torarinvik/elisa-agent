@@ -62,9 +62,9 @@ module ChooserPromotions:
         def forward(books: mutable ChooserBooks&, worths: view[f64], offers: view[WaitingOffer]) -> i64 can[Memory.Allocate, Memory.Release, Abort.Panic]:
             region scratch(4096):
                 choice: ActionChoice = |books|
-                    actions: darray[ActionOffer] = [ActionOffer{usefulness: worth, knowledge: 0.0, cost: 0.0, risk: 0.0, harm: 0.0} for worth in worths]
+                    known: darray[f64?] = [worth for worth in worths]
                     signals: darray[f64] = doubts(books, offers)
-                    Allowances::proposed(&books.allowance, actions[:], signals[:], books.terms.opportunities, 1.0)
+                    Allowances::proposed(&books.allowance, known[:], signals[:])
                 kept(books, &choice)
                 return choice.place
 

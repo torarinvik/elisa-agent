@@ -13,7 +13,7 @@ def was_shown(book: HypothesisBook&, caller: py::Object, test: py::Object) -> bo
     Hypotheses::shown_outcome(book, (try PythonHypotheses::test_number(caller, test))) >= 0
 
 # The place of the test worth more than an answer now, or -1.
-def choose_test(book: HypothesisBook&, caller: py::Object, wanted: py::Object, tests: py::Object, now: f64, opportunities: f64, risk_limit: f64) -> i64 error[TestingError] can[Memory.Allocate, Abort.Panic]:
+def choose_test(book: HypothesisBook&, caller: py::Object, wanted: py::Object, tests: py::Object, now: f64, opportunities: f64, risk_limit: f64, ask: py::Object) -> i64 error[TestingError] can[Memory.Allocate, Abort.Panic]:
     numbers: darray[i64] =
         catch PythonTests::tested(tests):
             tested:
@@ -26,7 +26,8 @@ def choose_test(book: HypothesisBook&, caller: py::Object, wanted: py::Object, t
             number: number
             error _: raise TestingError.Stopped
     can TestPricing with AskedTests(tests):
-        return try Testing::chosen(book, wanted_number, numbers[:], now, opportunities, risk_limit)
+        can OfferWeighing with WeighedInPython(ask, WeighingRule{opportunities: opportunities, risk_limit: risk_limit}):
+            return try Testing::chosen(book, wanted_number, numbers[:], now)
 
 export pymodule hypotheses:
     class HypothesisBook = HypothesisBook

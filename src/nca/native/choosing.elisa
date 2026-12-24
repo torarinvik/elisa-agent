@@ -75,47 +75,58 @@ def allowance_state(kept: KeptAllowance&) -> darray[f64] can[Memory.Allocate, Ab
         state.push(trust)
 
 def offer_worth(usefulness: f64, knowledge: f64, cost: f64, risk: f64, harm: f64, opportunities: f64) -> f64:
-    Allowances::worth(ActionOffer{usefulness: usefulness, knowledge: knowledge, cost: cost, risk: risk, harm: harm}, opportunities)
+    get ActionOffers::by_rule(WeighingRule{opportunities: opportunities}, ActionOffer{usefulness: usefulness, knowledge: knowledge, cost: cost, risk: risk, harm: harm}) else 0.0
 
 def worthiest(rows: view[f64], opportunities: f64, risk_limit: f64) -> i64 error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
     offers: darray[ActionOffer] = try ChoosingRows::offers(rows)
-    Allowances::worthiest(offers[:], opportunities, risk_limit)
+    get ActionOffers::best_by(offers[:], WeighingRule{opportunities: opportunities, risk_limit: risk_limit}) else -1
 
 def signals_of(kept: KeptAllowance&, signals: py::Object) -> i64 error[ChoosingError]:
     raise ChoosingError.Shape if PyTuple_Size(signals).i64() != kept.state.trust.count.i64()
     PyTuple_Size(signals).i64()
 
-# Of actions by their names and the rows of their terms.
-def propose(kept: KeptAllowance&, actions: py::Object, rows: view[f64], signals: py::Object, opportunities: f64, risk_limit: f64) -> ActionChoice error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
-    offers: darray[ActionOffer] = try ChoosingRows::offers(rows)
-    raise ChoosingError.Shape if offers.count.i64() != PyList_Size(actions).i64()
-    count: i64 = try signals_of(kept, signals)
-    can SignalCaller with NamedSignals(signals, actions):
-        catch AskedChoices::signalled(offers[:], count, risk_limit):
-            said: return Allowances::proposed(&kept.state, offers[:], said[:], opportunities, risk_limit)
+# What offers are worth by the rule, or by what `ask` says of them where that is not None.
+def weighed(offers: view[ActionOffer], opportunities: f64, risk_limit: f64, ask: py::Object) -> darray[f64?] error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    can OfferWeighing with WeighedInPython(ask, WeighingRule{opportunities: opportunities, risk_limit: risk_limit}):
+        return catch ActionOffers::worths(offers):
+            worths: worths
             error _: raise ChoosingError.Raised
 
-def read_offers(offers: py::Object, names: py::Object) -> darray[ActionOffer] error[ChoosingError] can[Memory.Allocate]:
+# Of actions by their names and the rows of their terms.
+def propose(kept: KeptAllowance&, actions: py::Object, rows: view[f64], signals: py::Object, opportunities: f64, risk_limit: f64, ask: py::Object) -> ActionChoice error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    worths: darray[f64?] =
+        offers: darray[ActionOffer] = try ChoosingRows::offers(rows)
+        raise ChoosingError.Shape if offers.count.i64() != PyList_Size(actions).i64()
+        try weighed(offers[:], opportunities, risk_limit, ask)
+    count: i64 = try signals_of(kept, signals)
+    can SignalCaller with NamedSignals(signals, actions):
+        catch AskedChoices::signalled(worths[:], count):
+            said: return Allowances::proposed(&kept.state, worths[:], said[:])
+            error _: raise ChoosingError.Raised
+
+# What the offers of a list are worth, whose parts have these names.
+def worths_of(offers: py::Object, names: py::Object, opportunities: f64, risk_limit: f64, ask: py::Object) -> darray[f64?] error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
     catch PythonOffers::read(offers, names):
-        read: read
+        read: try weighed(read[:], opportunities, risk_limit, ask)
         error _: raise ChoosingError.Raised
 
 # Of a list of offers whose parts have these names.
-def propose_offers(kept: KeptAllowance&, offers: py::Object, names: py::Object, signals: py::Object, opportunities: f64, risk_limit: f64) -> ActionChoice error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
-    read: darray[ActionOffer] = try read_offers(offers, names)
+def propose_offers(kept: KeptAllowance&, offers: py::Object, names: py::Object, signals: py::Object, opportunities: f64, risk_limit: f64, ask: py::Object) -> ActionChoice error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    worths: darray[f64?] = try worths_of(offers, names, opportunities, risk_limit, ask)
     count: i64 = try signals_of(kept, signals)
     can SignalCaller with OfferSignals(signals, offers, names):
-        catch AskedChoices::signalled(read[:], count, risk_limit):
-            said: return Allowances::proposed(&kept.state, read[:], said[:], opportunities, risk_limit)
+        catch AskedChoices::signalled(worths[:], count):
+            said: return Allowances::proposed(&kept.state, worths[:], said[:])
             error _: raise ChoosingError.Raised
 
-def worthiest_offer(offers: py::Object, names: py::Object, opportunities: f64, risk_limit: f64) -> i64 error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
-    read: darray[ActionOffer] = try read_offers(offers, names)
-    Allowances::worthiest(read[:], opportunities, risk_limit)
+def worthiest_offer(offers: py::Object, names: py::Object, opportunities: f64, risk_limit: f64, ask: py::Object) -> i64 error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    worths: darray[f64?] = try worths_of(offers, names, opportunities, risk_limit, ask)
+    get ActionOffers::worthiest(worths[:]) else -1
 
-# The places of the offers within the limit on risk.
-def permitted_offers(offers: py::Object, names: py::Object, risk_limit: f64) -> darray[i64] error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
-    [place.i64() for place, offer in (try read_offers(offers, names)).enumerate() if offer.risk <= risk_limit]
+# The places of the offers that may be taken.
+def permitted_offers(offers: py::Object, names: py::Object, opportunities: f64, risk_limit: f64, ask: py::Object) -> darray[i64] error[ChoosingError] can[Memory.Allocate, Abort.Panic]:
+    worths: darray[f64?] = try worths_of(offers, names, opportunities, risk_limit, ask)
+    [place.i64() for place, worth in worths.enumerate() if worth != null]
 
 def covers(kept: KeptAllowance&, gap: f64) -> bool:
     Allowances::covers(&kept.state, gap)

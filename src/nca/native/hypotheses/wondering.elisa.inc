@@ -64,17 +64,17 @@ module WonderingSteps:
                 TestingError.Unsound: ThinkingError.AskingCost
 
         # The test worth more than an answer now, or null.
-        def worth_making(book: HypothesisBook&, rule: WonderingRule, wanted: i64, now: f64) -> i64? error[ThinkingError] can[Wonders, TestPricing, Memory.Allocate, Abort.Panic]:
+        def worth_making(book: HypothesisBook&, wanted: i64, now: f64) -> i64? error[ThinkingError] can[Wonders, TestPricing, OfferWeighing, Memory.Allocate, Abort.Panic]:
             tests: darray[i64] = try Wonders.tests()
-            catch Testing::chosen(book, wanted, tests[:], now, rule.opportunities, rule.risk_limit):
+            catch Testing::chosen(book, wanted, tests[:], now):
                 place: tests[place] if place >= 0 else null
                 error reason: raise refusal(reason)
 
         # The answers, and beside them the asking for a test where one is worth more than the likeliest.
-        def with_asking(book: HypothesisBook&, state: mutable WonderingState&, wanted: i64, answers: mutable darray[Supposed]) -> Opinion error[ThinkingError] can[Wonders, TestPricing, Memory.Allocate, Abort.Panic]:
+        def with_asking(book: HypothesisBook&, state: mutable WonderingState&, wanted: i64, answers: mutable darray[Supposed]) -> Opinion error[ThinkingError] can[Wonders, TestPricing, OfferWeighing, Memory.Allocate, Abort.Panic]:
             state.asked <-
                 now: f64 = (max(most, answer.chance) for answer in answers with most: f64 = 0.0)
-                try worth_making(book, state.rule, wanted, now)
+                try worth_making(book, wanted, now)
             if state.asked is test:
                 answers <- answers.push(Supposed{hypothesis: Hypothesis.Asking(test), chance: 1.0})
             Opinion{supposed: answers}
@@ -86,7 +86,7 @@ module WonderingSteps:
             WonderingState{rule: rule, asked: null, changed: [], refused: []}
 
         # An answer is an outcome and an asking a test.
-        def think(book: mutable HypothesisBook&, state: mutable WonderingState&) -> Opinion error[ThinkingError] can[Wonders, TestPricing, Memory.Allocate, Abort.Panic]:
+        def think(book: mutable HypothesisBook&, state: mutable WonderingState&) -> Opinion error[ThinkingError] can[Wonders, TestPricing, OfferWeighing, Memory.Allocate, Abort.Panic]:
             try take_answer(book, state)
             wanted: i64 = get (try Wonders.wanted()) else return Thinking::silent()
             _ =
@@ -96,3 +96,8 @@ module WonderingSteps:
             supposed: mutable darray[Supposed] = foretold(book, wanted)
             return Thinking::silent() if supposed.count == 0
             try with_asking(book, state, wanted, supposed)
+
+        # The same with tests weighed by the rule of the concept.
+        def think_by_rule(book: mutable HypothesisBook&, state: mutable WonderingState&) -> Opinion error[ThinkingError] can[Wonders, TestPricing, Memory.Allocate, Abort.Panic]:
+            can OfferWeighing with WeighedByRule(WeighingRule{opportunities: state.rule.opportunities, risk_limit: state.rule.risk_limit}):
+                return try think(book, state)

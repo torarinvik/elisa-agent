@@ -1,6 +1,6 @@
 """Whether a test is worth making before an answer is given (THEORY §87.6)."""
 include "./keeping.elisa.inc"
-include "../choosing/allowances.elisa.inc"
+include "../public/choosing/action_offers.elisa"
 include "../public/thinking/wonders.elisa"
 
 module Testing:
@@ -15,12 +15,21 @@ module Testing:
             raise TestingError.Unsound if terms.cost < 0.0 or terms.harm < 0.0 or not (terms.risk >= 0.0 and terms.risk <= 1.0)
             ActionOffer{usefulness: now, knowledge: gain, cost: terms.cost, risk: terms.risk, harm: terms.harm}
 
+        def worth_of(place: usize, offer: ActionOffer) -> f64? error[TestingError] can[OfferWeighing]:
+            catch OfferWeighing.worth(place.i64(), offer):
+                worth: worth
+                error _: raise TestingError.Stopped
+
     public:
         # The place of the test that is worth most, or -1 where none is worth more than an answer now, which is right with the
-        # chance `now`. Tests that would add nothing are not asked about, nor are those above the limit on risk made.
-        def chosen(book: HypothesisBook&, wanted: i64, tests: view[i64], now: f64, opportunities: f64, risk_limit: f64) -> i64 error[TestingError] can[TestPricing, Memory.Allocate, Abort.Panic]:
+        # chance `now`. Tests that would add nothing are not asked about.
+        def chosen(book: HypothesisBook&, wanted: i64, tests: view[i64], now: f64) -> i64 error[TestingError] can[TestPricing, OfferWeighing, Memory.Allocate, Abort.Panic]:
             for place, gain in Hypotheses::gains(book, wanted, tests).enumerate() |best: i64 = -1, most: f64 = now| -> best:
                 continue if gain < 0.0
-                offer: ActionOffer = try offered(place, tests[place], now, gain)
-                worth: f64 = Allowances::worth(offer, opportunities)
-                best, most <- (place.i64(), worth) if offer.risk <= risk_limit and worth > most else (best, most)
+                worth: f64 = get (try worth_of(place, (try offered(place, tests[place], now, gain)))) else continue
+                best, most <- (place.i64(), worth) if worth > most else (best, most)
+
+        # The same with worths by a rule.
+        def chosen_by(book: HypothesisBook&, wanted: i64, tests: view[i64], now: f64, rule: WeighingRule) -> i64 error[TestingError] can[TestPricing, Memory.Allocate, Abort.Panic]:
+            can OfferWeighing with WeighedByRule(rule):
+                return try chosen(book, wanted, tests, now)
