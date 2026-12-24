@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 from array import array
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from itertools import accumulate, pairwise
 from pathlib import Path
 from typing import Any, NoReturn
@@ -26,6 +27,8 @@ from typing import Any, NoReturn
 import numpy as np
 
 from nca import native
+
+_NO_LOSS = "the loss of a reading must be a number"
 
 
 def _texts(names: Mapping[str, Any]) -> tuple[str, ...]:
@@ -141,9 +144,8 @@ class BlockLibrary(_Shelf):
 
     def register(self, expert: str, reads: Sequence[str]) -> None:
         """Record which blocks an expert reads; an expert's reading is set once."""
-        texts = [name.encode() for name in reads]
         self._do(self._kernel.shelf_register, next((name for name in reads if name not in self), expert),
-                 expert.encode(), b"".join(texts), array("q", accumulate(map(len, texts))))
+                 expert.encode(), *_joined(reads))
 
     def reading(self, expert: str) -> tuple[str, ...]:
         """The blocks an expert was registered as reading."""
@@ -166,13 +168,20 @@ class BlockLibrary(_Shelf):
         self._objects.pop(self._do(self._kernel.shelf_remove, name, name.encode()), None)
 
 
+def _joined(names: Sequence[str]) -> tuple[bytes, array[int]]:
+    """Names one after another, and where each ends."""
+    texts = [name.encode() for name in names]
+    return b"".join(texts), array("q", accumulate(map(len, texts)))
+
+
 def choose(losses: Mapping[str, float], own: str) -> str:
     """The reading of least held-back loss, the expert's own kept where none is strictly better (§66.4)."""
-    best = own
-    for reading, loss in losses.items():
-        if loss < losses[best]:
-            best = reading
-    return best
+    readings = (own, *losses)
+    kernel = native.required("shelves")
+    try:
+        return readings[kernel.least_lost(array("d", (losses[reading] for reading in readings)))]
+    except kernel.JoiningError:
+        raise ValueError(_NO_LOSS) from None
 
 
 def shortlist(library: BlockLibrary, index: KeyIndex, key: np.ndarray, near: int, read: int) -> tuple[str, ...]:
@@ -180,8 +189,7 @@ def shortlist(library: BlockLibrary, index: KeyIndex, key: np.ndarray, near: int
 
     How many are tried is set by ``near`` and ``read`` and not by how many the library holds.
     """
-    found = [name for name in index.nearest(key, near) if name in library]
-    return tuple(dict.fromkeys([*found, *library.most_read(read)]))
+    return index._shortlist(library, key, near, read)
 
 
 def admit(library: BlockLibrary, expert: str, block: object, readings: Mapping[str, tuple[Sequence[str], float]],
@@ -209,15 +217,16 @@ def join(library: BlockLibrary, expert: str, teach: Callable[[Sequence[str], boo
     block, and of the two readings the one kept is admitted. What the expert reads, the rest of what the
     host made for that reading, and each reading's loss are returned. No block already held is changed.
     """
-    own, loss, rest = teach((), True)
-    tried: dict[str, tuple[tuple[str, ...], object, float, object]] = {"own": ((), own, loss, rest)}
-    alone = {name: teach((name,), False)[1] for name in dict.fromkeys(offered) if name in library}
-    if alone:
-        reads = tuple(sorted(alone, key=alone.__getitem__)[:read])
-        tried["beside"] = (reads, *teach(reads, True))
-    losses = {name: loss for name, (_, _, loss, _) in tried.items()}
-    _, block, _, rest = tried[choose(losses, "own")]
-    return admit(library, expert, block, {name: (reads, loss) for name, (reads, _, loss, _) in tried.items()}, "own"), rest, losses
+    if expert in library:
+        raise ValueError("this name already has a block, and a block is not changed once added")
+    made: list[tuple[object, float, object]] = []
+    known = library._kernel.shelf_known(library._shelf, *_joined(offered))
+    kept = library._kernel.taught(known["texts"], known["ends"], read, teach, made, (ValueError, _NO_LOSS))
+    reads = (*_texts(kept["names"]), expert)
+    block, _, rest = made[kept["teaching"]]
+    library.add(expert, block)
+    library.register(expert, reads)
+    return reads, rest, {name: loss for name, (_, loss, _) in zip(("own", "beside"), (made[0], *made[1:][-1:]))}
 
 
 class KeyIndex:
@@ -255,6 +264,9 @@ class KeyIndex:
     def nearest(self, query: np.ndarray, count: int) -> tuple[str, ...]:
         """The names whose keys are nearest a query, nearest first."""
         return _texts(self._do(self._kernel.keys_nearest, self._vector(query), count))
+
+    def _shortlist(self, library: BlockLibrary, key: np.ndarray, near: int, read: int) -> tuple[str, ...]:
+        return _texts(self._do(partial(self._kernel.shelf_shortlist, library._shelf), self._vector(key), near, read))
 
 
 class PartStore(_Shelf):

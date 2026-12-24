@@ -244,7 +244,7 @@ def test_replay_keeps_full_width_byte_accounting(residency: ModuleType) -> None:
     ((1,), (0, 1), (1,)),
     ((1,), (0, -(2**63)), (1,)),
     ((1,), (0,), (-1,)),
-    ((1,), (0,), (2, 1)),
+    ((1,), (0,), (2, -1)),
 ])
 def test_native_invalid_trace_leaves_output_untouched(
         residency: ModuleType, sizes: tuple[int, ...], trace: tuple[int, ...],

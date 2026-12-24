@@ -432,7 +432,7 @@ class IndexedStore:
         except self._kernel.RootError as error:
             self._raise(error.variant)
             raise
-        return result, policy.report(result["rows"], misses)
+        return result, ResidencyReport(result["rows"], tuple(misses))
 
     def read_into(self, points: Sequence[PageLookup], ends: array[int] | memoryview,
                   output: bytearray | memoryview) -> PageReceipt:
