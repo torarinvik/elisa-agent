@@ -1,0 +1,103 @@
+"""
+A program without Python that refines the runs of many cases together. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/refinement_rounds.elisa"
+
+# Each case asks two experts about its subject. The first risks 0.4, halved each time it does better, which it can three times;
+# the second risks 0.1 and cannot. Cases 0 and 1 have the subject 0, the others one each. Case `silent` has no report.
+struct Halving:
+    halved: mutable i64[4]
+    # How often it was when each case ran last.
+    shown: mutable i64[4]
+    refinements: mutable i64
+    runs: mutable i64
+    silent: i64
+    # How many rounds can be run.
+    able: i64
+
+def subject_of(case: i64) -> i64:
+    fmax((case - 1).f64(), 0.0).i64()
+
+def first_risk(state: Halving&, case: i64) -> f64 can[Abort.Panic]:
+    for _ in 0..<state.shown[case] |risk: f64 = 0.4| -> risk:
+        risk <- risk / 2.0
+
+handler static Halved(state: mutable Halving&) for RefinableRuns:
+    def run(cases: view[i64]) -> bool:
+        state.runs <- state.runs + 1
+        for case in cases:
+            state.shown[case] <- state.halved[subject_of(case)]
+        state.runs <= state.able
+
+    def risk(case: i64) -> f64?:
+        return null if case == state.silent
+        first_risk(state, case) + 0.1
+
+    def report_count(case: i64) -> i64:
+        2
+
+    def report(case: i64, answer: i64) -> f64:
+        first_risk(state, case) if answer == 1 else 0.1
+
+    def subject(case: i64, answer: i64) -> i64?:
+        return null if answer == 0
+        subject_of(case)
+
+    def refine(case: i64, answer: i64) -> bool:
+        state.refinements <- state.refinements + 1
+        return false if state.halved[subject_of(case)] == 3
+        state.halved[subject_of(case)] <- state.halved[subject_of(case)] + 1
+        true
+
+def refined(state: mutable Halving&, cases: i64, limit: f64, rounds: i64) -> RefinedRounds error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    can RefinableRuns with Halved(state):
+        return try RefinementRounds::settled(cases, limit, rounds)
+
+# So many cases with a silent one, or -1, in a program that can run so many rounds. Gives also how often an expert was refined.
+def settled(cases: i64, limit: f64, rounds: i64, silent: i64 = -1, able: i64 = 9) -> (found: RefinedRounds, refinements: i64) error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    state: mutable Halving = Halving{halved: [0 for _ in 0..<4], shown: [0 for _ in 0..<4], refinements: 0, runs: 0, silent: silent, able: able}
+    found: RefinedRounds = try refined(&state, cases, limit, rounds)
+    (found, state.refinements)
+
+def all_end(found: RefinedRounds&, end: CaseEnd, runs: i64) -> bool:
+    all case in found.cases where case.end == end and case.runs == runs
+
+# 0.5, 0.3 and 0.2 in the third round. The two cases with one subject refine it once in a round.
+def reaches_the_limit() -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    three = try settled(3, 0.2, 9)
+    three.found.rounds == 3 and three.found.cases.count == 3 and all_end(&three.found, CaseEnd.Within, 3) and three.refinements == 4
+
+# The least is 0.15, in the fourth round, after which nobody can do better. With two rounds it ends at the second.
+def ends_above() -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    least = try settled(3, 0.12, 9)
+    cut = try settled(3, 0.12, 2)
+    all_end(&least.found, CaseEnd.Above, 4) and least.found.rounds == 4 and all_end(&cut.found, CaseEnd.Above, 2) and cut.refinements == 2
+
+# One of three cases has a report missing, and one program can run a single round.
+def ends_apart() -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    mixed = try settled(3, 0.35, 9, silent: 1)
+    stopped = try settled(2, 0.2, 9, able: 1)
+    nothing = try settled(0, 0.2, 9)
+    mixed.found.cases[0].end == CaseEnd.Within and mixed.found.cases[1].end == CaseEnd.Unreported and mixed.found.cases[1].runs == 1 and mixed.found.cases[2].runs == 2 and all_end(&stopped.found, CaseEnd.Stopped, 0) and stopped.found.rounds == 2 and nothing.found.rounds == 0
+
+def refuses(limit: f64, rounds: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch settled(1, limit, rounds):
+        _: false
+        error reason: reason == EvidenceError.Setting
+
+def checked() -> i32 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    if not (try reaches_the_limit()):
+        1
+    elif not (try ends_above()):
+        2
+    elif not (try ends_apart()):
+        3
+    else:
+        0 if refuses(-0.1, 3) and refuses(0.1, 0) else 4
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch checked():
+        status: status
+        error _: 9

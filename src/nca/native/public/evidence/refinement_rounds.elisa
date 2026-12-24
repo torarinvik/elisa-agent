@@ -1,0 +1,104 @@
+"""
+Many cases at a time until each is at most so likely to be wrong (THEORY §33.3, §34.4), however the program runs them.
+
+In each round the program runs all cases that are not settled, together if it can. A case is settled when what its experts
+reported sums to the limit at most. Of any other the expert with the greatest report is asked to do better, and the case comes
+into the next round. An expert that several cases asked about the same inputs is refined once in a round.
+
+    can RefinableRuns with Batched(&runner):
+        settled: RefinedRounds = try RefinementRounds::settled(cases, 0.01, 20)
+
+`RefinedAnswers` does this for a single case of a `Kernel` and its history.
+"""
+include "../internal/case_tests.elisa"
+include "./evidence_types.elisa"
+
+enum CaseEnd:
+    Within
+    # Nobody could do better, or the rounds were used up.
+    Above
+    # An expert did not say what it risked, so that no limit can be held.
+    Unreported
+    # The program could not run it.
+    Stopped
+
+struct RefinedCase:
+    end: CaseEnd
+    # The rounds that it was run in.
+    runs: i64
+
+struct RefinedRounds:
+    cases: darray[RefinedCase]
+    rounds: i64
+
+# A program that runs cases, numbered from 0, and has experts that can do better.
+effect RefinableRuns:
+    # Runs these cases, also those that ran before, or answers false where it cannot.
+    def run(cases: view[i64]) -> bool
+    # What the last run of a case risks: the sum of its reports, or null where an expert that may err gave none.
+    def risk(case: i64) -> f64?
+    # How many answers were reported on in that run, and what was reported on each.
+    def report_count(case: i64) -> i64
+    def report(case: i64, answer: i64) -> f64
+    # A number for the expert of an answer and the inputs that it had, the same for the same, or null where the expert cannot do
+    # better at all.
+    def subject(case: i64, answer: i64) -> i64?
+    # Has the expert do better on those inputs from now on, or answers false where it cannot.
+    def refine(case: i64, answer: i64) -> bool
+
+module RefinementRounds:
+    private:
+        # Has the expert with the greatest report that can do better on a case do so. `asked` has what was asked in this round,
+        # and whether it helped. Who reported no risk is not asked.
+        def improved(case: i64, asked: mutable dict[i64, bool]&) -> bool can[RefinableRuns, Memory.Allocate, Abort.Panic]:
+            for answer in charged_most(case) |asked, helped: bool = false| -> helped:
+                helped <- refined(case, answer, asked)
+                break if helped
+
+        # The answers of a case with a risk, the greatest first.
+        def charged_most(case: i64) -> darray[i64] can[RefinableRuns, Memory.Allocate, Abort.Panic]:
+            reports: darray[f64] = [RefinableRuns.report(case, answer) for answer in 0..<RefinableRuns.report_count(case)]
+            [answer.i64() for answer in ExpertChoices::greatest_first(reports[:]) if reports[answer] > 0.0]
+
+        def refined(case: i64, answer: i64, asked: mutable dict[i64, bool]&) -> bool can[RefinableRuns, Memory.Allocate, Abort.Panic]:
+            helped: bool = |asked|
+                subject: i64 = get RefinableRuns.subject(case, answer) else return false
+                get asked[subject] else return noted(asked, subject, RefinableRuns.refine(case, answer))
+            helped
+
+        def noted(asked: mutable dict[i64, bool]&, subject: i64, helped: bool) -> bool can[Memory.Allocate, Abort.Panic]:
+            asked.put(subject, helped)
+            helped
+
+        # How a case ends after a run, or null where it goes on.
+        def ended(case: i64, limit: f64, last: bool, asked: mutable dict[i64, bool]&) -> CaseEnd? can[RefinableRuns, Memory.Allocate, Abort.Panic]:
+            risk: f64 = get RefinableRuns.risk(case) else return CaseEnd.Unreported
+            if risk <= limit:
+                CaseEnd.Within
+            elif last or not improved(case, asked):
+                CaseEnd.Above
+            else:
+                null
+
+    public:
+        # Runs so many cases until each is settled, in `rounds` rounds at most.
+        def settled(cases: i64, limit: f64, rounds: i64) -> RefinedRounds error[EvidenceError] can[RefinableRuns, Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Setting if rounds < 1 or not (limit >= 0.0)
+            found: mutable darray[RefinedCase] = [RefinedCase{end: CaseEnd.Stopped, runs: 0} for _ in 0..<cases]
+            round: i64 = |found|
+                every: darray[i64] = [case for case in 0..<cases]
+                while pending.count > 0 |found, pending: mutable darray[i64] = every, round: i64 = 0| -> round:
+                    round <- round + 1
+                    break if not RefinableRuns.run(pending[:])
+                    pending <- open_after(&found, pending[:], limit, round, round == rounds)
+            RefinedRounds{cases: found, rounds: round}
+
+    private:
+        # Notes how the cases of a round ended, and gives those that go on.
+        def open_after(found: mutable darray[RefinedCase]&, cases: view[i64], limit: f64, round: i64, last: bool) -> darray[i64] can[RefinableRuns, Memory.Allocate, Abort.Panic]:
+            asked: mutable dict[i64, bool] = {}
+            for case in cases |found, asked, open: mutable darray[i64] = []| -> open:
+                if ended(case, limit, last, &asked) is end:
+                    found[case] <- RefinedCase{end: end, runs: round}
+                else:
+                    open.push(case)
