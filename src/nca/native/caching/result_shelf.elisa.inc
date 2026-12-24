@@ -46,9 +46,8 @@ module ResultShelves:
             while shelf.results.count.i64() <= place |shelf|:
                 shelf.results.push(Nothing)
             tidied(shelf)
-            first: i64 = shelf.bytes.count.i64()
+            shelf.results[place] <- ShelvedResult{first: shelf.bytes.count.i64(), stop: shelf.bytes.count.i64() + bytes.len.i64(), confidence: confidence}
             shelf.bytes.extend(bytes)
-            shelf.results[place] <- ShelvedResult{first: first, stop: first + bytes.len.i64(), confidence: confidence}
             shelf.kept <- shelf.kept + bytes.len.i64()
 
         def left(shelf: mutable ResultShelf&, place: i64) -> void can[Abort.Panic]:

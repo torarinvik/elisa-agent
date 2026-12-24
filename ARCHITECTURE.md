@@ -4193,6 +4193,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `choosing.elisa` | `choosing`, `exploring`: keys, the order of asking, offers weighed, the allowance for exploring and what to practise. `ChoiceSteps` (`choosing/choices.elisa.inc`) runs a step for `choosing.Chooser`, for Elisa programs and for C |
 | `hypotheses.elisa` | `exploring.hypotheses`: hypotheses and their entries, and the tests worth making. Python's equal values are one; `hypotheses/written.elisa.inc` numbers values for Elisa and C by what they are written as |
 | `results.elisa` | `cache.ResultCache`: which results of pure experts are kept within a limit, how often one is checked and which experts are refuted (§28.5, §32.3) |
+| `public/result_cache.elisa` | The same for Elisa programs, with the results as bytes, a limit of entries and of bytes, and a saved form (`caching/result_shelf.elisa.inc`) |
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |
 | `asking.elisa` | `asking`: the record of askings and what it says they are worth, what is learned from one's own askings and from names, and which asking an inquiry sets beside its answers (§76.13–76.23). Elisa and C callers number places, askings and sources themselves |
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
