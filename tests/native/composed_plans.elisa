@@ -1,0 +1,85 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "planning/composed_plans.elisa"
+
+"""
+Plans that a program spells out for a kernel (THEORY §20.2), with experts of its own: one that adds two bytes, and one that
+doubles any value of one byte. The program exits with the number of the first check that fails.
+"""
+
+handler static Arithmetic() for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        OwnAnswer.Value([inputs[0][0] + inputs[1][0]], 1.0) if expert.number == 0 else OwnAnswer.Value([2 * inputs[0][0]], 1.0)
+
+def opened() -> Kernel error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    _ = try (Kernels::install_own(&kernel, Kernels::OwnExpert{identity: "example.sum", version: "1", inputs: ["example.byte", "example.byte"], output: "example.byte", cost: 2.0, effects: []}) can Global{Read,Write})
+    _ = try (Kernels::install_own(&kernel, Kernels::OwnExpert{identity: "example.double", version: "1", inputs: ["?a"], output: "box[?a]", effects: []}) can Global{Read,Write})
+    move kernel
+
+def expert(number: i64) -> Kernels::StepKind:
+    Kernels::StepKind.Expert(ExpertNumber{number: number})
+
+# The answer of a plan to 5 and 9, or below nought where it has none.
+def answer(kernel: Kernel&, plan: Kernels::PlanNumber) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[2] = [5, 9]
+    given: Kernels::Value[2] = [Kernels::Value{type_name: "example.byte", bytes: bytes[0:1]}, Kernels::Value{type_name: "example.byte", bytes: bytes[1:2]}]
+    can OwnExperts with Arithmetic():
+        catch (Kernels::run_with(kernel, plan, given[:], Allowance{calls: 4}) can Global{Read,Write}):
+            answer: return answer.bytes[0].i64()
+            error _: return -1
+
+# The double of the second value and the sum of both, where one step is read twice.
+def composed(kernel: mutable Kernel&) -> i32 error[StepError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    given: sview[2] = ["example.byte", "example.byte"]
+    places: i64[4] = [0, 1, 0, 2]
+    steps: Kernels::PlanStep[4] = [
+        Kernels::PlanStep{kind: Kernels::StepKind.Required(1), inputs: places[0:0], output: "example.byte"},
+        Kernels::PlanStep{kind: Kernels::StepKind.Required(0), inputs: places[0:0], output: "example.byte"},
+        Kernels::PlanStep{kind: expert(0), inputs: places[0:2], output: "example.byte"},
+        Kernels::PlanStep{kind: expert(0), inputs: places[2:4], output: "example.byte"}]
+    plan: Kernels::PlanNumber = try (ComposedPlans::plan(kernel, given[:], steps[:]) can Global{Read,Write})
+    return 1 if (answer(kernel, plan) can Global{Read,Write}) != 23
+    boxed: Kernels::PlanStep[2] = [steps[0], Kernels::PlanStep{kind: expert(1), inputs: places[0:1], output: "box[example.byte]"}]
+    other: Kernels::PlanNumber = try (ComposedPlans::plan(kernel, given[:], boxed[:]) can Global{Read,Write})
+    return 2 if (answer(kernel, other) can Global{Read,Write}) != 18
+    price: f64 = catch Kernels::price(kernel, plan, 1.0):
+        price: price
+        error _: -1.0
+    0 if price == 4.0 else 3
+
+# The step that a plan is refused for, or below nought.
+def refusal(kernel: mutable Kernel&, kind: Kernels::StepKind, inputs: view[i64], output: sview) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    given: sview[1] = ["example.byte"]
+    steps: Kernels::PlanStep[2] = [Kernels::PlanStep{kind: Kernels::StepKind.Required(0), inputs: inputs[0:0], output: "example.byte"}, Kernels::PlanStep{kind: kind, inputs: inputs, output: output}]
+    catch (ComposedPlans::plan(kernel, given[:], steps[:]) can Global{Read,Write}):
+        _: -1
+        error reason: match reason:
+            StepError.Unfit(step): step.i64()
+            StepError.Mapped(step): 100 + step.i64()
+            StepError.Refused(KernelError.Type(place)): 200 + place.i64()
+            StepError.Refused(_): -2
+
+def refusals(kernel: mutable Kernel&) -> i32 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    places: i64[4] = [0, 0, 1, -1]
+    tried: (kind: Kernels::StepKind, first: usize, stop: usize, output: sview, expected: i64)[10] = [
+        (expert(0), 0, 2, "example.byte", -1), (expert(0), 0, 1, "example.byte", 1), (expert(0), 1, 3, "example.byte", 1),
+        (expert(1), 3, 4, "box[example.byte]", 1), (expert(1), 0, 1, "box[example.other]", 1), (expert(2), 0, 1, "example.byte", 1),
+        (Kernels::StepKind.Required(1), 0, 0, "example.byte", 1), (Kernels::StepKind.Required(0), 0, 0, "example.other", 1),
+        (Kernels::StepKind.Map, 0, 2, "seq[example.byte]", 101), (expert(0), 0, 2, "not a type", 202)]
+    for row in tried |kernel, status: i32 = 0, place: i32 = 10| -> status:
+        if (refusal(kernel, row.kind, places[row.first:row.stop], row.output) can Global{Read,Write}) != row.expected:
+            status <- place
+            break
+        place <- place + 1
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel =
+        catch (opened() can Global{Read,Write}):
+            kernel: kernel
+            error _: return 40
+    status: i32 = catch (composed(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 4
+    return status if status != 0
+    refusals(&kernel) can Global{Read,Write}

@@ -1,0 +1,152 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "learned/programs.elisa"
+
+"""
+Learning programs from examples, with no Python in the process (THEORY §20.22, §45.6). The folder that is named first has four
+experts: one adds two bytes, one turns the lowest bit of a byte, one puts any value in a box, and one answers the first goal at
+once, but may do something besides. The second folder has the same without the box, and the turn has a witness. The program exits
+with the number of the first check that fails.
+"""
+
+const Cases: usize = 400
+const Training: i64 = 6
+const Byte: sview = "example.byte"
+const Boxed: sview = "box[example.byte]"
+
+# What the right program makes of two bytes: their sum, the second with its lowest bit turned.
+def truth(first: u8, second: u8) -> u8:
+    first + (second ^ 1)
+
+# The cases, whose answers are wrong from one of them on.
+def written(wrong_from: usize) -> (values: darray[u8], ends: darray[i64]) can[Memory.Allocate]:
+    for case in 0..<Cases |values: darray[u8] = [], ends: darray[i64] = []| -> (values, ends):
+        first, second = ((case * 37 + 5).u8(), (case * 91 + 14).u8())
+        values.extend([first, second, truth(first, second) if case < wrong_from else truth(first, second) + 1][:])
+        ends.extend([3 * case.i64() + 1, 3 * case.i64() + 2, 3 * case.i64() + 3][:])
+
+def acquirer() -> CertifiedAcquirer? can[Memory.Allocate, Abort.Panic]:
+    stages: i64[1] = [Training]
+    catch CertifiedAcquirers::opened(CertificationTerms{tolerance: 0.1, confidence: 0.1, validation_cases: 0, batch_limit: 0, known_decisions: 0}, stages[:]):
+        acquirer: acquirer
+        error _: null
+
+def opened(folder: cstr, experts: usize) -> Kernel? can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    installed: usize = |kernel|
+        catch (Kernels::install_folder(&kernel, folder) can Global{Read,Write}):
+            installed: installed.experts.count
+            error _: 0
+    return null if installed != experts
+    move kernel
+
+# What an expert of the kernel's makes of 9 and 4, or below nought, by a plan of the kernel's own.
+def answered(kernel: mutable Kernel&, plan: Kernels::PlanNumber) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[2] = [9, 4]
+    given: Kernels::Value[2] = [Kernels::Value{type_name: Byte, bytes: bytes[0:1]}, Kernels::Value{type_name: Byte, bytes: bytes[1:2]}]
+    match (Kernels::attempt(kernel, plan, given[:], Allowance{calls: 3}) can Global{Read,Write}):
+        Kernels::Attempt.Answered(answer): answer.bytes[0].i64()
+        Kernels::Attempt.Stopped(_, _, _): -1
+
+# Learns, installs and runs the sum in a box, and gives the bytes of the program.
+def learns(kernel: mutable Kernel&) -> darray[u8] error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    inputs: sview[2] = [Byte, Byte]
+    values, ends = written(Cases)
+    cases: mutable ProgramCases = ProgramCases{values: values[:], ends: ends[:]}
+    learner: mutable CertifiedAcquirer = get acquirer() else return []
+    outcome: LearningOutcome = |kernel, cases, learner|
+        try (LearnedPrograms::learned(kernel, ProgramGoal{inputs: inputs[:], output: Boxed}, &cases, ProgramSearch{}, &learner) can Global{Read,Write})
+    match outcome:
+        LearningOutcome.Certified(program):
+            # The expert that may do something besides answers at once, and has no part in it.
+            return [] if program.experts.count != 3
+            return [] if cases.position != learner.labels or cases.position <= Training or learner.decisions != 1
+            _ = try (LearnedPrograms::install(kernel, &program, "example.learned", "1") can Global{Read,Write})
+            return [] if (answered(kernel, try (LearnedPrograms::plan(kernel, &program) can Global{Read,Write})) can Global{Read,Write}) != 14
+            ProgramImages::saved(&program)
+        LearningOutcome.Refused(_): []
+
+# A kernel that finds the learned expert for a goal answers with it.
+def is_used(kernel: mutable Kernel&) -> bool can[Memory.Allocate, Abort.Panic]:
+    Kernels::expert(kernel, "example.learned@1") != null
+
+# The program from its bytes, in a kernel of its own.
+def loads(image: view[u8], folder: cstr) -> i32 error[ProgramError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    program: LearnedProgram = try ProgramImages::opened(image)
+    again: darray[u8] = ProgramImages::saved(&program)
+    return 21 if again.count != image.len or (any place in 0..<image.len where image[place] != again[place])
+    kernel: mutable Kernel = get (opened(folder, 4) can Global{Read,Write}) else return 22
+    return 23 if (answered(&kernel, try (LearnedPrograms::plan(&kernel, &program) can Global{Read,Write})) can Global{Read,Write}) != 14
+    empty: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    missing: bool = catch (LearnedPrograms::plan(&empty, &program) can Global{Read,Write}):
+        _: false
+        error reason: reason is ProgramError.Missing(place) and place == 0
+    return 24 if not missing
+    for place in 0..<image.len:
+        damaged: darray[u8] = [byte ^ 1 if at == place else byte for at, byte in image.enumerate()]
+        whole: bool = catch ProgramImages::opened(damaged[:]):
+            _: true
+            error _: false
+        return 25 if whole
+    0
+
+# A step whose value is used twice is asked once.
+def shares_steps(kernel: Kernel&) -> bool error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    inputs: sview[1] = [Byte]
+    values: u8[8] = [5, 8, 8, 18, 40, 82, 77, 152]
+    ends: i64[8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    found: LearnedProgram? = try (LearnedPrograms::searched(kernel, ProgramGoal{inputs: inputs[:], output: Byte}, values[:], ends[:], ProgramSearch{}) can Global{Read,Write})
+    program: LearnedProgram = get found else return false
+    program.steps.count == 3 and program.experts.count == 2
+
+# What is decided where the answers are wrong from a case on, or no expert makes the type.
+def refusal(kernel: mutable Kernel&, wrong_from: usize, output: sview) -> RefusalReason? error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    inputs: sview[2] = [Byte, Byte]
+    values, ends = written(wrong_from)
+    cases: mutable ProgramCases = ProgramCases{values: values[:], ends: ends[:]}
+    learner: mutable CertifiedAcquirer = get acquirer() else return null
+    outcome: LearningOutcome = |kernel, cases, learner|
+        try (LearnedPrograms::learned(kernel, ProgramGoal{inputs: inputs[:], output: output}, &cases, ProgramSearch{work: 5000}, &learner) can Global{Read,Write})
+    match outcome:
+        LearningOutcome.Certified(_): null
+        LearningOutcome.Refused(reason): reason
+
+def refuses(kernel: mutable Kernel&) -> i32 error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 31 if (get (try (refusal(kernel, Training.usize() + 1, Boxed) can Global{Read,Write})) else return 32) != RefusalReason.Unlearned
+    return 33 if (get (try (refusal(kernel, Cases, "example.other") can Global{Read,Write})) else return 34) != RefusalReason.Unlearned
+    malformed: bool = catch (refusal(kernel, Cases, "not a type") can Global{Read,Write}):
+        _: false
+        error reason: reason is ProgramError.Goal
+    0 if malformed else 35
+
+# Where an expert says what its input must have been, a search follows that.
+def follows_witnesses(folder: cstr) -> i32 error[ProgramError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: Kernel = get (opened(folder, 2) can Global{Read,Write}) else return 41
+    inputs: sview[1] = [Byte]
+    values: u8[6] = [5, 4, 8, 9, 40, 41]
+    ends: i64[6] = [1, 2, 3, 4, 5, 6]
+    # Nothing is left for a search by size.
+    search: ProgramSearch = ProgramSearch{largest: 1, depth: 3}
+    found: LearnedProgram? = try (LearnedPrograms::searched(&kernel, ProgramGoal{inputs: inputs[:], output: Byte}, values[:], ends[:], search) can Global{Read,Write})
+    program: LearnedProgram = get found else return 42
+    0 if program.steps.count == 2 else 43
+
+def checked(folder: cstr, witnessed: cstr) -> i32 error[ProgramError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = get (opened(folder, 4) can Global{Read,Write}) else return 1
+    image: darray[u8] = |kernel|
+        try (learns(&kernel) can Global{Read,Write})
+    return 2 if image.count == 0
+    return 3 if not is_used(&kernel)
+    loaded: i32 = try (loads(image[:], folder) can Global{Read,Write})
+    return loaded if loaded != 0
+    return 4 if not (try (shares_steps(&kernel) can Global{Read,Write}))
+    refused: i32 = try (refuses(&kernel) can Global{Read,Write})
+    return refused if refused != 0
+    try (follows_witnesses(witnessed) can Global{Read,Write})
+
+def main(argc: i32, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 90 if argc != 3
+    arguments: mutable cstr&& = argv.cast[mutable cstr&&]
+    catch (checked(arguments[1].cast[cstr], arguments[2].cast[cstr]) can Global{Read,Write}):
+        status: status
+        error _: 91

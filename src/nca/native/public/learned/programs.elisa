@@ -1,0 +1,467 @@
+"""
+Programs learned from examples (THEORY §20.22, §45.6): compositions of the experts of a `Kernel` that answer as cases say.
+
+    goal: ProgramGoal = ProgramGoal{inputs: inputs[:], output: "example.count"}
+    cases: mutable ProgramCases = ProgramCases{values: bytes, ends: ends}
+    learned: LearningOutcome = try LearnedPrograms::learned(&kernel, goal, &cases, ProgramSearch{}, &acquirer)
+    if learned is LearningOutcome.Certified(program):
+        expert: ExpertNumber = try LearnedPrograms::install(&kernel, program, "example.counting", "1")
+
+A search sees the training cases alone, and what it found is tested on cases after them. A `CertifiedAcquirer`
+(`certified_acquiring.elisa`) has the terms of the test and counts what its decisions spent. `searched` finds a program without a
+test.
+
+A learned program names its experts by their references, so that it may be kept as bytes (`ProgramImages`) and used in any kernel
+that has these experts. There it is a plan like any other.
+"""
+include "../planning/composed_plans.elisa"
+include "../certified_acquiring.elisa"
+include "../internal/composing.elisa"
+
+error ProgramError:
+    # A type of the goal or of the search is none in canonical form, or stands for more choices than a search may have.
+    Goal
+    # The cases do not end one after another within their bytes, or are no whole number of cases.
+    Cases
+    # A limit of the search is below 1.
+    Limits
+    # An expert's library cannot be opened, or broke its contract.
+    Library
+    # The kernel's scope has no expert of the reference at this place of the program.
+    Missing(place: usize)
+    Kernel(reason: KernelError)
+    # A step does not fit the experts of the kernel.
+    Unfit(step: usize)
+    Certification(reason: CertificationError)
+    # These are not the bytes of a program, or some have changed.
+    Damaged
+
+struct ProgramGoal:
+    inputs: view[sview]
+    output: sview
+
+# Cases end to end, each the bytes of its inputs and then of its answer. A value ends at each of `ends`.
+struct ProgramCases:
+    values: view[u8]
+    ends: view[i64]
+    # The first case that no decision has drawn.
+    position: mutable i64 = 0
+
+struct ProgramSearch:
+    # The most experts and inputs that a program has where the search goes by size, and what it may spend.
+    largest: i64 = 7
+    work: i64 = 100000
+    # How deep a search goes that follows the experts' own witnesses, and how many goals it may expand. Where no witness helps
+    # it goes by size.
+    depth: i64 = 8
+    expansions: i64 = 10000
+    # The most bytes of a value.
+    value_bytes: i64 = 65536
+    # Whether witnesses also hear the inputs of the case.
+    hinted: bool = false
+    # Types that experts' variables may stand for besides those of the goal.
+    types: view[sview]? = null
+
+enum ProgramSource:
+    # The value that the program is given at this place.
+    Given(place: usize)
+    # What the expert of this place among the program's makes of the step's inputs.
+    Expert(place: usize)
+
+# Inputs are the places of earlier steps.
+struct ProgramStep:
+    source: ProgramSource
+    inputs: darray[usize]
+    output: darray[u8]
+
+# The last step gives the answer.
+struct LearnedProgram:
+    given: darray[darray[u8]]
+    # The references of the experts, each once.
+    experts: darray[darray[u8]]
+    steps: darray[ProgramStep]
+
+enum LearningOutcome:
+    # Its rate of errors is at most the tolerance, at the level that the acquirer gave this decision.
+    Certified(program: LearnedProgram)
+    Refused(reason: RefusalReason)
+
+module LearnedPrograms:
+    public:
+        # A program over the experts of a scope that answers all of these cases as they say, or null where the search ends
+        # without one. Experts in libraries take part that declare to have no effects. Nothing vouches for the program yet.
+        def searched(kernel: Kernel&, goal: ProgramGoal, values: view[u8], ends: view[i64], search: ProgramSearch, scope: Kernels::ScopeNumber = Kernels::shared()) -> LearnedProgram? error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            raise ProgramError.Kernel(KernelError.Unknown) if not KernelLibrary::has_scope(&kernel.held, scope.number)
+            raise ProgramError.Limits if search.largest < 1 or search.work < 1 or search.depth < 1 or search.expansions < 1 or search.value_bytes < 1
+            raise ProgramError.Cases if ends.len == 0 or ends.len % (goal.inputs.len + 1) != 0
+            experts: darray[SearchedExpert] = searched_experts(&kernel.held, scope.number)
+            return null if experts.count == 0
+            table: SearchedTable = table_of(experts[:], goal, search)
+            route: darray[i64] = try (route_found(&table, values, ends, search) can Global{Read,Write})
+            return null if route.count == 0
+            try ProgramRoutes::program(&table.contracts, &table.universe, experts[:], goal, route[:])
+
+        # Decides about a goal: searches with the training cases of each of the acquirer's stages, and tests what was found on
+        # fresh ones. The decision's cases are drawn from where `cases` stands, which then moves on.
+        def learned(kernel: mutable Kernel&, goal: ProgramGoal, cases: mutable ProgramCases&, search: ProgramSearch, acquirer: mutable CertifiedAcquirer&, scope: Kernels::ScopeNumber = Kernels::shared()) -> LearningOutcome error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            try sound(cases, goal.inputs.len + 1)
+            trial: mutable ProgramTrial = ProgramTrial{goal: goal, scope: scope, search: search, values: cases.values, ends: cases.ends, next: cases.position, drawn: [], found: null, plan: null, failure: null}
+            decided: Acquired? = |kernel, trial, acquirer|
+                decision(kernel, &trial, acquirer) can Global{Read,Write}
+            cases.position <- trial.next
+            if trial.failure is failure:
+                raise failure
+            match get decided else panic("a decision that fails says why"):
+                Acquired.Admitted(_, _): LearningOutcome.Certified(get trial.found else panic("only a program that was found is admitted"))
+                Acquired.Refused(reason): LearningOutcome.Refused(reason)
+
+        # The program as a plan of a kernel whose scope has its experts.
+        def plan(kernel: mutable Kernel&, program: LearnedProgram&, scope: Kernels::ScopeNumber = Kernels::shared()) -> Kernels::PlanNumber error[ProgramError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            experts: darray[ExpertNumber] = [get Kernels::expert(kernel, reference[:].sview(), scope) else raise ProgramError.Missing(place) for place, reference in program.experts.enumerate()]
+            inputs: darray[darray[i64]] = [[input.i64() for input in step.inputs] for step in program.steps]
+            steps: darray[Kernels::PlanStep] = [Kernels::PlanStep{kind: kind_of(step.source, experts[:]), inputs: inputs[place][:], output: step.output[:].sview()} for place, step in program.steps.enumerate()]
+            given: darray[sview] = [name[:].sview() for name in program.given]
+            catch (ComposedPlans::plan(kernel, given[:], steps[:], scope) can Global{Read,Write}):
+                plan: plan
+                error reason: match reason:
+                    StepError.Unfit(step): raise ProgramError.Unfit(step)
+                    StepError.Mapped(step): raise ProgramError.Unfit(step)
+                    StepError.Refused(refusal): raise ProgramError.Kernel(refusal)
+
+        # Adds the program to a scope as an expert of its own, which plans and further programs use like any other.
+        def install(kernel: mutable Kernel&, program: LearnedProgram&, identity: sview, version: sview, allowed: Allowance = Allowance{}, scope: Kernels::ScopeNumber = Kernels::shared()) -> ExpertNumber error[ProgramError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            composed: Kernels::PlanNumber = try (plan(kernel, program, scope) can Global{Read,Write})
+            expert: Kernels::PlanExpert = Kernels::PlanExpert{identity: identity, version: version, inputs: [name[:].sview() for name in program.given], output: program.steps[program.steps.count - 1].output[:].sview(), allowed: allowed}
+            catch (Kernels::install_plan(kernel, composed, expert, scope) can Global{Read,Write}):
+                number: number
+                error reason: raise ProgramError.Kernel(reason)
+
+    private:
+        # What a search reads of the experts: their contracts and the types that variables may stand for, a line each, and their
+        # libraries' paths, each ended by a zero byte.
+        struct SearchedTable:
+            contracts: darray[u8]
+            universe: darray[u8]
+            request: darray[u8]
+            witnessed: darray[u8]
+            paths: darray[u8]
+            path_ends: darray[i64]
+
+        # Within a decision: the cases drawn by their numbers, and the last program that was found.
+        struct ProgramTrial:
+            goal: ProgramGoal
+            scope: Kernels::ScopeNumber
+            search: ProgramSearch
+            values: view[u8]
+            ends: view[i64]
+            next: mutable i64
+            drawn: mutable darray[i64]
+            found: mutable LearnedProgram?
+            plan: mutable Kernels::PlanNumber?
+            failure: mutable ProgramError?
+
+        const Newline: u8 = 10
+
+        def kind_of(source: ProgramSource, experts: view[ExpertNumber]) -> Kernels::StepKind can[Abort.Panic]:
+            match source:
+                ProgramSource.Given(place): Kernels::StepKind.Required(place.i64())
+                ProgramSource.Expert(place): Kernels::StepKind.Expert(experts[place])
+
+        # The experts of a scope that stand in libraries and declare to have no effects.
+        def searched_experts(state: KernelState&, scope: i64) -> darray[SearchedExpert] can[Memory.Allocate, Abort.Panic]:
+            for expert in state.scopes[scope].members |found: darray[SearchedExpert] = []| -> found:
+                continue if not (state.experts[expert.number].kind is ExpertKind.Library)
+                continue if not takes_part(state, expert)
+                found.push(SearchedExpert{reference: KernelLibrary::reference(state, expert), contract: KernelLibrary::contract_text(state, expert), witnessed: has_witness(state, expert), path: KernelLibrary::library_path(state, expert)})
+
+        def takes_part(state: KernelState&, expert: ExpertNumber) -> bool can[Memory.Allocate, Abort.Panic]:
+            manifest: ExpertManifest = KernelLibrary::manifest(state, expert)
+            (get manifest.effects else return false).count == 0 and manifest.contract.slots.count == 0
+
+        def has_witness(state: KernelState&, expert: ExpertNumber) -> bool can[Memory.Allocate, Abort.Panic]:
+            any entry in KernelLibrary::manifest(state, expert).entries where entry == "nca_witness_v1" or entry == "nca_witness_next_v1"
+
+        def lines(texts: view[darray[u8]]) -> darray[u8] can[Memory.Allocate]:
+            for text in texts |joined: darray[u8] = []| -> joined:
+                joined.push(Newline) if joined.count > 0
+                joined.extend(text[:])
+
+        def table_of(experts: view[SearchedExpert], goal: ProgramGoal, search: ProgramSearch) -> SearchedTable can[Memory.Allocate, Abort.Panic]:
+            types: darray[darray[u8]] =
+                more: view[sview] = get search.types else goal.inputs[0:0]
+                [(goal.output if place == 0 else (goal.inputs[place - 1] if place <= goal.inputs.len else more[place - 1 - goal.inputs.len]))[:].clone() for place in 0..<1 + goal.inputs.len + more.len]
+            paths, path_ends =
+                for expert in experts |paths: darray[u8] = [], path_ends: darray[i64] = []| -> (paths, path_ends):
+                    paths.extend(expert.path[:])
+                    path_ends.push(paths.count.i64())
+            SearchedTable{contracts: lines([expert.contract for expert in experts][:]), universe: lines(types[:]), request: KernelLibrary::contract_line(goal.inputs, goal.output), witnessed: [1 if expert.witnessed else 0 for expert in experts], paths: paths, path_ends: path_ends}
+
+        def told(reason: EpisodeError) -> ProgramError:
+            match reason:
+                EpisodeError.InvalidObservation: ProgramError.Cases
+                EpisodeError.InvalidContract: ProgramError.Cases
+                EpisodeError.ResourceLimit: ProgramError.Limits
+                _: ProgramError.Library
+
+        # The route that a search finds, or nothing.
+        def is_guided(table: SearchedTable&) -> bool:
+            any mark in table.witnessed where mark != 0
+
+        def space_of(table: SearchedTable&) -> CompositionSpace error[ProgramError] can[Memory.Allocate, Abort.Panic]:
+            costs: darray[i64] = [1 for _ in table.witnessed]
+            blamed: mutable i64[1] = [-1]
+            catch Compositions::opened(table.contracts[:], costs[:], table.witnessed[:], table.universe[:], table.request[:], is_guided(table), table.paths[:], table.path_ends[:], blamed[:]):
+                space: move space
+                error _: raise ProgramError.Goal
+
+        def route_found(table: SearchedTable&, values: view[u8], ends: view[i64], search: ProgramSearch) -> darray[i64] error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            route: mutable darray[i64] = []
+            _ = |route|
+                space: CompositionSpace = try space_of(table)
+                target_ends: i64[1] = [ends.len.i64() / (space.given.count.i64() + 1)]
+                can Native::WitnessOutput with RouteKept(&route):
+                    catch (searched_in(&space, CompositionExamples{values: values, ends: ends, target_ends: target_ends[:]}, search, is_guided(table)) can Global{Read,Write}):
+                        _: pass
+                        error reason: raise told(reason)
+            route
+
+        def searched_in(space: CompositionSpace&, examples: CompositionExamples, search: ProgramSearch, guided: bool) -> void error[EpisodeError] can[Native::WitnessOutput, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            route_ends: mutable i64[1] = [0]
+            counters: mutable i64[5] = [0, 0, 0, 0, 0]
+            if guided:
+                nobody: u8[1] = [0]
+                aids: CompositionAids = CompositionAids{value_room: search.value_bytes, hinted: search.hinted, fallback: CompositionFallback{size: search.largest, work: FirstFallback}, oracle: nobody[0:0], questions: 0}
+                _ = try (Compositions::fitted(space, examples, aids, CompositionLimits{depth: search.depth, expansions: search.expansions, work: search.work}, route_ends[:], counters[0:2]) can Global{Read,Write})
+            else:
+                _ = try (Compositions::enumerated(space, examples, search.largest, search.work, search.value_bytes, route_ends[:], counters[:]) can Global{Read,Write})
+
+        # What the first round of a search by witnesses may spend on going by size.
+        const FirstFallback: i64 = 64
+
+        def sound(cases: ProgramCases&, arity: usize) -> void error[ProgramError] can[Abort.Panic]:
+            raise ProgramError.Cases if cases.ends.len % arity != 0 or cases.position < 0 or cases.position > (cases.ends.len / arity).i64()
+            for end in cases.ends |before: i64 = 0|:
+                raise ProgramError.Cases if end < before
+                before <- end
+            raise ProgramError.Cases if (cases.ends[cases.ends.len - 1] if cases.ends.len > 0 else 0) != cases.values.len.i64()
+
+        handler static RouteKept(route: mutable darray[i64]&) for Native::WitnessOutput:
+            def write(start: usize, found: view[i64]) -> void:
+                for entry in found |route|:
+                    route.push(entry)
+
+        handler static ProgramTrials(kernel: mutable Kernel&, trial: mutable ProgramTrial&) for Acquiring:
+            def draw(count: i64) -> i64 error[CertificationError]:
+                drawn(trial, count)
+
+            def keep(count: i64) -> void error[CertificationError]:
+                trial.drawn.resize(count.usize())
+
+            def fit(count: i64) -> i64 error[CertificationError]:
+                catch (fitted(kernel, trial, count) can Global{Read,Write}):
+                    found: 1 if found else 0
+                    error reason:
+                        trial.failure <- reason
+                        raise CertificationError.Stopped
+
+            def build(rank: i64) -> bool error[CertificationError]:
+                rank == 0
+
+            def right(case: i64) -> bool error[CertificationError]:
+                right(kernel, trial, case) can Global{Read,Write}
+
+            def examine(plan: TestPlan, room: i64) -> CandidateTest? error[CertificationError]:
+                null
+
+            def name() -> darray[u8] error[CertificationError]:
+                []
+
+        # What came of the decision, or null where it failed and the trial says why.
+        def decision(kernel: mutable Kernel&, trial: mutable ProgramTrial&, acquirer: mutable CertifiedAcquirer&) -> Acquired? can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            screen: mutable FeasibilityScreen = FeasibilityScreens::none()
+            can Acquiring with ProgramTrials(kernel, trial):
+                can Screening with Unscreened():
+                    can AttemptLog with Unlogged():
+                        catch (CertifiedAcquirers::acquired(acquirer, &screen) can Global{Read,Write}):
+                            acquired: return acquired
+                            error reason:
+                                trial.failure <- trial.failure if trial.failure != null else ProgramError.Certification(reason)
+                                return null
+
+        # The bytes of a drawn case's value at a place, of which the last is the answer.
+        def value_of(trial: ProgramTrial&, case: i64, place: usize) -> view[u8] can[Abort.Panic]:
+            value: usize = trial.drawn[case].usize() * (trial.goal.inputs.len + 1) + place
+            trial.values[(trial.ends[value - 1] if value > 0 else 0):trial.ends[value]]
+
+        # Finds a program for the first cases drawn, and says whether there is one that the kernel can run.
+        def fitted(kernel: mutable Kernel&, trial: mutable ProgramTrial&, count: i64) -> bool error[ProgramError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            trial.found <-
+                values, ends =
+                    for case in 0..<count |values: darray[u8] = [], ends: darray[i64] = []| -> (values, ends):
+                        for place in 0..<trial.goal.inputs.len + 1 |values, ends|:
+                            values.extend(value_of(trial, case, place))
+                            ends.push(values.count.i64())
+                try (searched(kernel, trial.goal, values[:], ends[:], trial.search, trial.scope) can Global{Read,Write})
+            trial.plan <-
+                program: LearnedProgram = get trial.found else return false
+                try (plan(kernel, &program, trial.scope) can Global{Read,Write})
+            true
+
+        # Whether the program answers a case as it says. One that has no answer is wrong.
+        def right(kernel: Kernel&, trial: ProgramTrial&, case: i64) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            plan: Kernels::PlanNumber = get trial.plan else return false
+            given: darray[Kernels::Value] = [Kernels::Value{type_name: name, bytes: value_of(trial, case, place)} for place, name in trial.goal.inputs.enumerate()]
+            match (Kernels::attempt(kernel, plan, given[:], Allowance{}) can Global{Read,Write}):
+                Kernels::Attempt.Answered(answer): same_bytes(answer.bytes[:], value_of(trial, case, trial.goal.inputs.len))
+                Kernels::Attempt.Stopped(_, _, _): false
+
+        # Draws so many cases, or as many as there are.
+        def drawn(trial: mutable ProgramTrial&, count: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            came: i64 = min(count, (trial.ends.len / (trial.goal.inputs.len + 1)).i64() - trial.next)
+            for case in trial.next..<trial.next + came |trial|:
+                trial.drawn.push(case)
+            trial.next <- trial.next + came
+            came
+
+        def same_bytes(left: view[u8], right: view[u8]) -> bool can[Abort.Panic]:
+            left.len == right.len and all place in 0..<left.len where left[place] == right[place]
+
+# An expert as a search reads it.
+struct SearchedExpert:
+    reference: darray[u8]
+    contract: darray[u8]
+    witnessed: bool
+    path: darray[u8]
+
+module ProgramRoutes:
+    public:
+        # The program that a route stands for: an input as `-1 - p`, or the number of an expert, the types that its variables
+        # stand for and the routes of its inputs. Steps that are the same stand once.
+        def program(contracts: darray[u8]&, universe: darray[u8]&, experts: view[SearchedExpert], goal: ProgramGoal, route: view[i64]) -> LearnedProgram error[ProgramError] can[Memory.Allocate, Abort.Panic]:
+            reading: mutable RouteReading = RouteReading{table: try table_of(contracts[:], universe[:]), next: 0, used: [], steps: []}
+            _ = |reading|
+                added(&reading, goal, route)
+            LearnedProgram{given: [name[:].clone() for name in goal.inputs], experts: [experts[expert].reference.clone() for expert in reading.used], steps: reading.steps}
+
+    private:
+        struct RouteReading:
+            table: mutable ContractTable
+            next: mutable usize
+            # The experts of the program, by their numbers in the search.
+            used: mutable darray[usize]
+            steps: mutable darray[ProgramStep]
+
+        def table_of(contracts: view[u8], universe: view[u8]) -> ContractTable error[ProgramError] can[Memory.Allocate, Abort.Panic]:
+            catch SearchContracts::read(contracts, universe):
+                read: read
+                error _: raise ProgramError.Goal
+
+        # The next entry of the route.
+        def entry_of(reading: mutable RouteReading&, route: view[i64]) -> i64 can[Abort.Panic]:
+            reading.next <- reading.next + 1
+            route[reading.next - 1]
+
+        # Adds the steps of the part of the route that begins at `next`, and gives the place of its last.
+        def added(reading: mutable RouteReading&, goal: ProgramGoal, route: view[i64]) -> usize can[Memory.Allocate, Abort.Panic]:
+            step: ProgramStep = |reading|
+                entry: i64 = entry_of(reading, route)
+                if entry < 0:
+                    ProgramStep{source: ProgramSource.Given((-1 - entry).usize()), inputs: [], output: goal.inputs[-1 - entry][:].clone()}
+                else:
+                    applied(reading, goal, route, entry.usize())
+            kept(reading, step)
+
+        # The step of an expert, once those of its inputs stand.
+        def applied(reading: mutable RouteReading&, goal: ProgramGoal, route: view[i64], expert: usize) -> ProgramStep can[Memory.Allocate, Abort.Panic]:
+            output: darray[u8] = |reading|
+                nothing: i64[1] = [0]
+                term: i64 = |reading|
+                    bound: darray[i64] = [reading.table.universe[entry_of(reading, route)] for _ in 0..<reading.table.contracts[expert].names.count]
+                    TypeTerms::substituted(&reading.table.types, reading.table.contracts[expert].output, bound[:])
+                TypeTerms::spelling(&reading.table.types, term, nothing[0:0])
+            inputs: darray[usize] =
+                for _ in 0..<reading.table.contracts[expert].inputs.count |reading, inputs: darray[usize] = []| -> inputs:
+                    inputs.push(added(reading, goal, route))
+            source: ProgramSource = |reading|
+                ProgramSource.Expert(place_of(&reading.used, expert))
+            ProgramStep{source: source, inputs: inputs, output: output}
+
+        def place_of(used: mutable darray[usize]&, expert: usize) -> usize can[Memory.Allocate]:
+            for place, known in used.enumerate():
+                return place if known == expert
+            used.push(expert)
+            used.count - 1
+
+        def kept(reading: mutable RouteReading&, step: ProgramStep) -> usize can[Memory.Allocate, Abort.Panic]:
+            for place, known in reading.steps.enumerate():
+                return place if same(known, step)
+            reading.steps.push(step)
+            reading.steps.count - 1
+
+        def same(left: ProgramStep, right: ProgramStep) -> bool can[Abort.Panic]:
+            return false if left.inputs.count != right.inputs.count or (any place in 0..<left.inputs.count where left.inputs[place] != right.inputs[place])
+            alike: bool = match left.source:
+                ProgramSource.Given(place): right.source is ProgramSource.Given(other) and other == place
+                ProgramSource.Expert(place): right.source is ProgramSource.Expert(other) and other == place
+            alike and left.output.count == right.output.count and (all place in 0..<left.output.count where left.output[place] == right.output[place])
+
+"""
+A learned program as bytes, to be kept and opened again, in any process and beside any kernel that has its experts.
+"""
+module ProgramImages:
+    public:
+        def saved(program: LearnedProgram&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            body: darray[u8] =
+                head: darray[u8] = with_texts(with_texts(LearnerBytes::with_number([], Format), program.given[:]), program.experts[:])
+                for step in program.steps |body: darray[u8] = LearnerBytes::with_number(head, program.steps.count.i64())| -> body:
+                    source: i64 = match step.source:
+                        ProgramSource.Given(place): -1 - place.i64()
+                        ProgramSource.Expert(place): place.i64()
+                    body <- LearnerBytes::with_flags(LearnerBytes::with_numbers(LearnerBytes::with_number(body, source), [input.i64() for input in step.inputs][:]), step.output[:])
+            LearnerBytes::sealed(body)
+
+        def opened(image: view[u8]) -> LearnedProgram error[ProgramError] can[Memory.Allocate, Abort.Panic]:
+            catch read(image):
+                program: program
+                error _: raise ProgramError.Damaged
+
+    private:
+        # "PROGRAM" with the format's number.
+        const Format: i64 = 0x014D4152474F5250
+
+        def with_texts(output: darray[u8], texts: view[darray[u8]]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for text in texts |output: darray[u8] = LearnerBytes::with_number(output, texts.len.i64())| -> output:
+                output <- LearnerBytes::with_flags(output, text[:])
+
+        def texts_at(body: view[u8], place: mutable usize&) -> darray[darray[u8]] error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            for _ in 0..<try LearnerBytes::number_at(body, place) |place, texts: darray[darray[u8]] = []| -> texts:
+                texts.push(try LearnerBytes::flags_at(body, place))
+
+        def read(image: view[u8]) -> LearnedProgram error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            program, stop = try program_to(LearnerBytes::body(image))
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len or program.steps.count == 0
+            program
+
+        # The program at the front of the bytes, and where it ends.
+        def program_to(body: view[u8]) -> (program: LearnedProgram, stop: usize) error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            stop: mutable usize = 0
+            program: LearnedProgram = |stop|
+                try program_at(body, &stop)
+            (program, stop)
+
+        def program_at(body: view[u8], place: mutable usize&) -> LearnedProgram error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(body, place)) != Format
+            given: darray[darray[u8]] = try texts_at(body, place)
+            experts: darray[darray[u8]] = try texts_at(body, place)
+            steps: darray[ProgramStep] =
+                for number in 0..<try LearnerBytes::number_at(body, place) |place, steps: darray[ProgramStep] = []| -> steps:
+                    steps.push(try step_at(body, place, number.usize(), given.count, experts.count))
+            LearnedProgram{given: given, experts: experts, steps: steps}
+
+        def step_at(body: view[u8], place: mutable usize&, number: usize, given: usize, experts: usize) -> ProgramStep error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            source: i64 = try LearnerBytes::number_at(body, place)
+            raise SavedLearnerError.Damaged if source >= experts.i64() or -1 - source >= given.i64()
+            inputs: darray[i64] = try LearnerBytes::numbers_at(body, place)
+            raise SavedLearnerError.Damaged if any input in inputs where input < 0 or input >= number.i64()
+            ProgramStep{source: ProgramSource.Expert(source.usize()) if source >= 0 else ProgramSource.Given((-1 - source).usize()), inputs: [input.usize() for input in inputs], output: try LearnerBytes::flags_at(body, place)}

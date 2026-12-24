@@ -820,6 +820,8 @@ are internal: they move and change without notice, and no package includes them.
   adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
   `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
   `library_acquiring.elisa` has a learner from a shared library fit an expert and tests it on fresh cases.
+  `programs.elisa` learns programs from examples: compositions of a kernel's experts, tested on fresh cases, that go to
+  bytes and are installed as experts.
   A program includes one as `learned/experts.elisa`.
   [`public/live`](src/nca/native/public/live) has an agent stepped by its host (`live_loop.elisa`, with
   `loop_types.elisa`).
@@ -838,6 +840,7 @@ are internal: they move and change without notice, and no package includes them.
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came.
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
+  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out.
   [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:
   `step_choosers.elisa`, the likeliest first for its cost, those that others lead to among them, and at times one
   out of its turn.

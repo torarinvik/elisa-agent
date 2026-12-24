@@ -1,0 +1,22 @@
+"""
+Plans of a `Kernel` that a program spells out itself (THEORY §20.2), such as one that it learned or read, beside those that the
+kernel finds. A plan has the steps that `Kernels::steps` shows of any other, each of which reads steps before it, and the last
+gives the answer. Once composed it is run, priced and installed as an expert like the rest.
+
+    steps: Kernels::PlanStep[2] = [
+        Kernels::PlanStep{kind: Kernels::StepKind.Required(0), inputs: places[0:0], output: "example.text"},
+        Kernels::PlanStep{kind: Kernels::StepKind.Expert(length), inputs: places[0:1], output: "example.count"}]
+    plan: Kernels::PlanNumber = try ComposedPlans::plan(&kernel, given[:], steps[:])
+
+Steps that map over a sequence are not taken yet.
+"""
+include "../kernel.elisa"
+
+module ComposedPlans:
+    public:
+        # The plan of these steps, which takes values of the types `given`. A step reads the value at a place with
+        # `StepKind.Required`. An expert may stand in any scope; `scope` answers what experts ask in their course.
+        def plan(kernel: mutable Kernel&, given: view[sview], steps: view[Kernels::PlanStep], scope: Kernels::ScopeNumber = Kernels::shared()) -> Kernels::PlanNumber error[StepError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            requires steps.len > 0
+            raise StepError.Refused(KernelError.Unknown) if not KernelLibrary::has_scope(&kernel.held, scope.number)
+            try (KernelLibrary::composed(&kernel.held, scope.number, given, steps) can Global{Read,Write})
