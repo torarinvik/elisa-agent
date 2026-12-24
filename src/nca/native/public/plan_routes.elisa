@@ -1,0 +1,389 @@
+"""
+Routes that are kept: which plan of a `Kernel` answers for a signature, and changes of that which do no harm to what is known to
+work (THEORY §43.4, §43.5, §43.7).
+
+A route has a name, the types that it takes and gives, and a plan. What it is known to do well is attested: evaluations on kept
+cases, under the route's name, by issuers whom the program trusts. A change proposes other plans for some routes, and is made for
+all of them or for none. `changed` runs the present and the proposed plans on every such case; each route may lose only so many
+that it was attested to get right, and so many that it gets right now. `sampled` asks a `SampledGate` instead, which draws cases
+that no decision has seen. Going back to an earlier plan is a change like any other.
+
+    routes: mutable PlanRouteTable = try PlanRoutes::table(&kernel, &store, trusted, known[:])
+    can RouteTrials with Trials(...):
+        change: RouteChange = try PlanRoutes::changed(&routes, &kernel, &store, trusted, proposals[:], ReplayLimits{cases: 1000})
+
+Every change asks anew whom the program trusts. Where a case that was attested is attested no longer, for instance since its
+issuer's key was withdrawn, the route goes on as it is, but no change of it is judged (`Untrusted`): what is known of it would have
+shrunk, and a change that spoils the case would pass. Have the present plan evaluated again, and put what a trusted issuer attests
+of it into the store. The route changes again once every case is attested that was before.
+
+An expert that isn't any more what it was when its plan came in stops a change as well (`Changed`). The program says what an expert
+is by the effect `ExpertContents`; `route_trials.elisa` has a handler for packages, and runs plans on cases.
+"""
+include "std:collections.elisa"
+include "./kernel.elisa"
+include "./internal/keeping.elisa"
+include "./evidence/attestations.elisa"
+include "./evidence/replay_gates.elisa"
+include "./evidence/sampled_gates.elisa"
+
+# A route by its place among those that the table was opened with.
+struct RouteNumber:
+    number: i64
+
+struct PlanRoute:
+    # What attestations call it: the identity of the expert or the export that was evaluated.
+    name: sview
+    inputs: view[sview]
+    output: sview
+    plan: Kernels::PlanNumber
+    # Whether the route answers for its signature. Others are only kept from harm when their experts change.
+    answers: bool = true
+
+struct RouteProposal:
+    route: RouteNumber
+    plan: Kernels::PlanNumber
+
+# How many cases may be judged for a change, and how many each route may lose.
+struct ReplayLimits:
+    cases: i64
+    losses: i64 = 0
+
+# How the proposed plan does on the cases that were attested right, and on those that the present plan gets right.
+struct RouteVerdict:
+    route: RouteNumber
+    earlier: Kernels::PlanNumber
+    later: Kernels::PlanNumber
+    cases: i64
+    retained: Compared
+    present: Compared
+
+struct RouteChange:
+    accepted: bool
+    # One for each proposal that differs from what the route has, in the order of the routes.
+    verdicts: darray[RouteVerdict]
+
+struct SampledChange:
+    accepted: bool
+    # The decision's place in the gate's risk budget, or null where nothing was drawn.
+    decision: i64?
+    # How many cases of each route the decision takes, and how many of them each route lost.
+    cases: i64
+    losses: darray[RouteLosses]
+    # The routes that have fewer unused cases.
+    short: darray[RouteNumber]
+
+struct RouteLosses:
+    route: RouteNumber
+    losses: i64
+
+error PlanRouteError:
+    # There is no such route, two proposals are for one, or two routes have one name or none.
+    Route(route: i64)
+    # The kernel has no such plan, or it doesn't take and give what the route does.
+    Types(route: i64)
+    # Two routes answer for the same signature.
+    Ambiguous(route: i64)
+    # The route has no attested case, so that nothing tells whether a change does harm.
+    Unproven(route: i64)
+    # A case that was attested is attested no longer, or a gate has one that nobody trusted attests.
+    Untrusted(route: i64)
+    # Trusted evaluations differ about a case, or one is damaged.
+    Disagree(route: i64)
+    # An expert isn't what it was, or nobody can tell.
+    Changed(expert: ExpertNumber)
+    # An expert that another takes the place of works inside one that is a plan itself. Install that one anew and propose it.
+    Inside(route: i64)
+    # One expert can't take the place of the other: it takes or gives something else.
+    Unlike(expert: ExpertNumber)
+    # There are more cases than may be judged, or a limit is below nought.
+    Limits
+    # A run could not be judged, for this reason, which says nothing about the plan. No route was changed, but cases that a
+    # gate had drawn are used up.
+    Stopped(route: i64, reason: KernelError)
+    # The program has no values for a case of the route.
+    Valueless(route: i64)
+    # The gate refused. Cases that it had drawn are used up.
+    Gate(reason: SampledGateError)
+
+effect RouteTrials:
+    # Whether a plan is right in each of these cases of a route, which takes values of these types. A plan that fails by itself is
+    # wrong there (`PlanFailures::is_own`); where a run can't be judged, this raises `Stopped`.
+    def right(route: RouteNumber, plan: Kernels::PlanNumber, types: view[sview], cases: view[sview], right: mutable view[bool]) -> void error[PlanRouteError]
+
+effect ExpertContents:
+    # What an expert is now, as a digest or another text that differs when it does. Empty where nobody can tell.
+    def content(expert: ExpertNumber) -> darray[u8]
+
+struct KeptCase:
+    name: darray[u8]
+    right: bool
+
+struct KnownRoute:
+    name: darray[u8]
+    inputs: darray[darray[u8]]
+    output: darray[u8]
+    plan: mutable Kernels::PlanNumber
+    # What was attested when the plan came in.
+    cases: mutable darray[KeptCase]
+
+struct KnownContent:
+    expert: ExpertNumber
+    content: darray[u8]
+
+struct PlanRouteTables:
+    routes: mutable darray[KnownRoute]
+    # The signatures that are answered for, and the route of each by the signature's number.
+    signatures: mutable KeyTable
+    answering: mutable darray[i64]
+    contents: mutable darray[KnownContent]
+
+struct PlanRouteTable:
+    memory: owned region
+    held: mutable PlanRouteTables @memory
+
+module PlanRoutes:
+    public:
+        # A table of these routes. It has what the trusted issuers attest of each now, which may be nothing: such a route answers, and
+        # can't be changed before somebody attests what it does.
+        def table(kernel: Kernel&, store: PackageStore&, trusted: TrustedIssuers, routes: view[PlanRoute]) -> PlanRouteTable error[PlanRouteError] can[ExpertContents, Memory.Allocate, Abort.Panic]:
+            for place, route in routes.enumerate():
+                raise PlanRouteError.Route(place.i64()) if route.name.len == 0 or (any earlier in routes[0:place] where earlier.name == route.name)
+                raise PlanRouteError.Types(place.i64()) if not fits(kernel, route.plan, route.inputs, route.output)
+            region memory(4096)
+            held: PlanRouteTables = try kept(kernel, store, trusted, routes)
+            PlanRouteTable{memory: move memory, held: held}
+
+        # The route with a name, or null.
+        def named(table: PlanRouteTable&, name: sview) -> RouteNumber? can[Abort.Panic]:
+            for place, route in table.held.routes.enumerate():
+                return RouteNumber{number: place.i64()} if route.name[:].sview() == name
+            null
+
+        # The route that answers for a signature, or null: nothing answers for one that nobody registered.
+        def route(table: PlanRouteTable&, inputs: view[sview], output: sview) -> RouteNumber? can[Memory.Allocate, Abort.Panic]:
+            number: i64 = KeyTables::number(&table.held.signatures, 0, signature_of(inputs, output)[:])
+            RouteNumber{number: table.held.answering[number]} if number >= 0 else null
+
+        # The plan that a route has now.
+        def plan(table: PlanRouteTable&, route: RouteNumber) -> Kernels::PlanNumber can[Abort.Panic]:
+            requires route.number >= 0 and route.number < table.held.routes.count.i64()
+            table.held.routes[route.number].plan
+
+        # Gives routes other plans if that does no harm to any attested case.
+        def changed(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, trusted: TrustedIssuers, proposals: view[RouteProposal], limits: ReplayLimits) -> RouteChange error[PlanRouteError] can[RouteTrials, ExpertContents, Memory.Allocate, Abort.Panic]:
+            raise PlanRouteError.Limits if limits.cases < 0 or limits.losses < 0
+            change: PreparedChange = try prepared(&table.held, kernel, store, trusted, proposals)
+            raise PlanRouteError.Limits if (sum + cases.count.i64() for cases in change.cases with sum: i64 = 0) > limits.cases
+            verdicts: darray[RouteVerdict] =
+                for place, proposal in change.proposals.enumerate() |verdicts: darray[RouteVerdict] = []| -> verdicts:
+                    verdicts.push(try judged(&table.held, proposal, change.cases[place][:]))
+            accepted: bool = all verdict in verdicts where verdict.retained.losses <= limits.losses and verdict.present.losses <= limits.losses
+            if accepted:
+                adopted(&table.held, &change)
+            RouteChange{accepted: accepted, verdicts: verdicts}
+
+        # The same on cases that a gate draws, which gets every attested case first. A case is lost where the proposed plan is wrong and
+        # the route was attested right or its present plan is right. The bound of the gate is on that.
+        def sampled(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, trusted: TrustedIssuers, proposals: view[RouteProposal], gate: mutable SampledGate&) -> SampledChange error[PlanRouteError] can[RouteTrials, ExpertContents, Memory.Allocate, Memory.Release, Abort.Panic]:
+            change: PreparedChange = try prepared(&table.held, kernel, store, trusted, proposals)
+            for place, proposal in change.proposals.enumerate() |gate|:
+                try supplied(gate, &table.held, proposal.route, change.cases[place][:])
+            made: SampledChange = |gate|
+                try drawn(&table.held, change.proposals[:], gate)
+            if made.accepted:
+                adopted(&table.held, &change)
+            made
+
+        # Proposals that let experts give way to others in every route whose plan asks them, for `changed` or `sampled`. The plans stay
+        # in the kernel, whatever becomes of the proposals.
+        def exchanges(table: PlanRouteTable&, kernel: mutable Kernel&, changes: view[ExpertChange], scope: Kernels::ScopeNumber = Kernels::shared()) -> darray[RouteProposal] error[PlanRouteError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            for place, change in changes.enumerate():
+                raise PlanRouteError.Unlike(change.earlier) if not may_give_way(kernel, change) or (any other in changes[0:place] where other.earlier.number == change.earlier.number)
+            for place, route in table.held.routes.enumerate() |kernel, proposals: darray[RouteProposal] = []| -> proposals:
+                if try asks_itself(kernel, route.plan, changes, place.i64()):
+                    plan: Kernels::PlanNumber = try (KernelLibrary::exchanged(&kernel.held, scope.number, route.plan, changes) can Global{Read,Write}) else raise PlanRouteError.Types(place.i64())
+                    proposals.push(RouteProposal{route: RouteNumber{number: place.i64()}, plan: plan})
+
+    private:
+        const Between: u8 = 0
+
+        # A change that may be judged: what differs from what the routes have, by their order, the attested cases of each, and what
+        # the experts of the plans are.
+        struct PreparedChange:
+            proposals: darray[RouteProposal]
+            cases: darray[darray[KeptCase]]
+            contents: darray[KnownContent]
+
+        def kept(kernel: Kernel&, store: PackageStore&, trusted: TrustedIssuers, routes: view[PlanRoute]) -> PlanRouteTables error[PlanRouteError] can[ExpertContents, Memory.Allocate, Abort.Panic]:
+            for place, route in routes.enumerate() |held: PlanRouteTables = PlanRouteTables{routes: [], signatures: KeyTables::empty(), answering: [], contents: []}| -> held:
+                kept_route(&held, route, try attested(store, trusted, route.name, place.i64()))
+                try answered_for(&held, route, place.i64())
+                plan: Kernels::PlanNumber[1] = [route.plan]
+                for known in try contents_of(&held, kernel, plan[:]) |held|:
+                    held.contents.push(KnownContent{expert: known.expert, content: known.content.clone()})
+
+        # No name of a type has a nought in it.
+        def signature_of(inputs: view[sview], output: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for input in inputs |signature: darray[u8] = output[:].clone()| -> signature:
+                signature.push(Between)
+                signature.extend(input[:])
+
+        def fits(kernel: Kernel&, plan: Kernels::PlanNumber, inputs: view[sview], output: sview) -> bool can[Memory.Allocate, Abort.Panic]:
+            KernelLibrary::has_plan(&kernel.held, plan) and KernelLibrary::takes(&kernel.held, plan, inputs, output)
+
+        def fits_route(kernel: Kernel&, plan: Kernels::PlanNumber, route: KnownRoute&) -> bool can[Memory.Allocate, Abort.Panic]:
+            inputs: darray[sview] = [input[:].sview() for input in route.inputs]
+            fits(kernel, plan, inputs[:], route.output[:].sview())
+
+        def kept_route(table: mutable PlanRouteTables&, route: PlanRoute, cases: darray[KeptCase]) -> void can[Memory.Allocate, Abort.Panic]:
+            table.routes.push(KnownRoute{name: route.name[:].clone(), inputs: [input[:].clone() for input in route.inputs], output: route.output[:].clone(), plan: route.plan, cases: cases.clone()})
+
+        def answered_for(table: mutable PlanRouteTables&, route: PlanRoute, place: i64) -> void error[PlanRouteError] can[Memory.Allocate, Abort.Panic]:
+            return if not route.answers
+            _ = |table|
+                signature: darray[u8] = signature_of(route.inputs, route.output)
+                raise PlanRouteError.Ambiguous(place) if KeyTables::number(&table.signatures, 0, signature[:]) >= 0
+                KeyTables::added(&table.signatures, 0, signature[:])
+            table.answering.push(place)
+
+        # What trusted issuers attest of a route now.
+        def attested(store: PackageStore&, trusted: TrustedIssuers, name: sview, route: i64) -> darray[KeptCase] error[PlanRouteError] can[Memory.Allocate, Abort.Panic]:
+            catch Attestations::retained(store, name, trusted):
+                outcomes: [KeptCase{name: outcome.record[:].clone(), right: outcome.right} for outcome in outcomes]
+                error _: raise PlanRouteError.Disagree(route)
+
+        # Whether all of `cases` are among the attested ones, as right or wrong as they were.
+        def all_attested(cases: view[KeptCase], now: view[KeptCase]) -> bool can[Memory.Allocate, Abort.Panic]:
+            known: dict[sview, bool] =
+                for case in now |known: dict[sview, bool] = {}| -> known:
+                    known.put(case.name[:].sview(), case.right)
+            all case in cases where (get known[case.name[:].sview()] else not case.right) == case.right
+
+        # What the experts of these plans are, for those that the table doesn't know yet. The others have to be what they were.
+        def contents_of(table: PlanRouteTables&, kernel: Kernel&, plans: view[Kernels::PlanNumber]) -> darray[KnownContent] error[PlanRouteError] can[ExpertContents, Memory.Allocate, Abort.Panic]:
+            for plan in plans |fresh: darray[KnownContent] = [], seen: darray[i64] = []| -> fresh:
+                for expert in KernelLibrary::reach(&kernel.held, plan) |fresh, seen|:
+                    continue if any number in seen where number == expert.number
+                    seen.push(expert.number)
+                    now: darray[u8] = ExpertContents.content(expert)
+                    raise PlanRouteError.Changed(expert) if now.count == 0
+                    if content_before(table, expert) is before:
+                        raise PlanRouteError.Changed(expert) if before.sview() != now[:].sview()
+                    else:
+                        fresh.push(KnownContent{expert: expert, content: now})
+
+        def content_before[@storage](table: PlanRouteTables& @storage, expert: ExpertNumber) -> view[u8]? @storage can[Abort.Panic]:
+            for known in table.contents:
+                return known.content[:] if known.expert.number == expert.number
+            null
+
+        # The proposals that change something, by their routes.
+        def changing(table: PlanRouteTables&, kernel: Kernel&, proposals: view[RouteProposal]) -> darray[RouteProposal] error[PlanRouteError] can[Memory.Allocate, Abort.Panic]:
+            proposed: darray[i64] =
+                for proposal in proposals |plans: darray[i64] = [-1 for _ in table.routes]| -> plans:
+                    route: i64 = proposal.route.number
+                    raise PlanRouteError.Route(route) if route < 0 or route >= table.routes.count.i64() or plans[route] >= 0
+                    raise PlanRouteError.Types(route) if not fits_route(kernel, proposal.plan, &table.routes[route])
+                    plans[route] <- proposal.plan.number
+            [RouteProposal{route: RouteNumber{number: route.i64()}, plan: Kernels::PlanNumber{number: plan}} for route, plan in proposed.enumerate() if plan >= 0 and plan != table.routes[route].plan.number]
+
+        # Everything about a change that is known without running a plan.
+        def prepared(table: PlanRouteTables&, kernel: Kernel&, store: PackageStore&, trusted: TrustedIssuers, proposals: view[RouteProposal]) -> PreparedChange error[PlanRouteError] can[ExpertContents, Memory.Allocate, Abort.Panic]:
+            changes: darray[RouteProposal] = try changing(table, kernel, proposals)
+            cases: darray[darray[KeptCase]] =
+                for change in changes |cases: darray[darray[KeptCase]] = []| -> cases:
+                    now: darray[KeptCase] = try attested(store, trusted, table.routes[change.route.number].name[:].sview(), change.route.number)
+                    raise PlanRouteError.Untrusted(change.route.number) if not all_attested(table.routes[change.route.number].cases[:], now[:])
+                    raise PlanRouteError.Unproven(change.route.number) if now.count == 0
+                    cases.push(now)
+            plans: darray[Kernels::PlanNumber] = [plan for change in changes for plan in [table.routes[change.route.number].plan, change.plan]]
+            PreparedChange{proposals: changes, cases: cases, contents: try contents_of(table, kernel, plans[:])}
+
+        # Has the routes go by the new plans, and keeps what was attested for the next change.
+        def adopted(table: mutable PlanRouteTables&, change: PreparedChange&) -> void can[Memory.Allocate, Abort.Panic]:
+            for place, proposal in change.proposals.enumerate() |table|:
+                table.routes[proposal.route.number].plan <- proposal.plan
+                table.routes[proposal.route.number].cases <- [KeptCase{name: case.name.clone(), right: case.right} for case in change.cases[place]]
+            for known in change.contents |table|:
+                table.contents.push(KnownContent{expert: known.expert, content: known.content.clone()})
+
+        def judged(table: PlanRouteTables&, proposal: RouteProposal, cases: view[KeptCase]) -> RouteVerdict error[PlanRouteError] can[RouteTrials, Memory.Allocate, Abort.Panic]:
+            present: Kernels::PlanNumber = table.routes[proposal.route.number].plan
+            now, later =
+                names: darray[sview] = [case.name[:].sview() for case in cases]
+                now: darray[bool] = try tried(table, proposal.route, present, names[:])
+                (now, try tried(table, proposal.route, proposal.plan, names[:]))
+            once: darray[bool] = [case.right for case in cases]
+            RouteVerdict{route: proposal.route, earlier: present, later: proposal.plan, cases: cases.len.i64(), retained: KeptEvidence::changed(once[:], later[:]), present: KeptEvidence::changed(now[:], later[:])}
+
+        def tried(table: PlanRouteTables&, route: RouteNumber, plan: Kernels::PlanNumber, cases: view[sview]) -> darray[bool] error[PlanRouteError] can[RouteTrials, Memory.Allocate, Abort.Panic]:
+            right: mutable darray[bool] = [false for _ in cases]
+            _ = |right|
+                types: darray[sview] = [input[:].sview() for input in table.routes[route.number].inputs]
+                try RouteTrials.right(route, plan, types[:], cases, right[:])
+            right
+
+        # Gives a gate the attested cases of a route that it hasn't got. Those that it has unused must all be attested.
+        def supplied(gate: mutable SampledGate&, table: PlanRouteTables&, route: RouteNumber, cases: view[KeptCase]) -> void error[PlanRouteError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            catch added_to(gate, table.routes[route.number].name[:].sview(), cases):
+                _: return
+                SampledGateError.Disagree: raise PlanRouteError.Untrusted(route.number)
+                error reason: raise PlanRouteError.Gate(reason)
+
+        def added_to(gate: mutable SampledGate&, route: sview, cases: view[KeptCase]) -> void error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            names: darray[sview] = [case.name[:].sview() for case in cases]
+            raise SampledGateError.Disagree if any unused in SampledGates::unused(gate, route) where not (any known in names where known == unused)
+            right: darray[bool] = [case.right for case in cases]
+            retained: RouteEvaluation[1] = [RouteEvaluation{route: route, cases: names[:], right: right[:]}]
+            try SampledGates::add(gate, retained[:])
+
+        # Judges what a gate draws. What stopped the plans is kept, since the gate only says that something did.
+        handler static DrawnTrials(table: PlanRouteTables&, proposals: view[RouteProposal], stopped: mutable PlanRouteError?&) for SampledCases:
+            def loses(route: sview, case: sview, was_right: bool) -> bool error[SampledGateError] can[RouteTrials]:
+                catch lost(table, proposals, route, case, was_right):
+                    lost: lost
+                    error reason:
+                        stopped <- reason
+                        raise SampledGateError.Stopped
+
+        def lost(table: PlanRouteTables&, proposals: view[RouteProposal], route: sview, case: sview, was_right: bool) -> bool error[PlanRouteError] can[RouteTrials, Memory.Allocate, Abort.Panic]:
+            proposal: RouteProposal =
+                for proposal in proposals |found: RouteProposal = proposals[0]| -> found:
+                    found <- proposal if table.routes[proposal.route.number].name[:].sview() == route else found
+            one: sview[1] = [case]
+            return false if (try tried(table, proposal.route, proposal.plan, one[:]))[0]
+            was_right or (try tried(table, proposal.route, table.routes[proposal.route.number].plan, one[:]))[0]
+
+        def drawn(table: PlanRouteTables&, proposals: view[RouteProposal], gate: mutable SampledGate&) -> SampledChange error[PlanRouteError] can[RouteTrials, Memory.Allocate, Abort.Panic]:
+            stopped: mutable PlanRouteError? = null
+            names: darray[sview] = [table.routes[proposal.route.number].name[:].sview() for proposal in proposals]
+            can SampledCases with DrawnTrials(table, proposals, &stopped):
+                catch SampledGates::decided(gate, names[:]):
+                    verdict: return told(verdict, proposals, names[:])
+                    error reason: raise (get stopped else PlanRouteError.Gate(reason))
+
+        # The names stand by the proposals, in whose order the gate judges them.
+        def told(verdict: SampledVerdict, proposals: view[RouteProposal], names: view[sview]) -> SampledChange can[Memory.Allocate, Abort.Panic]:
+            accepted: bool = SampledGates::admits(verdict)
+            match verdict:
+                SampledVerdict.Unaffected: SampledChange{accepted: accepted, decision: null, cases: 0, losses: [], short: []}
+                SampledVerdict.Short(cases, routes): SampledChange{accepted: accepted, decision: null, cases: cases, losses: [], short: [proposal.route for place, proposal in proposals.enumerate() if any route in routes where route == names[place]]}
+                SampledVerdict.Judged(decision, cases, routes): SampledChange{accepted: accepted, decision: decision, cases: cases, losses: [RouteLosses{route: proposals[place].route, losses: route.losses} for place, route in routes.enumerate()], short: []}
+
+        # Whether steps of a plan itself ask an expert that gives way. One that is asked only inside another is refused.
+        def asks_itself(kernel: Kernel&, plan: Kernels::PlanNumber, changes: view[ExpertChange], route: i64) -> bool error[PlanRouteError] can[Memory.Allocate, Abort.Panic]:
+            asked: darray[ExpertNumber] = KernelLibrary::asked_itself(&kernel.held, plan)
+            for expert in KernelLibrary::reach(&kernel.held, plan):
+                raise PlanRouteError.Inside(route) if gives_way(expert, changes) and not (any known in asked where known.number == expert.number)
+            any expert in asked where gives_way(expert, changes)
+
+        def gives_way(expert: ExpertNumber, changes: view[ExpertChange]) -> bool:
+            any change in changes where change.earlier.number == expert.number
+
+        def may_give_way(kernel: Kernel&, change: ExpertChange) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if not is_known(kernel, change.earlier) or not is_known(kernel, change.later)
+            KernelLibrary::may_replace(&kernel.held, change.later, change.earlier)
+
+        def is_known(kernel: Kernel&, expert: ExpertNumber) -> bool:
+            expert.number >= 0 and expert.number < kernel.held.experts.count.i64()

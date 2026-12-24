@@ -438,6 +438,14 @@ module KernelLibrary:
             described: ExpertManifest = try Manifests::read(encoded[:]) else panic("a description was read before it was installed")
             try (entered(state, scope, &described, expert) can Global{Read,Write})
 
+        # Whether an expert has a library of its own, which others can be told from by its bytes.
+        def has_library(state: KernelState&, expert: ExpertNumber) -> bool can[Abort.Panic]:
+            requires expert.number >= 0 and expert.number < state.experts.count.i64()
+            match state.experts[expert.number].kind:
+                ExpertKind.Library: true
+                ExpertKind.Asker(_, _): true
+                _: false
+
         # How an expert describes itself. Its texts are views of the kernel's.
         def manifest[@storage](state: KernelState& @storage, expert: ExpertNumber) -> ExpertManifest @storage can[Memory.Allocate, Abort.Panic]:
             requires expert.number >= 0 and expert.number < state.experts.count.i64()

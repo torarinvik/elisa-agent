@@ -59,9 +59,10 @@ def program(tmp_path_factory: pytest.TempPathFactory) -> Program:
         source = folder / f"e{expert.number}.elisa"
         source.write_text(expert.source())
         built(source, source.with_suffix(".so"))
-    subprocess.run([compiler, *native.compile_flags(), "-O2", "-emit", "obj", "-o", folder / "packages.o", HERE / "packages.elisa"],
-                   check=True, timeout=180, env=native.object_environment())
-    subprocess.run(["cc", folder / "packages.o", runtime, "-ldl", "-lm", "-o", folder / "packages"], check=True, timeout=30)
+    for name in ("packages", "packaged_experts"):
+        subprocess.run([compiler, *native.compile_flags(), "-O2", "-emit", "obj", "-o", folder / f"{name}.o", HERE / f"{name}.elisa"],
+                       check=True, timeout=180, env=native.object_environment())
+        subprocess.run(["cc", folder / f"{name}.o", runtime, "-ldl", "-lm", "-o", folder / name], check=True, timeout=30)
     return Program(folder / "packages", experts, [folder / f"e{expert.number}.so" for expert in experts])
 
 
@@ -184,3 +185,20 @@ def test_refusals(program: Program, tmp_path: Path) -> None:
     blob.chmod(0o644)
     blob.write_bytes(b"changed")
     assert program.run(folder, "install", expert).returncode == CHANGED
+
+
+def test_tells_an_expert_by_its_library(program: Program, tmp_path: Path) -> None:
+    store = Store()
+    asked = program.put(store, 0), program.put(store, 1)
+    folder, changed = saved(program, tmp_path / "first", store), saved(program, tmp_path / "second", store)
+
+    def told(other: Path) -> list[str]:
+        done = subprocess.run([program.path.with_name("packaged_experts"), folder, other, *asked], check=True, timeout=30,
+                              capture_output=True, text=True)
+        return done.stdout.splitlines()
+
+    assert told(folder) == [*asked, "example.whole@1"]
+    [library] = [path for path in changed.rglob("*") if path.is_file() and path.read_bytes() == program.libraries[1].read_bytes()]
+    library.chmod(0o644)
+    library.write_bytes(program.libraries[0].read_bytes())
+    assert told(changed) == [asked[0], "", "example.whole@1"]

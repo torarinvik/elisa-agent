@@ -1,0 +1,46 @@
+"""
+What experts are, for a table of routes (`plan_routes.elisa`) over a `Kernel` that got its experts from the packages of a folder. An
+expert with a library is the object that describes it, which names the digest of that library. The library in the folder has to have
+this digest still, or a program that starts tomorrow would run something else under the name of what was judged today.
+
+    can ExpertContents with PackagedExperts(&kernel, folder, &store):
+        change: RouteChange = try PlanRoutes::changed(...)
+
+Parts of the program, and plans that composites export, have no library of their own and stay what they are in a kernel. The
+experts within such a plan are looked at one by one. A library that no package of the store has, or that two have under one name,
+has nobody to vouch for it.
+"""
+include "../plan_routes.elisa"
+include "./package_folders.elisa"
+
+handler static PackagedExperts(kernel: Kernel&, folder: view[u8], store: PackageStore&) for ExpertContents:
+    def content(expert: ExpertNumber) -> darray[u8] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}]:
+        PackagedContents::content(kernel, folder, store, expert)
+
+module PackagedContents:
+    public:
+        # The reference of the object that an expert comes from, or its name and version where it has no library, or nothing.
+        def content(kernel: Kernel&, folder: view[u8], store: PackageStore&, expert: ExpertNumber) -> darray[u8] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}]:
+            identity: darray[u8] =
+                manifest: ExpertManifest = Kernels::manifest(kernel, expert)
+                named(manifest.identity, manifest.version)
+            return identity if not KernelLibrary::has_library(&kernel.held, expert)
+            found: darray[usize] = [object for object in 0..<PackageStores::count(store) if describes(store, object, identity[:].sview())]
+            return [] if found.count != 1
+            reference: darray[u8] = PackageStores::reference(store, found[0])
+            catch WrittenPackages::library(folder, reference[:].sview()):
+                _: reference
+                error _: []
+
+    private:
+        def describes(store: PackageStore&, object: usize, identity: sview) -> bool can[Abort.Panic, Memory.Allocate]:
+            match PackageStores::object(store, object):
+                PackageObject.Expert(expert): named(expert.manifest.identity, expert.manifest.version)[:].sview() == identity
+                _: false
+
+        def named(identity: sview, version: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            name: mutable darray[u8] = identity[:].clone()
+            _ = |name|
+                name.push(64)
+                name.extend(version[:])
+            name

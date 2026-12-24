@@ -1,0 +1,85 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../src/nca/native/public/dispatching.elisa"
+
+"""
+Composites of a catalog that are made anew with other experts. Random ones are compared with the earlier ones, for which the host
+runs the other experts whenever the first are asked.
+"""
+
+# What an expert says that says nothing.
+def undeclared(effects: view[EffectNumber]) -> DeclaredEffects can[Abort.Panic]:
+    DeclaredEffects{known: false, effects: effects[0:0]}
+
+def mixed(expert: i64, values: view[ValueNumber]) -> ValueNumber can[Abort.Panic]:
+    ValueNumber{number: (values[0].number * (3 + 2 * expert) + values[1].number * 7 + expert) % 1000003}
+
+# Each expert mixes in its own way; where `swapped`, the last two run in place of the first two.
+handler static Mixing(swapped: bool) for ExpertHost:
+    def run(expert: ExpertNumber, cases: CaseTable, answers: mutable view[ValueNumber], asks: mutable view[bool]) -> i64:
+        for case in 0..<cases.count |answers|:
+            answers[case] <- mixed(expert.number + 2 if swapped and expert.number < 2 else expert.number, cases.values[2 * case:2 * case + 2])
+        cases.count
+    def work(operation: OperationNumber, cases: CaseTable, answers: mutable view[ValueNumber]) -> i64:
+        0
+    def choose(operation: OperationNumber, cases: CaseTable, choices: mutable view[i64]) -> i64:
+        0
+
+def drawn(seed: mutable i64&, below: i64) -> i64:
+    seed <- (seed * 1103515245 + 12345) % 2147483648
+    (seed / 65536) % below
+
+# Installs a composite of four calls on two values.
+def composed(catalog: mutable CatalogState&, seed: mutable i64&) -> void error[CatalogError] can[Memory.Allocate, Abort.Panic]:
+    steps, operands =
+        for step in 0..<4 |steps: darray[Step] = [], operands: darray[i64] = [], seed| -> (steps, operands):
+            steps.push(Step.Call(ExpertNumber{number: drawn(seed, catalog.experts.count.i64())}, 2 * step, 2))
+            operands.extend([drawn(seed, 2 + step), drawn(seed, 2 + step)])
+    ending: Step[5] = [steps[0], steps[1], steps[2], steps[3], Step.Give(5)]
+    nowhere: i64[1] = [0]
+    effects: EffectNumber[1] = [EffectNumber{number: 0}]
+    _ = try Catalogs::compose(catalog, 2, ending[:], operands[:], nowhere[0:0], undeclared(effects[:]), Price.Parts)
+
+# What an expert answers to a case, with what it spent.
+def answered(catalog: CatalogState&, expert: ExpertNumber, swapped: bool) -> (answer: i64, calls: i64) error[DispatchError] can[Memory.Allocate, Abort.Panic]:
+    values: ValueNumber[2] = [ValueNumber{number: 17}, ValueNumber{number: 23}]
+    answers: mutable ValueNumber[1] = [ValueNumber{number: -1}]
+    ends: mutable CaseEnd[1] = [CaseEnd.Waiting]
+    effects: EffectNumber[1] = [EffectNumber{number: 0}]
+    can ExpertHost with Mixing(swapped):
+        report: DispatchReport = try Dispatch::run(catalog, catalog.revision, expert, undeclared(effects[:]), Allowance{}, CaseTable{values: values[:], arity: 2, count: 1}, answers[:], ends[:])
+        return (answers[0].number, report.calls)
+
+# Four experts and seven composites, each of what was there before.
+def filled(catalog: mutable CatalogState&, seed: mutable i64&) -> void error[CatalogError] can[Memory.Allocate, Abort.Panic]:
+    effects: EffectNumber[1] = [EffectNumber{number: 0}]
+    for expert in 0..<11 |catalog, seed|:
+        if expert < 4:
+            _ = try Catalogs::add(catalog, 2, undeclared(effects[:]), 1.0)
+        else:
+            try composed(catalog, seed)
+
+# Whether a composite that was made anew answers as the earlier one does when the host swaps the experts.
+def alike(catalog: CatalogState&, earlier: ExpertNumber, later: ExpertNumber) -> bool error[DispatchError] can[Memory.Allocate, Abort.Panic]:
+    expected: (answer: i64, calls: i64) = try answered(catalog, earlier, true)
+    found: (answer: i64, calls: i64) = try answered(catalog, later, false)
+    found.answer == expected.answer and found.calls == expected.calls
+
+# Lets the last two experts run in place of the first two in two composites.
+def remade_alike(catalog: mutable CatalogState&, seed: mutable i64&) -> bool error[CatalogError, DispatchError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    try filled(catalog, seed)
+    experts: ExpertNumber[2] = [ExpertNumber{number: 10}, ExpertNumber{number: 7}]
+    changes: ExpertChange[2] = [ExpertChange{earlier: ExpertNumber{number: 0}, later: ExpertNumber{number: 2}}, ExpertChange{earlier: ExpertNumber{number: 1}, later: ExpertNumber{number: 3}}]
+    for place, later in (try Catalogs::changed(catalog, experts[:], changes[:])).enumerate() |all_alike: bool = true| -> all_alike:
+        all_alike <- all_alike and (try alike(catalog, experts[place], later))
+
+def is_random_alike(seed: mutable i64&) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    catalog: mutable CatalogState = Catalogs::no_experts()
+    catch remade_alike(&catalog, seed):
+        found: found
+        error _: false
+
+def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    for _ in 0..<200 |seed: i64 = 20261223|:
+        return 1 if not is_random_alike(&seed)
+    0
