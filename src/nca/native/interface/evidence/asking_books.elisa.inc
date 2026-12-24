@@ -44,7 +44,7 @@ module AskingBookInterface:
 
         def opened_book(bands: i64, book: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             catch AskingBooks::opened(bands):
-                opened: Handles::settled[AskingBook](opened, book)
+                opened: Handles::settled[AskingBook](move opened, book)
                 error reason: asking(reason)
 
         def set(rules: mutable AskingLearning&, number: i64, share: i64, value: f64) -> void error[AskingError] can[Memory.Allocate, Abort.Panic]:
@@ -121,7 +121,7 @@ module AskingBookInterface:
         def rules_open(charge: f64, tries: i64, every: i64, step: f64, told: f64, rules: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if rules.len != 1
             catch AskingLearnings::opened(charge, tries, every, step, told):
-                opened: Handles::settled[AskingLearning](opened, rules)
+                opened: Handles::settled[AskingLearning](move opened, rules)
                 error reason: asking(reason)
 
         def rules_close(rules: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
@@ -152,7 +152,7 @@ module AskingBookInterface:
         def value(rules: uintptr, book: uintptr, power: f64, pull: f64, sweeps: i64, worths: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if rules == 0 or book == 0 or worths.len != 1
             catch valued(Handles::at[AskingLearning](rules), Handles::at[AskingBook](book), power, pull, sweeps):
-                found: Handles::settled[AskingWorths](found, worths)
+                found: Handles::settled[AskingWorths](move found, worths)
                 error reason: asking(reason)
 
         def worths_close(worths: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:

@@ -18,7 +18,7 @@ module TrustInterface:
         def open(namer: i64, believed: f64, start: f64, pull: f64, every: i64, coin: f64, seed: u64, trust: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if trust.len != 1
             catch TrustBooks::opened(TrustRule{namer: namer, believed: believed, start: start, pull: pull, every: every, coin: coin, steps: 25, tolerance: 0.000001}, seed):
-                opened: Handles::settled[TrustBook](opened, trust)
+                opened: Handles::settled[TrustBook](move opened, trust)
                 error reason: believing(reason)
 
         def close(trust: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
