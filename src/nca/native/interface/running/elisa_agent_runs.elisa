@@ -80,8 +80,8 @@ module HostRuns:
             return Shape if size.len != 1
             size[0] <- run.state.told.count.i64()
             return Small if output.len < run.state.told.count
-            for place, number in run.state.told.enumerate() |output| -> 0:
-                output[place] <- number
+            output[0:run.state.told.len] <- run.state.told
+            0
 
         def next(run: mutable HostRun&, first: i64, second: i64, output: mutable view[i64], size: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if size.len != 1

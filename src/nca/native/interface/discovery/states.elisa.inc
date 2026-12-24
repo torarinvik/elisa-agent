@@ -29,8 +29,8 @@ module StatesInterface:
             sizes[1] <- text.count.i64()
             return Small if meaning.len < text.count
             codes[0:coded.codes.len] <- coded.codes
-            for place, byte in text.enumerate() |meaning| -> Success:
-                meaning[place] <- byte
+            meaning[0:text.len] <- text
+            Success
 
     public:
         def code(written: view[u8], ends: view[i64], counts: view[i64], nodes: view[i64], target: view[u8], codes: mutable view[i64], meaning: mutable view[u8], sizes: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:

@@ -37,8 +37,7 @@ extend Live:
             LiveStream{expert: selected, parameters: initial_parameters(), fitted: streaming[index].fitted if selected is index else false, reviewed: streaming[index].reviewed if selected is index else false, pending: false, state: [0 for _ in 0..<(capacity if selected != null else 0)]}
 
         def clear(bytes: mutable view[u8]) -> void can[Abort.Panic]:
-            for index in 0..<bytes.len |bytes|:
-                bytes[index] <- 0
+            bytes[:] <- [0 for _ in bytes]
 
         # All spans are borrowed for this call. Even an empty input has a
         # valid, disjoint address. Keep the symbol only until settlement.
@@ -76,8 +75,7 @@ extend Live:
         # of its channel store, which is independent of these continuations.
         def reset(loop: mutable LiveLoop) -> LiveLoop can[Abort.Panic]:
             clear(loop.carries[:])
-            for index in 0..<loop.states.count |loop|:
-                loop.states[index] <- 0
+            loop.states[:] <- [0 for _ in loop.states]
             for index in 0..<loop.streams.count |loop| -> loop:
                 loop.streams[index].parameters <- initial_parameters()
                 loop.streams[index].pending <- false

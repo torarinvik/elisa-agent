@@ -304,8 +304,8 @@ module PythonInterfaces:
             defer block:
                 Py_DecRef(numbers)
             found: darray[i64] = try answered((try PythonExperts::held(caller, CompanionsHeld.Invoke.i64())), expert, (try PythonExperts::held(caller, CompanionsHeld.Rows.i64())), numbers)
-            for case, number in found.enumerate() |answers| -> 1:
-                answers[case] <- number
+            answers[0:found.len] <- found
+            1
 
         # Whether each source takes what a contract does.
         def fitting(proposals: py::Object, contract: py::Object) -> darray[u8] error[NumberingError] can[Memory.Allocate]:

@@ -55,8 +55,8 @@ module ThinkingInterface:
 
         def row(state: ThinkingState&, output: mutable view[f64]) -> void can[Abort.Panic]:
             best: i64 = place_of(state.best if state.best != null else Hypothesis.Answer(-1))
-            for place, value in [best.f64(), state.chance, state.wait, state.act, state.asked.f64(), state.cost, state.asks.f64()].enumerate() |output|:
-                output[place] <- value
+            output[0:7] <-
+                [best.f64(), state.chance, state.wait, state.act, state.asked.f64(), state.cost, state.asks.f64()]
 
         def answered(answer: i64) -> i64 error[ThinkingError]:
             raise ThinkingError.Stopped if answer < 0

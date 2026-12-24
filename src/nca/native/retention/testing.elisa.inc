@@ -173,8 +173,7 @@ extend Native:
 
         def counted(counters: mutable view[i64], row: view[i64]) -> void can[Abort.Panic]:
             requires counters.len == row.len
-            for column, value in row.enumerate() |counters|:
-                counters[column] <- value
+            counters[0:row.len] <- row
 
     public:
         # Refuses cases whose packing is broken or that have no label each.

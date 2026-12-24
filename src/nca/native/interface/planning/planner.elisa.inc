@@ -183,13 +183,13 @@ module PlannerInterface:
             spelled: darray[u8] = TypeTerms::spelling(types, term, types.spans[0:0])
             length[0] <- spelled.count.i64()
             return Small if spelled.count > name.len
-            for index, byte in spelled.enumerate() |name| -> Success:
-                name[index] <- byte
+            name[0:spelled.len] <- spelled
+            Success
 
         def copied(words: view[i64], output: mutable view[i64]) -> i32 can[Abort.Panic]:
             return Small if words.len > output.len
-            for index, word in words.enumerate() |output| -> Success:
-                output[index] <- word
+            output[0:words.len] <- words
+            Success
 
         def routed(planner: mutable RoutePlanner&, text: view[u8], required: view[i64], excluded: view[i64], depth: i64, stable: bool) -> FoundRoute error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             RoutePlans::rested(planner)

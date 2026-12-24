@@ -40,8 +40,8 @@ module HypothesisEntryInterface:
         def given(bytes: view[u8], entry: mutable view[u8], size: mutable view[i64]) -> i32 can[Abort.Panic]:
             size[0] <- bytes.len.i64()
             return Small if entry.len < bytes.len
-            for place, byte in bytes.enumerate() |entry| -> Success:
-                entry[place] <- byte
+            entry[0:bytes.len] <- bytes
+            Success
 
         def follow_on(ends: view[i64], count: usize) -> bool can[Abort.Panic]:
             for end in ends |last: i64 = 0| -> last == count.i64():

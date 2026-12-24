@@ -56,8 +56,8 @@ module AllowanceInterface:
             place[0] <- choice.place
             worths[0] <- choice.worth
             worths[1] <- choice.gap
-            for signal in 0..<shares.len |shares| -> Success:
-                shares[signal] <- choice.shares[signal] if signal < choice.shares.count else 0.0
+            shares[:] <- [(choice.shares[signal] if signal < choice.shares.count else 0.0) for signal in 0..<shares.len]
+            Success
 
         def proposed(book: AllowanceBook&, rows: view[f64], opportunities: f64, limit: f64, doubt: void&, context: uintptr, place: mutable view[i64], worths: mutable view[f64], shares: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if shares.len != book.trust.count
@@ -84,8 +84,8 @@ module AllowanceInterface:
             return Shape if left.len != 2 or trust.len != book.trust.count
             left[0] <- book.allowance
             left[1] <- book.given_up
-            for signal, trusted in book.trust.enumerate() |trust| -> Success:
-                trust[signal] <- trusted
+            trust[0:book.trust.len] <- book.trust
+            Success
 
     public:
         def open(terms: view[f64], signals: u64, allowance: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

@@ -23,8 +23,8 @@ module RelevanceChoice:
                 if kept > 0:
                     kept
                 else:
-                    for offer in 0..<options.len |options| -> options.len:
-                        options[offer] <- offer.i64()
+                    options[:] <- [offer.i64() for offer in 0..<options.len]
+                    options.len
 
         # One decision with a draw of its own, as an inquiring learner's in its first step.
         def seeded_choice(tallies: view[f64], seed: u64) -> usize error[EpisodeError] can[Abort.Panic]:

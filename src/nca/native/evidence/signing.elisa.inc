@@ -34,13 +34,11 @@ module KeptSigners:
         # Writes the 32 bytes that others check signatures with.
         def write_key(handle: uintptr, key: mutable view[u8]) -> void can[Abort.Panic, Unsafe.PointerCast]:
             requires handle != 0 and key.len == 32
-            for index, byte in Ed25519::public_key(at(handle))[:].enumerate():
-                key[index] <- byte
+            key[:] <- Ed25519::public_key(at(handle))[:]
 
         def write_signature(handle: uintptr, message: view[u8], signature: mutable view[u8]) -> void can[Abort.Panic, Unsafe.PointerCast]:
             requires handle != 0 and signature.len == 64
-            for index, byte in Ed25519::signed(at(handle), message)[:].enumerate():
-                signature[index] <- byte
+            signature[:] <- Ed25519::signed(at(handle), message)[:]
 
         # Writes the 32 bytes the key stands for, with which anyone can sign.
         def write_seed(handle: uintptr, seed: mutable view[u8]) -> void can[Abort.Panic, Unsafe.PointerCast]:

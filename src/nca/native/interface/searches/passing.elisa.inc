@@ -61,8 +61,8 @@ module PassingInterface:
                 entry.call_as[fn(uintptr, i64, i64) -> i64](context, 2, 0) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
 
         def written(values: view[i64], output: mutable view[i64]) -> i32 can[Abort.Panic]:
-            for place, value in values.enumerate() |output| -> Success:
-                output[place] <- value
+            output[0:values.len] <- values
+            Success
 
     public:
         def furthest(count: i64, depth: i64, ask: uintptr, context: uintptr, actions: mutable view[i64], found: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

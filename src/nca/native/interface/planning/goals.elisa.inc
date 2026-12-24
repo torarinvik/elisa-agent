@@ -32,8 +32,8 @@ module GoalInterface:
 
         def written(found: view[f64], output: mutable view[f64]) -> i32 can[Abort.Panic]:
             return Shape if found.len != output.len
-            for index, value in found.enumerate() |output| -> Success:
-                output[index] <- value
+            output[0:found.len] <- found
+            Success
 
     public:
         def infer(moves: i64, ends: view[i64], targets: view[i64], chances: view[f64], values: view[f64], evidence: view[i64], priors: view[f64], sureness: f64, along: u32, weights: mutable view[f64]) -> i32 can[Abort.Panic, Memory.Allocate]:

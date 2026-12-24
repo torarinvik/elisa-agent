@@ -123,8 +123,8 @@ module SignInterface:
         def believe(signs: uintptr, shown: view[i64], parts: view[i64], beliefs: mutable view[f64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             return Shape if signs == 0 or beliefs.len != parts.len or any sign in shown where sign < -1
             return Shape if any part in parts where not SignLearning::named(Handles::at[SignLearner](signs), part)
-            for at, part in parts.enumerate() |beliefs| -> Success:
-                beliefs[at] <- SignLearning::belief(Handles::at[SignLearner](signs), part, shown)
+            beliefs[:] <- [SignLearning::belief(Handles::at[SignLearner](signs), part, shown) for part in parts]
+            Success
 
 export fn elisa_agent_signs_open(rule: ElisaAgentSignRule&, holds: view[f64], signs: mutable view[uintptr]) -> i32 = SignInterface::open
 export fn elisa_agent_signs_close(signs: uintptr) -> void = SignInterface::close

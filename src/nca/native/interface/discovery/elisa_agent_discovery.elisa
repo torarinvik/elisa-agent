@@ -112,8 +112,8 @@ module DiscoveryInterface:
         def written(numbers: view[i64], output: mutable view[i64], size: mutable view[i64]) -> i32 can[Abort.Panic]:
             size[0] <- numbers.len.i64()
             return Small if numbers.len > output.len
-            for place, number in numbers.enumerate() |output| -> Success:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
+            Success
 
         def node_of(tree: FeatureTree&, number: usize) -> ElisaAgentTreeNode can[Abort.Panic]:
             node: TreeNode& = &tree.nodes[number]
@@ -134,8 +134,8 @@ module DiscoveryInterface:
             return Shape if tree == 0 or size.len != 1
             size[0] <- Handles::at[FeatureTree](tree).nodes.count.i64()
             return Small if nodes.len < Handles::at[FeatureTree](tree).nodes.count
-            for number in 0..<Handles::at[FeatureTree](tree).nodes.count |nodes| -> Success:
-                nodes[number] <- node_of(Handles::at[FeatureTree](tree), number)
+            nodes[0:size[0].usize()] <- [node_of(Handles::at[FeatureTree](tree), number) for number in 0..<size[0].usize()]
+            Success
 
         def counts(tree: uintptr, node: i64, pairs: mutable view[i64], size: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return Shape if tree == 0 or size.len != 1
@@ -158,8 +158,8 @@ module DiscoveryInterface:
         def correct(keys: view[i64], labels: view[i64], right: view[u8], labels_met: i64, preserving: u32, places: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             catch Corrections::fitted(keys, labels, right, places.len.i64(), labels_met, preserving != 0):
                 found:
-                    for key, place in found.enumerate() |places| -> Success:
-                        places[key] <- place
+                    places[0:found.len] <- found
+                    Success
                 error _: Malformed
 
         def select(cases: i64, level: f64, right: uintptr, context: uintptr, outcomes: mutable view[u8], chances: mutable view[f64], accepted: mutable view[u8], chosen: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

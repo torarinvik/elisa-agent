@@ -10,5 +10,5 @@ module Written:
             requires size.len == 1
             size[0] <- text.len.i64()
             return Small if text.len > output.len
-            for place, byte in text.enumerate() |output| -> Success:
-                output[place] <- byte
+            output[0:text.len] <- text
+            Success
