@@ -52,10 +52,9 @@ from nca.loader import ExpertStore, LazyExpert
 from nca.objects import Composite, Constructor, Names, Primitive, Ref, Store
 from nca.objects import references as object_references
 from nca.objects.store import refused
-from nca.native import library_path, load
-from nca.optimize import slot_calls
+from nca.native import library_path, load, required
 from nca.index import ProducerIndex
-from nca.planner import Given, Map, Plan, plan_stable_indexed
+from nca.planner import Apply, Given, Map, Plan, plan_stable_indexed
 from nca.registration import GROUP, contributions
 from nca.runtime import execute
 from nca.workspace import Workspace
@@ -102,24 +101,19 @@ class Upcast:
         return value
 
 
-def charge(node: Plan, length: int, unit: Callable[[Module], float]) -> float:
-    """Sum of ``unit`` over the invocations of ``node`` at sequence length
-    ``length``: map bodies once per element, slot fillings by their declared
-    calls (THEORY §28.3). A slot of an expert that declares no calls is counted once."""
-    if isinstance(node, Given):
-        return 0.0
-    if isinstance(node, Map):
-        return charge(node.source, length, unit) + length * charge(node.body, length, unit)
-    calls = slot_calls(node.module.manifest, length)
-    if not calls and node.slots:
-        calls = [1.0] * len(node.slots)
-    return (unit(node.module) + sum(charge(arg, length, unit) for arg in node.args)
-            + sum(n * charge(sub, length, unit) for n, sub in zip(calls, node.slots)))
+_KINDS = (Given, Apply, Map, (), (), (), (ValueError, "cyclic route"), None, None, None, None, None, None,
+          (ValueError, "a cost or a length is out of range"))
+"""What the kernel needs to know of the route of a package, as ``RouteHeld`` says. Every expert in it, packages too, costs what
+it declares."""
 
 
-def _affine(count: Callable[[int], float]) -> Calls | None:
-    fixed, one, two = count(0), count(1), count(2)
-    return Calls(fixed, one - fixed) if two - one == one - fixed else None
+def package_charge(route: Plan, length: int, requirements: Sequence[Requirement]) -> tuple[float, tuple[Calls, ...]]:
+    """What the experts of ``route`` cost by what they declare where every sequence has ``length`` elements, and how often
+    each requirement is called, which is empty where the calls of one do not grow evenly with the length: map bodies count
+    once per element and slot fillings by their declared calls (THEORY §28.3). A slot of an expert that declares no calls is
+    counted once."""
+    found = required("judging").package_charge(_KINDS, route, length, list(requirements))
+    return found["cost"], tuple(map(Calls, found["fixed"], found["per_element"])) if found["counted"] else ()
 
 
 class Export:
@@ -155,16 +149,12 @@ class Export:
         # additionally distinguish the planning and execution configuration.
         self.cache_identity = f"{self.identity}/fuel/{fuel}/budget/{budget}/length/{length}"
 
-        def cost(at: int) -> float:
-            return charge(route, at, lambda m: m.manifest.cost)
-
-        counts = [_affine(lambda at, r=r: charge(route, at, lambda m: float(m is r)))
-                  for r in self.requirements]
+        cost, calls = package_charge(route, length, self.requirements)
         self.manifest = Manifest(
             f"{composite.name}#{index}", composite.version,
             Contract(exported.inputs, exported.output, composite.requires),
-            cost=cost(length),
-            calls=tuple(c for c in counts if c is not None) if all(counts) else (),
+            cost=cost,
+            calls=calls,
             effects=composite.effects)
 
     def invoke(self, *values: Any) -> Any:

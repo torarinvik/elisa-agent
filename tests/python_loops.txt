@@ -84,7 +84,7 @@
 4 16 src/nca/objects/loaders.py
 4 23 src/nca/objects/store.py
 6 17 src/nca/optimize.py
-16 98 src/nca/packages.py
+12 87 src/nca/packages.py
 2 8 src/nca/planner/__init__.py
 2 19 src/nca/planner/agency.py
 3 23 src/nca/planner/branching.py

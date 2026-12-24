@@ -67,6 +67,7 @@ export pymodule judging:
     fn route_tables = PythonCharges::tables
     fn route_charge = PythonCharges::charge
     fn route_bound = PythonCharges::bound
+    fn package_charge = PythonCharges::package
     fn promote = PythonPromotions::promote
     fn acquire = PythonPromotions::acquire
     fn cross_audit = PythonAudits::cross_audit
