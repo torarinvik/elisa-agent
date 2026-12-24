@@ -43,9 +43,7 @@ module Proposals:
             for place in 0..<PyTuple_Size(proposals) |row: darray[i64] = [], values: i64 = 0| -> row:
                 way, value, borne = try read((try PythonValues::item(proposals, place)), ways, known, texts, ordered, values)
                 return null if way == PythonValues::Unnumbered
-                row.push(way)
-                row.push(value)
-                row.push(borne)
+                row.extend([way, value, borne])
                 values <- values + 1 if value == values else values
 
         # The number of the right value among those written, or `Nothing` for `None` where no way is proposed.

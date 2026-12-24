@@ -7,9 +7,9 @@ seldom. The program handles `MessageHost` as for `HostedKernels`, and `CaseHost`
         can CaseHost with ItemCases(&items):
             attempts: darray[Kernels::HostedAttempt] = KernelCases::run(&kernel, plan, types[:], CaseTable{values: values[:], arity: 1, count: 100}, Allowance{calls: 10})
 """
-include "./hosted_kernel.elisa"
-include "./case_host.elisa"
-include "./internal/case_hosting.elisa"
+include "../hosted_kernel.elisa"
+include "../case_host.elisa"
+include "../internal/case_hosting.elisa"
 
 module KernelCases:
     public:

@@ -25,6 +25,20 @@ struct ChargeTable:
     fixed: mutable darray[f64]
     per_element: mutable darray[f64]
 
+# Two numbers that something is known by.
+struct NumberPair:
+    first: i64
+    second: i64
+
+impl Eq for NumberPair:
+    def __eq__(self: NumberPair, other: NumberPair) -> bool:
+        self.first == other.first and self.second == other.second
+
+impl Hash for NumberPair:
+    def __hash__(self: NumberPair) -> u64:
+        mixed: u64 = (self.first.u64() * 0x9E3779B97F4A7C15 ^ self.second.u64()) * 0xBF58476D1CE4E5B9
+        mixed ^ (mixed >> 32)
+
 effect StepDemands:
     # What matters of a step's input where this much of what the step gives does.
     def of_input(step: i64, input: i64, wanted: AnswerDemand) -> AnswerDemand
@@ -41,7 +55,7 @@ effect ColumnProofs:
 # How often a part of what a step gives is asked for, and the place of the one before it for the same step, or -1.
 struct PartAsked:
     part: i64
-    times: f64
+    times: mutable f64
     before: i64
 
 # What is wanted of each step: how often all of it, and the newest of the parts, or -1.
@@ -49,6 +63,9 @@ struct StepsAsked:
     whole: mutable darray[f64]
     newest: mutable darray[i64]
     parts: mutable darray[PartAsked]
+    # Where each part of each step stands. One that is asked again stands there once, with all its times, so that steps which many others
+    # share are followed once for each part and not once for each way to them.
+    places: mutable dict[NumberPair, i64]
 
 module StepRisks:
     public:
@@ -77,10 +94,14 @@ module StepRisks:
         # What the last step is charged at these rates, one for each column and `Unknown` where none is known, or null where
         # that is asked.
         def total(table: ChargeTable&, rates: view[f64], length: i64) -> f64? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            try charged_at(table, last(table), rates, length)
+
+        # The same for any step.
+        def charged_at(table: ChargeTable&, step: i64, rates: view[f64], length: i64) -> f64? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
             charge: mutable f64[1] = [0.0 for _ in 0..<1]
-            root: i64[1] = [last(table)]
+            root: i64[1] = [step]
             lengths: i64[1] = [length]
-            catch RouteRisk::evaluate(table.width, table.sources[:], table.splits[:], table.ends[:], table.inputs[:], table.fixed[:], table.per_element[:], root[:], lengths[:], rates, charge[:]):
+            catch RouteRisk::evaluate(rates.len.i64(), table.sources[:], table.splits[:], table.ends[:], table.inputs[:], table.fixed[:], table.per_element[:], root[:], lengths[:], rates, charge[:]):
                 _: known(charge[0])
                 error _: raise EvidenceError.Setting
 
@@ -110,7 +131,7 @@ module StepRisks:
         def depended(table: ChargeTable&, rates: view[f64], length: i64) -> f64? error[EvidenceError] can[StepDemands, Memory.Allocate, Abort.Panic]:
             charge: f64 =
                 whole: darray[f64] = try whole_charges(table, rates, length)
-                demands: mutable StepsAsked = StepsAsked{whole: [0.0 for _ in table.sources], newest: [-1 for _ in table.sources], parts: []}
+                demands: mutable StepsAsked = StepsAsked{whole: [0.0 for _ in table.sources], newest: [-1 for _ in table.sources], parts: [], places: {}}
                 demands.whole[last(table)] <- 1.0
                 for back in 0..<table.sources.count.i64() |demands, sum: f64 = 0.0| -> sum:
                     sum <- joined(sum, own_charges(table, rates, whole[:], &demands, length, last(table) - back))
@@ -177,9 +198,17 @@ module StepRisks:
             match wanted:
                 AnswerDemand.Everything: demands.whole[step] <- demands.whole[step] + times
                 AnswerDemand.Nothing: pass
-                AnswerDemand.Part(part):
-                    demands.parts.push(PartAsked{part: part, times: times, before: demands.newest[step]})
-                    demands.newest[step] <- demands.parts.count.i64() - 1
+                AnswerDemand.Part(part): ask_part(demands, step, part, times)
+
+        def ask_part(demands: mutable StepsAsked&, step: i64, part: i64, times: f64) -> void can[Memory.Allocate, Abort.Panic]:
+            wanted: NumberPair = NumberPair{first: step, second: part}
+            place: i64 = get demands.places[wanted] else demands.parts.count.i64()
+            if place < demands.parts.count.i64():
+                demands.parts[place].times <- demands.parts[place].times + times
+            else:
+                demands.places.put(wanted, place)
+                demands.parts.push(PartAsked{part: part, times: times, before: demands.newest[step]})
+                demands.newest[step] <- place
 
         # What a step is charged itself each time. One that has the charge of an earlier step asks that one instead.
         def own_rate(table: ChargeTable&, demands: mutable StepsAsked&, step: i64, times: f64, rates: view[f64]) -> f64 can[Abort.Panic]:

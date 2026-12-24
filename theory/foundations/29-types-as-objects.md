@@ -182,4 +182,8 @@ representation, not that they resemble the values the rate was measured on.
 So a rate is in situ for refined inputs only with evidence for it: either a
 rate measured on the refined producer's own values, or a density-ratio
 certificate `c`. A route's charge then uses `min(1, c · r)` for each consumer
-fed through upcasts, and its risk is unknown where no certificate exists.
+that a refined value reaches, and its risk is unknown where no certificate
+exists. A value stays refined by whatever way it goes on unchanged: through
+further upcasts, into and out of the route of a composite, through what fills
+a slot, and into a sequence or as an element of one. Where its way is not
+known, no certificate can be chosen, and the risk is unknown as well.

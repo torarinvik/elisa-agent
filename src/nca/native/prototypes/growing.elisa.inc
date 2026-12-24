@@ -121,8 +121,7 @@ module PrototypeGrowing:
                     tally[place] <- tally[place] + 1
                 else:
                     NumberMaps::put(&places, key, tally.count.i64() + 1)
-                    tally.push(key)
-                    tally.push(1)
+                    tally.extend([key, 1])
 
         # Where in a tally the category with the most cases of each prototype stands, the first of those that tie.
         def commonest(tally: view[i64], categories: i64) -> NumberMap can[Memory.Allocate, Abort.Panic]:

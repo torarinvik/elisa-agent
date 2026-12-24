@@ -112,8 +112,7 @@ module StoreVersions:
         def entered(store: mutable ReplayStore&, path: view[u8], learner: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             store.versions.paths.extend(path)
             store.versions.ends.push(store.versions.paths.count.i64())
-            store.versions.spans.push(-1)
-            store.versions.spans.push(-1)
+            store.versions.spans.extend([-1, -1])
             store.versions.learners.push(learner)
             store.versions.ends.count.i64() - 1
 
@@ -219,8 +218,7 @@ module ReplayStores:
         # Add a route served by a version, and judged by another or by equal bytes where JUDGE is -1.
         def routed(store: mutable ReplayStore&, version: i64, judge: i64) -> i64 error[StoreError] can[Memory.Allocate, Abort.Panic]:
             raise StoreError.Unknown if not StoreParts::is_version(store, version) or (judge != -1 and not StoreParts::is_version(store, judge))
-            store.routes.places.push(version)
-            store.routes.places.push(judge)
+            store.routes.places.extend([version, judge])
             for _ in 0..<4 |store|:
                 store.routes.tallies.push(0)
             store.routes.places.count.i64() / 2 - 1

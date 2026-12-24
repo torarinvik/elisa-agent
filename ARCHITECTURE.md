@@ -552,18 +552,18 @@ these, but none that is part of the program, since a library's call cannot carry
 that handles `MessageHost` ([`public/message_host.elisa`](src/nca/native/public/message_host.elisa)) itself. Experts that
 `Kernels::install_own` adds are part of the program and get its values as they are; the host numbers its messages as it
 likes. `tests/native/kernel/hosted.elisa` is such a program.
-`KernelCases` in [`public/kernel_cases.elisa`](src/nca/native/public/kernel_cases.elisa) runs a plan on many cases and asks each
+`KernelCases` in [`public/runs/kernel_cases.elisa`](src/nca/native/public/runs/kernel_cases.elisa) runs a plan on many cases and asks each
 expert about all of them at once, within a map about the elements of all sequences (THEORY §34). Each case gets what a run alone
 gives it. Where an expert may have an effect, the cases run one after another
 ([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)).
 
-`RecordedKernels` in [`public/run_history.elisa`](src/nca/native/public/run_history.elisa) runs plans on the messages of a
+`RecordedKernels` in [`public/runs/run_history.elisa`](src/nca/native/public/runs/run_history.elisa) runs plans on the messages of a
 `RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it
 came from. One history serves many runs, says what they cost and has a saved form. A run keeps a trail
 ([`runtime/run_trails.elisa.inc`](src/nca/native/runtime/run_trails.elisa.inc)) only for such a caller, and
 [`runtime/recorded_runs.elisa.inc`](src/nca/native/runtime/recorded_runs.elisa.inc) adds it to the history when the run ends.
 
-`CachedKernels` in [`public/cached_kernel.elisa`](src/nca/native/public/cached_kernel.elisa) runs plans with the results that a
+`CachedKernels` in [`public/runs/cached_kernel.elisa`](src/nca/native/public/runs/cached_kernel.elisa) runs plans with the results that a
 `ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect
 `AnswerStore` ([`runtime/answer_store.elisa.inc`](src/nca/native/runtime/answer_store.elisa.inc)); one that is found is no call.
 
@@ -1636,8 +1636,12 @@ length. A single-root program also exposes `counts(length)` for the
 invocation weights used by `evidence.route_bound`. The kernel reads the
 routes of a Python caller
 ([`PythonRoutes`](src/nca/native/evidence/python_routes.elisa.inc)) into the
-table that the plans of a `Kernel` become too, and
-[`StepRisks`](src/nca/native/evidence/step_risks.elisa.inc) charges both:
+parts that the plans of a `Kernel` become too. Where certificates are asked
+for, [`PlanFlow`](src/nca/native/evidence/plan_flow.elisa.inc) follows every
+value from where it is made through refinements, packages, requirements, slots
+and sequences, and charges an expert that a refined value reaches by its
+certificate, or nothing bounds the plan; a form that it does not know has no
+bound. [`StepRisks`](src/nca/native/evidence/step_risks.elisa.inc) charges both:
 wholly, only for what the answer depends on, or from a bound. It asks its
 caller through the effects `StepDemands` and `ColumnProofs`, which for Python
 call the functions given. Python checks trusted
@@ -3633,7 +3637,7 @@ and sublinear scaling have not yet been established.
 | Bounded connectors through a hub | Proved; empirically checked | `hubConnectors_card`, `hub_routes`, `direct_connectors_lower`, `hubConnectors_mono` and `hub_route_risk` prove 2N connectors, two-step routes, the N(N−1) pairwise lower bound, locality and additive route risk; `tests/planner/test_hub.py` checks planning through a hub. |
 | Hub learned by attachment | Proved; empirically checked | `attached_risk` and `attachment_depth_risk` bound a type's hub risk by its fit risk plus its partner's, and by `dε` at depth `d`; `tests/learning/test_hub_learning.py` checks `learning.hub.attach`. The sampling bound for each fit is not formalized. |
 | Hub migration by a bridge | Proved; empirically checked | `bridged_keeps`, `bridged_routes`, `bridged_card` and `bridged_route_risk` prove that bridging keeps both versions' routes, joins them in three steps with at most two new connectors and adds the bridge's risk; `tests/learning/test_hub_learning.py` checks a bridged plan. |
-| Refined pieces in general slots | Proved; empirically checked | `slot_risk_transfer` bounds a consumer's risk on refined inputs by `c` times its measured rate under a density-ratio certificate, and `slot_risk_unbounded` shows no rate transfers without one; `route_risk(shift=…)` charges `min(1, c · rate)` and returns `None` without a certificate, checked by `tests/evidence/test_slot_risk.py`. Obtaining certificates from data is not addressed. |
+| Refined pieces in general slots | Proved; empirically checked | `slot_risk_transfer` bounds a consumer's risk on refined inputs by `c` times its measured rate under a density-ratio certificate, and `slot_risk_unbounded` shows no rate transfers without one; `route_risk(shift=…)` charges `min(1, c · rate)` and returns `None` without a certificate, checked by `tests/evidence/test_slot_risk.py`, and by running random routes in `tests/evidence/test_refined_flow.py`. Obtaining certificates from data is not addressed. |
 | Containment and complete effect attribution | Open | Permission checks are cooperative. There is no OS-isolation guarantee or complete transactional audit of arbitrary expert effects. |
 | Stored artifacts survive core reorganization | Model proved; empirically linked | `resolveLoader_relocate`, `resolveLoader_perm`, `resolveLoader_unrelated` and `resolveLoader_conflict` prove that resolution of stored identifiers is order-free, unaffected by other identifiers' registrations, refuses conflicts and follows injective code moves. `objects.loaders.location` matches `Execution/LoaderReplay.lean` on 256 generated registries; legacy import-path entries are registered aliases. Entry-point metadata parsing and each factory's fidelity to its identifier are trusted. |
 | Unreachable goals become typed acquisition sub-goals | Proved; empirically checked | `gap_iff` characterizes single-connector repairs of unary routes exactly and `horn_gap_iff` single-expert repairs with any number of inputs; `planner.gaps` confirms every candidate by planning with a stand-in, and `Kernel(acquire=…)` serves an unservable request through an acquired connector, checked by `tests/planner/test_gaps.py` against the planner over every type pair. `repair_complete` and `repair_sound` characterize repairs with `k` allowed connectors; `planner.gaps.fewest_missing` is checked minimal against brute force. The 0-1 search itself is not formalized, experts with several inputs are approximated in the search and confirmed by the planner, and media (invented intermediate types) are proved not to change reachability (`founded_keeps`, `founded_medium`); whether growing one is worth its requests is measured, not proved. |

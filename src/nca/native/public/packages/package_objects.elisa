@@ -124,8 +124,7 @@ module PackageObjects:
         # The reference of the object whose encoding is `bytes`.
         def reference(bytes: view[u8]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             for byte in Sha256::digest(bytes)[:] |reference: mutable darray[u8] = "sha256:"[:].clone()| -> reference:
-                reference.push(CanonicalJson::hexadecimal(byte / 16))
-                reference.push(CanonicalJson::hexadecimal(byte % 16))
+                reference.extend([CanonicalJson::hexadecimal(byte / 16), CanonicalJson::hexadecimal(byte % 16)])
 
         # The type that a constructor with this reference builds from `arguments`, which are types in canonical form.
         def type_of(reference: sview, arguments: view[sview]) -> darray[u8] can[Memory.Allocate]:

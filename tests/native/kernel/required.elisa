@@ -25,7 +25,7 @@ def computed(numbers: Numbers, expert: i64, byte: u8) -> OwnAnswer can[Memory.Al
     return OwnAnswer.Abstained if byte % 2 == 1
     OwnAnswer.Value([byte / 2], 1.0)
 
-def own(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, identity: sview, input: sview, output: sview, cost: f64) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+def installed(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, identity: sview, input: sview, output: sview, cost: f64) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity, version: "1", inputs: [input], output: output, cost: cost, effects: []}, scope) can Global{Read,Write})
 
 def planned(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, input: sview, output: sview) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -170,5 +170,5 @@ def started(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Alloca
     inner: Kernels::ScopeNumber = try (requiring(kernel, slot("example.b", "example.c")) can Global{Read,Write})
     numbers: Numbers = |kernel|
         beside: Kernels::ScopeNumber = Kernels::scope(kernel)
-        Numbers{added: try (own(kernel, inner, "example.added", "example.a", "example.b", 1.0) can Global{Read,Write}), halved: try (own(kernel, beside, "example.halved", "example.b", "example.c", 2.0) can Global{Read,Write}), doubled: try (own(kernel, beside, "example.doubled", "example.b", "example.c", 5.0) can Global{Read,Write})}
+        Numbers{added: try (installed(kernel, inner, "example.added", "example.a", "example.b", 1.0) can Global{Read,Write}), halved: try (installed(kernel, beside, "example.halved", "example.b", "example.c", 2.0) can Global{Read,Write}), doubled: try (installed(kernel, beside, "example.doubled", "example.b", "example.c", 5.0) can Global{Read,Write})}
     try (run(kernel, numbers, inner) can Global{Read,Write})

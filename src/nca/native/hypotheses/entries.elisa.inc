@@ -41,8 +41,7 @@ module HypothesisEntries:
             for pair in CanonicalJson::held(document, rule) |pairs: darray[usize] = []| -> pairs:
                 parts: darray[usize] = CanonicalJson::held(document, pair)
                 raise CanonicalError.Malformed if document.nodes[pair].shape != JsonShape.List or parts.count != 2
-                pairs.push(parts[0])
-                pairs.push(parts[1])
+                pairs.extend([parts[0], parts[1]])
 
     public:
         # What a test showed.

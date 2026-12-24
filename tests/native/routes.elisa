@@ -231,8 +231,7 @@ def composed(catalog: mutable CatalogState&, seed: mutable i64&) -> void error[C
     steps, operands =
         for step in 0..<4 |steps: darray[Step] = [], operands: darray[i64] = [], seed| -> (steps, operands):
             steps.push(Step.Call(ExpertNumber{number: drawn(seed, catalog.experts.count.i64())}, 2 * step, 2))
-            operands.push(drawn(seed, 2 + step))
-            operands.push(drawn(seed, 2 + step))
+            operands.extend([drawn(seed, 2 + step), drawn(seed, 2 + step)])
     ending: Step[5] = [steps[0], steps[1], steps[2], steps[3], Step.Give(5)]
     nowhere: i64[1] = [0]
     effects: EffectNumber[1] = [EffectNumber{number: 0}]

@@ -102,8 +102,7 @@ module ValueKeys:
 
         def spell_integer(value: py::Object, words: mutable darray[i64]&) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             if small(value) is number:
-                words.push(Kind.Integer.i64())
-                words.push(number)
+                words.extend([Kind.Integer.i64(), number])
                 return true
             digits: py::Object = get PyNumber_ToBase(value, 16) else return false
             defer block:
@@ -113,8 +112,7 @@ module ValueKeys:
 
         def spell_number(value: f64, words: mutable darray[i64]&) -> bool can[Memory.Allocate, Abort.Panic]:
             return false if not (value - value == 0.0)
-            words.push(Kind.Number.i64())
-            words.push(number_bits(value).i64())
+            words.extend([Kind.Number.i64(), number_bits(value).i64()])
             true
 
         def item_of(value: py::Object, place: isize, listed: bool) -> py::Object?:

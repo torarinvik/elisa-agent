@@ -323,8 +323,7 @@ module FeatureTrees:
                     pairs[place + 1] <- pairs[place + 1] + 1
                 else:
                     NumberMaps::put(&places, tree.labels[case], pairs.count.i64())
-                    pairs.push(case)
-                    pairs.push(1)
+                    pairs.extend([case, 1])
 
         # Where, in the column of the feature that splits its parent, stands what brings a case to a node.
         def key_place(tree: FeatureTree&, node: i64) -> i64 can[Abort.Panic]:

@@ -11,8 +11,7 @@ module HomeBlobs:
 
         def spelled(digest: u8[32]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for byte in digest[:] |digits: darray[u8] = []| -> digits:
-                digits.push(HomeFiles::digit(byte.u32() >> 4))
-                digits.push(HomeFiles::digit(byte.u32() & 15))
+                digits.extend([HomeFiles::digit(byte.u32() >> 4), HomeFiles::digit(byte.u32() & 15)])
 
         # The digest of a file from here to its end.
         def hashed(source: void&) -> darray[u8] error[HomeError] can[Blocking.IO, Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

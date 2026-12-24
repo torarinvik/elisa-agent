@@ -85,8 +85,7 @@ module AskingBooks:
         def led_way(book: mutable AskingBook&, taken: i64, later: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             number: i64 = WordTables::intern(&book.led, [taken, later][:])
             if 2 * number == book.ways.count.i64():
-                book.ways.push(taken)
-                book.ways.push(later)
+                book.ways.extend([taken, later])
                 grown(&book.counts, book.counts.count + book.bands * book.bands)
             number
 

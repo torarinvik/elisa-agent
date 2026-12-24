@@ -10,7 +10,7 @@ An answer that is checked and differs is the one that the run goes on with, and 
 cache may serve several kernels. What a library calls in a slot is always asked anew.
 """
 include "./run_history.elisa"
-include "./result_cache.elisa"
+include "../result_cache.elisa"
 
 module CachedKernels:
     public:
