@@ -36,7 +36,7 @@ module Entries:
         def serves(table: EntryTable&, row: i64) -> bool can[Abort.Panic]:
             table.details[row].served
 
-        def item(table: EntryTable&, row: i64) -> view[u8] can[Abort.Panic]:
+        def item[@r](table: EntryTable& @r, row: i64) -> view[u8] @r can[Abort.Panic]:
             first: usize = table.details[row].first
             table.pool.bytes[first:first + table.ledger.rows[row].size.usize()]
 

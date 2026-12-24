@@ -20,7 +20,7 @@ module KeyBooks:
         def finite(values: view[f64]) -> bool:
             not (any value in values where value - value != 0.0)
 
-        def key(book: KeyBook&, place: usize) -> view[f64] can[Abort.Panic]:
+        def key[@r](book: KeyBook& @r, place: usize) -> view[f64] @r can[Abort.Panic]:
             book.values[place * book.width:(place + 1) * book.width]
 
         # The place of each expert with keys among these, or -1.

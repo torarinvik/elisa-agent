@@ -43,10 +43,10 @@ module ArtifactStore:
                     raise PackageError.NotCanonical if reason == ObjectError.NotCanonical
                     raise PackageError.Fields
 
-        def encoding(stored: StoredObjects&, index: usize) -> view[u8] can[Abort.Panic]:
+        def encoding[@r](stored: StoredObjects& @r, index: usize) -> view[u8] @r can[Abort.Panic]:
             stored.data[(0 if index == 0 else stored.ends[index - 1]).usize():stored.ends[index].usize()]
 
-        def digest(stored: StoredObjects&, index: usize) -> view[u8] can[Abort.Panic]:
+        def digest[@r](stored: StoredObjects& @r, index: usize) -> view[u8] @r can[Abort.Panic]:
             stored.digests[index * DigestFiles::Digits:(index + 1) * DigestFiles::Digits]
 
         # The reference of the object at `index`.

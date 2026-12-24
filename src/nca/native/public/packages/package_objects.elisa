@@ -332,7 +332,7 @@ module PackageObjects:
         def texts_at[@owner](document: JsonDocument&, place: usize) -> darray[sview] @owner can[Abort.Panic, Memory.Allocate]:
             [text_at(document, one) for one in CanonicalJson::held(document, place)]
 
-        def spelling_at(document: JsonDocument&, place: usize) -> view[u8] can[Abort.Panic]:
+        def spelling_at[@r](document: JsonDocument& @r, place: usize) -> view[u8] @r can[Abort.Panic]:
             document.bytes[document.nodes[place].start:document.nodes[place].end]
 
         def value_in(document: JsonDocument&, name: sview) -> CanonicalValue can[Abort.Panic, Memory.Allocate]:

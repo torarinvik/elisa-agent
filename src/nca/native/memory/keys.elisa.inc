@@ -32,7 +32,7 @@ module KeyTables:
             searched(table, space, hash_of(space, key), key)
 
         # The string a number stands for.
-        def key(table: KeyTable&, row: i64) -> view[u8] can[Abort.Panic]:
+        def key[@r](table: KeyTable& @r, row: i64) -> view[u8] @r can[Abort.Panic]:
             requires row >= 0 and row < table.rows.count
             table.pool.bytes[table.rows[row].first:table.rows[row].first + table.rows[row].count]
 

@@ -87,7 +87,7 @@ module StoreSessions:
         def page_room() -> PageRoom can[Memory.Allocate]:
             PageRoom{addresses: [], ends: [], bytes: []}
 
-        def page_bytes(pages: PageRoom&, place: usize) -> view[u8] can[Abort.Panic]:
+        def page_bytes[@r](pages: PageRoom& @r, place: usize) -> view[u8] @r can[Abort.Panic]:
             pages.bytes[(pages.ends[place - 1] if place > 0 else 0):pages.ends[place]]
 
         def added_page(pages: mutable PageRoom&, address: u64, bytes: view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
