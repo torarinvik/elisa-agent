@@ -79,7 +79,7 @@
 4 53 src/nca/memory/replay.py
 17 98 src/nca/memory/working.py
 15 111 src/nca/native/__init__.py
-5 36 src/nca/native/manifests.py
+5 28 src/nca/native/manifests.py
 14 53 src/nca/objects/__init__.py
 4 16 src/nca/objects/loaders.py
 4 23 src/nca/objects/store.py
