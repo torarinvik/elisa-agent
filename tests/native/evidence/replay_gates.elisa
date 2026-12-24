@@ -1,0 +1,55 @@
+"""
+A program without Python that replays a change on all retained cases. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/replay_gates.elisa"
+
+# A change that is right in all cases but `wrong`, and can't judge the case `broken`.
+handler static Erring(wrong: sview, broken: sview, judged: mutable i64&) for ReplayedCases:
+    def right(route: sview, case: sview) -> bool error[GateError]:
+        raise GateError.Stopped if case == broken
+        judged <- judged + 1
+        case != wrong
+
+# Two evaluations of the left route, which share a case, and one of the right route between them.
+def replayed(wrong: sview, broken: sview, judged: mutable i64&, most_cases: i64 = 5, agree: bool = true) -> darray[RouteReplay] error[GateError] can[Memory.Allocate, Abort.Panic]:
+    first: sview[3] = ["a", "b", "c"]
+    second: sview[1] = ["a"]
+    third: sview[2] = ["c", "d"]
+    right: bool[3] = [true, false, true]
+    also_right: bool[2] = [agree, true]
+    evaluations: RouteEvaluation[3] = [RouteEvaluation{route: "left", cases: first[:], right: right[:]}, RouteEvaluation{route: "right", cases: second[:], right: right[0:1]}, RouteEvaluation{route: "left", cases: third[:], right: also_right[:]}]
+    can ReplayedCases with Erring(wrong, broken, judged):
+        return try ReplayGates::replayed(evaluations[:], most_cases)
+
+def compares() -> bool error[GateError] can[Memory.Allocate, Abort.Panic]:
+    judged: mutable i64 = 0
+    good: darray[RouteReplay] = try replayed("none", "none", &judged)
+    # Every case is judged once a route, and what was wrong before is won.
+    return false if judged != 5 or good.count != 2 or good[0].route != "left" or good[1].route != "right"
+    return false if good[0].cases.count != 4 or good[0].cases[3] != "d" or good[0].against.wins != 1 or good[0].against.losses != 0
+    return false if not ReplayGates::accepted(good[:], 0)
+    # A case that both routes have is lost on both.
+    bad: darray[RouteReplay] = try replayed("a", "none", &judged)
+    return false if bad[0].against.losses != 1 or bad[1].against.losses != 1 or bad[0].right[0] or not bad[0].right[1]
+    not ReplayGates::accepted(bad[:], 0) and ReplayGates::accepted(bad[:], 1) and ReplayGates::accepted(bad[0:0], 0)
+
+# Whether this is refused after so many judgements.
+def refuses(broken: sview, most_cases: i64, agree: bool, wanted: GateError, after: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    judged: mutable i64 = 0
+    refused: bool =
+        catch replayed("none", broken, &judged, most_cases, agree):
+            _: false
+            error reason: reason == wanted
+    refused and judged == after
+
+def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    fits: bool =
+        catch compares():
+            fits: fits
+            error _: false
+    return 1 if not fits
+    return 2 if not refuses("c", 5, true, GateError.Stopped, 2)
+    return 3 if not refuses("none", 4, true, GateError.Budget, 0)
+    0 if refuses("none", 5, false, GateError.Disagree, 0) else 4

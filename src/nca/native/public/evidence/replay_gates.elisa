@@ -1,0 +1,77 @@
+"""
+Whether a change may be admitted, decided on every retained case of the routes that it affects (THEORY §43.4).
+
+    can ReplayedCases with Judging(&changed):
+        replays: darray[RouteReplay] = try ReplayGates::replayed(evaluations[:], 100000)
+        if ReplayGates::accepted(replays[:], 0): ...
+
+This says what the change wins and loses on these cases and no more: they may be asked again for the next change, and one that was
+fitted to them says little about others. `sampled_gates.elisa` bounds what is lost on those too, and uses its cases up.
+`plan_replays.elisa` compares two plans of a `Kernel` in this way.
+"""
+include "std:collections.elisa"
+include "../kept_cases.elisa"
+include "../internal/routes.elisa"
+
+# A program that has a changed version and can try it on retained cases.
+effect ReplayedCases:
+    # Whether the changed version is right in this case. It may do nothing that can't be undone, since the change isn't admitted yet.
+    def right(route: sview, case: sview) -> bool error[GateError]
+
+# A route's cases, each once.
+struct RouteBaseline:
+    route: sview
+    cases: darray[sview]
+    # In which of them the trusted version was right.
+    right: darray[bool]
+
+# How a changed version did.
+struct RouteReplay:
+    route: sview
+    cases: darray[sview]
+    right: darray[bool]
+    against: Compared
+
+module ReplayGates:
+    public:
+        # What trusted evaluations say together: each route in the order in which it is first named, and its cases likewise. They may
+        # name a case again, and agree about it then.
+        def baselines(evaluations: view[RouteEvaluation], most_cases: i64) -> darray[RouteBaseline] error[GateError] can[Memory.Allocate, Abort.Panic]:
+            raise GateError.Shape if any each in evaluations where each.route.len == 0 or each.right.len != each.cases.len
+            cases: darray[sview] = [case for each in evaluations for case in each.cases]
+            right: darray[bool] = [was_right for each in evaluations for was_right in each.right]
+            names: darray[sview] = [each.route for each in evaluations]
+            routes: darray[i64] = KeptEvidence::numbered(names[:])
+            merged: RouteCases = try merged_cases(evaluations, routes[:], cases[:], right[:], most_cases)
+            firsts: darray[sview] = [name for place, name in names.enumerate() if not (any earlier in routes[0:place] where earlier == routes[place])]
+            for stop in merged.ends |found: darray[RouteBaseline] = [], first: i64 = 0| -> found:
+                found.push(RouteBaseline{route: firsts[found.count], cases: [cases[place] for place in merged.places[first:stop]], right: [right[place] for place in merged.places[first:stop]]})
+                first <- stop
+
+        # Has the program judge every case of a route.
+        def scored(baseline: RouteBaseline) -> RouteReplay error[GateError] can[ReplayedCases, Memory.Allocate, Abort.Panic]:
+            raise GateError.Shape if baseline.right.count != baseline.cases.count
+            right: darray[bool] =
+                for case in baseline.cases |right: darray[bool] = []| -> right:
+                    right.push(try ReplayedCases.right(baseline.route, case))
+            RouteReplay{route: baseline.route, cases: baseline.cases, right: right, against: KeptEvidence::changed(baseline.right[:], right[:])}
+
+        # Both: nothing is judged before all evaluations are known to agree and to have `most_cases` different cases at most.
+        def replayed(evaluations: view[RouteEvaluation], most_cases: i64) -> darray[RouteReplay] error[GateError] can[ReplayedCases, Memory.Allocate, Abort.Panic]:
+            for baseline in try baselines(evaluations, most_cases) |replays: darray[RouteReplay] = []| -> replays:
+                replays.push(try scored(baseline))
+
+        # Whether the change loses so many cases at most on each route. Without a route there is nothing to lose.
+        def accepted(replays: view[RouteReplay], most_losses: i64) -> bool:
+            all replay in replays where replay.against.losses <= most_losses
+
+    private:
+        def merged_cases(evaluations: view[RouteEvaluation], routes: view[i64], cases: view[sview], right: view[bool], most_cases: i64) -> RouteCases error[GateError] can[Memory.Allocate, Abort.Panic]:
+            ends: darray[i64] =
+                for each in evaluations |ends: darray[i64] = [], stop: i64 = 0| -> ends:
+                    stop <- stop + each.cases.len.i64()
+                    ends.push(stop)
+            numbers: darray[i64] = KeptEvidence::numbered(cases)
+            flags: darray[u8] = [(1.u8() if was_right else 0) for was_right in right]
+            count: usize = (max(each, most) for each in routes with most: i64 = -1).usize() + 1
+            try KeptEvidence::merged(Evaluations{routes: routes, ends: ends[:], records: numbers[:], right: flags[:]}, count, numbers[0:0], most_cases)

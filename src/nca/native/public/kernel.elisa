@@ -117,6 +117,11 @@ extend Kernels:
         def manifest[@storage](kernel: Kernel& @storage, expert: ExpertNumber) -> ExpertManifest @storage can[Memory.Allocate, Abort.Panic]:
             KernelLibrary::manifest(&kernel.held, expert)
 
+        # What an expert may do in a run with this grant. `OwnExperts` is told it each time. A program that keeps the messages itself
+        # (`hosted_kernel.elisa`) asks here on behalf of its experts.
+        def authority[@storage](kernel: Kernel& @storage, expert: ExpertNumber, granted: Granted) -> Authority @storage can[Abort.Panic]:
+            KernelLibrary::authority(&kernel.held, expert, granted)
+
         # Whether an expert is a refinement, which gives back what it is given.
         def is_refinement(kernel: Kernel&, expert: ExpertNumber) -> bool can[Abort.Panic]:
             KernelLibrary::is_refinement(&kernel.held, expert)

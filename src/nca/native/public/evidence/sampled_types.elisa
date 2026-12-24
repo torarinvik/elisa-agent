@@ -1,0 +1,38 @@
+"""
+What a gate on fresh cases (`sampled_gates.elisa`) is told and says.
+"""
+include "../kept_cases.elisa"
+
+error SampledGateError:
+    # What was given doesn't belong together: a route or a case named twice, or without a name, or outcomes of another number.
+    Shape
+    # A tolerance or a risk that lies not between 0 and 1.
+    Setting
+    # A trusted case was right before and is wrong now, or the other way.
+    Disagree
+    # More cases than may be kept.
+    Full
+    # A risk or a tolerance so small that no number of cases is known to do.
+    Limit
+    # The program couldn't judge a case. The cases of the decision are used up all the same.
+    Stopped
+
+struct SampledTerms:
+    # A change that loses more than this share of a route's cases is admitted only with the chance `risk`, over all decisions.
+    tolerance: f64
+    risk: f64
+    # The most cases kept.
+    most: i64
+
+# How many cases of those that a decision drew for a route the change loses.
+struct SampledLosses:
+    route: sview
+    losses: i64
+
+enum SampledVerdict:
+    # No route changes, so that there is nothing to lose.
+    Unaffected
+    # These routes have fewer than so many unused cases. Nothing was drawn, and no risk was spent.
+    Short(cases: i64, routes: darray[sview])
+    # The decision with this place in the risk budget, for which so many cases were drawn from each route.
+    Judged(decision: i64, cases: i64, routes: darray[SampledLosses])

@@ -1,10 +1,11 @@
 """
 Answers of a `Kernel` that are at most so likely to be wrong, by what its experts said of their own answers (THEORY §33, §34.4).
 
-The risk of a run is the sum of what its experts reported, each answer as often as it was given: an expert that was sure of an
-answer with a confidence of 0.98 adds 0.02. Who fills a slot of an expert or answers its question counts like any other. Where the reports are true, the answer of the run is wrong at most that often. If
-the sum is over the limit, the expert with the greatest report is asked to do better on those inputs, and the plan runs again,
-until it is within the limit or nobody can do better.
+The risk of a run is the sum of what its experts reported (`risk_ledger.elisa`), each answer as often as it was given: an expert
+that was sure of an answer with a confidence of 0.98 adds 0.02. Who fills a slot of an expert or answers its question counts like
+any other. Where the reports are true, the answer of the run is wrong at most that often. If the sum is over the limit, the expert
+with the greatest report is asked to do better on those inputs, and the plan runs again, until it is within the limit or nobody can
+do better.
 
     terms: RefinementTerms = RefinementTerms{limit: 0.01, runs: 20, exact: []}
     can ExpertRefinement with MoreSamples(&sampler):
@@ -16,6 +17,7 @@ is kept from before is not a better one, so runs with a `ResultCache` have no pl
 """
 include "../runs/run_history.elisa"
 include "./evidence_types.elisa"
+include "./risk_ledger.elisa"
 
 # At most `runs` runs for a case, each within an allowance of its own.
 struct RefinementTerms:
@@ -40,7 +42,7 @@ module RefinedAnswers:
     private:
         # A run with an expert of the program's own stops at it.
         handler static OnlyLibraries() for OwnExperts:
-            def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+            def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
                 OwnAnswer.Failed
 
         # An answer of an expert in a run, by its message.
@@ -56,7 +58,7 @@ module RefinedAnswers:
                 match message.source:
                     MessageSource.Expert(expert, _):
                         if message.confidence is confidence:
-                            found.push(ReportedRisk{message: MessageNumber{number: number}, expert: expert, risk: 1.0 - confidence}) if not (any one in exact where one.number == expert.number)
+                            found.push(ReportedRisk{message: MessageNumber{number: number}, expert: expert, risk: RiskLedgers::risk_of(confidence)}) if not (any one in exact where one.number == expert.number)
                     _: pass
 
         # Whether all that the experts said from `first` on is in the history.
@@ -66,8 +68,9 @@ module RefinedAnswers:
                 return false if (try RunHistories::message(history, MessageNumber{number: number})).source is MessageSource.Expert(_, _)
             true
 
-        def total(reports: view[ReportedRisk]) -> f64:
-            (sum + report.risk for report in reports with sum: f64 = 0.0)
+        def ledger_of(reports: view[ReportedRisk]) -> RiskLedger:
+            for report in reports |ledger: RiskLedger = RiskLedgers::empty()| -> ledger:
+                ledger <- RiskLedgers::charged(ledger, report.risk)
 
         # Asks the experts to do better, the one with the greatest report first and among equals the one that answered first,
         # until one can. One that risked nothing is not asked.
@@ -93,11 +96,11 @@ module RefinedAnswers:
         # Whether the last run, whose messages begin at `first`, is within the limit, or null where another should follow.
         def judged(history: RunHistory&, first: i64, message: MessageNumber, runs: i64, terms: RefinementTerms) -> RefinedAnswer? error[HistoryError] can[ExpertRefinement, Memory.Allocate, Abort.Panic]:
             found: darray[ReportedRisk] = try reports(history, first, terms.exact)
-            risk: f64 = total(found[:])
-            if risk <= terms.limit:
-                RefinedAnswer.Within(message, risk, runs)
+            ledger: RiskLedger = ledger_of(found[:])
+            if RiskLedgers::verdict(ledger, terms.limit) == RiskVerdict.Within:
+                RefinedAnswer.Within(message, ledger.charge, runs)
             elif runs == terms.runs or not (try improved(history, found[:])):
-                RefinedAnswer.Above(risk, runs)
+                RefinedAnswer.Above(ledger.charge, runs)
             else:
                 null
 
@@ -108,7 +111,7 @@ module RefinedAnswers:
             raise HistoryError.Unknown if first.number < 0 or first.number > RunHistories::count(history)
             return null if not try is_whole(history, first.number)
             found: darray[ReportedRisk] = try reports(history, first.number, exact)
-            total(found[:])
+            RiskLedgers::risk(ledger_of(found[:]))
 
         # Runs a plan on messages of a history until its risk is within the limit. Of these runs only the last leaves its messages
         # in the history. Where some experts are the program's own, it handles `OwnExperts`.

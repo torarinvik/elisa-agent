@@ -21,7 +21,7 @@ def sureness(level: i64) -> f64:
     1.0 - 0.5 / (1 << level).f64()
 
 handler static Answers(experts: Doubling, effort: Effort&) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         if expert.number == experts.copy.number:
             OwnAnswer.Value([inputs[0][0]], 0.75)
         elif inputs[0][0] == 9:

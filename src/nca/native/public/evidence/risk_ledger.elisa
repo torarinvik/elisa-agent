@@ -1,0 +1,71 @@
+"""
+What an answer risks: the sum of what each expert on the way reported of its own answer (THEORY §33).
+
+An expert's report is a bound on the chance that its answer is wrong, given all that it saw. Where every expert whose answer matters
+gives one, the answer of the whole run is wrong with a chance of the sum at most (Theorem 33.1), so that a program which gives only
+answers within a limit errs at most that often among them (Theorem 33.2).
+
+    ledger: RiskLedger = RiskLedgers::charged(RiskLedgers::empty(), RiskLedgers::risk_of(0.98))
+    match RiskLedgers::verdict(ledger, 0.05):
+        RiskVerdict.Within: ...
+
+The sum is never below the exact one: each step is rounded up (Theorem 33.6). An expert that reported nothing leaves the answer
+without a bound, however little the others risk. Every answer counts, also one that the final answer turns out not to depend on.
+Leaving that out is sound only where a run follows what matters of each answer (the demands of Theorem 33.1), which the Python kernel
+does.
+"""
+include "estimation/confidence/probability.elisa"
+
+struct RiskLedger:
+    # No less than the sum of the reports.
+    charge: f64
+    # How many answers were given without a report.
+    unreported: i64
+
+enum RiskVerdict:
+    Within
+    Above
+    # An expert did not say what it risked, so that no limit can be held.
+    Unreported
+
+module RiskLedgers:
+    public:
+        def empty() -> RiskLedger:
+            RiskLedger{charge: 0.0, unreported: 0}
+
+        # Adds what an expert reported of an answer, or null where it reported nothing.
+        def charged(ledger: RiskLedger, risk: f64?) -> RiskLedger:
+            if risk is reported:
+                assert(is_report(reported))
+                RiskLedger{charge: ProbabilityBound::add_above(ledger.charge, reported), unreported: ledger.unreported}
+            else:
+                RiskLedger{charge: ledger.charge, unreported: ledger.unreported + 1}
+
+        # The ledger of answers whose reports are all known.
+        def of(risks: view[f64]) -> RiskLedger:
+            for risk in risks |ledger: RiskLedger = empty()| -> ledger:
+                ledger <- charged(ledger, risk)
+
+        # What an expert risks that is so sure of its answer, rounded up.
+        def risk_of(confidence: f64) -> f64:
+            requires confidence >= 0.0 and confidence <= 1.0
+            risk: f64 = 1.0 - confidence
+            # 1 - risk is exact here, since the risk is a half at least wherever it is rounded.
+            ProbabilityBound::successor(risk) if 1.0 - risk > confidence else risk
+
+        # The bound on the chance that the answer is wrong, or null where there is none.
+        def risk(ledger: RiskLedger) -> f64?:
+            ledger.charge if ledger.unreported == 0 else null
+
+        # Whether the answer may be given where it is to be wrong with a chance of `limit` at most.
+        def verdict(ledger: RiskLedger, limit: f64) -> RiskVerdict:
+            if ledger.unreported > 0:
+                RiskVerdict.Unreported
+            elif ledger.charge <= limit:
+                RiskVerdict.Within
+            else:
+                RiskVerdict.Above
+
+        # Whether a number can be a report: one that is not negative and not infinite.
+        def is_report(risk: f64) -> bool:
+            risk >= 0.0 and risk - risk == 0.0

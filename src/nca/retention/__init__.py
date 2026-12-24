@@ -160,11 +160,12 @@ def _replay_limits(max_cases: int, max_losses: int) -> None:
 
 def _score_route(memory: MemoryBackend, identity: str, baseline: _Baseline,
                  evaluate: Callable[[str, MemoryRecord], bool], max_losses: int) -> ReplayResult:
-    outcomes = []
-    for reference in baseline.references:
-        answer = evaluate(identity, memory.get(reference))
+    def judged(route: str, reference: Ref) -> bool:
+        answer = evaluate(route, memory.get(reference))
         if type(answer) is not bool:
             raise TypeError("replay evaluator must return a correctness boolean")
-        outcomes.append(answer)
-    losses, wins = required("gating").compare_outcomes(baseline.right, bytes(outcomes))
-    return ReplayResult(identity, baseline.references, tuple(outcomes), losses, wins, losses <= max_losses)
+        return answer
+
+    scored = required("gating").score_route(judged, identity, baseline.references, baseline.right)
+    losses, outcomes = scored["losses"], tuple(map(bool, scored["right"]))
+    return ReplayResult(identity, baseline.references, outcomes, losses, scored["wins"], losses <= max_losses)

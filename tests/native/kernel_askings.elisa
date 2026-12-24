@@ -22,7 +22,7 @@ struct World:
 # The experts by their numbers: a byte doubled at a cost of 3, and in two parts at 2 and 4, the last of which has no answer
 # for 26 and fails for more than 100.
 handler static Doubling() for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         Doublers::answer(expert.number, inputs[0][0])
 
 module Doublers:

@@ -14,7 +14,7 @@ struct Numbers:
     summed: ExpertNumber
 
 handler static Arithmetic(numbers: Numbers) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         computed(numbers, expert.number, inputs[0])
 
 def computed(numbers: Numbers, expert: i64, input: view[u8]) -> OwnAnswer can[Memory.Allocate, Abort.Panic]:

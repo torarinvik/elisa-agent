@@ -9,7 +9,7 @@ include "../../../src/nca/native/public/evidence/plan_replays.elisa"
 # Three experts that double a number. The first is wrong from `limit` on and silent at 0, the second is right everywhere, and the
 # third is wrong at 1 alone.
 handler static Doubling(limit: u8) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         given: u8 = inputs[0][0]
         if expert.number == 0 and given == 0:
             OwnAnswer.Abstained

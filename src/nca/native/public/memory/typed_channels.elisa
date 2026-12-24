@@ -38,36 +38,32 @@ struct RememberedMoment[Value]:
 module ValueChannels:
     public:
         # Adds a channel that serves its last `serves` steps, or all of them where that is null.
-        def added[Value: RememberedValue](memory: mutable WorkingMemory&, name: sview, serves: i64?, paged: bool = false) -> ValueChannel[Value] can[Memory.Allocate, Abort.Panic]:
-            ValueChannel[Value]{number: WorkingMemories::channel(memory, name, serves, paged)}
+        def added[Value: RememberedValue](memory: mutable WorkingMemory&, name: sview, serves: i64?, paged: bool = false) -> ValueChannel[Value] error[MemoryError] can[StoreAccess, Memory.Allocate, Abort.Panic]:
+            ValueChannel[Value]{number: try WorkingMemories::channel(memory, name, serves, paged)}
 
         # Gives the channel its value of this step, which `newest` finds by the key.
-        def write[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], value: Value&, key: view[u8]? = null) -> void error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def write[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], value: Value&, key: view[u8]? = null) -> void error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             region scratch(4096):
                 try WorkingMemories::write(memory, channel.number, value.remembered()[:], key)
 
         # What the channel was written at a step, or null where it holds nothing from there.
-        def at[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], step: i64) -> Value? error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def at[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], step: i64) -> Value? error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             bytes: darray[u8] = get (try WorkingMemories::at(memory, channel.number, step)) else return null
-            try value_of[Value](bytes[:])
+            value: Value = get Value.recalled(bytes[:]) else raise MemoryError.OtherType
+            value
 
         # What it was written so many steps ago.
-        def back[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], age: i64) -> Value? error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def back[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], age: i64) -> Value? error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires age >= 0
-            try at[Value](memory, channel, WorkingMemories::step(memory) - age)
+            try at(memory, channel, WorkingMemories::step(memory) - age)
 
         # What it was written in its last `steps` steps, this one included, the oldest first.
-        def recent[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], steps: i64) -> darray[RememberedMoment[Value]] error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def recent[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], steps: i64) -> darray[RememberedMoment[Value]] error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             for entry in try WorkingMemories::recent(memory, channel.number, steps) |moments: darray[RememberedMoment[Value]] = []| -> moments:
-                moments.push(RememberedMoment[Value]{step: entry.step, value: try value_of[Value](entry.bytes[:])})
+                moments.push(RememberedMoment[Value]{step: entry.step, value: get Value.recalled(entry.bytes[:]) else raise MemoryError.OtherType})
 
         # The value that was written last under a key, of those that the channel still holds.
-        def newest[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], key: view[u8]) -> RememberedMoment[Value]? error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def newest[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], key: view[u8]) -> RememberedMoment[Value]? error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             step: i64 = get (try WorkingMemories::newest(memory, channel.number, key)) else return null
-            value: Value = get (try at[Value](memory, channel, step)) else return null
+            value: Value = get (try at(memory, channel, step)) else return null
             RememberedMoment[Value]{step: step, value: value}
-
-    private:
-        def value_of[Value: RememberedValue](bytes: view[u8]) -> Value error[MemoryError] can[Memory.Allocate, Abort.Panic]:
-            value: Value = get Value.recalled(bytes) else raise MemoryError.OtherType
-            value

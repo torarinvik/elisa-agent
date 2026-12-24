@@ -28,7 +28,7 @@ def cases() -> Cases can[Memory.Allocate, Abort.Panic]:
         labels.push((case % 3).i64() if group_of(case) == 1 or place % 10 < 7 else ((case + 1) % 3).i64())
 
 handler static OwnWeights(weigher: ExpertNumber, readers: ReaderSet&) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer can[CaseGroups]:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer can[CaseGroups]:
         if expert.number == weigher.number:
             OwnAnswer.Value(Binary64::encoded(weights_of(inputs[0][0])[:]), 1.0)
         else:

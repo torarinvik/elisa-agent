@@ -24,14 +24,14 @@ module KernelChannels:
 
         # Answers a goal and gives `output` the answer as its entry of this step. Where a channel holds nothing from the step that
         # is meant, no expert is asked and the answer is null. An answer that the memory refuses was paid for nevertheless.
-        def answer(kernel: mutable Kernel&, memory: mutable WorkingMemory&, given: view[RememberedInput], wanted: sview, output: usize, allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything, scope: Kernels::ScopeNumber = Kernels::shared()) -> Kernels::Answer? error[KernelError, MemoryError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        def answer(kernel: mutable Kernel&, memory: mutable WorkingMemory&, given: view[RememberedInput], wanted: sview, output: usize, allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything, scope: Kernels::ScopeNumber = Kernels::shared()) -> Kernels::Answer? error[KernelError, MemoryError] can[StoreAccess, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             entries: darray[darray[u8]] = get (try entries_of(memory, given)) else return null
             answer: Kernels::Answer = try (Kernels::answer(kernel, values_of(given, &entries)[:], wanted, allowed, granted, scope) can Global{Read,Write})
             try WorkingMemories::write(memory, output, answer.bytes[:])
             answer
 
         # The same where some experts are the program's own, which handles `OwnExperts`.
-        def answer_with(kernel: mutable Kernel&, memory: mutable WorkingMemory&, given: view[RememberedInput], wanted: sview, output: usize, allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything, scope: Kernels::ScopeNumber = Kernels::shared()) -> Kernels::Answer? error[KernelError, MemoryError] can[OwnExperts, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        def answer_with(kernel: mutable Kernel&, memory: mutable WorkingMemory&, given: view[RememberedInput], wanted: sview, output: usize, allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything, scope: Kernels::ScopeNumber = Kernels::shared()) -> Kernels::Answer? error[KernelError, MemoryError] can[StoreAccess, OwnExperts, Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             entries: darray[darray[u8]] = get (try entries_of(memory, given)) else return null
             answer: Kernels::Answer = try (Kernels::answer_with(kernel, values_of(given, &entries)[:], wanted, allowed, granted, scope) can Global{Read,Write})
             try WorkingMemories::write(memory, output, answer.bytes[:])
@@ -39,7 +39,7 @@ module KernelChannels:
 
     private:
         # The entry of each input, or null where one has none.
-        def entries_of(memory: mutable WorkingMemory&, given: view[RememberedInput]) -> darray[darray[u8]]? error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def entries_of(memory: mutable WorkingMemory&, given: view[RememberedInput]) -> darray[darray[u8]]? error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             for input in given |entries: darray[darray[u8]] = []| -> entries:
                 entries.push(get (try WorkingMemories::at(memory, input.channel, WorkingMemories::step(memory) - input.age)) else return null)
 

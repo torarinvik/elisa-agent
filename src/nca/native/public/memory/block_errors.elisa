@@ -1,6 +1,8 @@
 """
 Why folders of blocks, of parts and of keys refuse what they are asked (THEORY §66).
 """
+include "./store_access.elisa"
+
 error ShelfError:
     # The name has a block already, or the expert's reading is recorded.
     Known
@@ -14,6 +16,8 @@ error ShelfError:
     File
     # A name is not UTF-8.
     Name
+    # An expert asked that may not read or write the folder. Nothing was read.
+    Denied(access: RefusedAccess)
 
 error KeyFileError:
     # A key or a query has another width.
@@ -22,3 +26,5 @@ error KeyFileError:
     File
     # A line of the log is not a name, or a name is not UTF-8.
     Name
+    # An expert asked that may not read or write the folder. Nothing was read.
+    Denied(access: RefusedAccess)

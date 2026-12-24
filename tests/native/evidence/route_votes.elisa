@@ -10,7 +10,7 @@ const Paths: i64 = 5
 
 # What each expert does with a number: it adds one, but path `place` is broken where its bit is set, and silent likewise.
 handler static Adding(broken: i64, silent: i64) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         path: i64 = 1 << (expert.number / 2)
         if (silent & path) != 0:
             OwnAnswer.Abstained

@@ -14,9 +14,13 @@ others are read from the store when they are asked for. The other channels keep 
 
 Where a call raises an error of the store, nothing has changed, and it can be made again. After `Uncertain` it is not known
 whether the step was written: open the store again.
+
+An expert needs the effects that the memory was opened with to read it and to write it (`store_access.elisa`). Asking which
+channels there are, at which step the memory is, and how its pages are used or kept needs none.
 """
 include "../internal/working.elisa"
 include "./working_types.elisa"
+include "./store_access.elisa"
 
 error MemoryError:
     # The file is damaged.
@@ -41,6 +45,8 @@ error MemoryError:
     EarlierFormat
     # An entry is no value of its channel's type (`typed_channels.elisa`).
     OtherType
+    # An expert asked that may not read or write the memory. Nothing was read.
+    Denied(access: RefusedAccess)
 
 struct MemoryLimits:
     # The most that the pages in memory may take, by their number of bytes and by their number, or null for no limit.
@@ -79,6 +85,9 @@ struct WorkingMemory:
     # Which pages were read together. No partners are fetched unless they are asked for.
     together: mutable TogetherTable @memory
     ahead: mutable FetchingAhead
+    # The effects of reading and of writing it, or empty names.
+    reads: darray[u8] @memory
+    writes: darray[u8] @memory
 
 module WorkingMemories:
     public:
@@ -86,15 +95,17 @@ module WorkingMemories:
         const Budget: usize = 67108864
 
         # A memory of no channels at step 0, which ends with the program. All its channels are kept in memory.
-        def empty(limits: MemoryLimits) -> WorkingMemory can[Memory.Allocate, Memory.Release, Abort.Panic]:
+        def empty(limits: MemoryLimits, effects: StoreEffects = StoreEffects{}) -> WorkingMemory can[Memory.Allocate, Memory.Release, Abort.Panic]:
             requires sound(limits)
             region memory(4096)
-            WorkingMemory{memory: move memory, state: WorkingStates::empty(cache_limits(limits)), notes: Notes::empty(get limits.notes else -1), sayings: Entries::empty(), together: Together::empty(), ahead: nobody()}
+            WorkingMemory{memory: move memory, state: WorkingStates::empty(cache_limits(limits)), notes: Notes::empty(get limits.notes else -1), sayings: Entries::empty(), together: Together::empty(), ahead: nobody(), reads: effects.reads[:].clone(), writes: effects.writes[:].clone()}
 
         # A memory of no channels on the store at `path`, at the step that the store is at.
-        def opened(path: cstr, limits: MemoryLimits, budget: usize = Budget) -> WorkingMemory error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def opened(path: cstr, limits: MemoryLimits, budget: usize = Budget, effects: StoreEffects = StoreEffects{}) -> WorkingMemory error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires sound(limits)
-            catch started(path, limits, budget):
+            if StoreAccesses::refused(effects.reads[:]) is expert:
+                raise MemoryError.Denied(RefusedAccess{store: path[:], channel: "", effect: effects.reads, expert: expert})
+            catch started(path, limits, budget, effects):
                 memory: move memory
                 error reason: raise MemoryRefusals::of(reason)
 
@@ -102,22 +113,25 @@ module WorkingMemories:
         # no pin of one, no note and no use of a page. Put it in the place of the old one: `memory <- try anew(&memory)`.
         # Without a store it is at step 0. With one it goes on from the step that the store is at, and its paged channels
         # still serve what was written there; what still waits to be written is given up unless `flush` comes first.
-        def anew(memory: WorkingMemory&) -> WorkingMemory error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def anew(memory: WorkingMemory&) -> WorkingMemory error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try may(memory, memory.reads[:])
             catch begun_again(memory):
                 begun: move begun
                 error reason: raise MemoryRefusals::of(reason)
 
         # Writes what this step has for the store, ends the memory and gives its step, in which a memory opened on the store later goes on.
         # One that is dropped instead has lost what was written since the last step ended, and no more.
-        def closed(memory: mutable WorkingMemory) -> i64 error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def closed(memory: mutable WorkingMemory) -> i64 error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try may(&memory, memory.writes[:])
             catch WorkingStates::flushed(&memory.state):
                 _: memory.state.step
                 error reason: raise MemoryRefusals::of(reason)
 
         # Adds a channel and gives its number, by which the other calls name it. It serves its last `serves` steps, or all of
         # them where that is null.
-        def channel(memory: mutable WorkingMemory&, name: sview, serves: i64?, paged: bool = false) -> usize can[Memory.Allocate, Abort.Panic]:
+        def channel(memory: mutable WorkingMemory&, name: sview, serves: i64?, paged: bool = false) -> usize error[MemoryError] can[StoreAccess, Memory.Allocate, Abort.Panic]:
             requires (get serves else 1) >= 1 and not named(memory, name) and (memory.state.stored or not paged)
+            try may(memory, memory.writes[:])
             WorkingStates::add_channel(&memory.state, name, ChannelShape{limit: get serves else 0, paged: paged}).usize()
 
         def named(memory: WorkingMemory&, name: sview) -> bool can[Abort.Panic]:
@@ -135,8 +149,9 @@ module WorkingMemories:
             WorkingStates::serves(&memory.state, channel.i64(), age)
 
         # Gives a channel its entry of this step, which `newest` finds by the key.
-        def write(memory: mutable WorkingMemory&, channel: usize, bytes: view[u8], key: view[u8]? = null) -> void error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def write(memory: mutable WorkingMemory&, channel: usize, bytes: view[u8], key: view[u8]? = null) -> void error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires channel < memory.state.shapes.count
+            try may(memory, memory.writes[:], channel)
             if memory.state.shapes[channel].paged:
                 catch WorkingStates::write_page(&memory.state, channel.i64(), bytes, key != null, get key else bytes[0:0]):
                     _: return
@@ -146,8 +161,9 @@ module WorkingMemories:
                 _ = Entries::written(&memory.state.entries, channel.i64(), memory.state.step, bytes, key != null, get key else bytes[0:0])
 
         # What a channel was written at a step, or null where it holds nothing from there.
-        def at(memory: mutable WorkingMemory&, channel: usize, step: i64) -> darray[u8]? error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def at(memory: mutable WorkingMemory&, channel: usize, step: i64) -> darray[u8]? error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires channel < memory.state.shapes.count
+            try may(memory, memory.reads[:], channel)
             bytes: darray[u8] = |memory|
                 row: i64 = try found(memory, channel, step)
                 return null if row < 0
@@ -157,8 +173,9 @@ module WorkingMemories:
 
         # The same into `output`, whose rest stays as it was. Gives the number of bytes. Where that is more than there is room
         # for, nothing is written.
-        def read_into(memory: mutable WorkingMemory&, channel: usize, step: i64, output: mutable view[u8]) -> usize? error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def read_into(memory: mutable WorkingMemory&, channel: usize, step: i64, output: mutable view[u8]) -> usize? error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires channel < memory.state.shapes.count
+            try may(memory, memory.reads[:], channel)
             size: usize = |memory, output|
                 bytes: view[u8] = |memory|
                     row: i64 = try found(memory, channel, step)
@@ -171,8 +188,9 @@ module WorkingMemories:
             size
 
         # What a channel was written in its last `steps` steps, this one included, the oldest first.
-        def recent(memory: mutable WorkingMemory&, channel: usize, steps: i64) -> darray[MemoryEntry] error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def recent(memory: mutable WorkingMemory&, channel: usize, steps: i64) -> darray[MemoryEntry] error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires channel < memory.state.shapes.count and steps >= 1
+            try may(memory, memory.reads[:], channel)
             raise MemoryError.NotServed if not serves(memory, channel, steps - 1)
             entries: darray[MemoryEntry] = |memory|
                 from_step: i64 = memory.state.step - steps + 1 if memory.state.step >= steps else 0
@@ -184,8 +202,9 @@ module WorkingMemories:
             entries
 
         # The newest step at which a channel was written under a key and which it still holds.
-        def newest(memory: mutable WorkingMemory&, channel: usize, key: view[u8]) -> i64? error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def newest(memory: mutable WorkingMemory&, channel: usize, key: view[u8]) -> i64? error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires channel < memory.state.shapes.count
+            try may(memory, memory.reads[:], channel)
             step: i64 = |memory|
                 if memory.state.shapes[channel].paged:
                     catch WorkingStates::newest_page(&memory.state, channel.i64(), key):
@@ -196,8 +215,9 @@ module WorkingMemories:
             null if step < 0 else step
 
         # Keeps an entry until it is released, also when the channel no longer serves it. Gives whether there is one.
-        def pin(memory: mutable WorkingMemory&, channel: usize, step: i64) -> bool error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def pin(memory: mutable WorkingMemory&, channel: usize, step: i64) -> bool error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires channel < memory.state.shapes.count
+            try may(memory, memory.writes[:], channel)
             if memory.state.shapes[channel].paged:
                 catch pinned_page(&memory.state, channel.i64(), step):
                     there: return there
@@ -208,8 +228,9 @@ module WorkingMemories:
             row >= 0
 
         # Stops keeping an entry. It stays while its channel serves it.
-        def release(memory: mutable WorkingMemory&, channel: usize, step: i64) -> void error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def release(memory: mutable WorkingMemory&, channel: usize, step: i64) -> void error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires channel < memory.state.shapes.count
+            try may(memory, memory.writes[:], channel)
             if memory.state.shapes[channel].paged:
                 catch WorkingStates::release_page(&memory.state, channel.i64(), step):
                     _: return
@@ -219,13 +240,15 @@ module WorkingMemories:
                 _ = Entries::released(&memory.state.entries, row)
 
         # Writes what this step has for the store, without ending the step.
-        def flush(memory: mutable WorkingMemory&) -> void error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def flush(memory: mutable WorkingMemory&) -> void error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try may(memory, memory.writes[:])
             catch WorkingStates::flushed(&memory.state):
                 _: return
                 error reason: raise MemoryRefusals::of(reason)
 
         # Ends the step, and gives the next one.
-        def advanced(memory: mutable WorkingMemory&) -> i64 error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def advanced(memory: mutable WorkingMemory&) -> i64 error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try may(memory, memory.writes[:])
             catch WorkingStates::advanced(&memory.state):
                 _: stepped(memory)
                 error reason: raise MemoryRefusals::of(reason)
@@ -233,8 +256,9 @@ module WorkingMemories:
         # Writes many whole steps in one go, and gives the step after them. `sizes` has for each step and each paged channel, in the
         # order they were added, the length of its bytes and that of its key, or -1 where there is none. `payload` has the bytes and
         # keys in the same order. Nothing may be waiting to be written: `flush` first.
-        def advanced_by(memory: mutable WorkingMemory&, sizes: view[i64], payload: view[u8]) -> i64 error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def advanced_by(memory: mutable WorkingMemory&, sizes: view[i64], payload: view[u8]) -> i64 error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             requires pages_steps(memory)
+            try may(memory, memory.writes[:])
             catch WorkingStates::advanced_encoded(&memory.state, sizes, payload):
                 _: stepped(memory)
                 error reason: raise MemoryRefusals::of(reason)
@@ -280,21 +304,24 @@ module WorkingMemories:
 
         # Leaves a note under a name for so many steps, or for good, in place of the one before it. Gives whether the scratchpad
         # had room for it.
-        def note(memory: mutable WorkingMemory&, name: sview, bytes: view[u8], life: i64? = null) -> bool can[Memory.Allocate, Abort.Panic]:
+        def note(memory: mutable WorkingMemory&, name: sview, bytes: view[u8], life: i64? = null) -> bool error[MemoryError] can[StoreAccess, Memory.Allocate, Abort.Panic]:
             requires (get life else 1) >= 1
+            try may(memory, memory.writes[:])
             number: i64 = Notes::written(&memory.notes, name, get life else -1)
             if number != Notes::Full:
                 unsaid(memory, number)
                 _ = Entries::written(&memory.sayings, number, 0, bytes, false, bytes[0:0])
             number != Notes::Full
 
-        def recalled(memory: WorkingMemory&, name: sview) -> MemoryNote? can[Memory.Allocate, Abort.Panic]:
+        def recalled(memory: WorkingMemory&, name: sview) -> MemoryNote? error[MemoryError] can[StoreAccess, Memory.Allocate, Abort.Panic]:
+            try may(memory, memory.reads[:])
             number: i64 = Notes::number(&memory.notes, name)
             return null if number < 0
             MemoryNote{age: Notes::age(&memory.notes, number), bytes: Entries::item(&memory.sayings, Entries::number(&memory.sayings, number, 0)).clone()}
 
         # Drops a note, if there is one.
-        def forget(memory: mutable WorkingMemory&, name: sview) -> void can[Memory.Allocate, Abort.Panic]:
+        def forget(memory: mutable WorkingMemory&, name: sview) -> void error[MemoryError] can[StoreAccess, Memory.Allocate, Abort.Panic]:
+            try may(memory, memory.writes[:])
             number: i64 = Notes::number(&memory.notes, name)
             if number >= 0:
                 unsaid(memory, number)
@@ -305,20 +332,30 @@ module WorkingMemories:
             (get limits.bytes else 0) >= 0 and (get limits.entries else 0) >= 0 and limits.spare >= 0.0 and limits.spare < 1.0 and limits.recalled >= 0 and (get limits.notes else 1) >= 1
 
     private:
+        # Refuses whoever works now if they may not have this effect.
+        def may(memory: WorkingMemory&, effect: view[u8], channel: usize? = null) -> void error[MemoryError] can[StoreAccess, Abort.Panic]:
+            if StoreAccesses::refused(effect) is expert:
+                path: sview = memory.state.session.path[0:memory.state.session.path.count - 1].sview() if memory.state.stored else ""
+                name: sview = WorkingStates::name_of(&memory.state, number.i64()).sview() if channel is number else ""
+                raise MemoryError.Denied(RefusedAccess{store: path, channel: name, effect: effect.sview(), expert: expert})
+
+        def effects_of[@storage](memory: WorkingMemory& @storage) -> StoreEffects @storage:
+            StoreEffects{reads: memory.reads[:].sview(), writes: memory.writes[:].sview()}
+
         def nobody() -> FetchingAhead:
             FetchingAhead{partners: 0, share: 0.0, least: 0, items: 0, most: 0}
 
         def cache_limits(limits: MemoryLimits) -> CacheLimits:
             CacheLimits{bytes: get limits.bytes else -1, entries: get limits.entries else -1, spare: limits.spare, history: limits.recalled}
 
-        def started(path: cstr, limits: MemoryLimits, budget: usize) -> WorkingMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            memory: mutable WorkingMemory = try stored(path, limits, budget)
+        def started(path: cstr, limits: MemoryLimits, budget: usize, effects: StoreEffects) -> WorkingMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            memory: mutable WorkingMemory = try stored(path, limits, budget, effects)
             memory.notes.step <- memory.state.step
             move memory
 
-        def stored(path: cstr, limits: MemoryLimits, budget: usize) -> WorkingMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def stored(path: cstr, limits: MemoryLimits, budget: usize, effects: StoreEffects) -> WorkingMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             region memory(4096)
-            WorkingMemory{memory: move memory, state: try WorkingStates::opened(path, false, budget, cache_limits(limits)), notes: Notes::empty(get limits.notes else -1), sayings: Entries::empty(), together: Together::empty(), ahead: nobody()}
+            WorkingMemory{memory: move memory, state: try WorkingStates::opened(path, false, budget, cache_limits(limits)), notes: Notes::empty(get limits.notes else -1), sayings: Entries::empty(), together: Together::empty(), ahead: nobody(), reads: effects.reads[:].clone(), writes: effects.writes[:].clone()}
 
         def limits_of(memory: WorkingMemory&) -> MemoryLimits:
             limits: CacheLimits = memory.state.limits
@@ -330,9 +367,9 @@ module WorkingMemories:
         def begun_again(memory: WorkingMemory&) -> WorkingMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             begun: mutable WorkingMemory =
                 if memory.state.stored:
-                    try started((&memory.state.session.path[0]).cast[cstr], limits_of(memory), memory.state.session.budget)
+                    try started((&memory.state.session.path[0]).cast[cstr], limits_of(memory), memory.state.session.budget, effects_of(memory))
                 else:
-                    empty(limits_of(memory))
+                    empty(limits_of(memory), effects_of(memory))
             for channel, shape in memory.state.shapes.enumerate() |begun|:
                 _ = WorkingStates::add_channel(&begun.state, WorkingStates::name_of(&memory.state, channel.i64()), shape)
             begun.state.rule <- memory.state.rule

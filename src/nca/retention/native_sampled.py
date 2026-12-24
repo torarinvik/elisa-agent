@@ -6,25 +6,18 @@ many are retained.
 from __future__ import annotations
 
 from array import array
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import accumulate
 from typing import Any
 
 from nca.evidence import Issuers
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.objects import Attestation, Ref
 from nca.retention.native import NativeReplay
-from nca.retention.sampled import checked_seed
+from nca.retention.sampled import checked_seed, packed
 
 # A sampled decision's index, cases, acceptance and calls.
 _VERDICT_COLUMNS = 4
-
-
-def _packed(names: Iterable[str]) -> tuple[bytes, array[int]]:
-    """Names one after another, and where each ends."""
-    rows = [name.encode() for name in names]
-    return b"".join(rows), array("q", accumulate(map(len, rows)))
 
 
 @dataclass(frozen=True)
@@ -105,13 +98,13 @@ class NativeSampledGate:
                      routes: Mapping[str, int], case: Callable[[MemoryRecord], tuple[bytes, bytes]]) -> None:
         """Pool each trusted route/record once, even across aliases and retries."""
         def standing(route: int, references: tuple[Ref, ...]) -> Sequence[int]:
-            return self._kernel.record_standing(self._samples, self.replay._store, route, *_packed(references))
+            return self._kernel.record_standing(self._samples, self.replay._store, route, *packed(references))
 
         prepared = self.replay._prepare_attested(memory, retained, issuers, routes, case, standing)
         for route, batch in prepared.items():
             if batch.references or not self.knows(route):
                 self.replay._retain_prepared(route, batch)
-                self._kernel.add_attested(self._samples, self.replay._store, route, *_packed(batch.references))
+                self._kernel.add_attested(self._samples, self.replay._store, route, *packed(batch.references))
 
     def record_refs(self, *, drawn: bool) -> Iterator[Ref]:
         """Yield only cases with durable provenance, in route and pool order."""
@@ -119,7 +112,7 @@ class NativeSampledGate:
 
     def withdraw_records(self, references: frozenset[Ref]) -> dict[str, int]:
         """Permanently retire deleted evidence. Losses use decimal route indices."""
-        lost = self._kernel.forget_records(self._samples, self.replay._store, *_packed(references))
+        lost = self._kernel.forget_records(self._samples, self.replay._store, *packed(references))
         return {str(route): count for route, count in enumerate(lost) if count}
 
     def record(self, case: int) -> Ref | None:

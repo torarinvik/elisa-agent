@@ -1,0 +1,140 @@
+"""
+A program without Python that admits changes on fresh retained cases. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/sampled_gates.elisa"
+
+const Terms: SampledTerms = SampledTerms{tolerance: 0.5, risk: 0.5, most: 1000}
+
+# A change that errs in the cases whose names begin with this byte, and fails at the case `broken`.
+handler static Erring(first: u8, broken: sview, judged: mutable i64&) for SampledCases:
+    def loses(route: sview, case: sview, was_right: bool) -> bool error[SampledGateError]:
+        raise SampledGateError.Stopped if case == broken
+        judged <- judged + 1
+        was_right and case[0] == first
+
+def named(first: u8, number: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    [first, 48 + (number / 10).u8(), 48 + (number % 10).u8()]
+
+# Adds so many cases that begin with a byte, all right.
+def added(gate: mutable SampledGate&, route: sview, first: u8, count: usize) -> void error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    names: darray[darray[u8]] = [named(first, number) for number in 0..<count]
+    cases: darray[sview] = [name[:].sview() for name in names]
+    right: darray[bool] = [true for _ in 0..<count]
+    retained: RouteEvaluation[1] = [RouteEvaluation{route: route, cases: cases[:], right: right[:]}]
+    try SampledGates::add(gate, retained[:])
+
+def decided(gate: mutable SampledGate&, routes: view[sview], first: u8, broken: sview = "") -> (admits: bool, judged: i64) error[SampledGateError] can[Memory.Allocate, Abort.Panic]:
+    judged: mutable i64 = 0
+    can SampledCases with Erring(first, broken, &judged):
+        verdict: SampledVerdict = try SampledGates::decided(gate, routes)
+        return (SampledGates::admits(verdict), judged)
+
+# Every decision draws the same number of cases from each route that changes, and what it drew is used up whatever came of it.
+def decides() -> i32 error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    gate: mutable SampledGate = try SampledGates::opened(Terms, 7)
+    try added(&gate, "left", 97, 20)
+    try added(&gate, "right", 98, 20)
+    both: sview[3] = ["left", "right", "left"]
+    good = try decided(&gate, both[:], 99)
+    drawn: i64 = SampledGates::drawn(&gate, "left").count.i64()
+    return 1 if not good.admits or drawn == 0 or good.judged != 2 * drawn or SampledGates::remaining(&gate, "right") != 20 - drawn
+    # A change that errs only on the right is refused, though it is right on the left.
+    bad = try decided(&gate, both[:], 98)
+    return 2 if bad.admits or SampledGates::drawn(&gate, "left").count.i64() <= drawn
+    # A route that isn't changed keeps its cases.
+    left: i64 = SampledGates::remaining(&gate, "left")
+    _ = try decided(&gate, both[1:2], 99)
+    return 3 if SampledGates::remaining(&gate, "left") != left
+    # Nothing is drawn for a route without cases, and nothing for no route.
+    nobody: sview[2] = ["left", "nobody"]
+    short = try decided(&gate, nobody[:], 99)
+    return 4 if short.admits or short.judged != 0 or SampledGates::remaining(&gate, "left") != left
+    none = try decided(&gate, nobody[0:0], 99)
+    0 if none.admits and not SampledGates::knows(&gate, "nobody") else 5
+
+# Cases that a program couldn't judge are used up.
+def stops() -> bool error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    gate: mutable SampledGate = try SampledGates::opened(Terms, 7)
+    try added(&gate, "left", 97, 20)
+    first: darray[u8] = SampledGates::unused(&gate, "left")[0][:].clone()
+    routes: sview[1] = ["left"]
+    stopped: bool =
+        catch decided(&gate, routes[:], 99, first[:].sview()):
+            _: false
+            error reason: reason == SampledGateError.Stopped
+    stopped and SampledGates::remaining(&gate, "left") < 20 and SampledGates::drawn(&gate, "left")[0] == first[:].sview()
+
+def refuses(gate: mutable SampledGate&, retained: RouteEvaluation, wanted: SampledGateError) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    both: RouteEvaluation[2] = [RouteEvaluation{route: "fresh", cases: retained.cases, right: retained.right}, retained]
+    refused: bool =
+        catch SampledGates::add(gate, both[:]):
+            _: false
+            error reason: reason == wanted
+    # None of it is in the gate, neither the new route nor a new case.
+    refused and not SampledGates::knows(gate, "fresh") and SampledGates::routes(gate).count == 1 and gate.cases.count == 3
+
+def checks_what_comes() -> bool error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    gate: mutable SampledGate = try SampledGates::opened(SampledTerms{tolerance: 0.5, risk: 0.5, most: 4}, 7)
+    try added(&gate, "left", 97, 3)
+    known: sview[1] = ["a00"]
+    twice: sview[2] = ["new", "new"]
+    wrong: bool[2] = [false, false]
+    return false if not refuses(&gate, RouteEvaluation{route: "left", cases: known[:], right: wrong[0:1]}, SampledGateError.Disagree)
+    return false if not refuses(&gate, RouteEvaluation{route: "left", cases: twice[:], right: wrong[:]}, SampledGateError.Shape)
+    return false if not refuses(&gate, RouteEvaluation{route: "left", cases: twice[0:1], right: wrong[:]}, SampledGateError.Shape)
+    refuses(&gate, RouteEvaluation{route: "left", cases: twice[0:1], right: wrong[0:1]}, SampledGateError.Full)
+
+# What was drawn doesn't come back by being added again, and what wasn't does.
+def forgets() -> bool error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    gate: mutable SampledGate = try SampledGates::opened(Terms, 7)
+    try added(&gate, "left", 97, 20)
+    routes: sview[1] = ["left"]
+    _ = try decided(&gate, routes[:], 99)
+    left: i64 = SampledGates::remaining(&gate, "left")
+    every: darray[darray[u8]] = [named(97, number) for number in 0..<20]
+    cases: darray[sview] = [name[:].sview() for name in every]
+    lost: darray[i64] = try SampledGates::withdraw(&gate, cases[:])
+    return false if lost.count != 1 or lost[0] != left or SampledGates::remaining(&gate, "left") != 0 or gate.cases.count.i64() != 20 - left
+    try added(&gate, "left", 97, 20)
+    SampledGates::remaining(&gate, "left") == left
+
+def same(first: darray[sview], second: darray[sview]) -> bool can[Abort.Panic]:
+    first.count == second.count and all place, name in first.enumerate() where name == second[place]
+
+# A gate from a file goes on as the one that was saved: with what was drawn, what was taken away, the risk spent and the same order.
+def goes_on() -> bool error[SampledGateError, SavedLearnerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    gate: mutable SampledGate = try SampledGates::opened(Terms, 7)
+    try added(&gate, "left", 97, 30)
+    routes: sview[1] = ["left"]
+    _ = try decided(&gate, routes[:], 99)
+    gone: sview[2] = ["a00", "a01"]
+    _ = try SampledGates::withdraw(&gate, gone[:])
+    image: darray[u8] = SampledGates::saved(&gate)
+    again: mutable SampledGate = try SampledGates::resumed(image[:])
+    try added(&gate, "left", 98, 5)
+    try added(&again, "left", 98, 5)
+    first = try decided(&gate, routes[:], 98)
+    second = try decided(&again, routes[:], 98)
+    return false if first.admits != second.admits or first.judged != second.judged
+    return false if not same(SampledGates::drawn(&gate, "left"), SampledGates::drawn(&again, "left"))
+    return false if not same(SampledGates::unused(&gate, "left"), SampledGates::unused(&again, "left"))
+    damaged: mutable darray[u8] = image.clone()
+    damaged[20] <- damaged[20] ^ 1
+    catch SampledGates::resumed(damaged[:]):
+        _: false
+        error _: SampledGates::saved(&gate)[:].sview() == SampledGates::saved(&again)[:].sview()
+
+def checked() -> i32 error[SampledGateError, SavedLearnerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    status: i32 = try decides()
+    return status if status != 0
+    return 10 if not (try stops())
+    return 11 if not (try checks_what_comes())
+    return 12 if not (try forgets())
+    0 if (try goes_on()) else 13
+
+def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    catch checked():
+        status: status
+        error _: 20

@@ -67,9 +67,10 @@ module MemoryInterface:
     public:
         def open(path: cstr, bytes: i64, entries: i64, history: i64, notes: i64, handle: mutable view[uintptr]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return Shape if handle.len != 1 or bytes < -1 or entries < -1 or history < 0 or notes < -1 or notes == 0
-            catch HostMemories::opened(path, CacheLimits{bytes: bytes, entries: entries, spare: 0.0, history: history}, notes):
-                memory: settled(move memory, handle)
-                error reason: MemoryStatuses::of(reason)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                catch HostMemories::opened(path, CacheLimits{bytes: bytes, entries: entries, spare: 0.0, history: history}, notes):
+                    memory: settled(move memory, handle)
+                    error reason: MemoryStatuses::of(reason)
 
         def close(handle: uintptr) -> void can[Abort.Panic, Memory.Release, Unsafe.PointerCast]:
             return if handle == 0
@@ -79,37 +80,47 @@ module MemoryInterface:
             free(handle.cast[heap void&] can Unsafe.PointerCast)
 
         def channel(handle: uintptr, name: view[u8], limit: i64, paged: u32, number: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::add_channel(at(handle), name, limit, paged != 0, number)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::add_channel(at(handle), name, limit, paged != 0, number)
 
         def step(handle: uintptr, step: mutable view[i64]) -> i32 can[Abort.Panic, Unsafe.PointerCast]:
             Shape if handle == 0 else HostMemories::step(at(handle), step)
 
         def write(handle: uintptr, channel: i64, value: view[u8], keyed: u32, key: view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::write(at(handle), channel, value, keyed != 0, key)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::write(at(handle), channel, value, keyed != 0, key)
 
         def read(handle: uintptr, channel: i64, written: i64, size: mutable view[i64], data: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::read(at(handle), channel, written, size, data)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::read(at(handle), channel, written, size, data)
 
         def recent(handle: uintptr, channel: i64, steps: i64, written: mutable view[i64], ends: mutable view[i64], data: mutable view[u8], counts: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::recent(at(handle), channel, steps, written, ends, data, counts)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::recent(at(handle), channel, steps, written, ends, data, counts)
 
         def newest(handle: uintptr, channel: i64, key: view[u8], written: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::newest(at(handle), channel, key, written)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::newest(at(handle), channel, key, written)
 
         def pin(handle: uintptr, channel: i64, written: i64) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::pin(at(handle), channel, written)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::pin(at(handle), channel, written)
 
         def release(handle: uintptr, channel: i64, written: i64) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::release(at(handle), channel, written)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::release(at(handle), channel, written)
 
         def flush(handle: uintptr) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::flush(at(handle))
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::flush(at(handle))
 
         def advance(handle: uintptr, step: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::advance(at(handle), step)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::advance(at(handle), step)
 
         def steps(handle: uintptr, sizes: view[i64], payload: view[u8], step: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::steps(at(handle), sizes, payload, step)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::steps(at(handle), sizes, payload, step)
 
         def rule(handle: uintptr, rule: u32) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             Shape if handle == 0 else HostMemories::rule(at(handle), rule)
@@ -130,13 +141,16 @@ module MemoryInterface:
             Shape if handle == 0 else HostMemories::paging(at(handle), counts)
 
         def note(handle: uintptr, name: view[u8], value: view[u8], life: i64) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::note(at(handle), name, value, life)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::note(at(handle), name, value, life)
 
         def recall(handle: uintptr, name: view[u8], age: mutable view[i64], size: mutable view[i64], value: mutable view[u8]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::recall(at(handle), name, age, size, value)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::recall(at(handle), name, age, size, value)
 
         def forget(handle: uintptr, name: view[u8]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            Shape if handle == 0 else HostMemories::forget(at(handle), name)
+            can StoreAccess with StoreAccesses::Unrestricted():
+                return Shape if handle == 0 else HostMemories::forget(at(handle), name)
 
 export fn elisa_agent_memory_open(path: cstr, bytes: i64, entries: i64, history: i64, notes: i64, memory: mutable view[uintptr]) -> i32 = MemoryInterface::open
 export fn elisa_agent_memory_close(memory: uintptr) -> void = MemoryInterface::close

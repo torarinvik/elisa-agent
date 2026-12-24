@@ -198,7 +198,7 @@ def answer_within(plan: Plan, inputs: Sequence[Message], delta: float,
     most ``delta``; otherwise ``None``, an abstention (Theorem 33.2)."""
     ledger = RiskLedger() if exact is None else RiskLedger(exact)
     answer = execute(plan, inputs, Workspace(), budget, resolver, ledger=ledger).payload
-    return (answer if ledger.certified and ledger.charge <= delta else None), ledger
+    return (answer if ledger.allows(delta) else None), ledger
 
 
 def refine_within(plan: Plan, inputs: Sequence[Message], delta: float,
@@ -256,7 +256,7 @@ def refine_batch(plan: Plan, available: Sequence[TypeId], rows: Sequence[tuple[A
         outputs = compiled([rows[case] for case in cases], cache=cache, ledgers=fresh)
         for case, output, ledger in zip(cases, outputs, fresh, strict=True):
             ledgers[case] = ledger
-            answers[case] = output if ledger.certified and ledger.charge <= delta else None
+            answers[case] = output if ledger.allows(delta) else None
 
     def asked(entry: _Entry) -> Any:
         digest = value_digest(list(entry[1]))

@@ -12,7 +12,7 @@ An expert is not asked while it waits.
 """
 
 handler static Halving(half: ExpertNumber) for OwnExperts:
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
         halved(inputs[0][0]) if expert.number == half.number else OwnAnswer.Failed
 
 def halved(number: u8) -> OwnAnswer can[Memory.Allocate]:

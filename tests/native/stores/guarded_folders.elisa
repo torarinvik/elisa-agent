@@ -1,0 +1,117 @@
+"""
+What an expert of a program's own may do with folders of blocks, of parts and of keys (see test_guarded_stores.py):
+
+    guarded_folders FOLDER     make three of them in FOLDER, and try every call that reads or writes one with several rights
+
+The program exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/memory/joining_blocks.elisa"
+
+const Reads: sview = "example.read"
+const Writes: sview = "example.write"
+
+# The calls that read come first, and then those that write. The last three open a folder and need both.
+const Reading: usize = 7
+const Opening: usize = 14
+const All: usize = 17
+
+struct Folders:
+    library: mutable BlockLibrary
+    parts: mutable PartStore
+    index: mutable KeyIndex
+
+def under(folder: sview, name: sview) -> darray[u8] can[Memory.Allocate]:
+    path: mutable darray[u8] = darray[u8](folder[:])
+    path.extend(name[:])
+    path
+
+def effects() -> StoreEffects:
+    StoreEffects{reads: Reads, writes: Writes}
+
+def block_length(library: mutable BlockLibrary&) -> usize error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    (try (BlockLibraries::block(library, "first") can Global{Read,Write})).len
+
+def part_length(parts: mutable PartStore&) -> usize error[ShelfError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    (try (PartStores::part(parts, "state") can Global{Read,Write})).len
+
+def folder_call(folders: mutable Folders&, folder: sview, call: usize) -> void error[ShelfError, KeyFileError] can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    key: f32[2] = [1.0, 0.0]
+    match call:
+        0: _ = try (block_length(&folders.library) can Global{Read,Write})
+        1: try (BlockLibraries::refresh(&folders.library) can Global{Read,Write})
+        2: _ = try (part_length(&folders.parts) can Global{Read,Write})
+        3: _ = try PartStores::has(&folders.parts, "state")
+        4: _ = try KeyIndexes::nearest(&folders.index, key[:], 1)
+        5: try (KeyIndexes::refresh(&folders.index) can Global{Read,Write})
+        6: _ = try JoinedExperts::shortlist(&folders.library, &folders.index, key[:], 1, 1)
+        7: try (BlockLibraries::add(&folders.library, "second", "b"[:]) can Global{Read,Write})
+        8:
+            reads: sview[1] = ["second"]
+            try (BlockLibraries::register(&folders.library, "example.reader", reads[:]) can Global{Read,Write})
+        9: try (BlockLibraries::forget(&folders.library, "example.reader") can Global{Read,Write})
+        10: try (BlockLibraries::remove(&folders.library, "second") can Global{Read,Write})
+        11: try PartStores::put(&folders.parts, "state", "c"[:])
+        12: try (KeyIndexes::add(&folders.index, "second", key[:]) can Global{Read,Write})
+        13: _ = try (JoinedExperts::admit(&folders.library, "third", KeptReading{reads: [], block: [100], teaching: 0, loss: 0.0, own_loss: 0.0}) can Global{Read,Write})
+        14: _ = try (BlockLibraries::opened(under(folder, "/blocks")[:], 1, effects()) can Global{Read,Write})
+        15: _ = try PartStores::opened(under(folder, "/parts")[:], 1, effects())
+        _: _ = try (KeyIndexes::opened(under(folder, "/keys")[:], 2, effects()) can Global{Read,Write})
+
+# Whether a call was refused for want of this effect, or did what it does where none is missing.
+def refused(folders: mutable Folders&, folder: sview, call: usize, missing: sview) -> bool can[StoreAccess, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    catch (folder_call(folders, folder, call) can Global{Read,Write}):
+        _: missing == ""
+        error reason:
+            if reason is ShelfError.Denied(access):
+                names(access, folder, missing)
+            elif reason is KeyFileError.Denied(access):
+                names(access, folder, missing)
+            else:
+                false
+
+def names(access: RefusedAccess, folder: sview, effect: sview) -> bool can[Abort.Panic]:
+    access.effect == effect and access.expert.number == 4 and access.store.len > folder.len and access.store[0:folder.len].sview() == folder
+
+# Whether an expert that may read and write as told can do that and nothing else.
+def right(folders: mutable Folders&, folder: sview, reads: bool, writes: bool) -> bool can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    mine: darray[sview] = [(Reads if place == 0 else Writes) for place in 0..<2 if (reads if place == 0 else writes)]
+    rights: StoreRights = StoreRights{expert: ExpertNumber{number: 4}, effects: mine}
+    can StoreAccess with StoreAccesses::Within(&rights):
+        for call in 0..<All |folders|:
+            missing: sview =
+                if call >= Reading and not writes:
+                    Writes
+                elif (call < Reading or call >= Opening) and not reads:
+                    Reads
+                else:
+                    ""
+            return false if not (refused(folders, folder, call, missing) can Global{Read,Write})
+    true
+
+def prepared(folder: sview) -> Folders error[ShelfError, KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    can StoreAccess with StoreAccesses::Unrestricted():
+        library: mutable BlockLibrary = try (BlockLibraries::opened(under(folder, "/blocks")[:], 1, effects()) can Global{Read,Write})
+        try (BlockLibraries::add(&library, "first", "a"[:]) can Global{Read,Write})
+        parts: mutable PartStore = try PartStores::opened(under(folder, "/parts")[:], 1, effects())
+        try PartStores::put(&parts, "state", "s"[:])
+        index: mutable KeyIndex = try (KeyIndexes::opened(under(folder, "/keys")[:], 2, effects()) can Global{Read,Write})
+        key: f32[2] = [0.0, 1.0]
+        try (KeyIndexes::add(&index, "first", key[:]) can Global{Read,Write})
+        return Folders{library: move library, parts: move parts, index: move index}
+
+def checked(folder: sview) -> i32 error[ShelfError, KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    folders: mutable Folders = try (prepared(folder) can Global{Read,Write})
+    return 1 if not (right(&folders, folder, false, false) can Global{Read,Write})
+    return 2 if not (right(&folders, folder, true, false) can Global{Read,Write})
+    # Nothing was read from a file for whoever may only read what is in memory, and nothing was added.
+    return 3 if BlockLibraries::names(&folders.library).count != 1 or KeyIndexes::count(&folders.index) != 1
+    return 4 if not (right(&folders, folder, true, true) can Global{Read,Write})
+    0 if BlockLibraries::names(&folders.library).count == 2 and KeyIndexes::count(&folders.index) == 2 else 5
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 20 if argc != 2
+    catch (checked(argv.cast[mutable cstr&&][1].cast[cstr][:]) can Global{Read,Write}):
+        status: status
+        error _: 10

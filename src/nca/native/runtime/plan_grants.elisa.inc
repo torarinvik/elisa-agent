@@ -83,15 +83,21 @@ module PlanGrants:
         def permitted(described: DescribedExperts, plan: KernelPlan&, plans: view[KernelPlan], granted: Kernels::Granted) -> void error[KernelError] can[Memory.Allocate, Abort.Panic]:
             if granted is Kernels::Granted.Only(effects):
                 for expert in plan.open:
-                    raise KernelError.Denied(expert) if any effect in (try declared(described, expert)) where not names(effects, effect)
+                    raise KernelError.Denied(expert) if Grants::refused(granted, (try declared(described, expert))[:]) != null
                 try passed_on(described, plan, effects)
                 for inner in plan.within:
                     try passed_on(described, &plans[inner], effects)
 
+        # What an expert may do while it is asked.
+        def authority(described: DescribedExperts, expert: ExpertNumber, granted: Kernels::Granted) -> Authority can[Abort.Panic]:
+            requires expert.number >= 0 and expert.number < described.experts.len.i64()
+            entry: KernelExpert = described.experts[expert.number]
+            Authority{expert: expert, description: described.manifests[entry.first:entry.stop], granted: granted}
+
     private:
         def exceeds(described: DescribedExperts, pair: Reliance) -> bool can[Memory.Allocate, Abort.Panic]:
             own: darray[sview] = get effects_of(described, pair.expert) else return false
-            any effect in (get effects_of(described, pair.helper) else return false) where not names(own[:], effect)
+            any effect in (get effects_of(described, pair.helper) else return false) where not Grants::among(own[:], effect)
 
         # Refuses a plan in which one of its own experts passes on what it does not declare, and names the first such effect.
         def passed_on(described: DescribedExperts, plan: KernelPlan&, granted: view[sview]) -> void error[KernelError] can[Memory.Allocate, Abort.Panic]:
@@ -99,7 +105,7 @@ module PlanGrants:
                 own: darray[sview] = try declared(described, pair.expert)
                 needed: darray[sview] = try declared(described, pair.helper)
                 for effect in granted:
-                    raise KernelError.Exceeds(pair.expert, pair.helper, effect) if names(needed[:], effect) and not names(own[:], effect)
+                    raise KernelError.Exceeds(pair.expert, pair.helper, effect) if Grants::among(needed[:], effect) and not Grants::among(own[:], effect)
 
         def declared(described: DescribedExperts, expert: ExpertNumber) -> darray[sview] error[KernelError] can[Memory.Allocate, Abort.Panic]:
             get effects_of(described, expert) else raise KernelError.Undescribed(expert)
@@ -109,6 +115,3 @@ module PlanGrants:
                 entry: KernelExpert = described.experts[expert.number]
                 try Manifests::read(described.manifests[entry.first:entry.stop]) else panic("a description was read before it was installed")
             manifest.effects
-
-        def names(effects: view[sview], wanted: sview) -> bool:
-            any effect in effects where effect == wanted

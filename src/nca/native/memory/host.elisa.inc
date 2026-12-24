@@ -26,6 +26,8 @@ module MemoryStatuses:
                 MemoryError.EarlierFormat: 249
                 # Only a program that gives its channels types hears this.
                 MemoryError.OtherType: 1
+                # And only one that has experts of its own hears this.
+                MemoryError.Denied(_): 160
 
 module HostMemories:
     private:
@@ -62,26 +64,28 @@ module HostMemories:
 
     public:
         # A memory without a store where PATH is empty. Its notes age by the same clock.
-        def opened(path: cstr, limits: CacheLimits, notes: i64) -> WorkingMemory error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def opened(path: cstr, limits: CacheLimits, notes: i64) -> WorkingMemory error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             given: MemoryLimits = MemoryLimits{bytes: limit(limits.bytes), entries: limit(limits.entries), spare: limits.spare, recalled: limits.history, notes: limit(notes)}
             return WorkingMemories::empty(given) if path[:].len == 0
             try WorkingMemories::opened(path, given, Budget)
 
-        def add_channel(memory: mutable WorkingMemory&, name: view[u8], serves: i64, paged: bool, number: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
+        def add_channel(memory: mutable WorkingMemory&, name: view[u8], serves: i64, paged: bool, number: mutable view[i64]) -> i32 can[StoreAccess, Memory.Allocate, Abort.Panic]:
             return MemoryStatuses::Shape if number.len != 1 or serves < 0 or (paged and not memory.state.stored) or WorkingMemories::named(memory, name.sview())
-            noted(number, WorkingMemories::channel(memory, name.sview(), null if serves == 0 else serves, paged).i64())
+            catch WorkingMemories::channel(memory, name.sview(), null if serves == 0 else serves, paged):
+                added: noted(number, added.i64())
+                error reason: MemoryStatuses::of(reason)
 
         def step(memory: mutable WorkingMemory&, step: mutable view[i64]) -> i32 can[Abort.Panic]:
             return MemoryStatuses::Shape if step.len != 1
             noted(step, WorkingMemories::step(memory))
 
-        def write(memory: mutable WorkingMemory&, channel: i64, value: view[u8], keyed: bool, key: view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def write(memory: mutable WorkingMemory&, channel: i64, value: view[u8], keyed: bool, key: view[u8]) -> i32 can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return MemoryStatuses::Shape if not channel_there(memory, channel) or (not keyed and key.len != 0)
             catch WorkingMemories::write(memory, channel.usize(), value, key if keyed else null):
                 _: MemoryStatuses::Success
                 error reason: MemoryStatuses::of(reason)
 
-        def read(memory: mutable WorkingMemory&, channel: i64, written: i64, size: mutable view[i64], data: mutable view[u8]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def read(memory: mutable WorkingMemory&, channel: i64, written: i64, size: mutable view[i64], data: mutable view[u8]) -> i32 can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return MemoryStatuses::Shape if not channel_there(memory, channel) or size.len != 1
             catch WorkingMemories::read_into(memory, channel.usize(), written, data):
                 found:
@@ -90,13 +94,13 @@ module HostMemories:
                 error reason:
                     MemoryStatuses::of(reason)
 
-        def recent(memory: mutable WorkingMemory&, channel: i64, steps: i64, written: mutable view[i64], ends: mutable view[i64], data: mutable view[u8], counts: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def recent(memory: mutable WorkingMemory&, channel: i64, steps: i64, written: mutable view[i64], ends: mutable view[i64], data: mutable view[u8], counts: mutable view[i64]) -> i32 can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return MemoryStatuses::Shape if not channel_there(memory, channel) or steps < 1 or written.len != ends.len or counts.len != 2
             catch WorkingMemories::recent(memory, channel.usize(), steps):
                 entries: entries_given(&entries, written, ends, data, counts)
                 error reason: MemoryStatuses::of(reason)
 
-        def newest(memory: mutable WorkingMemory&, channel: i64, key: view[u8], written: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def newest(memory: mutable WorkingMemory&, channel: i64, key: view[u8], written: mutable view[i64]) -> i32 can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return MemoryStatuses::Shape if not channel_there(memory, channel) or written.len != 1
             catch WorkingMemories::newest(memory, channel.usize(), key):
                 found:
@@ -105,30 +109,30 @@ module HostMemories:
                 error reason:
                     MemoryStatuses::of(reason)
 
-        def pin(memory: mutable WorkingMemory&, channel: i64, written: i64) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def pin(memory: mutable WorkingMemory&, channel: i64, written: i64) -> i32 can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return MemoryStatuses::Shape if not channel_there(memory, channel)
             catch WorkingMemories::pin(memory, channel.usize(), written):
                 there: MemoryStatuses::Success if there else MemoryStatuses::Absent
                 error reason: MemoryStatuses::of(reason)
 
-        def release(memory: mutable WorkingMemory&, channel: i64, written: i64) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def release(memory: mutable WorkingMemory&, channel: i64, written: i64) -> i32 can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return MemoryStatuses::Shape if not channel_there(memory, channel)
             catch WorkingMemories::release(memory, channel.usize(), written):
                 _: MemoryStatuses::Success
                 error reason: MemoryStatuses::of(reason)
 
-        def flush(memory: mutable WorkingMemory&) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def flush(memory: mutable WorkingMemory&) -> i32 can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             catch WorkingMemories::flush(memory):
                 _: MemoryStatuses::Success
                 error reason: MemoryStatuses::of(reason)
 
-        def advance(memory: mutable WorkingMemory&, step: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def advance(memory: mutable WorkingMemory&, step: mutable view[i64]) -> i32 can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return MemoryStatuses::Shape if step.len != 1
             catch WorkingMemories::advanced(memory):
                 following: noted(step, following)
                 error reason: MemoryStatuses::of(reason)
 
-        def steps(memory: mutable WorkingMemory&, sizes: view[i64], payload: view[u8], step: mutable view[i64]) -> i32 can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+        def steps(memory: mutable WorkingMemory&, sizes: view[i64], payload: view[u8], step: mutable view[i64]) -> i32 can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             return MemoryStatuses::Shape if step.len != 1 or not WorkingMemories::pages_steps(memory)
             catch WorkingMemories::advanced_by(memory, sizes, payload):
                 following: noted(step, following)
@@ -170,19 +174,26 @@ module HostMemories:
             counts[:] <- values[:]
             MemoryStatuses::Success
 
-        def note(memory: mutable WorkingMemory&, name: view[u8], value: view[u8], life: i64) -> i32 can[Memory.Allocate, Abort.Panic]:
+        def note(memory: mutable WorkingMemory&, name: view[u8], value: view[u8], life: i64) -> i32 can[StoreAccess, Memory.Allocate, Abort.Panic]:
             return MemoryStatuses::Shape if life != -1 and life < 1
-            MemoryStatuses::Success if WorkingMemories::note(memory, name.sview(), value, limit(life)) else MemoryStatuses::FullPad
+            catch WorkingMemories::note(memory, name.sview(), value, limit(life)):
+                noted: MemoryStatuses::Success if noted else MemoryStatuses::FullPad
+                error reason: MemoryStatuses::of(reason)
 
-        def recall(memory: mutable WorkingMemory&, name: view[u8], age: mutable view[i64], size: mutable view[i64], value: mutable view[u8]) -> i32 can[Memory.Allocate, Abort.Panic]:
+        def recall(memory: mutable WorkingMemory&, name: view[u8], age: mutable view[i64], size: mutable view[i64], value: mutable view[u8]) -> i32 can[StoreAccess, Memory.Allocate, Abort.Panic]:
             return MemoryStatuses::Shape if age.len != 1 or size.len != 1
-            note: MemoryNote = get WorkingMemories::recalled(memory, name.sview()) else return MemoryStatuses::Absent
-            age[0] <- note.age
-            copied(note.bytes[:], size, value)
+            catch WorkingMemories::recalled(memory, name.sview()):
+                found:
+                    note: MemoryNote = get found else return MemoryStatuses::Absent
+                    age[0] <- note.age
+                    copied(note.bytes[:], size, value)
+                error reason:
+                    MemoryStatuses::of(reason)
 
-        def forget(memory: mutable WorkingMemory&, name: view[u8]) -> i32 can[Memory.Allocate, Abort.Panic]:
-            WorkingMemories::forget(memory, name.sview())
-            MemoryStatuses::Success
+        def forget(memory: mutable WorkingMemory&, name: view[u8]) -> i32 can[StoreAccess, Memory.Allocate, Abort.Panic]:
+            catch WorkingMemories::forget(memory, name.sview()):
+                _: MemoryStatuses::Success
+                error reason: MemoryStatuses::of(reason)
 
 # The scores that a host gave for the pages it was told of.
 handler static GivenScores(scores: view[f64]) for PageScores:

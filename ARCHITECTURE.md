@@ -246,7 +246,7 @@ approximates the benefit before other observations arrive.
 | [§30 Selection by evidence](theory/evidence/30-selection-by-evidence.md) | `Selection`, `Calibration` | `evidence` |
 | [§31 Composing uncertainty](theory/reliability/31-composing-uncertainty.md) | `Risk`, `Pareto` | `evidence.route_risk`, `evidence.error_bound`, `evidence.rates`, `evidence.route_bound`, `packages.charge`, `optimize.plan_pareto` |
 | [§32 Trust](theory/evidence/32-trust.md) | `Trust`, `Spot` | `evidence.trust`, `objects.Attestation.signature`, `evidence.Issuers`, `cache.ResultCache` (checks), `evidence.purity` |
-| [§33 Per-input risk on any route](theory/reliability/33-per-input-risk.md) | `Selective`, `Risk` | `runtime.RiskLedger`, `ladder.Calibrated`, `evidence.answer_within`, `evidence.exact_by`, `evidence.refine_within`, `modules.refinement.Escalating` |
+| [§33 Per-input risk on any route](theory/reliability/33-per-input-risk.md) | `Selective`, `Risk` | `RiskLedgers` in [`public/evidence/risk_ledger.elisa`](src/nca/native/public/evidence/risk_ledger.elisa), `runtime.RiskLedger`, `ladder.Calibrated`, `evidence.answer_within`, `evidence.exact_by`, `evidence.refine_within`, `modules.refinement.Escalating` |
 | [§34 Compiled routes](theory/foundations/34-compiled-routes.md) | `Batch` | `compile.compile_route`, `compile.NotCompilable`, `evidence.refine_batch`, `loader.LazyExpert.invoke_batch` |
 | [§35 Calibration audits](theory/reliability/35-calibration-audits.md) | `Audit` | `evidence.Audit`, `evidence.audit`, `evidence.recalibrate` |
 | [§36 Acquiring experts](theory/evidence/36-acquisition.md) | `Acquire` | `evidence.hotspots`, `evidence.acquire`, `evidence.Acquisition` |
@@ -540,7 +540,13 @@ that stands for a slot to the scope where the plan is found, and the plan that l
 (`tests/native/kernel/required.elisa`). Every expert's effects are checked before any is asked. Under a policy an expert also
 passes on only what it declares: `KernelError.Exceeds` names one that has a slot filled or a question answered by another with an
 effect that it does not declare, that other one and the effect
-([`runtime/plan_grants.elisa.inc`](src/nca/native/runtime/plan_grants.elisa.inc)). A run that stops raises why;
+([`runtime/plan_grants.elisa.inc`](src/nca/native/runtime/plan_grants.elisa.inc)). Such a plan is refused before anyone is
+asked, while the Python kernel refuses an expert when its turn comes. An expert that is part of the program is told what it may do
+each time it is asked. The stores of steps, records, working memories, blocks, parts and keys in
+[`public/channel_store.elisa`](src/nca/native/public/channel_store.elisa) and `public/memory` ask the effect `StoreAccess`
+([`public/memory/store_access.elisa`](src/nca/native/public/memory/store_access.elisa)) before they read or write, so that such
+an expert reaches only what it declares and the run grants, and the program itself says that it is `Unrestricted`
+(`tests/native/stores/guarded.elisa` and `guarded_folders.elisa`). A run that stops raises why;
 `Kernels::attempt` also says how many experts it had asked and what they cost. `Kernels::steps` shows a plan, and
 `Kernels::missing` says which single experts a goal without a plan lacks (§20.9). A library whose expert asks others in its course
 is installed with the types of its questions, and may ask nothing else. Who answers is settled when a plan is found, so the
@@ -575,7 +581,9 @@ came from. One history serves many runs, says what they cost and has a saved for
 What fills a slot is said in a run of its own, whose messages
 [`runtime/slot_trails.elisa.inc`](src/nca/native/runtime/slot_trails.elisa.inc) puts before the answer of the expert that called the
 slot, so `RefinedAnswers` charges them like any other (Theorem 33.1). A history from a file of version 1 lacks them:
-`RefinedAnswers::reported` gives no sum for its answers.
+`RefinedAnswers::reported` gives no sum for its answers. What the reports come to, rounded up, and whether an answer may be given under a
+limit is decided by `RiskLedgers` alone ([`public/evidence/risk_ledger.elisa`](src/nca/native/public/evidence/risk_ledger.elisa)), also for the
+Python kernel.
 
 `CachedKernels` in [`public/runs/cached_kernel.elisa`](src/nca/native/public/runs/cached_kernel.elisa) runs plans with the results that a
 `ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect
@@ -885,7 +893,8 @@ are internal: they move and change without notice, and no package includes them.
   a `PackageStore`, also on records that are kept, `refined_answers.elisa`, which has experts do better until an
   answer of a `Kernel` risks little enough, `refinement_rounds.elisa`, which does so for many cases at a time that
   the program runs in its own way, `route_votes.elisa`, routes of a `Kernel` that share no expert, a vote over them and
-  how often it is wrong at most, `calibrations.elisa`, how sure an expert may be of its answers, fitted on some
+  how often it is wrong at most, `replay_gates.elisa`, what a change wins and loses on all retained cases,
+  `sampled_gates.elisa`, whether it may be admitted, on retained cases that no decision has seen, `calibrations.elisa`, how sure an expert may be of its answers, fitted on some
   cases and audited on others, also for each group of inputs, `calibrated_readers.elisa`, the same as experts of a
   `Kernel`, and `plan_replays.elisa`, what a plan of a `Kernel` that may take another's place wins and loses on known
   cases (with `plan_failures.elisa` and `evidence_types.elisa`).
@@ -4910,7 +4919,9 @@ an admitted prefix. `SampledGate.bind_add` snapshots the claims and validates
 the baseline once. It checks current issuer trust, conflicts and freshness
 on every invocation. Rebind when inputs change.
 
-The Python sampler bounds live route/record pairs across admissions.
+`SampledGate` is a handle on `SampledGates`
+([`public/evidence/sampled_gates.elisa`](src/nca/native/public/evidence/sampled_gates.elisa)), which keeps the pools,
+draws, asks the caller of each drawn case and decides. It bounds live route/record pairs across admissions.
 Withdrawal releases those slots. A rejected batch leaves the pools and
 seeded shuffle unchanged. Withdrawal retires each previously drawn reference for that route for the
 gate's lifetime. Re-admission cannot make it fresh. The gate retains one

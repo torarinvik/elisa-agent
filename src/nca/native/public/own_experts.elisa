@@ -2,7 +2,7 @@
 Experts that are part of the program and work on bytes, beside those in libraries. The program handles `OwnExperts` around
 `Kernels::run_with` or `Kernels::answer_with`.
 """
-include "./expert_number.elisa"
+include "./granted.elisa"
 
 # What came of asking an expert of the program's own.
 enum OwnAnswer:
@@ -13,5 +13,6 @@ enum OwnAnswer:
     Failed
 
 effect OwnExperts:
-    # Runs an expert on its inputs, whose bytes stay as they are until it has answered.
-    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer
+    # Runs an expert on its inputs, whose bytes stay as they are until it has answered. `authority` is what it may do meanwhile: one
+    # that works with a store reads and writes it `Within` that (`memory/store_access.elisa`).
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer

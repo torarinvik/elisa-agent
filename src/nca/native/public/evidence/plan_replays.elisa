@@ -10,6 +10,7 @@ does not lower what is asked. `ExpertRoutes` does this for whole tables of route
 """
 include "../kept_cases.elisa"
 include "../kernel.elisa"
+include "../internal/routes.elisa"
 include "./plan_failures.elisa"
 include "./evidence_types.elisa"
 
@@ -63,9 +64,4 @@ module PlanReplays:
                     false
 
         def compared(present: darray[bool], proposed: darray[bool], before: view[bool]) -> PlanReplay can[Abort.Panic]:
-            PlanReplay{present: present, proposed: proposed, retained: change(before, proposed[:]), since_present: change(present[:], proposed[:])}
-
-        def change(earlier: view[bool], later: view[bool]) -> Compared can[Abort.Panic]:
-            for place in 0..<earlier.len |losses: i64 = 0, wins: i64 = 0| -> Compared{losses: losses, wins: wins}:
-                losses <- losses + 1 if earlier[place] and not later[place] else losses
-                wins <- wins + 1 if later[place] and not earlier[place] else wins
+            PlanReplay{present: present, proposed: proposed, retained: KeptEvidence::changed(before, proposed[:]), since_present: KeptEvidence::changed(present[:], proposed[:])}

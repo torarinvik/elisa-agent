@@ -30,9 +30,6 @@ def binomial_cdf_upper(k: i64, n: i64, rate: f64) -> f64:
 def certified_cutoff(cases: i64, level: f64, tolerance: f64) -> i64:
     BinomialBound::lower_cutoff(cases, level, tolerance)
 
-def nonnegative_add_upper(a: f64, b: f64) -> f64:
-    ProbabilityBound::add_above(a, b)
-
 def negative_log_upper(level: f64) -> f64:
     ProbabilityBound::negative_log_above(level)
 

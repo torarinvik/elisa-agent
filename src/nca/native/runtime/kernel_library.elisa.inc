@@ -182,7 +182,7 @@ module KernelLibrary:
 
         # For plans that have none.
         handler static NoOwnExperts() for OwnExperts:
-            def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+            def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
                 OwnAnswer.Failed
 
         # Refuses a plan with an expert that no library runs.
@@ -343,11 +343,20 @@ module KernelLibrary:
             [(Answers.Follower if stored[place] else each) for place, each in answering(state, experts, Answers.Follower).enumerate()]
 
         # Ends a run without kept results.
-        def work_ended(work: mutable RunWork&) -> Kernels::Attempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        def work_ended(work: mutable RunWork&, described: DescribedExperts, granted: Kernels::Granted) -> Kernels::Attempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             can AnswerStore with NothingStored():
-                return work_ended_storing(work) can Global{Read,Write}
+                return work_ended_storing(work, described, granted) can Global{Read,Write}
 
-        def work_ended_storing(work: mutable RunWork&) -> Kernels::Attempt can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        # Asks the program for its own experts, and says what each may do.
+        handler static Authorized(described: DescribedExperts, granted: Kernels::Granted) for AskedExperts:
+            def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer can[OwnExperts]:
+                OwnExperts.invoke(expert, inputs, PlanGrants::authority(described, expert, granted))
+
+        def work_ended_storing(work: mutable RunWork&, described: DescribedExperts, granted: Kernels::Granted) -> Kernels::Attempt can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            can AskedExperts with Authorized(described, granted):
+                return attempt_of(work) can Global{Read,Write}
+
+        def attempt_of(work: mutable RunWork&) -> Kernels::Attempt can[AskedExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             catch (Native::ended_with(&work.asking, &work.following, &work.store) can Global{Read,Write}):
                 bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: work.store.confidence, calls: calls_made(work), cost: work.asking.run.spending.paid})
                 error reason: Kernels::Attempt.Stopped(failed_at(reason), calls_made(work), work.asking.run.spending.paid)
@@ -356,9 +365,9 @@ module KernelLibrary:
             work.most - work.asking.run.spending.calls
 
         # Runs a program. Raises only where nobody was asked.
-        def answered(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        def answered(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             work: mutable RunWork = try (work_begun(state, plan, given, allowed, RunKeeping{trail: false, slots: null, results: false}) can Global{Read,Write})
-            work_ended(&work) can Global{Read,Write}
+            work_ended(&work, described(state), granted) can Global{Read,Write}
 
         # The questions of a plan's experts, and the libraries that ask them.
         def question_table(state: KernelState&, plan: KernelPlan&) -> QuestionTable error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
@@ -393,7 +402,7 @@ module KernelLibrary:
 
         def admitted_and_answered(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             number: i64 = try admitted(state, plan, granted)
-            try (answered(state, &state.plans[number], given, allowed) can Global{Read,Write})
+            try (answered(state, &state.plans[number], given, allowed, granted) can Global{Read,Write})
 
         def admitted_and_hosted(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Message], allowed: Allowance, granted: Kernels::Granted) -> Kernels::HostedAttempt error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic]:
             number: i64 = try admitted(state, plan, granted)
@@ -433,6 +442,9 @@ module KernelLibrary:
             requires expert.number >= 0 and expert.number < state.experts.count.i64()
             entry: KernelExpert = state.experts[expert.number]
             try Manifests::read(state.manifests[entry.first:entry.stop]) else panic("a description was read before it was installed")
+
+        def authority[@storage](state: KernelState& @storage, expert: ExpertNumber, granted: Kernels::Granted) -> Authority @storage can[Abort.Panic]:
+            PlanGrants::authority(described(state), expert, granted)
 
         # The name of an expert's results, which is empty if they are not kept.
         def identity[@storage](state: KernelState& @storage, expert: ExpertNumber) -> view[u8] @storage can[Abort.Panic]:

@@ -17,7 +17,7 @@ def names() -> darray[sview] can[Abort.Panic, Memory.Allocate]:
 def forever() -> darray[u64?] can[Abort.Panic, Memory.Allocate]:
     [null, null]
 
-def used(path: cstr) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast]:
+def used(path: cstr) -> i32 error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast]:
     channels: darray[sview] = names()
     kept: darray[u64?] = [2, null]
     one: darray[u8] = [1, 2, 3]
@@ -80,7 +80,7 @@ def used(path: cstr) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocate, 
         error reason: 0 if reason == StoreError.Capacity else 19
 
 # Step after step, with the step's number in both channels, some hundred bytes each.
-def written(path: cstr) -> void error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def written(path: cstr) -> void error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     channels: darray[sview] = names()
     kept: darray[u64?] = forever()
     store: mutable ChannelStore = try ChannelStores::created(path, Identity, 100000000)
@@ -90,7 +90,7 @@ def written(path: cstr) -> void error[StoreError] can[Abort.Panic, Memory.Alloca
             entries: ChannelEntry[2] = [ChannelEntry{channel: 0, bytes: bytes[:]}, ChannelEntry{channel: 1, bytes: bytes[0:300]}]
             try ChannelStores::advanced(&store, channels[:], kept[:], entries[:])
 
-def checked(path: cstr) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast]:
+def checked(path: cstr) -> i32 error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast]:
     channels: darray[sview] = names()
     kept: darray[u64?] = forever()
     store: ChannelStore = try ChannelStores::opened(path, Identity)
@@ -116,12 +116,12 @@ def checked(path: cstr) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocat
     0 if ChannelStores::steps(&after) == ChannelStores::steps(&store) + 1 else 34
 
 # An old store is refused as what it is, and not as a damaged file.
-def refused(path: cstr) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
+def refused(path: cstr) -> i32 can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
     catch ChannelStores::opened(path, Identity):
         _: 41
         error reason: 0 if reason == StoreError.EarlierFormat else 42
 
-def started(arguments: mutable cstr&&, count: i64) -> i32 error[StoreError] can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def started(arguments: mutable cstr&&, count: i64) -> i32 error[StoreError] can[StoreAccess, Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     path: cstr = arguments[1].cast[cstr]
     return try used(path) can Global{Read,Write} if count == 2
     if arguments[2].cast[cstr][0] == 'w':
@@ -134,6 +134,7 @@ def started(arguments: mutable cstr&&, count: i64) -> i32 error[StoreError] can[
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     return 50 if argc < 2 or argc > 3
-    catch (started(argv.cast[mutable cstr&&], argc) can Global{Read,Write}):
-        status: status
-        error _: 40
+    can StoreAccess with StoreAccesses::Unrestricted():
+        catch (started(argv.cast[mutable cstr&&], argc) can Global{Read,Write}):
+            status: status
+            error _: 40

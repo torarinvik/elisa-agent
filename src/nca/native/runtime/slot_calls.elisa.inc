@@ -53,7 +53,7 @@ extend PlanRuns:
 
 extend Native:
     private:
-        handler static LibrariesAlone(unserved: mutable ExpertNumber?&) for OwnExperts:
+        handler static LibrariesAlone(unserved: mutable ExpertNumber?&) for AskedExperts:
             def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
                 unserved <- expert
                 OwnAnswer.Failed
@@ -155,7 +155,7 @@ extend Native:
                 error reason: raise (HostedError.Unserved(expert) if unserved is expert else reason)
 
         def ended_alone(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&, unserved: mutable ExpertNumber?&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            can OwnExperts with LibrariesAlone(unserved):
+            can AskedExperts with LibrariesAlone(unserved):
                 can AnswerStore with NothingStored():
                     return try (ended_with(asking, following, store) can Global{Read,Write})
 

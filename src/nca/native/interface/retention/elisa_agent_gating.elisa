@@ -39,6 +39,8 @@ module GatingInterface:
         def status(reason: GateError) -> i32:
             match reason:
                 GateError.Shape: Shape
+                # The host judges the cases itself, so that no judging stops here.
+                GateError.Stopped: Shape
                 GateError.Repeated: 243
                 GateError.Disagree: 244
                 GateError.Budget: 245

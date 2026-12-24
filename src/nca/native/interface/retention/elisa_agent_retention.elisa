@@ -60,12 +60,15 @@ module HostGates:
     private:
         const Shape: i32 = 20
 
-        def status(reason: PoolError) -> i32:
+        def status(reason: SampledGateError) -> i32:
             match reason:
-                PoolError.Shape: Shape
-                PoolError.Disagree: 170
-                PoolError.Full: 171
-                PoolError.Limit: 172
+                SampledGateError.Shape: Shape
+                SampledGateError.Setting: Shape
+                # The host judges the cases itself, so that no judging stops here.
+                SampledGateError.Stopped: Shape
+                SampledGateError.Disagree: 170
+                SampledGateError.Full: 171
+                SampledGateError.Limit: 172
 
         # No route may be named twice, nor may a case within one route.
         def repeated(numbers: view[i64]) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -81,9 +84,9 @@ module HostGates:
 
     public:
         def opened(tolerance: f64, risk: f64, most: i64, seed: u64, gate: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            return Shape if gate.len != 1 or not PoolBooks::terms_fit(PoolTerms{tolerance: tolerance, risk: risk, most: most})
+            return Shape if gate.len != 1 or not PoolBooks::terms_fit(SampledTerms{tolerance: tolerance, risk: risk, most: most})
             region memory(4096)
-            Handles::settled[HostPools](HostPools{memory: move memory, state: PoolBooks::empty(PoolTerms{tolerance: tolerance, risk: risk, most: most}, xoshiro256_new(seed))}, gate)
+            Handles::settled[HostPools](HostPools{memory: move memory, state: PoolBooks::empty(SampledTerms{tolerance: tolerance, risk: risk, most: most}, xoshiro256_new(seed))}, gate)
 
         def added(gate: mutable HostPools&, routes: view[i64], ends: view[i64], cases: view[i64], right: view[u8]) -> i32 can[Memory.Allocate, Abort.Panic]:
             return Shape if not apart(routes, ends, cases)
