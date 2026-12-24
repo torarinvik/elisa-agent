@@ -5,13 +5,7 @@ include "std:elisacore_runtime_prelude.elisa"
 include "./evidence/choices.elisa.inc"
 include "./evidence/enumeration.elisa.inc"
 include "./evidence/python_charges.elisa.inc"
-
-# The experts exchanged, four numbers for each: the incumbent, the challenger, the cases only it got right and only the
-# other. In `chances` two for each: how likely that is by luck, and the level it was held to. Then the new order.
-struct ExchangedExperts:
-    made: darray[i64]
-    chances: darray[f64]
-    order: darray[i64]
+include "./evidence/python_promotions.elisa.inc"
 
 struct ChargedExperts:
     experts: darray[i64]
@@ -22,12 +16,6 @@ struct ChosenAnswers:
     answers: darray[i64]
     bounds: darray[f64]
     alternatives: darray[i64]
-
-def exchange_experts(contracts: view[i64], starts: view[i64], lengths: view[i64], outcomes: view[u8], level: f64) -> ExchangedExperts error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
-    found: Exchanges = try ExpertChoices::exchanged(contracts, starts, lengths, outcomes, level)
-    for exchange in found.made |made: darray[i64] = [], chances: darray[f64] = []| -> ExchangedExperts{made: made, chances: chances, order: found.order}:
-        made.extend([exchange.incumbent, exchange.challenger, exchange.wins, exchange.losses][:])
-        chances.extend([exchange.chance, exchange.level][:])
 
 def charged_most(experts: view[i64], reports: view[f64]) -> ChargedExperts error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     found: darray[Charged] = try ExpertChoices::hotspots(experts, reports)
@@ -80,7 +68,7 @@ export pymodule judging:
     fn route_tables = PythonCharges::tables
     fn route_charge = PythonCharges::charge
     fn route_bound = PythonCharges::bound
-    fn exchange_experts
+    fn promote = PythonPromotions::promote
     fn charged_most
     fn greatest_first
     fn weighed_cases
