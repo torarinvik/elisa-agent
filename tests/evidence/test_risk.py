@@ -74,6 +74,26 @@ def test_deep_routes_and_cycle_rejection() -> None:
         RiskProgram([route])
 
 
+def test_what_an_answer_depends_on_is_charged_through_deep_routes() -> None:
+    module = Expert(Manifest("step", "1", Contract(("a",), "a")), "step")
+    route: Plan = Given("a")
+    for _ in range(100_000):
+        route = Apply(module, (route,))
+    assert route_risk(route, lambda _: 2.**-20, relevant=True) == 100_000 * 2.**-20
+
+
+@pytest.mark.parametrize("relevant", [False, True])
+def test_a_rate_that_is_none_is_refused(relevant: bool) -> None:
+    route = Apply(Expert(Manifest("step", "1", Contract(("a",), "a")), "step"), (Given("a"),))
+    for wrong in (-.5, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="out of range"):
+            route_risk(route, lambda _, rate=wrong: rate, relevant=relevant)
+    assert route_risk(route, lambda _: None, relevant=relevant) is None
+    object.__setattr__(route, "args", (route,))
+    with pytest.raises(ValueError, match="cyclic"):
+        route_risk(route, lambda _: .5, relevant=relevant)
+
+
 def test_charges_feed_variable_risk_search() -> None:
     modules = [Expert(Manifest(str(i), "1", Contract((), "a"), cost=float(i + 1)), str(i))
                for i in range(3)]

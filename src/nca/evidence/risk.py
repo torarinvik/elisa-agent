@@ -7,9 +7,29 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from nca import native
-from nca.abi import Calls, Module
+from nca.abi import NOTHING, Demand, Module, SequenceDemand
+from nca.effects import effect_call
 from nca.packages import Export, Requirement, Upcast
-from nca.planner import Apply, Map, Plan
+from nca.planner import Apply, Given, Map, Plan, output_type
+
+
+def _decided(module: Any, place: int, demand: Demand) -> Demand:
+    """What an answer of ``module`` depends on in one input: all of it, where the expert has no rule."""
+    rule = getattr(module, "decides", None) or getattr(module, "demand", None)
+    return None if rule is None else effect_call(module.manifest.effects, rule, place, demand)
+
+
+def _element(demand: Demand, place: int, length: int) -> Demand:
+    return demand.element(place, length) if isinstance(demand, SequenceDemand) else demand
+
+
+def _identity(module: Any) -> str | None:
+    return getattr(module, "identity", None)
+
+
+ROUTES = (Given, Map, Export, Upcast, Requirement, (ValueError, "cyclic route or package export"), output_type,
+          _identity, (ValueError, "a rate, a length or a level is out of range"), None, NOTHING, _decided, _element)
+"""What the kernel needs to know of routes and of experts, as ``RouteHeld`` and ``ChargeHeld`` say."""
 
 
 class RiskProgram:
@@ -20,86 +40,19 @@ class RiskProgram:
     for every occurrence. Rebuild after changing routes or call declarations.
     """
 
-    def __init__(self, routes: Sequence[Plan], *, by_module: bool = False) -> None:
-        """With ``by_module``, every expert object has a column of its own, whether it has an identity or not:
-        ``modules`` has them in that order."""
+    def __init__(self, routes: Sequence[Plan]) -> None:
         kernel = native.load("planning")
         if kernel is None:
             raise RuntimeError("route charges require the native planning extension")
         self._evaluate = kernel.route_bounds
         self._counts = kernel.route_counts
-        sources, splits, ends, inputs = (array("q") for _ in range(4))
-        fixed, rates = array("d"), array("d")
-        roots = array("q")
-        columns: dict[str | int, int] = {}
-        modules: list[Module] = []
-        indices: dict[int, int] = {}
-        visiting: set[int] = set()
-
-        def add(child: Plan, calls: Calls) -> None:
-            inputs.append(indices[id(child)])
-            fixed.append(calls.fixed)
-            rates.append(calls.per_element)
-
-        ordinary = Calls()
-        per_element = Calls(per_element=1.)
-        for root in routes:
-            stack = [(root, False)]
-            while stack:
-                node, ready = stack.pop()
-                key = id(node)
-                if key in indices:
-                    continue
-                if not ready:
-                    if key in visiting:
-                        raise ValueError("cyclic route or package export")
-                    visiting.add(key)
-                    stack.append((node, True))
-                    if isinstance(node, Map):
-                        stack.extend(((node.body, False), (node.source, False)))
-                    elif isinstance(node, Apply):
-                        stack.extend((child, False) for child in reversed(node.slots))
-                        stack.extend((child, False) for child in reversed(node.args))
-                        module = node.module
-                        if isinstance(module, Export):
-                            stack.append((module.route, False))
-                        elif not isinstance(module, (Requirement, Upcast)):
-                            identity = id(module) if by_module else getattr(module, "identity", None)
-                            if identity is not None and columns.setdefault(identity, len(columns)) == len(modules):
-                                modules.append(module)
-                    continue
-
-                visiting.remove(key)
-                indices[key] = len(sources)
-                source = -1  # structural node
-                if isinstance(node, Apply):
-                    module = node.module
-                    if isinstance(module, Export):
-                        source = indices[id(module.route)]
-                    elif not isinstance(module, (Requirement, Upcast)):
-                        identity = id(module) if by_module else getattr(module, "identity", None)
-                        source = -2 if identity is None else -3 - columns[identity]
-                    calls = module.manifest.calls
-                    if node.slots and len(calls) != len(node.slots):
-                        source = -2  # unknown multiplicity
-                    else:
-                        for slot, count in zip(node.slots, calls):
-                            add(slot, count)
-                elif isinstance(node, Map):
-                    add(node.body, per_element)
-                splits.append(len(inputs))
-                if isinstance(node, Apply):
-                    for arg in node.args:
-                        add(arg, ordinary)
-                elif isinstance(node, Map):
-                    add(node.source, ordinary)
-                sources.append(source)
-                ends.append(len(inputs))
-            roots.append(indices[id(root)])
-        self.identities: tuple[Any, ...] = tuple(columns)
-        self.modules = tuple(modules)
-        self._graph = (len(columns), sources, splits, ends, inputs, fixed, rates, roots)
-        self._size = len(roots)
+        experts: list[Module] = []
+        columns: dict[str, int] = {}
+        table = native.required("judging").route_tables(ROUTES, list(routes), experts, columns)
+        self.identities: tuple[str, ...] = tuple(columns)
+        self._graph = (len(columns), *(array("q", table[name]) for name in ("sources", "splits", "ends", "inputs")),
+                       *(array("d", table[name]) for name in ("fixed", "per_element")), array("q", table["roots"]))
+        self._size = len(table["roots"])
 
     @classmethod
     def for_modules(cls, modules: Sequence[Module]) -> RiskProgram:
