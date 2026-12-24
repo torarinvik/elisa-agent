@@ -264,6 +264,8 @@ def test_learning_without_its_kernel_says_what_to_build() -> None:
 def test_required_backend_distinguishes_absence_from_optional_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NCA_NATIVE", raising=False)
     assert native.load("missing_hypothetical_kernel") is None
+    # A folder of sources is no kernel.
+    assert native.load("abi") is None
     monkeypatch.setenv("NCA_NATIVE", "required")
     with pytest.raises(ModuleNotFoundError, match="missing_hypothetical_kernel"):
         native.load("missing_hypothetical_kernel")

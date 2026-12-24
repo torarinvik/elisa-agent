@@ -25,7 +25,7 @@ from nca.learning.learned import (
     read_numbers,
 )
 
-pytestmark = pytest.mark.skipif(not hasattr(native.load("learned"), "open_kernel"), reason="the learned kernel is not built")
+pytestmark = pytest.mark.skipif(native.load("learned") is None, reason="the learned kernel is not built")
 POINT, SIDE = "example.point", "example.side"
 
 
