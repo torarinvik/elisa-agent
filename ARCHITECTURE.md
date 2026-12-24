@@ -840,7 +840,8 @@ are internal: they move and change without notice, and no package includes them.
   memory and tells the evidence of each; the program answers for its store and its gates.
   `records.elisa` has the records of a store: values with their origin, written, looked up, replayed and removed.
   `block_libraries.elisa` has blocks in a folder that are added and never changed, with who reads them, and parts that do
-  change, a stated number of each in memory (with `block_errors.elisa`).
+  change, a stated number of each in memory (with `block_errors.elisa`). `key_indexes.elisa` finds the names whose vectors
+  are nearest a query, and `joining_blocks.elisa` makes a new expert on blocks that others read.
   `working.elisa` has working memory itself: channels by step or key, in memory or paged to a store, pins, notes and the rule by
   which pages leave. `typed_channels.elisa` gives its channels types of the program's own, and `kernel_channels.elisa` has a
   `Kernel` answer from what they hold and writes the answer to one.
