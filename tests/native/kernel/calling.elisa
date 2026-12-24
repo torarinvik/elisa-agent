@@ -108,21 +108,21 @@ def is_from(history: RunHistory&, number: i64, source: MessageSource, parents: d
 # and none has what another said.
 def files_right(kernel: mutable Kernel&, history: RunHistory&, total: ExpertNumber) -> bool error[KernelError, HistoryError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     image: darray[u8] = RunHistories::saved(history)
-    return false if not (try risks(history, 0, total, 2.5, 1.0)) or not (try risks(&(try (RunHistories::resumed(image[:]) can Global{Read,Write})), 0, total, 2.5, 1.0))
+    return false if not (try risks(history, 0, total, 2.5)) or not (try risks(&(try (RunHistories::resumed(image[:]) can Global{Read,Write})), 0, total, 2.5))
     older: mutable RunHistory = try (RunHistories::resumed(without_slots(image[:])[:]) can Global{Read,Write})
     return false if not (try is_unreported(&older, 0)) or not (try is_unreported(&(try (RunHistories::resumed(RunHistories::saved(&older)[:]) can Global{Read,Write})), 0))
     for first in [10, 19] |older|:
         plan: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared()) can Global{Read,Write})) else return false
         given: MessageNumber[1] = [MessageNumber{number: 0}]
         _ = RecordedKernels::attempt(kernel, &older, plan, given[:], Allowance{}) can Global{Read,Write}
-        return false if RunHistories::count(&older) != first + 9 or not (try risks(&older, first, total, 2.5, 1.0))
+        return false if RunHistories::count(&older) != first + 9 or not (try risks(&older, first, total, 2.5))
     (try is_unreported(&older, 9)) and (try RunHistories::slots_known(&older, MessageNumber{number: 10}))
 
-def risks(history: RunHistory&, first: i64, total: ExpertNumber, all: f64, others: f64) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+def risks(history: RunHistory&, first: i64, total: ExpertNumber, all: f64) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
     exact: ExpertNumber[1] = [total]
     whole: f64 = get (try RefinedAnswers::reported(history, MessageNumber{number: first}, exact[0:0])) else return false
     rest: f64 = get (try RefinedAnswers::reported(history, MessageNumber{number: first}, exact[:])) else return false
-    whole == all and rest == others
+    whole == all and rest == all
 
 def is_unreported(history: RunHistory&, first: i64) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
     nobody: ExpertNumber[1] = [ExpertNumber{number: 0}]

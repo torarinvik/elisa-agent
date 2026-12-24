@@ -11,6 +11,8 @@ error HostedError:
     Shape
     Calls
     Funds
+    # An expert that is a plan used up its own allowance, where the run's would have done: its place among the plan's.
+    Limited(place: i64)
     Unbound
     Abstained(expert: ExpertNumber)
     Failed(expert: ExpertNumber)
@@ -50,8 +52,9 @@ struct Following:
 
 module HostedRuns:
     private:
-        def refused(reason: RunError) -> HostedError:
+        def refused(run: PlanRun&, reason: RunError) -> HostedError can[Abort.Panic]:
             match reason:
+                RunError.Limited: HostedError.Limited(get PlanRuns::outermost(run) else panic("only an expert's own allowance is told apart"))
                 RunError.Shape: HostedError.Shape
                 RunError.Calls: HostedError.Calls
                 RunError.Cost: HostedError.Funds
@@ -61,7 +64,7 @@ module HostedRuns:
         def told(run: mutable PlanRun&, first: i64, second: i64) -> i64 error[HostedError] can[Memory.Allocate, Abort.Panic]:
             catch PlanRuns::continued(run, first, second):
                 _: run.told[0]
-                error reason: raise refused(reason)
+                error reason: raise refused(run, reason)
 
         # The host's numbers of the messages that the run names from `first` on.
         def messages(run: PlanRun&, first: usize, numbers: view[ValueNumber]) -> darray[ValueNumber] can[Memory.Allocate, Abort.Panic]:
@@ -215,7 +218,7 @@ module HostedRuns:
         def supplied(run: mutable PlanRun&, following: mutable Following&, node: i64, types: view[i64], given: view[ValueNumber], asker: i64, heard: view[i64]) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
             catch PlanRuns::supplied_at(run, node, types):
                 _: following.numbers.extend(given)
-                error reason: raise refused(reason)
+                error reason: raise refused(run, reason)
             Trails::all_noted(&following.trail, given.len, TrailOrigin.Question(asker), heard)
             following.action <- try told(run, 0, 0)
 
@@ -232,7 +235,7 @@ module HostedRuns:
             following.action <- |run|
                 catch PlanRuns::unanswered(run):
                     _: run.told[0]
-                    error reason: raise refused(reason)
+                    error reason: raise refused(run, reason)
 
         # What answers the question of the expert that is to go on, or null where nobody did.
         def answer(run: PlanRun&, following: Following&) -> ValueNumber? can[Abort.Panic]:

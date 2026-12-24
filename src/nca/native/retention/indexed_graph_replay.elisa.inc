@@ -24,6 +24,7 @@ struct IndexedGraphCases:
     page_bytes: usize
     page_cases: usize
 
+# `outcomes` has 1 or 0 for the current graph on every case and then for the candidate.
 struct IndexedGraphReplay:
     verdict: GraphReplayVerdict
     outcomes: darray[u8]
@@ -83,7 +84,8 @@ extend IndexedPages:
                         result: result
                         error failure: raise IndexedGraphReplayError.Execution(failure)
                 (verdict, count, columns.next_window)
-            outcomes[first:first + count] <- buffers.bits[count:2 * count]
+            outcomes[first:first + count] <- buffers.bits[0:count]
+            outcomes[source.references.len + first:source.references.len + first + count] <- buffers.bits[count:2 * count]
             (verdict, count, next_window)
 
     public:
@@ -146,7 +148,7 @@ extend IndexedPages:
                 buffers: mutable IndexedGraphBuffers =
                     graph = GraphReplayWorkspace{scratch: scratch, answers: answers[:], lengths: lengths[:], choices: choices[:], staged: staged[:]}
                     IndexedGraphBuffers{input_ends: input_ends[:], label_ends: label_ends[:], bits: bits[:], graph: graph}
-                while first < count |first: mutable usize = 0, window: mutable usize = page_cases, buffers, totals: mutable i64[4] = [], outcomes: mutable darray[u8] = [0 for _ in 0..<count]| -> (totals, outcomes):
+                while first < count |first: mutable usize = 0, window: mutable usize = page_cases, buffers, totals: mutable i64[4] = [], outcomes: mutable darray[u8] = [0 for _ in 0..<2 * count]| -> (totals, outcomes):
                     verdict, used, next = |buffers, outcomes|
                         stop: usize = first + window if window < count - first else count
                         try score_graph_page(&source, first, stop, current, candidate, baseline, &buffers, outcomes[:]) can Global{Read,Write}

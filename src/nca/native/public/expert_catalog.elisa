@@ -121,11 +121,6 @@ struct ExpertCatalog:
     memory: owned region
     state: mutable CatalogState @memory
 
-# An expert that gives way to another.
-struct ExpertChange:
-    earlier: ExpertNumber
-    later: ExpertNumber
-
 # How much a catalog held, to forget what was installed since.
 struct CatalogMark:
     experts: usize

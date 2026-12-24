@@ -589,14 +589,27 @@ Python kernel.
 `ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect
 `AnswerStore` ([`runtime/answer_store.elisa.inc`](src/nca/native/runtime/answer_store.elisa.inc)); one that is found is no call.
 
-**Routes that change without harm.** `Routes` in [`public/expert_routes.elisa`](src/nca/native/public/expert_routes.elisa)
-keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
-proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
-`Catalogs::changed` installs the composites around it anew. The present and the proposed experts run through `Dispatch`
-on all retained cases of these routes. A route may lose only so many cases that it once got right, and so many that it
-gets right now; the change is made for all routes or for none. The caller gives the values of a case and judges answers
-through the effect `ReplayHost`, and sees to it that the types of a proposed expert fit. `tests/native/routes.elisa`
-checks this, and random composites that were made anew. `RouteCatalog` in Python still has a loop of its own.
+**Routes that change without harm.** `PlanRoutes` in [`public/routes/plan_routes.elisa`](src/nca/native/public/routes/plan_routes.elisa)
+keeps which plan of a `Kernel` answers for a signature (§43.4, §43.5, §43.7). What a route is known to do well is what trusted issuers
+attest of it (`Attestations::retained`), asked for anew at each change; where a case is attested no longer, the route goes on and
+can't change before somebody attests it again. `changed` runs the present and the proposed plans on all these cases, `sampled` has a
+`SampledGate` draw some that no decision has seen, and `exchanges` proposes plans in which one expert gives way to another
+(`runtime/exchanged_plans.elisa.inc`). A change is made for all routes or for none, and going back is one like any other. The table
+([`retention/route_tables.elisa.inc`](src/nca/native/retention/route_tables.elisa.inc)) neither holds plans nor runs them. It asks through
+`RouteTrials` how plans do, for which [`route_trials.elisa`](src/nca/native/public/routes/route_trials.elisa) has a handler on bytes,
+case by case, and one on a program's own messages, all cases together. `PlanFailures::is_own` says for all of them, and for
+`PlanReplays`, what counts as wrong and what stops the change. Through `ExpertContents` the table asks whether an expert is what it
+was when its plan came in, and once more before a change is made; `packages/packaged_experts.elisa` checks the libraries of a folder
+by their digests. `tests/native/evidence/plan_routes.elisa` compares both handlers with a count by hand in random worlds.
+
+`RouteCatalog` and `Router` in Python are handles on the same table
+([`retention/certifying/python_routes.elisa.inc`](src/nca/native/retention/certifying/python_routes.elisa.inc)). Python has the plans,
+experts and codecs, and tries a plan on a record when Elisa asks. A catalog is a snapshot: a change is made on a copy of the table,
+and all snapshots share the retained evaluations. What a change gives of each route is in the order of the catalog's routes. An
+expert's exception counts as wrong, except for `BudgetExceeded`, `MemoryError`, `OSError` (which `EffectDenied` is) and
+`ImportError`: these stop the change. An Elisa program tells an expert that used up its own allowance (`KernelError.Limited`, wrong)
+from a run that used up its own (`Calls`, `Funds`, which stop the change); in Python both are `BudgetExceeded` and stop it. Where
+memory runs out in Elisa, the process ends, and nothing is judged.
 
 **Answering selectively from Elisa.** `Refining` in
 [`ladder/refining.elisa.inc`](src/nca/native/ladder/refining.elisa.inc) reads items by ladders of calibrated experts until
@@ -798,7 +811,9 @@ calls (`ResidentLibraries`, `src/nca/native/libraries/resident.elisa.inc`).
 A library opens the first time a call needs it and is found again by its
 path. A call may use any number of libraries; when it ends, the least
 recently used close until at most the limit stay open, so no library closes
-while a call still holds it. A failure to close is reported as a release
+while a call still holds it. A library whose file was cut short is not
+opened (`LibraryImages`): the loader of Linux would take it, and the process
+would end at the first access behind the end of the file. A failure to close is reported as a release
 failure of the call that ended. The limit is 64 until `keep_libraries(limit)`
 of Elisa or Python, or `elisa_agent_experts_keep` of C, changes it, closes those
 past it at once and tells how many are open; with nought, each library closes
@@ -833,7 +848,8 @@ are internal: they move and change without notice, and no package includes them.
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
   `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
   many cases,
-  `expert_routes.elisa`, which expert answers for a signature, changed only where that does no harm to retained cases,
+  the files in `routes`, which plan answers for a signature, changed only where that does no harm to attested
+  cases,
   `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
   `own_experts.elisa`, what it asks of experts that are part of the program,
   `hosted_kernel.elisa` and `message_host.elisa`, the same for a program that keeps the values itself,

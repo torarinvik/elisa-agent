@@ -109,16 +109,16 @@ def one(trial: Trial&, terms: RefinementTerms) -> Tried error[EvidenceError, His
     answers: darray[RefinedAnswer] = try (answered(trial, &history, &effort, number[:], terms) can Global{Read,Write})
     Tried{answer: answers[0], asked: effort.asked}
 
-# As far as the expert can go, with an exact one, and with too few runs, after the last of which nobody is asked for more.
+# As far as the expert can go, also with an exact one, whose report counts all the same, and with too few runs, after the last of which nobody is asked for more.
 def ends(trial: Trial&) -> i32 error[EvidenceError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     copy: ExpertNumber[1] = [trial.experts.copy]
     for part in 0..<3 |status: i32 = 0| -> status:
         right: bool =
-            limits: RefinementTerms[3] = [terms(0.25, 9, copy[0:0]), terms(0.125, 9, copy[:]), terms(0.0, 2, copy[0:0])]
+            limits: RefinementTerms[3] = [terms(0.25, 9, copy[0:0]), terms(0.25, 9, copy[:]), terms(0.0, 2, copy[0:0])]
             tried: Tried = try (one(trial, limits[part]) can Global{Read,Write})
             match part:
                 0: is_above(tried.answer, 0.375, 3) and tried.asked == 4
-                1: is_within(tried.answer, 0.125, 3)
+                1: is_above(tried.answer, 0.375, 3) and tried.asked == 4
                 _: is_above(tried.answer, 0.5, 2) and tried.asked == 1
         return 4 + part.i32() if not right
 

@@ -1,0 +1,62 @@
+"""
+Runs the plans of routes on kept cases, for a table of routes (`plan_routes.elisa`) or any program that handles `RouteTrials`. The
+program has the cases: it gives the values that a case asks for and says whether an answer is right. Both handlers judge alike.
+`TrialsOfBytes` runs one case after another on bytes. `TrialsOfMessages` is for a program that keeps the values itself, and asks an
+expert about all cases at once where the plan has no effects.
+
+    can RouteExamples with Kept(...):
+        can RouteTrials with TrialsOfBytes(&kernel, Allowance{calls: 100}, granted):
+            change: RouteChange = try PlanRoutes::changed(...)
+
+Each case has the allowance to itself. A plan without an answer, an expert that fails and one that uses its own allowance up are
+wrong in the case. A run that nobody can judge, since the allowance of the trial ran out, a library can't be opened or an effect
+isn't granted, stops the whole change with the reason. Memory that runs out inside an expert, or a file that is missing there, looks
+like a failure of the expert, and so counts as wrong.
+"""
+include "./plan_routes.elisa"
+include "../own_experts.elisa"
+include "../runs/kernel_cases.elisa"
+include "../evidence/plan_failures.elisa"
+
+effect RouteExamples:
+    # The values that a case asks for, one of each type that the route takes, or null where the program has them no longer.
+    def given(route: RouteNumber, case: sview) -> darray[darray[u8]]?
+    # Whether an answer in the case is right.
+    def judged(route: RouteNumber, case: sview, answer: view[u8]) -> bool
+
+effect RouteMessages:
+    # Fills in the messages of these cases, one case after another. False where one cannot be had.
+    def given(route: RouteNumber, cases: view[sview], values: mutable view[ValueNumber]) -> bool
+    # Whether an answer in the case is right.
+    def judged(route: RouteNumber, case: sview, answer: ValueNumber) -> bool
+
+handler static TrialsOfBytes(kernel: Kernel&, allowed: Allowance, granted: Kernels::Granted) for RouteTrials:
+    def right(route: RouteNumber, plans: view[Kernels::PlanNumber], types: view[sview], cases: view[sview], right: mutable view[bool]) -> void error[PlanRouteError] can[OwnExperts, RouteExamples, Global{Read,Write}]:
+        for case, name in cases.enumerate() |right|:
+            values: darray[darray[u8]] = get RouteExamples.given(route, name) else raise PlanRouteError.Valueless(route.number)
+            raise PlanRouteError.Valueless(route.number) if values.count != types.len
+            given: darray[Kernels::Value] = [Kernels::Value{type_name: types[place], bytes: value[:]} for place, value in values.enumerate()]
+            for place, plan in plans.enumerate() |right|:
+                right[place * cases.len + case] <-
+                    match (Kernels::attempt_with(kernel, plan, given[:], allowed, granted) can Global{Read,Write}):
+                        Kernels::Attempt.Answered(answer): RouteExamples.judged(route, name, answer.bytes[:])
+                        Kernels::Attempt.Stopped(reason, _, _): try RouteRuns::wrong(route, reason)
+
+handler static TrialsOfMessages(kernel: Kernel&, allowed: Allowance, granted: Kernels::Granted) for RouteTrials:
+    def right(route: RouteNumber, plans: view[Kernels::PlanNumber], types: view[sview], cases: view[sview], right: mutable view[bool]) -> void error[PlanRouteError] can[MessageHost, CaseHost, RouteMessages, Global{Read,Write}]:
+        values: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in 0..<cases.len * types.len]
+        raise PlanRouteError.Valueless(route.number) if not RouteMessages.given(route, cases, values[:])
+        table: CaseTable = CaseTable{values: values[:], arity: types.len.i64(), count: cases.len.i64()}
+        for place, plan in plans.enumerate() |right|:
+            for case, attempt in (KernelCases::run(kernel, plan, types, table, allowed, granted) can Global{Read,Write}).enumerate() |right|:
+                right[place * cases.len + case] <-
+                    match attempt:
+                        Kernels::HostedAttempt.Answered(answer): RouteMessages.judged(route, cases[case], answer.message)
+                        Kernels::HostedAttempt.Stopped(reason, _, _): try RouteRuns::wrong(route, reason)
+
+module RouteRuns:
+    public:
+        # That a plan which stopped for this reason is not right, or an error where that says nothing about the plan.
+        def wrong(route: RouteNumber, reason: KernelError) -> bool error[PlanRouteError]:
+            raise PlanRouteError.Stopped(route.number, reason) if not PlanFailures::is_own(reason)
+            false

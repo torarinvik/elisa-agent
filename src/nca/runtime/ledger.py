@@ -52,7 +52,7 @@ class RiskLedger:
     """The per-input charge of one execution (§33.2)."""
 
     exact: Callable[[Module], bool] = _never
-    """Experts charged nothing without reporting, such as attested exact ones."""
+    """Experts charged nothing where they report nothing, such as attested exact ones. What they report counts."""
     charge: float = 0.0
     uncertified: list[str] = field(default_factory=list)
     """Experts invoked without a reported risk, by module id."""

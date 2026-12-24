@@ -20,14 +20,18 @@ error KernelError:
     Search
     # An allowance that is negative or no number.
     Allowance
-    # The allowance ran out, of invocations or of funds.
+    # The allowance of the run ran out, of invocations or of funds.
     Calls
     Funds
+    # An expert that is a plan used up its own allowance, where the run's would have done.
+    Limited(expert: ExpertNumber)
     # The plan reads an input that was not given, or the goal requires one that it does not have.
     Input
     # An expert had no answer, or failed.
     Abstained(expert: ExpertNumber)
     Failed(expert: ExpertNumber)
+    # The library of an expert could not be opened, which says nothing about its answers.
+    Unavailable(expert: ExpertNumber)
     # An expert asked what it was not installed to ask, or gave other inputs than it was to.
     Undeclared(expert: ExpertNumber)
     # Questions for an expert that asks none.

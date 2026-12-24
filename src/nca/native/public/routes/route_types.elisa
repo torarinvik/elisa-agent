@@ -1,0 +1,103 @@
+"""
+What a table of routes (`plan_routes.elisa`) is told and says, and what it asks of the program.
+"""
+include "../kernel_types.elisa"
+include "../kept_cases.elisa"
+include "../evidence/sampled_types.elisa"
+
+# A route by its place among those that the table was opened with.
+struct RouteNumber:
+    number: i64
+
+struct PlanRoute:
+    # What attestations call it: the identity of the expert or the export that was evaluated.
+    name: sview
+    inputs: view[sview]
+    output: sview
+    plan: Kernels::PlanNumber
+    # Whether the route answers for its signature. Others are only kept from harm when their experts change.
+    answers: bool = true
+
+struct RouteProposal:
+    route: RouteNumber
+    plan: Kernels::PlanNumber
+
+# How many cases may be judged for a change, and how many each route may lose.
+struct ReplayLimits:
+    cases: i64
+    losses: i64 = 0
+
+# A case that is kept, and whether an answer was right there.
+struct KeptCase:
+    name: darray[u8]
+    right: bool
+
+# How the proposed plan does on the cases that were attested right, and on those that the present plan gets right.
+struct RouteVerdict:
+    route: RouteNumber
+    earlier: Kernels::PlanNumber
+    later: Kernels::PlanNumber
+    # Every case that was judged, and whether the proposed plan is right there.
+    cases: darray[KeptCase]
+    retained: Compared
+    present: Compared
+
+struct RouteChange:
+    accepted: bool
+    # One for each proposal that differs from what the route has, in the order of the routes.
+    verdicts: darray[RouteVerdict]
+
+struct SampledChange:
+    accepted: bool
+    # The decision's place in the gate's risk budget, or null where nothing was drawn.
+    decision: i64?
+    # How many cases of each route the decision takes, and how many of them each route lost.
+    cases: i64
+    losses: darray[RouteLosses]
+    # The routes that have fewer unused cases.
+    short: darray[RouteNumber]
+
+struct RouteLosses:
+    route: RouteNumber
+    losses: i64
+
+error PlanRouteError:
+    # There is no such route, two proposals are for one, or two routes have one name or none.
+    Route(route: i64)
+    # The kernel has no such plan, or it doesn't take and give what the route does.
+    Types(route: i64)
+    # Two routes answer for the same signature.
+    Ambiguous(route: i64)
+    # The route has no attested case, so that nothing tells whether a change does harm.
+    Unproven(route: i64)
+    # A case that was attested is attested no longer, or a gate has one that nobody trusted attests.
+    Untrusted(route: i64)
+    # Trusted evaluations differ about a case, or one is damaged.
+    Disagree(route: i64)
+    # An expert isn't what it was, or nobody can tell.
+    Changed(expert: ExpertNumber)
+    # An expert that another takes the place of works inside one that is a plan itself. Install that one anew and propose it.
+    Inside(route: i64)
+    # One expert can't take the place of the other: it takes or gives something else.
+    Unlike(expert: ExpertNumber)
+    # There are more cases than may be judged, or a limit is below nought.
+    Limits
+    # A run could not be judged, for this reason, which says nothing about the plan. No route was changed, but cases that a
+    # gate had drawn are used up.
+    Stopped(route: i64, reason: KernelError)
+    # Whoever tries the plans of the route gave up, for a reason of its own.
+    Interrupted(route: i64)
+    # The program has no values for a case of the route.
+    Valueless(route: i64)
+    # The gate refused. Cases that it had drawn are used up.
+    Gate(reason: SampledGateError)
+
+effect RouteTrials:
+    # Whether plans are right in each of these cases of a route, which takes values of these types: `right` has all cases for the first
+    # plan, then all for the next. A plan that fails by itself is wrong there (`PlanFailures::is_own`); where a run can't be judged,
+    # this raises `Stopped`.
+    def right(route: RouteNumber, plans: view[Kernels::PlanNumber], types: view[sview], cases: view[sview], right: mutable view[bool]) -> void error[PlanRouteError]
+
+effect ExpertContents:
+    # What an expert is now, as a digest or another text that differs when it does. Empty where nobody can tell.
+    def content(expert: ExpertNumber) -> darray[u8]

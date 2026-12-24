@@ -40,7 +40,7 @@ struct KeyCases:
     earlier: mutable i64
     earlier_failures: mutable i64
 
-struct CaseTable:
+struct ReasonCases:
     # How many cases of a key are told one by one.
     latest: usize
     levels: ReasonLevels
@@ -74,7 +74,7 @@ module SurpriseReasons:
             return SurpriseReason.Unfamiliar if shown.familiar < levels.half
             SurpriseReason.UnknownContext if shown.recent < levels.nearly else SurpriseReason.LastingChange
 
-module CaseTables:
+module ReasonTables:
     private:
         const Failed: u8 = 1
         const Familiar: u8 = 2
@@ -91,7 +91,7 @@ module CaseTables:
 
         # Put a case in the place of the oldest of the latest, which joins the earlier ones only while the latest do not
         # fail more than chance allows, so that a change is not taken into the record it is measured against.
-        def passed_on(table: mutable CaseTable&, key: i64, case: u8) -> void can[Abort.Panic]:
+        def passed_on(table: mutable ReasonCases&, key: i64, case: u8) -> void can[Abort.Panic]:
             gone: u8 = table.keys[key].latest[table.keys[key].first]
             table.keys[key].latest[table.keys[key].first] <- case
             table.keys[key].first <- (table.keys[key].first + 1) % table.latest
@@ -101,11 +101,11 @@ module CaseTables:
                 table.keys[key].earlier_failures <- table.keys[key].earlier_failures + (1 if gone & Failed != 0 else 0)
 
     public:
-        def empty(latest: usize, levels: ReasonLevels) -> CaseTable can[Memory.Allocate]:
+        def empty(latest: usize, levels: ReasonLevels) -> ReasonCases can[Memory.Allocate]:
             requires latest > 0 and SurpriseReasons::levels_fit(levels)
-            CaseTable{latest: latest, levels: levels, keys: []}
+            ReasonCases{latest: latest, levels: levels, keys: []}
 
-        def noted(table: mutable CaseTable&, key: i64, failed: bool, familiar: bool) -> void can[Memory.Allocate, Abort.Panic]:
+        def noted(table: mutable ReasonCases&, key: i64, failed: bool, familiar: bool) -> void can[Memory.Allocate, Abort.Panic]:
             requires key >= 0
             while table.keys.count.i64() <= key |table|:
                 table.keys.push(nothing())
@@ -117,12 +117,12 @@ module CaseTables:
                 passed_on(table, key, case)
 
         # What the record shows of a key, with the least share of its latest failures that another expert fails, or -1.
-        def shown(table: CaseTable&, key: i64, elsewhere: f64) -> ShownCases can[Abort.Panic]:
+        def shown(table: ReasonCases&, key: i64, elsewhere: f64) -> ShownCases can[Abort.Panic]:
             return ShownCases{earlier: 0, before: 0.0, latest: 0, recent: 0.0, familiar: 1.0, elsewhere: elsewhere} if key < 0 or key >= table.keys.count.i64()
             shown_by(&table.keys[key], table.keys[key].latest.count.i64(), elsewhere)
 
         # Start a key's record again, after something was admitted for it.
-        def settled(table: mutable CaseTable&, key: i64) -> void can[Memory.Allocate, Abort.Panic]:
+        def settled(table: mutable ReasonCases&, key: i64) -> void can[Memory.Allocate, Abort.Panic]:
             if key >= 0 and key < table.keys.count.i64():
                 table.keys[key] <- nothing()
 

@@ -1,3 +1,8 @@
 # An expert by its place among those that are installed, a number that never changes.
 struct ExpertNumber:
     number: i64
+
+# An expert that gives way to another.
+struct ExpertChange:
+    earlier: ExpertNumber
+    later: ExpertNumber

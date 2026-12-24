@@ -1,0 +1,70 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/plan_replays.elisa"
+include "../../../src/nca/native/public/planning/composed_plans.elisa"
+
+"""
+A program whose libraries are closed, and can't be opened again since their files are gone or cut short: `step.so`, which answers by
+itself, and `asker.so`, which asks others. That says nothing about the experts, so that a run stops with `Unavailable`, and nobody
+counts it against a plan. Once the files are back, the same kernel answers as before. It exits with the number of the first check that
+fails.
+"""
+
+const Given: u8 = 4
+
+extern rename(source: cstr, target: cstr) -> i32 can[Blocking.IO]
+
+def attempted(kernel: Kernel&, plan: Kernels::PlanNumber, type_name: sview) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [Given]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: type_name, bytes: bytes[:]}]
+    Kernels::attempt(kernel, plan, given[:], Allowance{}) can Global{Read,Write}
+
+def answers(kernel: Kernel&, plan: Kernels::PlanNumber, type_name: sview) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    (attempted(kernel, plan, type_name) can Global{Read,Write}) is Kernels::Attempt.Answered(_)
+
+def is_unavailable(kernel: Kernel&, plan: Kernels::PlanNumber, type_name: sview, expert: ExpertNumber) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    match (attempted(kernel, plan, type_name) can Global{Read,Write}):
+        Kernels::Attempt.Stopped(KernelError.Unavailable(lost), 0, _): lost.number == expert.number
+        _: false
+
+# Whether a plan is judged at all on a case.
+def is_judged(kernel: Kernel&, plan: Kernels::PlanNumber, type_name: sview) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [Given]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: type_name, bytes: bytes[:]}]
+    answers: view[u8][1] = [bytes[:]]
+    before: bool[1] = [true]
+    catch (PlanReplays::replayed(kernel, plan, plan, KnownCases{given: given[:], inputs: 1, answers: answers[:]}, before[:], Allowance{}) can Global{Read,Write}):
+        _: true
+        KernelError.Unavailable(_): false
+        error _: true
+
+# Closes every library, so that the next run opens those that it needs.
+def closed() -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    ResidentLibraries::kept(0) can Global{Read,Write}
+
+def moved(source: cstr, target: cstr) -> bool can[Blocking.IO]:
+    rename(source, target) == 0
+
+def checked(kernel: mutable Kernel&) -> i32 error[KernelError, StepError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        step: ExpertNumber = try Kernels::install_library(kernel, "./step.so")
+        asker: ExpertNumber = |kernel|
+            asked: Kernels::Question[2] = [Kernels::Question{inputs: ["example.n"], output: "example.one"}, Kernels::Question{inputs: ["example.n"], output: "example.other"}]
+            try Kernels::install_library(kernel, "./asker.so", questions: asked[:])
+        by_step: Kernels::PlanNumber = try ComposedPlans::of_expert(kernel, step)
+        by_asker: Kernels::PlanNumber = try ComposedPlans::of_expert(kernel, asker)
+        return 1 if not answers(kernel, by_step, "example.value") or not answers(kernel, by_asker, "example.n") or not is_judged(kernel, by_step, "example.value")
+        return 2 if not closed() or not moved("step.so", "step.kept") or not moved("asker.so", "asker.kept")
+        return 3 if not is_unavailable(kernel, by_step, "example.value", step)
+        return 4 if not is_unavailable(kernel, by_asker, "example.n", asker)
+        return 5 if is_judged(kernel, by_step, "example.value") or is_judged(kernel, by_asker, "example.n")
+        # A file of which only the beginning was written.
+        return 6 if not moved("step.cut", "step.so") or not is_unavailable(kernel, by_step, "example.value", step)
+        return 7 if not moved("step.kept", "step.so") or not moved("asker.kept", "asker.so")
+        return 0 if answers(kernel, by_step, "example.value") and answers(kernel, by_asker, "example.n") else 8
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (checked(&kernel) can Global{Read,Write}):
+        code: code
+        error _: 99

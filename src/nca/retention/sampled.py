@@ -59,7 +59,11 @@ def required_cases(tolerance: float, level: float) -> int:
 
 def packed(names: Iterable[str]) -> tuple[bytes, array[int]]:
     """Names one after another, and where each ends."""
-    rows = [name.encode() for name in names]
+    return joined([name.encode() for name in names])
+
+
+def joined(rows: Sequence[bytes]) -> tuple[bytes, array[int]]:
+    """Rows one after another, and where each ends."""
     return b"".join(rows), array("q", accumulate(map(len, rows)))
 
 

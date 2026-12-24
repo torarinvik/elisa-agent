@@ -23,7 +23,8 @@ include "./risk_ledger.elisa"
 struct RefinementTerms:
     limit: f64
     runs: i64
-    # Experts that are right by their construction, whatever they report.
+    # Experts that are right by their construction. What one of them reports counts all the same; where it reports nothing, it
+    # costs nothing.
     exact: view[ExpertNumber]
 
 enum RefinedAnswer:
@@ -51,14 +52,14 @@ module RefinedAnswers:
             expert: ExpertNumber
             risk: f64
 
-        # What the experts of the messages from `first` on reported, without those that are exact.
-        def reports(history: RunHistory&, first: i64, exact: view[ExpertNumber]) -> darray[ReportedRisk] error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+        # What the experts of the messages from `first` on reported.
+        def reports(history: RunHistory&, first: i64) -> darray[ReportedRisk] error[HistoryError] can[Memory.Allocate, Abort.Panic]:
             for number in first..<RunHistories::count(history) |found: mutable darray[ReportedRisk] = []| -> found:
                 message: HistoryMessage = try RunHistories::message(history, MessageNumber{number: number})
                 match message.source:
                     MessageSource.Expert(expert, _):
                         if message.confidence is confidence:
-                            found.push(ReportedRisk{message: MessageNumber{number: number}, expert: expert, risk: RiskLedgers::risk_of(confidence)}) if not (any one in exact where one.number == expert.number)
+                            found.push(ReportedRisk{message: MessageNumber{number: number}, expert: expert, risk: RiskLedgers::risk_of(confidence)})
                     _: pass
 
         # Whether all that the experts said from `first` on is in the history.
@@ -68,9 +69,9 @@ module RefinedAnswers:
                 return false if (try RunHistories::message(history, MessageNumber{number: number})).source is MessageSource.Expert(_, _)
             true
 
-        def ledger_of(reports: view[ReportedRisk]) -> RiskLedger:
+        def ledger_of(reports: view[ReportedRisk], exact: view[ExpertNumber]) -> RiskLedger can[Abort.Panic]:
             for report in reports |ledger: RiskLedger = RiskLedgers::empty()| -> ledger:
-                ledger <- RiskLedgers::charged(ledger, report.risk)
+                ledger <- RiskLedgers::charged(ledger, report.risk, any one in exact where one.number == report.expert.number)
 
         # Asks the experts to do better, the one with the greatest report first and among equals the one that answered first,
         # until one can. One that risked nothing is not asked.
@@ -95,8 +96,8 @@ module RefinedAnswers:
 
         # Whether the last run, whose messages begin at `first`, is within the limit, or null where another should follow.
         def judged(history: RunHistory&, first: i64, message: MessageNumber, runs: i64, terms: RefinementTerms) -> RefinedAnswer? error[HistoryError] can[ExpertRefinement, Memory.Allocate, Abort.Panic]:
-            found: darray[ReportedRisk] = try reports(history, first, terms.exact)
-            ledger: RiskLedger = ledger_of(found[:])
+            found: darray[ReportedRisk] = try reports(history, first)
+            ledger: RiskLedger = ledger_of(found[:], terms.exact)
             if RiskLedgers::verdict(ledger, terms.limit) == RiskVerdict.Within:
                 RefinedAnswer.Within(message, ledger.charge, runs)
             elif runs == terms.runs or not (try improved(history, found[:])):
@@ -105,13 +106,13 @@ module RefinedAnswers:
                 null
 
     public:
-        # What the experts of the messages from `first` on reported in all, without those that are exact, or null where the history
-        # does not have the reports of all of them.
+        # What the experts of the messages from `first` on reported in all, or null where the history does not have the
+        # reports of all of them. The reports of `exact` experts count as well; they may be missing.
         def reported(history: RunHistory&, first: MessageNumber, exact: view[ExpertNumber]) -> f64? error[HistoryError] can[Memory.Allocate, Abort.Panic]:
             raise HistoryError.Unknown if first.number < 0 or first.number > RunHistories::count(history)
             return null if not try is_whole(history, first.number)
-            found: darray[ReportedRisk] = try reports(history, first.number, exact)
-            RiskLedgers::risk(ledger_of(found[:]))
+            found: darray[ReportedRisk] = try reports(history, first.number)
+            RiskLedgers::risk(ledger_of(found[:], exact))
 
         # Runs a plan on messages of a history until its risk is within the limit. Of these runs only the last leaves its messages
         # in the history. Where some experts are the program's own, it handles `OwnExperts`.

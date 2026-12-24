@@ -1,0 +1,556 @@
+"""
+A program without Python that lets the plans of routes change where that does no harm to attested cases. It exits with the number
+of the first check that fails.
+
+Two kinds of plans double a number: `direct` ones ask one expert, and `whole` ones ask an expert for a middle value and another for
+the double of that. A world says what each expert makes of each number. Cases are named by a letter, "a" for 0.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/routes/route_trials.elisa"
+include "../../../src/nca/native/public/planning/composed_plans.elisa"
+
+const Numbers: usize = 6
+const Experts: usize = 6
+# What an expert makes of a number.
+const Right: u8 = 0
+const Wrong: u8 = 1
+const Silent: u8 = 2
+const Fails: u8 = 3
+
+const Begins: ExpertNumber = ExpertNumber{number: 0}
+const Ends: ExpertNumber = ExpertNumber{number: 1}
+const BeginsBetter: ExpertNumber = ExpertNumber{number: 2}
+const Direct: ExpertNumber = ExpertNumber{number: 3}
+const DirectBetter: ExpertNumber = ExpertNumber{number: 4}
+const Halves: ExpertNumber = ExpertNumber{number: 5}
+
+const Whole: RouteNumber = RouteNumber{number: 0}
+const Side: RouteNumber = RouteNumber{number: 1}
+
+# What each expert makes of each number, and which version of each is there. Version 0 is one that nobody can tell.
+struct World:
+    makes: mutable darray[u8]
+    versions: mutable darray[u8]
+
+def world() -> World can[Memory.Allocate]:
+    World{makes: [Right for _ in 0..<Numbers * Experts], versions: [1 for _ in 0..<Experts]}
+
+def making(changed: mutable World, expert: ExpertNumber, makes: u8[Numbers]) -> World can[Abort.Panic]:
+    _ = |changed|
+        first: usize = expert.number.usize() * Numbers
+        changed.makes[first:first + Numbers] <- makes
+    changed
+
+# What comes of asking an expert about a value: a middle value is the number and 100, or and 150 where it is wrong.
+def outcome(world: World&, expert: ExpertNumber, value: i64) -> (made: u8, value: i64) can[Abort.Panic]:
+    number: i64 = value % 50
+    made: u8 = world.makes[expert.number * Numbers.i64() + number]
+    if expert.number == Begins.number or expert.number == BeginsBetter.number:
+        (made, number + (100 if made == Right else 150))
+    elif made != Right or value >= 150:
+        (made, 77)
+    else:
+        (made, 2 * number)
+
+handler static OnBytes(world: World&) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
+        made, value = outcome(world, expert, inputs[0][0].i64())
+        return OwnAnswer.Abstained if made == Silent
+        OwnAnswer.Failed if made == Fails else OwnAnswer.Value([value.u8()], 1.0)
+
+# The messages are the values themselves.
+def asked(world: World&, expert: ExpertNumber, input: ValueNumber) -> Asked can[Abort.Panic]:
+    made, value = outcome(world, expert, input.number)
+    return Asked.Abstained if made == Silent
+    Asked.Failed if made == Fails else Asked.Answered(ValueNumber{number: value})
+
+handler static OneMessage(world: World&) for MessageHost:
+    def invoke(expert: ExpertNumber, inputs: view[ValueNumber]) -> Asked:
+        asked(world, expert, inputs[0])
+    def element(sequence: ValueNumber, place: i64) -> Element:
+        Element.End
+    def joined(elements: view[ValueNumber]) -> ValueNumber:
+        ValueNumber{number: 0}
+
+handler static ManyMessages(world: World&) for CaseHost:
+    def invoke_all(expert: ExpertNumber, cases: CaseTable, answers: mutable view[Asked]) -> void:
+        answers[0:cases.values.len] <- [asked(world, expert, value) for value in cases.values]
+
+def number_of(case: sview) -> i64 can[Abort.Panic]:
+    case[0].i64() - 97
+
+handler static ByteCases() for RouteExamples:
+    def given(route: RouteNumber, case: sview) -> darray[darray[u8]]?:
+        return null if number_of(case) >= Numbers.i64()
+        [[number_of(case).u8()]]
+    def judged(route: RouteNumber, case: sview, answer: view[u8]) -> bool:
+        answer[0].i64() == 2 * number_of(case)
+
+handler static MessageCases() for RouteMessages:
+    def given(route: RouteNumber, cases: view[sview], values: mutable view[ValueNumber]) -> bool:
+        return false if any case in cases where number_of(case) >= Numbers.i64()
+        values[0:cases.len] <- [ValueNumber{number: number_of(case)} for case in cases]
+        true
+    def judged(route: RouteNumber, case: sview, answer: ValueNumber) -> bool:
+        answer.number == 2 * number_of(case)
+
+handler static Versions(world: World&) for ExpertContents:
+    def content(expert: ExpertNumber) -> darray[u8]:
+        # Whatever comes after the six experts is a plan.
+        return [1] if expert.number >= Experts.i64()
+        version: u8 = world.versions[expert.number]
+        [version for _ in 0..<1 if version > 0]
+
+# Every expert is another one once it was asked for so many times.
+handler static VersionsUntil(world: World&, asked: mutable i64&, most: i64) for ExpertContents:
+    def content(expert: ExpertNumber) -> darray[u8]:
+        asked <- asked + 1
+        [(world.versions[expert.number] + (0 if asked <= most else 1)).u8()]
+
+struct Plans:
+    whole: Kernels::PlanNumber
+    whole_better: Kernels::PlanNumber
+    direct: Kernels::PlanNumber
+    direct_better: Kernels::PlanNumber
+    halves: Kernels::PlanNumber
+
+def own(kernel: mutable Kernel&, identity: sview, input: sview, output: sview) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity, version: "1", inputs: [input], output: output, effects: []}) can Global{Read,Write})
+
+def installed(kernel: mutable Kernel&) -> Plans error[KernelError, StepError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    _ = |kernel|
+        _ = try (own(kernel, "example.begins", "example.number", "example.middle") can Global{Read,Write})
+        _ = try (own(kernel, "example.ends", "example.middle", "example.double") can Global{Read,Write})
+        _ = try (own(kernel, "example.begins-better", "example.number", "example.middle") can Global{Read,Write})
+        _ = try (own(kernel, "example.direct", "example.number", "example.double") can Global{Read,Write})
+        _ = try (own(kernel, "example.direct-better", "example.number", "example.double") can Global{Read,Write})
+        _ = try (own(kernel, "example.halves", "example.double", "example.number") can Global{Read,Write})
+    whole: Kernels::PlanNumber = try (two_steps(kernel, Begins) can Global{Read,Write})
+    whole_better: Kernels::PlanNumber = try (two_steps(kernel, BeginsBetter) can Global{Read,Write})
+    direct: Kernels::PlanNumber = try (ComposedPlans::of_expert(kernel, Direct) can Global{Read,Write})
+    direct_better: Kernels::PlanNumber = try (ComposedPlans::of_expert(kernel, DirectBetter) can Global{Read,Write})
+    halves: Kernels::PlanNumber = try (ComposedPlans::of_expert(kernel, Halves) can Global{Read,Write})
+    Plans{whole: whole, whole_better: whole_better, direct: direct, direct_better: direct_better, halves: halves}
+
+def two_steps(kernel: mutable Kernel&, begins: ExpertNumber) -> Kernels::PlanNumber error[StepError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    places: i64[2] = [0, 1]
+    given: sview[1] = ["example.number"]
+    steps: Kernels::PlanStep[3] = [
+        Kernels::PlanStep{kind: Kernels::StepKind.Required(0), inputs: places[0:0], output: "example.number"},
+        Kernels::PlanStep{kind: Kernels::StepKind.Expert(begins), inputs: places[0:1], output: "example.middle"},
+        Kernels::PlanStep{kind: Kernels::StepKind.Expert(Ends), inputs: places[1:2], output: "example.double"}]
+    try (ComposedPlans::plan(kernel, given[:], steps[:]) can Global{Read,Write})
+
+# A store with an object for each route, which attestations are about. Its reference is the name of the route.
+def described() -> PackageStore error[PackageStoreError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    store: mutable PackageStore = PackageStores::empty()
+    names: sview[2] = ["example.whole", "example.side"]
+    for name in names |store|:
+        manifest: ObjectManifest =
+            signature: ManifestContract = ManifestContract{inputs: ["example.number"], output: "example.double", slots: []}
+            costs: ObjectCosts = ObjectCosts{cost: ObjectNumber.Real(1.0), calls: [], expected: null}
+            ObjectManifest{identity: name, version: "1", contract: ObjectContract{signature: signature, relevant: []}, costs: costs, effects: [], witness: null}
+        arguments: darray[CanonicalField] = []
+        _ = try PackageStores::put(&store, PackageObject.Expert(ExpertObject{manifest: manifest, entry: "example:expert", arguments: try CanonicalValues::object(arguments[:]), weights: null, size: 0, dependencies: [], accounts_inside: false}))
+    store
+
+def name_of(store: PackageStore&, route: RouteNumber) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+    PackageStores::reference(store, route.number.usize())
+
+# An issuer attests of a route in which cases it was right.
+def attest(store: mutable PackageStore&, issuer: sview, route: RouteNumber, cases: view[sview], right: view[bool]) -> void error[PackageStoreError, AttestationError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    outcomes: darray[RecordOutcome] = [RecordOutcome{record: case, right: right[place]} for place, case in cases.enumerate()]
+    _ = |store|
+        name: darray[u8] = name_of(store, route)
+        try PackageStores::put(store, PackageObject.Claim(Attestations::named(try Attestations::retained_evaluation(name[:].sview(), outcomes[:]), issuer)))
+
+const Trusted: sview[2] = ["example.first", "example.second"]
+const Cases: sview[Numbers] = ["a", "b", "c", "d", "e", "f"]
+
+def believed(first: usize = 0) -> TrustedIssuers can[Abort.Panic]:
+    TrustedIssuers.Named(Trusted[first:2])
+
+def table_of(kernel: Kernel&, store: PackageStore&, plans: Plans, world: World&, trusted: TrustedIssuers) -> PlanRouteTable error[PlanRouteError] can[Memory.Allocate, Abort.Panic]:
+    inputs: sview[1] = ["example.number"]
+    whole: darray[u8] = name_of(store, Whole)
+    side: darray[u8] = name_of(store, Side)
+    routes: PlanRoute[2] = [
+        PlanRoute{name: whole[:].sview(), inputs: inputs[:], output: "example.double", plan: plans.whole},
+        PlanRoute{name: side[:].sview(), inputs: inputs[:], output: "example.double", plan: plans.direct, answers: false}]
+    can ExpertContents with Versions(world):
+        return try PlanRoutes::table(kernel, store, trusted, routes[:])
+
+# How a change is judged.
+struct Asking:
+    limits: ReplayLimits = ReplayLimits{cases: 100}
+    allowed: Allowance = Allowance{calls: 10}
+    trusted: TrustedIssuers
+    together: bool = false
+
+def changed(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, world: World&, proposals: view[RouteProposal], asking: Asking) -> RouteChange error[PlanRouteError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        can ExpertContents with Versions(world):
+            if asking.together:
+                can MessageHost with OneMessage(world):
+                    can CaseHost with ManyMessages(world):
+                        can RouteMessages with MessageCases():
+                            can RouteTrials with TrialsOfMessages(kernel, asking.allowed, Kernels::Granted.Everything):
+                                return try PlanRoutes::changed(table, kernel, store, asking.trusted, proposals, asking.limits)
+            else:
+                can OwnExperts with OnBytes(world):
+                    can RouteExamples with ByteCases():
+                        can RouteTrials with TrialsOfBytes(kernel, asking.allowed, Kernels::Granted.Everything):
+                            return try PlanRoutes::changed(table, kernel, store, asking.trusted, proposals, asking.limits)
+
+def told(change: RouteChange&, accepted: bool, place: usize, retained: i64, present: i64) -> bool can[Abort.Panic]:
+    change.accepted == accepted and change.verdicts[place].retained.losses == retained and change.verdicts[place].present.losses == present
+
+# Why a change was not judged: 100 and more for a route, and 1000 and more for an expert.
+def reason_of(reason: PlanRouteError) -> i64:
+    match reason:
+        PlanRouteError.Untrusted(route): 100 + route
+        PlanRouteError.Unproven(route): 110 + route
+        PlanRouteError.Route(route): 120 + route
+        PlanRouteError.Types(route): 130 + route
+        PlanRouteError.Ambiguous(route): 140 + route
+        PlanRouteError.Valueless(route): 150 + route
+        PlanRouteError.Disagree(route): 160 + route
+        PlanRouteError.Interrupted(route): 190 + route
+        PlanRouteError.Inside(route): 170 + route
+        PlanRouteError.Limits: 180
+        PlanRouteError.Stopped(route, KernelError.Calls): 200 + route
+        PlanRouteError.Stopped(route, _): 210 + route
+        PlanRouteError.Changed(expert): 1000 + expert.number
+        PlanRouteError.Unlike(expert): 2000 + expert.number
+        PlanRouteError.Gate(_): 3000
+
+def refusal(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, world: World&, proposals: view[RouteProposal], asking: Asking) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (changed(table, kernel, store, world, proposals, asking) can Global{Read,Write}):
+        _: 0
+        error reason: reason_of(reason)
+
+# A store in which the first issuer attests that both routes were right in all cases but the last.
+def attested() -> PackageStore error[PackageStoreError, AttestationError, CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
+    store: mutable PackageStore = try described()
+    right: bool[Numbers] = [true, true, true, true, true, false]
+    _ = |store|
+        try attest(&store, Trusted[0], Whole, Cases[:], right[:])
+        try attest(&store, Trusted[0], Side, Cases[:], right[:])
+    store
+
+def finds_routes(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    store: PackageStore = try attested()
+    every: World = world()
+    table: PlanRouteTable = try table_of(kernel, &store, plans, &every, believed())
+    inputs: sview[2] = ["example.number", "example.double"]
+    if (get PlanRoutes::route(&table, inputs[0:1], "example.double") else return 1).number != Whole.number:
+        1
+    elif PlanRoutes::route(&table, inputs[1:2], "example.double") != null or PlanRoutes::route(&table, inputs[:], "example.double") != null or PlanRoutes::route(&table, inputs[0:0], "example.double") != null:
+        2
+    elif (get PlanRoutes::named(&table, name_of(&store, Side)[:].sview()) else return 3).number != Side.number or PlanRoutes::named(&table, "example.none") != null:
+        3
+    else:
+        refuses_tables(kernel, &store, plans, inputs[0:1])
+
+# Two routes that answer for one signature, two with one name, and one whose plan gives something else.
+def refuses_tables(kernel: Kernel&, store: PackageStore&, plans: Plans, inputs: view[sview]) -> i32 can[Memory.Allocate, Abort.Panic]:
+    first: PlanRoute = PlanRoute{name: "example.whole", inputs: inputs, output: "example.double", plan: plans.whole}
+    tried: (second: PlanRoute, expected: i64)[4] = [
+        (PlanRoute{name: "example.side", inputs: inputs, output: "example.double", plan: plans.direct}, 141),
+        (PlanRoute{name: "example.whole", inputs: inputs, output: "example.double", plan: plans.direct, answers: false}, 121),
+        (PlanRoute{name: "example.side", inputs: inputs, output: "example.double", plan: plans.halves}, 131),
+        (PlanRoute{name: "example.side", inputs: inputs, output: "example.double", plan: Kernels::PlanNumber{number: 1000}}, 131)]
+    every: World = world()
+    can ExpertContents with Versions(&every):
+        for second, expected in tried:
+            routes: PlanRoute[2] = [first, second]
+            found: i64 = catch PlanRoutes::table(kernel, store, believed(), routes[:]):
+                _: 0
+                error reason: reason_of(reason)
+            return 4 if found != expected
+    0
+
+# A plan that is wrong in one case more gives way and doesn't come back, and a change of two routes is made for both or for none.
+def changes_together(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        store: PackageStore = try attested()
+        worse: World = making(world(), DirectBetter, [Right, Right, Wrong, Right, Right, Right])
+        table: mutable PlanRouteTable = try table_of(kernel, &store, plans, &worse, believed())
+        both: RouteProposal[2] = [RouteProposal{route: Side, plan: plans.direct_better}, RouteProposal{route: Whole, plan: plans.whole_better}]
+        refused: RouteChange = try changed(&table, kernel, &store, &worse, both[:], Asking{trusted: believed()})
+        return 10 if not told(&refused, false, 0, 0, 0) or not told(&refused, false, 1, 1, 1) or refused.verdicts[1].route.number != Side.number
+        return 11 if PlanRoutes::plan(&table, Whole).number != plans.whole.number
+        # One case may be lost here.
+        allowed: RouteChange = try changed(&table, kernel, &store, &worse, both[:], Asking{trusted: believed(), limits: ReplayLimits{cases: 12, losses: 1}})
+        return 12 if not allowed.accepted or PlanRoutes::plan(&table, Whole).number != plans.whole_better.number or PlanRoutes::plan(&table, Side).number != plans.direct_better.number
+        back: RouteProposal[1] = [RouteProposal{route: Side, plan: plans.direct}]
+        returned: RouteChange = try changed(&table, kernel, &store, &worse, back[:], Asking{trusted: believed()})
+        return 13 if not told(&returned, true, 0, 0, 0) or returned.verdicts[0].present.wins != 1
+        same: RouteChange = try changed(&table, kernel, &store, &worse, back[:], Asking{trusted: believed(), limits: ReplayLimits{cases: 0}})
+        return 0 if same.accepted and same.verdicts.count == 0 else 14
+
+# The present plan has no answer in a case that was attested right, or fails there. A new plan that is wrong there loses the case all
+# the same, and one that is right is taken.
+def keeps_the_bar(kernel: Kernel&, plans: Plans, broken: u8) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        store: PackageStore = try attested()
+        both: World = making(making(world(), Direct, [Right, broken, Right, Right, Right, Right]), DirectBetter, [Right, Wrong, Right, Right, Right, Right])
+        table: mutable PlanRouteTable = try table_of(kernel, &store, plans, &both, believed())
+        proposal: RouteProposal[1] = [RouteProposal{route: Side, plan: plans.direct_better}]
+        for together in [false, true] |table|:
+            lost: RouteChange = try changed(&table, kernel, &store, &both, proposal[:], Asking{trusted: believed(), together: together})
+            return 20 if not told(&lost, false, 0, 1, 0)
+        cured: World = making(both, DirectBetter, [Right, Right, Right, Right, Right, Right])
+        taken: RouteChange = try changed(&table, kernel, &store, &cured, proposal[:], Asking{trusted: believed()})
+        return 0 if told(&taken, true, 0, 0, 0) and taken.verdicts[0].present.wins == 1 else 21
+
+# What can't be judged changes nothing: an allowance that runs out, too many cases, no case, an unknown route.
+def stops(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        store: PackageStore = try attested()
+        silent: World = making(world(), Begins, [Right, Right, Right, Right, Right, Silent])
+        table: mutable PlanRouteTable = try table_of(kernel, &store, plans, &silent, believed())
+        better: RouteProposal[2] = [RouteProposal{route: Whole, plan: plans.whole_better}, RouteProposal{route: Whole, plan: plans.whole}]
+        for together in [false, true] |table|:
+            return 30 if refusal(&table, kernel, &store, &silent, better[0:1], Asking{trusted: believed(), allowed: Allowance{calls: 1}, together: together}) != 200
+        return 31 if refusal(&table, kernel, &store, &silent, better[0:1], Asking{trusted: believed(), limits: ReplayLimits{cases: 5}}) != 180
+        return 32 if refusal(&table, kernel, &store, &silent, better[:], Asking{trusted: believed()}) != 120
+        other: RouteProposal[2] = [RouteProposal{route: Whole, plan: plans.halves}, RouteProposal{route: RouteNumber{number: 2}, plan: plans.whole}]
+        return 33 if refusal(&table, kernel, &store, &silent, other[0:1], Asking{trusted: believed()}) != 130 or refusal(&table, kernel, &store, &silent, other[1:2], Asking{trusted: believed()}) != 122
+        nothing: PackageStore = try described()
+        bare: mutable PlanRouteTable = try table_of(kernel, &nothing, plans, &silent, believed())
+        return 34 if refusal(&bare, kernel, &nothing, &silent, better[0:1], Asking{trusted: believed()}) != 110
+        return 0 if PlanRoutes::plan(&table, Whole).number == plans.whole.number else 35
+
+# The first issuer's name is believed no longer. The route goes on, and changes again once the second attests every case.
+def loses_trust(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        store: mutable PackageStore = try attested()
+        every: World = world()
+        table: mutable PlanRouteTable = try table_of(kernel, &store, plans, &every, believed())
+        proposal: RouteProposal[1] = [RouteProposal{route: Whole, plan: plans.whole_better}]
+        right: bool[Numbers] = [true, true, true, true, true, false]
+        _ = |store|
+            try attest(&store, Trusted[1], Whole, Cases[0:5], right[0:5])
+        return 40 if refusal(&table, kernel, &store, &every, proposal[:], Asking{trusted: believed(1)}) != 100 or PlanRoutes::plan(&table, Whole).number != plans.whole.number
+        _ = |store|
+            try attest(&store, Trusted[1], Whole, Cases[5:6], right[5:6])
+        again: RouteChange = try changed(&table, kernel, &store, &every, proposal[:], Asking{trusted: believed(1)})
+        return 41 if not told(&again, true, 0, 0, 0) or again.verdicts[0].cases.count != 6
+        # Two issuers who are believed disagree.
+        opposite: bool[1] = [true]
+        _ = |store|
+            try attest(&store, Trusted[1], Side, Cases[5:6], opposite[:])
+        side: RouteProposal[1] = [RouteProposal{route: Side, plan: plans.direct_better}]
+        return 0 if refusal(&table, kernel, &store, &every, side[:], Asking{trusted: believed()}) == 161 else 42
+
+# An expert of the present plan isn't what it was, or nobody can tell what a new one is.
+def notices_other_experts(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        store: PackageStore = try attested()
+        every: mutable World = world()
+        table: mutable PlanRouteTable = try table_of(kernel, &store, plans, &every, believed())
+        proposal: RouteProposal[1] = [RouteProposal{route: Whole, plan: plans.whole_better}]
+        every.versions[Ends.number] <- 2
+        return 50 if refusal(&table, kernel, &store, &every, proposal[:], Asking{trusted: believed()}) != 1000 + Ends.number
+        every.versions[Ends.number] <- 1
+        every.versions[BeginsBetter.number] <- 0
+        return 51 if refusal(&table, kernel, &store, &every, proposal[:], Asking{trusted: believed()}) != 1000 + BeginsBetter.number
+        every.versions[BeginsBetter.number] <- 7
+        return 52 if not (try changed(&table, kernel, &store, &every, proposal[:], Asking{trusted: believed()})).accepted
+        # From now on it is what it was at the change.
+        every.versions[BeginsBetter.number] <- 8
+        back: RouteProposal[1] = [RouteProposal{route: Whole, plan: plans.whole}]
+        return 0 if refusal(&table, kernel, &store, &every, back[:], Asking{trusted: believed()}) == 1000 + BeginsBetter.number else 53
+
+def changed_while(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, world: World&, proposals: view[RouteProposal], most: i64) -> RouteChange error[PlanRouteError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    asked: mutable i64 = 0
+    can Global{Read,Write}:
+        can ExpertContents with VersionsUntil(world, &asked, most):
+            can OwnExperts with OnBytes(world):
+                can RouteExamples with ByteCases():
+                    can RouteTrials with TrialsOfBytes(kernel, Allowance{calls: 10}, Kernels::Granted.Everything):
+                        return try PlanRoutes::changed(table, kernel, store, believed(), proposals, ReplayLimits{cases: 100})
+
+# The three experts of the plans are asked for before anything is judged. One that is another by the end was not what was judged.
+def notices_experts_that_change_meanwhile(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        store: PackageStore = try attested()
+        every: World = world()
+        table: mutable PlanRouteTable = try table_of(kernel, &store, plans, &every, believed())
+        proposal: RouteProposal[1] = [RouteProposal{route: Whole, plan: plans.whole_better}]
+        reason: i64 =
+            catch changed_while(&table, kernel, &store, &every, proposal[:], 3):
+                _: 0
+                error reason: reason_of(reason)
+        return 54 if reason != 1000 + BeginsBetter.number or PlanRoutes::plan(&table, Whole).number != plans.whole.number
+        return 55 if not (try changed_while(&table, kernel, &store, &every, proposal[:], 4)).accepted
+        # Nothing rests any longer on what no plan asks, so it may be another when it comes back.
+        back: RouteProposal[1] = [RouteProposal{route: Whole, plan: plans.whole}]
+        later: mutable World = world()
+        later.versions[Begins.number] <- 9
+        return 56 if not (try changed(&table, kernel, &store, &later, back[:], Asking{trusted: believed()})).accepted
+        asking: darray[RouteNumber] = PlanRoutes::asking(&table, Begins)
+        0 if asking.count == 1 and asking[0].number == Whole.number and PlanRoutes::asking(&table, BeginsBetter).count == 0 else 57
+
+def exchange_refusal(table: PlanRouteTable&, kernel: mutable Kernel&, change: ExpertChange) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    changes: ExpertChange[1] = [change]
+    catch (PlanRoutes::exchanges(table, kernel, changes[:]) can Global{Read,Write}):
+        _: 0
+        error reason: reason_of(reason)
+
+# Another expert in the place of one, in every route that asks it.
+def exchanges_experts(kernel: mutable Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        store: PackageStore = try attested()
+        worse: World = making(world(), BeginsBetter, [Right, Right, Right, Wrong, Right, Right])
+        table: mutable PlanRouteTable = try table_of(kernel, &store, plans, &worse, believed())
+        changes: ExpertChange[1] = [ExpertChange{earlier: Begins, later: BeginsBetter}]
+        proposals: darray[RouteProposal] = try PlanRoutes::exchanges(&table, kernel, changes[:])
+        return 60 if proposals.count != 1 or proposals[0].route.number != Whole.number or proposals[0].plan.number == plans.whole.number
+        lost: RouteChange = try changed(&table, kernel, &store, &worse, proposals[:], Asking{trusted: believed()})
+        return 61 if not told(&lost, false, 0, 1, 1)
+        every: World = world()
+        return 62 if not (try changed(&table, kernel, &store, &every, proposals[:], Asking{trusted: believed()})).accepted
+        return 63 if exchange_refusal(&table, kernel, ExpertChange{earlier: Ends, later: Direct}) != 2000 + Ends.number
+        return 0 if (try PlanRoutes::exchanges(&table, kernel, changes[:])).count == 0 else 64
+
+# An expert that works inside another isn't exchanged silently.
+def says_what_is_inside(kernel: mutable Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError, KernelError, StepError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        exported: ExpertNumber = try Kernels::install_plan(kernel, plans.whole, Kernels::PlanExpert{identity: "example.exported", version: "1", inputs: ["example.number"], output: "example.double", allowed: Allowance{calls: 5}})
+        around: Plans =
+            whole: Kernels::PlanNumber = try ComposedPlans::of_expert(kernel, exported)
+            Plans{whole: whole, whole_better: plans.whole_better, direct: plans.direct, direct_better: plans.direct_better, halves: plans.halves}
+        store: PackageStore = try attested()
+        every: World = world()
+        table: PlanRouteTable = try table_of(kernel, &store, around, &every, believed())
+        return 0 if exchange_refusal(&table, kernel, ExpertChange{earlier: Begins, later: BeginsBetter}) == 170 else 70
+
+def sampled(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, world: World&, proposals: view[RouteProposal], gate: mutable SampledGate&, calls: i64) -> SampledChange error[PlanRouteError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        can ExpertContents with Versions(world):
+            can OwnExperts with OnBytes(world):
+                can RouteExamples with ByteCases():
+                    can RouteTrials with TrialsOfBytes(kernel, Allowance{calls: calls}, Kernels::Granted.Everything):
+                        return try PlanRoutes::sampled(table, kernel, store, believed(), proposals, gate)
+
+def sampled_refusal(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, world: World&, proposals: view[RouteProposal], gate: mutable SampledGate&, calls: i64) -> i64 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (sampled(table, kernel, store, world, proposals, gate, calls) can Global{Read,Write}):
+        _: 0
+        error reason: reason_of(reason)
+
+# Changes on cases that a gate draws, each of them once.
+def samples(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError, SampledGateError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        store: PackageStore = try attested()
+        every: World = world()
+        broken: World = making(world(), DirectBetter, [Wrong, Silent, Fails, Wrong, Wrong, Wrong])
+        gate: mutable SampledGate = try SampledGates::opened(SampledTerms{tolerance: 0.5, risk: 0.9, most: 100}, 7)
+        table: mutable PlanRouteTable = try table_of(kernel, &store, plans, &broken, believed())
+        proposal: RouteProposal[1] = [RouteProposal{route: Side, plan: plans.direct_better}]
+        lost: SampledChange = try sampled(&table, kernel, &store, &broken, proposal[:], &gate, 10)
+        return 80 if lost.accepted or lost.cases == 0 or lost.losses[0].route.number != Side.number or lost.losses[0].losses != lost.cases or PlanRoutes::plan(&table, Side).number != plans.direct.number
+        # A case that was attested right is lost as well where the present plan is wrong itself.
+        spoiled: World = making(broken, Direct, [Wrong, Wrong, Wrong, Wrong, Wrong, Wrong])
+        again: mutable SampledGate = try SampledGates::opened(SampledTerms{tolerance: 0.5, risk: 0.9, most: 100}, 7)
+        return 88 if (try sampled(&table, kernel, &store, &spoiled, proposal[:], &again, 10)).losses[0].losses == 0
+        name: darray[u8] = name_of(&store, Side)
+        return 81 if SampledGates::remaining(&gate, name[:].sview()) != Numbers.i64() - lost.cases
+        taken: SampledChange = try sampled(&table, kernel, &store, &every, proposal[:], &gate, 10)
+        return 82 if not taken.accepted or PlanRoutes::plan(&table, Side).number != plans.direct_better.number or (get taken.decision else return 83) <= (get lost.decision else return 83)
+        return try sampled_stops(kernel, plans, &store, &every)
+
+def sampled_stops(kernel: Kernel&, plans: Plans, store: PackageStore&, every: World&) -> i32 error[PlanRouteError, SampledGateError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        table: mutable PlanRouteTable = try table_of(kernel, store, plans, every, believed())
+        proposal: RouteProposal[1] = [RouteProposal{route: Whole, plan: plans.whole_better}]
+        gate: mutable SampledGate = try SampledGates::opened(SampledTerms{tolerance: 0.5, risk: 0.9, most: 100}, 7)
+        return 84 if sampled_refusal(&table, kernel, store, every, proposal[:], &gate, 1) != 200
+        few: SampledChange = |table, gate|
+            gate <- try SampledGates::opened(SampledTerms{tolerance: 0.01, risk: 0.01, most: 100}, 7)
+            try sampled(&table, kernel, store, every, proposal[:], &gate, 10)
+        return 85 if few.accepted or few.short.count != 1 or few.short[0].number != Whole.number
+        name: darray[u8] = name_of(store, Whole)
+        strange: sview[1] = ["g"]
+        right: bool[1] = [true]
+        unknown: RouteEvaluation[1] = [RouteEvaluation{route: name[:].sview(), cases: strange[:], right: right[:]}]
+        _ = |gate|
+            try SampledGates::add(&gate, unknown[:])
+        return 86 if sampled_refusal(&table, kernel, store, every, proposal[:], &gate, 10) != 100
+        return 0 if PlanRoutes::plan(&table, Whole).number == plans.whole.number else 87
+
+# What a change came to, as numbers.
+def in_numbers(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageStore&, world: World&, proposals: view[RouteProposal], asking: Asking) -> darray[i64] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (changed(table, kernel, store, world, proposals, asking) can Global{Read,Write}):
+        change:
+            for verdict in change.verdicts |numbers: darray[i64] = [1 if change.accepted else 0]| -> numbers:
+                numbers.extend([verdict.route.number, verdict.cases.count.i64(), verdict.retained.losses, verdict.retained.wins, verdict.present.losses, verdict.present.wins][:])
+        error reason: [0 - reason_of(reason)]
+
+# Whether a plan is right about a number, by the world alone.
+def is_right(world: World&, plans: Plans, plan: Kernels::PlanNumber, number: i64) -> bool can[Abort.Panic]:
+    return outcome(world, Direct, number).made == Right if plan.number == plans.direct.number
+    return outcome(world, DirectBetter, number).made == Right if plan.number == plans.direct_better.number
+    begins: ExpertNumber = Begins if plan.number == plans.whole.number else BeginsBetter
+    outcome(world, begins, number).made == Right and outcome(world, Ends, number + 100).made == Right
+
+# What the change of a route ought to come to where every run may end: the losses against the attested cases, and against its plan.
+def by_hand(world: World&, plans: Plans, later: Kernels::PlanNumber, present: Kernels::PlanNumber, once: view[bool]) -> (retained: i64, present: i64) can[Memory.Allocate, Abort.Panic]:
+    wrong: darray[i64] = [number for number in 0..<Numbers.i64() if not is_right(world, plans, later, number)]
+    ((sum + (1 if once[number] else 0) for number in wrong with sum: i64 = 0), (sum + (1 if is_right(world, plans, present, number) else 0) for number in wrong with sum: i64 = 0))
+
+def next(random: i64) -> i64:
+    random * 48271 % 2147483647
+
+# Numbers below `most`, by a seed.
+def drawn(seed: i64, count: usize, most: i64) -> darray[i64] can[Memory.Allocate]:
+    for _ in 0..<count |numbers: darray[i64] = [], random: i64 = next(next(seed))| -> numbers:
+        numbers.push(random / 7 % most)
+        random <- next(random)
+
+# In a random world, case by case on bytes, together on messages, and by hand.
+def agrees(kernel: Kernel&, plans: Plans, seed: i64) -> bool error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        random: World = World{makes: [(kind if kind < 4 else 0).u8() for kind in drawn(seed, Numbers * Experts, 9)], versions: [1 for _ in 0..<Experts]}
+        once: darray[bool] = [flag > 0 for flag in drawn(seed + 1, Numbers, 3)]
+        store: mutable PackageStore = try described()
+        _ = |store|
+            try attest(&store, Trusted[0], Whole, Cases[:], once[:])
+            try attest(&store, Trusted[0], Side, Cases[:], once[:])
+        settings: darray[i64] = drawn(seed + 2, 4, 4)
+        asking: Asking = Asking{trusted: believed(), limits: ReplayLimits{cases: 100, losses: settings[0]}, allowed: Allowance{calls: 1 if settings[1] == 0 else 2}}
+        sides: RouteProposal[2] = [RouteProposal{route: Whole, plan: plans.whole_better if settings[2] > 0 else plans.direct}, RouteProposal{route: Side, plan: plans.direct_better if settings[3] > 0 else plans.whole}]
+        first: mutable PlanRouteTable = try table_of(kernel, &store, plans, &random, believed())
+        second: mutable PlanRouteTable = try table_of(kernel, &store, plans, &random, believed())
+        alone: darray[i64] = in_numbers(&first, kernel, &store, &random, sides[:], asking)
+        together: darray[i64] = in_numbers(&second, kernel, &store, &random, sides[:], Asking{trusted: asking.trusted, limits: asking.limits, allowed: asking.allowed, together: true})
+        same: bool = alone.count == together.count and (all place, number in alone.enumerate() where together[place] == number) and PlanRoutes::plan(&first, Whole).number == PlanRoutes::plan(&second, Whole).number
+        return same if alone[0] < 0
+        whole, side = (by_hand(&random, plans, sides[0].plan, plans.whole, once[:]), by_hand(&random, plans, sides[1].plan, plans.direct, once[:]))
+        accepted: bool = max(max(whole.retained, whole.present), max(side.retained, side.present)) <= asking.limits.losses
+        return same and alone[0] == (1 if accepted else 0) and alone[3] == whole.retained and alone[5] == whole.present and alone[9] == side.retained and alone[11] == side.present and (PlanRoutes::plan(&first, Side).number == sides[1].plan.number) == accepted
+
+def all_agree(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    for seed in 1..<400:
+        return 90 if not (try (agrees(kernel, plans, seed) can Global{Read,Write}))
+    0
+
+def all_right() -> i32 error[PlanRouteError, PackageStoreError, AttestationError, CanonicalValueError, KernelError, StepError, SampledGateError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        plans: Plans = try installed(&kernel)
+        codes: i32[10] = [
+            try finds_routes(&kernel, plans), try changes_together(&kernel, plans), try keeps_the_bar(&kernel, plans, Silent), try keeps_the_bar(&kernel, plans, Fails), try stops(&kernel, plans),
+            try loses_trust(&kernel, plans), try notices_other_experts(&kernel, plans), try notices_experts_that_change_meanwhile(&kernel, plans), try samples(&kernel, plans), try all_agree(&kernel, plans)]
+        for code in codes:
+            return code if code != 0
+        exchanged: i32 = try exchanges_experts(&kernel, plans)
+        return exchanged if exchanged != 0
+        return try says_what_is_inside(&kernel, plans)
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (all_right() can Global{Read,Write}):
+        code: code
+        error _: 99

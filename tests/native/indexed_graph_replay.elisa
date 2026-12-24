@@ -22,6 +22,8 @@ def exercise_replay(path: cstr, channel: sview, references: view[sview]) -> i32 
         witness: witness[:], invocations: 1, paths: paths[:], columns: columns[:]
     }
     baseline: u8[4] = [1, 1, 0, 1]
+    # What the incumbent has right, and then the proposal.
+    outcomes: u8[8] = [1, 0, 0, 1, 0, 1, 1, 0]
     scratch: mutable u8[1] = []
     source = IndexedGraphCases{path: path, channel: channel, references: references,
                                inputs: PayloadWindow{first: 0, stop: 1, start: 0},
@@ -35,8 +37,7 @@ def exercise_replay(path: cstr, channel: sview, references: view[sview]) -> i32 
         return 2 if:
             verdict.accepted != (max_losses == 2) or verdict.retained_losses != 2 or verdict.retained_wins != 1
             verdict.current_losses != 2 or verdict.current_wins != 2
-            result.outcomes.count != 4
-            result.outcomes[0] != 0 or result.outcomes[1] != 1 or result.outcomes[2] != 1 or result.outcomes[3] != 0
+            result.outcomes.count != 8 or (any place, right in result.outcomes.enumerate() where right != outcomes[place])
             result.program.count != (6 if verdict.accepted else 0)
     # Rebuild the proposal in the same way even when a later case is missing.
     missing: sview[2] = [references[0], "missing"]
