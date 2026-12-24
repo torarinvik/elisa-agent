@@ -18,6 +18,8 @@ A store has names for the effects of reading and of writing it, which the progra
 only if it declares the first and the run grants it, also where the run grants everything. A store without names is open to the
 program alone. What is refused raises `Denied` with the store, the effect and the expert.
 
+Asking costs a few dozen instructions for each access and no allocation, also where everything is allowed.
+
 This covers what goes through these stores. What a program keeps of its own work, such as an `AttemptHistory` or its packages, has no
 effect: experts are not given it. An expert that opens a file by the standard library, or that says `Unrestricted`, isn't
 stopped by it. The compiler still shows the first: no function reads or writes a file whose `can` has no `Blocking.IO`. Code in
