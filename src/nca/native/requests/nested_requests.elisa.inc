@@ -151,7 +151,7 @@ module NestedRequests:
         # Recursive frames carry no replay descriptor.
         struct Response:
             reply: RequestReply
-            ledger: Ledger
+            ledger: mutable Ledger
 
         def same_library(left: RequestLibrary, right: RequestLibrary) -> bool:
             left.begin.address == right.begin.address and left.actions.resume.address == right.actions.resume.address and left.actions.cancel.address == right.actions.cancel.address
@@ -211,7 +211,7 @@ module NestedRequests:
                         if not declared(askers[chosen], heard.request, heard.ports.count):
                             ForeignRequests::dropped(heard)
                             return Response{reply: ForeignRequests::refused(), ledger: Ledger{spent: spent, exchanges: exchanges}}
-                        answer: Response = replied(askers, limits, chosen, heard, counts, depth + 1, Ledger{spent: spent, exchanges: exchanges})
+                        answer: mutable Response = replied(askers, limits, chosen, heard, counts, depth + 1, Ledger{spent: spent, exchanges: exchanges})
                         spent <- answer.ledger.spent
                         exchanges <- answer.ledger.exchanges
                         exchanges <- exchanges.push(Exchange{depth: depth, asker: chosen, request: heard.request, ports: heard.ports, reply: answer.reply})

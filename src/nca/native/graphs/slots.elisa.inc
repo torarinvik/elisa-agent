@@ -314,7 +314,7 @@ extend Native:
         # without a plan: its rows answer nothing. Every program and its observations are
         # checked before any expert runs; a failure stops the batch.
         def run_slotted_programs(programs: view[i64], program_ends: view[i64], paths: view[u8], columns: view[i64], limits: view[i64], confidence: f64, payload: view[u8], payload_ends: view[i64], ends: view[i64], observation_ends: view[i64], row_ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            checked, state =
+            rebind checked: darray[darray[Body]], state: mutable SlotState =
                 count: i64 = program_ends.len.i64()
                 raise EpisodeError.InvalidContract if limits.len != 3 or limits[0] < 0 or limits[1] <= 0 or limits[2] <= 0 or payload_ends.len.i64() != count or observation_ends.len.i64() != count or row_ends.len.i64() != count or counters.len.i64() != 3 * count
                 raise EpisodeError.InvalidObservation if lengths.len != choices.len or lengths.len > output.len / limits[1].usize() or (row_ends[count - 1] if count > 0 else 0) != lengths.len.i64()

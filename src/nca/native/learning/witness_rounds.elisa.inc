@@ -60,7 +60,7 @@ extend Native:
 
         # The hint values of each type in `kinds`, charged one unit for each candidate on each
         # example the first time a goal's scope needs them; none past the work limit.
-        def charged_hints(context: SearchContext&, entering: Solved, goal: Goal&, kinds: darray[i64]&) -> Charged can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def charged_hints(context: SearchContext&, entering: mutable Solved, goal: Goal&, kinds: darray[i64]&) -> Charged can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for kind in kinds |solved: mutable Solved = entering, candidates: mutable darray[darray[darray[darray[u8]]]] = [], complete: mutable bool = true| -> Charged{solved: solved, candidates: candidates, complete: complete}:
                 fresh, columns =
                     cached: i64 = (found if found >= 0 or entry.kind != kind or not same_scope(entry, goal) else index.i64() for index, entry in solved.state.shared.hints.enumerate() with found: i64 = -1)

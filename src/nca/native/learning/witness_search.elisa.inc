@@ -103,7 +103,7 @@ extend Native:
 
         # A goal's route with `fuel` levels left, threading `entering`'s state; never stopped, as a
         # failed goal does not abandon its parent.
-        def solve(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def solve(context: SearchContext&, entering: mutable Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             result: mutable Solved =
                 started: mutable Solved = spent(Solved{state: entering.state, route: [], stopped: false})
                 return Solved{state: started.state, route: [], stopped: false} if fuel <= 0 or started.stopped
@@ -140,12 +140,12 @@ extend Native:
             solved.state.shared.work <- solved.state.shared.work + (0 if solved.stopped else 1)
             solved
 
-        def searched(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def searched(context: SearchContext&, entering: mutable Solved, goal: Goal, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             if given_input(goal) is given:
                 return Solved{state: entering.state, route: [-1 - given], stopped: false}
             decomposed: mutable Solved =
-                applied: Solved =
-                    constant: Solved = phase(context, entering, goal, fuel, RulePhase.Constant)
+                applied: mutable Solved =
+                    constant: mutable Solved = phase(context, entering, goal, fuel, RulePhase.Constant)
                     return constant if constant.route.count > 0 or constant.stopped
                     phase(context, constant, goal, fuel, RulePhase.Applied)
                 return applied if applied.route.count > 0 or applied.stopped
@@ -179,7 +179,7 @@ extend Native:
 
         # Every rule of `kind` producing the goal's type, in order, until one gives a route or the
         # expansions run out.
-        def phase(context: SearchContext&, entering: Solved, goal: Goal, fuel: i64, kind: RulePhase) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def phase(context: SearchContext&, entering: mutable Solved, goal: Goal, fuel: i64, kind: RulePhase) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for index, rule in context.rules.enumerate() |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}| -> solved:
                 continue if rule.phase != kind or rule.output != goal.output
                 solved <- spent(solved)
@@ -187,7 +187,7 @@ extend Native:
                 solved <- tried(context, solved, index.i64(), rule, goal, fuel)
                 break if solved.route.count > 0 or solved.stopped
 
-        def tried(context: SearchContext&, solved: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def tried(context: SearchContext&, solved: mutable Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Solved{state: solved.state, route: (rule.head.clone() if reproduces(context, rule, unargued(goal), goal) else []), stopped: false} if rule.phase == RulePhase.Constant
             return applications(context, solved, index, rule, goal) if rule.phase == RulePhase.Applied
             split(context, spent(solved), index, rule, goal, fuel)
@@ -200,7 +200,7 @@ extend Native:
 
         # The rule applied to scope inputs of its input types, every choice in the order Python's
         # `product` gives them (the last input fastest), each choice an expansion.
-        def applications(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def applications(context: SearchContext&, entering: mutable Solved, index: i64, rule: SearchRule&, goal: Goal&) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             candidates: darray[darray[i64]] = [[position.i64() for position in 0..<goal.scope.count if goal.scope[position] == wanted] for wanted in rule.inputs]
             choices: i64 = (total * options.count.i64() for options in candidates with total: i64 = 1)
             for choice in 0..<choices |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}| -> solved:
@@ -224,15 +224,15 @@ extend Native:
 
         # A rule's example decompositions, each an expansion, its goals solved with one less fuel.
         # With hints, each hint is tried after the decomposition without one.
-        def split(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def split(context: SearchContext&, entering: mutable Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return entering if entering.stopped
-            unhinted: Solved = decomposed(context, entering, index, rule, goal, fuel, [], false)
+            unhinted: mutable Solved = decomposed(context, entering, index, rule, goal, fuel, [], false)
             return unhinted if unhinted.route.count > 0 or unhinted.stopped or not context.hinted
             hinted(context, unhinted, index, rule, goal, fuel)
 
         # The decompositions for one hint, or none: an expert with a slot needs a hint, and an
         # expert without slots decomposes the answers alone, whatever the hint.
-        def decomposed(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64, hint: darray[darray[darray[u8]]], has_hint: bool) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def decomposed(context: SearchContext&, entering: mutable Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64, hint: darray[darray[darray[u8]]], has_hint: bool) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return (slot_split(context, entering, rule, goal, fuel, hint) if has_hint else entering) if rule.slots.count > 0
             witness: WitnessSource = get context.experts[rule.expert].witness else return entering
             while true |solved: mutable Solved = entering, proposal: mutable WitnessProposal = WitnessProposal{status: 0, goals: [], cursor: [0 for _ in 0..<(goal.answers.count + 2)]}| -> solved:
@@ -247,7 +247,7 @@ extend Native:
                     WitnessSource.Resumable(_):
                         break if solved.route.count > 0
 
-        def children_solved(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, answers: darray[darray[darray[u8]]]&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def children_solved(context: SearchContext&, entering: mutable Solved, index: i64, rule: SearchRule&, goal: Goal&, answers: darray[darray[darray[u8]]]&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             for input in 0..<rule.inputs.count |solved: mutable Solved = Solved{state: entering.state, route: [], stopped: false}, routes: mutable darray[i64] = rule.head.clone(), complete: mutable bool = true| -> Solved{state: solved.state, route: (routes if complete and reproduces(context, rule, by_example(answers, goal), goal) else []), stopped: false}:
                 solved <- solve(context, solved, Goal{scope: goal.scope, inputs: goal.inputs, output: rule.inputs[input], answers: answers[input]}, fuel - 1)
                 complete <- solved.route.count > 0

@@ -96,7 +96,7 @@ extend Native:
 
         # Every hint of the rule's inputs after the one without, each an expansion, in the order
         # Python's `product` gives them (the last input fastest), until one gives a route.
-        def hinted(context: SearchContext&, entering: Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def hinted(context: SearchContext&, entering: mutable Solved, index: i64, rule: SearchRule&, goal: Goal&, fuel: i64) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             charged: Charged = charged_hints(context, entering, goal, rule.inputs)
             candidates: darray[darray[darray[darray[u8]]]] = charged.candidates
             choices: i64 = (product * options.count.i64() for options in candidates with product: i64 = 1) if charged.complete else 0
@@ -121,7 +121,7 @@ extend Native:
 
         # The decomposition a slot expert's witness gives for the hint, an expansion, with the
         # hint's values as its input goals and the slot's examples as its slot goal.
-        def slot_split(context: SearchContext&, entering: Solved, rule: SearchRule&, goal: Goal&, fuel: i64, hint: darray[darray[darray[u8]]]&) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def slot_split(context: SearchContext&, entering: mutable Solved, rule: SearchRule&, goal: Goal&, fuel: i64, hint: darray[darray[darray[u8]]]&) -> Solved can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             asked, offered = offered_examples(context, entering, rule, goal, hint)
             slot: Goal =
                 examples: darray[darray[darray[u8]]] = get offered else return asked
@@ -138,7 +138,7 @@ extend Native:
 
         # The slot examples the expert's query witness gives (queried_witness.elisa.inc), or else
         # its slot witness, with the state after any questions asked.
-        def offered_examples(context: SearchContext&, entering: Solved, rule: SearchRule&, goal: Goal&, hint: darray[darray[darray[u8]]]&) -> (solved: Solved, examples: darray[darray[darray[u8]]]?) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def offered_examples(context: SearchContext&, entering: mutable Solved, rule: SearchRule&, goal: Goal&, hint: darray[darray[darray[u8]]]&) -> (solved: Solved, examples: darray[darray[darray[u8]]]?) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             width: usize = rule.slots[0].inputs.count + 1
             if context.experts[rule.expert].query_witness is queries:
                 return queried_examples(context, entering, queries, rule, goal, hint, width)

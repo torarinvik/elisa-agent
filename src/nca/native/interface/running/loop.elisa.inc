@@ -154,7 +154,7 @@ module LoopInterface:
             catch LoopCells::woken(numbers, bytes):
                 woken:
                     return Shape if route >= woken.streams.count.u64()
-                    loop: mutable LiveLoop = woken
+                    loop: mutable LiveLoop = move woken
                     LibraryTurns::begun() can Global{Read,Write}
                     came: Reviewed = |loop|
                         if proposal is parameters:
@@ -243,7 +243,7 @@ module LoopInterface:
             return Small if outgrown(numbers, bytes)
             catch LoopCells::woken(numbers, bytes):
                 loop:
-                    rested: mutable LiveLoop = loop
+                    rested: mutable LiveLoop = move loop
                     rested <- Live::reset(rested)
                     catch LoopCells::kept(&rested, numbers, bytes):
                         _: Success

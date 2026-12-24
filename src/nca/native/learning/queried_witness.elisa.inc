@@ -66,7 +66,7 @@ extend Native:
 
         # The slot examples a query witness gives for the goal and hint, each `width` parts,
         # where it gives a decomposition of that shape. The state then holds the answers given.
-        def queried_examples(context: SearchContext&, entering: Solved, witness: RequestLibrary, rule: SearchRule&, goal: Goal&, hint: darray[darray[darray[u8]]]&, width: usize) -> (solved: Solved, examples: darray[darray[darray[u8]]]?) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def queried_examples(context: SearchContext&, entering: mutable Solved, witness: RequestLibrary, rule: SearchRule&, goal: Goal&, hint: darray[darray[darray[u8]]]&, width: usize) -> (solved: Solved, examples: darray[darray[darray[u8]]]?) can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             solved: mutable Solved = entering
             reply: RequestReply = |solved|
                 ports: darray[darray[u8]] = query_ports(goal, hint, rule)
@@ -91,7 +91,7 @@ extend Native:
         # The scope's size, the scope positions of the type of the rule's first input, then each
         # example's answer, scope inputs and hint, as the witness reads them.
         def query_ports(goal: Goal&, hint: darray[darray[darray[u8]]]&, rule: SearchRule&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
-            head: darray[darray[u8]] =
+            head: mutable darray[darray[u8]] =
                 scope_size: darray[i64] = [goal.scope.count.i64()]
                 positions: darray[i64] = [position.i64() for position in 0..<goal.scope.count if goal.scope[position] == rule.inputs[0]]
                 [word_bytes(scope_size), word_bytes(positions)]
