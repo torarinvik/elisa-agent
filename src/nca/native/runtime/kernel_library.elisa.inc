@@ -375,6 +375,10 @@ module KernelLibrary:
             entry: KernelExpert = state.experts[expert.number]
             try Manifests::read(state.manifests[entry.first:entry.stop]) else panic("a description was read before it was installed")
 
+        def is_refinement(state: KernelState&, expert: ExpertNumber) -> bool can[Abort.Panic]:
+            requires expert.number >= 0 and expert.number < state.experts.count.i64()
+            state.experts[expert.number].kind is ExpertKind.Refinement
+
         def of_reference(state: KernelState&, scope: i64, reference: sview) -> ExpertNumber? can[Abort.Panic]:
             rule: i64 = Resolving::of(&state.scopes[scope].names, reference[:]).number
             state.scopes[scope].members[rule] if rule >= 0 else null

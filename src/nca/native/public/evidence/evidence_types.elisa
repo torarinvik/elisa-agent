@@ -8,6 +8,13 @@ error EvidenceError:
     # A level, a rate or a risk is not a probability, or a level is one that nothing can be tested at.
     Setting
 
+# What of a value matters for the answer of a plan.
+enum AnswerDemand:
+    Everything
+    Nothing
+    # A part that the program has under this number.
+    Part(number: i64)
+
 # Reported risks compared with the failures that followed.
 struct RiskAudit:
     failures: u64
