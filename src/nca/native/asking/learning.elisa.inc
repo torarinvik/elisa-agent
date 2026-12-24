@@ -73,8 +73,10 @@ module SurenessBooks:
 
         # The power that chances are read through.
         def reading(book: SurenessBook&) -> f64 error[AskingError] can[Abort.Panic]:
-            found: f64 = try power(book)
-            1.0 if book.shrink == 0.0 else found if book.shrink == 1.0 else pow(found, book.shrink)
+            shrunk(book, try power(book))
+
+        def shrunk(book: SurenessBook&, power: f64) -> f64:
+            1.0 if book.shrink == 0.0 else power if book.shrink == 1.0 else pow(power, book.shrink)
 
 module Promises:
     public:
@@ -100,6 +102,18 @@ module Promises:
         # By how much promises stood too high in the mean.
         def mean_over(book: PromiseBook&) -> f64:
             book.over / book.inquiries.f64() if book.inquiries > 0 else 0.0
+
+# How often an inquiry stood where it stands, and made the asking in question there.
+effect AskingCounts:
+    def visits() -> f64 error[AskingError]
+    def times() -> f64 error[AskingError]
+
+handler static BookCounts(book: AskingBook&, place: i64, chance: f64, asking: i64) for AskingCounts:
+    def visits() -> f64 error[AskingError]:
+        try AskingBooks::visits(book, place, chance)
+
+    def times() -> f64 error[AskingError]:
+        try AskingBooks::times(book, place, asking, chance)
 
 module AskingLearnings:
     private:
@@ -186,18 +200,14 @@ module AskingLearnings:
 
         # Whether an asking is still to be tried where an inquiry stands.
         def untried(learning: AskingLearning&, book: AskingBook&, place: i64, chance: f64, asking: i64) -> bool error[AskingError] can[Abort.Panic]:
+            can AskingCounts with BookCounts(book, place, chance, asking):
+                return try untried_by(learning, asking)
+
+        # The same by the counts of whoever handles `AskingCounts`.
+        def untried_by(learning: AskingLearning&, asking: i64) -> bool error[AskingError] can[AskingCounts, Abort.Panic]:
             tries: i64 =
                 own: i64 = use_of(learning, asking).tries
                 return false if own <= 0
-                visited: i64 = root((try AskingBooks::visits(book, place, chance)).i64()) if learning.told >= 0.0 else 0
+                visited: i64 = root((try AskingCounts.visits()).i64()) if learning.told >= 0.0 else 0
                 visited if visited > own else own
-            (try AskingBooks::times(book, place, asking, chance)) < tries.f64()
-
-        # The open asking to be tried that was made least there, the first of equals, or -1.
-        def tried_next(learning: AskingLearning&, book: AskingBook&, place: i64, chance: f64, open: view[i64]) -> i64 error[AskingError] can[Abort.Panic]:
-            best, _ =
-                for at, asking in open.enumerate() |best: i64 = -1, fewest: f64 = 0.0| -> (best, fewest):
-                    if try untried(learning, book, place, chance, asking):
-                        times: f64 = try AskingBooks::times(book, place, asking, chance)
-                        best, fewest <- (at.i64(), times) if best < 0 or times < fewest else (best, fewest)
-            best
+            (try AskingCounts.times()) < tries.f64()

@@ -10,6 +10,7 @@ import numpy as np
 
 from nca import native
 from nca.abi import Request
+from nca.held import Held, Reported, states
 
 CHARGE, TRIES, LIMIT, PRICE = range(4)
 """Which number of an asking the kernel's ``set_shares`` is given."""
@@ -49,14 +50,14 @@ class Inquiry(Protocol):
     def take(self, asking: Hashable, answer: object) -> None: ...
 
 
-class Askings:
+class Askings(Held, decided=("answers", "band", "counts", "noted")):
     """Recorded askings (§76.13): how often, at a place with the best chance in one band, an asking led to a
     later place with the best chance in another band. ``bands`` equal bands divide the chances from nought to
     one. ``counts`` holds, for each place, asking and later place, a table with a row for each band before and
     a column for each band after. ``answers`` holds, for each place and band, how many answers given there were
     judged and what share they were paid (§76.20). Both are copies, and may be given whole, as a record made
     elsewhere. The kernel ``asking`` keeps the record. Places and askings are told apart as keys of a dictionary, so
-    ``1`` and ``True`` are one."""
+    ``1`` and ``True`` are one. A class may state ``note``, ``judged``, ``seen`` and ``visits`` anew."""
 
     def __init__(self, bands: int = 50, counts: Mapping[tuple[Hashable, Hashable, Hashable], np.ndarray] | None = None,
                  answers: Mapping[Hashable, np.ndarray] | None = None) -> None:
@@ -86,15 +87,15 @@ class Askings:
         return self.kernel.count_noted(self.book)
 
     @property
-    def counts(self) -> dict[tuple[Hashable, Hashable, Hashable], np.ndarray]:
+    def counts(self) -> Mapping[tuple[Hashable, Hashable, Hashable], np.ndarray]:
         tables = np.array(self.kernel.give_counts(self.book), dtype=np.float64).reshape(-1, self.bands, self.bands)
-        return dict(zip(self.kernel.way_keys(self.book, self.numbers), tables))
+        return Reported(zip(self.kernel.way_keys(self.book, self.numbers), tables))
 
     @property
-    def answers(self) -> dict[Hashable, np.ndarray]:
+    def answers(self) -> Mapping[Hashable, np.ndarray]:
         tables = np.array(self.kernel.give_answers(self.book), dtype=np.float64).reshape(-1, self.bands, 2)
         judged = self.kernel.judged_places(self.book)
-        return dict(zip(map(self.numbers[1].__getitem__, judged), tables[judged]))
+        return Reported(zip(map(self.numbers[1].__getitem__, judged), tables[judged]))
 
     def band(self, chance: float | np.ndarray) -> np.ndarray:
         """The band a chance falls in; of several chances, each one's."""
@@ -155,6 +156,7 @@ class refusing:  # noqa: N801
 
 _REFUSED = {"Setting": _CHANCE, "Charge": "each recorded asking needs its charge",
             "Words": "each source says one number for each of the same answers, and one of them is named",
+            "Unrecorded": "an asking offered must be open, and recorded there where the record is to say what is had by it",
             "Unfit": "no weights fit the names kept"}
 
 
@@ -178,7 +180,7 @@ def uses_of(askings: Askings, charge: float | Mapping[Hashable, float], tries: i
     return uses
 
 
-class Worth:
+class Worth(Held, settled=("bands", "charge", "price", "pull", "read", "told")):
     """What each recorded asking is worth at each place, under a charge for each asking (§76.13, §76.15).
 
     An asking is charged a share of what is to be had (§76.11) and is worth, less that, what is had at the place
@@ -203,6 +205,11 @@ class Worth:
     the next only where that is worth more by over ``told`` standard errors of the difference, each counted
     from the scatter of what was had where the asking led, or of what the answers judged were paid.
 
+    A class may state its own ``offer``, ``answer``, ``of``, ``had`` and ``charged``. ``Unsure`` asks these at every
+    step, and what a method here is made from follows them: ``offer`` goes by ``of`` and ``answer``, ``had`` by
+    ``offer`` and ``answer``, and the record is valued at ``charged``. A class whose ``offer`` names askings never
+    recorded at a place states ``had`` as well if promises are to be kept against it.
+
     ``uses`` is a kernel's record of the charges and prices that is there already."""
 
     def __init__(self, askings: Askings, charge: float | Mapping[Hashable, float],
@@ -215,6 +222,10 @@ class Worth:
         self.askings, self.kernel, self.bands, self.told, self.read, self.pull = askings, askings.kernel, askings.bands, told, read, float(pull)
         self.charge = dict(charge) if isinstance(charge, Mapping) else float(charge)
         self.price = dict(price or {})
+        if states(self, Worth, "charged"):
+            if uses is not None:
+                raise TypeError("a worth that states its own charges can't go by a record of charges that is there already")
+            charge = self._own_charges()
         self.uses = uses if uses is not None else uses_of(askings, charge, 0, told=told)
         if uses is None and self.price:
             try:
@@ -231,16 +242,23 @@ class Worth:
         """The share ``asking`` is charged."""
         return self.charge[asking] if isinstance(self.charge, dict) else self.charge
 
+    def _own_charges(self) -> dict[Hashable, float]:
+        """What a class that states its own charges says of each recorded asking."""
+        return {asking: self.charged(asking) for _, asking, _ in self.kernel.way_keys(self.askings.book, self.askings.numbers)}
+
+    def _recorded(self, place: Hashable, chance: float) -> tuple[Any, Any, Any, Hashable, float]:
+        return self.worths, self.askings.book, self.askings.numbers, place, chance
+
     def _standing(self, place: Hashable, chance: float) -> tuple[Any, Any, Any, Hashable, float, float]:
         """What the kernel is told of where an inquiry stands: the record, the place and the chance, as stated and as read."""
-        return (self.worths, self.askings.book, self.askings.numbers, place, chance,
-                chance if self.read is None else float(self.read(np.array(chance))))
+        return *self._recorded(place, chance), chance if self.read is None else float(self.read(np.array(chance)))
 
     def of(self, place: Hashable, chance: float, asking: Hashable) -> float | None:
         """What ``asking`` is worth at ``place`` where the best answer has the chance ``chance``; ``None`` where
         it was never recorded there with such a chance."""
         with refusing(self.kernel):
-            worth: float = self.kernel.worth_of(*self._standing(place, chance), asking)
+            worth: float = (self.kernel.worth_beside(*self._recorded(place, chance), self, asking) if states(self, Worth, "answer")
+                            else self.kernel.worth_of(*self._standing(place, chance), asking))
         return None if math.isnan(worth) else worth
 
     def answer(self, place: Hashable, chance: float) -> float:
@@ -254,6 +272,8 @@ class Worth:
         what the best asking recorded there is worth; where askings have a price, what is paid at the charges
         by taking whichever of them the rule, weighing the prices too, takes."""
         with refusing(self.kernel):
+            if states(self, Worth, "offer", "of", "answer"):
+                return self.kernel.had_by(*self._recorded(place, chance), self)
             return self.kernel.worth_had(*self._standing(place, chance))
 
     def offer(self, place: Hashable, chance: float, open: Iterable[Hashable]) -> tuple[float, Hashable] | None:  # noqa: A002
@@ -263,5 +283,6 @@ class Worth:
         where no asking open was recorded there or none was told apart."""
         askings = tuple(open)
         with refusing(self.kernel):
-            taken = self.kernel.offer_asking(*self._standing(place, chance), askings)
+            taken = (self.kernel.offer_by(*self._recorded(place, chance), self, askings) if states(self, Worth, "of", "answer")
+                     else self.kernel.offer_asking(*self._standing(place, chance), askings))
         return None if taken["choice"] < 0 else (taken["worth"], askings[taken["choice"]])

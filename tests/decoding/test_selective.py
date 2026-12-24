@@ -74,6 +74,32 @@ def test_ladder_orders_experts_by_cost_and_refines_until_target() -> None:
     assert refine([0, 0], [rungs[:1]] * 2, delta=0.01).abstained
 
 
+def test_a_method_set_on_a_rung_is_asked_where_a_decision_is_fixed() -> None:
+    bottom, top = Rung(constant("bottom", (0.4, 0.6), 1.0)), Rung(constant("top", (0.001, 0.999), 1.0))
+    plain = refine([None], [[bottom, top]], 0.1)
+    asked: list[Any] = []
+
+    def risk(log: Any, classes: Any = None, *, reading: Any = None) -> float:
+        asked.append(classes)
+        return 0.0
+
+    bottom.risk = risk  # type: ignore[method-assign, assignment]
+    assert (plain.cost, refine([None], [[bottom, top]], 0.1).cost) == (2.0, 1.0) and asked
+    with pytest.raises(AttributeError, match="temperature of Rung"):
+        bottom.temperature = lambda classes=None: 1.0  # type: ignore[method-assign, assignment]
+
+
+def test_the_risk_goes_by_a_reading_of_the_rungs_own() -> None:
+    class Contrary(Rung):
+        def reading(self, log: Any) -> torch.Tensor:
+            return super().reading(log).flip(-1)
+
+    plain, contrary = Rung(constant("one", (0.1, 0.9), 1.0)), Contrary(constant("one", (0.1, 0.9), 1.0))
+    seen = plain.observe(None)
+    assert (plain.risk(seen), contrary.risk(seen)) == pytest.approx((0.1, 0.9))
+    assert torch.stack((plain.risk_batch(seen[None]), contrary.risk_batch(seen[None]))).flatten().tolist() == pytest.approx([0.1, 0.9])
+
+
 def test_largest_charge_can_spend_more_than_a_feasible_alternative() -> None:
     from nca.ladder import charge_per_cost
 

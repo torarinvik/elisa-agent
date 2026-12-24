@@ -11,10 +11,10 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from enum import Enum
 from functools import partial
-from types import MappingProxyType
 
 from nca import native
 from nca.exploring.worth import UNSOUND, Weighing
+from nca.held import Held, Reported
 from nca.memory.channels import Store
 from nca.value_codec import KINDS, REFUSED
 
@@ -42,7 +42,7 @@ def _keep(store: Store, channel: str, address: int, entry: bytes) -> None:
     store.write([(channel, address, entry, None)], store.clock())
 
 
-class Hypotheses:
+class Hypotheses(Held, decided=("open", "propose", "refuting", "show", "wonder")):
     """What was shown and what was proposed, in the channel ``channel`` of ``store``.
 
     Tests and outcomes that Python calls equal, such as ``1``, ``1.0`` and ``True``, are one here, since rules are
@@ -62,12 +62,12 @@ class Hypotheses:
     @property
     def shown(self) -> Mapping[Hashable, Hashable]:
         """The outcome of each test shown, to read. ``show`` adds to them."""
-        return MappingProxyType(self._kernel.shown(self._book, self._caller))
+        return Reported(self._kernel.shown(self._book, self._caller))
 
     @property
     def proposed(self) -> Mapping[str, dict[Hashable, Hashable]]:
         """Each hypothesis by its name, to read. ``propose`` adds to them."""
-        return MappingProxyType(self._rules(False))
+        return Reported(self._rules(False))
 
     def _rules(self, only_open: bool) -> dict[str, dict[Hashable, Hashable]]:
         rules: dict[str, dict[Hashable, Hashable]] = {}

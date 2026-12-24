@@ -1,7 +1,7 @@
 """
 Large files such as weights, kept once each at `blobs/sha256/DIGEST` in a home. A file is hashed, copied
-beside its place and hashed again there before it gets its name, so that whoever finds a digest finds what it says. A digest
-is written with 64 small hexadecimal digits.
+beside its place and hashed again there before it gets its name. It is on the drive by then, so that whoever finds a digest
+finds what it says, after a power cut too. A digest is written with 64 small hexadecimal digits.
 """
 include "./files.elisa.inc"
 
@@ -65,9 +65,15 @@ module HomeBlobs:
                 _ = fclose(stream)
             try hashed(stream)
 
-        # Gives a file that stands beside its place, and that holds what it should, its name. Nobody may write it any more.
-        def placed(staged: view[u8], place: view[u8]) -> void error[HomeError] can[Blocking.IO, Unsafe.PointerCast]:
-            raise HomeError.File if chmod(HomeFiles::named(staged), HomeFiles::Sealed) != 0 or not PosixFile::replace(HomeFiles::named(staged), HomeFiles::named(place))
+        # Gives a file that stands beside its place, and that holds what it should, its name, once its contents are on the drive.
+        # The name is there too when this returns. Nobody may write the file any more.
+        def placed(staged: view[u8], place: view[u8]) -> void error[HomeError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic, Unsafe.PointerCast]:
+            _ =
+                stream: mutable heap void& = get fopen(&staged[0], "r+b") else raise HomeError.File
+                whole: bool = chmod(HomeFiles::named(staged), HomeFiles::Sealed) == 0 and PosixFile::synchronize(stream)
+                raise HomeError.File if fclose(stream) != 0 or not whole
+            raise HomeError.File if not PosixFile::replace(HomeFiles::named(staged), HomeFiles::named(place))
+            try HomeFiles::settled(place)
 
         # The path, with its nought, of the blob of a digest.
         def path(home: view[u8], digits: view[u8]) -> darray[u8] error[HomeError] can[Memory.Allocate, Abort.Panic]:

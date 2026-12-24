@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 from nca import native
+from nca.held import Held
 from nca.runtime import BudgetExceeded, UnresolvedRequest
 
 S = TypeVar("S")
@@ -61,7 +62,7 @@ def plan_actions(initial: S, goal: Callable[[S], bool], actions: Sequence[A],
     return tuple(path) if found else None
 
 
-class PlanFollower(Generic[S, A]):
+class PlanFollower(Held, Generic[S, A], decided=("invalidate",)):
     """Reuse a supported shortest path while observations match its predicted state keys.
 
     Bind one goal, ordered action set, stationary predictor and faithful key

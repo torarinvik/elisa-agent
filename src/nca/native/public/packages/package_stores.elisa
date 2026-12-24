@@ -124,8 +124,8 @@ module PackageStores:
                 return reference[:].clone() if find(store, reference) is null
             null
 
-        # Writes a file for each object that `folder` does not have. A file appears whole and on the drive or not at all, and
-        # none is replaced. The folder's path has no nought.
+        # Writes a file for each object that `folder` does not have. A file appears whole or not at all, and none is replaced. All
+        # are on the drive when this returns. The folder's path has no nought.
         def saved(store: PackageStore&, folder: view[u8]) -> void error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
             catch HomeFiles::folder(HomeFiles::ended(folder)[:], HomeFiles::Shared):
                 _: pass
@@ -137,6 +137,7 @@ module PackageStores:
                     same: same
                     error _: raise PackageStoreError.File
                 raise PackageStoreError.Conflict if not same
+            try HomeFiles::settled(DigestFiles::joined(folder, "store"[:])[:]) else raise PackageStoreError.File
 
         # The objects of a folder.
         def opened(folder: view[u8]) -> PackageStore error[PackageStoreError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:

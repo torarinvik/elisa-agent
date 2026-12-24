@@ -14,6 +14,10 @@ error AskingError:
     Setting
     # An asking that was recorded has no charge.
     Charge
+    # An asking was given a worth, which the record alone can weigh further, where it was never recorded.
+    Unrecorded
+    # Whoever states the worths, or keeps what an asker learns, can't go on.
+    Stopped
 
 struct AskingRecord:
     bands: usize
@@ -52,6 +56,15 @@ struct AskingTaken:
     choice: i64
     # What it is worth, or what answering is had at.
     worth: f64
+
+# What the options at the place of an inquiry are worth, as `AskingWorth::offer_by` weighs them. A record says it in `offer`.
+effect OptionWorths:
+    # What the option at a place of the open ones is worth, or not a number where that is not known.
+    def worth(place: usize, option: i64) -> f64 error[AskingError]
+    # The squared standard error of that.
+    def scatter(option: i64) -> f64 error[AskingError]
+    # What answering is had at.
+    def answer() -> f64 error[AskingError]
 
 module AskingWorth:
     private:
@@ -271,18 +284,35 @@ module AskingWorth:
             worth = valued.cells[(valued.places + option.usize()) * valued.bands + standing.band]
             standing.had if worth <= valued.cells[standing.place * valued.bands + standing.band] + Within and worth > standing.had else worth
 
-        def largest(valued: ValuedRecord, standing: Standing, open: view[i64]) -> AskingTaken can[Abort.Panic]:
+        def largest(standing: Standing, open: view[i64]) -> AskingTaken error[AskingError] can[OptionWorths, Abort.Panic]:
             for index, option in open.enumerate() |best: mutable AskingTaken = AskingTaken{choice: -1, worth: standing.had}| -> best:
-                worth = worth_at(valued, standing, option)
+                worth = try OptionWorths.worth(index, option)
                 best <- AskingTaken{choice: index.i64(), worth: worth} if worth == worth and (best.choice < 0 or worth > best.worth) else best
 
-        def told_apart(valued: ValuedRecord, standing: Standing, open: view[i64], told: f64) -> AskingTaken can[Abort.Panic]:
+        def told_apart(valued: ValuedRecord, standing: Standing, open: view[i64], told: f64) -> AskingTaken error[AskingError] can[OptionWorths, Abort.Panic]:
             for index, option in open.enumerate() |held: mutable AskingTaken = AskingTaken{choice: -1, worth: standing.had}, wide: mutable f64 = standing.had * (1.0 - standing.had) / (judged(valued, standing.place, standing.band).given + valued.pull)| -> held:
-                worth = worth_at(valued, standing, option)
-                scatter = valued.cells[(valued.places + 2 * valued.options + option.usize()) * valued.bands + standing.band]
+                worth = try OptionWorths.worth(index, option)
+                scatter = try OptionWorths.scatter(option)
                 if worth - held.worth > told * sqrt(wide + scatter):
                     held <- AskingTaken{choice: index.i64(), worth: worth}
                     wide <- scatter
+
+        def chosen(valued: ValuedRecord, standing: Standing, open: view[i64], told: f64) -> AskingTaken error[AskingError] can[OptionWorths, Abort.Panic]:
+            return try told_apart(valued, standing, open, told) if told >= 0.0
+            try largest(standing, open)
+
+        handler static RecordedOptions(valued: ValuedRecord, standing: Standing) for OptionWorths:
+            def worth(place: usize, option: i64) -> f64 error[AskingError]:
+                worth_at(valued, standing, option)
+
+            def scatter(option: i64) -> f64 error[AskingError]:
+                valued.cells[(valued.places + 2 * valued.options + option.usize()) * valued.bands + standing.band]
+
+            def answer() -> f64 error[AskingError]:
+                standing.had
+
+        def shaped(valued: ValuedRecord) -> bool:
+            valued.cells.len == cells_for(valued.bands, valued.places, valued.options) and valued.answers.len % (2 * valued.bands) == 0
 
     public:
         # The band a chance falls in.
@@ -338,17 +368,47 @@ module AskingWorth:
         # first: the one worth most and the first of equals. Given TOLD, not negative, the last one told apart from the
         # one held before it by that many standard errors, the answer first. STATED is CHANCE as it is read.
         def offer(valued: ValuedRecord, place: usize, chance: f64, stated: f64, open: view[i64], told: f64) -> AskingTaken error[AskingError] can[Abort.Panic]:
-            raise AskingError.Shape if valued.cells.len != cells_for(valued.bands, valued.places, valued.options) or valued.answers.len % (2 * valued.bands) != 0
+            raise AskingError.Shape if not shaped(valued)
             raise AskingError.Setting if (open.len > 0 and place >= valued.places) or (any option in open where option < 0 or option >= valued.options.i64())
             standing = Standing{place: place, band: try band_of(chance, valued.bands), had: try answer(valued, place, chance, stated)}
-            told_apart(valued, standing, open, told) if told >= 0.0 else largest(valued, standing, open)
+            can OptionWorths with RecordedOptions(valued, standing):
+                return try chosen(valued, standing, open, told)
+
+        # The same where `OptionWorths` says what the options are worth. An option below 0 was not recorded.
+        def offer_by(valued: ValuedRecord, place: usize, chance: f64, open: view[i64], told: f64) -> AskingTaken error[AskingError] can[OptionWorths, Abort.Panic]:
+            raise AskingError.Shape if not shaped(valued)
+            had: f64 = (try OptionWorths.answer()) if told >= 0.0 else 0.0
+            try chosen(valued, Standing{place: place, band: try band_of(chance, valued.bands), had: had}, open, told)
+
+        # What a recorded option is worth where `OptionWorths` says what answering is had at, which it is asked only where that counts.
+        def worth_by(valued: ValuedRecord, place: usize, chance: f64, option: i64) -> f64 error[AskingError] can[OptionWorths, Abort.Panic]:
+            raise AskingError.Shape if not shaped(valued)
+            raise AskingError.Setting if place >= valued.places or option < 0 or option >= valued.options.i64()
+            worth, leaf =
+                band: usize = try band_of(chance, valued.bands)
+                (valued.cells[(valued.places + option.usize()) * valued.bands + band], valued.cells[place * valued.bands + band])
+            return worth if not (worth <= leaf + Within)
+            answered: f64 = try OptionWorths.answer()
+            answered if worth > answered else worth
+
+        # The squared standard error of what a recorded option is worth to one who stands in the band of a chance.
+        def scatter(valued: ValuedRecord, chance: f64, option: i64) -> f64 error[AskingError] can[Abort.Panic]:
+            raise AskingError.Shape if not shaped(valued)
+            raise AskingError.Unrecorded if option < 0 or option >= valued.options.i64()
+            valued.cells[(valued.places + 2 * valued.options + option.usize()) * valued.bands + try band_of(chance, valued.bands)]
+
+        # What is had by one who takes an option where it is worth more than answering, or -1 for none: what a recorded one is
+        # paid at the charges alone, or what answering is had at.
+        def following(valued: ValuedRecord, chance: f64, option: i64, worth: f64, answered: f64) -> f64 error[AskingError] can[Abort.Panic]:
+            return answered if option == -1 or worth <= answered
+            raise AskingError.Unrecorded if option < 0 or option >= valued.options.i64()
+            valued.cells[(valued.places + valued.options + option.usize()) * valued.bands + try band_of(chance, valued.bands)]
 
         # What the rule has at PLACE where all its options are OPEN: answering, or what the option it takes is paid at
         # the charges alone.
         def had(valued: ValuedRecord, place: usize, chance: f64, stated: f64, open: view[i64], told: f64) -> f64 error[AskingError] can[Abort.Panic]:
             taken = try offer(valued, place, chance, stated, open, told)
-            return try answer(valued, place, chance, stated) if taken.choice < 0 or taken.worth <= try answer(valued, place, chance, stated)
-            valued.cells[(valued.places + valued.options + open[taken.choice].usize()) * valued.bands + try band_of(chance, valued.bands)]
+            try following(valued, chance, open[taken.choice] if taken.choice >= 0 else -1, taken.worth, try answer(valued, place, chance, stated))
 
         # What answering at PLACE is had at: the chance as read, or what answers judged there were paid pulled toward it.
         def answer(valued: ValuedRecord, place: usize, chance: f64, stated: f64) -> f64 error[AskingError] can[Abort.Panic]:

@@ -883,7 +883,8 @@ are internal: they move and change without notice, and no package includes them.
   [`public/thinking`](src/nca/native/public/thinking) has the frame that asks concepts in turn until an answer is put
   out (`steps.elisa`), a concept that asks for tests of its hypotheses where they are worth it (`wondering.elisa`,
   which asks the program through the effects of `wonders.elisa` and `pricing.elisa`), and one that learns from where its
-  askings led when to ask while unsure of the answers (`unsure.elisa`, with the effect of `inquiries.elisa`).
+  askings led when to ask while unsure of the answers (`unsure.elisa`, with the effect of `inquiries.elisa`,
+  and that of `worths.elisa` for a program that states itself what askings are worth).
   `kernel_askings.elisa` has a `Kernel` serve the askings of a step within what is left of its budget.
 
 Files of these folders include each other, Elisa's standard library and Elisa Learn. A file of `public` may
@@ -4216,6 +4217,19 @@ Acquisition and vote revision use the same confidence allocation and fresh-test
 machinery. The zero-error default and optional fixed-size binomial test have
 different label costs. Scores, screens and retained counterexamples inform
 training; none makes training data fresh certification evidence.
+
+### Settings and methods that a kernel does not hear of
+
+A Python class whose work a native kernel does hands over its settings when it
+is made, and the kernel does not ask it for its public methods again. `held.Held`
+keeps that from being ignored in silence: the class header names the `settled`
+fields and the `decided` methods, and a later value for the one or another
+method for the other, on an object or in a subclass, is refused. Where only one
+use of an object goes past its methods, that use calls `held.check_methods`.
+What a kernel reports, such as counts and beliefs, is given to read, as a frozen
+record or a `held.Reported`, a dictionary whose copies can be changed and saved.
+Lists are copies. Where a caller is meant to decide something, the kernel
+asks a function given for it through an effect handler.
 
 ## Native kernels
 

@@ -187,6 +187,11 @@ module AskingValues:
             taken: AskingTaken = try AskingWorth::offer(beside(worths, book), place_of(worths, stand.place), stand.chance, stand.stated, [option][:], -1.0)
             taken.worth if taken.choice >= 0 else 0.0 / 0.0
 
+        # The number of an option that the worths know, or -1.
+        def option_in_time(worths: AskingWorths&, book: AskingBook&, place: i64, asking: i64) -> i64 can[Abort.Panic]:
+            option: i64 = AskingBooks::option(book, place, asking)
+            option if option < worths.options.i64() else -1
+
         # The options recorded at a place.
         def options_at[@storage](worths: AskingWorths& @storage, place: i64) -> view[i64] @storage can[Abort.Panic]:
             return worths.listed[0:0] if place < 0 or place >= worths.places.i64()
@@ -214,6 +219,12 @@ module AskingValues:
         def of(worths: AskingWorths&, book: AskingBook&, stand: AskingStand, asking: i64) -> f64 error[AskingError] can[Abort.Panic]:
             try worth_of(worths, book, stand, AskingBooks::option(book, stand.place, asking))
 
+        # The same where `OptionWorths` says what answering there is had at.
+        def of_by(worths: AskingWorths&, book: AskingBook&, stand: AskingStand, asking: i64) -> f64 error[AskingError] can[OptionWorths, Abort.Panic]:
+            option: i64 = option_in_time(worths, book, stand.place, asking)
+            return 0.0 / 0.0 if option < 0
+            try AskingWorth::worth_by(beside(worths, book), place_of(worths, stand.place), stand.chance, option)
+
         def answer(worths: AskingWorths&, book: AskingBook&, stand: AskingStand) -> f64 error[AskingError] can[Abort.Panic]:
             try AskingWorth::answer(beside(worths, book), place_of(worths, stand.place), stand.chance, stand.stated)
 
@@ -232,3 +243,22 @@ module AskingValues:
                         options.push(option)
             taken: AskingTaken = try AskingWorth::offer(beside(worths, book), place_of(worths, stand.place), stand.chance, stand.stated, options[:], worths.told)
             AskingTaken{choice: known[taken.choice] if taken.choice >= 0 else -1, worth: taken.worth}
+
+        # The same among all the open askings where `OptionWorths` says what they are worth, recorded or not.
+        def offer_by(worths: AskingWorths&, book: AskingBook&, stand: AskingStand, open: view[i64]) -> AskingTaken error[AskingError] can[OptionWorths, Memory.Allocate, Abort.Panic]:
+            options: darray[i64] = [option_in_time(worths, book, stand.place, asking) for asking in open]
+            try AskingWorth::offer_by(beside(worths, book), place_of(worths, stand.place), stand.chance, options[:], worths.told)
+
+        def scatter(worths: AskingWorths&, book: AskingBook&, chance: f64, option: i64) -> f64 error[AskingError] can[Abort.Panic]:
+            try AskingWorth::scatter(beside(worths, book), chance, option)
+
+        # What is had there by one who takes an asking where it is worth more than answering, as the record has it paid.
+        def following(worths: AskingWorths&, book: AskingBook&, stand: AskingStand, taken: i64, worth: f64, answered: f64) -> f64 error[AskingError] can[Abort.Panic]:
+            return answered if worth <= answered
+            option: i64 = option_in_time(worths, book, stand.place, taken)
+            raise AskingError.Unrecorded if option < 0
+            try AskingWorth::following(beside(worths, book), stand.chance, option, worth, answered)
+
+        # The askings recorded at a place when the book was valued, in that order.
+        def askings_at(worths: AskingWorths&, book: AskingBook&, place: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            [AskingBooks::asking_of(book, option) for option in options_at(worths, place)]

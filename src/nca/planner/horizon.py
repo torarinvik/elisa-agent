@@ -17,6 +17,7 @@ from math import inf
 from typing import Any, Generic, NoReturn, TypeVar
 
 from nca import native
+from nca.held import Held
 from nca.planner.branching import Belief, ContingentModel
 from nca.runtime import BudgetExceeded
 
@@ -39,10 +40,10 @@ class DepthAudit:
     choices: Mapping[int, float]
 
 
-class Horizon:
+class Horizon(Held, settled=("check", "cost", "depths", "rate", "settle")):
     """The depth to look to in each context. ``cost`` gives what looking to a depth costs, in the units of the
     values; the deepest is looked to in a context for its first ``settle`` choices and every ``check``-th after,
-    to keep the losses learned."""
+    to keep the losses learned. ``cost`` is asked once for each depth."""
 
     def __init__(self, depths: Sequence[int], cost: Callable[[int], float], *, rate: float = 0.1,
                  settle: int = 5, check: int = 10) -> None:

@@ -55,7 +55,7 @@ class BehaviourTable(Generic[Hypothesis]):
 
     @property
     def vectors(self) -> list[tuple[Hashable, ...]]:
-        """The keys of each kept hypothesis's outputs on the pool."""
+        """The keys of each kept hypothesis's outputs on the pool. A copy: adding to it changes nothing here."""
         keys = list(self._numbers)
         return [tuple([keys[number] for number in self._native.behaviour_of(self._classes, place)])
                 for place in range(len(self.hypotheses))]

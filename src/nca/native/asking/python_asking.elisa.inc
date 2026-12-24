@@ -25,6 +25,8 @@ error AskerError:
     Setting
     # An asking that was recorded has no charge.
     Charge
+    # An asking that the caller offers is not open, or was never recorded where the record is to say what comes of it.
+    Unrecorded
     # The words of sources are not of the same answers, or none was named.
     Words
     # No weights fit the names.
@@ -96,9 +98,14 @@ module PythonAskers:
                 AskingError.Shape: AskerError.Shape
                 AskingError.Setting: AskerError.Setting
                 AskingError.Charge: AskerError.Charge
+                AskingError.Unrecorded: AskerError.Unrecorded
+                AskingError.Stopped: AskerError.Raised
 
         def believed(reason: TrustError) -> AskerError:
-            AskerError.Words if reason == TrustError.Shape else AskerError.Unfit
+            match reason:
+                TrustError.Shape: AskerError.Words
+                TrustError.Observation: AskerError.Unfit
+                TrustError.Stopped: AskerError.Raised
 
         def place(caller: py::Object, value: py::Object) -> i64 error[AskerError]:
             catch known(caller, AskersHeld.Places, value):
@@ -152,6 +159,15 @@ module PythonAskers:
                     raise AskerError.Words if count == 0 or (at > 0 and count != answers)
                     answers <- count
             read
+
+        # What askings of these numbers are to the caller, in a new tuple.
+        def named_askings(caller: py::Object, askings: view[i64]) -> py::Object error[NumberingError] can[Abort.Panic]:
+            made: py::Object = get PyTuple_New(askings.len.isize()) else raise NumberingError.Raised
+            for at, asking in askings.enumerate():
+                value: py::Object = try named(caller, AskersHeld.Askings, asking)
+                Py_IncRef(value)
+                raise NumberingError.Raised if PyTuple_SetItem(made, at.isize(), value) != 0
+            made
 
         # Has a number of each asking of a dictionary taken over.
         def set_shares(learning: mutable AskingLearning&, caller: py::Object, share: i64, shares: py::Object) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:

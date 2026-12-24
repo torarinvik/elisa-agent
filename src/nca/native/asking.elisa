@@ -1,5 +1,5 @@
 """Asking while unsure (THEORY §76.13 to §76.23), for a Python caller."""
-include "./asking/python_asking.elisa.inc"
+include "./asking/python_worths.elisa.inc"
 
 struct SurenessDrift:
     mean: f64
@@ -183,6 +183,15 @@ def note_name(book: mutable TrustBook&, caller: py::Object, sources: py::Object,
         _: return
         error reason: raise PythonAskers::believed(reason)
 
+# Keeps a name, and says whether the weights are now to be fitted.
+def keep_name(book: mutable TrustBook&, caller: py::Object, sources: py::Object, words: py::Object, named: i64) -> bool error[AskerError] can[Memory.Allocate, Abort.Panic]:
+    rows: darray[f64] = try PythonAskers::words(words)
+    numbers: darray[i64] = try PythonAskers::sources(caller, sources)
+    raise AskerError.Words if numbers.count == 0
+    catch TrustBooks::keep(book, SourceWords{sources: numbers[:], words: rows[:], answers: rows.count / numbers.count}, named):
+        due: due
+        error reason: raise PythonAskers::believed(reason)
+
 def fit_trust(book: mutable TrustBook&) -> void error[AskerError] can[Memory.Allocate, Abort.Panic]:
     catch TrustBooks::fit(book):
         _: return
@@ -265,6 +274,7 @@ export pymodule asking:
     fn sureness_drift
     fn sureness_power
     fn reading_power
+    fn shrunk_power = SurenessBooks::shrunk
     fn read_chances
     fn open_promise = Promises::opened
     fn begin_promise = Promises::begin
@@ -280,6 +290,7 @@ export pymodule asking:
     fn set_weights
     fn trusted_chances
     fn note_name
+    fn keep_name
     fn fit_trust
     fn open_inquiry = UnsureInquiries::opened
     fn hear_sources
@@ -288,3 +299,13 @@ export pymodule asking:
     fn end_inquiry
     fn judge_inquiry
     fn decide
+    fn best_chance = UnsureInquiries::best_chance
+    fn worth_beside = PythonWorths::worth_beside
+    fn offer_by = PythonWorths::offer_by
+    fn had_by = PythonWorths::had_by
+    fn is_untried_by = PythonWorths::is_untried_by
+    fn decide_by = PythonWorths::decide_by
+    fn arrive_by = PythonWorths::arrive_by
+    fn end_by = PythonWorths::end_by
+    fn hear_by = PythonWorths::hear_by
+    fn held_change = PythonWorths::held_change

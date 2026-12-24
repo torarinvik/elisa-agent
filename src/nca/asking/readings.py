@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Hashable, Mapping, Sequence
-from types import MappingProxyType
 from typing import Any
 
 import numpy as np
 
 from nca import native
 from nca.asking.record import refusing
+from nca.held import Held, Reported, check_methods, states
 
 
 class Reading:
@@ -26,7 +26,7 @@ class Reading:
         return output
 
 
-class Sureness:
+class Sureness(Held, settled=("errors", "shrink"), decided=("after", "before", "drift")):
     """How sure to be, learned from one's own askings with no word on what was right (§76.16).
 
     It keeps, for each asking served, the stated chance of the answer held before and the stated chance of
@@ -35,7 +35,7 @@ class Sureness:
     a half and two, under which that mean is within ``errors`` standard errors of nought: one while the
     askings do not contradict the chances as stated, then only as far out as they force, and the root itself
     as the askings grow. ``shrink`` takes that power to an exponent, for a host that found even the root to
-    lie too far out."""
+    lie too far out. A class may state ``note``, ``power`` and ``reading`` anew."""
 
     def __init__(self, shrink: float = 1.0, errors: float = 2.0) -> None:
         if not 0.0 <= shrink <= 1.0:
@@ -47,12 +47,12 @@ class Sureness:
 
     @property
     def before(self) -> list[float]:
-        """The chance of the answer held before each asking."""
+        """The chance of the answer held before each asking. A copy: adding to it changes nothing here."""
         return self._kernel.give_changes(self.book, False)
 
     @property
     def after(self) -> list[float]:
-        """The chance of the same answer after each asking."""
+        """The chance of the same answer after each asking. A copy: adding to it changes nothing here."""
         return self._kernel.give_changes(self.book, True)
 
     def note(self, before: float, after: float) -> None:
@@ -72,10 +72,12 @@ class Sureness:
     def reading(self) -> Reading:
         """The reading of stated chances as things stand: each chance read, as that of one answer against the
         rest, through the shrunk power."""
+        if states(self, Sureness, "power"):
+            return Reading(self._kernel.shrunk_power(self.book, self.power()))
         return Reading(self._kernel.reading_power(self.book))
 
 
-class Trust:
+class Trust(Held, settled=("believed", "coin", "every", "pull", "start"), decided=("named",)):
     """How far each source's word is believed, learned from one source taken as naming what was right (§76.17).
 
     The chance of an answer is the pool of what the sources said of it, each at its weight: proportional to
@@ -87,12 +89,14 @@ class Trust:
     names. ``coin`` is the share of inquiries named whatever their chances, tossed apart from everything, so
     that every standing they passed is a fair draw. The fit takes at most ``STEPS`` Newton steps, stopping
     at the first that moves no weight by ``TOLERANCE``; one that finds no weights leaves them as they were.
-    ``seed`` begins the tosses of the coin. Sources are told apart as keys of a dictionary."""
+    ``seed`` begins the tosses of the coin. Sources are told apart as keys of a dictionary. A class may state
+    ``tossed``, ``chances``, ``note`` and ``fit`` anew."""
 
     STEPS, TOLERANCE = 25, 1e-6
 
     def __init__(self, namer: Hashable, believed: float, start: float = 0.0, pull: float = 1.0, coin: float = 0.0,
                  every: int = 1, seed: int = 0) -> None:
+        check_methods(self, Trust, "weights", "learns")
         if not 0.0 < believed < 1.0:
             raise ValueError("the namer's word is believed to a share strictly between nought and one")
         if not pull > 0.0:
@@ -123,7 +127,7 @@ class Trust:
         """The weight of each source the latest fit learned, or the weights given since; a source absent is at
         ``start``."""
         weights = self.kernel.give_weights(self.book, len(self.numbers[1]))
-        return MappingProxyType({source: weight for source, weight in zip(self.numbers[1], weights) if weight == weight})
+        return Reported({source: weight for source, weight in zip(self.numbers[1], weights) if weight == weight})
 
     @weights.setter
     def weights(self, weights: Mapping[Hashable, float]) -> None:
@@ -145,8 +149,12 @@ class Trust:
 
     def note(self, said: Mapping[Hashable, Sequence[float]], named: int) -> None:
         """Keep that where the sources had said ``said``, the answer ``named`` was named as right."""
+        name = self.book, self.numbers, tuple(said), tuple(said.values()), named
         with refusing(self.kernel):
-            self.kernel.note_name(self.book, self.numbers, tuple(said), tuple(said.values()), named)
+            if not states(self, Trust, "fit"):
+                self.kernel.note_name(*name)
+            elif self.kernel.keep_name(*name):
+                self.fit()
 
     def fit(self) -> None:
         """Fit the weights to the names kept (Newton's steps on a likelihood with one summit)."""

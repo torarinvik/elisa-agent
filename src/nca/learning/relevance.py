@@ -43,6 +43,7 @@ from typing import Any
 import numpy as np
 
 from nca import native
+from nca.held import Held
 
 Observation = Sequence[Hashable]
 Judgement = tuple[tuple[Hashable, ...], Hashable, bool]
@@ -81,7 +82,9 @@ class SelfCodes(dict[Hashable, int]):
         return reading if type(reading) is int and reading >= 0 else default
 
 
-class Relevance:
+class Relevance(Held,
+                settled=("always", "apart", "components", "keep", "largest", "negligible", "odds", "ordered"),
+                decided=("direction", "votes")):
     """Judged actions, carried to every observation that agrees on a set of components, weighted by its record.
 
     The judgements, the sets and all that is counted live in a native learner. This class numbers the caller's
@@ -172,7 +175,7 @@ class Relevance:
 
     @property
     def history(self) -> list[Judgement]:
-        """The verdicts in order, equal readings and actions as they were first named."""
+        """The verdicts in order, equal readings and actions as they were first named. A copy: adding to it changes nothing here."""
         rows = self._kernel.judged(self._learner)
         readings, actions = rows["codes"], rows["actions"]
         if not self.coded:

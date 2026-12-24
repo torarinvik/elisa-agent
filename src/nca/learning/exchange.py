@@ -35,6 +35,7 @@ from operator import eq
 from typing import Any, Generic, TypeVar
 
 from nca import native
+from nca.held import Held, Reported
 
 X = TypeVar("X")
 Y = TypeVar("Y")
@@ -110,14 +111,14 @@ class Kept(Generic[X]):
         self.__dict__.update(state, _native=native.required("parts"))
 
     @property
-    def rules(self) -> dict[Hashable, Rule]:
+    def rules(self) -> Mapping[Hashable, Rule]:
         """The rules kept, by what makes two of them one."""
-        return dict(zip(self._numbers, self._kept, strict=True))
+        return Reported(zip(self._numbers, self._kept, strict=True))
 
     @property
-    def times(self) -> dict[Hashable, int]:
+    def times(self) -> Mapping[Hashable, int]:
         """How often each was kept."""
-        return dict(zip(self._numbers, self._native.times(self._order.held), strict=True))
+        return Reported(zip(self._numbers, self._native.times(self._order.held), strict=True))
 
     def keep(self, rule: Rule) -> None:
         """Keep a rule, or count once more a rule already kept."""
@@ -135,7 +136,7 @@ class Kept(Generic[X]):
         return rules[0][0] if self._native.tried(self._order.held, len(held[1]), (held,), None) else None
 
 
-class ByParts(Generic[X, Y]):
+class ByParts(Held, Generic[X, Y], decided=("believed", "held", "parts")):
     """A learner of answers by their parts.
 
     ``apart`` takes an answer apart into a mapping from places to values, or ``None``
@@ -198,18 +199,19 @@ class ByParts(Generic[X, Y]):
         return [] if number is None else [self._cases[case] for case in self._native.held_cases(self._learner, number)]
 
     @property
-    def sent(self) -> dict[Hashable, list[tuple[X, Hashable]]]:
+    def sent(self) -> Mapping[Hashable, list[tuple[X, Hashable]]]:
         """The cases that peers sent back, by place."""
         rows = _rows(self._native.sent_rows(self._learner), 2)
-        return {self._places[place]: [self._cases[case] for at, case in rows if at == place]
-                for place in self._native.sent_places(self._learner)}
+        return Reported({self._places[place]: [self._cases[case] for at, case in rows if at == place]
+                         for place in self._native.sent_places(self._learner)})
 
     @property
-    def taken(self) -> dict[Hashable, Part[X]]:
+    def taken(self) -> Mapping[Hashable, Part[X]]:
         """The parts taken from peers, with the cases that stand over them."""
         standing = _rows(self._native.standing_rows(self._learner), 2)
-        return {self._places[place]: self._taken(place, cases, asked, [self._cases[case] for at, case in standing if at == place])
-                for place, cases, asked in _rows(self._native.part_rows(self._learner, True), 3)}
+        return Reported({self._places[place]: self._taken(place, cases, asked,
+                                                          [self._cases[case] for at, case in standing if at == place])
+                         for place, cases, asked in _rows(self._native.part_rows(self._learner, True), 3)})
 
     def _taken(self, place: int, cases: int, asked: int, over: Cases) -> Part[X]:
         says, same, *offered = self._rules[3 + 2 * place]
@@ -218,10 +220,11 @@ class ByParts(Generic[X, Y]):
         return Part(self._places[place], Amended(says, over) if over else says, cases, asked, eq if same is None else same)
 
     @property
-    def record(self) -> dict[Hashable, list[int]]:
+    def record(self) -> Mapping[Hashable, list[int]]:
         """How many of the parts that each peer offered were right on all that was held, and how many were not."""
         rows = _rows(self._native.records(self._learner), 2)
-        return {peer: list(rows[number]) for peer, number in self._peers.items() if number < len(rows) and any(rows[number])}
+        return Reported({peer: list(rows[number]) for peer, number in self._peers.items()
+                         if number < len(rows) and any(rows[number])})
 
     @property
     def by_parts(self) -> bool:
@@ -294,7 +297,9 @@ _UNNAMED = -2
 """The kernel's answer where a place or a way proposed has no number yet."""
 
 
-class Proposed(Generic[X]):
+class Proposed(Held, Generic[X],
+               decided=("anywhere", "believed", "chance", "group", "guess", "hold", "proposed", "rounds", "trusts", "weight",
+                        "writes")):
     """Ways of writing an answer proposed for the case at hand, and how much each is believed (§82.9).
 
     ``propose(place, met)`` gives the ways that may write the answer of ``met`` at ``place``,
@@ -313,6 +318,7 @@ class Proposed(Generic[X]):
     is made of parts, each ``(slot, kind)``; ``first`` is then asked of a part, and a way is
     believed at first by the credit of its parts in the ways believed anywhere, with
     ``first`` counting for ``hold`` parts a slot (§82.15).
+    ``first``, ``wider`` and ``parts`` are asked once for each way or place, and their answers are kept.
     """
 
     def __init__(self, propose: Callable[[Hashable, X], Iterable[tuple[Hashable, ...]]],
@@ -440,20 +446,21 @@ class Proposed(Generic[X]):
         return self._native.credit_trust(self._learner)
 
     @property
-    def votes(self) -> dict[Hashable, float]:
+    def votes(self) -> Mapping[Hashable, float]:
         """The votes that each way has of the places met."""
         ways = list(self._ways)
-        return {ways[way]: vote for way, vote in zip(self._native.voted_ways(self._learner), self._native.way_votes(self._learner), strict=True)}
+        return Reported({ways[way]: vote for way, vote in zip(
+            self._native.voted_ways(self._learner), self._native.way_votes(self._learner), strict=True)})
 
     @property
-    def credit(self) -> dict[tuple[Hashable, Hashable], float]:
+    def credit(self) -> Mapping[tuple[Hashable, Hashable], float]:
         """The credit of each way at each place by the cases held."""
-        return self._table(True, False)[1]
+        return Reported(self._table(True, False)[1])
 
     @property
-    def seen(self) -> dict[Hashable, float]:
+    def seen(self) -> Mapping[Hashable, float]:
         """The cases held that some way wrote right, at each place and anywhere."""
-        return self._table(True, False)[0]
+        return Reported(self._table(True, False)[0])
 
     def table(self) -> tuple[Seen, Credit]:
         """What this learner believes, its own and what it was given, for a peer to take: the

@@ -1,0 +1,40 @@
+"""
+A worth of askings that a program states itself. An asker (`unsure.elisa`) values askings by the record of where they led. A
+program that reads their worth from something else handles `Worths` and thinks with `Askers::think_by`. It is told each time what
+the record says, and gives that back where it has nothing better:
+
+    handler static Read(world: World&) for Worths:
+        def offer(here: WorthAt, open: view[i64], recorded: WorthOffer?) -> WorthOffer? error[ThinkingError]:
+            WorthOffer{asking: Look, worth: world.gain} if world.can_look else recorded
+
+        def answer(here: WorthAt, recorded: f64) -> f64 error[ThinkingError]:
+            recorded
+
+        def had(here: WorthAt, recorded: f64) -> f64 error[ThinkingError]:
+            world.gain if world.can_look else recorded
+
+What is done with these stays with the asker: of equals an answer goes before an asking, an asking that is still to be tried goes
+before every offer, and one that names what is right before the answer of an inquiry that the coin chose.
+"""
+include "./steps.elisa"
+
+# Where an inquiry stands: the program's place, and the chance of the best answer, as stated and as the asker reads it.
+struct WorthAt:
+    place: i64
+    chance: f64
+    read: f64
+
+# An open asking, by the program's number, and what it is worth, which is weighed against what answering is had at.
+struct WorthOffer:
+    asking: i64
+    worth: f64
+
+# Each is asked at most once at a step, in this order. What a handler raises ends the step.
+effect Worths:
+    # The asking to set beside the answers, or null for none. Not asked where an asking is to be tried whatever it is worth.
+    def offer(here: WorthAt, open: view[i64], recorded: WorthOffer?) -> WorthOffer? error[ThinkingError]
+    # What answering here is had at, which no other answer is shown above.
+    def answer(here: WorthAt, recorded: f64) -> f64 error[ThinkingError]
+    # What is had in the end by one who goes by `offer` from here, which an inquiry is promised at its first place. The record's
+    # share is right only where the offer is the record's too.
+    def had(here: WorthAt, recorded: f64) -> f64 error[ThinkingError]
