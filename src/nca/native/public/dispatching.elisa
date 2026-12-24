@@ -207,7 +207,7 @@ module Dispatch:
                     for at, case in cases.enumerate():
                         given[at * ports + port] <- values[case.usize() * width + from]
 
-        def made_column(sweep: Sweep&, place: i64) -> view[ValueNumber] can[Abort.Panic]:
+        def made_column[@sweep](sweep: Sweep& @sweep, place: i64) -> view[ValueNumber] @sweep can[Abort.Panic]:
             first: i64 = (place - sweep.entry.arity) * sweep.cases.count
             sweep.made[first:first + sweep.cases.count]
 
@@ -314,7 +314,7 @@ module Dispatch:
                 kept(column, Running.Some(cases), Free, answers, asks[:], outcomes)
 
         # The column that a step writes; none for one that makes no value.
-        def column(sweep: mutable Sweep&, placed: PlacedStep) -> mutable view[ValueNumber] can[Abort.Panic]:
+        def column[@sweep](sweep: mutable Sweep& @sweep, placed: PlacedStep) -> mutable view[ValueNumber] @sweep can[Abort.Panic]:
             first: i64 = (placed.place - sweep.entry.arity) * sweep.cases.count
             sweep.made[first:first + sweep.cases.count]
 
