@@ -28,6 +28,7 @@
 1 10 src/nca/exploring/practice.py
 1 5 src/nca/exploring/worth.py
 11 19 src/nca/granularity.py
+3 11 src/nca/held.py
 3 8 src/nca/index.py
 5 29 src/nca/kernel.py
 12 34 src/nca/ladder/__init__.py

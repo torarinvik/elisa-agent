@@ -42,11 +42,13 @@ from __future__ import annotations
 
 from array import array
 from collections import defaultdict
-from collections.abc import Callable, Hashable, Iterable
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from itertools import islice
+from types import MappingProxyType
 from typing import Any, Generic, TypeVar
 
 from nca import native
+from nca.held import Held
 
 X = TypeVar("X")
 Part = tuple[Hashable, Hashable]
@@ -56,7 +58,10 @@ _MOST_ASKED = 65536
 """How many parts that were only asked about are held at once."""
 
 
-class Signed(Generic[X]):
+class Signed(Held, Generic[X],
+             settled=("holds", "most", "rounds", "sample", "settled", "unseen"),
+             decided=("beliefs", "believed", "decides", "factor", "fit", "foretold", "gathered", "held", "holds_at", "leans",
+                      "room", "settle", "share", "start", "sure", "table", "weighed")):
     """Learns, from cases and their answers alone, which ways of answering go with which signs.
 
     ``propose(met)`` gives the ways of answering what was met, each with the value it gives;
@@ -175,13 +180,13 @@ class Signed(Generic[X]):
         return self._native.hold_chosen(self._learner)
 
     @property
-    def kinds(self) -> dict[Hashable, set[Part]]:
+    def kinds(self) -> Mapping[Hashable, set[Part]]:
         """The parts that were right in some case, by their slots."""
         kinds: dict[Hashable, set[Part]] = defaultdict(set)
         parts = list(self._parts)
         for part in self._native.right_parts(self._learner):
             kinds[parts[part][0]].add(parts[part])
-        return kinds
+        return MappingProxyType(kinds)
 
     def _credited(self, kind: str, names: dict[Any, int], credit: Callable[[Any], Iterable[float]]) -> dict[Any, float]:
         """What has credit by name, and 0 for any other, read from the kernel once after every learning."""
@@ -191,24 +196,24 @@ class Signed(Generic[X]):
         return self._credit[kind]
 
     @property
-    def part(self) -> dict[Part, float]:
+    def part(self) -> Mapping[Part, float]:
         """The credit of each part."""
-        return self._credited("part", self._parts, self._native.part_credit)
+        return MappingProxyType(self._credited("part", self._parts, self._native.part_credit))
 
     @property
-    def slot(self) -> dict[Hashable, float]:
+    def slot(self) -> Mapping[Hashable, float]:
         """The credit of all the parts of each slot."""
-        return self._credited("slot", self._slots, self._native.slot_credit)
+        return MappingProxyType(self._credited("slot", self._slots, self._native.slot_credit))
 
     @property
-    def counted(self) -> dict[Part, float]:
+    def counted(self) -> Mapping[Part, float]:
         """In how many right ways of its context each part was."""
-        return self._credited("counted", self._parts, self._native.counted_credit)
+        return MappingProxyType(self._credited("counted", self._parts, self._native.counted_credit))
 
     @property
-    def context(self) -> dict[Hashable, float]:
+    def context(self) -> Mapping[Hashable, float]:
         """How many cases had right ways with parts in each context."""
-        return self._credited("context", self._contexts, self._native.context_credit)
+        return MappingProxyType(self._credited("context", self._contexts, self._native.context_credit))
 
     def start(self, part: Part) -> float:
         """What a part is believed before any credit: the product of its pieces' shares, or

@@ -8,6 +8,7 @@ from itertools import accumulate, chain
 from operator import index as integer_index
 from typing import Generic, TypeVar, overload
 
+from nca.held import Held
 from nca.learning.version_space import Families
 
 X = TypeVar("X")
@@ -42,7 +43,7 @@ class _JointHypotheses(Sequence[Callable[[X], tuple[Y, ...]]], Generic[X, Y]):
         return map(self._at, self._indices)
 
 
-class ProductVersionSpace(Generic[X, Y]):
+class ProductVersionSpace(Held, Generic[X, Y], settled=("factors", "hypotheses")):
     """Factor a declared full product of pure, total component predictors.
 
     Outputs are host tuples, with no NCA value type implied. Equality must be

@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from itertools import count
 
 from nca.evidence import Issuers, trusted
+from nca.held import Held
 from nca.memory import MemoryBackend, MemoryRecord
 from nca.native import required
 from nca.objects import Attestation, Ref
@@ -86,7 +87,7 @@ class SampledDecision:
         return not self.insufficient and all(route.accepted for route in self.routes)
 
 
-class SampledGate:
+class SampledGate(Held, settled=("confidence", "tolerance"), decided=("drawn", "identities")):
     """Sequential sampled admission over durable retained evaluations.
 
     Pools are shuffled once, before any proposal, with ``seed``; ``add`` appends

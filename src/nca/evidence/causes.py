@@ -24,6 +24,7 @@ from types import MappingProxyType
 from typing import Any
 
 from nca import native
+from nca.held import Held
 
 Variable = Hashable
 Value = Hashable
@@ -52,7 +53,7 @@ class CausalQuery:
     hypothetical: Row = field(default_factory=dict)
 
 
-class Causal:
+class Causal(Held, decided=("made",)):
     """A causal model: each variable made by its mechanism, the noises independent (91.1)."""
 
     def __init__(self, mechanisms: Mapping[Variable, Mechanism]) -> None:
@@ -248,7 +249,7 @@ def structures(variables: Sequence[Variable], most_parents: int, *,
     return graphs
 
 
-class Structures:
+class Structures(Held, settled=("candidates", "sample_size"), decided=("predictive", "rows", "weights")):
     """Competing causal structures over variables of finitely many values, weighed by the rows seen (91.2).
 
     Each structure gives every variable's values, for each choice of its parents' values, a Dirichlet prior of

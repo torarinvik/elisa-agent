@@ -104,7 +104,7 @@ def _restore_centered_decoded(rows: np.ndarray, decoded: Decoded | None, *,
     return Decoded(decoded.arities, log_z, decoded.marginals, prior if prior is not None else decoded.prior)
 
 
-class ArityPrior(nca.priors.ArityPrior):
+class ArityPrior(nca.priors.ArityPrior, decided=("decode", "log_normalizer", "partition", "supports")):
     """The automaton of the package, whose sums and products are taken here."""
 
     def log_weight(self, arities: Sequence[int]) -> float:

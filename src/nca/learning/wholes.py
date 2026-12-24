@@ -17,6 +17,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from nca import native
+from nca.held import Held
 from nca.learning.inquiry import Inquiry
 
 Parts = Mapping[Hashable, tuple[Hashable, Any]]
@@ -31,7 +32,7 @@ class Learner(Protocol):
     def unmet(self, situation: Any, action: Hashable, together: int = 1) -> int: ...
 
 
-class Whole:
+class Whole(Held, decided=("against",)):
     """Chooses the whole with the fewest parts judged bad, and is corrected part by part.
 
     The learners may be any Python objects, and every part they are asked about crosses into Python and back. With
@@ -136,7 +137,7 @@ class Chooser(Protocol):
     def against(self, situation: Any, action: Hashable) -> tuple[float, ...]: ...
 
 
-class InTurn:
+class InTurn(Held, decided=("against",)):
     """Choosers heard in turn: what a later one holds against a candidate counts only among the candidates the
     earlier ones hold level (§60.5)."""
 

@@ -13,6 +13,7 @@ import torch
 from nca import ladder as _ladder
 from nca.abi import Module
 from nca.effects import invoke_scoped
+from nca.held import Held
 from nca.ladder import Decision, DecisionKey, RankedObservation, _ask, _flat, _packed, decision_key
 
 # What reads rows and decides by that reading in one call, for the types that keep the reading's own numbers.
@@ -114,7 +115,7 @@ def _weights(output: Any) -> np.ndarray:
     return np.ascontiguousarray(weights)
 
 
-class Rung:
+class Rung(Held, decided=("temperature",)):
     """An expert read through temperatures fitted on held-out labeled inputs:
     one for its full output and one for each restricted decision it serves."""
 
