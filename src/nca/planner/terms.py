@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Union
 
 from nca import native
@@ -31,7 +32,7 @@ class Apply:
     binding: Binding = ()
     """The instance of a polymorphic contract that is applied (THEORY §2.1)."""
 
-    @property
+    @cached_property
     def contract(self) -> Contract:
         """The applied instance of the module's contract."""
         return self.module.manifest.contract.instance(self.binding)

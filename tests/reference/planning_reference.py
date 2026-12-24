@@ -16,12 +16,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Sequence, Union
 
-from nca.abi import (App, Binding, Contract, Module, ScopedName, Term, TypeId, Var, VarName, elem_type, format_type,
-                     parse_type, resolve, seq_type, type_variables, variables_of, unify)
-from nca.index import rename_apart
+from nca.abi import Binding, Contract, Module, TypeId, elem_type, seq_type, substitute, unify, variables_of
 from nca.planner.terms import Apply, Given, Map, Plan
 from reference.assignments_reference import assignments
-from reference.index_reference import ProducerIndex
+from reference.index_reference import ProducerIndex, is_variable, renamed
 from reference.plan_terms import slot_goals
 
 
@@ -147,7 +145,7 @@ def _search(index: ProducerIndex, limit: int, available: Sequence[TypeId], goal:
     def map_over(element: TypeId) -> Map | None:
         if made is not None and element not in made and elem_type(element) is None:
             return None
-        if not index.may_derive((element,), parse_type(element_goal), limit):
+        if not index.may_derive((element,), element_goal, limit):
             return None
         body = _plan(index, limit, (element,), element_goal, fuel - 1, memo)
         source = _plan(index, limit, available, seq_type(element), fuel - 1, memo, required)
@@ -175,14 +173,19 @@ def _polymorphic_sources(index: ProducerIndex, limit: int, available: Sequence[T
         yield from sorted(made.difference(known))
         return
     seen = set(known)
-    for _, solved in _solutions(index, limit, available, _SOURCE, {}, fuel, memo):
-        element = resolve(_SOURCE.args[0], solved)
-        if not type_variables(element) and (type_id := format_type(element)) not in seen:
-            seen.add(type_id)
-            yield type_id
+    for _, solved in _solutions(index, limit, available, _SOURCE, (), fuel, memo):
+        element = bound("?element", solved)
+        if not variables_of(element) and element not in seen:
+            seen.add(element)
+            yield element
 
 
-_SOURCE = App("seq", (Var("element"),))
+def bound(pattern: TypeId, binding: Binding) -> TypeId:
+    """The pattern with what its variables stand for."""
+    return substitute((pattern,), binding)[0]
+
+
+_SOURCE = "seq[?element]"
 """The pattern of ``map`` sources. Elements of sequences that only
 polymorphic producers make are found by solving it (THEORY §2.2)."""
 
@@ -195,7 +198,7 @@ class _Open:
 
     module: Module
     args: tuple["_Partial", ...]
-    renaming: tuple[tuple[str, ScopedName], ...]
+    renaming: tuple[tuple[str, TypeId], ...]
     available: tuple[TypeId, ...]
     fuel: int
 
@@ -210,22 +213,21 @@ class _OpenMap:
 _Partial = Union[Plan, _Open, _OpenMap]
 
 
-def _solutions(index: ProducerIndex, limit: int, available: Sequence[TypeId], pattern: Term,
-               binding: dict[VarName, Term], fuel: int, memo: Memo,
-               ) -> Iterator[tuple[_Partial, dict[VarName, Term]]]:
+def _solutions(index: ProducerIndex, limit: int, available: Sequence[TypeId], pattern: TypeId,
+               binding: Binding, fuel: int, memo: Memo,
+               ) -> Iterator[tuple[_Partial, Binding]]:
     """Plans producing instances of ``pattern`` under ``binding``, with the
     binding each extends, in search order (THEORY §2.2)."""
     if fuel <= 0:
         return
-    goal = resolve(pattern, binding)
-    if not type_variables(goal):
-        found = _plan(index, limit, available, format_type(goal), fuel, memo)
+    goal = bound(pattern, binding)
+    if not variables_of(goal):
+        found = _plan(index, limit, available, goal, fuel, memo)
         if found is not None:
             yield found, binding
         return
     for type_id in available:
-        extended = dict(binding)
-        if unify(goal, parse_type(type_id), extended):
+        if (extended := unify(goal, type_id, binding)) is not None:
             yield Given(type_id), extended
     for position in index.pattern_candidates(available, goal, limit):
         module = index.modules[position]
@@ -235,11 +237,10 @@ def _solutions(index: ProducerIndex, limit: int, available: Sequence[TypeId], pa
         if (module.manifest.contract.slots and
                 not _ground_slots_possible(index, limit, module, (), fuel, memo)):
             continue
-        renaming, inputs, output = rename_apart(module.manifest.contract, ())
-        extended = dict(binding)
-        if not unify(goal, output, extended):
+        renaming, inputs, output = renamed(module.manifest.contract, ())
+        if (extended := unify(goal, output, binding)) is None:
             continue
-        if (not isinstance(goal, Var) and module.manifest.contract.slots and
+        if (not is_variable(goal) and module.manifest.contract.slots and
                 not _resolved_slots_possible(index, limit, module, renaming, extended, fuel, memo)):
             continue
         names = tuple(renaming.items())
@@ -247,12 +248,11 @@ def _solutions(index: ProducerIndex, limit: int, available: Sequence[TypeId], pa
                                           fuel, memo):
             yield _Open(module, args, names, tuple(available), fuel), solved
     # A map requires a source and body at a strictly smaller positive depth.
-    if fuel > 1 and isinstance(goal, App) and goal.name == "seq" and len(goal.args) == 1:
+    if fuel > 1 and (body_goal := elem_type(goal)) is not None:
         elements, order = index.element_candidates(available, limit)
         candidates: Iterable[TypeId] = elements
-        body_goal = resolve(goal.args[0], binding)
-        if not type_variables(body_goal):
-            sources = index.sources(format_type(body_goal), limit)
+        if not variables_of(body_goal):
+            sources = index.sources(body_goal, limit)
             if sources is not None:
                 candidates = sorted((a for a in sources if a in order), key=order.__getitem__)
         made = index.seq_elements(available, limit)
@@ -267,14 +267,14 @@ def _solutions(index: ProducerIndex, limit: int, available: Sequence[TypeId], pa
             source = _plan(index, limit, available, seq_type(element), fuel - 1, memo)
             if source is None:
                 continue
-            for body, solved in _solutions(index, limit, (element,), goal.args[0], binding,
+            for body, solved in _solutions(index, limit, (element,), body_goal, binding,
                                            fuel - 1, memo):
                 yield _OpenMap(element, body, source), solved
 
 
 def _solve_inputs(index: ProducerIndex, limit: int, available: Sequence[TypeId],
-                  inputs: Sequence[Term], binding: dict[VarName, Term], fuel: int, memo: Memo,
-                  ) -> Iterator[tuple[tuple[_Partial, ...], dict[VarName, Term]]]:
+                  inputs: Sequence[TypeId], binding: Binding, fuel: int, memo: Memo,
+                  ) -> Iterator[tuple[tuple[_Partial, ...], Binding]]:
     """Solutions for every input in turn, backtracking over earlier inputs'
     alternatives."""
     if not inputs:
@@ -287,10 +287,8 @@ def _solve_inputs(index: ProducerIndex, limit: int, available: Sequence[TypeId],
         return
     # Later inputs that are already ground cannot be repaired by solving this one.
     if binding and fuel > 0:
-        for pattern in inputs[1:]:
-            ground = resolve(pattern, binding)
-            if (not type_variables(ground) and
-                    _plan(index, limit, available, format_type(ground), fuel - 1, memo) is None):
+        for ground in substitute(inputs[1:], binding):
+            if not variables_of(ground) and _plan(index, limit, available, ground, fuel - 1, memo) is None:
                 return
     for first, extended in _solutions(index, limit, available, inputs[0], binding,
                                       fuel - 1, memo):
@@ -299,7 +297,7 @@ def _solve_inputs(index: ProducerIndex, limit: int, available: Sequence[TypeId],
             yield (first, *rest), solved
 
 
-def _close(index: ProducerIndex, limit: int, node: _Partial, binding: dict[VarName, Term],
+def _close(index: ProducerIndex, limit: int, node: _Partial, binding: Binding,
            memo: Memo) -> Plan | None:
     """``node`` with the answer substitution applied, its slots planned; ``None``
     if a variable is undetermined (the candidate is ambiguous) or a slot has no
@@ -309,10 +307,9 @@ def _close(index: ProducerIndex, limit: int, node: _Partial, binding: dict[VarNa
         return None if body is None else Map(node.element, body, node.source)
     if not isinstance(node, _Open):
         return node
-    values = {v: resolve(Var(r), binding) for v, r in node.renaming}
-    if any(type_variables(t) for t in values.values()):
+    applied = tuple((name, bound(own, binding)) for name, own in node.renaming)
+    if variables_of(*(value for _, value in applied)):
         return None
-    applied = tuple(sorted((v, format_type(t)) for v, t in values.items()))
     original = node.module.manifest.contract
     contract = original.instance(applied)
     # An output-determined producer has the same ordinary argument
@@ -341,18 +338,17 @@ def _free_instances(index: ProducerIndex, limit: int, available: Sequence[TypeId
     ground goal that matched it with ``binding``: its free variables
     determined by pattern search over its inputs at depth ``fuel - 1``.
     With ``distinct``, close only until each binding has one valid plan."""
-    renaming, inputs, _ = rename_apart(module.manifest.contract, binding)
+    renaming, inputs, _ = renamed(module.manifest.contract, binding)
     # A ground input cannot be changed by solving earlier pattern inputs.
-    if fuel > 0 and any(not type_variables(t) and
-                        _plan(index, limit, available, format_type(t), fuel - 1, memo) is None
+    if fuel > 0 and any(not variables_of(t) and _plan(index, limit, available, t, fuel - 1, memo) is None
                         for t in inputs):
         return
     found: set[Binding] = set()
-    for args, solved in _solve_inputs(index, limit, available, inputs, {}, fuel, memo):
-        free = {v: resolve(Var(r), solved) for v, r in renaming.items()}
-        if any(type_variables(t) for t in free.values()):
+    for args, solved in _solve_inputs(index, limit, available, inputs, (), fuel, memo):
+        free = {name: bound(own, solved) for name, own in renaming.items()}
+        if variables_of(*free.values()):
             continue
-        full = tuple(sorted((*binding, *((v, format_type(t)) for v, t in free.items()))))
+        full = tuple(sorted((*binding, *free.items())))
         if distinct and full in found:
             continue
         closed = [_close(index, limit, a, solved, memo) for a in args]
@@ -404,22 +400,15 @@ def _ground_slot_goals(contract: Contract) -> tuple[tuple[tuple[TypeId, ...], Ty
 
 @lru_cache(maxsize=65536)
 def _slot_variables(contract: Contract) -> frozenset[str]:
-    return frozenset(v for inputs, output in contract.slots for t in (*inputs, output)
-                     for v in variables_of(t) if isinstance(v, str))
+    return variables_of(*(t for inputs, output in contract.slots for t in (*inputs, output)))
 
 
 def _resolved_slots_possible(index: ProducerIndex, limit: int, module: Module,
-                             renaming: dict[str, ScopedName], binding: dict[VarName, Term],
+                             renaming: dict[str, TypeId], binding: Binding,
                              fuel: int, memo: Memo) -> bool:
     """Check slots made ground by unifying a candidate's output."""
-    ground = []
-    for name in _slot_variables(module.manifest.contract):
-        value = binding.get(renaming[name])
-        if value is None:
-            continue
-        value = resolve(value, binding)
-        if not type_variables(value):
-            ground.append((name, format_type(value)))
+    values = ((name, bound(renaming[name], binding)) for name in _slot_variables(module.manifest.contract))
+    ground = [(name, value) for name, value in values if not variables_of(value)]
     return not ground or _ground_slots_possible(index, limit, module, tuple(sorted(ground)),
                                                 fuel, memo)
 

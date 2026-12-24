@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from nca.abi import Contract, Manifest, Message, parse_type
+from nca.abi import Contract, Manifest, Message, type_parts
 from nca.objects import Composite, Constructor, Primitive, Store
 from nca.packages import Upcast, install
 from nca.planner import Apply, plan_stable
@@ -57,7 +57,7 @@ def put_types(store: Store) -> None:
 
 def test_constructors_name_types_by_reference() -> None:
     assert DIGITS.type() == DIGITS.ref and DIGITS.ref.startswith("sha256:")
-    assert parse_type(SORTED_BAG.type(TEXT)).name == SORTED_BAG.ref
+    assert type_parts(SORTED_BAG.type(TEXT)) == (SORTED_BAG.ref, TEXT)
     assert SORTED_BAG.type(DIGITS.type()) == f"{SORTED_BAG.ref}[{DIGITS.ref}]"
     with pytest.raises(ValueError, match="takes 1"):
         BAG.type()

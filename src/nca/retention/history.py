@@ -15,7 +15,7 @@ from fractions import Fraction
 from itertools import accumulate, chain
 from typing import NoReturn
 
-from nca.abi import Contract, TypeId, canonical_type
+from nca.abi import Contract, TypeId, require_types
 from nca.held import Held, check_methods
 from nca.memory import IndexedRecords, MemoryBackend
 from nca.objects import Ref
@@ -44,8 +44,7 @@ class AcquisitionHistory(Held, settled=("entries", "memory", "producer", "type_i
             raise ValueError("history needs nonempty context and producer identifiers")
         if isinstance(entries, bool) or not isinstance(entries, int) or entries < 1:
             raise ValueError("history index capacity must be a positive integer")
-        if canonical_type(type_id) != type_id:
-            raise ValueError("memory type identifier must be canonical")
+        require_types((type_id,))
         self.memory, self.context = memory, context
         self.type_id, self.producer, self.entries = type_id, producer, entries
         self._kernel = memory.store._kernel

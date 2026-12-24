@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
-from nca.abi import App, Contract, Term, parse_type
+from nca.abi import Contract, type_parts
 from nca.objects import Attestation, Composite, Constructor, Object, Primitive, Ref, object_from
 
 
@@ -20,12 +20,11 @@ def canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
 
-def _constructors(term: Term, found: dict[Ref, int]) -> None:
-    if not isinstance(term, App):
-        return
-    if term.name.startswith("sha256:") and found.setdefault(term.name, len(term.args)) != len(term.args):
-        raise ValueError(f"constructor {term.name} is applied to different numbers of arguments")
-    for argument in term.args:
+def _constructors(type_id: str, found: dict[Ref, int]) -> None:
+    name, *arguments = type_parts(type_id)
+    if name.startswith("sha256:") and found.setdefault(name, len(arguments)) != len(arguments):
+        raise ValueError(f"constructor {name} is applied to different numbers of arguments")
+    for argument in arguments:
         _constructors(argument, found)
 
 
@@ -33,8 +32,8 @@ def constructors(contracts: Sequence[Contract]) -> dict[Ref, int]:
     """The constructors that contracts mention, with the number of arguments of each."""
     found: dict[Ref, int] = {}
     for contract in contracts:
-        for type_id in (*contract.inputs, contract.output, *(t for inputs, output in contract.slots for t in (*inputs, output))):
-            _constructors(parse_type(type_id), found)
+        for type_id in contract.types:
+            _constructors(type_id, found)
     return found
 
 

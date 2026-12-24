@@ -5,8 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from itertools import chain
 
-from nca.abi import (Contract, Message, Module, Request, Term, Var, VarName, format_type, match_type, parse_type, substitute,
-                     type_variables)
+from nca.abi import Binding, Contract, Message, Module, Request, match_type, substitute, type_parts, variables_of
 from nca.planner.requests import RequestCandidate, RequestTemplates
 from nca.planner.terms import Apply, Given, Plan
 from reference.index_reference import ProducerIndex
@@ -15,49 +14,45 @@ from reference.planning_reference import plan_stable
 
 def candidates(templates: RequestTemplates, messages: Sequence[Message], work: int | None) -> Iterator[RequestCandidate]:
     remaining = None if work is None else iter(range(work))
-    terms = tuple(parse_type(message.type_id) for message in messages)
-    if any(type_variables(term) for term in terms):
+    if variables_of(*(message.type_id for message in messages)):
         raise ValueError("request evidence must have ground types")
     groups: dict[str | None, list[Contract]] = {}
     for module in templates._firsts:
         contract = module.manifest.contract
-        head = _head(parse_type(contract.inputs[0])) if contract.inputs else ""
+        head = _head(contract.inputs[0]) if contract.inputs else ""
         groups.setdefault(head, []).append(contract)
-    heads = dict.fromkeys(("", *map(_head, terms), None)) if terms else ("",)
+    heads = dict.fromkeys(("", *(_head(message.type_id) for message in messages), None)) if messages else ("",)
     for contract in chain.from_iterable(groups.get(head, ()) for head in heads):
         if remaining is not None and next(remaining, None) is None:
             return
-        for request in _bindings(contract, messages, terms, remaining):
+        for request in _bindings(contract, messages, remaining):
             yield RequestCandidate(request, templates._providers[contract.inputs, contract.output])
 
 
-def _head(term: Term) -> str | None:
+def _head(type_id: str) -> str | None:
     """A type's constructor, or ``None`` for a variable."""
-    return None if isinstance(term, Var) else term.name
+    return None if type_id.startswith("?") else type_parts(type_id)[0]
 
 
-def _bindings(contract: Contract, messages: Sequence[Message], terms: Sequence[Term],
-              remaining: Iterator[int] | None) -> Iterator[Request]:
-    patterns = tuple(map(parse_type, contract.inputs))
-    output = parse_type(contract.output)
+def _bindings(contract: Contract, messages: Sequence[Message], remaining: Iterator[int] | None) -> Iterator[Request]:
     inputs: list[tuple[str, object]] = []
 
-    def visit(position: int, binding: dict[VarName, Term]) -> Iterator[Request]:
-        if position == len(patterns):
-            result = substitute(output, binding)
-            if not type_variables(result):
-                yield Request(format_type(result), tuple(inputs))
+    def visit(position: int, binding: Binding) -> Iterator[Request]:
+        if position == len(contract.inputs):
+            result, = substitute((contract.output,), binding)
+            if not variables_of(result):
+                yield Request(result, tuple(inputs))
             return
-        for message, term in zip(messages, terms):
+        for message in messages:
             if remaining is not None and next(remaining, None) is None:
                 return
-            extended = binding.copy()
-            if match_type(patterns[position], term, extended):
+            extended = match_type(contract.inputs[position], message.type_id, binding)
+            if extended is not None:
                 inputs.append((message.type_id, message.payload))
                 yield from visit(position + 1, extended)
                 inputs.pop()
 
-    yield from visit(0, {})
+    yield from visit(0, ())
 
 
 def bound_route(module: Module, inputs: tuple[str, ...], output: str, index: ProducerIndex | None,
@@ -67,14 +62,14 @@ def bound_route(module: Module, inputs: tuple[str, ...], output: str, index: Pro
         return None
     if inputs and fuel < 2:
         return None
-    binding: dict[VarName, Term] = {}
-    for pattern, actual in zip((*contract.inputs, contract.output), (*inputs, output)):
-        term = parse_type(actual)
-        if type_variables(term) or not match_type(parse_type(pattern), term, binding):
-            return None
-    if contract.variables != binding.keys():
+    if variables_of(*inputs, output):
         return None
-    parameters = tuple(sorted((name, format_type(term)) for name, term in binding.items()))
+    parameters: Binding | None = ()
+    for pattern, actual in zip((*contract.inputs, contract.output), (*inputs, output)):
+        if (parameters := match_type(pattern, actual, parameters)) is None:
+            return None
+    if contract.variables != dict(parameters).keys():
+        return None
     instance = contract.instance(parameters)
     slots = []
     for available, goal in instance.slots if index is not None else ():

@@ -206,7 +206,7 @@ extend Planner:
             if node >= 0:
                 node
             else:
-                raise PlannerError.Exceeded if too_deep(&search.tables, goal)
+                raise PlannerError.Exceeded if too_large(&search.tables, goal)
                 try stepped(&search.cost)
                 found: mutable WayRows = WayGraphs::no_ways()
                 _ = |search, graph, found|

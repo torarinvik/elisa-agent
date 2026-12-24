@@ -8,12 +8,12 @@ is cached per library prefix, so it survives installation (Theorem 12.18). The s
 from __future__ import annotations
 
 import heapq
+import itertools
 from collections.abc import Collection, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
-from nca.abi import (Binding, Module, Term, TypeId, Var, elem_type, format_type, match_type, parse_type, substitute,
-                     type_variables, variables_of, unify)
-from nca.index import rename_apart
+from nca.abi import (Binding, Contract, Module, TypeId, elem_type, match_type, rename_apart, substitute, type_parts, unify,
+                     variables_of)
 
 if TYPE_CHECKING:
     from reference.planning_reference import Memo
@@ -21,6 +21,27 @@ if TYPE_CHECKING:
 _MAX_BINDINGS = 1024
 """Beyond this many bindings of an eliminator's inputs, its contributions are
 not enumerated and the closure is taken as total."""
+
+
+_fresh = itertools.count()
+
+
+def is_variable(pattern: TypeId) -> bool:
+    return pattern.startswith("?")
+
+
+def root(pattern: TypeId) -> tuple[str, int] | None:
+    """The constructor and how many arguments it has, or ``None`` for a variable."""
+    name, *arguments = type_parts(pattern)
+    return None if is_variable(name) else (name, len(arguments))
+
+
+def renamed(contract: Contract, binding: Binding) -> tuple[dict[str, TypeId], tuple[TypeId, ...], TypeId]:
+    """The variables of an instance as no other search has them, and its inputs and its output with these."""
+    instance, scope = contract.instance(binding), next(_fresh)
+    names = sorted(instance.variables)
+    *inputs, output = rename_apart((*instance.inputs, instance.output), scope)
+    return dict(zip(names, rename_apart([f"?{name}" for name in names], scope))), tuple(inputs), output
 
 
 class ProducerIndex:
@@ -97,8 +118,7 @@ class ProducerIndex:
     def _enter(self, position: int, module: Module) -> None:
         contract = module.manifest.contract
         self.outputs.append(contract.output)
-        output = parse_type(contract.output)
-        head = None if isinstance(output, Var) else (output.name, len(output.args))
+        head = root(contract.output)
         self.head_of.append(head)
         if head is None:
             self.open_outputs.append(position)
@@ -186,8 +206,7 @@ class ProducerIndex:
                     return
                 yield position, module, ()
             return
-        term = parse_type(goal)
-        head = None if isinstance(term, Var) else (term.name, len(term.args))
+        head = root(goal)
         heads = () if head is None else self.heads.get(head, ())
         generic_heads = (p for p in heads
                          if p < limit and p in self.polymorphic)
@@ -303,19 +322,18 @@ class ProducerIndex:
         output a sequence type: its output is a sequence or a bare variable."""
         return any(self.head_of[p] in (None, ("seq", 1)) for p in self.polymorphic if p < limit)
 
-    def may_derive(self, available: Sequence[TypeId], goal: Term, limit: int) -> bool:
+    def may_derive(self, available: Sequence[TypeId], goal: TypeId, limit: int) -> bool:
         """The closure oracle (``NCA.SoundOracle``): ``False`` only if no
         instance of ``goal`` is derivable from ``available``. Sequence types and
         variables are always accepted, as is any type a polymorphic producer can
         produce, and everything when the closure is total."""
-        if isinstance(goal, Var) or goal.name == "seq" or self.total(available, limit):
+        if is_variable(goal) or type_parts(goal)[0] == "seq" or self.total(available, limit):
             return True
         reach = self.reachable(available, limit)
-        if not type_variables(goal):
-            type_id = format_type(goal)
-            return type_id in reach or self.covered(type_id, limit)
-        return (any(unify(goal, parse_type(t), {}) for t in reach)
-                or any(unify(goal, renamed_output(m), {}) for p, m in self.generic
+        if not variables_of(goal):
+            return goal in reach or self.covered(goal, limit)
+        return (any(unify(goal, t) is not None for t in reach)
+                or any(unify(goal, renamed_output(m)) is not None for p, m in self.generic
                        if p < limit and self.head_of[p] is not None))
 
     def reachable(self, available: Sequence[TypeId], limit: int) -> frozenset[TypeId]:
@@ -443,44 +461,36 @@ class ProducerIndex:
             if position >= limit:
                 break
             contract = self.modules[position].manifest.contract
-            output = parse_type(contract.output)
-            assert isinstance(output, Var)
-            inputs = [parse_type(t) for t in contract.inputs]
-            if output in inputs:
+            assert is_variable(contract.output)
+            if contract.output in contract.inputs:
                 continue
-            bindings: list[dict[str, Term]] = [{}]
-            for pattern in inputs:
-                if isinstance(pattern, Var) or elem_type(format_type(pattern)) is not None:
+            bindings: list[Binding] = [()]
+            for pattern in contract.inputs:
+                if is_variable(pattern) or elem_type(pattern) is not None:
                     continue
-                if not type_variables(pattern):
-                    type_id = format_type(pattern)
-                    if type_id not in reach and not self.covered(type_id, limit):
+                if not variables_of(pattern):
+                    if pattern not in reach and not self.covered(pattern, limit):
                         bindings = []
                     continue
-                if any(unify(pattern, renamed_output(m), {}) for p, m in self.generic
+                if any(unify(pattern, renamed_output(m)) is not None for p, m in self.generic
                        if p < limit and self.head_of[p] is not None):
                     return produced, True
-                extended = []
-                for binding in bindings:
-                    for type_id in reach:
-                        candidate = dict(binding)
-                        if match_type(pattern, parse_type(type_id), candidate):
-                            extended.append(candidate)
-                bindings = extended
+                bindings = [extended for binding in bindings for type_id in reach
+                            if (extended := match_type(pattern, type_id, binding)) is not None]
                 if len(bindings) > _MAX_BINDINGS:
                     return produced, True
-            slots = [inputs for inputs, out in contract.slots if parse_type(out) == output]
+            slots = [inputs for inputs, out in contract.slots if out == contract.output]
             for binding in bindings:
-                if output.name in binding:
-                    produced.add(format_type(binding[output.name]))
+                if (made := dict(binding).get(contract.output[1:])) is not None:
+                    produced.add(made)
                     continue
                 if not slots:
                     return produced, True
                 for slot_inputs in slots:
-                    ground = [substitute(parse_type(t), binding) for t in slot_inputs]
-                    if any(type_variables(t) for t in ground):
+                    ground = substitute(slot_inputs, binding)
+                    if variables_of(*ground):
                         return produced, True
-                    key = (tuple(format_type(t) for t in ground), limit)
+                    key = (ground, limit)
                     if all(t in reach for t in key[0]):
                         continue
                     if key in self._in_progress:
@@ -491,7 +501,7 @@ class ProducerIndex:
                     produced |= inner
         return produced, False
 
-    def pattern_candidates(self, available: Sequence[TypeId], goal: Term,
+    def pattern_candidates(self, available: Sequence[TypeId], goal: TypeId,
                            limit: int) -> list[int]:
         """Positions, in installation order, of the modules among the first
         ``limit`` that can produce an instance of the pattern ``goal``
@@ -502,27 +512,24 @@ class ProducerIndex:
         sequence pattern or an instance of it is in the closure, unless the
         closure is total."""
         reach = self.reachable(available, limit)
-        if isinstance(goal, Var) or self.total(available, limit):
-            positions = range(limit) if isinstance(goal, Var) else (
-                p for p in range(limit)
-                if self.head_of[p] in (None, (goal.name, len(goal.args))))
-            return list(positions)
+        key = root(goal)
+        if key is None or self.total(available, limit):
+            return [p for p in range(limit) if key is None or self.head_of[p] in (None, key)]
         fired = self._fired_cache[(tuple(available), limit)]
-        key = (goal.name, len(goal.args))
         heads = self.heads.get(key, ())
         if len(fired) < len(heads):
             matching = [p for p in fired if self.head_of[p] == key]
             matching += [p for p in heads if p in self.polymorphic and p < limit]
         else:
             matching = [p for p in heads if p < limit and (p in fired or p in self.polymorphic)]
-        if (key == ("seq", 1) or any(unify(goal, parse_type(t), {}) for t in reach)
-                or any(unify(goal, renamed_output(self.modules[p]), {}) for p in heads
+        if (key == ("seq", 1) or any(unify(goal, t) is not None for t in reach)
+                or any(unify(goal, renamed_output(self.modules[p])) is not None for p in heads
                        if p in self.polymorphic and p < limit)):
             matching += [p for p in self.open_outputs if p < limit]
         return sorted(set(matching))
 
 
-def renamed_output(module: Module) -> Term:
+def renamed_output(module: Module) -> TypeId:
     """The module's output pattern with its variables renamed apart from any
     variable of a search."""
-    return rename_apart(module.manifest.contract, ())[2]
+    return renamed(module.manifest.contract, ())[2]

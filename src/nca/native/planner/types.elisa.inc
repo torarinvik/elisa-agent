@@ -7,8 +7,9 @@ A type is written as a constructor's name, which may take arguments in brackets,
 its arguments' term numbers. Within one contract the variables are numbered in the order of
 their names, and variable k is the term with the one word -1 - k.
 
-A text nests at most `TypeBytes::Deepest` deep. What a search makes of such types can be deeper, so it
-asks `too_deep` before it goes on from one, and every walk over a term stays short.
+A text nests at most `TypeBytes::Deepest` deep. What a search makes of such types can be deeper, and longer
+than any memory: twenty rules that each make `pair[?a,?a]` of an `?a` spell a type of a million names. So a
+search asks `too_large` before it goes on from a type, and every walk over a term stays short.
 """
 include "../abi/manifest.elisa"
 include "../planning_parts/word_table.elisa.inc"
@@ -19,7 +20,7 @@ error PlannerError:
     Malformed
     # A request asks from or for a type with a variable.
     Open
-    # The search took more steps, or nested itself or a type deeper, than it may.
+    # The search took more steps or nested deeper than it may, or came to a type too large to go on from.
     Exceeded
     # No expert has this number, or an input is out of range.
     Unknown
@@ -36,16 +37,21 @@ struct TypeTable:
     terms: mutable WordTable
     roots: mutable WordTable
     # For each term: one more than its greatest variable or 0, its element where it is a
-    # sequence or -1, its root or -1 for a variable, and how deep its brackets nest.
+    # sequence or -1, its root or -1 for a variable, how deep its brackets nest, and how
+    # many names it is written with, where more than `MostNames` count as one more.
     spans: mutable darray[i64]
     elements: mutable darray[i64]
     root_of: mutable darray[i64]
     depths: mutable darray[i64]
+    names_in: mutable darray[i64]
 
 module TypeTerms:
     public:
         # The constructor of finite sequences is always the first name, and its root with one argument the first root.
         const Sequence: i64 = 0
+        # The most names, each as often as it is written, that a type made of others may have. What contracts say has a
+        # few, and a text of this many still takes less than a megabyte where each is the digest of a constructor.
+        const MostNames: i64 = 4096
 
         # A term read from text, and where the text after it starts.
         struct ReadTerm:
@@ -54,7 +60,7 @@ module TypeTerms:
 
         def empty() -> TypeTable can[Memory.Allocate, Abort.Panic]:
             root: darray[i64] = [Sequence, 1]
-            TypeTable{names: starting(widened("seq")[:]), terms: WordTables::empty(), roots: starting(root[:]), spans: [], elements: [], root_of: [], depths: []}
+            TypeTable{names: starting(widened("seq")[:]), terms: WordTables::empty(), roots: starting(root[:]), spans: [], elements: [], root_of: [], depths: [], names_in: []}
 
         def ground(types: TypeTable&, term: i64) -> bool can[Abort.Panic]:
             types.spans[term] == 0
@@ -62,9 +68,9 @@ module TypeTerms:
         def is_variable(types: TypeTable&, term: i64) -> bool can[Abort.Panic]:
             types.root_of[term] < 0
 
-        # Whether a term nests deeper than a text may spell.
-        def too_deep(types: TypeTable&, term: i64) -> bool can[Abort.Panic]:
-            types.depths[term] > TypeBytes::Deepest
+        # Whether a term nests deeper than a text may spell, or takes more names than a type may have.
+        def too_large(types: TypeTable&, term: i64) -> bool can[Abort.Panic]:
+            types.depths[term] > TypeBytes::Deepest or types.names_in[term] > MostNames
 
         # Whether a term, no variable, is the type of a sequence.
         def is_sequence(types: TypeTable&, term: i64) -> bool can[Abort.Panic]:
@@ -93,6 +99,7 @@ module TypeTerms:
                 types.root_of.push(root(types, words))
                 types.spans.push(-words[0] if words[0] < 0 else (types.spans[part] if types.spans[part] > widest else widest for part in words[1:] with widest: i64 = 0))
                 types.depths.push((max(deepest, types.depths[part] + 1) for part in words[1:] with deepest: i64 = 0))
+                types.names_in.push(min(MostNames + 1, (count + types.names_in[part] for part in words[1:] with count: i64 = 1)))
                 WordTables::append(&types.terms, words)
                 types.spans.count.i64() - 1
 

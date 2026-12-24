@@ -4,30 +4,25 @@ from __future__ import annotations
 
 import functools
 import itertools
+from itertools import islice
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from nca.abi.types import (
     TypeId as TypeId,
-    ScopedName as ScopedName,
-    VarName as VarName,
-    Var as Var,
-    App as App,
-    Term as Term,
-    _TOKEN as _TOKEN,
-    parse_type as parse_type,
-    format_type as format_type,
-    canonical_type as canonical_type,
-    type_variables as type_variables,
-    variables_of as variables_of,
-    substitute as substitute,
-    match_type as match_type,
-    resolve as resolve,
-    unify as unify,
     Binding as Binding,
+    canonical_type as canonical_type,
+    require_types as require_types,
+    variables_of as variables_of,
+    type_parts as type_parts,
+    applied_type as applied_type,
     seq_type as seq_type,
     elem_type as elem_type,
+    substitute as substitute,
+    rename_apart as rename_apart,
+    match_type as match_type,
+    unify as unify,
 )
 
 
@@ -60,22 +55,21 @@ class Contract:
     """
 
     def __post_init__(self) -> None:
-        for type_id in (*self.inputs, self.output,
-                        *(t for inputs, output in self.slots for t in (*inputs, output))):
-            if canonical_type(type_id) != type_id:
-                raise ValueError(f"type {type_id!r} is not in canonical form "
-                                 f"{canonical_type(type_id)!r}")
+        require_types(self.types)
         if len(self.relevant) > len(self.slots) or any(
                 not 0 <= k < len(inputs)
                 for positions, (inputs, _) in zip(self.relevant, self.slots) for k in positions):
             raise ValueError(f"relevant inputs {self.relevant!r} do not match the slots")
 
+    @property
+    def types(self) -> tuple[TypeId, ...]:
+        """The types of the inputs, of the output, and of each slot's inputs and output."""
+        return (*self.inputs, self.output, *(t for inputs, output in self.slots for t in (*inputs, output)))
+
     @functools.cached_property
     def variables(self) -> frozenset[str]:
         """Every type variable of the contract."""
-        return frozenset().union(*(variables_of(t) for t in (
-            *self.inputs, self.output,
-            *(t for inputs, output in self.slots for t in (*inputs, output)))))
+        return variables_of(*self.types)
 
     @functools.cached_property
     def free(self) -> frozenset[str]:
@@ -88,29 +82,18 @@ class Contract:
         """Whether the contract has type variables (THEORY §1.2)."""
         return bool(variables_of(self.output))
 
-    @functools.lru_cache(maxsize=8192)
     def instance(self, binding: Binding) -> Contract:
         """The contract with ``binding`` substituted."""
         if not binding:
             return self
-        terms = {name: parse_type(t) for name, t in binding}
-
-        def bind(type_id: TypeId) -> TypeId:
-            return format_type(substitute(parse_type(type_id), terms))
-
-        return Contract(tuple(bind(t) for t in self.inputs), bind(self.output),
-                        tuple((tuple(bind(t) for t in inputs), bind(output))
-                              for inputs, output in self.slots), self.relevant)
+        types = iter(substitute(self.types, binding))
+        return Contract(tuple(islice(types, len(self.inputs))), next(types),
+                        tuple((tuple(islice(types, len(inputs))), next(types)) for inputs, _ in self.slots), self.relevant)
 
     def producing(self, goal: TypeId) -> Binding | None:
         """The binding of the unique instance whose output is the ground type
         ``goal`` (THEORY §2.1, Theorem 2.4), or ``None`` if there is none."""
-        if not self.polymorphic:
-            return () if self.output == goal else None
-        binding: dict[str, Term] = {}
-        if not match_type(parse_type(self.output), parse_type(goal), binding):
-            return None
-        return tuple(sorted((name, format_type(t)) for name, t in binding.items()))
+        return match_type(self.output, goal)
 
 
 @dataclass(frozen=True)

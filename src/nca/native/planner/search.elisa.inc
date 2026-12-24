@@ -218,9 +218,9 @@ module Planner:
             source: i64 = try planned(rules, search, chosen, Goal{list: goal.list, term: TypeTerms::sequence_of(&search.tables.types, candidate), depth: goal.depth - 1, required: goal.required})
             mapped(search, candidate, body, source) if source >= 0 else -1
 
-        # Whether a type of the goal nests deeper than any may.
-        def too_deep(tables: SearchTables&, goal: Goal) -> bool can[Abort.Panic]:
-            TypeTerms::too_deep(&tables.types, goal.term) or (any term in WordTables::entry(&tables.lists, goal.list) where TypeTerms::too_deep(&tables.types, term))
+        # Whether a type of the goal is larger than any may be.
+        def too_large(tables: SearchTables&, goal: Goal) -> bool can[Abort.Panic]:
+            TypeTerms::too_large(&tables.types, goal.term) or (any term in WordTables::entry(&tables.lists, goal.list) where TypeTerms::too_large(&tables.types, term))
 
         # The list of one type.
         def single(search: mutable RouteSearch&, term: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
@@ -290,6 +290,6 @@ module Planner:
             if known >= 0:
                 search.plans.answers[known]
             else:
-                raise PlannerError.Exceeded if too_deep(&search.tables, goal)
+                raise PlannerError.Exceeded if too_large(&search.tables, goal)
                 try stepped(&search.cost)
                 answered(search, chosen, goal, try searched(rules, search, chosen, goal))

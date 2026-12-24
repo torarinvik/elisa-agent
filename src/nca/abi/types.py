@@ -1,11 +1,10 @@
-"""Type terms, canonical syntax, substitution, matching and unification."""
+"""Types as texts, and what Elisa answers about them (``public/planning/type_texts.elisa``)."""
 from __future__ import annotations
 
-import functools
-import re
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import NamedTuple
+from collections.abc import Iterable
+from typing import Any
+
+from nca.native import required
 
 TypeId = str
 """A semantic type in its canonical text form (THEORY §1.1): a constructor
@@ -16,181 +15,92 @@ are the ``sha256:`` reference of a constructor object (§29.1). Variables
 
 Two values are compatible only if their type ids are equal; byte shape alone
 never implies compatibility. Conversions between types are modules.
+
+A type is ``name``, ``?variable`` or ``name[type,...]``, without spaces and with
+at most 256 brackets open at once.
 """
-
-
-class ScopedName(NamedTuple):
-    """Internal variable identity, disjoint from names parsed from contracts."""
-
-    name: str
-    scope: int
-
-VarName = str | ScopedName
-
-
-@dataclass(frozen=True)
-class Var:
-    """A type variable."""
-
-    name: VarName
-
-
-@dataclass(frozen=True)
-class App:
-    """A constructor applied to argument types; a constant has none."""
-
-    name: str
-    args: tuple[Term, ...] = ()
-
-
-Term = Var | App
-"""A type term (THEORY §1.1)."""
-
-_TOKEN = re.compile(r"\s*(\??[A-Za-z0-9_][A-Za-z0-9_./:-]*|[\[\],])")
-
-
-@functools.lru_cache(maxsize=65536)
-def parse_type(type_id: TypeId) -> Term:
-    """The term ``type_id`` denotes; ``ValueError`` if it is not well formed."""
-    tokens: list[str] = []
-    position = 0
-    text = type_id.rstrip()
-    while position < len(text):
-        match = _TOKEN.match(text, position)
-        if match is None:
-            raise ValueError(f"malformed type {type_id!r} at {position}")
-        tokens.append(match.group(1))
-        position = match.end()
-
-    def term(i: int) -> tuple[Term, int]:
-        if i >= len(tokens) or tokens[i] in "[],":
-            raise ValueError(f"malformed type {type_id!r}: expected a name")
-        name = tokens[i]
-        if name.startswith("?"):
-            return Var(name[1:]), i + 1
-        if i + 1 >= len(tokens) or tokens[i + 1] != "[":
-            return App(name), i + 1
-        args = []
-        i += 2
-        while True:
-            arg, i = term(i)
-            args.append(arg)
-            if i < len(tokens) and tokens[i] == ",":
-                i += 1
-            elif i < len(tokens) and tokens[i] == "]":
-                return App(name, tuple(args)), i + 1
-            else:
-                raise ValueError(f"malformed type {type_id!r}: expected ',' or ']'")
-
-    result, end = term(0)
-    if end != len(tokens):
-        raise ValueError(f"malformed type {type_id!r}: trailing input")
-    return result
-
-
-def format_type(term: Term) -> TypeId:
-    """The canonical text form of ``term``."""
-    if isinstance(term, Var):
-        if isinstance(term.name, ScopedName):
-            raise ValueError("cannot serialize an unresolved scoped variable")
-        return f"?{term.name}"
-    if not term.args:
-        return term.name
-    return f"{term.name}[{','.join(format_type(a) for a in term.args)}]"
-
-
-def canonical_type(type_id: TypeId) -> TypeId:
-    """``type_id`` in canonical form, without whitespace."""
-    # Validate before removing whitespace so adjacent names cannot fuse.
-    # The grammar preserves every non-whitespace character of a valid term.
-    term = parse_type(type_id)
-    if isinstance(term, App) and not term.args:
-        return term.name
-    if type(type_id) is not str:
-        return format_type(term)
-    return "".join(type_id.split())
-
-
-def type_variables(term: Term) -> frozenset[VarName]:
-    """The variables occurring in ``term``."""
-    if isinstance(term, Var):
-        return frozenset((term.name,))
-    if not term.args:
-        return frozenset()
-    return frozenset().union(*(type_variables(a) for a in term.args))
-
-
-def substitute(term: Term, binding: Mapping[VarName, Term]) -> Term:
-    """``term`` with each bound variable replaced (THEORY §1.2)."""
-    if isinstance(term, Var):
-        return binding.get(term.name, term)
-    if not term.args:
-        return term
-    return App(term.name, tuple(substitute(a, binding) for a in term.args))
-
-
-def match_type(pattern: Term, ground: Term, binding: dict[VarName, Term]) -> bool:
-    """Extend ``binding`` so that ``pattern`` instantiates to ``ground``; ``False``
-    if no extension does. On success the bound variables are exactly those of
-    ``pattern`` not bound before (THEORY §2.1)."""
-    if isinstance(pattern, Var):
-        bound = binding.setdefault(pattern.name, ground)
-        return bound == ground
-    return (isinstance(ground, App) and pattern.name == ground.name
-            and len(pattern.args) == len(ground.args)
-            and all(match_type(p, g, binding) for p, g in zip(pattern.args, ground.args)))
-
-
-def resolve(term: Term, binding: Mapping[VarName, Term]) -> Term:
-    """``term`` under a binding whose bound terms may mention bound variables:
-    substitute until no bound variable remains."""
-    if isinstance(term, Var):
-        bound = binding.get(term.name)
-        return term if bound is None else resolve(bound, binding)
-    if not term.args:
-        return term
-    args = tuple(resolve(a, binding) for a in term.args)
-    return term if args == term.args else App(term.name, args)
-
-
-def unify(left: Term, right: Term, binding: dict[VarName, Term]) -> bool:
-    """Extend ``binding`` to a most general unifier of ``left`` and ``right``
-    (THEORY §2.2); ``False`` if none exists. ``binding`` may be partly extended
-    on failure, so callers pass a copy they can discard."""
-    left, right = resolve(left, binding), resolve(right, binding)
-    if isinstance(left, Var) or isinstance(right, Var):
-        if left == right:
-            return True
-        var, term = (left, right) if isinstance(left, Var) else (right, left)
-        assert isinstance(var, Var)
-        if var.name in type_variables(term):
-            return False
-        binding[var.name] = term
-        return True
-    return (left.name == right.name and len(left.args) == len(right.args)
-            and all(unify(a, b, binding) for a, b in zip(left.args, right.args)))
-
 
 Binding = tuple[tuple[str, TypeId], ...]
 """A substitution, as its variables (sorted) and the types bound to them."""
 
 
-@functools.lru_cache(maxsize=65536)
-def variables_of(type_id: TypeId) -> frozenset[VarName]:
-    """The variables occurring in the type ``type_id``; empty when it is ground."""
-    return type_variables(parse_type(type_id))
+def _asked(question: str, *arguments: Any) -> Any:
+    """What the native kernel of types answers; ``ValueError`` for a text that is no type."""
+    kernel = required("contracts")
+    try:
+        return getattr(kernel, question)(*arguments)
+    except kernel.TypeTextError as error:
+        problem = {"Large": "too large a type from", "Open": "a variable where none may be, among"}.get(error.variant, "malformed type among")
+        raise ValueError(f"{problem} {arguments!r}") from error
 
 
-@functools.lru_cache(maxsize=65536)
+def _parted(binding: Binding) -> tuple[tuple[str, ...], tuple[TypeId, ...]]:
+    """The variables of a binding and what they stand for."""
+    return tuple(zip(*binding)) or ((), ())
+
+
+def _bound(found: Any) -> Binding | None:
+    texts = [text.decode() for text in found["texts"]]
+    return tuple(zip(texts[::2], texts[1::2])) if found["fit"] else None
+
+
+def canonical_type(type_id: TypeId) -> TypeId:
+    """``type_id`` itself; ``ValueError`` if it is not a type in its one form."""
+    require_types((type_id,))
+    return type_id
+
+
+def require_types(type_ids: Iterable[TypeId]) -> None:
+    """``ValueError`` for the first of ``type_ids`` that is not a type in its canonical form."""
+    texts = list(type_ids)
+    malformed = required("contracts").first_malformed(texts)
+    if malformed >= 0:
+        raise ValueError(f"{texts[malformed]!r} is not a type in canonical form")
+
+
+def variables_of(*type_ids: TypeId) -> frozenset[str]:
+    """The variables occurring in the types; empty when they are ground."""
+    return frozenset(name.decode() for name in _asked("variables", type_ids))
+
+
+def type_parts(type_id: TypeId) -> tuple[str, ...]:
+    """The constructor's name and then its arguments. A variable, with its question mark, stands alone."""
+    return tuple(part.decode() for part in _asked("parts", type_id))
+
+
+def applied_type(constructor: str, *arguments: TypeId) -> TypeId:
+    """The type that ``constructor`` builds from ``arguments``."""
+    return _asked("applied", constructor, arguments).decode()
+
+
 def seq_type(element: TypeId) -> TypeId:
     """The type of finite sequences of ``element``."""
-    return format_type(App("seq", (parse_type(element),)))
+    return applied_type("seq", element)
 
 
-@functools.lru_cache(maxsize=65536)
 def elem_type(type_id: TypeId) -> TypeId | None:
     """The element type if ``type_id`` is a sequence type, else ``None``."""
-    term = parse_type(type_id)
-    if isinstance(term, App) and term.name == "seq" and len(term.args) == 1:
-        return format_type(term.args[0])
-    return None
+    return _asked("element", type_id).decode() or None
+
+
+def substitute(type_ids: Iterable[TypeId], binding: Binding) -> tuple[TypeId, ...]:
+    """The types with each bound variable replaced (THEORY §1.2)."""
+    return tuple(text.decode() for text in _asked("instances", tuple(type_ids), *_parted(binding)))
+
+
+def rename_apart(type_ids: Iterable[TypeId], scope: int) -> tuple[TypeId, ...]:
+    """The types with every variable ``?a`` as ``?a:7`` where ``scope`` is 7. Types renamed in different scopes have no
+    variable in common, nor has any with a type whose own names do not end in a colon and a number."""
+    return tuple(text.decode() for text in _asked("renamed", tuple(type_ids), scope))
+
+
+def match_type(pattern: TypeId, ground: TypeId, binding: Binding = ()) -> Binding | None:
+    """``binding`` extended so that ``pattern`` instantiates to ``ground``, or ``None`` if no extension does
+    (THEORY §2.1)."""
+    return _bound(_asked("matched", pattern, ground, *_parted(binding)))
+
+
+def unify(left: TypeId, right: TypeId, binding: Binding = ()) -> Binding | None:
+    """``binding`` extended to a most general unifier of ``left`` and ``right`` (THEORY §2.2), or ``None`` if there is
+    none. No bound variable is left in the types that others are bound to."""
+    return _bound(_asked("unified", left, right, *_parted(binding)))

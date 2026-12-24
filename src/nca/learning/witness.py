@@ -13,7 +13,7 @@ from functools import lru_cache, partial
 from typing import Any
 
 from nca import native
-from nca.abi import Contract, Manifest, Message, Module, TypeId, canonical_type, parse_type, type_variables
+from nca.abi import Contract, Manifest, Message, Module, TypeId, variables_of
 from nca.held import Held
 from nca.objects import loaders
 from nca.planner import Apply, Given, Plan, uses
@@ -282,8 +282,8 @@ def _message(typ: TypeId, value: Any, example: int, position: int) -> Message:
 def _universe(types: tuple[TypeId, ...]) -> str:
     """The types as the kernel reads them, each once."""
     universe = tuple(dict.fromkeys(types))
-    if not universe or any(canonical_type(typ) != typ or type_variables(parse_type(typ)) for typ in universe):
-        raise ValueError("type universe must contain canonical ground types")
+    if not universe or variables_of(*universe):
+        raise ValueError("the universe needs types, and those without variables")
     return "\n".join(universe)
 
 

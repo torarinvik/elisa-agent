@@ -55,10 +55,12 @@ def test_index_candidates_match_scan_for_generic_heads_and_prefixes() -> None:
     original.replace(0, replacement)
     for index in (original, original.without({1, 4})):
         for limit in range(index.size + 1):
-            for goal in ("box[x]", "box[x,y]", "pair[x,x]", "pair[x,y]", "missing", "?z"):
+            for goal in ("box[x]", "box[x,y]", "pair[x,x]", "pair[x,y]", "missing"):
                 expected = [(p, module, binding) for p, module in enumerate(index.modules[:limit])
                             if (binding := module.manifest.contract.producing(goal)) is not None]
                 assert list(index.candidates(goal, limit)) == expected
+    with pytest.raises(ValueError, match="a variable where none may be"):
+        modules[0].manifest.contract.producing("?z")
 
 
 def test_binary_search_matches_linear_layered_planning() -> None:

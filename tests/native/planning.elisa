@@ -3,6 +3,7 @@ include "../../src/nca/native/route_risk.elisa.inc"
 include "../../src/nca/native/inverse.elisa.inc"
 include "../../src/nca/native/choice.elisa.inc"
 include "../../src/nca/native/planner/resolving.elisa.inc"
+include "../../src/nca/native/public/planning/type_texts.elisa"
 include "./planned.elisa.inc"
 
 # Repeated ordinary ports and the slot all charge the same primitive.
@@ -234,12 +235,12 @@ def bracketed(before: sview, inside: sview, brackets: i64, after: sview) -> darr
     text.extend(bytes_of(after)[:])
     text
 
-# The number of the plan for a request over one expert whose slots are called once, or -1.
-def routed(contract: view[u8], slots: usize, request: view[u8], depth: i64) -> i64 error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+# The number of the plan for a request over experts whose slots are called once, or -1.
+def routed(contracts: view[u8], slots: usize, request: view[u8], depth: i64) -> i64 error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
     planner: mutable RoutePlanner = RoutePlans::created(100000, 2000)
-    costs: f64[1] = [1.0]
+    costs: darray[f64] = [1.0 for _ in 0..<(count + 1 for byte in contracts if byte == RoutePlans::Newline with count: usize = 1)]
     calls: f64[4] = [1.0, 0.0, 1.0, 0.0]
-    _ = try RoutePlans::installed(&planner.state, contract, costs[:], calls[0:4 * slots])
+    _ = try RoutePlans::installed(&planner.state, contracts, costs[:], calls[0:4 * slots])
     required: i64[1] = [0]
     goal: Goal = try RoutePlans::requested(&planner.state, request, depth, required[0:0])
     try RoutePlans::direct(&planner.state, required[0:0], goal)
@@ -289,6 +290,53 @@ def routes_apart() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
     return 195 if (try apart(-1) else return 196) != 1
     0 if (try apart(3) else return 197) == 3 else 198
 
+const Marks: sview = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+
+# Experts in a row, each of which makes a type with twice the names of the one before, and one that ends the row.
+def doubling(experts: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    requires experts <= Marks.len
+    for expert in 0..<experts |text: darray[u8] = f"t{Marks[0:experts]}[?a] -> b"| -> text:
+        line: darray[u8] = f"\nt{Marks[0:expert]}[?a] -> t{Marks[0:expert + 1]}[pair[?a,?a]]"
+        text.extend(line[:])
+
+# Types that are written with more names than any may be, though they nest a few brackets deep.
+def long_types() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    return 206 if (try routed(doubling(8)[:], 0, "t[c] -> b"[:], 60) else return 207) < 0
+    0 if refused_for(PlannerError.Exceeded, doubling(Marks.len)[:], 0, "t[c] -> b"[:], 60) else 208
+
+# Eleven times a type of 401 names is more than one type may have.
+def refuses_long() -> bool can[Memory.Allocate, Abort.Panic]:
+    binding: darray[BoundVariable] = [BoundVariable{name: bytes_of("a"), bound: bracketed("pair[a,", "a", 200, "")}]
+    catch TypeTexts::instance(bracketed("pair[?a,", "?a", 10, "")[:], binding[:]):
+        _: false
+        error failure: failure == TypeTextError.Large
+
+# Two contracts that both have a variable `?a`, the second one's output meeting what the first takes.
+def joined_types() -> bool error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+    output: darray[u8] =
+        further: darray[BoundVariable] =
+            binding: darray[BoundVariable] =
+                taken, made = (try TypeTexts::renamed("seq[?a]"[:], 1), try TypeTexts::renamed("?a"[:], 20))
+                get (try TypeTexts::unified(made[:], taken[:])) else return false
+            get (try TypeTexts::unified("?a:1"[:], "k"[:], binding[:])) else return false
+        try TypeTexts::instance("pair[?a:20,?a]"[:], further[:])
+    parts: darray[view[u8]] = try TypeTexts::parts(output[:])
+    parts.count == 3 and parts[1].sview() == "seq[k]" and parts[2].sview() == "?a"
+
+# What a program that has types as texts learns of them.
+def type_texts() -> i32 can[Memory.Allocate, Abort.Panic]:
+    _ =
+        instance: darray[u8] =
+            binding: darray[BoundVariable] = get (try TypeTexts::matched("pair[?b,seq[?a]]"[:], "pair[x,seq[y]]"[:]) else return 210) else return 211
+            return 212 if binding.count != 2 or binding[0].name[:].sview() != "a" or binding[0].bound[:].sview() != "y"
+            try TypeTexts::instance("k[?b,?c]"[:], binding[:]) else return 213
+        return 214 if instance[:].sview() != "k[x,?c]"
+    return 220 if not refuses_long()
+    return 215 if (try TypeTexts::matched("k[?a,?a]"[:], "k[x,y]"[:]) else return 216) != null
+    return 221 if not (try joined_types() else return 222)
+    element: view[u8] = get (try TypeTexts::element("seq[seq[x]]"[:]) else return 217) else return 218
+    0 if element.sview() == "seq[x]" else 219
+
 # What requests of experts are answered.
 def requests() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Global{Read,Write}]:
     resolved: i32 = resolved_requests() can Global{Read,Write}
@@ -308,5 +356,7 @@ def main() -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, A
         .and_then(believed_choice)
         .and_then(judged_slots)
         .and_then(deep_types)
-        .and_then(routes_apart))
+        .and_then(routes_apart)
+        .and_then(long_types)
+        .and_then(type_texts))
     status if status != 0 else (requests() can Global{Read,Write})

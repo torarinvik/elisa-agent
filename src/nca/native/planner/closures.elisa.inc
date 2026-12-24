@@ -168,7 +168,7 @@ module Closures:
         def slot_opened(rules: RuleTable&, tables: mutable SearchTables&, growth: Growth&, chosen: RuleSelection, slot: i64, binding: view[i64], found: mutable darray[i64]&) -> bool can[Memory.Allocate, Abort.Panic]:
             inner: i64 = |tables|
                 inputs: darray[i64] = [TypeTerms::substituted(&tables.types, term, binding) for term in Rows::row(&rules.slots.inputs, slot)]
-                return false if any term in inputs where not TypeTerms::ground(&tables.types, term) or TypeTerms::too_deep(&tables.types, term)
+                return false if any term in inputs where not TypeTerms::ground(&tables.types, term) or TypeTerms::too_large(&tables.types, term)
                 return true if all term in inputs where within(tables, growth.number, term)
                 reached(rules, tables, chosen, WordTables::intern(&tables.lists, inputs[:]))
             found.extend(members(tables, inner))

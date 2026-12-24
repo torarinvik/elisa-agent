@@ -46,8 +46,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from nca.abi import (App, Calls, Contract, Manifest, Message, Module, Slot, format_type,
-                     parse_type)
+from nca.abi import Calls, Contract, Manifest, Message, Module, Slot, applied_type
 from nca.kernel import Kernel
 from nca.loader import ExpertStore, LazyExpert
 from nca.objects import Composite, Constructor, Names, Primitive, Ref, Store
@@ -93,8 +92,7 @@ class Upcast:
         self.constructor = constructor
         self.manifest = Manifest(
             f"{constructor.name}/refines/{index}", constructor.version,
-            Contract((constructor.type(*arguments),),
-                     format_type(App(refined, tuple(parse_type(a) for a in arguments)))),
+            Contract((constructor.type(*arguments),), applied_type(refined, *arguments)),
             cost=0.0, effects=frozenset())
 
     def risk(self, output: Any, *inputs: Any) -> float:

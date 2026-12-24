@@ -9,8 +9,7 @@ import numpy as np
 import pytest
 
 from nca import native
-from nca.abi import (App, Calls, Contract, Manifest, Message, Var, VarName,
-                     format_type, parse_type, type_variables)
+from nca.abi import Binding, Calls, Contract, Manifest, Message, rename_apart, variables_of
 from nca.optimize import plan_min, plan_pareto
 from nca.planner import Apply, Given, Map, Plan, plan, plan_stable
 from nca.planner.route_planner import RoutePlanner
@@ -91,10 +90,10 @@ def test_polymorphic_planning_equals_planning_with_instances() -> None:
         modules = [fn(f"{specs[i][0]}-{trial}", specs[i][1], specs[i][2], lambda *x: x)
                    for i in order]
         instances: list[Fn] = []
-        origin: dict[int, tuple[str, tuple[tuple[VarName, str], ...]]] = {}
+        origin: dict[int, tuple[str, Binding]] = {}
         for module in modules:
             contract = module.manifest.contract
-            names = sorted(type_variables(parse_type(contract.output)))
+            names = sorted(variables_of(contract.output))
             for values in itertools.product(wide if len(names) == 1 else universe,
                                             repeat=len(names)):
                 binding = tuple(zip(names, values))
@@ -357,25 +356,20 @@ def test_free_expert_ground_slot_pruning_keeps_solvable_instances() -> None:
     assert plan_min([open_slot], available, "out.v1", 1, fuel=3) is not None
 
 
-def test_renaming_preserves_inputs_output_and_slot_only_variables() -> None:
-    from nca.index import rename_apart
-
-    contract = Contract(("box[?a]", "?b"), "?b", ((("?c", "?a"), "?b"),))
-    binding = (("b", INT),)
-    first, inputs, output = rename_apart(contract, binding)
-    second, _, _ = rename_apart(contract, binding)
-    assert inputs == (App("box", (Var(first["a"]),)), parse_type(INT))
-    assert format_type(output) == INT
-    assert set(first) == {"a", "c"}
-    assert set(first.values()).isdisjoint(second.values())
-    with pytest.raises(ValueError, match="unresolved scoped variable"):
-        format_type(inputs[0])
+def test_types_renamed_in_different_scopes_have_no_variable_in_common() -> None:
+    contract = Contract(("box[?a]", "?b"), "?b", ((("?c", "?a"), "?b"),)).instance((("b", INT),))
+    first, second = rename_apart(contract.types, 1), rename_apart(contract.types, 12)
+    assert first == ("box[?a:1]", INT, INT, "?c:1", "?a:1", INT)
+    assert variables_of(*first).isdisjoint(variables_of(*second) | contract.variables)
+    assert rename_apart(first, 2)[0] == "box[?a:1:2]"
+    with pytest.raises(ValueError):
+        rename_apart(("?a",), -1)
 
 
-def test_instance_cache_preserves_binding_and_slot_relevance() -> None:
+def test_instances_keep_the_binding_and_the_relevance_of_slots() -> None:
     contract = Contract(("?x",), "seq[?x]", ((("?x",), "?x"),), ((0,),))
     first = contract.instance((("x", TEXT),))
     assert first == Contract((TEXT,), f"seq[{TEXT}]", (((TEXT,), TEXT),), ((0,),))
     assert contract.instance((("x", INT),)).output == f"seq[{INT}]"
-    assert contract.instance((("x", TEXT),)) is first
+    assert contract.instance((("x", TEXT),)) == first
     assert contract.instance(()) is contract
