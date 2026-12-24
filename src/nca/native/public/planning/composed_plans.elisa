@@ -8,7 +8,8 @@ gives the answer. Once composed it is run, priced and installed as an expert lik
         Kernels::PlanStep{kind: Kernels::StepKind.Expert(length), inputs: places[0:1], output: "example.count"}]
     plan: Kernels::PlanNumber = try ComposedPlans::plan(&kernel, given[:], steps[:])
 
-Steps that map over a sequence are not taken yet.
+Steps that map over a sequence are not taken yet. `of_expert` spells out the plan that asks a single expert, which a goal may not
+lead to where a cheaper one gives the same type.
 """
 include "../kernel.elisa"
 
@@ -20,3 +21,21 @@ module ComposedPlans:
             requires steps.len > 0
             raise StepError.Refused(KernelError.Unknown) if not KernelLibrary::has_scope(&kernel.held, scope.number)
             try (KernelLibrary::composed(&kernel.held, scope.number, given, steps) can Global{Read,Write})
+
+        # The plan that asks this expert and no other, with values of the types that it takes. An expert whose types have
+        # variables is refused: `plan` says which types they stand for.
+        def of_expert(kernel: mutable Kernel&, expert: ExpertNumber, scope: Kernels::ScopeNumber = Kernels::shared()) -> Kernels::PlanNumber error[StepError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            raise StepError.Refused(KernelError.Unknown) if expert.number < 0 or expert.number >= kernel.held.experts.count.i64()
+            given, output =
+                contract: ManifestContract = Kernels::manifest(kernel, expert).contract
+                ([name.clone() for name in contract.inputs], contract.output.clone())
+            names: darray[sview] = [name[:].sview() for name in given]
+            places: darray[i64] = [place.i64() for place in 0..<names.count]
+            steps: darray[Kernels::PlanStep] = asking(expert, names[:], places[:], output[:].sview())
+            try (plan(kernel, names[:], steps[:], scope) can Global{Read,Write})
+
+    private:
+        # The steps that take each value and then ask the expert.
+        def asking[@storage](expert: ExpertNumber, names: view[sview] @storage, places: view[i64] @storage, output: sview @storage) -> darray[Kernels::PlanStep] @storage can[Memory.Allocate, Abort.Panic]:
+            for place in 0..=names.len |steps: darray[Kernels::PlanStep] = []| -> steps:
+                steps.push(Kernels::PlanStep{kind: Kernels::StepKind.Required(place.i64()), inputs: places[0:0], output: names[place]} if place < names.len else Kernels::PlanStep{kind: Kernels::StepKind.Expert(expert), inputs: places, output: output})

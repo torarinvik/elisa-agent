@@ -73,6 +73,18 @@ def refusals(kernel: mutable Kernel&) -> i32 can[Memory.Allocate, Abort.Panic, G
             break
         place <- place + 1
 
+# Whether the plan of a single expert asks it, and is refused for one whose types have variables and for one that is none.
+def single(kernel: mutable Kernel&) -> i32 error[StepError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = try (ComposedPlans::of_expert(kernel, ExpertNumber{number: 0}) can Global{Read,Write})
+    return 20 if (answer(kernel, plan) can Global{Read,Write}) != 14
+    for number in [1, 2, -1] |kernel, status: i32 = 0| -> status:
+        status <- status if (alone_refused(kernel, number) can Global{Read,Write}) else 21
+
+def alone_refused(kernel: mutable Kernel&, number: i64) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    catch (ComposedPlans::of_expert(kernel, ExpertNumber{number: number}) can Global{Read,Write}):
+        _: false
+        error reason: reason is StepError.Refused(_)
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     kernel: mutable Kernel =
         catch (opened() can Global{Read,Write}):
@@ -82,4 +94,8 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerAr
         status: status
         error _: 4
     return status if status != 0
+    alone: i32 = catch (single(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 23
+    return alone if alone != 0
     refusals(&kernel) can Global{Read,Write}

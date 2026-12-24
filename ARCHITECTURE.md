@@ -859,7 +859,7 @@ are internal: they move and change without notice, and no package includes them.
   answer risks little enough (with `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
-  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out.
+  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out, or for a single expert.
   [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:
   `step_choosers.elisa`, the likeliest first for its cost, those that others lead to among them, and at times one
   out of its turn.
