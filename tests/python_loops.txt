@@ -17,7 +17,7 @@
 16 56 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 8 40 src/nca/evidence/attestations.py
-60 221 src/nca/evidence/causes.py
+56 205 src/nca/evidence/causes.py
 6 28 src/nca/evidence/experiments.py
 3 16 src/nca/evidence/explanations.py
 3 19 src/nca/evidence/grouped.py
@@ -75,7 +75,7 @@
 8 29 src/nca/memory/keeping.py
 3 16 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
-6 57 src/nca/memory/replay.py
+4 53 src/nca/memory/replay.py
 17 99 src/nca/memory/working.py
 13 97 src/nca/native/__init__.py
 5 36 src/nca/native/manifests.py

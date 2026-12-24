@@ -78,7 +78,7 @@ module CausalModels:
         def asked(model: CausalModel&, variable: i64, present: darray[VariableValue], seen: darray[VariableValue], settings: darray[VariableValue], most_cases: i64) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
             chances: darray[f64] =
                 question: darray[i64] = try with_row(try with_row(try with_row([variable], model, present), model, seen), model, settings)
-                try Causal::infer(model.domains[:], model.parent_ends[:], model.parents[:], model.noise_ends[:], model.noise[:], model.made[:], question[:], most_cases)
+                try answered(model, question[:], most_cases)
             [chance if chance > 0.0 else 0.0 for chance in chances]
 
     public:
@@ -126,6 +126,12 @@ module CausalModels:
         # `settings` been made so.
         def would_have_been(model: CausalModel&, variable: i64, seen: darray[VariableValue], settings: darray[VariableValue], most_cases: i64 = MostCases) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
             try asked(model, variable, [], seen, settings, most_cases)
+
+        # Many questions at once, end to end. Each is the variable asked about and then three rows with a value for every
+        # variable, or -1: what was made so in the cases seen, what was seen, and what is made so in the cases asked about. The
+        # answers have a chance for each value of their variable, or -1 for one that cannot occur.
+        def answered(model: CausalModel&, questions: view[i64], most_cases: i64 = MostCases) -> darray[f64] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+            try Causal::infer(model.domains[:], model.parent_ends[:], model.parents[:], model.noise_ends[:], model.noise[:], model.made[:], questions, most_cases)
 
     private:
         # How many choices of its parents' values a variable has, as many as its mechanism may be asked about.

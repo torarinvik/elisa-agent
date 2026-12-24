@@ -148,23 +148,12 @@ class CausalBatch:
                for codes, values in zip(self._codes, self._values, strict=True)):
             raise ValueError("domains must contain distinct values and be nonempty")
         self._sizes = array("q", map(len, self._values))
-        self._parents, self._parent_ends = array("q"), array("q")
-        self._noise, self._noise_ends = array("d"), array("q")
-        self._responses = array("q")
-        for variable, mechanism in mechanisms.items():
-            parent_ids = tuple(self._names[parent] for parent in mechanism.parents)
-            self._parents.extend(parent_ids)
-            self._parent_ends.append(len(self._parents))
-            support = [(noise, probability) for noise, probability in mechanism.noise.items() if probability > 0.]
-            self._noise.extend(probability for _, probability in support)
-            self._noise_ends.append(len(self._noise))
-            codes = self._codes[self._names[variable]]
-            for row in product(*(self._values[parent] for parent in parent_ids)):
-                for noise, _ in support:
-                    value = mechanism.make(row, noise)
-                    if value not in codes:
-                        raise ValueError("mechanism returned a value outside its declared domain")
-                    self._responses.append(codes[value])
+        self._model = kernel.install_mechanisms(
+            tuple((mechanism.make, tuple(self._names[parent] for parent in mechanism.parents),
+                   *zip(*((noise, chance) for noise, chance in mechanism.noise.items() if chance > 0.)))
+                  for mechanism in mechanisms.values()), self._values, self._codes,
+            (ValueError, "mechanism returned a value outside its declared domain"),
+            (ValueError, "invalid causal model, or one with too many choices"))
 
     def _row(self, mapping: Row) -> list[int]:
         row = [-1] * len(self._names)
@@ -199,8 +188,7 @@ class CausalBatch:
         """Write each query's distribution into ``masses``, one mass per value of its target in
         domain order, with -1 where the value cannot occur."""
         try:
-            self._kernel.infer_into(self._sizes, self._parent_ends, self._parents, self._noise_ends,
-                                    self._noise, self._responses, requests, self._max_cases, masses)
+            self._kernel.answer_mechanisms_into(self._model, requests, self._max_cases, masses)
         except self._kernel.CausalError as error:
             raise _query_error(error) from error
 
@@ -209,9 +197,7 @@ class CausalBatch:
         requests = self.encode(queries)
         targets = [self._names[query.variable] for query in queries]
         try:
-            probabilities = iter(self._kernel.infer(self._sizes, self._parent_ends, self._parents,
-                                                    self._noise_ends, self._noise, self._responses,
-                                                    requests, self._max_cases))
+            probabilities = iter(self._kernel.answered_mechanisms(self._model, requests, self._max_cases))
         except self._kernel.CausalError as error:
             raise _query_error(error) from error
         results = []
