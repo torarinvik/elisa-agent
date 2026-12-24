@@ -503,10 +503,7 @@ caller remains responsible for the original catalog order and slice
 boundaries. Depth alone cannot distinguish siblings or successive roots.
 The theorems are of the `Prog` model; `tests/native/requests` checks the
 implementation with two libraries that ask each other, without CPython.
-The host runs at `-O0` and `-O2` with both compilers. At `-O0`, Stage0
-retains formatter references alongside its embedded arena. The test links
-a shared library built from `ELISA_RUNTIME_OBJ` to supply these symbols.
-At `-O2` it needs only `runtime/profile_hooks.c` from `ELISA_STAGE0_SOURCE_ROOT`.
+The host runs at `-O0` and `-O2`.
 
 **Running experts over many cases.** `Dispatch` in
 [`public/dispatching.elisa`](src/nca/native/public/dispatching.elisa) runs one expert, or a composite of
@@ -611,7 +608,7 @@ the three result counters. In five samples, `execution.slots:choosing`
 reported 0.75–0.95% outside Elisa at 0.121–0.131 ms per batch of 4,096
 observations and 10,240 applications, with one crossing per batch.
 
-Both compilers use explicit worklists. The Python adapter opens slot
+The compiled runtime uses explicit worklists. The Python adapter opens slot
 fillings depth first. Elisa delays each application until its arguments
 have been emitted and requires every child to precede its parent in the
 encoded plan. Compilation depth therefore depends on available storage.
@@ -2804,15 +2801,9 @@ This measurement excludes Python tuple conversion and Python callbacks.
 
 The standalone planner tests run branching, horizon, adaptive, causal,
 delayed feedback, policy versions, rolling prefixes, goal-model, repair and
-integrated planning programs at `-O0` and `-O2`. Both compilers run those
-that Stage0 can parse. Stage1 alone runs the causal, repair and integrated
-planning programs, whose sources Stage0 cannot parse, and delayed feedback
-and policy versions, whose invariants it cannot prove. The causal fixture
-uses `ELISA_LEARN_SOURCES` as an include root. The test rejects missing
-local effect grants.
-For Stage0 programs with an embedded collection runtime, set
-`ELISA_STAGE0_SOURCE_ROOT` to the compiler directory for the optimized
-profiler hooks and `ELISA_RUNTIME_OBJ` for debug runtime helpers.
+integrated planning programs at `-O0` and `-O2`. The causal fixture uses
+`ELISA_LEARN_SOURCES` as an include root. The test rejects missing local
+effect grants.
 
 Use `python benchmarks/episode_cpu.py planning:choice --kernel planning --entry meaningful_choice`
 to alternate the initial state over three installed models and check all
@@ -4351,14 +4342,10 @@ a static retention handler once per scan. Full reads retain every extent,
 sparse snapshots retain the first extent of each leaf, and exact reads
 retain requested extents. All three use the same validation loop.
 
-Run `tests/memory/test_storage_roots.py` with `ELISACORE_BIN` and
-`ELISA_STAGE0_SOURCE_ROOT` (the compiler directory containing
-`runtime/profile_hooks.c`) for Stage0, and `ELISA_STAGE1` and
-`ELISA_RUNTIME_OBJ` for Stage1. Stage0 debug builds also use
+Run `tests/memory/test_storage_roots.py` with `ELISA_STAGE1` and
 `ELISA_RUNTIME_OBJ`. The storage inspection drivers run at `-O0` and
-`-O2`, checking publication in both directions between compilers. The
-tests inspect both published generations independently of the native
-reader, including root and manifest checksums.
+`-O2`. The tests inspect both published generations independently of the
+native reader, including root and manifest checksums.
 
 The runner limits both stored and expanded directories to 64 MiB and individual page
 reads to 1 GiB. These limits exclude transient allocations and runtime
@@ -4868,9 +4855,9 @@ annotations are needed. A fresh identity belongs to a source location.
 Repeated execution of one site still needs runtime scope checks.
 Trees, revisions, retained branches and
 tips carry this type parameter without adding fields to the file format.
-Both compilers check the owner of a tip against the tree at a qualified
+The compiler checks the owner of a tip against the tree at a qualified
 read before code generation. The storage tests check the diagnostic and
-verify that neither compiler emits an object for a mismatched pair.
+verify that no object is emitted for a mismatched pair.
 The host keeps the path stable and assigns each live tree a distinct
 nonzero scope, including trees opened with the same owner type.
 A copied tip shares its ancestry. Writes append a revision and its bytes
