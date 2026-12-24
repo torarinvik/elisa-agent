@@ -34,6 +34,14 @@ struct KernelState:
     ports: mutable PortTable
     terms: Kernels::KernelTerms
 
+# A run on bytes, how far it has come, and what it keeps.
+struct RunWork:
+    # The calls that it may make.
+    most: i64
+    asking: mutable ByteRun
+    following: mutable Following
+    store: mutable ByteMessages
+
 module KernelLibrary:
     private:
         # As many steps as any request may take, and how deep they may nest.
@@ -289,17 +297,33 @@ module KernelLibrary:
             Resolving::named(&state.scopes[scope].names, described.identity[:], reference[:]) can Global{Read,Write}
             state.scopes[scope].members.push(expert)
 
-        # Runs a program, whose libraries stay open until `attempted` has them let go. Raises only where nobody was asked.
-        def answered(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            run: PlanRun =
+        # A run that nobody was asked in yet. Its libraries stay open until `attempted` has them let go.
+        def work_begun(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance, trailed: bool) -> RunWork error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            run: mutable PlanRun =
                 names: darray[sview] = [value.type_name for value in given]
                 try run_begun(state, plan, names[:], allowed)
-            store: mutable ByteMessages = try (store_of(state, plan.table.experts[:], given) can Global{Read,Write})
-            asking: mutable ByteRun = ByteRun{run: run, experts: plan.table.experts, by: answering(state, plan.table.experts[:], Answers.Follower), questions: try (question_table(state, plan) can Global{Read,Write}), waiting: []}
+            store: ByteMessages = try (store_of(state, plan.table.experts[:], given) can Global{Read,Write})
+            # Beginning pays for the first expert.
             most: i64 = run.spending.calls
-            catch Native::ended_with(&asking, &store):
-                bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: store.confidence, calls: most - asking.run.spending.calls, cost: asking.run.spending.paid})
-                error reason: Kernels::Attempt.Stopped(failed_at(reason), most - asking.run.spending.calls, asking.run.spending.paid)
+            following: Following =
+                catch Native::followed_from(&run, &store, trailed):
+                    following: following
+                    error reason: raise failed_at(reason)
+            questions: QuestionTable = try (question_table(state, plan) can Global{Read,Write})
+            RunWork{most: most, asking: ByteRun{run: run, experts: plan.table.experts, by: answering(state, plan.table.experts[:], Answers.Follower), questions: questions, waiting: []}, following: following, store: store}
+
+        def work_ended(work: mutable RunWork&) -> Kernels::Attempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+            catch Native::ended_with(&work.asking, &work.following, &work.store):
+                bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: work.store.confidence, calls: calls_made(work), cost: work.asking.run.spending.paid})
+                error reason: Kernels::Attempt.Stopped(failed_at(reason), calls_made(work), work.asking.run.spending.paid)
+
+        def calls_made(work: RunWork&) -> i64:
+            work.most - work.asking.run.spending.calls
+
+        # Runs a program. Raises only where nobody was asked.
+        def answered(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            work: mutable RunWork = try (work_begun(state, plan, given, allowed, false) can Global{Read,Write})
+            work_ended(&work)
 
         # The questions of a plan's experts, and the libraries that ask them.
         def question_table(state: KernelState&, plan: KernelPlan&) -> QuestionTable error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:

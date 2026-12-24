@@ -1,0 +1,158 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/run_history.elisa"
+
+"""
+What a program reads of its runs: the messages of an answer, of a map and of a run that stops, which experts gave them, what they
+cost, and the same from bytes. Experts that ask others are in `asking.elisa`.
+"""
+
+struct Counting:
+    twice: ExpertNumber
+    sum: ExpertNumber
+
+# Twice a number, and the sum of a number and all of a sequence of doubles. Nobody can double 9.
+handler static Counts(experts: Counting) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        if expert.number == experts.twice.number:
+            OwnAnswer.Abstained if inputs[0][0] == 9 else OwnAnswer.Value([2 * inputs[0][0]], 0.5)
+        else:
+            OwnAnswer.Value([(all + inputs[1][16 + 9 * place] for place in 0..<inputs[1][0].usize() with all: u8 = inputs[0][0])], 0.25)
+
+def installed(kernel: mutable Kernel&) -> Counting error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    twice: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.twice", version: "1", inputs: ["example.n"], output: "example.double", cost: 2.0, effects: []}) can Global{Read,Write})
+    sum: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.sum", version: "3", inputs: ["example.start", "seq[example.double]"], output: "example.total", cost: 1.0, effects: []}) can Global{Read,Write})
+    Counting{twice: twice, sum: sum}
+
+def source_text(source: MessageSource) -> sview:
+    match source:
+        MessageSource.Given: "given"
+        MessageSource.Expert(reference): reference
+        MessageSource.Question(_): "question"
+        MessageSource.Element(_): "element"
+        MessageSource.Collected: "collected"
+
+def with_word(text: darray[u8], word: view[u8]) -> darray[u8] can[Memory.Allocate]:
+    for letter in word |longer: darray[u8] = text| -> longer:
+        longer.push(letter)
+
+# A message as a text: its type, who gave it, its last byte as a character, and from which messages it came.
+def told(history: RunHistory&, number: MessageNumber) -> darray[u8] error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+    named: darray[u8] =
+        message: HistoryMessage = try RunHistories::message(history, number)
+        value: u8[2] = [32, 48 + message.bytes[message.bytes.len - 1]]
+        with_word(with_word(with_word(with_word([], message.type_name[:]), " "[:]), source_text(message.source)[:]), value[:])
+    for parent in try RunHistories::parents(history, number) |text: darray[u8] = named| -> text:
+        text.push(32)
+        text.push(48 + parent.number.u8())
+
+def reads(history: RunHistory&, first: i64, expected: view[sview]) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+    return false if RunHistories::count(history) != first + expected.len.i64()
+    for place, text in expected.enumerate():
+        found: darray[u8] = try told(history, MessageNumber{number: first + place.i64()})
+        return false if found[:].sview() != text
+    true
+
+def attempted(kernel: Kernel&, history: mutable RunHistory&, experts: Counting, plan: Kernels::PlanNumber, given: view[MessageNumber], allowed: Allowance) -> RecordedAttempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can OwnExperts with Counts(experts):
+        return RecordedKernels::attempt_with(kernel, history, plan, given, allowed) can Global{Read,Write}
+
+def planned(kernel: mutable Kernel&, inputs: view[sview], output: sview) -> Kernels::PlanNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    nothing: i64[1] = [0]
+    get (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs, output: output, required: nothing[0:0]}) can Global{Read,Write})) else raise KernelError.Unreachable(output)
+
+# A sequence of single bytes.
+def sequence(values: view[u8]) -> darray[u8] can[Memory.Allocate]:
+    for value in values |bytes: darray[u8] = [values.len.u8(), 0, 0, 0, 0, 0, 0, 0]| -> bytes:
+        for size in [1, 0, 0, 0, 0, 0, 0, 0] |bytes|:
+            bytes.push(size)
+        bytes.push(value)
+
+def answered(attempt: RecordedAttempt, number: i64, confidence: f64, calls: i64, cost: f64) -> bool:
+    match attempt:
+        RecordedAttempt.Answered(message, sure, asked, paid): message.number == number and sure == confidence and asked == calls and paid == cost
+        _: false
+
+def same_from_bytes(history: RunHistory&, first: i64, expected: view[sview]) -> bool error[HistoryError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    image: darray[u8] = RunHistories::saved(history)
+    again: RunHistory = try (RunHistories::resumed(image[:]) can Global{Read,Write})
+    spent: (calls: i64, cost: f64) = RunHistories::spent(&again)
+    (try reads(&again, first, expected)) and spent.calls == RunHistories::spent(history).calls and spent.cost == RunHistories::spent(history).cost and RunHistories::saved(&again)[:].sview() == image[:].sview()
+
+# No byte of an image may change.
+def damage_refused(history: RunHistory&) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    image: mutable darray[u8] = RunHistories::saved(history)
+    for place in 0..<image.count |image, refused: bool = true| -> refused:
+        image[place] <- image[place] ^ 1
+        found: bool =
+            catch (RunHistories::resumed(image[:]) can Global{Read,Write}):
+                _: true
+                error _: false
+        image[place] <- image[place] ^ 1
+        refused <- refused and not found
+
+def added(history: mutable RunHistory&, type_name: sview, bytes: darray[u8]) -> MessageNumber can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    RunHistories::add(history, type_name, bytes[:]) can Global{Read,Write}
+
+def numbers(values: darray[u8]) -> darray[u8] can[Memory.Allocate]:
+    sequence(values[:])
+
+def checked(kernel: mutable Kernel&, history: mutable RunHistory&) -> i32 error[KernelError, HistoryError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    experts: Counting = try (installed(kernel) can Global{Read,Write})
+    status: i32 = |kernel, history|
+        inputs: sview[2] = ["example.start", "seq[example.n]"]
+        plan: Kernels::PlanNumber = try (planned(kernel, inputs[:], "example.total") can Global{Read,Write})
+        try (runs_read(kernel, history, experts, plan) can Global{Read,Write})
+    status if status != 0 else try (element_used_again(kernel, history, experts) can Global{Read,Write})
+
+def runs_read(kernel: Kernel&, history: mutable RunHistory&, experts: Counting, plan: Kernels::PlanNumber) -> i32 error[KernelError, HistoryError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    status: i32 = try (answer_read(kernel, history, experts, plan) can Global{Read,Write})
+    status if status != 0 else try (stop_read(kernel, history, experts, plan) can Global{Read,Write})
+
+# The attempt of a plan on 1 and a sequence.
+def attempted_on(kernel: Kernel&, history: mutable RunHistory&, experts: Counting, plan: Kernels::PlanNumber, start: MessageNumber, values: darray[u8]) -> RecordedAttempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    given: MessageNumber[2] = [start, added(history, "seq[example.n]", numbers(values)) can Global{Read,Write}]
+    attempted(kernel, history, experts, plan, given[:], Allowance{}) can Global{Read,Write}
+
+def answer_read(kernel: Kernel&, history: mutable RunHistory&, experts: Counting, plan: Kernels::PlanNumber) -> i32 error[KernelError, HistoryError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    _ = |history|
+        start: MessageNumber = added(history, "example.start", [1]) can Global{Read,Write}
+        return 1 if not answered((attempted_on(kernel, history, experts, plan, start, [2, 3]) can Global{Read,Write}), 7, 0.25, 3, 5.0)
+    return 3 if (try RunHistories::provenance(history, MessageNumber{number: 7})).count != 8 or (try RunHistories::provenance(history, MessageNumber{number: 3})).count != 3
+    all: sview[8] = ["example.start given 1", "seq[example.n] given 3", "example.n element 2 1", "example.double example.twice@1 4 2", "example.n element 3 1", "example.double example.twice@1 6 4", "seq[example.double] collected 6 1 3 5", "example.total example.sum@3 ; 0 6"]
+    return 2 if not (try reads(history, 0, all[:]))
+    0 if (try (same_from_bytes(history, 0, all[:]) can Global{Read,Write})) and (damage_refused(history) can Global{Read,Write}) else 4
+
+# A run that stops leaves what was said until then.
+def stop_read(kernel: Kernel&, history: mutable RunHistory&, experts: Counting, plan: Kernels::PlanNumber) -> i32 error[HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    match (attempted_on(kernel, history, experts, plan, MessageNumber{number: 0}, [4, 9]) can Global{Read,Write}):
+        RecordedAttempt.Stopped(KernelError.Abstained(expert), calls, cost):
+            return 5 if expert.number != experts.twice.number or calls != 2 or cost != 4.0
+        _: return 6
+    right: bool =
+        left: sview[4] = ["seq[example.n] given 9", "example.n element 4 8", "example.double example.twice@1 8 9", "example.n element 9 8"]
+        try reads(history, 8, left[:])
+    try RunHistories::cut(history, 8)
+    0 if right else 7
+
+# An element that one run took from a sequence is given to the next.
+def element_used_again(kernel: mutable Kernel&, history: mutable RunHistory&, experts: Counting) -> i32 error[KernelError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    single: Kernels::PlanNumber = |kernel|
+        one: sview[1] = ["example.n"]
+        try (planned(kernel, one[:], "example.double") can Global{Read,Write})
+    element: MessageNumber[1] = [MessageNumber{number: 4}]
+    return 8 if not answered((attempted(kernel, history, experts, single, element[:], Allowance{}) can Global{Read,Write}), 8, 0.5, 1, 2.0)
+    again: sview[1] = ["example.double example.twice@1 6 4"]
+    return 9 if not (try reads(history, 8, again[:])) or RunHistories::spent(history).calls != 6 or RunHistories::spent(history).cost != 11.0
+    return 13 if (try RunHistories::message(history, MessageNumber{number: 8})).bytes.len != 1
+    unknown: MessageNumber[1] = [MessageNumber{number: 9}]
+    match (attempted(kernel, history, experts, single, unknown[:], Allowance{}) can Global{Read,Write}):
+        RecordedAttempt.Stopped(reason, calls, _): return 0 if reason is KernelError.Input and calls == 0 else 10
+        _: return 11
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    history: mutable RunHistory = RunHistories::opened()
+    catch (checked(&kernel, &history) can Global{Read,Write}):
+        status: status
+        error _: 12

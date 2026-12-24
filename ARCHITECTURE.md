@@ -556,6 +556,12 @@ expert about all of them at once, within a map about the elements of all sequenc
 gives it. Where an expert may have an effect, the cases run one after another
 ([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)).
 
+`RecordedKernels` in [`public/run_history.elisa`](src/nca/native/public/run_history.elisa) runs plans on the messages of a
+`RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it
+came from. One history serves many runs, says what they cost and has a saved form. A run keeps a trail
+([`runtime/run_trails.elisa.inc`](src/nca/native/runtime/run_trails.elisa.inc)) only for such a caller, and
+[`runtime/recorded_runs.elisa.inc`](src/nca/native/runtime/recorded_runs.elisa.inc) adds it to the history when the run ends.
+
 **Routes that change without harm.** `Routes` in [`public/expert_routes.elisa`](src/nca/native/public/expert_routes.elisa)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
 proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:

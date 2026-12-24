@@ -1,0 +1,178 @@
+"""
+What was said while a `Kernel` ran plans, what each message came from and what it all cost (`NCA.Workspace`). A program keeps one
+history for as many runs as it likes. It adds what it knows, and a run takes messages of the history and adds what its experts said:
+
+    history: mutable RunHistory = RunHistories::opened()
+    question: MessageNumber = RunHistories::add(&history, "example.question", bytes)
+    given: MessageNumber[1] = [question]
+    match RecordedKernels::attempt(&kernel, &history, plan, given[:], Allowance{calls: 100}):
+        RecordedAttempt.Answered(message, confidence, _, _):
+            for source in RunHistories::provenance(&history, message):
+                RunHistories::message(&history, source) ...
+
+The answer of one run may be given to the next. Where a run stops, what was said until then stays, and the program may cut it off.
+"""
+include "./kernel.elisa"
+include "./internal/keeping.elisa"
+
+# The place of a message among all of its history, from nought. It comes only from messages with lower numbers.
+struct MessageNumber:
+    number: i64
+
+enum MessageSource:
+    # The program added it.
+    Given
+    # The expert with this reference, `identity@version`, answered it to the messages it came from. Where the expert asked others in
+    # its course, their answers are among them.
+    Expert(reference: sview)
+    # What an expert gave to a question that it asked in its course.
+    Question(reference: sview)
+    # An element of the sequence it came from, by its place.
+    Element(place: i64)
+    # A sequence of what a map gave. It came from the sequence that was mapped over, and then from its elements' results.
+    Collected
+
+struct HistoryMessage:
+    type_name: sview
+    bytes: view[u8]
+    source: MessageSource
+
+enum RecordedAttempt:
+    Answered(message: MessageNumber, confidence: f64, calls: i64, cost: f64)
+    Stopped(reason: KernelError, calls: i64, cost: f64)
+
+error HistoryError:
+    # The history has no such message.
+    Unknown
+
+struct RunHistory:
+    memory: owned region
+    record: mutable RunRecord @memory
+
+module RunHistories:
+    public:
+        def opened() -> RunHistory can[Memory.Allocate]:
+            region memory(4096)
+            RunHistory{memory: move memory, record: RunRecords::nothing()}
+
+        # Adds a value that the program has, under the canonical name of its type.
+        def add(history: mutable RunHistory&, type_name: sview, bytes: view[u8]) -> MessageNumber can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            nothing: i64[1] = [0]
+            named: i64 = RunRecords::named(&history.record, type_name[:]) can Global{Read,Write}
+            MessageNumber{number: RunRecords::added(&history.record, RecordedMessage{type_name: named, kind: RecordedKind.Given, detail: 0}, bytes, nothing[0:0])}
+
+        def count(history: RunHistory&) -> i64:
+            RunRecords::count(&history.record)
+
+        # A message, whose texts and bytes are the history's and live until something is added or cut off.
+        def message[@storage](history: RunHistory& @storage, message: MessageNumber) -> HistoryMessage @storage error[HistoryError] can[Abort.Panic]:
+            try known(history, message)
+            held: RecordedMessage = history.record.messages[message.number]
+            HistoryMessage{type_name: Places::name(&history.record.names, held.type_name).sview(), bytes: RunRecords::bytes(&history.record, message.number), source: source_of(history, held)}
+
+        # The messages that one came from at once.
+        def parents(history: RunHistory&, message: MessageNumber) -> darray[MessageNumber] error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+            try known(history, message)
+            [MessageNumber{number: parent} for parent in Rows::row(&history.record.parents, message.number)]
+
+        # Everything that a message came from, however far back, and the message itself, in the order in which they were added.
+        def provenance(history: RunHistory&, message: MessageNumber) -> darray[MessageNumber] error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+            try known(history, message)
+            [MessageNumber{number: source} for source in Origins::of(&history.record.parents, message.number)]
+
+        # How many experts all runs asked and what they cost, also those runs that stopped or whose messages were cut off.
+        def spent(history: RunHistory&) -> (calls: i64, cost: f64):
+            (history.record.calls, history.record.cost)
+
+        # Forgets every message but the first `kept`.
+        def cut(history: mutable RunHistory&, kept: i64) -> void error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+            raise HistoryError.Unknown if kept < 0 or kept > count(history)
+            RunRecords::cut(&history.record, kept)
+
+        # The history as bytes, for a file.
+        def saved(history: RunHistory&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            record: RunRecord& = &history.record
+            columns: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(with_messages(with_names([], record), record), record.parents.values[:]), record.parents.ends[:]), record.ends[:])
+            LearnerBytes::sealed(LearnerBytes::with_number(LearnerBytes::with_number(LearnerBytes::with_flags(columns, record.bytes[:]), record.calls), learner_number_bits(record.cost).i64()))
+
+        # The history that such bytes hold.
+        def resumed(image: view[u8]) -> RunHistory error[SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            history: mutable RunHistory = opened()
+            _ = |history|
+                try (taken_in(&history.record, LearnerBytes::body(image)) can Global{Read,Write})
+            move history
+
+    private:
+        const Version: i64 = 1
+
+        def known(history: RunHistory&, message: MessageNumber) -> void error[HistoryError]:
+            raise HistoryError.Unknown if message.number < 0 or message.number >= count(history)
+
+        def source_of[@storage](history: RunHistory& @storage, message: RecordedMessage) -> MessageSource @storage can[Abort.Panic]:
+            match message.kind:
+                RecordedKind.Expert: MessageSource.Expert(Places::name(&history.record.names, message.detail).sview())
+                RecordedKind.Question: MessageSource.Question(Places::name(&history.record.names, message.detail).sview())
+                RecordedKind.Element: MessageSource.Element(message.detail)
+                RecordedKind.Collected: MessageSource.Collected
+                _: MessageSource.Given
+
+        def with_names(body: darray[u8], record: RunRecord&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for place in 0..<Places::room(&record.names) |written: darray[u8] = LearnerBytes::with_number(LearnerBytes::with_number(body, Version), Places::room(&record.names))| -> written:
+                written <- LearnerBytes::with_flags(written, Places::name(&record.names, place))
+
+        def with_messages(body: darray[u8], record: RunRecord&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for message in record.messages |written: darray[u8] = LearnerBytes::with_number(body, RunRecords::count(record))| -> written:
+                written <- LearnerBytes::with_number(LearnerBytes::with_number(LearnerBytes::with_number(written, message.type_name), message.kind.i64()), message.detail)
+
+        # Fills an empty record.
+        def taken_in(record: mutable RunRecord&, body: view[u8]) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            place: mutable usize = 0
+            raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(body, &place)) != Version
+            _ = |record, place|
+                try (names_taken_in(&record.names, body, &place) can Global{Read,Write})
+                try messages_taken_in(record, body, &place)
+                record.parents.values.extend((try LearnerBytes::numbers_at(body, &place))[:])
+                record.parents.ends.extend((try LearnerBytes::numbers_at(body, &place))[:])
+                record.ends.extend((try LearnerBytes::numbers_at(body, &place))[:])
+                record.bytes.extend((try LearnerBytes::flags_at(body, &place))[:])
+                record.calls <- try LearnerBytes::number_at(body, &place)
+                record.cost <- learner_number((try LearnerBytes::number_at(body, &place)).u64())
+            raise SavedLearnerError.Damaged if place != body.len or not RunRecords::sound(record)
+
+        def names_taken_in(names: mutable NamedPlaces&, body: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            for _ in 0..<try LearnerBytes::number_at(body, place) |place, names|:
+                name: darray[u8] = try LearnerBytes::flags_at(body, place)
+                raise SavedLearnerError.Damaged if Places::of(names, name[:]) >= 0
+                _ = Places::entered(names, name[:]) can Global{Read,Write}
+
+        def messages_taken_in(record: mutable RunRecord&, body: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            for _ in 0..<try LearnerBytes::number_at(body, place) |place, record|:
+                type_name: i64 = try LearnerBytes::number_at(body, place)
+                kind: RecordedKind = try kind_of(try LearnerBytes::number_at(body, place))
+                record.messages.push(RecordedMessage{type_name: type_name, kind: kind, detail: try LearnerBytes::number_at(body, place)})
+
+        def kind_of(number: i64) -> RecordedKind error[SavedLearnerError]:
+            for kind in [RecordedKind.Given, RecordedKind.Expert, RecordedKind.Element, RecordedKind.Collected, RecordedKind.Question]:
+                return kind if kind.i64() == number
+            raise SavedLearnerError.Damaged
+
+module RecordedKernels:
+    public:
+        # Runs a plan on messages of a history, the first of which is the plan's first input, like `Kernels::attempt`.
+        def attempt(kernel: Kernel&, history: mutable RunHistory&, plan: Kernels::PlanNumber, given: view[MessageNumber], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> RecordedAttempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            numbers: darray[i64] = [message.number for message in given]
+            attempt, number = KernelLibrary::attempted_in_with_libraries(&kernel.held, &history.record, plan, numbers[:], allowed, granted) can Global{Read,Write}
+            recorded(attempt, number)
+
+        # The same where some experts are the program's own, which handles `OwnExperts`.
+        def attempt_with(kernel: Kernel&, history: mutable RunHistory&, plan: Kernels::PlanNumber, given: view[MessageNumber], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> RecordedAttempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            numbers: darray[i64] = [message.number for message in given]
+            attempt, number = KernelLibrary::attempted_in(&kernel.held, &history.record, plan, numbers[:], allowed, granted) can Global{Read,Write}
+            recorded(attempt, number)
+
+    private:
+        def recorded(attempt: Kernels::Attempt, number: i64) -> RecordedAttempt:
+            match attempt:
+                Kernels::Attempt.Answered(answer): RecordedAttempt.Answered(MessageNumber{number: number}, answer.confidence, answer.calls, answer.cost)
+                Kernels::Attempt.Stopped(reason, calls, cost): RecordedAttempt.Stopped(reason, calls, cost)
