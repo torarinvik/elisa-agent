@@ -21,6 +21,10 @@ struct RecordedMessage:
     type_name: i64
     kind: RecordedKind
     detail: i64
+    # The number that this expert had in its kernel, or nought.
+    expert: i64
+    # How sure an expert was of its answer.
+    confidence: f64?
 
 struct RunRecord:
     names: mutable NamedPlaces
@@ -92,4 +96,4 @@ module RunRecords:
         # Whether a message's names are among so many.
         def named_soundly(message: RecordedMessage, names: i64) -> bool:
             by_expert: bool = message.kind == RecordedKind.Expert or message.kind == RecordedKind.Question
-            message.type_name >= 0 and message.type_name < names and message.detail >= 0 and (not by_expert or message.detail < names)
+            message.type_name >= 0 and message.type_name < names and message.detail >= 0 and message.expert >= 0 and (not by_expert or message.detail < names)

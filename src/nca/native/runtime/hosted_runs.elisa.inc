@@ -37,6 +37,8 @@ const enum ExpertTurn of u8:
     Delivery
     # It is to go on with the answer.
     Resumption
+    # The host may have a result of it.
+    Lookup
 
 # How far a run has come: what it wants next, the host's number of each message that it has counted, and where each came from.
 struct Following:
@@ -104,13 +106,16 @@ module HostedRuns:
             came: i64 = outcome(run, following.action, message)
             if message is new:
                 following.numbers.push(new)
-                noted(run, following, heard)
+                if following.trail.kept:
+                    noted(run, following, heard)
             following.action <- try told(run, came, 0)
 
-        # Notes where the message of a step came from.
+        # Notes where the message of a step came from, for a run that keeps a trail.
         def noted(run: PlanRun&, following: mutable Following&, heard: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
             if following.action == PlanRuns::Invoke:
                 Trails::noted(&following.trail, TrailOrigin.Expert(run.told[1]), run.told[6:])
+            elif following.action == PlanRuns::Look:
+                Trails::noted(&following.trail, TrailOrigin.Expert(run.told[1]), run.told[4:])
             elif following.action == PlanRuns::Next:
                 Trails::noted(&following.trail, TrailOrigin.Element(run.told[3]), run.told[2:3])
             elif following.action == PlanRuns::Collect:
@@ -164,7 +169,25 @@ module HostedRuns:
         def answered(run: mutable PlanRun&, following: mutable Following&, message: ValueNumber, heard: view[i64]) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
             try went_on(run, following, message, heard)
 
-        # What the run wants of an expert that asks in its course.
+        # The place among the plan's experts of the one whose result the run looks for, and what it is given.
+        def looked_for(run: PlanRun&) -> i64 can[Abort.Panic]:
+            run.told[1]
+
+        def looked_inputs(run: PlanRun&, following: Following&) -> darray[ValueNumber] can[Memory.Allocate, Abort.Panic]:
+            messages(run, 4, following.numbers[:])
+
+        # Goes on with a result that the host had, which costs nothing.
+        def found(run: mutable PlanRun&, following: mutable Following&, message: ValueNumber) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
+            nothing: i64[1] = [0]
+            following.numbers.push(message)
+            if following.trail.kept:
+                noted(run, following, nothing[0:0])
+            following.action <- try told(run, 1, 0)
+
+        def not_found(run: mutable PlanRun&, following: mutable Following&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
+            following.action <- try told(run, 0, 0)
+
+        # What the run wants of an expert that asks in its course, or whose result it looks for.
         def turn(following: Following&) -> ExpertTurn:
             if following.action == PlanRuns::Resolve:
                 ExpertTurn.Question
@@ -172,6 +195,8 @@ module HostedRuns:
                 ExpertTurn.Delivery
             elif following.action == PlanRuns::Resume:
                 ExpertTurn.Resumption
+            elif following.action == PlanRuns::Look:
+                ExpertTurn.Lookup
             else:
                 ExpertTurn.None
 

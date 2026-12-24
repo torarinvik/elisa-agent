@@ -562,6 +562,10 @@ came from. One history serves many runs, says what they cost and has a saved for
 ([`runtime/run_trails.elisa.inc`](src/nca/native/runtime/run_trails.elisa.inc)) only for such a caller, and
 [`runtime/recorded_runs.elisa.inc`](src/nca/native/runtime/recorded_runs.elisa.inc) adds it to the history when the run ends.
 
+`CachedKernels` in [`public/cached_kernel.elisa`](src/nca/native/public/cached_kernel.elisa) runs plans with the results that a
+`ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect
+`AnswerStore` ([`runtime/answer_store.elisa.inc`](src/nca/native/runtime/answer_store.elisa.inc)); one that is found is no call.
+
 **Routes that change without harm.** `Routes` in [`public/expert_routes.elisa`](src/nca/native/public/expert_routes.elisa)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
 proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:

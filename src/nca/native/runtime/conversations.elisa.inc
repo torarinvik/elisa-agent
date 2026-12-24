@@ -5,6 +5,7 @@ them last. Which plan answers a question was settled when the plan was found.
 """
 include "../requests/foreign_requests.elisa.inc"
 include "./byte_messages.elisa.inc"
+include "./answer_store.elisa.inc"
 
 # What a run needs to know of the questions of a plan's experts. A question has the types of its inputs, by the kernel's numbers.
 struct QuestionTable:
@@ -31,6 +32,8 @@ struct ByteRun:
     by: darray[Answers]
     questions: QuestionTable
     waiting: mutable darray[Conversation]
+    # Whether the host keeps results of each expert.
+    stored: darray[bool]
 
 extend Native:
     private:
@@ -45,8 +48,8 @@ extend Native:
                     try HostedRuns::asked(&asking.run, following)
                 TurnState.Answered:
                     raise HostedError.Failed(responsible_for(asking, place)) if heard.ports.count != 1 or heard.ports[0].count == 0
-                    store.confidence <- min(store.confidence, heard.confidence)
                     message: ValueNumber = message_kept(&store.values, heard.ports[0][:])
+                    sure_of(store, message, heard.confidence)
                     try HostedRuns::answered(&asking.run, following, message, messages[:])
                 TurnState.Abstained: raise HostedError.Abstained(responsible_for(asking, place))
                 TurnState.Failed: raise HostedError.Failed(responsible_for(asking, place))
@@ -94,39 +97,77 @@ extend Native:
             messages: darray[i64] = HostedRuns::with_answer(&asking.run, following, asker.messages)
             try turn_taken(asking, following, store, asker.place, heard, messages)
 
+        # Uses the result that the host has of an expert and what it is given, or has the expert asked.
+        def looked_up(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[AnswerStore, Memory.Allocate, Abort.Panic]:
+            match stored_answer(asking, following, store, HostedRuns::looked_for(&asking.run)):
+                StoredAnswer.None: try HostedRuns::not_found(&asking.run, following)
+                StoredAnswer.Kept(bytes, confidence):
+                    message: ValueNumber = message_kept(&store.values, bytes[:])
+                    sure_of(store, message, confidence)
+                    try HostedRuns::found(&asking.run, following, message)
+
+        def stored_answer(asking: ByteRun&, following: Following&, store: ByteMessages&, place: i64) -> StoredAnswer can[AnswerStore, Memory.Allocate, Abort.Panic]:
+            return StoredAnswer.None if not asking.stored[place]
+            inputs: darray[ValueNumber] = HostedRuns::looked_inputs(&asking.run, following)
+            given: darray[view[u8]] = given_bytes(store, inputs[:])
+            AnswerStore.find(asking.experts[place], given[:])
+
+        # Has an expert answer that asks nobody, and the host take in what it says.
+        def expert_asked(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&, place: i64) -> void error[HostedError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
+            message: ValueNumber = |store|
+                inputs: darray[ValueNumber] = HostedRuns::inputs(&asking.run, following)
+                try (answer_taken_in(asking, store, place, inputs[:], store.confidence) can Global{Read,Write})
+            nothing: i64[1] = [0]
+            try HostedRuns::answered(&asking.run, following, message, nothing[0:0])
+
+        # What an expert says, which the host takes in with how sure that expert alone is. The answers before it were sure to `before`.
+        def answer_taken_in(asking: ByteRun&, store: mutable ByteMessages&, place: i64, inputs: view[ValueNumber], before: f64) -> ValueNumber error[HostedError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
+            store.confidence <- 1.0
+            answer: ValueNumber = |store|
+                try answer_to(asking, store, place, inputs)
+            if asking.stored[place]:
+                given: darray[view[u8]] = given_bytes(store, inputs)
+                AnswerStore.keep(asking.experts[place], given[:], bytes_of(store, answer), store.confidence) can Global{Read,Write}
+            store.confidence <- min(before, store.confidence)
+            answer
+
+        def answer_to(asking: ByteRun&, store: mutable ByteMessages&, place: i64, inputs: view[ValueNumber]) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            return try own_answer(store, asking.experts[place], responsible_for(asking, place), inputs) if store.steps[place] == null
+            match library_answer(store, asking.experts[place], inputs):
+                Asked.Answered(message): message
+                Asked.Abstained: raise HostedError.Abstained(responsible_for(asking, place))
+                Asked.Failed: raise HostedError.Failed(responsible_for(asking, place))
+
         # Does what the run wants of an expert that its host does not answer for.
-        def follower_turn(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def follower_turn(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
             match HostedRuns::turn(following):
                 ExpertTurn.Question: try question_put(asking, following, store)
                 ExpertTurn.Delivery: try HostedRuns::delivered(&asking.run, following)
+                ExpertTurn.Lookup: try looked_up(asking, following, store)
                 ExpertTurn.Resumption: try conversation_resumed(asking, following, store)
                 ExpertTurn.None:
                     place: i64 = get HostedRuns::wanted(&asking.run, following) else return
                     if asking.questions.libraries[place] is library:
                         try conversation_begun(asking, following, store, place, library)
                     else:
-                        message: ValueNumber = |store|
-                            inputs: darray[ValueNumber] = HostedRuns::inputs(&asking.run, following)
-                            try own_answer(store, asking.experts[place], responsible_for(asking, place), inputs[:])
-                        nothing: i64[1] = [0]
-                        try HostedRuns::answered(&asking.run, following, message, nothing[0:0])
+                        try (expert_asked(asking, following, store, place) can Global{Read,Write})
 
         # Goes on by one turn of an expert. Where somebody abstains while an expert waits, that one goes on without an answer.
-        def went_further(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            catch further(asking, following, store):
+        def went_further(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
+            catch (further(asking, following, store) can Global{Read,Write}):
                 _: return
                 error reason:
                     raise reason if asking.waiting.count == 0 or not (reason is HostedError.Abstained(_))
                     try HostedRuns::unanswered(&asking.run, following)
 
-        def further(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def further(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
             try followed_in_libraries(&asking.run, asking.experts[:], asking.by[:], following, store)
             if not HostedRuns::has_ended(following):
-                try follower_turn(asking, following, store)
+                try (follower_turn(asking, following, store) can Global{Read,Write})
 
-        def last_message(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> ValueNumber error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def last_message(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> ValueNumber error[HostedError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
             while not HostedRuns::has_ended(following) |asking, store, following| -> HostedRuns::last(&asking.run, following):
-                try went_further(asking, following, store)
+                try (went_further(asking, following, store) can Global{Read,Write})
 
         # Has every expert that still waits let go of its work.
         def conversations_dropped(asking: mutable ByteRun&) -> void can[Memory.Allocate, Abort.Panic]:
@@ -146,8 +187,8 @@ extend Native:
             try HostedRuns::begun(run, given[:], trailed)
 
         # The bytes that a run ends with.
-        def ended_with(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            catch last_message(asking, following, store):
+        def ended_with(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
+            catch (last_message(asking, following, store) can Global{Read,Write}):
                 last: message_bytes(store, last)
                 error reason:
                     conversations_dropped(asking)

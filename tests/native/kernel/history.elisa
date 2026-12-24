@@ -27,8 +27,8 @@ def installed(kernel: mutable Kernel&) -> Counting error[KernelError] can[Memory
 def source_text(source: MessageSource) -> sview:
     match source:
         MessageSource.Given: "given"
-        MessageSource.Expert(reference): reference
-        MessageSource.Question(_): "question"
+        MessageSource.Expert(_, reference): reference
+        MessageSource.Question(_, _): "question"
         MessageSource.Element(_): "element"
         MessageSource.Collected: "collected"
 
@@ -103,7 +103,24 @@ def checked(kernel: mutable Kernel&, history: mutable RunHistory&) -> i32 error[
         inputs: sview[2] = ["example.start", "seq[example.n]"]
         plan: Kernels::PlanNumber = try (planned(kernel, inputs[:], "example.total") can Global{Read,Write})
         try (runs_read(kernel, history, experts, plan) can Global{Read,Write})
-    status if status != 0 else try (element_used_again(kernel, history, experts) can Global{Read,Write})
+    status if status != 0 else try (others_read(kernel, history, experts) can Global{Read,Write})
+
+def others_read(kernel: mutable Kernel&, history: mutable RunHistory&, experts: Counting) -> i32 error[KernelError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 15 if not (try (widened_right(kernel, experts) can Global{Read,Write}))
+    try (element_used_again(kernel, history, experts) can Global{Read,Write})
+
+# What counts as a value of a wider type is a message of its own, of which nobody says how sure it is.
+def widened_right(kernel: mutable Kernel&, experts: Counting) -> bool error[KernelError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    history: mutable RunHistory = RunHistories::opened()
+    _ = |kernel, history|
+        _ = try (Kernels::install_refinement(kernel, Kernels::Refinement{identity: "example.wider", version: "1", input: "example.double", output: "example.even"}) can Global{Read,Write})
+        one: sview[1] = ["example.n"]
+        plan: Kernels::PlanNumber = try (planned(kernel, one[:], "example.even") can Global{Read,Write})
+        given: MessageNumber[1] = [added(&history, "example.n", [4]) can Global{Read,Write}]
+        return false if not answered((attempted(kernel, &history, experts, plan, given[:], Allowance{}) can Global{Read,Write}), 2, 0.5, 2, 2.0)
+    all: sview[3] = ["example.n given 4", "example.double example.twice@1 8 0", "example.even example.wider@1 8 1"]
+    widened: HistoryMessage = try RunHistories::message(&history, MessageNumber{number: 2})
+    widened.confidence == null and try reads(&history, 0, all[:])
 
 def runs_read(kernel: Kernel&, history: mutable RunHistory&, experts: Counting, plan: Kernels::PlanNumber) -> i32 error[KernelError, HistoryError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     status: i32 = try (answer_read(kernel, history, experts, plan) can Global{Read,Write})
@@ -121,7 +138,18 @@ def answer_read(kernel: Kernel&, history: mutable RunHistory&, experts: Counting
     return 3 if (try RunHistories::provenance(history, MessageNumber{number: 7})).count != 8 or (try RunHistories::provenance(history, MessageNumber{number: 3})).count != 3
     all: sview[8] = ["example.start given 1", "seq[example.n] given 3", "example.n element 2 1", "example.double example.twice@1 4 2", "example.n element 3 1", "example.double example.twice@1 6 4", "seq[example.double] collected 6 1 3 5", "example.total example.sum@3 ; 0 6"]
     return 2 if not (try reads(history, 0, all[:]))
+    return 14 if not (try sure_and_known(history, experts))
     0 if (try (same_from_bytes(history, 0, all[:]) can Global{Read,Write})) and (damage_refused(history) can Global{Read,Write}) else 4
+
+# Each answer has its expert's number and how sure that one was, and nothing else has.
+def sure_and_known(history: RunHistory&, experts: Counting) -> bool error[HistoryError] can[Abort.Panic]:
+    for number in 0..<RunHistories::count(history):
+        message: HistoryMessage = try RunHistories::message(history, MessageNumber{number: number})
+        match message.source:
+            MessageSource.Expert(expert, _):
+                return false if (get message.confidence else 0.0) != (0.5 if expert.number == experts.twice.number else 0.25) or (expert.number == experts.sum.number) != (number == 7)
+            _: return false if message.confidence != null
+    true
 
 # A run that stops leaves what was said until then.
 def stop_read(kernel: Kernel&, history: mutable RunHistory&, experts: Counting, plan: Kernels::PlanNumber) -> i32 error[HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
