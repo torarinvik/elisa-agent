@@ -119,7 +119,7 @@ module StepRisks:
         def bounded(table: ChargeTable&, level: f64, length: i64) -> f64? error[EvidenceError] can[ColumnProofs, Memory.Allocate, Abort.Panic]:
             rates: darray[f64] =
                 chances: darray[f64] =
-                    weights: darray[f64] = [(0.0 if ColumnProofs.exact(column.i64()) else count) for column, count in (try times(table, length)).enumerate()]
+                    weights: mutable darray[f64] = [(0.0 if ColumnProofs.exact(column.i64()) else count) for column, count in (try times(table, length)).enumerate()]
                     return null if any weight in weights where weight < 0.0
                     try shares(weights, level)
                 for chance in chances |rates: mutable darray[f64] = []| -> rates:

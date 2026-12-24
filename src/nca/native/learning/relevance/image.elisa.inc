@@ -35,7 +35,7 @@ module RelevanceImage:
 
     public:
         def saved(state: RelevanceKnown&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            numbered: darray[u8] =
+            numbered: mutable darray[u8] =
                 actions: darray[i64] = [RelevanceParts::action_of(state, pair) for pair in state.history.pairs]
                 against: darray[i64] = [learner_number_bits(share).i64() for share in state.against]
                 tables: view[i64][5] = [state.components.always[:], state.components.ordered[:], against[:], state.history.codes[:], actions[:]]

@@ -21,12 +21,12 @@ module GazeImage:
             for value in header |output: darray[u8] = []| -> output:
                 output <- LearnerBytes::with_number(output, value)
 
-        def with_marks(output: darray[u8], marks: GazeMarks&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] = LearnerRows::with_truths(LearnerRows::with_truths(LearnerRows::with_truths(output, marks.anchored[:]), marks.ignored[:]), marks.known[:])
+        def with_marks(output: mutable darray[u8], marks: GazeMarks&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            told: mutable darray[u8] = LearnerRows::with_truths(LearnerRows::with_truths(LearnerRows::with_truths(output, marks.anchored[:]), marks.ignored[:]), marks.known[:])
             LearnerRows::with_truths(LearnerRows::with_truths(LearnerRows::with_truths(told, marks.doubted[:]), marks.strode[:]), marks.moving[:])
 
-        def with_places(output: darray[u8], places: GazePlaces&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, places.corners[:]), places.origins[:])
+        def with_places(output: mutable darray[u8], places: GazePlaces&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            told: mutable darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, places.corners[:]), places.origins[:])
             LearnerBytes::with_numbers(LearnerBytes::with_numbers(told, places.moves[:]), places.strides[:])
 
         def count_at(body: view[u8], place: mutable usize&) -> i64 error[SavedLearnerError] can[Abort.Panic]:
@@ -90,8 +90,8 @@ module GazeImage:
 
     public:
         def saved(last: Gazed&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            measured: darray[u8] =
-                told: darray[u8] = with_places(with_marks(headed(&last.kept), &last.kept.marks), &last.kept.places)
+            measured: mutable darray[u8] =
+                told: mutable darray[u8] = with_places(with_marks(headed(&last.kept), &last.kept.marks), &last.kept.places)
                 LearnerBytes::with_numbers(LearnerBytes::with_numbers(told, last.kept.sides[:]), last.kept.passed[:])
             LearnerBytes::sealed(LearnerBytes::with_numbers(LearnerBytes::with_numbers(measured, last.kept.sided[:]), last.kept.found[:]))
 

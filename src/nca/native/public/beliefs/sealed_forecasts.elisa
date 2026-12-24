@@ -137,7 +137,7 @@ Sealed forecasts and their weights as bytes.
 module ForecastImages:
     public:
         def saved(held: SealedForecasts&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            head: darray[u8] =
+            head: mutable darray[u8] =
                 numbers: i64[5] = [Format, held.actions, held.outcomes, learner_number_bits(held.broad).i64(), learner_number_bits(held.share).i64()]
                 LearnerBytes::with_numbers([], numbers[:])
             LearnerBytes::sealed(KeptNumbers::written(KeptNumbers::written(head, held.scores[:]), held.weights[:]))

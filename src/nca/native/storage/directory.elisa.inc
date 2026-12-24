@@ -266,7 +266,7 @@ extend IndexedPages:
             entries: darray[PageExtent] = try merge_packed(old, start, rows, payload, budget, [], [])
             try publish(path, request, clock, start, old, previous, entries, payload)
 
-        def merge_packed[@owner](old: darray[PageExtent], start: u64, rows: view[u64], payload: view[u8], budget: usize, removed: darray[bool], spare: darray[PageExtent] @owner) -> darray[PageExtent] @owner error[RootError] can[Abort.Panic, Memory.Allocate]:
+        def merge_packed[@owner](old: darray[PageExtent], start: u64, rows: view[u64], payload: view[u8], budget: usize, removed: darray[bool], spare: mutable darray[PageExtent] @owner) -> darray[PageExtent] @owner error[RootError] can[Abort.Panic, Memory.Allocate]:
             count: usize = try checked_rows(rows, payload, budget)
             can PageWrites with PackedWrites(rows, payload):
                 return try merge_writes[owner](old, start, count, budget, removed, spare)

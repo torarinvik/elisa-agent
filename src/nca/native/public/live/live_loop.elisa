@@ -49,8 +49,8 @@ struct SavedLoop:
 module AgentLoops:
     public:
         struct AgentLoop:
-            # Not for the host: ask the functions below.
-            held: mutable LiveLoop
+            private:
+                held: mutable LiveLoop
 
         # A loop over the experts in `folder`. With `memory`, the path of a store of named channels, every entry is written
         # there, and the count of steps goes on from the store's clock.

@@ -64,12 +64,12 @@ struct LiveMemory:
 struct LiveLoop:
     table: LiveTable
     # How often each expert was confirmed and what it was paid (§32).
-    confirmed: darray[i64]
-    paid: darray[f64]
+    confirmed: mutable darray[i64]
+    paid: mutable darray[f64]
     # Two cells for each route, as `Native::advance` keeps them, and each route's last answer.
-    states: darray[i64]
-    carries: darray[u8]
-    streams: darray[LiveStream]
+    states: mutable darray[i64]
+    carries: mutable darray[u8]
+    streams: mutable darray[LiveStream]
     memory: mutable LiveMemory?
     # How many steps the loop has taken.
     steps: mutable u64

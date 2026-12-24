@@ -12,7 +12,7 @@ struct SlotInputs:
     first: mutable darray[i64]
 
 struct PlanProgram:
-    nodes: darray[i64]
+    nodes: mutable darray[i64]
     links: darray[i64]
     slots: SlotInputs
     # The rule of each expert.

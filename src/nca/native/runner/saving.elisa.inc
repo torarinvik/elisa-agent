@@ -10,15 +10,15 @@ run resumes after the batches the latest page counts as done.
 # each expert was paid, each exploring's allowance, what it gave up and how far it trusts each
 # signal, and how often and when each expert was asked.
 struct Learned:
-    confirmed: darray[i64]
-    paid: darray[f64]
-    allowances: darray[f64]
-    given_up: darray[f64]
-    trust: darray[f64]
-    taken: darray[i64]
-    last: darray[i64]
-    tally: darray[i64]
-    usual: darray[f64]
+    confirmed: mutable darray[i64]
+    paid: mutable darray[f64]
+    allowances: mutable darray[f64]
+    given_up: mutable darray[f64]
+    trust: mutable darray[f64]
+    taken: mutable darray[i64]
+    last: mutable darray[i64]
+    tally: mutable darray[i64]
+    usual: mutable darray[f64]
 
 # What the store held of a run: how many batches were done and what was learned by then.
 struct Resumed:
