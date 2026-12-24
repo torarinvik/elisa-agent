@@ -1629,7 +1629,14 @@ order. Missing bounds use −1, even for a zero multiplier. Use disjoint
 input and output buffers. Rebuild after changing a declaration or route.
 For full plans use `RiskProgram(routes)` with one result per root and
 length. A single-root program also exposes `counts(length)` for the
-invocation weights used by `evidence.route_bound`. Python checks trusted
+invocation weights used by `evidence.route_bound`. The kernel reads the
+routes of a Python caller
+([`PythonRoutes`](src/nca/native/evidence/python_routes.elisa.inc)) into the
+table that the plans of a `Kernel` become too, and
+[`StepRisks`](src/nca/native/evidence/step_risks.elisa.inc) charges both:
+wholly, only for what the answer depends on, or from a bound. It asks its
+caller through the effects `StepDemands` and `ColumnProofs`, which for Python
+call the functions given. Python checks trusted
 attestations and looks up audit outcomes. Before reading outcomes,
 `RouteRisk::allocate` splits the confidence budget among experts whose
 weights are positive and whose exactness is unattested. It rescales by

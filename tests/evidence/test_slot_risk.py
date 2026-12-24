@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from nca.abi import Contract, Manifest, Module, TypeId
+from nca.abi import NOTHING, Contract, Demand, Manifest, Module, TypeId
 from nca.evidence import route_risk
 from nca.objects import Constructor
 from nca.packages import Upcast
@@ -57,3 +57,19 @@ def test_a_missing_certificate_leaves_the_risk_unknown() -> None:
     assert route_risk(fed_route(), rate, shift=lambda m, t: None) is None
     direct = Apply(Expert("other", (GENERAL.type(),), "answer"), (Given(GENERAL.type()),))
     assert route_risk(direct, rate, shift=lambda m, t: None) == pytest.approx(0.04)
+
+
+def test_no_certificate_is_needed_where_nothing_depends_on_the_answer() -> None:
+    class Blind(Expert):
+        def decides(self, place: int, demand: Demand) -> Demand:
+            return NOTHING
+
+    route = Apply(Blind("other", ("answer",), "answer"), (fed_route(),))
+    assert route_risk(route, rate, shift=lambda m, t: None) is None
+    assert route_risk(route, rate, shift=lambda m, t: None, relevant=True) == pytest.approx(0.04)
+
+
+@pytest.mark.parametrize("wrong", [-1.0, float("nan"), float("inf")])
+def test_a_certificate_is_a_finite_number_that_is_not_negative(wrong: float) -> None:
+    with pytest.raises(ValueError, match="out of range"):
+        route_risk(fed_route(), rate, shift=lambda m, t: wrong)
