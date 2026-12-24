@@ -32,6 +32,6 @@ module StepErrors:
         def told(reason: DirectoryError) -> i64:
             Shortage.File.i64() if reason is DirectoryError.NotOpened else Failed
 
-        def told(reason: LibraryError) -> i64:
-            match reason:
-                LibraryError.NotOpened | LibraryError.MissingSymbol: Shortage.Library.i64()
+        # Whatever is wrong with a library, the expert lacks it.
+        def told(_: LibraryError) -> i64:
+            Shortage.Library.i64()
