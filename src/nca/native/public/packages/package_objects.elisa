@@ -6,8 +6,8 @@ claim about another object, and a type constructor.
 and 64 small hexadecimal digits. Objects name one another by reference. An object that a reader would refuse is not written.
 Counts are numbers as they are spelled, so that an object read and written again keeps its reference: 1 is not 1.0.
 """
-include "../abi/manifest.elisa"
-include "./canonical_values.elisa"
+include "../../abi/manifest.elisa"
+include "../canonical_values.elisa"
 
 # A number as it is spelled.
 enum ObjectNumber:

@@ -7,7 +7,7 @@ Package objects and their stores as a program outside the core uses them (see te
 
 It exits with the number of the first check that fails.
 """
-include "package_stores.elisa"
+include "packages/package_stores.elisa"
 
 extern puts(text: cstr) -> i32 can[Blocking.IO]
 

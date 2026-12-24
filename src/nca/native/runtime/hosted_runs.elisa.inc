@@ -13,6 +13,8 @@ error HostedError:
     Unbound
     Abstained(expert: ExpertNumber)
     Failed(expert: ExpertNumber)
+    # An expert asked what it was not installed to ask.
+    Undeclared(expert: ExpertNumber)
     # A message that the plan maps over is no sequence.
     Sequence(message: ValueNumber)
 
@@ -24,6 +26,16 @@ const enum Answers of u8:
     Follower
     # Nobody: it gives back the message that it is given, which then counts as one of its output's type.
     Input
+
+# What a run wants of an expert that asks others in its course.
+const enum ExpertTurn of u8:
+    None
+    # Its question is to be answered.
+    Question
+    # The answer is there and is to be counted.
+    Delivery
+    # It is to go on with the answer.
+    Resumption
 
 # How far a run has come: what it wants next, and the host's number of each message that it has counted.
 struct Following:
@@ -121,10 +133,50 @@ module HostedRuns:
         def answered(run: mutable PlanRun&, following: mutable Following&, message: ValueNumber) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
             try went_on(run, following, message)
 
-        # Follows a run to its end, or until it wants an expert asked that the follower answers for. `by` has a row for each of
+        # What the run wants of an expert that asks in its course.
+        def turn(following: Following&) -> ExpertTurn:
+            if following.action == PlanRuns::Resolve:
+                ExpertTurn.Question
+            elif following.action == PlanRuns::Deliver:
+                ExpertTurn.Delivery
+            elif following.action == PlanRuns::Resume:
+                ExpertTurn.Resumption
+            else:
+                ExpertTurn.None
+
+        # Goes on with a question that an expert asked instead of answering.
+        def asked(run: mutable PlanRun&, following: mutable Following&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
+            following.action <- try told(run, 2, 0)
+
+        # Has the question answered by the plan that ends at a node, on these messages.
+        def supplied(run: mutable PlanRun&, following: mutable Following&, node: i64, types: view[i64], given: view[ValueNumber]) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
+            catch PlanRuns::supplied_at(run, node, types):
+                _: following.numbers.extend(given)
+                error reason: raise refused(reason)
+            following.action <- try told(run, 0, 0)
+
+        # The answer to a question counts as a message of its own.
+        def delivered(run: mutable PlanRun&, following: mutable Following&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
+            _ = |following|
+                answer: ValueNumber = following.numbers[run.told[2]]
+                following.numbers.push(answer)
+            following.action <- try told(run, 0, 0)
+
+        # Lets the expert that asked last go on without an answer.
+        def unanswered(run: mutable PlanRun&, following: mutable Following&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
+            following.action <-
+                catch PlanRuns::unanswered(run):
+                    _: run.told[0]
+                    error reason: raise refused(reason)
+
+        # What answers the question of the expert that is to go on, or null where nobody did.
+        def answer(run: PlanRun&, following: Following&) -> ValueNumber? can[Abort.Panic]:
+            following.numbers[run.told[4]] if run.told[4] >= 0 else null
+
+        # Follows a run to its end, or until it wants something of an expert that the follower answers for. `by` has a row for each of
         # the plan's experts.
         def followed(run: mutable PlanRun&, experts: view[ExpertNumber], by: view[Answers], following: mutable Following&) -> void error[HostedError] can[MessageHost, Memory.Allocate, Abort.Panic]:
-            while not has_ended(following) |run, following|:
+            while not has_ended(following) and turn(following) == ExpertTurn.None |run, following|:
                 message: ValueNumber? =
                     asked: Answers = by[place] if wanted(run, following) is place else Answers.Host
                     return if asked == Answers.Follower

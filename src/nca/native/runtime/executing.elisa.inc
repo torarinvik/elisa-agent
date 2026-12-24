@@ -514,6 +514,28 @@ module PlanRuns:
             inputs: RunScope = with_inputs(run, kinds, run.chains.count.i64() - 1, Everything, checked)
             _ = begun(run, TaskStep.Visit, node, inputs, 0)
 
+        # The same with a plan that the run has already, which ends at NODE.
+        def supplied_at(run: mutable PlanRun&, node: i64, kinds: view[i64]) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
+            raise RunError.Shape if run.tasks.count == 0 or top(run).step != TaskStep.Waiting or node < 0 or node >= run.nodes.count.i64()
+            moved(run, TaskStep.Answered, top(run).place)
+            inputs: RunScope = with_inputs(run, kinds, run.chains.count.i64() - 1, Everything, false)
+            _ = begun(run, TaskStep.Visit, node, inputs, 0)
+
+        # Nobody answers the question that an expert asked last in its course. The host is told to let it go on, with -1 for
+        # the message.
+        def unanswered(run: mutable PlanRun&) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
+            while top(run).step != TaskStep.Answered and top(run).step != TaskStep.Waiting |run|:
+                if top(run).step == TaskStep.Limited:
+                    _ = run.limits.pop()
+                _ = run.tasks.pop()
+                raise RunError.Shape if run.tasks.count == 0
+            _ = |run|
+                run.values.resize(top(run).base)
+                _ = run.tasks.pop()
+                raise RunError.Shape if run.tasks.count == 0 or top(run).step != TaskStep.Resuming
+                run.values.push(-1)
+                resumed(run, top(run))
+
         # An expert calls a slot while it is invoked: run the plan at NODE on inputs of these types, for the same experts.
         def entered(run: mutable PlanRun&, node: i64, kinds: view[i64], chain: i64, demand: i64, checked: bool) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
             raise RunError.Shape if node < 0 or node >= run.nodes.count.i64() or chain < -1 or chain >= run.chains.count.i64() or demand < 0

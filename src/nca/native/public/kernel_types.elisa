@@ -8,7 +8,7 @@ include "./expert_host.elisa"
 error KernelError:
     # A library or its description was refused.
     Manifest(reason: ManifestError)
-    # The expert calls slots or asks questions, which the kernel cannot serve yet.
+    # The expert calls slots, or, in a run for a host of its own values, asks questions, which the kernel cannot serve yet.
     Unsupported
     # A type is not in canonical form, or has a variable: its place among the inputs, or their count for the output.
     Type(place: usize)
@@ -26,6 +26,10 @@ error KernelError:
     # An expert had no answer, or failed.
     Abstained(expert: ExpertNumber)
     Failed(expert: ExpertNumber)
+    # An expert asked what it was not installed to ask, or gave other inputs than it was to.
+    Undeclared(expert: ExpertNumber)
+    # Questions for an expert that asks none.
+    Questions
     # The plan has an expert that is the program's own, and the run asks libraries alone.
     Own(expert: ExpertNumber)
     # A value that is to be mapped over is no sequence.
@@ -106,6 +110,11 @@ module Kernels:
             cost: f64 = 1.0
             effects: darray[sview]?
 
+        # What an expert in a library may ask others in its course, by the number of its request. The kernel plans who answers.
+        struct Question:
+            inputs: darray[sview]
+            output: sview
+
         # What an expert is that runs a plan, from the inputs of its goal to the output. Each time it is asked, the plan spends
         # at most `allowed`, and no more than the run around it has left. Its cost is the plan's where every sequence has
         # `length` elements, and its effects are those of all experts in the plan.
@@ -123,6 +132,27 @@ module Kernels:
             version: sview
             input: sview
             output: sview
+
+        enum StepKind:
+            # A given value of the step's type; in the part of a plan that a map runs, the element.
+            Input
+            # The value at this place, which the goal requires.
+            Required(place: i64)
+            Expert(expert: ExpertNumber)
+            # Runs its second input on every element of its first.
+            Map
+
+        # One step of a plan. Its inputs are places of earlier steps.
+        struct PlanStep:
+            kind: StepKind
+            inputs: view[i64]
+            # The type of what it gives.
+            output: sview
+
+        # What an expert would take and give that a kernel lacks.
+        struct Contract:
+            inputs: darray[darray[u8]]
+            output: darray[u8]
 
         # A library of a folder that was not installed, and why.
         struct RefusedLibrary:

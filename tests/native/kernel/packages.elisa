@@ -1,0 +1,65 @@
+"""
+Installs objects of a folder of packages and answers goals with them, for test_installed_packages.py:
+
+    packages FOLDER install REFERENCE...           print the reference of each expert that the kernel then has, in order
+    packages FOLDER answer TYPE OUTPUT REFERENCE   answer from the bytes 7, 8 and 9 under a type, and print each byte
+
+It exits with 10 for a claim, 20 for slots, 21 for an export that nothing leads to, 30 and more for a library that is refused, 40 for what the kernel refuses, and 50
+where a goal has no answer.
+"""
+include "packages/package_kernels.elisa"
+
+extern puts(text: cstr) -> i32 can[Blocking.IO]
+
+def printed(texts: view[sview]) -> void can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    line: mutable darray[u8] =
+        for text in texts |line: mutable darray[u8] = []| -> line:
+            line.extend(text[:])
+    line <- line.push(0)
+    _ = puts((&line[0]).cast[cstr])
+
+def status(reason: PackageInstallError) -> i32:
+    match reason:
+        PackageInstallError.Claim: 10
+        PackageInstallError.Slots(_): 20
+        PackageInstallError.Unreachable(_, _): 21
+        PackageInstallError.Library(_, cause): match cause:
+            PackageFolderError.Missing: 30
+            PackageFolderError.File: 31
+            PackageFolderError.Changed: 32
+            PackageFolderError.Library: 33
+            _: 39
+        PackageInstallError.Refused(_, _): 40
+
+def answered(kernel: mutable Kernel&, name: sview, output: sview) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[3] = [7, 8, 9]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: name, bytes: bytes[:]}]
+    for byte in answer.bytes |answer: Kernels::Answer = try (Kernels::answer(kernel, given[:], output, Allowance{}) can Global{Read,Write}) else return 50|:
+        digits: darray[u8] = CanonicalValues::whole(byte.i64()).spelling
+        line: sview[1] = [digits[:].sview()]
+        printed(line[:])
+    0
+
+def shown(kernel: Kernel&, experts: view[ExpertNumber]) -> i32 can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    for expert in experts:
+        manifest: ExpertManifest = Kernels::manifest(kernel, expert)
+        line: sview[3] = [manifest.identity, "@", manifest.version]
+        printed(line[:])
+    0
+
+def run(folder: view[u8], arguments: view[sview]) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    opened: OpenedFolder = try (WrittenPackages::opened(folder) can Global{Read,Write}) else return 1
+    answers: bool = arguments[0] == "answer"
+    roots: darray[usize] =
+        for reference in arguments[(3 if answers else 1):arguments.len] |roots: mutable darray[usize] = []| -> roots:
+            roots.push(get PackageStores::find(&opened.store, reference) else return 2)
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (InstalledPackages::install(&kernel, folder, &opened.store, roots[:], PackageTerms{}) can Global{Read,Write}):
+        experts: (answered(&kernel, arguments[1], arguments[2]) can Global{Read,Write}) if answers else shown(&kernel, experts[:])
+        error reason: status(reason)
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}]:
+    return 3 if argc < 4
+    texts: mutable cstr&& = argv.cast[mutable cstr&&]
+    arguments: darray[sview] = [texts[2 + place].cast[cstr][:] for place in 0..<(argc - 2).usize()]
+    run(texts[1].cast[cstr][:][:], arguments[:]) can Global{Read,Write}

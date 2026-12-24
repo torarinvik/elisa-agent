@@ -1,0 +1,4 @@
+"""
+Not an interface: how `KernelCases` runs a plan on many cases.
+"""
+include "../../runtime/kernel_cases.elisa.inc"

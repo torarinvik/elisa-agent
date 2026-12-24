@@ -129,7 +129,49 @@ def refusal(kernel: mutable Kernel&, plan: Kernels::PlanNumber, input: sview, ou
             KernelError.Allowance: 3
             _: 4
 
-def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+# The plan of a sequence reads it, runs `both` on every element and sums up.
+def steps_right(kernel: Kernel&, plan: Kernels::PlanNumber, numbers: Numbers, both: ExpertNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic]:
+    steps: darray[Kernels::PlanStep] = try Kernels::steps(kernel, plan)
+    return false if steps.count != 5 or not asks(steps[4], numbers.summed, "example.sum")
+    map: Kernels::PlanStep = steps[steps[4].inputs[0]]
+    return false if not (map.kind is Kernels::StepKind.Map) or map.inputs.len != 2 or map.output != "seq[example.c]"
+    body: Kernels::PlanStep = steps[map.inputs[1]]
+    asks(body, both, "example.c") and reads(steps[map.inputs[0]], "seq[example.a]") and reads(steps[body.inputs[0]], "example.a")
+
+def asks(step: Kernels::PlanStep, expert: ExpertNumber, output: sview) -> bool:
+    match step.kind:
+        Kernels::StepKind.Expert(asked): asked.number == expert.number and step.inputs.len == 1 and step.output == output
+        _: false
+
+def reads(step: Kernels::PlanStep, name: sview) -> bool:
+    step.kind is Kernels::StepKind.Input and step.inputs.len == 0 and step.output == name
+
+# Where the goal requires its second input, the plan's first step says so.
+def required_right(kernel: mutable Kernel&) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[2] = ["example.a", "example.a"]
+    second: i64[1] = [1]
+    plan: Kernels::PlanNumber = get (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: "example.c", required: second[:]}) can Global{Read,Write})) else return false
+    steps: darray[Kernels::PlanStep] = try Kernels::steps(kernel, plan)
+    match steps[0].kind:
+        Kernels::StepKind.Required(place): place == 1 and steps[0].output == "example.a"
+        _: false
+
+# From `a` the shared scope leads to `c` but not to `d`: that lacks an expert from `a` or from `c`. Nothing is missing for `c`.
+def missing_right(kernel: mutable Kernel&) -> bool error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+    _ = |kernel|
+        lacking: darray[Kernels::Contract] = try (lacks(kernel, "example.a", "example.d") can Global{Read,Write})
+        return false if lacking.count != 2 or not (takes(lacking[:], "example.a", "example.d") and takes(lacking[:], "example.c", "example.d"))
+    (try (lacks(kernel, "example.a", "example.c") can Global{Read,Write})).count == 0
+
+def lacks(kernel: mutable Kernel&, input: sview, output: sview) -> darray[Kernels::Contract] error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = [input]
+    nothing: i64[1] = [0]
+    try (Kernels::missing(kernel, Kernels::Goal{inputs: inputs[:], output: output, required: nothing[0:0]}) can Global{Read,Write})
+
+def takes(lacking: view[Kernels::Contract], input: sview, output: sview) -> bool can[Abort.Panic]:
+    any contract in lacking where contract.inputs.count == 1 and contract.inputs[0][:].sview() == input and contract.output[:].sview() == output
+
+def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     inner: Kernels::ScopeNumber = Kernels::scope(kernel)
     numbers: Numbers = try (members(kernel, inner) can Global{Read,Write})
     plan: Kernels::PlanNumber = get (try (planned(kernel, inner, "example.a", "example.c") can Global{Read,Write})) else return 1
@@ -140,11 +182,15 @@ def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Alloca
         # The shared scope has the whole and none of its parts.
         return 4 if (try (planned(kernel, Kernels::shared(), "example.a", "example.b") can Global{Read,Write})) != null
         return 5 if not (try (single_right(kernel, numbers, both) can Global{Read,Write}))
+        sums: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared(), "seq[example.a]", "example.sum") can Global{Read,Write})) else return 10
+        return 11 if not (try steps_right(kernel, sums, numbers, both))
+    return 12 if not (try (required_right(kernel) can Global{Read,Write}))
+    return 13 if not (try (missing_right(kernel) can Global{Read,Write}))
     return 6 if (try (nested(kernel, numbers, null, "example.whole") can Global{Read,Write})) != 8
     return 7 if (try (nested(kernel, numbers, 6, "example.short") can Global{Read,Write})) != 200
     0 if (try (strict_stops(kernel, numbers, plan) can Global{Read,Write})) else 8
 
-def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
     catch (checked(&kernel) can Global{Read,Write}):
         status: status

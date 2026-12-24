@@ -65,6 +65,46 @@ export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = described
 '''
 
 
+# An expert that asks two others about the number it is given. 0 it knows, for 200 it asks what it may not, for 202 it gives two
+# inputs for one, and 201 it leaves.
+ASKING = '''
+include "expert_requests.elisa"
+include "expert_abi.elisa"
+
+def told(number: u8) -> Requested::Progress can[Requests, Abort.Panic, Memory.Allocate]:
+    return Requested::answered([0], 1.0) if number == 0
+    return Requested::abstained() if number == 201
+    first: RequestReply = Requests.ask(0 if number != 200 else 7, [[number]] if number != 202 else [[number], [number]])
+    second: RequestReply = Requests.ask(1, [[number]])
+    answer: u8 = 1 + (first.value[0] if first.answered else 50) + (second.value[0] if second.answered else 100)
+    return Requested::answered([answer], 1.0) if number == 6
+    Requested::answered([answer], 0.5 * first.confidence if first.answered else 0.5)
+
+def started(number: u8) -> Requested::Progress can[Abort.Panic, Memory.Allocate]:
+    can Requests with Requested::Suspended():
+        return told(number)
+
+def begin(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 can[Abort.Panic, Memory.Allocate]:
+    progress: Requested::Progress = started(storage[starts[0].usize()])
+    Requested::given(move progress, turn, receiver) can Global{{Read,Write}}
+
+# Who cannot answer its questions gets nothing from it.
+def silent(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64:
+    -1
+
+def described(output: mutable view[u8]) -> i64 can[Abort.Panic, Memory.Allocate]:
+    contract: ManifestContract = ManifestContract{{inputs: ["example.n"], output: "example.{name}", slots: []}}
+    entries: darray[sview] = ["nca_step_v2", "nca_request_begin_v1"]
+    Manifests::written(ExpertManifest{{identity: "example.{name}", version: "1", contract: contract, costs: ManifestCosts{{cost: 1.0, calls: [], expected: null}}, effects: [], entries: entries}}, output)
+
+export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = silent
+export fn nca_request_begin_v1(storage: view[u8], starts: view[i64], stops: view[i64], turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 = begin
+export fn nca_request_resume_v1(cell: u64, generation: u64, reply: view[u8], outcome: i64, confidence: f64, turn: mutable RequestTurn&, receiver: TurnReceiver&) -> i64 = Requested::resumed
+export fn nca_request_cancel_v1(cell: u64, generation: u64) -> i64 = Requested::cancelled
+export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = described
+'''
+
+
 class Abstained(Exception):
     pass
 
@@ -237,3 +277,16 @@ def test_a_kernel_that_changes_places_with_its_experts(tmp_path: Path, level: st
 
 def test_experts_that_are_plans_of_the_kernel(tmp_path: Path) -> None:
     run_program("exported", tmp_path)
+
+
+def test_a_plan_over_many_cases(tmp_path: Path) -> None:
+    run_program("cases", tmp_path)
+
+
+def test_libraries_that_ask_others(tmp_path: Path) -> None:
+    built(HERE.parents[1] / "interface" / "described.elisa", tmp_path / "described.so")
+    for name in ("total", "square"):
+        source = tmp_path / f"{name}.elisa"
+        source.write_text(ASKING.format(name=name))
+        built(source, source.with_suffix(".so"))
+    run_program("asking", tmp_path)

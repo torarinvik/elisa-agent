@@ -6,7 +6,7 @@ Folders of packages as a program outside the core uses them (see test_package_fo
 
 It exits with the number of the first check that fails.
 """
-include "package_folders.elisa"
+include "packages/package_folders.elisa"
 
 extern puts(text: cstr) -> i32 can[Blocking.IO]
 
@@ -105,3 +105,4 @@ def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate
                 PackageFolderError.Changed: 45
                 PackageFolderError.Listing: 46
                 PackageFolderError.Missing: 47
+                PackageFolderError.Library: 48

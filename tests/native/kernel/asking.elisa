@@ -1,0 +1,156 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/hosted_kernel.elisa"
+
+"""
+A program whose libraries ask others in their course (`ASKING` in `test_native_kernel.py`). From a number, `total` asks for a
+square and for something that nobody knows, and `square` asks for a half, which the program answers itself, and for a total.
+Each answers 1, and what it was told first, or 50, and what it was told second, or 100, and is half as sure as of the first,
+but sure of what it says of 6.
+An expert is not asked while it waits.
+"""
+
+handler static Halving(half: ExpertNumber) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        halved(inputs[0][0]) if expert.number == half.number else OwnAnswer.Failed
+
+def halved(number: u8) -> OwnAnswer can[Memory.Allocate]:
+    return OwnAnswer.Failed if number == 77
+    return OwnAnswer.Abstained if number % 2 == 1
+    OwnAnswer.Value([number / 2], 0.5)
+
+struct Numbers:
+    total: ExpertNumber
+    square: ExpertNumber
+    half: ExpertNumber
+
+def installed(kernel: mutable Kernel&) -> Numbers error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    total: ExpertNumber = |kernel|
+        asked: Kernels::Question[2] = [Kernels::Question{inputs: ["example.n"], output: "example.square"}, Kernels::Question{inputs: ["example.n"], output: "example.unknown"}]
+        try (Kernels::install_library(kernel, "./total.so", questions: asked[:]) can Global{Read,Write})
+    square: ExpertNumber = |kernel|
+        asked: Kernels::Question[2] = [Kernels::Question{inputs: ["example.n"], output: "example.half"}, Kernels::Question{inputs: ["example.n"], output: "example.total"}]
+        try (Kernels::install_library(kernel, "./square.so", questions: asked[:]) can Global{Read,Write})
+    half: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.halving", version: "1", inputs: ["example.n"], output: "example.half", cost: 4.0, effects: ["io"]}) can Global{Read,Write})
+    Numbers{total: total, square: square, half: half}
+
+def attempted(kernel: Kernel&, half: ExpertNumber, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can OwnExperts with Halving(half):
+        return Kernels::attempt_with(kernel, plan, given, allowed, granted) can Global{Read,Write}
+
+def planned(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, input: sview, output: sview) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = [input]
+    nothing: i64[1] = [0]
+    try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: output, required: nothing[0:0]}, scope) can Global{Read,Write})
+
+# What came of a run in one number: its last byte, or why it stopped, if it made so many calls at this cost.
+def outcome(attempt: Kernels::Attempt, calls: i64, cost: f64, confidence: f64) -> i64 can[Abort.Panic]:
+    match attempt:
+        Kernels::Attempt.Answered(answer): answer.bytes[answer.bytes.count - 1].i64() if answer.calls == calls and answer.cost == cost and answer.confidence == confidence else -1
+        Kernels::Attempt.Stopped(reason, asked, paid): code(reason) if asked == calls and paid == cost else -2
+
+def code(reason: KernelError) -> i64:
+    match reason:
+        KernelError.Abstained(expert): 1000 + expert.number
+        KernelError.Failed(expert): 2000 + expert.number
+        KernelError.Undeclared(expert): 3000 + expert.number
+        KernelError.Denied(expert): 4000 + expert.number
+        KernelError.Calls: 5000
+        _: -3
+
+struct Trial:
+    output: sview
+    number: u8
+    allowed: Allowance
+    calls: i64
+    cost: f64
+    confidence: f64
+    expected: i64
+
+# The libraries cost 1 each, and the program's expert 4.
+def answers_right(kernel: mutable Kernel&, numbers: Numbers) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    tried: Trial[10] = [
+        # The square is told the half, 2, and nothing of the total, which waits: 103.
+        Trial{output: "example.total", number: 4, allowed: Allowance{}, calls: 3, cost: 6.0, confidence: 0.125, expected: 204},
+        # The half abstains, so the square is told nothing: 151.
+        Trial{output: "example.total", number: 3, allowed: Allowance{}, calls: 3, cost: 6.0, confidence: 0.25, expected: 252},
+        # The square begins, and the total is told nothing of it: 151.
+        Trial{output: "example.square", number: 4, allowed: Allowance{}, calls: 3, cost: 6.0, confidence: 0.25, expected: 154},
+        Trial{output: "example.total", number: 0, allowed: Allowance{}, calls: 1, cost: 1.0, confidence: 1.0, expected: 0},
+        Trial{output: "example.total", number: 200, allowed: Allowance{}, calls: 1, cost: 1.0, confidence: 0.0, expected: 3000 + numbers.total.number},
+        # One input too many.
+        Trial{output: "example.total", number: 202, allowed: Allowance{}, calls: 1, cost: 1.0, confidence: 0.0, expected: 3000 + numbers.total.number},
+        # Surer of its answer than of what it was told.
+        Trial{output: "example.total", number: 6, allowed: Allowance{}, calls: 3, cost: 6.0, confidence: 1.0, expected: 205},
+        Trial{output: "example.total", number: 77, allowed: Allowance{}, calls: 3, cost: 6.0, confidence: 0.0, expected: 2000 + numbers.half.number},
+        Trial{output: "example.total", number: 4, allowed: Allowance{calls: 2}, calls: 2, cost: 2.0, confidence: 0.0, expected: 5000},
+        Trial{output: "example.total", number: 201, allowed: Allowance{}, calls: 1, cost: 1.0, confidence: 0.0, expected: 1000 + numbers.total.number}]
+    for row in tried |kernel, status: i32 = 0, place: i32 = 20| -> status:
+        if (try (tried_out(kernel, numbers, row) can Global{Read,Write})) != row.expected:
+            status <- place
+            break
+        place <- place + 1
+
+def tried_out(kernel: mutable Kernel&, numbers: Numbers, row: Trial) -> i64 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared(), "example.n", row.output) can Global{Read,Write})) else return -4
+    bytes: u8[1] = [row.number]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.n", bytes: bytes[:]}]
+    outcome((attempted(kernel, numbers.half, plan, given[:], row.allowed, Kernels::Granted.Everything) can Global{Read,Write}), row.calls, row.cost, row.confidence)
+
+# Two elements, 4 and 6, through a plan that is an expert: what its experts ask is answered as before, within its allowance,
+# and what the program's expert does counts among its effects.
+def exported_right(kernel: mutable Kernel&, numbers: Numbers) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    inner: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared(), "example.n", "example.total") can Global{Read,Write})) else return 40
+    outer: Kernels::ScopeNumber = Kernels::scope(kernel)
+    whole: ExpertNumber = try (Kernels::install_plan(kernel, inner, Kernels::PlanExpert{identity: "example.whole", version: "1", inputs: ["example.n"], output: "example.total", allowed: Allowance{calls: 3}}, outer) can Global{Read,Write})
+    _ = |kernel|
+        single: Kernels::PlanNumber = get (try (planned(kernel, outer, "example.n", "example.total") can Global{Read,Write})) else return 46
+        return 47 if not hosted_refused(kernel, inner) or not hosted_refused(kernel, single)
+    plan: Kernels::PlanNumber = get (try (planned(kernel, outer, "seq[example.n]", "seq[example.total]") can Global{Read,Write})) else return 41
+    bytes: u8[26] = [2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 0, 6]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "seq[example.n]", bytes: bytes[:]}]
+    return 42 if outcome((attempted(kernel, numbers.half, plan, given[:], Allowance{}, Kernels::Granted.Everything) can Global{Read,Write}), 6, 12.0, 0.125) != 205
+    effects: sview[1] = ["io"]
+    _ =
+        one: Kernels::Value[1] = [Kernels::Value{type_name: "example.n", bytes: bytes[16:17]}]
+        return 45 if outcome((attempted(kernel, numbers.half, inner, one[:], Allowance{}, Kernels::Granted.Only(effects[0:0])) can Global{Read,Write}), 0, 0.0, 0.0) != 4000 + numbers.half.number
+    return 43 if outcome((attempted(kernel, numbers.half, plan, given[:], Allowance{}, Kernels::Granted.Only(effects[0:0])) can Global{Read,Write}), 0, 0.0, 0.0) != 4000 + whole.number
+    0 if outcome((attempted(kernel, numbers.half, plan, given[:], Allowance{}, Kernels::Granted.Only(effects[:])) can Global{Read,Write}), 6, 12.0, 0.125) == 205 else 44
+
+# A run for a host of its own values cannot serve experts that ask, in the plan or in one that is an expert of it.
+handler static Nobody() for MessageHost:
+    def invoke(expert: ExpertNumber, inputs: view[ValueNumber]) -> Asked:
+        Asked.Failed
+
+    def element(sequence: ValueNumber, place: i64) -> Element:
+        Element.Malformed
+
+    def joined(elements: view[ValueNumber]) -> ValueNumber:
+        ValueNumber{number: 0}
+
+def hosted_refused(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic]:
+    given: Kernels::Message[1] = [Kernels::Message{type_name: "example.n", message: ValueNumber{number: 0}}]
+    can MessageHost with Nobody():
+        match HostedKernels::attempt(kernel, plan, given[:], Allowance{}):
+            Kernels::HostedAttempt.Stopped(reason, _, _): return reason is KernelError.Unsupported
+            _: return false
+
+# An expert that asks nobody may not be given questions.
+def questions_refused(kernel: mutable Kernel&) -> bool can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    asked: Kernels::Question[1] = [Kernels::Question{inputs: ["example.n"], output: "example.half"}]
+    catch (Kernels::install_library(kernel, "./described.so", questions: asked[:]) can Global{Read,Write}):
+        _: false
+        error reason: reason is KernelError.Questions
+
+def checked(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 1 if not (questions_refused(kernel) can Global{Read,Write})
+    numbers: Numbers = try (installed(kernel) can Global{Read,Write})
+    status: i32 = |kernel|
+        try (answers_right(kernel, numbers) can Global{Read,Write})
+    status if status != 0 else try (exported_right(kernel, numbers) can Global{Read,Write})
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (checked(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 9
