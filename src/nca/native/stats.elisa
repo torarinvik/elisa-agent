@@ -1,5 +1,6 @@
 include "./evidence/python.elisa.inc"
 include "./counting.elisa.inc"
+include "./planning_parts/python_shared_parts.elisa.inc"
 
 export pymodule stats:
     fn family_share = Counting::share
@@ -57,3 +58,7 @@ export pymodule stats:
     fn signer_seed = KeptSigners::write_seed
     fn signer_close = KeptSigners::closed
     fn calibration_temperature
+    fn parts_saved = SharedParts::saved
+    fn parts_searched = SharedParts::searched
+    fn parts_balanced
+    fn parts_gathered

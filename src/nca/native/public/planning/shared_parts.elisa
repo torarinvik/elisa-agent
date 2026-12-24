@@ -1,0 +1,168 @@
+"""
+Which parts of many tasks are worth an expert of their own, and how large an expert should be (THEORY §61). Lengths are in bits:
+the length of a part is the base-two logarithm of how many behaviours it is one of, and the address of an expert that of how many
+experts a route may name. Any other unit does as well, so long as addresses are in it too.
+
+    uses: PartUse[3] = [PartUse{part: 0, user: 7}, PartUse{part: 0, user: 9}, PartUse{part: 1, user: 9}]
+    lengths: f64[2] = [12.0, 5.0]
+    library: SharedLibrary = try SharedParts::gathered(uses[:], lengths[:])
+
+Here part 0 becomes an expert that the users 7 and 9 name, and part 1 stays with its only user.
+"""
+include "std:collections.elisa"
+include "std:elisacore_math.elisa"
+
+error SharingError:
+    # A length, a content or an address is out of its range or not finite, or a count is less than one.
+    Range
+    # A part that is used has no length.
+    Part
+
+# That a user needs a part. Parts are the places of their lengths, and users any numbers.
+struct PartUse:
+    part: i64
+    user: i64
+
+# Parts held once, and who names them, both in ascending order.
+struct SharedExpert:
+    parts: darray[i64]
+    users: darray[i64]
+
+# How many bits an expert holds, and how many experts a route has. Neither need be whole.
+struct BalancedSize:
+    size: f64
+    route: f64
+
+struct SharedLibrary:
+    # The longest first, and those of one length in the order of their first parts.
+    experts: darray[SharedExpert]
+    # The parts that their users hold themselves, in ascending order. A part that nobody uses is in neither.
+    private_parts: darray[i64]
+    address: f64
+    # What the library and the parts left to their users cost to hold.
+    cost: f64
+    # What it would cost to hold every part apart for each user.
+    apart: f64
+
+module SharedParts:
+    private:
+        # Parts with the same users, of which there are any. `first` is the first of the parts.
+        struct PartGroup:
+            number: usize
+            first: mutable i64
+            users: i64
+            length: mutable f64
+
+        # The sets of users that begin another, each made from the set `before` by one user more. Set 0 has none.
+        struct UserSets:
+            before: mutable darray[usize]
+            user: mutable darray[i64]
+            size: mutable darray[i64]
+
+        def measure(value: f64) -> bool:
+            value >= 0.0 and value - value == 0.0
+
+        def earlier_use(left: PartUse, right: PartUse) -> bool:
+            left.user < right.user or (left.user == right.user and left.part < right.part)
+
+        def longer(left: PartGroup, right: PartGroup) -> bool:
+            left.length > right.length or (left.length == right.length and left.first < right.first)
+
+        def by_user(uses: view[PartUse]) -> darray[PartUse] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            ordered: mutable darray[PartUse] = uses.clone()
+            _ = |ordered|
+                sort(&ordered, earlier_use)
+            ordered
+
+        # The set of users of each part. The uses come user after user, so parts whose sets agree so far go on to the same set.
+        def sets_of(uses: view[PartUse], parts: usize) -> (sets: UserSets, set_of: darray[usize]) can[Memory.Allocate, Abort.Panic]:
+            for place, use in uses.enumerate() |sets: UserSets = UserSets{before: [0], user: [0], size: [0]}, set_of: darray[usize] = [0 for _ in 0..<parts], next: darray[usize] = [0]| -> (sets: sets, set_of: set_of):
+                continue if place > 0 and uses[place - 1].user == use.user and uses[place - 1].part == use.part
+                set_of[use.part.usize()] <- |sets, next|
+                    old: usize = set_of[use.part.usize()]
+                    # What was made for an earlier user does not count for this one.
+                    if next[old] == 0 or sets.user[next[old]] != use.user:
+                        next[old] <- sets.before.count
+                        sets.before.push(old)
+                        sets.user.push(use.user)
+                        sets.size.push(sets.size[old] + 1)
+                        next.push(0)
+                    next[old]
+
+        def groups_of(sets: UserSets&, set_of: view[usize], lengths: view[f64]) -> darray[PartGroup] can[Memory.Allocate, Abort.Panic]:
+            groups: darray[PartGroup] =
+                for number, part in set_of.enumerate() |groups: darray[PartGroup] = [PartGroup{number: set, first: -1, users: size, length: 0.0} for set, size in sets.size.enumerate()]| -> groups:
+                    groups[part].first <- number.i64() if groups[part].first < 0 else groups[part].first
+                    groups[part].length <- groups[part].length + lengths[number]
+            [group for group in groups if group.first >= 0 and group.users > 0]
+
+        def longest_first(groups: mutable darray[PartGroup]) -> darray[PartGroup] can[Abort.Panic, Unsafe.UncheckedIndex]:
+            _ = |groups|
+                sort(&groups, longer)
+            groups
+
+        def address_of(experts: usize) -> f64:
+            log2(experts.f64()) if experts > 1 else 0.0
+
+        def saving(length: f64, users: i64, address: f64) -> f64:
+            (users - 1).f64() * length - users.f64() * address
+
+        # Dropping an expert lowers the address of the others, so what paid still pays.
+        def paying(groups: darray[PartGroup]) -> darray[PartGroup] can[Memory.Allocate, Abort.Panic]:
+            while kept.count < before |kept: darray[PartGroup] = groups, before: usize = groups.count + 1| -> kept:
+                before <- kept.count
+                address: f64 = address_of(kept.count)
+                kept <- [group for group in kept if saving(group.length, group.users, address) > 0.0]
+
+        def users_of(sets: UserSets&, number: usize) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            users: mutable darray[i64] =
+                while set != 0 |users: darray[i64] = [], set: usize = number| -> users:
+                    users.push(sets.user[set])
+                    set <- sets.before[set]
+            _ = |users|
+                users.reverse()
+            users
+
+    public:
+        # What one expert of a length, named by so many users, saves over a copy held by each (§61.1).
+        def saved(length: f64, users: i64, address: f64) -> f64 error[SharingError]:
+            raise SharingError.Range if users < 1 or not measure(length) or not measure(address)
+            saving(length, users, address)
+
+        # The size of expert and the length of route at which finding either by trial costs alike (§61.3). A route of that many
+        # experts of that size holds `content` bits. Fewer and larger experts are dearer to find than the route, more and smaller
+        # ones cheaper.
+        def balanced(content: f64, address: f64) -> BalancedSize error[SharingError]:
+            raise SharingError.Range if not (measure(content) and content > 0.0) or not (measure(address) and address > 0.0)
+            size: f64 = sqrt(content) * sqrt(address)
+            BalancedSize{size: size, route: content / size}
+
+        # The logarithm of the trials that find so many experts, which hold `content` bits together, and their route (§61.3).
+        def searched(content: f64, address: f64, steps: i64) -> f64 error[SharingError]:
+            raise SharingError.Range if steps < 1 or not measure(content) or not measure(address)
+            size: f64 = content / steps.f64()
+            route: f64 = address * steps.f64()
+            most: f64 = size if size > route else route
+            most + log2(steps.f64() * exp2(size - most) + exp2(route - most))
+
+        # Gathers parts into experts so that holding them costs least (§61.2). Parts with the same users make one expert: it is
+        # named once where they would be named apart. An expert is kept where it saves over a copy held by each user, at the
+        # address of the experts kept. A use that is said twice counts once.
+        def gathered(uses: view[PartUse], lengths: view[f64]) -> SharedLibrary error[SharingError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+            raise SharingError.Range if any length in lengths where not measure(length)
+            raise SharingError.Part if any use in uses where use.part < 0 or use.part >= lengths.len.i64()
+            found =
+                ordered: darray[PartUse] = by_user(uses)
+                sets_of(ordered[:], lengths.len)
+            groups: darray[PartGroup] = groups_of(&found.sets, found.set_of[:], lengths)
+            kept: darray[PartGroup] = longest_first(paying(groups.clone()))
+            address: f64 = address_of(kept.count)
+            shared: darray[bool] =
+                for group in kept |shared: darray[bool] = [false for _ in found.sets.size]| -> shared:
+                    shared[group.number] <- true
+            SharedLibrary{
+                experts: [SharedExpert{parts: [part.i64() for part, set in found.set_of.enumerate() if set == group.number], users: users_of(&found.sets, group.number)} for group in kept],
+                private_parts: [part.i64() for part, set in found.set_of.enumerate() if set != 0 and not shared[set]],
+                address: address,
+                cost: (total + (group.length + group.users.f64() * address if shared[group.number] else group.users.f64() * group.length) for group in groups with total: f64 = 0.0),
+                apart: (total + group.users.f64() * group.length for group in groups with total: f64 = 0.0)}

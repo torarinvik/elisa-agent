@@ -3,7 +3,7 @@ from math import isclose, log2
 
 import pytest
 
-from nca.granularity import balanced, gathered, saved, searched
+from nca.granularity import Library, balanced, gathered, saved, searched
 
 
 def test_an_expert_pays_once_it_holds_more_than_its_address_and_is_used_twice() -> None:
@@ -44,3 +44,15 @@ def test_nothing_is_gathered_where_nothing_is_shared() -> None:
     library = gathered({"a": {1}, "b": {2}, "c": set()}, {"a": 9.0, "b": 9.0, "c": 9.0})
     assert library.experts == () and library.private == frozenset("ab")
     assert library.cost == library.apart == 18
+
+
+def test_parts_that_nobody_uses_are_nowhere_and_cost_nothing() -> None:
+    assert gathered({"a": ()}, {"a": 3.0}) == gathered({}, {}) == Library((), frozenset(), 0.0, 0.0, 0.0)
+
+
+def test_lengths_that_are_no_numbers_are_refused() -> None:
+    for length in (float("nan"), float("inf"), -1.0):
+        with pytest.raises(ValueError, match="finite"):
+            gathered({"a": {1, 2}}, {"a": length})
+        with pytest.raises(ValueError, match="finite"):
+            searched(length, 1.0, 2)

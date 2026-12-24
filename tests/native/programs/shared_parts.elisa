@@ -1,0 +1,75 @@
+"""
+A program without Python that finds which parts of its tasks are worth an expert of their own, and how large experts should be. It
+exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/planning/shared_parts.elisa"
+
+def near(left: f64, right: f64) -> bool:
+    left - right < 1.0e-9 and right - left < 1.0e-9
+
+def same(left: view[i64], right: view[i64]) -> bool can[Abort.Panic]:
+    left.len == right.len and (all place in 0..<left.len where left[place] == right[place])
+
+def refused(length: f64, users: i64, address: f64) -> bool:
+    catch SharedParts::saved(length, users, address):
+        _: false
+        SharingError.Range: true
+        SharingError.Part: false
+
+# An expert pays once it holds more than its address and is used twice.
+def pays() -> bool error[SharingError]:
+    twice: f64 = try SharedParts::saved(8.0, 2, 3.0)
+    even: f64 = try SharedParts::saved(6.0, 2, 3.0)
+    lone: f64 = try SharedParts::saved(100.0, 1, 3.0)
+    twice == 2.0 and even == 0.0 and lone == -3.0
+
+def refuses() -> bool:
+    refused(1.0, 0, 1.0) and refused(-1.0, 2, 1.0) and refused(0.0 / 0.0, 2, 1.0) and refused(1.0, 2, 1.0 / 0.0)
+
+# The balanced size is the root of content times address, and no split has fewer trials than the one of its route.
+def balances() -> bool error[SharingError]:
+    found: BalancedSize = try SharedParts::balanced(600.0, 6.0)
+    least: f64 = try SharedParts::searched(600.0, 6.0, 10)
+    for steps in 1..<60 |right: bool = near(found.size, 60.0) and near(found.route, 10.0)| -> right:
+        right <- right and (try SharedParts::searched(600.0, 6.0, steps)) >= least
+
+# Parts 0 and 1 have the same two users, 2 has one, 3 has three, and 4 two that no other part has. One use is said twice, and nobody uses 5.
+def gathers() -> bool error[SharingError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+    library: SharedLibrary =
+        uses: PartUse[11] = [
+            PartUse{part: 3, user: 30}, PartUse{part: 0, user: 20}, PartUse{part: 0, user: -1}, PartUse{part: 1, user: -1},
+            PartUse{part: 1, user: 20}, PartUse{part: 2, user: 20}, PartUse{part: 3, user: -1}, PartUse{part: 3, user: 20},
+            PartUse{part: 4, user: 20}, PartUse{part: 4, user: 30}, PartUse{part: 0, user: 20}]
+        lengths: f64[6] = [5.0, 4.0, 50.0, 6.0, 1.5, 7.0]
+        try SharedParts::gathered(uses[:], lengths[:])
+    experts: bool =
+        both: i64[2] = [0, 1]
+        two: i64[2] = [-1, 20]
+        third: i64[1] = [3]
+        three: i64[3] = [-1, 20, 30]
+        library.experts.count == 2 and same(library.experts[0].parts[:], both[:]) and same(library.experts[0].users[:], two[:]) and same(library.experts[1].parts[:], third[:]) and same(library.experts[1].users[:], three[:])
+    private_parts: i64[2] = [2, 4]
+    experts and same(library.private_parts[:], private_parts[:]) and library.address == 1.0 and library.cost == 73.0 and library.apart == 89.0
+
+def missing_part() -> bool can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+    uses: PartUse[1] = [PartUse{part: 1, user: 0}]
+    lengths: f64[1] = [1.0]
+    catch SharedParts::gathered(uses[:], lengths[:]):
+        _: false
+        SharingError.Range: false
+        SharingError.Part: true
+
+def failed_check() -> i32 error[SharingError] can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+    return 1 if not (try pays())
+    return 2 if not refuses()
+    return 3 if not (try balances())
+    return 4 if not (try gathers())
+    return 5 if not missing_part()
+    0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.UncheckedIndex]:
+    catch failed_check():
+        number: number
+        error _: 100
