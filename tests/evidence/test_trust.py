@@ -3,11 +3,12 @@
 import gc
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from nca import native
-from nca.evidence import evaluation, outcomes, promote
+from nca.evidence import evaluation, outcomes, promote, trust
 from nca.evidence.trust import Ed25519Signer, Trust, verified
 from nca.objects import Store
 from test_evidence import BENCH, library
@@ -35,7 +36,7 @@ def test_only_verified_evaluations_by_trusted_keys_count() -> None:
     store = Store()
     modules = library(store, 2)
     lab, rival = Ed25519Signer(), Ed25519Signer()
-    trust = Trust({lab.issuer})
+    trusted = Trust({lab.issuer})
     good = [i < 20 for i in range(40)]
     store.put(lab.sign(evaluation(modules[0].identity, BENCH, good)))
     store.put(lab.sign(evaluation(modules[1].identity, BENCH, good)))
@@ -46,9 +47,44 @@ def test_only_verified_evaluations_by_trusted_keys_count() -> None:
     forged = rival.sign(evaluation(modules[1].identity, BENCH, perfect))
     store.put(replace(forged, issuer=lab.issuer))
     store.put(evaluation(modules[1].identity, BENCH, perfect, lab.issuer))
-    assert outcomes(store, modules[1].identity, BENCH, trust) == tuple(good)
-    assert promote(modules, store, BENCH, trust) == (modules, [])
+    assert outcomes(store, modules[1].identity, BENCH, trusted) == tuple(good)
+    assert promote(modules, store, BENCH, trusted) == (modules, [])
     assert promote(modules, store, BENCH, Trust({rival.issuer}))[1] == []
+
+
+def test_a_registered_scheme_is_asked_only_about_trusted_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store()
+    reader = library(store, 1)[0]
+    asked: list[tuple[bytes, bytes]] = []
+
+    def verify(key: bytes, message: bytes, signature: bytes) -> bool:
+        asked.append((key, signature))
+        if signature == b"?":
+            raise OSError("the key cannot be read")
+        return signature == b"!"
+
+    monkeypatch.setitem(trust._SCHEMES, "toy", verify)
+    claim = evaluation(reader.identity, BENCH, [True, False], "toy:0a")
+    store.put(replace(claim, issuer="toy:0b", signature="21"))
+    store.put(replace(claim, claim={**claim.claim, "outcomes": "11"}, signature="22"))
+    assert outcomes(store, reader.identity, BENCH, Trust({"toy:0a"})) is None
+    assert asked == [(b"\x0a", b'"')]
+    store.put(replace(claim, signature="21"))
+    assert outcomes(store, reader.identity, BENCH, Trust({"toy:0a"})) == (True, False)
+    store.put(replace(claim, signature="3f"))
+    with pytest.raises(OSError, match="cannot be read"):
+        outcomes(store, reader.identity, BENCH, Trust({"toy:0a"}))
+
+
+@pytest.mark.parametrize("spelled", ["0x", "é1", 5, ["1"], None])
+def test_outcomes_that_are_not_spelled_in_ones_and_noughts_say_nothing(spelled: Any) -> None:
+    store = Store()
+    reader = library(store, 1)[0]
+    claim = evaluation(reader.identity, BENCH, [True], "lab")
+    store.put(replace(claim, claim={**claim.claim, "outcomes": spelled}))
+    assert outcomes(store, reader.identity, BENCH, {"lab"}) is None
+    store.put(claim)
+    assert outcomes(store, reader.identity, BENCH, {"lab"}) == (True,)
 
 
 def test_a_signer_signs_as_rfc_8032_prescribes_until_it_is_closed() -> None:

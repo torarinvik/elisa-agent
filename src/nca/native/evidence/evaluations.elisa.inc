@@ -1,23 +1,33 @@
 """
 What trusted issuers attest of an expert in the objects of a store (THEORY §30, §32): how it did on a benchmark, that it never
 fails, or that its outputs were refuted. An issuer is believed by its name alone where the deployment says so, and else
-only for what its key signed. Signatures of other schemes than `ed25519` are not believed here.
+only for what its key signed. Whoever asks says whether signatures of other schemes than `ed25519` are right.
 """
 include "../packages/claims.elisa.inc"
 include "../caching/value_digests.elisa.inc"
 include "../public/evidence/evidence_types.elisa"
 include "../retention/kept_evidence.elisa.inc"
 
+# A program that knows schemes of signatures beside `ed25519`.
+effect OtherSchemes:
+    # Whether the signature is that of the message under the key.
+    def verified(claim: SignedClaim&) -> bool
+
+# For programs that know no others.
+handler static NoOtherSchemes() for OtherSchemes:
+    def verified(claim: SignedClaim&) -> bool:
+        false
+
 module AttestedClaims:
     public:
         # Whether an expert was right on each sample of a benchmark, or null where nobody trusted says.
-        def outcomes(objects: view[ArtifactObject], identity: sview, benchmark: sview, trusted: TrustedIssuers) -> darray[bool]? error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+        def outcomes(objects: view[ArtifactObject], identity: sview, benchmark: sview, trusted: TrustedIssuers) -> darray[bool]? error[AttestationError] can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             bits: darray[u8] = get (try spelled_outcomes(objects, identity, benchmark, trusted)) else return null
             [bit == 49 for bit in bits]
 
         # Whether an expert was right on each kept record that somebody trusted evaluated it on, each once, in the order they are
         # first named. Evaluations that name no records say nothing here.
-        def on_records[@owner](objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> darray[RecordOutcome] @owner error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+        def on_records[@owner](objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> darray[RecordOutcome] @owner error[AttestationError] can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             told, ends =
                 for object in objects |told: mutable darray[RecordOutcome] = [], ends: mutable darray[i64] = []| -> (told, ends):
                     continue if not attests(&object, "evaluation", identity, trusted)
@@ -43,16 +53,16 @@ module AttestedClaims:
                 reference.push(CanonicalJson::hexadecimal(byte % 16))
 
         # Whether somebody trusted attests that an expert never fails.
-        def exact(objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+        def exact(objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> bool can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             any object in objects where attests(&object, "exact", identity, trusted)
 
         # Whether somebody trusted found an output of an expert that another run did not give.
-        def refuted(objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+        def refuted(objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> bool can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             any object in objects where attests(&object, "purity", identity, trusted) and mismatched(&object)
 
         # What each trusted claim of a kind says of an expert, in canonical JSON. One that names no identity is about the object
         # that is its subject, and not about an export of it.
-        def said(objects: view[ArtifactObject], kind: sview, identity: sview, trusted: TrustedIssuers) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
+        def said(objects: view[ArtifactObject], kind: sview, identity: sview, trusted: TrustedIssuers) -> darray[darray[u8]] can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             for object in objects |said: mutable darray[darray[u8]] = []| -> said:
                 if attests(&object, kind, identity, trusted) or attests_subject(&object, kind, identity, trusted):
                     claim: JsonNode = object.document.nodes[ArtifactObjects::field(&object, "claim")]
@@ -65,34 +75,35 @@ module AttestedClaims:
             identity
 
     private:
-        # The outcomes as their claim spells them, in 1 and 0.
-        def spelled_outcomes(objects: view[ArtifactObject], identity: sview, benchmark: sview, trusted: TrustedIssuers) -> darray[u8]? error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+        # The outcomes as their claim spells them, in 1 and 0. A claim that spells them otherwise says nothing.
+        def spelled_outcomes(objects: view[ArtifactObject], identity: sview, benchmark: sview, trusted: TrustedIssuers) -> darray[u8]? error[AttestationError] can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             for object in objects |found: mutable darray[u8]? = null| -> found:
                 continue if not attests(&object, "evaluation", identity, trusted) or not says(&object, "benchmark", benchmark)
                 spelled: darray[u8] = get told(&object, "outcomes") else continue
+                continue if any bit in spelled where bit != 48 and bit != 49
                 if found is earlier:
                     raise AttestationError.Disagree if earlier[:].sview() != spelled[:].sview()
                 else:
                     found <- spelled
 
         # Whether an object is a trusted claim of this kind about the expert.
-        def attests(object: ArtifactObject&, kind: sview, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+        def attests(object: ArtifactObject&, kind: sview, identity: sview, trusted: TrustedIssuers) -> bool can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             return false if object.kind != ObjectKind.Claim or not written(object, "claim_kind", kind) or not written(object, "subject", subject(identity))
             says(object, "identity", identity) and believes(object, trusted)
 
-        def attests_subject(object: ArtifactObject&, kind: sview, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+        def attests_subject(object: ArtifactObject&, kind: sview, identity: sview, trusted: TrustedIssuers) -> bool can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             return false if object.kind != ObjectKind.Claim or not written(object, "claim_kind", kind) or not written(object, "subject", identity)
             claimed(object, "identity") == null and believes(object, trusted)
 
-        def believes(claim: ArtifactObject&, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
+        def believes(claim: ArtifactObject&, trusted: TrustedIssuers) -> bool can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             issuer: darray[u8] = CanonicalJson::text(&claim.document, ArtifactObjects::field(claim, "issuer"))
             match trusted:
                 TrustedIssuers.Named(names): any name in names where name == issuer[:].sview()
                 TrustedIssuers.Signed(keys): (any key in keys where key == issuer[:].sview()) and signed(claim)
 
-        def signed(claim: ArtifactObject&) -> bool can[Abort.Panic, Memory.Allocate]:
+        def signed(claim: ArtifactObject&) -> bool can[OtherSchemes, Abort.Panic, Memory.Allocate]:
             known: SignedClaim = get SignedClaims::read_any(claim) else return false
-            known.scheme[:].sview() == "ed25519"
+            known.scheme[:].sview() == "ed25519" or OtherSchemes.verified(&known)
 
         # Whether a field of the claim itself is TEXT.
         def written(claim: ArtifactObject&, name: sview, text: sview) -> bool can[Abort.Panic, Memory.Allocate]:

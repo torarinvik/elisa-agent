@@ -23,12 +23,14 @@ module Attestations:
     public:
         # Whether an expert was right on each sample of a benchmark, or null where nobody trusted evaluated it there.
         def outcomes(store: PackageStore&, identity: sview, benchmark: sview, trusted: TrustedIssuers) -> darray[bool]? error[AttestationError] can[Abort.Panic, Memory.Allocate]:
-            try AttestedClaims::outcomes(claims_about(store, identity)[:], identity, benchmark, trusted)
+            can OtherSchemes with NoOtherSchemes():
+                return try AttestedClaims::outcomes(StoredClaims::about(store, identity)[:], identity, benchmark, trusted)
 
         # Whether an expert was right on each kept record that somebody trusted evaluated it on, each once, in the order they are
         # first named.
         def retained[@owner](store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> darray[RecordOutcome] @owner error[AttestationError] can[Abort.Panic, Memory.Allocate]:
-            try AttestedClaims::on_records(claims_about(store, identity)[:], identity, trusted)
+            can OtherSchemes with NoOtherSchemes():
+                return try AttestedClaims::on_records(StoredClaims::about(store, identity)[:], identity, trusted)
 
         # The benchmark of kept records, as `outcomes` and `proof` take it.
         def benchmark_of(records: view[sview]) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
@@ -36,12 +38,14 @@ module Attestations:
 
         # Whether somebody trusted attests that an expert never fails.
         def exact(store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
-            AttestedClaims::exact(claims_about(store, identity)[:], identity, trusted)
+            can OtherSchemes with NoOtherSchemes():
+                return AttestedClaims::exact(StoredClaims::about(store, identity)[:], identity, trusted)
 
         # Whether somebody trusted found an output of an expert that another run did not give. One is enough to refute that it
         # always answers alike.
         def refuted(store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:
-            AttestedClaims::refuted(claims_about(store, identity)[:], identity, trusted)
+            can OtherSchemes with NoOtherSchemes():
+                return AttestedClaims::refuted(StoredClaims::about(store, identity)[:], identity, trusted)
 
         # Why an expert is taken to be right, for `PlanRisks::bounded`, or null where nobody trusted says. The benchmark is to
         # have samples like the inputs that the expert gets in the plan.
@@ -56,7 +60,7 @@ module Attestations:
         # cases to fit others to. Calibrations of one expert that differ were made for other inputs, and it is not for this to
         # choose between them.
         def calibrated(store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> RungState? error[AttestationError] can[Abort.Panic, Memory.Allocate]:
-            spellings: darray[darray[u8]] = [try temperatures_in(claim[:]) for claim in AttestedClaims::said(claims_about(store, identity)[:], "calibration", identity, trusted)]
+            spellings: darray[darray[u8]] = [try temperatures_in(claim[:]) for claim in calibrations(store, identity, trusted)]
             return null if spellings.count == 0
             raise AttestationError.Disagree if any other in spellings where other[:].sview() != spellings[0][:].sview()
             try rung_of(spellings[0][:])
@@ -100,6 +104,10 @@ module Attestations:
             hexadecimal(Ed25519::public_key(key)[:], "ed25519:")
 
     private:
+        def calibrations(store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> darray[darray[u8]] can[Abort.Panic, Memory.Allocate]:
+            can OtherSchemes with NoOtherSchemes():
+                return AttestedClaims::said(StoredClaims::about(store, identity)[:], "calibration", identity, trusted)
+
         def rung_of(claim: view[u8]) -> RungState error[AttestationError] can[Abort.Panic, Memory.Allocate]:
             try RungClaims::read(claim) else raise AttestationError.Calibration
 
@@ -124,8 +132,3 @@ module Attestations:
         def about[@owner](identity: sview, kind: sview, said: darray[CanonicalField]) -> ClaimObject @owner error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
             fields: darray[CanonicalField] = [CanonicalField{name: "identity", value: try CanonicalValues::text(identity)}, ...said]
             ClaimObject{subject: AttestedClaims::subject(identity), kind: kind, claim: try CanonicalValues::object(fields[:]), issuer: "", signature: null}
-
-        # Everything that is claimed about the object an identity names, which borrows from the store.
-        def claims_about[@storage](store: PackageStore& @storage, identity: sview) -> darray[ArtifactObject] @storage can[Abort.Panic, Memory.Allocate]:
-            subject: usize = get PackageStores::find(store, AttestedClaims::subject(identity)) else return []
-            [(try ArtifactStore::decoded(PackageStores::encoding(store, claim)) else panic("a store holds only objects that can be read")) for claim in PackageStores::claims(store, subject)]

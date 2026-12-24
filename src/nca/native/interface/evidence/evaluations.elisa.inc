@@ -61,18 +61,20 @@ module EvaluationsInterface:
             return Shape if size.len != 1 or not texts(issuers)
             stored: StoredObjects = try ArtifactStore::read(path(folder)[:]) else return Folder
             objects: darray[ArtifactObject] = try ArtifactStore::objects(&stored) else return Folder
-            catch AttestedClaims::outcomes(objects[:], identity.sview(), benchmark.sview(), trusted_of(split(issuers)[:], signed)):
-                found: given(found, outcomes, size)
-                error _: Disagreement
+            can OtherSchemes with NoOtherSchemes():
+                catch AttestedClaims::outcomes(objects[:], identity.sview(), benchmark.sview(), trusted_of(split(issuers)[:], signed)):
+                    found: return given(found, outcomes, size)
+                    error _: return Disagreement
 
         def attested(folder: cstr, identity: view[u8], issuers: view[u8], signed: u32, held: mutable view[u32]) -> i32 can[Abort.Panic, Memory.Allocate, Memory.Release, Blocking.IO, Unsafe.PointerCast]:
             return Shape if held.len != 2 or not texts(issuers)
             stored: StoredObjects = try ArtifactStore::read(path(folder)[:]) else return Folder
             objects: darray[ArtifactObject] = try ArtifactStore::objects(&stored) else return Folder
             names: darray[sview] = split(issuers)
-            held[0] <- 1 if AttestedClaims::exact(objects[:], identity.sview(), trusted_of(names[:], signed)) else 0
-            held[1] <- 1 if AttestedClaims::refuted(objects[:], identity.sview(), trusted_of(names[:], signed)) else 0
-            0
+            can OtherSchemes with NoOtherSchemes():
+                held[0] <- 1 if AttestedClaims::exact(objects[:], identity.sview(), trusted_of(names[:], signed)) else 0
+                held[1] <- 1 if AttestedClaims::refuted(objects[:], identity.sview(), trusted_of(names[:], signed)) else 0
+                return 0
 
 export fn elisa_agent_evidence_outcomes(folder: cstr, identity: view[u8], benchmark: view[u8], issuers: view[u8], signed: u32, outcomes: mutable view[u8], size: mutable view[u64]) -> i32 = EvaluationsInterface::outcomes
 export fn elisa_agent_evidence_attested(folder: cstr, identity: view[u8], issuers: view[u8], signed: u32, held: mutable view[u32]) -> i32 = EvaluationsInterface::attested

@@ -1,13 +1,13 @@
 """Evaluation, purity and exactness claims under supplied issuer policies."""
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Any, TypeGuard
 
 from nca.cache import Checks, value_digest
 from nca.native import required
 from nca.objects import Attestation, Json, Ref, Store
-from nca.evidence.trust import Trust
+from nca.evidence.trust import Trust, signs
 
 
 EVALUATION = "evaluation"
@@ -31,6 +31,14 @@ def _issuer_allowed(issuer: str, issuers: Collection[str]) -> bool:
     if isinstance(issuers, (str, bytes)):
         raise TypeError("issuer policy must be a collection of names, not one string")
     return issuer in issuers
+
+
+def _believed(issuers: Issuers) -> tuple[list[str], bool, Callable[[bytes, bytes, bytes, bytes], bool]]:
+    """An issuer policy as the kernel takes it."""
+    if isinstance(issuers, (str, bytes)):
+        raise TypeError("issuer policy must be a collection of names, not one string")
+    signed = isinstance(issuers, Trust)
+    return sorted(issuers.issuers if isinstance(issuers, Trust) else issuers), signed, signs
 
 
 def benchmark(samples: Sequence[Any]) -> Ref:
@@ -89,12 +97,12 @@ def outcomes(store: Store, identity: str, bench: Ref,
              issuers: Issuers) -> tuple[bool, ...] | None:
     """The outcomes of ``identity`` on ``bench`` that ``issuers`` attest, or
     ``None`` if none do; trusted evaluations that disagree are an error."""
-    found = {a.claim["outcomes"] for a in store.attestations(identity.partition("#")[0], EVALUATION)
-             if trusted(a, issuers) and a.claim.get("identity") == identity
-             and a.claim.get("benchmark") == bench}
-    if len(found) > 1:
-        raise ValueError(f"trusted evaluations of {identity} on {bench} disagree")
-    return tuple(c == "1" for c in found.pop()) if found else None
+    kernel = required("artifacts")
+    try:
+        found = kernel.claimed_outcomes(store._held, identity, bench, *_believed(issuers))
+    except kernel.AttestationError as error:
+        raise ValueError(f"trusted evaluations of {identity} on {bench} disagree") from error
+    return tuple(map(bool, found["right"])) if found["evaluated"] else None
 
 
 PURITY = "purity"
@@ -110,9 +118,7 @@ def purity(identity: str, checks: Checks, issuer: str = "") -> Attestation:
 def refuted(store: Store, identity: str, issuers: Issuers) -> bool:
     """Whether an accepted purity attestation reports a mismatch for
     ``identity``: one mismatch refutes a purity declaration."""
-    return any(trusted(a, issuers) and a.claim.get("identity") == identity
-               and a.claim.get("mismatches", 0) > 0
-               for a in store.attestations(identity.partition("#")[0], PURITY))
+    return required("artifacts").claimed_refuted(store._held, identity, *_believed(issuers))
 
 
 EXACT = "exact"
@@ -126,5 +132,4 @@ def exact(identity: str, reason: str, issuer: str = "") -> Attestation:
 
 
 def _attested_exact(store: Store, identity: str, issuers: Issuers) -> bool:
-    return any(trusted(a, issuers) and a.claim.get("identity") == identity
-               for a in store.attestations(identity.partition("#")[0], EXACT))
+    return required("artifacts").claimed_exact(store._held, identity, *_believed(issuers))
