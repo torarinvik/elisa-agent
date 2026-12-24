@@ -187,7 +187,7 @@ export pymodule inquiry:
     fn resumed
     fn run
     fn close
-    fn keep_libraries
+    fn keep_libraries = LibraryLimits::keep
     fn step
     fn replay
     fn encoded_labels = PythonCatalog::encoded

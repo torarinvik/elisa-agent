@@ -8,9 +8,9 @@ module ExpertLibraries:
         # the library's initialisers. It is closed again, and nothing of it is kept.
         def confirmed(path: darray[u8], expert: ArtifactObject&) -> darray[u8] error[PackageError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires path.count > 0 and path[path.count - 1] == 0
-            handle: void& = get open_library((&path[0]).cast[cstr]) else raise PackageError.Library
+            handle: void& = get LibraryHandles::open((&path[0]).cast[cstr]) else raise PackageError.Library
             defer block:
-                _ = close_library(handle)
+                _ = LibraryHandles::close(handle)
             raise PackageError.Manifest if not (try described_by(handle, expert))
             path
 

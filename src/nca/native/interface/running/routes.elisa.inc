@@ -67,7 +67,7 @@ module RouteInterface:
 
         def cheapest(numbers: view[u64], bytes: view[u8], source: i64, target: i64, budget: i64) -> Route error[EpisodeError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             catalogue: Resting = get resting(numbers, bytes) else raise EpisodeError.InvalidContract
-            experts: darray[Expert] = try PackedExperts::unpacked(catalogue.paths, catalogue.columns[:])
+            experts: darray[Experts::Expert] = try PackedExperts::unpacked(catalogue.paths, catalogue.columns[:])
             try Routes::minimum(experts, source, target, budget)
 
     public:
@@ -115,12 +115,12 @@ module RouteInterface:
         def run(numbers: view[u64], bytes: view[u8], cheapest_route: u32, source: i64, target: i64, budget: i64, confidence: f64, middle: i64, capacity: i64, confirmed: mutable view[i64], paid: mutable view[f64], payload: view[u8], ends: view[i64], feedback: view[f64], answers: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], spent: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             return Shape if spent.len != Outcomes::Counters
             catalogue: Resting = get resting(numbers, bytes) else return Shape
-            experts: darray[Expert] =
+            experts: darray[Experts::Expert] =
                 catch PackedExperts::unpacked(catalogue.paths, catalogue.columns[:]):
                     unpacked: unpacked
                     error reason: return refused(reason)
             LibraryTurns::begun() can Global{Read,Write}
-            catch (Native::execute(cheapest_route != 0, middle, experts, confirmed, paid, Episode{input_type: source, output_type: target, budget: budget, confidence: confidence, capacity: capacity}, [], payload, ends, feedback, answers, lengths, choices) can Global{Read,Write}):
+            catch (Native::execute(cheapest_route != 0, middle, experts, confirmed, paid, Experts::Episode{input_type: source, output_type: target, budget: budget, confidence: confidence, capacity: capacity}, [], payload, ends, feedback, answers, lengths, choices) can Global{Read,Write}):
                 outcome:
                     LibraryTurns::ended() can Global{Read,Write}
                     Outcomes::written(outcome, spent)

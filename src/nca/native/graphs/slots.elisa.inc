@@ -278,7 +278,7 @@ extend Native:
         # Runs `program`, checked into `bodies`, on its observations, from a fresh budget, and
         # gives its outcome; a failure that stops it stays in the state. The experts it loads
         # stay loaded for the batch's later programs.
-        def run_checked(state: mutable SlotState&, program: view[i64], bodies: darray[Body], payload: view[u8], ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def run_checked(state: mutable SlotState&, program: view[i64], bodies: darray[Body], payload: view[u8], ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             codes: darray[i64] = program[(SlottedHeader + 2 * bodies.count.i64()).usize():program.len].clone()
             state.codes <- codes
             state.bodies <- bodies
@@ -286,7 +286,7 @@ extend Native:
             state.attempts <- 0
             state.exhausted <- false
             accepted: i64 = walk_slotted(state, program[0], payload, ends, output, lengths, choices) can Global{Read,Write}
-            Outcome{spent: state.spent, attempts: state.attempts, accepted: accepted}
+            Experts::Outcome{spent: state.spent, attempts: state.attempts, accepted: accepted}
 
         # Where entry `index` of a batch's `ends` begins and ends, checked against `size`.
         def batch_span(ends: view[i64], index: i64, size: i64) -> (first: i64, stop: i64) error[EpisodeError] can[Abort.Panic]:
@@ -345,14 +345,14 @@ extend Native:
                     checked.push(try slotted_bodies(program, state.calls))
             for index, bodies in checked.enumerate() |state, output, lengths, choices, counters|:
                 continue if state.failure != Failure.None
-                outcome: Outcome = |state, output, lengths, choices|
+                outcome: Experts::Outcome = |state, output, lengths, choices|
                     capacity: usize = state.episode.capacity.usize()
                     words, observed, spans, rows = (try batch_span(program_ends, index.i64(), programs.len.i64()), try batch_span(payload_ends, index.i64(), payload.len.i64()), try batch_span(observation_ends, index.i64(), ends.len.i64()), try batch_span(row_ends, index.i64(), lengths.len.i64()))
                     if bodies.count == 0:
                         for row in rows.first..<rows.stop |lengths, choices|:
                             lengths[row] <- 0
                             choices[row] <- -1
-                        Outcome{spent: 0, attempts: 0, accepted: 0}
+                        Experts::Outcome{spent: 0, attempts: 0, accepted: 0}
                     else:
                         run_checked(&state, programs[words.first.usize():words.stop.usize()], bodies, payload[observed.first.usize():observed.stop.usize()], ends[spans.first.usize():spans.stop.usize()], output[rows.first.usize() * capacity:rows.stop.usize() * capacity], lengths[rows.first.usize():rows.stop.usize()], choices[rows.first.usize():rows.stop.usize()]) can Global{Read,Write}
                 Outcomes::written(outcome, counters[(3 * index).usize():(3 * index + 3).usize()])

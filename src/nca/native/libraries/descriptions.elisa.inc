@@ -1,18 +1,7 @@
-include "std:elisacore_dynamic_library.elisa"
+include "./handles.elisa.inc"
 include "../abi/manifest.elisa"
 
 # Opening an expert library and checking what it says about itself, whoever keeps it open.
-
-# The library at `path` with its symbols resolved at once and kept to itself, so that no other library is bound to them.
-def open_library(path: cstr) -> void&?:
-    shared_library_open_handle(path) can SharedLibrary.Load
-
-def lookup_symbol(library: void&, name: cstr) -> void&?:
-    shared_library_symbol_raw(library, name).cast[void&?] can Unsafe.PointerCast
-
-# Whether the system gave the library back.
-def close_library(library: void&) -> bool:
-    shared_library_closed(shared_library_close_raw(library.cast[heap void&] can Unsafe.PointerCast))
 
 module LibraryDescriptions:
     public:
@@ -22,7 +11,7 @@ module LibraryDescriptions:
         def written(handle: void&, output: mutable view[u8]) -> i64 error[ManifestError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires output.len > 0
             length: i64 = |output|
-                describe: void& = get lookup_symbol(handle, "nca_manifest_v1") else raise ManifestError.Undescribed
+                describe: void& = get LibraryHandles::symbol(handle, "nca_manifest_v1") else raise ManifestError.Undescribed
                 describe.call_as[fn(mutable u8&, usize) -> i64](&output[0], output.len) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
             raise ManifestError.Undescribed if length <= 0
             return length if length > output.len.i64()
@@ -38,4 +27,4 @@ module LibraryDescriptions:
         # Whether the library exports the entry `name`.
         def exported(handle: void&, name: sview) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             terminated: darray[u8] = [(name[position] if position < name.len else 0) for position in 0..<name.len + 1]
-            lookup_symbol(handle, (&terminated[0]).cast[cstr]) is not null
+            LibraryHandles::symbol(handle, (&terminated[0]).cast[cstr]) is not null

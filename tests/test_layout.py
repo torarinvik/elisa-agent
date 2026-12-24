@@ -163,6 +163,49 @@ def test_folders_of_the_public_interface_stay_small() -> None:
         assert len(files) <= 35, (folder, len(files), "group files that belong together in a folder")
 
 
+def names_at_file_level(source: str) -> set[str]:
+    """The aliases, constants and functions that a source declares outside a module, which every file after it sees."""
+    code = re.sub(r'"""[\s\S]*?"""', "", source)
+    return set(re.findall(r"^(?:type|const(?! enum)|def)\s+(\w+)", code, re.MULTILINE))
+
+
+def test_names_at_file_level() -> None:
+    source = '''"""
+def told in a text
+"""
+type Short = Long::Name
+const Two: usize = 2
+const enum Kind of u8:
+    One
+def loose() -> void:
+    return
+module Kept:
+    public:
+        const Three: usize = 3
+'''
+    assert names_at_file_level(source) == {"Short", "Two", "loose"}
+
+
+# These still declare functions and constants outside a module.
+LOOSE = {"caching/kept_results.elisa.inc", "decoding_parts/calibration.elisa.inc", "decoding_parts/log_weights.elisa.inc",
+         "learning/bounds.elisa.inc", "public/memory/uses.elisa"}
+
+
+def test_programs_see_no_loose_names() -> None:
+    """A name outside a module comes before a program's own, so nothing that `public` reaches may declare one."""
+    from nca.native import PUBLIC
+
+    native, pending, seen = PUBLIC.parent, set(PUBLIC.rglob("*.elisa")), set()
+    while pending:
+        path = pending.pop()
+        seen.add(path)
+        names = {name for name in native_includes(path.read_text()) if name.startswith(("./", "../"))}
+        pending |= {(path.parent / name).resolve() for name in names} - seen
+    loose = {path.relative_to(native).as_posix(): names for path in seen if (names := names_at_file_level(path.read_text()))}
+    assert {path: names for path, names in loose.items() if path not in LOOSE} == {}
+    assert LOOSE <= loose.keys(), "a file without loose names needs no exception"
+
+
 def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:
     from nca.native import ABI, LEARN_INTERFACES, PUBLIC
 
