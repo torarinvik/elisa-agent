@@ -33,8 +33,7 @@ module CorrespondenceInterface:
 
         def copied(numbers: view[i64], output: mutable view[i64]) -> i32 can[Abort.Panic]:
             return Shape if numbers.len != output.len
-            for place, number in numbers.enumerate() |output|:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
             Success
 
         def paired(partners: darray[i64]?, output: mutable view[i64], found: mutable view[i64]) -> i32 can[Abort.Panic]:

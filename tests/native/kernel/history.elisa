@@ -32,13 +32,13 @@ def source_text(source: MessageSource) -> sview:
         MessageSource.Element(_): "element"
         MessageSource.Collected: "collected"
 
-def with_word(text: darray[u8], word: view[u8]) -> darray[u8] can[Memory.Allocate]:
-    for letter in word |longer: darray[u8] = text| -> longer:
-        longer.push(letter)
+def with_word(text: mutable darray[u8], word: view[u8]) -> darray[u8] can[Memory.Allocate]:
+    for letter in word |text| -> text:
+        text.push(letter)
 
 # A message as a text: its type, who gave it, its last byte as a character, and from which messages it came.
 def told(history: RunHistory&, number: MessageNumber) -> darray[u8] error[HistoryError] can[Memory.Allocate, Abort.Panic]:
-    named: darray[u8] =
+    named: mutable darray[u8] =
         message: HistoryMessage = try RunHistories::message(history, number)
         value: u8[2] = [32, 48 + message.bytes[message.bytes.len - 1]]
         with_word(with_word(with_word(with_word([], message.type_name[:]), " "[:]), source_text(message.source)[:]), value[:])

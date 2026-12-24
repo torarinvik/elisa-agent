@@ -49,8 +49,8 @@ module JudgingInterface:
                 bounds[place] <- row.bound
 
         def written[T](numbers: view[T], output: mutable view[T]) -> i32 can[Abort.Panic]:
-            for place, number in numbers.enumerate() |output| -> 0:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
+            0
 
         def listed(found: Exchanges&, made: mutable view[i64], chances: mutable view[f64], order: mutable view[i64]) -> i64 can[Abort.Panic]:
             for place, exchange in found.made.enumerate() |made, chances|:
@@ -58,8 +58,8 @@ module JudgingInterface:
                 made[4 * place:4 * place + 4] <- numbers[0:4]
                 chances[2 * place] <- exchange.chance
                 chances[2 * place + 1] <- exchange.level
-            for place, expert in found.order.enumerate() |order| -> found.made.count.i64():
-                order[place] <- expert
+            order[0:found.order.len] <- found.order
+            found.made.count.i64()
 
     public:
         def exchange(contracts: view[i64], starts: view[i64], lengths: view[i64], outcomes: view[u8], level: f64, made: mutable view[i64], chances: mutable view[f64], order: mutable view[i64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
@@ -76,8 +76,8 @@ module JudgingInterface:
             catch ExpertChoices::sampled(&generator, rate, total.usize()):
                 found:
                     count[0] <- found.count.i64()
-                    for place, one in found.enumerate() |kept| -> 0:
-                        kept[place] <- one.i64()
+                    kept[0:found.len] <- [one.i64() for one in found]
+                    0
                 error reason: status(reason)
 
         def charge(experts: view[i64], reports: view[f64], charged: mutable view[i64], totals: mutable view[f64], count: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:

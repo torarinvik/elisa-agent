@@ -40,8 +40,8 @@ module GraphInterface:
 
         def given(nodes: view[i64], order: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic]:
             count[0] <- nodes.len.i64()
-            for at, node in nodes.enumerate() |order| -> Success:
-                order[at] <- node
+            order[0:nodes.len] <- nodes
+            Success
 
         handler static ListedParts(parts: view[i64], ends: view[i64]) for GraphLinks:
             def parts(node: i64, found: mutable darray[i64]&) -> i64:

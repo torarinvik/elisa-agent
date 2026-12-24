@@ -254,5 +254,5 @@ module Intervals:
             intervals: darray[CutInterval] = try divided(&cases, rows.len, way.ranking)
             for place in 1..<intervals.count |boundaries|:
                 boundaries[place - 1] <- try placed(&cases, intervals[place].start, way.placing)
-            for place, interval in intervals.enumerate() |rows| -> intervals.count.i64():
-                rows[place] <- first_row(&cases, inside(&cases, interval.start, interval.stop))
+            rows[0:intervals.len] <- [first_row(&cases, inside(&cases, interval.start, interval.stop)) for interval in intervals]
+            intervals.count.i64()

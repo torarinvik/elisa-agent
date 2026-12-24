@@ -56,8 +56,8 @@ module HypothesisInterface:
                 rules[place] <- told[2 * place + 1]
 
         def weighed(gained: view[f64], gains: mutable view[f64]) -> i32 can[Abort.Panic]:
-            for place, gain in gained.enumerate() |gains| -> Success:
-                gains[place] <- gain
+            gains[0:gained.len] <- gained
+            Success
 
     public:
         def open(book: mutable view[uintptr]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

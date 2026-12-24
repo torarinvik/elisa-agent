@@ -139,9 +139,9 @@ module SlotValues:
             taken: darray[i64] =
                 one_set: view[i64] = rest(table, first)
                 other: view[i64] = rest(table, second)
-                from_first: darray[i64] = [member for member in one_set if (how.both if has(other, member) else how.first_alone)]
-                for member in other |taken: darray[i64] = from_first| -> taken:
-                    taken.push(member) if how.second_alone and not has(one_set, member)
+                chosen: mutable darray[i64] = [member for member in one_set if (how.both if has(other, member) else how.first_alone)]
+                for member in other |chosen| -> chosen:
+                    chosen.push(member) if how.second_alone and not has(one_set, member)
             members(table, taken[:])
 
         def turn(table: mutable ValueTable&, ring: i64, first: i64, second: i64) -> i64 error[ProbeError] can[Memory.Allocate, Abort.Panic]:

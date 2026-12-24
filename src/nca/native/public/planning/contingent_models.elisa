@@ -187,8 +187,8 @@ module ContingentModelImages:
 
     public:
         def saved(model: ContingentModel&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            whole: darray[u8] =
-                first: darray[u8] =
+            whole: mutable darray[u8] =
+                first: mutable darray[u8] =
                     head: i64[5] = [Format, model.terms.states, model.terms.actions, LearnerBytes::flag(model.terms.noisy), model.outcomes]
                     shares: f64[1] = [model.terms.discount]
                     KeptNumbers::written(KeptNumbers::written(LearnerBytes::with_numbers([], head[:]), shares[:]), model.leaves[:])

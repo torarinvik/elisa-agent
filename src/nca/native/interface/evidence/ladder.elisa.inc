@@ -104,8 +104,8 @@ module LadderInterface:
         def listed(found: view[i64], items: mutable view[i64], count: mutable view[u64]) -> i32 can[Abort.Panic]:
             return 20 if count.len != 1 or items.len < found.len
             count[0] <- found.len.u64()
-            for place, item in found.enumerate() |items| -> Success:
-                items[place] <- item
+            items[0:found.len] <- found
+            Success
 
         def rungs(places: mutable view[u64], numbers: mutable view[f64], levels: mutable view[i64], count: mutable view[u64]) -> i32 can[Abort.Panic, Memory.Allocate]:
             catch Climbing::rungs(Climb{places: places, numbers: numbers}):

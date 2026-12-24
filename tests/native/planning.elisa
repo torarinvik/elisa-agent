@@ -224,6 +224,50 @@ def spelled_requests() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, 
             (refuses(&planner, "", goal, PlannerError.Malformed) can Global{Read,Write}))
     max(unfinished, max(open, empty))
 
+# `before` as often as there are brackets, then `inside`, as many closing brackets and `after`.
+def bracketed(before: sview, inside: sview, brackets: i64, after: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    text: mutable darray[u8] =
+        for _ in 0..<brackets |text: darray[u8] = []| -> text:
+            text.extend(bytes_of(before)[:])
+    text.extend(bytes_of(inside)[:])
+    text.extend([93 for _ in 0..<brackets])
+    text.extend(bytes_of(after)[:])
+    text
+
+# The number of the plan for a request over one expert whose slots are called once, or -1.
+def routed(contract: view[u8], slots: usize, request: view[u8], depth: i64) -> i64 error[PlannerError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    planner: mutable RoutePlanner = RoutePlans::created(100000, 2000)
+    costs: f64[1] = [1.0]
+    calls: f64[4] = [1.0, 0.0, 1.0, 0.0]
+    _ = try RoutePlans::installed(&planner.state, contract, costs[:], calls[0:4 * slots])
+    required: i64[1] = [0]
+    goal: Goal = try RoutePlans::requested(&planner.state, request, depth, required[0:0])
+    try RoutePlans::direct(&planner.state, required[0:0], goal)
+
+# Whether a request is refused for the reason.
+def refused_for(reason: PlannerError, contract: view[u8], slots: usize, request: view[u8], depth: i64) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    catch routed(contract, slots, request, depth):
+        _: false
+        error failure: failure == reason
+
+# A type with this many brackets where a contract has it, where a request has it, and where a manifest has it.
+def refused_types(brackets: i64) -> bool[3] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    name: darray[u8] = bracketed("p[", "a", brackets, "")
+    line: darray[u8] = bracketed("p[", "a", brackets, " -> b")
+    [refused_for(PlannerError.Malformed, line[:], 0, "a -> a"[:], 2), refused_for(PlannerError.Malformed, "a -> a"[:], 0, line[:], 2), not Manifests::canonical_type(name[:].sview())]
+
+# Types that nest deeper than any may, as a text spells them and as a search comes to them.
+def deep_types() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    return 200 if any refused in refused_types(TypeBytes::Deepest)[:] where refused
+    # The second is far more than a stack has room for.
+    for brackets in [TypeBytes::Deepest + 1, 1000000]:
+        return 201 if any refused in refused_types(brackets)[:] where not refused
+    # What the slot takes from k[a] is made of k[p[a]], and that of k[p[p[a]]], without end.
+    return 202 if (try routed("(k[p[?a]] -> ?b) k[?a] -> ?b"[:], 1, "k[a] -> b"[:], 4) else return 203) >= 0
+    # Each use of the rule asks for a type with a hundred brackets more.
+    growing: darray[u8] = bracketed("k[", "?a", 100, " -> k[?a]")
+    0 if refused_for(PlannerError.Exceeded, growing[:], 0, "a -> k[b]"[:], 1000) else 204
+
 handler static OneShared(admitted: i64) for SharedRules:
     def shared(rule: i64) -> bool error[PlannerError]:
         # Rule 4 can give nothing that is wanted, so nobody may ask of it.
@@ -263,5 +307,6 @@ def main() -> i32 can[Inverse::EvidenceInput, Memory.Allocate, Memory.Release, A
         .and_then(labeled_goal_evidence)
         .and_then(believed_choice)
         .and_then(judged_slots)
+        .and_then(deep_types)
         .and_then(routes_apart))
     status if status != 0 else (requests() can Global{Read,Write})

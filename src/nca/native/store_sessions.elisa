@@ -25,7 +25,7 @@ module SessionCalls:
         # address and where its bytes and its key end in the payload, or -1 where it has no key.
         def batches_of(names: darray[sview]&, before: view[i64], rows: view[i64], payload: view[u8]) -> darray[ChannelBatch] error[RootError] can[Memory.Allocate, Abort.Panic]:
             raise RootError.Conflict if before.len != names.count or rows.len % RowNumbers != 0
-            grouped: darray[darray[ChannelWrite]] =
+            grouped: mutable darray[darray[ChannelWrite]] =
                 for place in 0..<(rows.len / RowNumbers) |grouped: darray[darray[ChannelWrite]] = [[] for _ in names], start: i64 = 0| -> grouped:
                     row: view[i64] = rows[RowNumbers * place:RowNumbers * (place + 1)]
                     stop: i64 = row[3] if row[3] >= 0 else row[2]

@@ -67,5 +67,5 @@ module LearningDepths:
         # Writes the losses learned in a context, and answers how many choices were made there.
         def state(learned: LearnedDepths&, context: i64, losses: mutable view[f64]) -> i64 error[HorizonError] can[Abort.Panic]:
             raise HorizonError.InvalidEpisode if context < 0 or context >= learned.visits.count.i64() or losses.len != learned.depths.count
-            for column in 0..<losses.len |losses| -> learned.visits[context]:
-                losses[column] <- learned.losses[context.usize() * losses.len + column]
+            losses[:] <- learned.losses[context.usize() * losses.len:(context.usize() + 1) * losses.len]
+            learned.visits[context]

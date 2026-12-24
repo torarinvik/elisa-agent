@@ -82,8 +82,8 @@ module Subjects:
         # Reads cases in turn until at most one hypothesis agrees with all of them. Subject -1 is a case's label.
         def narrowed(hypotheses: i64, cases: i64) -> Narrowed error[SubjectError] can[SubjectCaller, Memory.Allocate, Abort.Panic]:
             raise SubjectError.Malformed if hypotheses < 0 or cases < 0
-            started: darray[i64] = [hypothesis for hypothesis in 0..<hypotheses]
-            for case in 0..<cases |remaining: darray[i64] = started, labels: i64 = 0, evaluations: i64 = 0| -> Narrowed{hypothesis: remaining[0] if remaining.count > 0 else -1, labels: labels, evaluations: evaluations}:
+            remaining: mutable darray[i64] = [hypothesis for hypothesis in 0..<hypotheses]
+            for case in 0..<cases |remaining, labels: i64 = 0, evaluations: i64 = 0| -> Narrowed{hypothesis: remaining[0] if remaining.count > 0 else -1, labels: labels, evaluations: evaluations}:
                 break if remaining.count <= 1 and labels > 0
                 label: i64 = try asked(-1, case)
                 labels <- labels + 1

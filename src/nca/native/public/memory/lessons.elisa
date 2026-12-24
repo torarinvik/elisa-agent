@@ -32,7 +32,7 @@ module PageLessons:
         # in the order in which the log first shows the pages. A page that the log does not show written is taken up at its
         # first reading, and one written again begins anew.
         def drawn(touches: view[PageTouch], end: i64) -> darray[PageLesson] error[LessonError] can[Memory.Allocate, Abort.Panic]:
-            ledger, ended =
+            rebind ledger: PageLedger, lessons: mutable darray[PageLesson] =
                 for touch in touches |ledger: PageLedger = PageLedgers::empty(), lessons: darray[PageLesson] = [], before: i64 = -9223372036854775808| -> (ledger, lessons):
                     raise LessonError.Time if touch.step < before or touch.step > end
                     before <- touch.step
@@ -45,7 +45,7 @@ module PageLessons:
                     else:
                         lessons.push(lesson_of(ledger.rows[row], touch.step, true))
                         PageLedgers::read(&ledger, row, touch.step)
-            for row in ledger.rows |lessons: darray[PageLesson] = ended| -> lessons:
+            for row in ledger.rows |lessons| -> lessons:
                 lessons.push(lesson_of(row, end, false))
 
     private:

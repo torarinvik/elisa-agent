@@ -284,8 +284,8 @@ module StructureLearning:
             probabilities: mutable darray[f64] = darray[f64](weights)
             total = |probabilities|
                 get (Softmax::weights_in_place(probabilities[:]) can Abort.Panic) else raise CausalError.InvalidCost
-            for index, value in probabilities.enumerate() |probabilities| -> probabilities:
-                probabilities[index] <- value / total
+            probabilities[:] <- [value / total for value in probabilities]
+            probabilities
 
         # The log of the chance that a graph gives the values of a row that were not set.
         def predictive(model: StructureModel&, counts: StructureCounts&, graph: i64, row: view[i64]) -> f64 error[CausalError] can[Abort.Panic]:

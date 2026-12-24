@@ -85,8 +85,7 @@ module RecordInterface:
                 catch RecordStores::appended(&store, records[:]):
                     added:
                         place[0] <- added[0].place
-                        for index, byte in added[0].reference.enumerate() |reference|:
-                            reference[index] <- byte
+                        reference[:] <- added[0].reference[:]
                         Success
                     error reason:
                         RecordStatuses::of(reason)

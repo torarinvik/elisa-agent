@@ -42,8 +42,8 @@ module EvaluationsInterface:
             bits: darray[bool] = get found else return 174
             size[0] <- bits.count.u64()
             return Small if outcomes.len < bits.count
-            for place, bit in bits.enumerate() |outcomes| -> 0:
-                outcomes[place] <- 1 if bit else 0
+            outcomes[0:bits.len] <- [1 if bit else 0 for bit in bits]
+            0
 
         def path(folder: cstr) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             ended: mutable darray[u8] = folder[0:folder.len].clone()

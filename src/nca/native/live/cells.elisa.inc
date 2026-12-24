@@ -53,10 +53,8 @@ module LoopCells:
             resting_numbers: darray[u64] = numbers_of(loop)
             resting_bytes: darray[u8] = bytes_of(loop)
             raise LoopError.Step if resting_numbers.count > numbers.len or resting_bytes.count > bytes.len
-            for index, value in resting_numbers.enumerate() |numbers|:
-                numbers[index] <- value
-            for index, value in resting_bytes.enumerate() |bytes|:
-                bytes[index] <- value
+            numbers[0:resting_numbers.len] <- resting_numbers
+            bytes[0:resting_bytes.len] <- resting_bytes
 
         # The loop at rest in these cells. It borrows its memory's path and names from `bytes`.
         def woken(numbers: view[u64], bytes: view[u8]) -> LiveLoop error[LoopError] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

@@ -204,20 +204,19 @@ module DispatchInterface:
             allowed: Allowance
 
         def run_permitted(dispatcher: ExpertDispatcher&, asking: Asking, experts: view[ExpertNumber], payload: view[u8], byte_ends: view[i64], value_ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], ends: mutable view[i64], report: mutable view[i64], cost: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
-            catch (Native::prepared(dispatcher, experts, false, payload, byte_ends, ends.len, output.len) can Global{Read,Write}):
-                ready:
-                    run: mutable PortRun = ready
-                    run_prepared(dispatcher, asking, experts, &run, value_ends, output, lengths, ends, report, cost) can Global{Read,Write}
+            catch (run_prepared(dispatcher, asking, experts, payload, byte_ends, value_ends, output, lengths, ends, report, cost) can Global{Read,Write}):
+                status: status
                 error reason: nothing_ran(of_port(reason), report, cost)
 
-        def run_prepared(dispatcher: ExpertDispatcher&, asking: Asking, experts: view[ExpertNumber], run: mutable PortRun&, value_ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], ends: mutable view[i64], report: mutable view[i64], cost: mutable view[f64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
+        def run_prepared(dispatcher: ExpertDispatcher&, asking: Asking, experts: view[ExpertNumber], payload: view[u8], byte_ends: view[i64], value_ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], ends: mutable view[i64], report: mutable view[i64], cost: mutable view[f64]) -> i32 error[PortError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:
+            run: mutable PortRun = try (Native::prepared(dispatcher, experts, false, payload, byte_ends, ends.len, output.len) can Global{Read,Write})
             came: mutable darray[CaseEnd] = [CaseEnd.Waiting for _ in ends]
             answers: mutable darray[ValueNumber] = [ValueNumber{number: -1} for _ in ends]
-            catch Native::dispatched(dispatcher, asking.revision, experts, asking.granted, asking.allowed, run, value_ends, answers[:], came[:]):
+            catch Native::dispatched(dispatcher, asking.revision, experts, asking.granted, asking.allowed, &run, value_ends, answers[:], came[:]):
                 done:
                     told_ends(came[:], ends)
                     _ = reported(done, report, cost)
-                    catch (Native::finished(run, answers[:], output, lengths) can Global{Read,Write}):
+                    catch (Native::finished(&run, answers[:], output, lengths) can Global{Read,Write}):
                         _: Success
                         error reason: Broken
                 error reason: nothing_ran(of_dispatch(reason), report, cost)

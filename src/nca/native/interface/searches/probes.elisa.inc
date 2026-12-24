@@ -156,8 +156,8 @@ module ProbeInterface:
                 error reason: status(reason)
 
         def copied(numbers: view[i64], output: mutable view[i64]) -> i32 can[Abort.Panic]:
-            for place, number in numbers.enumerate() |output| -> Success:
-                output[place] <- number
+            output[0:numbers.len] <- numbers
+            Success
 
         def write(numbers: view[i64], output: mutable view[i64], count: mutable view[i64]) -> i32 can[Abort.Panic]:
             count[0] <- numbers.len.i64()

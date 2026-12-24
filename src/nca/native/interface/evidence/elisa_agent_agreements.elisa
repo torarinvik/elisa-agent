@@ -70,8 +70,7 @@ module AgreementInterface:
             return Shape if ask == 0 or evaluations.len != 1 or kept_ends.len != ends.len or (ends.len > 0 and kept.len.i64() < ends[ends.len - 1])
             catch fitted(ends, cases, kept_ends, evaluations, (ask.cast[void&] can Unsafe.PointerCast), context):
                 parts:
-                    for at, part in parts.enumerate() |kept|:
-                        kept[at] <- part
+                    kept[0:parts.len] <- parts
                     Success
                 error reason: status(reason)
 
@@ -95,8 +94,7 @@ module AgreementInterface:
                 told:
                     count[0] <- told.count.i64()
                     return Small if told.count > digits.len
-                    for at, digit in told.enumerate() |digits|:
-                        digits[at] <- digit
+                    digits[0:told.len] <- told
                     Success
                 error reason: status(reason)
 
@@ -104,8 +102,7 @@ module AgreementInterface:
             return Shape if parts.len != ends.len
             catch Agreements::product(ends, number):
                 chosen:
-                    for at, part in chosen.enumerate() |parts|:
-                        parts[at] <- part
+                    parts[0:chosen.len] <- chosen
                     Success
                 error reason: status(reason)
 

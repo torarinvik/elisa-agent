@@ -52,7 +52,7 @@ module NestedRequests:
 
         struct Served:
             reply: RequestReply
-            ledger: Ledger
+            ledger: mutable Ledger
             invocation: Invocation?
 
         # How an inquiry stands: what it came to, or the question it waits with, which no
@@ -108,7 +108,9 @@ module NestedRequests:
 
         # Answers PORTS with the cheapest expert that gives SIGNATURE, is not already waiting as
         # often as it may, and can be paid, or else from outside. CHAIN names the waiting experts.
-        def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: Ledger) -> Served can[Outside, RequestStorage]:
+        # The history of LEDGER goes on in the same list. To continue one ledger twice, give each
+        # inquiry a `clone()` of its exchanges.
+        def served(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], chain: darray[i64], ledger: mutable Ledger) -> Served can[Outside, RequestStorage]:
             return Served{reply: ForeignRequests::refused(), ledger: ledger, invocation: null} if:
                 ports.count != signature.inputs.count
                 ledger.spent < 0 or ledger.spent > limits.budget
@@ -175,7 +177,7 @@ module NestedRequests:
 
         # Each inquiry owns its counts. A sibling can use the same expert again
         # as soon as its previous invocation returns, including after suspension.
-        def serving(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> (selected: i64, answer: Response) can[Outside, RequestStorage]:
+        def serving(askers: darray[Asker]&, limits: Limits, signature: Signature, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: mutable Ledger) -> (selected: i64, answer: Response) can[Outside, RequestStorage]:
             can RequestStorage:
                 chosen: i64 = eligible(askers, limits, signature, counts, ledger.spent)
                 answer: Response =
@@ -196,7 +198,7 @@ module NestedRequests:
             left.output == right.output and left.inputs.count == right.inputs.count and all index in 0..<left.inputs.count where left.inputs[index] == right.inputs[index]
 
         # Runs expert CHOSEN on PORTS, serving what it asks until it answers.
-        def conversed(askers: darray[Asker]&, limits: Limits, chosen: i64, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: Ledger) -> Response can[Outside, RequestStorage]:
+        def conversed(askers: darray[Asker]&, limits: Limits, chosen: i64, ports: darray[darray[u8]], counts: mutable view[i64], depth: i64, ledger: mutable Ledger) -> Response can[Outside, RequestStorage]:
             can RequestStorage:
                 counts[chosen] <- counts[chosen] + 1
                 defer block:
@@ -218,7 +220,7 @@ module NestedRequests:
 
         # Serves the question expert CHOSEN waits with. Where serving it is given up, so is the
         # expert's invocation.
-        def replied(askers: darray[Asker]&, limits: Limits, chosen: i64, heard: Heard, counts: mutable view[i64], depth: i64, ledger: Ledger) -> Response can[Outside, RequestStorage]:
+        def replied(askers: darray[Asker]&, limits: Limits, chosen: i64, heard: Heard, counts: mutable view[i64], depth: i64, ledger: mutable Ledger) -> Response can[Outside, RequestStorage]:
             waits: mutable bool = true
             defer block:
                 ForeignRequests::dropped(heard) if waits
