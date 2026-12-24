@@ -9,7 +9,7 @@ gave. Places, askings, answers and sources are numbers of the program's. A place
 askings and sources count from 0 on, and there is room for all up to the greatest used.
 """
 include "./inquiries.elisa"
-include "../internal/asking.elisa"
+include "../internal/thinking/asking.elisa"
 
 # How an asker reads its own chances: how far it goes toward the power that its askings call for, and by how many standard
 # errors they have to speak against the chances as stated.

@@ -8,7 +8,7 @@ it is one more hypothesis, with the chance one. Tests and outcomes are numbers o
 which test is in question, are its own affair, asked through the effects `Wonders` and `TestPricing`.
 """
 include "./wonders.elisa"
-include "../internal/wondering.elisa"
+include "../internal/thinking/wondering.elisa"
 
 struct Wondering:
     hypotheses: mutable HypothesisBook
