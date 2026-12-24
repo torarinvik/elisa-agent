@@ -2,6 +2,9 @@
 Unification of type patterns (THEORY §2.2, Theorems 2.7 and 2.8). A rule used in a search gets
 slots of its own for its variables, so a pattern is a term and where the slots of its variables
 start, and no pattern is ever copied. What a search binds it takes back by returning to a mark.
+
+Each binding can put one type inside another, so a pattern may come to stand for a type of any depth. None is followed
+into more than `TypeBytes::Deepest` brackets: past that the answer is `PlannerError.Exceeded`.
 """
 include "./types.elisa.inc"
 
@@ -30,18 +33,49 @@ module Unification:
             bindings.trail.push(slot)
             true
 
-        # Whether the free slot occurs in the pattern.
-        def occurs(types: TypeTable&, bindings: BindingTable&, slot: i64, pattern: Pattern) -> bool can[Abort.Panic]:
+        # Whether the free slot occurs in the pattern, of which `brackets` more may be entered.
+        def occurs(types: TypeTable&, bindings: BindingTable&, slot: i64, pattern: Pattern, brackets: i64) -> bool error[PlannerError] can[Abort.Panic]:
             return false if TypeTerms::ground(types, pattern.term)
-            if TypeTerms::is_variable(types, pattern.term):
-                own: i64 = pattern.base + TypeTerms::variable_of(types, pattern.term)
-                return own == slot if free(bindings, own)
-                return occurs(types, bindings, slot, bindings.slots[own])
-            any part in 0..<TypeTerms::arity(types, pattern.term) where occurs(types, bindings, slot, argument(types, pattern, part))
+            found: Pattern = followed(types, bindings, pattern)
+            return found.base + TypeTerms::variable_of(types, found.term) == slot if TypeTerms::is_variable(types, found.term)
+            raise PlannerError.Exceeded if brackets == 0
+            for part in 0..<TypeTerms::arity(types, found.term) |inside: bool = false| -> inside:
+                inside <- inside or (try occurs(types, bindings, slot, argument(types, found, part), brackets - 1))
 
         # Binds a free slot to a pattern that is not that slot itself.
-        def bound(types: TypeTable&, bindings: mutable BindingTable&, slot: i64, value: Pattern) -> bool can[Memory.Allocate, Abort.Panic]:
-            not occurs(types, bindings, slot, value) and bind(bindings, slot, value)
+        def bound(types: TypeTable&, bindings: mutable BindingTable&, slot: i64, value: Pattern, brackets: i64) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            not (try occurs(types, bindings, slot, value, brackets)) and bind(bindings, slot, value)
+
+        # `unified` where `brackets` more of either pattern may be entered.
+        def unified_inside(types: TypeTable&, bindings: mutable BindingTable&, first: Pattern, second: Pattern, brackets: i64) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            left: Pattern = followed(types, bindings, first)
+            right: Pattern = followed(types, bindings, second)
+            if TypeTerms::ground(types, left.term) and TypeTerms::ground(types, right.term):
+                left.term == right.term
+            elif TypeTerms::is_variable(types, left.term):
+                same: bool = TypeTerms::is_variable(types, right.term) and left.base + TypeTerms::variable_of(types, left.term) == right.base + TypeTerms::variable_of(types, right.term)
+                same or (try bound(types, bindings, left.base + TypeTerms::variable_of(types, left.term), right, brackets))
+            elif TypeTerms::is_variable(types, right.term):
+                try bound(types, bindings, right.base + TypeTerms::variable_of(types, right.term), left, brackets)
+            elif types.root_of[left.term] != types.root_of[right.term]:
+                false
+            else:
+                raise PlannerError.Exceeded if brackets == 0
+                for part in 0..<TypeTerms::arity(types, left.term) |bindings| -> true:
+                    return false if not (try unified_inside(types, bindings, argument(types, left, part), argument(types, right, part), brackets - 1))
+
+        # `closed` where `brackets` more of the pattern may be entered.
+        def closed_inside(types: mutable TypeTable&, bindings: BindingTable&, pattern: Pattern, brackets: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            words: darray[i64] = |types|
+                found: Pattern = followed(types, bindings, pattern)
+                return found.term if TypeTerms::ground(types, found.term)
+                return -1 if TypeTerms::is_variable(types, found.term)
+                raise PlannerError.Exceeded if brackets == 0
+                for part in 0..<TypeTerms::arity(types, found.term) |types, words: darray[i64] = [TypeTerms::constructor(types, found.term)]| -> words:
+                    inside: i64 = try closed_inside(types, bindings, argument(types, found, part), brackets - 1)
+                    return -1 if inside < 0
+                    words.push(inside)
+            TypeTerms::intern(types, words[:])
 
     public:
         def empty() -> BindingTable can[Memory.Allocate]:
@@ -78,35 +112,18 @@ module Unification:
 
         # Binds slots so that both patterns become one type, most generally. Where that is impossible some may
         # have been bound all the same.
-        def unified(types: TypeTable&, bindings: mutable BindingTable&, first: Pattern, second: Pattern) -> bool can[Memory.Allocate, Abort.Panic]:
-            left: Pattern = followed(types, bindings, first)
-            right: Pattern = followed(types, bindings, second)
-            if TypeTerms::ground(types, left.term) and TypeTerms::ground(types, right.term):
-                left.term == right.term
-            elif TypeTerms::is_variable(types, left.term):
-                same: bool = TypeTerms::is_variable(types, right.term) and left.base + TypeTerms::variable_of(types, left.term) == right.base + TypeTerms::variable_of(types, right.term)
-                same or bound(types, bindings, left.base + TypeTerms::variable_of(types, left.term), right)
-            elif TypeTerms::is_variable(types, right.term):
-                bound(types, bindings, right.base + TypeTerms::variable_of(types, right.term), left)
-            elif types.root_of[left.term] != types.root_of[right.term]:
-                false
-            else:
-                for part in 0..<TypeTerms::arity(types, left.term) |bindings| -> true:
-                    return false if not unified(types, bindings, argument(types, left, part), argument(types, right, part))
+        def unified(types: TypeTable&, bindings: mutable BindingTable&, first: Pattern, second: Pattern) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            try unified_inside(types, bindings, first, second, TypeBytes::Deepest)
 
-        # Whether the patterns have a common instance. Binds nothing.
+        # Whether the patterns have a common instance, which is also said of those that nest too deep to tell. Binds nothing.
         def unifiable(types: TypeTable&, bindings: mutable BindingTable&, left: Pattern, right: Pattern) -> bool can[Memory.Allocate, Abort.Panic]:
             mark: BindingMark = marked(bindings)
-            undone(bindings, mark, unified(types, bindings, left, right))
+            meets: bool = |bindings|
+                catch unified(types, bindings, left, right):
+                    meets: meets
+                    error _: true
+            undone(bindings, mark, meets)
 
         # The type a pattern has become, or -1 while one of its variables is free.
-        def closed(types: mutable TypeTable&, bindings: BindingTable&, pattern: Pattern) -> i64 can[Memory.Allocate, Abort.Panic]:
-            words: darray[i64] = |types|
-                found: Pattern = followed(types, bindings, pattern)
-                return found.term if TypeTerms::ground(types, found.term)
-                return -1 if TypeTerms::is_variable(types, found.term)
-                for part in 0..<TypeTerms::arity(types, found.term) |types, words: darray[i64] = [TypeTerms::constructor(types, found.term)]| -> words:
-                    inside: i64 = closed(types, bindings, argument(types, found, part))
-                    return -1 if inside < 0
-                    words.push(inside)
-            TypeTerms::intern(types, words[:])
+        def closed(types: mutable TypeTable&, bindings: BindingTable&, pattern: Pattern) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            try closed_inside(types, bindings, pattern, TypeBytes::Deepest)

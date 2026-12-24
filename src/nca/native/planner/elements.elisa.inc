@@ -108,7 +108,7 @@ module Elements:
             return true if TypeTerms::is_variable(&tables.types, goal.term) or TypeTerms::constructor(&tables.types, goal.term) == TypeTerms::Sequence
             closure: i64 = Closures::reached(rules, tables, chosen, list)
             return true if Closures::is_total(tables, closure)
-            term: i64 = Unification::closed(&tables.types, &tables.bindings, goal)
+            term: i64 = try Unification::closed(&tables.types, &tables.bindings, goal) else return true
             if term >= 0:
                 Closures::within(tables, closure, term) or Closures::covers(rules, tables, chosen, term)
             else:

@@ -103,7 +103,7 @@ extend Planner:
             return false if depth <= 0
             try stepped(&search.cost)
             over: bool = |search|
-                term: i64 = Unification::closed(&search.tables.types, &search.tables.bindings, pattern)
+                term: i64 = try Unification::closed(&search.tables.types, &search.tables.bindings, pattern)
                 if term >= 0:
                     try solved_by_plan(rules, search, chosen, Goal{list: list, term: term, depth: depth, required: NoPositions}, frame)
                 else:
@@ -121,7 +121,7 @@ extend Planner:
             for place, term in terms.enumerate() |search| -> false:
                 continue if first_place(terms[:], term) < place.i64()
                 mark: OpenMark = OpenSearches::marked(search)
-                over: bool = Unification::unified(&search.tables.types, &search.tables.bindings, goal, Pattern{term: term, base: 0}) and (try resumes(rules, search, chosen, frame, PartialPlan.Finished(taken(search, term, -1))))
+                over: bool = (try Unification::unified(&search.tables.types, &search.tables.bindings, goal, Pattern{term: term, base: 0})) and (try resumes(rules, search, chosen, frame, PartialPlan.Finished(taken(search, term, -1))))
                 return true if OpenSearches::settled(search, mark, over)
 
         def solved_by_rules(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Pattern, list: i64, depth: i64, frame: i64) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic]:
@@ -133,22 +133,22 @@ extend Planner:
 
         def solved_by_rule(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, goal: Pattern, list: i64, depth: i64, frame: i64, rule: i64) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             open = OpenRule{rule: rule, base: Unification::fresh(&search.tables.bindings, Rows::size(&rules.variables, rule)), list: list, depth: depth}
-            return false if not Unification::unified(&search.tables.types, &search.tables.bindings, goal, Pattern{term: rules.outputs[rule], base: open.base})
+            return false if not (try Unification::unified(&search.tables.types, &search.tables.bindings, goal, Pattern{term: rules.outputs[rule], base: open.base}))
             (try fillable(rules, search, chosen, open)) and (try inputs_solved(rules, search, chosen, open, 0, -1, frame))
 
         # False where a slot whose types are all known has no plan (THEORY §2.2).
         def fillable(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, open: OpenRule) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             first, stop = Rules::slots_of(rules, open.rule)
             for slot in first..<stop |search| -> true:
-                target: i64 = Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: rules.slots.targets[slot], base: open.base})
-                inputs: darray[i64] = closed_row(search, &rules.slots.inputs, slot, open.base)
+                target: i64 = try Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: rules.slots.targets[slot], base: open.base})
+                inputs: darray[i64] = try closed_row(search, &rules.slots.inputs, slot, open.base)
                 continue if target < 0 or (any term in inputs where term < 0)
                 return false if (try planned(rules, search, chosen, Goal{list: WordTables::intern(&search.tables.lists, inputs[:]), term: target, depth: open.depth - 1, required: NoPositions})) < 0
 
         # The types a row of terms has become, -1 where a variable is free.
-        def closed_row(search: mutable RouteSearch&, rows: NumberRows&, row: i64, base: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def closed_row(search: mutable RouteSearch&, rows: NumberRows&, row: i64, base: i64) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             for term in Rows::row(rows, row) |search, terms: darray[i64] = []| -> terms:
-                terms <- terms.push(Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: term, base: base}))
+                terms <- terms.push(try Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: term, base: base}))
 
         # Solves the rule's inputs from `place` on, then hands the rule to the frame that waits for it.
         def inputs_solved(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, open: OpenRule, place: i64, last: i64, parent: i64) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic]:
@@ -156,7 +156,7 @@ extend Planner:
             return try resumes(rules, search, chosen, parent, PartialPlan.Applied(open, last)) if place == inputs.len.i64()
             # Solving this input cannot help a later one whose type is known.
             for term in inputs[place + 1:] |search|:
-                known: i64 = Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: term, base: open.base})
+                known: i64 = try Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: term, base: open.base})
                 return false if known >= 0 and (try planned(rules, search, chosen, Goal{list: open.list, term: known, depth: open.depth - 1, required: NoPositions})) < 0
             try solves(rules, search, chosen, Pattern{term: inputs[place], base: open.base}, open.list, open.depth - 1, framed(search, Frame.Argument(open, place, last, parent)))
 
@@ -173,7 +173,7 @@ extend Planner:
                 return true if try solved_by_map(rules, search, chosen, element, list, depth, frame, sources.inside, Rows::at(&search.elements.listed, others, place))
 
         def solved_by_listed_maps(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, element: Pattern, list: i64, depth: i64, frame: i64, sources: MapSources) -> bool error[PlannerError] can[Memory.Allocate, Abort.Panic]:
-            known: i64 = Unification::closed(&search.tables.types, &search.tables.bindings, element)
+            known: i64 = try Unification::closed(&search.tables.types, &search.tables.bindings, element)
             for place in 0..<Rows::size(&search.elements.listed, sources.row) |search| -> false:
                 candidate: i64 = Rows::at(&search.elements.listed, sources.row, place)
                 continue if known >= 0 and not Closures::comes_from(rules, &search.tables, chosen, known, candidate)
@@ -219,20 +219,20 @@ extend Planner:
                     false
                 Frame.Source(goal, slot, first, row):
                     search.open.found <- |search|
-                        candidate: i64 = new_source(search, slot, first, row)
+                        candidate: i64 = try new_source(search, slot, first, row)
                         return false if candidate < 0
                         try by_map(rules, search, chosen, goal, -1, candidate)
                     search.open.found >= 0
                 Frame.OpenSource(goal, list, depth, slot, first, row, parent):
-                    candidate: i64 = new_source(search, slot, first, row)
+                    candidate: i64 = try new_source(search, slot, first, row)
                     candidate >= 0 and (try solved_by_map(rules, search, chosen, goal, list, depth, parent, -1, candidate))
                 Frame.ListingSources(slot, first, row):
-                    _ = new_source(search, slot, first, row)
+                    _ = try new_source(search, slot, first, row)
                     false
 
         # The element bound to the slot, unless a variable is free in it or it was tried before: then -1.
-        def new_source(search: mutable RouteSearch&, slot: i64, first: usize, row: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
-            element: i64 = Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: TypeTerms::variable(&search.tables.types, 0), base: slot})
+        def new_source(search: mutable RouteSearch&, slot: i64, first: usize, row: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            element: i64 = try Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: TypeTerms::variable(&search.tables.types, 0), base: slot})
             return -1 if element < 0 or (any known in Rows::row(&search.elements.listed, row) where known == element)
             -1 if OpenSearches::met(&search.open, first, element) else element
 
@@ -247,7 +247,7 @@ extend Planner:
         def new_instance(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, first: usize, solution: PartialPlan) -> SolvedRule? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             match solution:
                 PartialPlan.Applied(open, last):
-                    values: darray[i64] = bound_values(rules, search, open)
+                    values: darray[i64] = try bound_values(rules, search, open)
                     return null if any value in values where value < 0
                     return null if OpenSearches::has_met(&search.open, first, WordTables::intern(&search.tables.lists, values[:]))
                     arguments: darray[i64] = get (try closed_arguments(rules, search, chosen, last)) else return null
@@ -256,9 +256,9 @@ extend Planner:
                 _:
                     null
 
-        def bound_values(rules: RuleTable&, search: mutable RouteSearch&, open: OpenRule) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+        def bound_values(rules: RuleTable&, search: mutable RouteSearch&, open: OpenRule) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             for place in 0..<Rows::size(&rules.variables, open.rule) |search, values: darray[i64] = []| -> values:
-                values <- values.push(Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: TypeTerms::variable(&search.tables.types, place), base: open.base}))
+                values <- values.push(try Unification::closed(&search.tables.types, &search.tables.bindings, Pattern{term: TypeTerms::variable(&search.tables.types, place), base: open.base}))
 
         # The plans of a rule's arguments in order, or null where one has none.
         def closed_arguments(rules: RuleTable&, search: mutable RouteSearch&, chosen: RuleSelection, last: i64) -> darray[i64]? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
@@ -276,7 +276,7 @@ extend Planner:
                     inner: i64 = try closed_plan(rules, search, chosen, body)
                     mapped(search, element, inner, source) if inner >= 0 else -1
                 PartialPlan.Applied(open, last):
-                    values: darray[i64] = bound_values(rules, search, open)
+                    values: darray[i64] = try bound_values(rules, search, open)
                     return -1 if any value in values where value < 0
                     try closed_rule(rules, search, chosen, open, last, values[:])
 
@@ -310,7 +310,7 @@ extend Planner:
             for place, value in values.enumerate() |search|:
                 continue if value < 0
                 own: Pattern = Pattern{term: TypeTerms::variable(&search.tables.types, place.i64()), base: open.base}
-                _ = Unification::unified(&search.tables.types, &search.tables.bindings, own, Pattern{term: value, base: 0})
+                _ = try Unification::unified(&search.tables.types, &search.tables.bindings, own, Pattern{term: value, base: 0})
             (try fillable(rules, search, chosen, open)) and (try inputs_solved(rules, search, chosen, open, 0, -1, framed(search, frame)))
 
         # The plan that ended a search begun at the mark, or -1.
