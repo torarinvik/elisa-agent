@@ -837,8 +837,9 @@ are internal: they move and change without notice, and no package includes them.
   `foretelling.elisa`, models that foretell outcomes before acting and are believed by how well they did, and
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came.
   [`public/evidence`](src/nca/native/public/evidence) has what outcomes decide about experts: `promotions.elisa`, which
-  challenger takes an incumbent's place, and `risk_audits.elisa`, whether reported risks hold and how often an expert or
-  a verifier fails (with `evidence_types.elisa`).
+  challenger takes an incumbent's place, `risk_audits.elisa`, whether reported risks hold and how often an expert or
+  a verifier fails, and `plan_risks.elisa`, how often a plan of a `Kernel` answers wrongly at most (with
+  `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
   [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:
