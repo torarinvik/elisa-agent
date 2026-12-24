@@ -5,6 +5,7 @@ them last. Which plan answers a question was settled when the plan was found.
 """
 include "../requests/foreign_requests.elisa.inc"
 include "./byte_messages.elisa.inc"
+include "./plan_programs.elisa.inc"
 
 # What a run needs to know of the questions of a plan's experts. A question has the types of its inputs, by the kernel's numbers.
 struct QuestionTable:
@@ -29,6 +30,9 @@ struct ByteRun:
     by: darray[Answers]
     questions: QuestionTable
     waiting: mutable darray[Conversation]
+    slots: SlotInputs
+
+include "./slot_calls.elisa.inc"
 
 extend Native:
     private:
@@ -101,6 +105,8 @@ extend Native:
                     place: i64 = get HostedRuns::wanted(&asking.run, following) else return
                     if asking.questions.libraries[place] is library:
                         try conversation_begun(asking, following, store, place, library)
+                    elif store.steps[place] is BoundStep.Slots(entry):
+                        try slots_served(asking, following, store, place, entry)
                     else:
                         message: ValueNumber = |store|
                             inputs: darray[ValueNumber] = HostedRuns::inputs(&asking.run, following)

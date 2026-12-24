@@ -39,6 +39,8 @@ module KernelLibrary:
         # As many steps as any request may take, and how deep they may nest.
         const MostSteps: i64 = 16777216
         const MostNested: i64 = 2000
+        # The version of the step of a library that calls slots.
+        const CallsSlots: i32 = 3
         # What stands between an identity and a version in a reference.
         const At: u8 = 64
 
@@ -50,8 +52,9 @@ module KernelLibrary:
 
         # The version of a library's step, or 0 for one that asks others in its course.
         def version_of(manifest: ExpertManifest&) -> i32 error[KernelError] can[Abort.Panic]:
-            raise KernelError.Unsupported if manifest.contract.slots.count > 0
+            raise KernelError.Unsupported if manifest.contract.slots.count > 0 and asks(manifest)
             return 0 if asks(manifest)
+            return CallsSlots if manifest.contract.slots.count > 0
             1 if (any entry in manifest.entries where entry == "nca_step_v1") else 2
 
         def library_version(encoded: view[u8]) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic]:
@@ -130,11 +133,13 @@ module KernelLibrary:
 
         # The program with the kernel's numbers for its types in place of the planner's.
         def with_kernel_types(state: mutable KernelState&, scope: i64, program: mutable PlanProgram) -> PlanProgram can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            for place in 0..<program.nodes.count / 6 |state, program| -> program:
+            for place in 0..<program.nodes.count / 6 |state, program|:
                 program.nodes[6 * place + 1] <- kernel_type(state, scope, program.nodes[6 * place + 1]) can Global{Read,Write}
                 # A map names the type of its elements too.
                 if program.nodes[6 * place] == 1:
                     program.nodes[6 * place + 2] <- kernel_type(state, scope, program.nodes[6 * place + 2]) can Global{Read,Write}
+            for place in 0..<program.slots.types.values.count |state, program| -> program:
+                program.slots.types.values[place] <- kernel_type(state, scope, program.slots.types.values[place]) can Global{Read,Write}
 
         def kernel_type(state: mutable KernelState&, scope: i64, term: i64) -> i64 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             nothing: i64[1] = [0]
@@ -185,6 +190,7 @@ module KernelLibrary:
                 HostedError.Abstained(expert): KernelError.Abstained(expert)
                 HostedError.Failed(expert): KernelError.Failed(expert)
                 HostedError.Undeclared(expert): KernelError.Undeclared(expert)
+                HostedError.Unserved(expert): KernelError.Own(expert)
                 HostedError.Sequence(_): KernelError.Sequence
 
         def store_refused(reason: PortError) -> KernelError:
@@ -201,7 +207,11 @@ module KernelLibrary:
 
         # Who answers for each of a plan's experts, where the program answers for its own.
         def answering(state: KernelState&, experts: view[ExpertNumber], own: Answers) -> darray[Answers] can[Memory.Allocate, Abort.Panic]:
-            [answers(state.experts[expert.number].kind, own) for expert in experts]
+            [(Answers.Follower if calls_slots(state, expert) else answers(state.experts[expert.number].kind, own)) for expert in experts]
+
+        # Whether the expert is a library that calls slots.
+        def calls_slots(state: KernelState&, expert: ExpertNumber) -> bool can[Abort.Panic]:
+            state.ports.versions[expert.number] == CallsSlots
 
         def answers(kind: ExpertKind, own: Answers) -> Answers:
             match kind:
@@ -299,7 +309,7 @@ module KernelLibrary:
                 names: darray[sview] = [value.type_name for value in given]
                 try run_begun(state, plan, names[:], allowed)
             store: mutable ByteMessages = try (store_of(state, plan.table.experts[:], given) can Global{Read,Write})
-            asking: mutable ByteRun = ByteRun{run: run, experts: plan.table.experts, by: answering(state, plan.table.experts[:], Answers.Follower), questions: try (question_table(state, plan) can Global{Read,Write}), waiting: []}
+            asking: mutable ByteRun = ByteRun{run: run, experts: plan.table.experts, by: answering(state, plan.table.experts[:], Answers.Follower), questions: try (question_table(state, plan) can Global{Read,Write}), waiting: [], slots: plan.table.slots}
             most: i64 = run.spending.calls
             catch Native::ended_with(&asking, &store):
                 bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: store.confidence, calls: most - asking.run.spending.calls, cost: asking.run.spending.paid})
@@ -319,7 +329,7 @@ module KernelLibrary:
 
         # The same for a host that has these messages.
         def hosted(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Message], allowed: Allowance) -> Kernels::HostedAttempt error[KernelError] can[MessageHost, Memory.Allocate, Abort.Panic]:
-            raise KernelError.Unsupported if any expert in plan.table.experts where state.experts[expert.number].kind is ExpertKind.Asker(_, _)
+            raise KernelError.Unsupported if any expert in plan.table.experts where calls_slots(state, expert) or state.experts[expert.number].kind is ExpertKind.Asker(_, _)
             run: mutable PlanRun =
                 names: darray[sview] = [each.type_name for each in given]
                 try run_begun(state, plan, names[:], allowed)

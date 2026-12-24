@@ -48,7 +48,7 @@ extend KernelLibrary:
 
         # The columns of the steps, whose types have the kernel's numbers already.
         def program_of(state: KernelState&, steps: view[Kernels::PlanStep], numbers: mutable darray[ExpertNumber]&) -> PlanProgram can[Memory.Allocate, Abort.Panic]:
-            for step in steps |numbers, nodes: darray[i64] = [], links: darray[i64] = []| -> PlanProgram{nodes: nodes, links: links, rules: [], root: steps.len.i64() - 1}:
+            for step in steps |numbers, nodes: darray[i64] = [], links: darray[i64] = []| -> PlanProgram{nodes: nodes, links: links, slots: SlotInputs{types: Rows::empty(), first: [0 for _ in steps]}, rules: [], root: steps.len.i64() - 1}:
                 kind, detail = match step.kind:
                     Kernels::StepKind.Expert(expert): (2, program_place(numbers, expert))
                     Kernels::StepKind.Required(place): (0, place)

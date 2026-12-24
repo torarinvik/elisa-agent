@@ -31,6 +31,7 @@ struct KernelExpert:
 struct RunTable:
     nodes: mutable darray[i64]
     links: mutable darray[i64]
+    slots: mutable SlotInputs
     experts: mutable darray[ExpertNumber]
     inside: mutable darray[i64]
     # Where the questions of each expert begin, and of each question the node that ends the plan which answers it, or -1.
@@ -41,6 +42,7 @@ struct RunTable:
 struct PlanSize:
     nodes: usize
     links: usize
+    slots: usize
     experts: usize
 
 struct KernelPlan:
@@ -97,6 +99,10 @@ module KernelPlans:
             for child in part.links[0:size.links] |table|:
                 table.links.push(child + node)
             table.experts.extend(part.experts[0:size.experts])
+            for first in part.slots.first[0:size.nodes] |table, before: i64 = table.slots.types.ends.count.i64()|:
+                table.slots.first.push(before + first)
+            for row in 0..<size.slots.i64() |table|:
+                Rows::add(&table.slots.types, Rows::row(&part.slots.types, row))
 
         # The node that ends the plan with this number, given where each plan's nodes begin, or -1 for none.
         def end_of(number: i64, plans: view[KernelPlan], within: view[i64], starts: view[i64]) -> i64 can[Abort.Panic]:
@@ -125,13 +131,13 @@ module KernelPlans:
     public:
         # A plan of these experts, whose program names them by their places, with the plans that answer their questions.
         def of(program: PlanProgram, numbers: darray[ExpertNumber], answers: darray[i64], experts: view[KernelExpert], plans: view[KernelPlan]) -> KernelPlan can[Memory.Allocate, Abort.Panic]:
-            own: PlanSize = PlanSize{nodes: program.nodes.count / 6, links: program.links.count, experts: numbers.count}
+            own: PlanSize = PlanSize{nodes: program.nodes.count / 6, links: program.links.count, slots: program.slots.types.ends.count, experts: numbers.count}
             open: darray[ExpertNumber] = opened(numbers[:], answers[:], plans)
             within: darray[i64] =
                 needed: mutable darray[i64] = [plan_of(experts[expert.number].kind) for expert in numbers]
                 needed.extend(answers[:])
                 reached(needed[:], plans)
-            table: mutable RunTable = RunTable{nodes: program.nodes, links: program.links, experts: numbers, inside: [], questions: [], answers: []}
+            table: mutable RunTable = RunTable{nodes: program.nodes, links: program.links, slots: program.slots, experts: numbers, inside: [], questions: [], answers: []}
             _ = |table|
                 starts: darray[i64] =
                     for plan in within |table, starts: darray[i64] = []| -> starts:

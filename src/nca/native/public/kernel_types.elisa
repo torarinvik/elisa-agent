@@ -8,7 +8,7 @@ include "./expert_host.elisa"
 error KernelError:
     # A library or its description was refused.
     Manifest(reason: ManifestError)
-    # The expert calls slots from its library, or, in a run for a host of its own values, asks questions, which the kernel
+    # A library calls slots or asks questions in a run for a host of its own values, or one library does both, which the kernel
     # cannot serve yet. Or the plan of an expert calls a slot in a map within a map, whose number of calls no description has.
     Unsupported
     # A type is not in canonical form, or has a variable: its place among the inputs, or their count for the output.
@@ -31,7 +31,7 @@ error KernelError:
     Undeclared(expert: ExpertNumber)
     # Questions for an expert that asks none.
     Questions
-    # The plan has an expert that is the program's own, and the run asks libraries alone.
+    # The plan has an expert that is the program's own, and the run asks libraries alone, or a library called it in a slot.
     Own(expert: ExpertNumber)
     # A value that is to be mapped over is no sequence.
     Sequence

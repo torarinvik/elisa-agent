@@ -545,8 +545,10 @@ that stands for a slot to the scope where the plan is found, and the plan that l
 `Kernels::missing` says which single experts a goal without a plan lacks (§20.9). A library whose expert asks others in its course
 is installed with the types of its questions, and may ask nothing else. Who answers is settled when a plan is found, so the
 effects of those experts are checked with the rest;
-[`runtime/conversations.elisa.inc`](src/nca/native/runtime/conversations.elisa.inc) carries the questions and answers. Libraries
-whose experts have slots are refused when they are installed.
+[`runtime/conversations.elisa.inc`](src/nca/native/runtime/conversations.elisa.inc) carries the questions and answers. A
+library whose expert calls slots stays entered while the filling runs, within the same run
+([`runtime/slot_calls.elisa.inc`](src/nca/native/runtime/slot_calls.elisa.inc)). It reaches experts in libraries and plans of
+these, but none that is part of the program, since a library's call cannot carry the program's handler.
 `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
 `HostedKernels` in [`public/hosted_kernel.elisa`](src/nca/native/public/hosted_kernel.elisa) runs the same plans for a program

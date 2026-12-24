@@ -15,6 +15,8 @@ error HostedError:
     Failed(expert: ExpertNumber)
     # An expert asked what it was not installed to ask.
     Undeclared(expert: ExpertNumber)
+    # A library's call of a slot led to an expert of the program's own, whom nobody can ask there.
+    Unserved(expert: ExpertNumber)
     # A message that the plan maps over is no sequence.
     Sequence(message: ValueNumber)
 

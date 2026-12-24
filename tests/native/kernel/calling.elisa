@@ -1,0 +1,98 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/hosted_kernel.elisa"
+
+"""
+A program whose library calls a slot (`CALLING` in `test_native_kernel.py`): `example.e40` calls it once or twice on its number,
+and goes on where it gets no answer. The slot is filled with `total`, which asks others in its course (`ASKING` there), or with
+an expert of the program's own, whom a library cannot reach.
+"""
+
+handler static Counting(asked: mutable i64&) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        asked <- asked + 1
+        OwnAnswer.Value([1], 1.0)
+
+handler static Nobody() for MessageHost:
+    def invoke(expert: ExpertNumber, inputs: view[ValueNumber]) -> Asked:
+        Asked.Failed
+
+    def element(sequence: ValueNumber, place: i64) -> Element:
+        Element.End
+
+    def joined(elements: view[ValueNumber]) -> ValueNumber:
+        ValueNumber{number: 0}
+
+def planned(kernel: mutable Kernel&, scope: Kernels::ScopeNumber) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = ["example.n"]
+    nothing: i64[1] = [0]
+    try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: "example.out", required: nothing[0:0]}, scope) can Global{Read,Write})
+
+# What came of a run in one number: the first byte of its answer, or why it stopped, if it made so many calls, each at 1.
+def outcome(attempt: Kernels::Attempt, calls: i64) -> i64 can[Abort.Panic]:
+    match attempt:
+        Kernels::Attempt.Answered(answer): answer.bytes[0].i64() if answer.calls == calls and answer.cost == calls.f64() and answer.confidence == 1.0 else -1
+        Kernels::Attempt.Stopped(reason, asked, _): code(reason) if asked == calls else -2
+
+def code(reason: KernelError) -> i64:
+    match reason:
+        KernelError.Undeclared(expert): 1000 + expert.number
+        KernelError.Own(expert): 2000 + expert.number
+        KernelError.Calls: 3000
+        _: -3
+
+def attempted(kernel: Kernel&, plan: Kernels::PlanNumber, number: u8, allowed: Allowance, asked: mutable i64&) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [number]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.n", bytes: bytes[:]}]
+    can OwnExperts with Counting(asked):
+        return Kernels::attempt_with(kernel, plan, given[:], allowed) can Global{Read,Write}
+
+# `total` gives 252, or nothing for 201, and asks for what it may not from 200 on.
+def answers_right(kernel: mutable Kernel&, total: ExpertNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared()) can Global{Read,Write})) else return false
+    tried: (number: u8, allowed: Allowance, calls: i64, expected: i64)[5] = [
+        (4, Allowance{}, 3, 160),
+        (5, Allowance{}, 5, 43),
+        (201, Allowance{}, 3, 124),
+        (200, Allowance{}, 2, 1000 + total.number),
+        (4, Allowance{calls: 2}, 2, 3000)]
+    for row in tried |right: bool = true| -> right:
+        asked: mutable i64 = 0
+        right <- right and (outcome((attempted(kernel, plan, row.number, row.allowed, &asked) can Global{Read,Write}), row.calls) == row.expected)
+
+def own_refused(kernel: mutable Kernel&, caller: ExpertNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    other: Kernels::ScopeNumber = Kernels::scope(kernel)
+    own: ExpertNumber = |kernel|
+        try (Kernels::enter(kernel, other, caller) can Global{Read,Write})
+        try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.own", version: "1", inputs: ["example.n"], output: "example.total", effects: []}, other) can Global{Read,Write})
+    plan: Kernels::PlanNumber = get (try (planned(kernel, other) can Global{Read,Write})) else return false
+    asked: mutable i64 = 0
+    outcome((attempted(kernel, plan, 4, Allowance{}, &asked) can Global{Read,Write}), 2) == 2000 + own.number and asked == 0
+
+# A host that keeps its own messages has no libraries that could call a slot.
+def host_refused(kernel: mutable Kernel&) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared()) can Global{Read,Write})) else return false
+    given: Kernels::Message[1] = [Kernels::Message{type_name: "example.n", message: ValueNumber{number: 0}}]
+    can MessageHost with Nobody():
+        match HostedKernels::attempt(kernel, plan, given[:], Allowance{}):
+            Kernels::HostedAttempt.Answered(_): return false
+            Kernels::HostedAttempt.Stopped(reason, _, _): return reason is KernelError.Unsupported
+
+def run() -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    caller: ExpertNumber = try (Kernels::install_library(&kernel, "./e40.so") can Global{Read,Write})
+    total: ExpertNumber = |kernel|
+        asked: Kernels::Question[2] = [Kernels::Question{inputs: ["example.n"], output: "example.square"}, Kernels::Question{inputs: ["example.n"], output: "example.unknown"}]
+        total: ExpertNumber = try (Kernels::install_library(&kernel, "./total.so", questions: asked[:]) can Global{Read,Write})
+        nobody: Kernels::Question[2] = [asked[1], asked[1]]
+        _ = try (Kernels::install_library(&kernel, "./square.so", questions: nobody[:]) can Global{Read,Write})
+        total
+    return 1 if not (try (answers_right(&kernel, total) can Global{Read,Write}))
+    return 2 if not (try (own_refused(&kernel, caller) can Global{Read,Write}))
+    return 3 if not (try (host_refused(&kernel) can Global{Read,Write}))
+    0
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+    catch (run() can Global{Read,Write}):
+        status: status
+        error _: 100
