@@ -41,22 +41,13 @@ def decisions() -> Decisions:
     return Decisions(60, 0.15, 0.1, validation_cases=200)
 
 
-def test_a_model_is_learned_kept_and_run_by_a_kernel() -> None:
+def test_a_model_is_learned_and_kept() -> None:
     made = decisions()
     model = LearnedModel.learn(POINT, SIDE, sided(600), [Prototypes(6, 3), Directions(1)], made)
     assert model is not None and model.confidence == 0.85 and made.refused is None
     assert made.position == made.labels > 60 and made.decisions == 1
     again = pickle.loads(pickle.dumps(model))
     assert again.image == model.image and again(numbers(-0.9, -0.8)) == b"L" and again(b"odd") is None
-    kernel = LibraryKernel()
-    kernel.install(again, "example.sorting", cost=2.5)
-    answer = kernel.answer([(POINT, numbers(0.3, 0.3))], SIDE, calls=1)
-    assert (answer.value, answer.confidence, answer.calls, answer.cost) == (b"R", 0.85, 1, 2.5)
-    refusal = native.required("learned").LearnedRefusal
-    with pytest.raises(refusal):
-        kernel.answer([(POINT, numbers(0.3, 0.3))], SIDE, calls=0)
-    with pytest.raises(refusal):
-        kernel.answer([(POINT, numbers(0.3, 0.3))], "example.other")
 
 
 def test_decisions_go_on_from_what_was_saved_and_refuse_what_is_wrong() -> None:
@@ -108,4 +99,10 @@ def test_a_program_is_learned_kept_and_run_by_a_kernel(tmp_path: Path) -> None:
     assert (again.inputs, again.output) == ((byte, byte), boxed)
     assert sorted(again.experts) == ["example.box@1", "example.sum@1", "example.turn@1"]
     kernel.install(again, "example.learned")
-    assert kernel.answer([(byte, b"\x09"), (byte, b"\x04")], boxed).value == b"\x0e"
+    given = [(byte, b"\x09"), (byte, b"\x04")]
+    assert kernel.answer(given, boxed).value == b"\x0e"
+    refusal = native.required("learned").LearnedRefusal
+    with pytest.raises(refusal):
+        kernel.answer(given, boxed, calls=0)
+    with pytest.raises(refusal):
+        kernel.answer(given, "example.other")

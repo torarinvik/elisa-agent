@@ -29,16 +29,16 @@ error LearnedRefusal:
     # The bytes are not those that were saved.
     Damaged
 
-struct ModelShelf:
+struct ReadyModel:
     memory: owned region
-    set: mutable ModelSet @memory
+    model: OpenModel @memory
 
 struct LearningDecisions:
     memory: owned region
     acquirer: mutable CertifiedAcquirer @memory
 
 # A learner of models by its place in `ModelLearner`, and its limits in the order in which that names them. A degree is the
-# highest, and all below it are tried.
+# highest, and all below it are tried. They come as four numbers for each learner, and the tolerances beside them.
 struct LearnerRow:
     kind: i64
     first: i64
@@ -139,7 +139,7 @@ module PythonKernels:
                 error reason: raise LearnedRefusals::of_kernel(reason)
 
         # The answer to a goal on these values, with the plan that the kernel finds.
-        def answer(kernel: mutable Kernel&, shelf: ModelShelf&, types: view[u8], type_ends: view[i64], values: view[u8], value_ends: view[i64], output: view[u8], allowed: AllowedRow) -> AnswerRow error[LearnedRefusal] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        def answer(kernel: mutable Kernel&, types: view[u8], type_ends: view[i64], values: view[u8], value_ends: view[i64], output: view[u8], allowed: AllowedRow) -> AnswerRow error[LearnedRefusal] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             names: darray[sview] = try PythonTexts::named(types, type_ends)
             _ = try PythonTexts::parted(values, value_ends)
             raise LearnedRefusal.Cases if names.count != value_ends.len
@@ -150,10 +150,9 @@ module PythonKernels:
                     error reason: raise LearnedRefusals::of_kernel(reason)
             given: darray[Kernels::Value] = [Kernels::Value{type_name: name, bytes: values[(value_ends[place - 1] if place > 0 else 0):value_ends[place]]} for place, name in names.enumerate()]
             allowance: Allowance = Allowance{calls: allowed.calls if allowed.calls >= 0 else null, funds: allowed.funds if allowed.funds >= 0.0 else null}
-            can OwnExperts with OfModels(&shelf.set):
-                match (Kernels::attempt_with(kernel, plan, given[:], allowance) can Global{Read,Write}):
-                    Kernels::Attempt.Answered(answer): return AnswerRow{bytes: answer.bytes.clone(), confidence: answer.confidence, calls: answer.calls, cost: answer.cost}
-                    Kernels::Attempt.Stopped(reason, _, _): raise LearnedRefusals::of_kernel(reason)
+            match (Kernels::attempt(kernel, plan, given[:], allowance) can Global{Read,Write}):
+                Kernels::Attempt.Answered(answer): AnswerRow{bytes: answer.bytes.clone(), confidence: answer.confidence, calls: answer.calls, cost: answer.cost}
+                Kernels::Attempt.Stopped(reason, _, _): raise LearnedRefusals::of_kernel(reason)
 
 module PythonPrograms:
     public:
@@ -189,19 +188,15 @@ module PythonPrograms:
 
 module PythonModels:
     public:
-        def shelf() -> ModelShelf can[Memory.Allocate]:
-            region memory(4096)
-            ModelShelf{memory: move memory, set: LearnedModels::none()}
-
         # The models that learners offer for all of these cases, the best first, as bytes.
-        def fitted(input: view[u8], output: view[u8], values: view[u8], ends: view[i64], learners: darray[LearnerRow], search: SearchRow) -> darray[darray[u8]] error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:
-            named: darray[ModelLearner] = try learners_of(learners)
+        def fitted(input: view[u8], output: view[u8], values: view[u8], ends: view[i64], learners: view[i64], tolerances: view[f64], search: SearchRow) -> darray[darray[u8]] error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:
+            named: darray[ModelLearner] = try learners_of(learners, tolerances)
             catch LearnedModels::fitted(ModelGoal{input: input.sview(), output: output.sview()}, values, ends, search_of(named[:], search)):
                 models: [ModelImages::saved(&model) for model in models]
                 error reason: raise LearnedRefusals::of_model(reason)
 
-        def learned(decisions: mutable LearningDecisions&, input: view[u8], output: view[u8], values: view[u8], ends: view[i64], position: i64, learners: darray[LearnerRow], search: SearchRow) -> DecisionRow error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:
-            named: darray[ModelLearner] = try learners_of(learners)
+        def learned(decisions: mutable LearningDecisions&, input: view[u8], output: view[u8], values: view[u8], ends: view[i64], position: i64, learners: view[i64], tolerances: view[f64], search: SearchRow) -> DecisionRow error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:
+            named: darray[ModelLearner] = try learners_of(learners, tolerances)
             cases: mutable LearningCases = LearningCases{values: values, ends: ends, position: position}
             outcome: ModelOutcome = |decisions, cases|
                 catch LearnedModels::learned(ModelGoal{input: input.sview(), output: output.sview()}, &cases, search_of(named[:], search), &decisions.acquirer):
@@ -211,23 +206,20 @@ module PythonModels:
                 ModelOutcome.Certified(model): DecisionRow{image: ModelImages::saved(&model), reason: 0, position: cases.position}
                 ModelOutcome.Refused(reason): DecisionRow{image: [], reason: reason.i64(), position: cases.position}
 
-        def opened(image: view[u8]) -> OpenModel error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:
+        def opened(image: view[u8]) -> ReadyModel error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:
             model: LearnedModel = try model_of(image)
-            catch LearnedModels::opened(&model):
-                ready: ready
-                error reason: raise LearnedRefusals::of_model(reason)
+            region memory(4096)
+            ready: OpenModel =
+                catch LearnedModels::opened(&model):
+                    ready: ready
+                    error reason: raise LearnedRefusals::of_model(reason)
+            ReadyModel{memory: move memory, model: ready}
 
-        def answer(model: OpenModel&, given: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            get LearnedModels::answer(model, given) else []
+        def answer(ready: ReadyModel&, given: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            get LearnedModels::answer(&ready.model, given) else []
 
-        def confidence(model: OpenModel&) -> f64:
-            model.confidence
-
-        def install(kernel: mutable Kernel&, shelf: mutable ModelShelf&, image: view[u8], identity: view[u8], version: view[u8], cost: f64) -> i64 error[LearnedRefusal] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-            model: LearnedModel = try model_of(image)
-            catch (LearnedModels::install(kernel, &shelf.set, &model, ModelName{identity: identity.sview(), version: version.sview(), cost: cost}) can Global{Read,Write}):
-                expert: expert.number
-                error reason: raise LearnedRefusals::of_model(reason)
+        def confidence(ready: ReadyModel&) -> f64:
+            ready.model.confidence
 
     private:
         def model_of(image: view[u8]) -> LearnedModel error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:
@@ -238,8 +230,10 @@ module PythonModels:
         def search_of(learners: view[ModelLearner], search: SearchRow) -> ModelSearch:
             ModelSearch{learners: learners, candidates: max(search.candidates, 0).usize(), within: search.within, placing: CutPlacing.Middle if search.middle else CutPlacing.Upper}
 
-        def learners_of(rows: darray[LearnerRow]) -> darray[ModelLearner] error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:
-            for row in rows |learners: darray[ModelLearner] = []| -> learners:
+        def learners_of(numbers: view[i64], tolerances: view[f64]) -> darray[ModelLearner] error[LearnedRefusal] can[Memory.Allocate, Abort.Panic]:
+            raise LearnedRefusal.Allowance if numbers.len != 4 * tolerances.len
+            for place, tolerance in tolerances.enumerate() |learners: darray[ModelLearner] = []| -> learners:
+                row: LearnerRow = LearnerRow{kind: numbers[4 * place], first: numbers[4 * place + 1], second: numbers[4 * place + 2], third: numbers[4 * place + 3], tolerance: tolerance}
                 raise LearnedRefusal.Allowance if row.first < 0 or row.second < 0 or row.third < 0
                 learners.push(get learner_of(row, row.first.usize(), row.second.usize(), row.third.usize()) else raise LearnedRefusal.Allowance)
 

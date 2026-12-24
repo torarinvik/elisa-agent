@@ -1,15 +1,14 @@
 """Programs and models of values that Elisa learns from examples, as handles for Python (THEORY §20.22, §36, §45.6).
 
 A ``LibraryKernel`` holds experts in libraries, finds plans for goals and runs them, all in Elisa. A ``LearnedProgram`` is
-a composition of such experts and a ``LearnedModel`` a rule for one value; each is found from cases, tested on fresh ones,
-kept as bytes and installed in a kernel as an expert. Values are bytes: a learner that measures reads numbers of eight bytes,
+a composition of such experts, which a kernel runs as one more, and a ``LearnedModel`` a rule for one value; each is found from
+cases, tested on fresh ones and kept as bytes. Values are bytes: a learner that measures reads numbers of eight bytes,
 little-endian (``numbers`` writes them), and takes all else as labels.
 
     decisions = Decisions(train=60, tolerance=0.1, confidence=0.05)
     model = LearnedModel.learn("example.point", "example.side", cases, [Directions(3), Prototypes(8)], decisions)
     if model is not None:
-        kernel.install(model, "example.sorting")
-        kernel.answer([("example.point", numbers(0.5, 1.5))], "example.side").value
+        model(numbers(0.5, 1.5))
 """
 
 from __future__ import annotations
@@ -35,9 +34,8 @@ class _Learner:
 
     kind: ClassVar[int]
 
-    def _row(self) -> dict[str, Any]:
-        limits = [*astuple(self), 0, 0, 0]  # type: ignore[call-overload]
-        return {"kind": self.kind, "first": limits[0], "second": limits[1], "third": limits[2], "tolerance": 0.0}
+    def _row(self) -> tuple[list[int], float]:
+        return [self.kind, *astuple(self), 0, 0, 0][:4], 0.0  # type: ignore[call-overload]
 
 
 @dataclass(frozen=True)
@@ -107,8 +105,8 @@ class Curve(_Learner):
     most: int
     tolerance: float
 
-    def _row(self) -> dict[str, Any]:
-        return {"kind": self.kind, "first": self.degree, "second": self.most, "third": 0, "tolerance": self.tolerance}
+    def _row(self) -> tuple[list[int], float]:
+        return [self.kind, self.degree, self.most, 0], self.tolerance
 
 
 @dataclass(frozen=True)
@@ -134,6 +132,12 @@ def _joined(parts: Iterable[bytes]) -> tuple[bytes, array[int]]:
     """Bytes one after another, and where each ends."""
     held = list(parts)
     return b"".join(held), array("q", accumulate(map(len, held)))
+
+
+def _rows(learners: Iterable[_Learner]) -> tuple[array[int], array[float]]:
+    """The numbers of learners one after another, and the tolerance of each."""
+    rows = [learner._row() for learner in learners]
+    return array("q", (number for row, _ in rows for number in row)), array("d", (tolerance for _, tolerance in rows))
 
 
 class Decisions:
@@ -206,7 +210,7 @@ class LearnedModel:
         for them. A number is right that is no farther than ``within`` off; ``middle`` puts cuts between two numbers."""
         kernel = native.required("learned")
         values, ends = _joined(part for case in cases for part in case)
-        images = kernel.fit_models(given.encode(), output.encode(), values, ends, [learner._row() for learner in learners],
+        images = kernel.fit_models(given.encode(), output.encode(), values, ends, *_rows(learners),
                                    {"candidates": most, "within": within, "middle": middle})
         return [cls(bytes(image)) for image in images]
 
@@ -219,7 +223,7 @@ class LearnedModel:
         values, ends = _joined(part for case in cases for part in case)
         image = decisions._made(kernel.learn_model(
             decisions._held, given.encode(), output.encode(), values, ends, decisions.position,
-            [learner._row() for learner in learners], {"candidates": most, "within": within, "middle": middle}))
+            *_rows(learners), {"candidates": most, "within": within, "middle": middle}))
         return None if image is None else cls(image)
 
     @property
@@ -251,23 +255,19 @@ class LearnedProgram:
 
 
 class LibraryKernel:
-    """Experts in libraries, learned programs and learned models, which Elisa plans with and runs."""
+    """Experts in libraries and learned programs, which Elisa plans with and runs."""
 
     def __init__(self, *, depth: int = 8, answer_bytes: int = 65536) -> None:
         self._native = native.required("learned")
         self._held = self._native.open_kernel(depth, answer_bytes)
-        self._models = self._native.model_shelf()
 
     def install_library(self, path: str | os.PathLike[str]) -> int:
         """Add the expert of a library that describes itself, and give its number."""
         return self._native.install_library(self._held, os.fsencode(path) + b"\0")
 
-    def install(self, learned: LearnedProgram | LearnedModel, identity: str, version: str = "1", *, cost: float = 1.0) -> int:
-        """Add something learned as an expert, and give its number. A program costs what its experts cost."""
-        name, number = identity.encode(), version.encode()
-        if isinstance(learned, LearnedProgram):
-            return self._native.install_program(self._held, learned.image, name, number)
-        return self._native.install_model(self._held, self._models, learned.image, name, number, cost)
+    def install(self, learned: LearnedProgram, identity: str, version: str = "1") -> int:
+        """Add a program as an expert, which costs what its experts cost, and give its number."""
+        return self._native.install_program(self._held, learned.image, identity.encode(), version.encode())
 
     def answer(self, given: Sequence[tuple[str, bytes]], output: str, *, calls: int | None = None,
                funds: float | None = None) -> Answer:
@@ -275,7 +275,7 @@ class LibraryKernel:
         none: no plan leads there, the allowance ran out, or an expert abstained or failed."""
         types, type_ends = _joined(name.encode() for name, _ in given)
         values, ends = _joined(value for _, value in given)
-        row = self._native.answer_goal(self._held, self._models, types, type_ends, values, ends, output.encode(),
+        row = self._native.answer_goal(self._held, types, type_ends, values, ends, output.encode(),
                                        {"calls": -1 if calls is None else calls, "funds": -1.0 if funds is None else funds})
         return Answer(bytes(row["bytes"]), row["confidence"], row["calls"], row["cost"])
 
