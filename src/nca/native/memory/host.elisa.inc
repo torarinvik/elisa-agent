@@ -24,6 +24,8 @@ module MemoryStatuses:
                 MemoryError.Refused: 160
                 MemoryError.NotServed: Absent
                 MemoryError.EarlierFormat: 249
+                # Only a program that gives its channels types hears this.
+                MemoryError.OtherType: 1
 
 module HostMemories:
     private:
@@ -40,8 +42,7 @@ module HostMemories:
         def copied(value: view[u8], size: mutable view[i64], data: mutable view[u8]) -> i32 can[Abort.Panic]:
             size[0] <- value.len.i64()
             return MemoryStatuses::Small if value.len > data.len
-            for place, byte in value.enumerate() |data|:
-                data[place] <- byte
+            data[0:value.len] <- value
             MemoryStatuses::Success
 
         def entries_given(entries: darray[MemoryEntry]&, written: mutable view[i64], ends: mutable view[i64], data: mutable view[u8], counts: mutable view[i64]) -> i32 can[Abort.Panic]:
@@ -49,8 +50,7 @@ module HostMemories:
             counts[1] <- (total + entry.bytes.count.i64() for entry in entries with total: i64 = 0)
             return MemoryStatuses::Small if entries.count > written.len or counts[1] > data.len.i64()
             for place, entry in entries.enumerate() |written, ends, data, start: usize = 0|:
-                for offset, byte in entry.bytes.enumerate() |data|:
-                    data[start + offset] <- byte
+                data[start:start + entry.bytes.count] <- entry.bytes[:]
                 start += entry.bytes.count
                 written[place] <- entry.step
                 ends[place] <- start.i64()
@@ -153,8 +153,7 @@ module HostMemories:
             return MemoryStatuses::Shape if pages.len.i64() != 9 * WorkingMemories::paging(memory).resident_entries
             for place, page in WorkingMemories::pages(memory).enumerate() |pages|:
                 columns: i64[9] = [page.channel.i64(), page.step, page.use.written, page.use.reads, page.use.recalled, page.use.last[0], page.use.last[1], page.use.last[2], page.use.last[3]]
-                for column in 0..<9 |pages|:
-                    pages[9 * place + column] <- columns[column]
+                pages[9 * place:9 * place + 9] <- columns[:]
             MemoryStatuses::Success
 
         def score(memory: mutable WorkingMemory&, scores: view[f64]) -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic]:
@@ -168,8 +167,7 @@ module HostMemories:
             values: i64[6] =
                 found: MemoryPaging = WorkingMemories::paging(memory)
                 [found.resident_bytes, found.resident_entries, found.disk_reads, found.misses, found.fetched_ahead, found.disk_microseconds.i64()]
-            for place in 0..<6 |counts|:
-                counts[place] <- values[place]
+            counts[:] <- values[:]
             MemoryStatuses::Success
 
         def note(memory: mutable WorkingMemory&, name: view[u8], value: view[u8], life: i64) -> i32 can[Memory.Allocate, Abort.Panic]:

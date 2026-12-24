@@ -39,6 +39,8 @@ error MemoryError:
     NotServed
     # The file is a memory store of the earlier format, an SQLite database, which is to be imported.
     EarlierFormat
+    # An entry is no value of its channel's type (`typed_channels.elisa`).
+    OtherType
 
 struct MemoryLimits:
     # The most that the pages in memory may take, by their number of bytes and by their number, or null for no limit.
@@ -96,6 +98,22 @@ module WorkingMemories:
                 memory: move memory
                 error reason: raise MemoryRefusals::of(reason)
 
+        # A memory with the channels, limits and rules of this one, that remembers nothing: no entry of the channels kept in memory,
+        # no pin of one, no note and no use of a page. Put it in the place of the old one: `memory <- try anew(&memory)`.
+        # Without a store it is at step 0. With one it goes on from the step that the store is at, and its paged channels
+        # still serve what was written there; what still waits to be written is given up unless `flush` comes first.
+        def anew(memory: WorkingMemory&) -> WorkingMemory error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            catch begun_again(memory):
+                begun: move begun
+                error reason: raise MemoryRefusals::of(reason)
+
+        # Writes what this step has for the store, ends the memory and gives its step, in which a memory opened on the store later goes on.
+        # One that is dropped instead has lost what was written since the last step ended, and no more.
+        def closed(memory: mutable WorkingMemory) -> i64 error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            catch WorkingStates::flushed(&memory.state):
+                _: memory.state.step
+                error reason: raise MemoryRefusals::of(reason)
+
         # Adds a channel and gives its number, by which the other calls name it. It serves its last `serves` steps, or all of
         # them where that is null.
         def channel(memory: mutable WorkingMemory&, name: sview, serves: i64?, paged: bool = false) -> usize can[Memory.Allocate, Abort.Panic]:
@@ -147,8 +165,7 @@ module WorkingMemories:
                     return null if row < 0
                     entry_bytes(memory, channel, row)
                 if bytes.len <= output.len:
-                    for place, byte in bytes.enumerate() |output|:
-                        output[place] <- byte
+                    output[0:bytes.len] <- bytes
                 bytes.len
             WorkingStates::settled(&memory.state)
             size
@@ -302,6 +319,26 @@ module WorkingMemories:
         def stored(path: cstr, limits: MemoryLimits, budget: usize) -> WorkingMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             region memory(4096)
             WorkingMemory{memory: move memory, state: try WorkingStates::opened(path, false, budget, cache_limits(limits)), notes: Notes::empty(get limits.notes else -1), sayings: Entries::empty(), together: Together::empty(), ahead: nobody()}
+
+        def limits_of(memory: WorkingMemory&) -> MemoryLimits:
+            limits: CacheLimits = memory.state.limits
+            MemoryLimits{bytes: limit(limits.bytes), entries: limit(limits.entries), spare: limits.spare, recalled: limits.history, notes: limit(memory.notes.capacity)}
+
+        def limit(number: i64) -> i64?:
+            null if number < 0 else number
+
+        def begun_again(memory: WorkingMemory&) -> WorkingMemory error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            begun: mutable WorkingMemory =
+                if memory.state.stored:
+                    try started((&memory.state.session.path[0]).cast[cstr], limits_of(memory), memory.state.session.budget)
+                else:
+                    empty(limits_of(memory))
+            for channel, shape in memory.state.shapes.enumerate() |begun|:
+                _ = WorkingStates::add_channel(&begun.state, WorkingStates::name_of(&memory.state, channel.i64()), shape)
+            begun.state.rule <- memory.state.rule
+            begun.state.listening <- memory.state.listening
+            begun.ahead <- memory.ahead
+            move begun
 
         # The row of an entry, read from the store if need be, or -1. A page is there until the memory is `settled`.
         def found(memory: mutable WorkingMemory&, channel: usize, step: i64) -> i64 error[MemoryError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
