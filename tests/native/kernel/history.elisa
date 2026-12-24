@@ -43,8 +43,7 @@ def told(history: RunHistory&, number: MessageNumber) -> darray[u8] error[Histor
         value: u8[2] = [32, 48 + message.bytes[message.bytes.len - 1]]
         with_word(with_word(with_word(with_word([], message.type_name[:]), " "[:]), source_text(message.source)[:]), value[:])
     for parent in try RunHistories::parents(history, number) |text: darray[u8] = named| -> text:
-        text.push(32)
-        text.push(48 + parent.number.u8())
+        text.extend([32, 48 + parent.number.u8()])
 
 def reads(history: RunHistory&, first: i64, expected: view[sview]) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
     return false if RunHistories::count(history) != first + expected.len.i64()

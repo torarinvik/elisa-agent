@@ -92,8 +92,7 @@ module Attestations:
 
         def hexadecimal(bytes: view[u8], before: sview = "") -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             for byte in bytes |digits: mutable darray[u8] = before[:].clone()| -> digits:
-                digits.push(CanonicalJson::hexadecimal(byte / 16))
-                digits.push(CanonicalJson::hexadecimal(byte % 16))
+                digits.extend([CanonicalJson::hexadecimal(byte / 16), CanonicalJson::hexadecimal(byte % 16)])
 
         # A claim about the object that an identity names. The identity is a field beside `said`.
         def about[@owner](identity: sview, kind: sview, said: darray[CanonicalField]) -> ClaimObject @owner error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
