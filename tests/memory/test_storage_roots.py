@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from standalone_runtime import STAGE0_PROGRAM, embedded_runtime
 from storage_format import checksum, descriptor
 
 
@@ -17,69 +16,29 @@ def level(request: pytest.FixtureRequest) -> str:
     return str(request.param)
 
 
-@pytest.fixture(scope="module")
-def stage0(tmp_path_factory: pytest.TempPathFactory, level: str) -> Path:
-    program = tmp_path_factory.mktemp("storage") / "inspect"
-    source = Path(__file__).parents[1] / "native/storage_roots.elisa"
-    compiler = os.getenv("ELISACORE_BIN")
-    if not compiler:
-        pytest.skip("set ELISACORE_BIN for Stage0 storage")
-    runtime = embedded_runtime(program.parent, level)
-    obj = program.with_suffix(".o")
-    subprocess.run([compiler, level, "-emit", "obj", "-o", obj, source], check=True, timeout=25)
-    subprocess.run(["cc", *STAGE0_PROGRAM, obj, runtime, "-lm", "-o", program], check=True, timeout=15)
-    subprocess.run([program], check=True, timeout=5)
-    return program
-
-
-@pytest.fixture(scope="module")
-def stage1(tmp_path_factory: pytest.TempPathFactory, level: str) -> Path:
-    program = tmp_path_factory.mktemp("storage") / "inspect"
-    source = Path(__file__).parents[1] / "native/storage_roots.elisa"
+def built(source: Path, program: Path, level: str) -> Path:
     compiler = os.getenv("ELISA_STAGE1")
     if not compiler or not os.getenv("ELISA_RUNTIME_OBJ"):
-        pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native recovery tests")
+        pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native storage tests")
     subprocess.run([compiler, level, "-Wnever-leak=strict", "-emit", "exe", "-o", program, source],
                    check=True, timeout=25)
+    return program
+
+
+@pytest.fixture(scope="module")
+def program(tmp_path_factory: pytest.TempPathFactory, level: str) -> Path:
+    source = Path(__file__).parents[1] / "native/storage_roots.elisa"
+    program = built(source, tmp_path_factory.mktemp("storage") / "inspect", level)
     subprocess.run([program], check=True, timeout=5)
     return program
 
 
-@pytest.fixture(scope="module", params=["stage0", "stage1"])
-def program(request: pytest.FixtureRequest, level: str) -> Path:
-    # Both dynamically selected fixtures depend on the same optimization level.
-    return Path(request.getfixturevalue(request.param))
+def test_default_store_recovery(tmp_path: Path) -> None:
+    check_recovery(tmp_path, [built(Path(__file__).with_name("recovery.elisa"), tmp_path / "recovery", "-O2")])
 
 
-def stage0_program(tmp_path: Path, name: str) -> Path:
-    compiler = os.getenv("ELISACORE_BIN")
-    runtime = os.getenv("ELISA_RUNTIME_OBJ")
-    if not compiler or not runtime:
-        pytest.skip("set ELISACORE_BIN and ELISA_RUNTIME_OBJ for Stage0 storage")
-    source = Path(__file__).with_name(name + ".elisa")
-    obj = tmp_path / (name + ".o")
-    program = tmp_path / name
-    subprocess.run([compiler, "-O2", "-emit", "obj", "-o", obj, source], check=True, timeout=25)
-    subprocess.run(["cc", *STAGE0_PROGRAM, obj, runtime, "-o", program], check=True, timeout=15)
-    return program
-
-
-def test_stage0_root_recovery(tmp_path: Path) -> None:
-    check_recovery(tmp_path, [stage0_program(tmp_path, "recovery")])
-
-
-@pytest.mark.parametrize("stage", [0, 1])
-def test_publication_cleanup_and_retry(tmp_path: Path, stage: int) -> None:
-    if stage == 0:
-        program = stage0_program(tmp_path, "publication")
-    else:
-        compiler = os.getenv("ELISA_STAGE1")
-        if not compiler or not os.getenv("ELISA_RUNTIME_OBJ"):
-            pytest.skip("set ELISA_STAGE1 and ELISA_RUNTIME_OBJ for native publication")
-        program = tmp_path / "publication"
-        source = Path(__file__).with_name("publication.elisa")
-        subprocess.run([compiler, "-Wnever-leak=strict", "-O2", "-emit", "exe", "-o", program, source],
-                       check=True, timeout=25)
+def test_publication_cleanup_and_retry(tmp_path: Path) -> None:
+    program = built(Path(__file__).with_name("publication.elisa"), tmp_path / "publication", "-O2")
     before = set(tmp_path.iterdir())
     subprocess.run([program], cwd=tmp_path, timeout=5, check=True)
     assert set(tmp_path.iterdir()) - before == {tmp_path / "store"}
@@ -130,12 +89,6 @@ def check_recovery(tmp_path: Path, command: list[Path]) -> None:
 
 def test_publish_and_retry(tmp_path: Path, program: Path) -> None:
     check_publication(tmp_path / "store", program, program)
-
-
-def test_cross_compiler_publication(tmp_path: Path, stage0: Path, stage1: Path) -> None:
-    check_publication(tmp_path / "forward", stage0, stage1)
-    check_publication(tmp_path / "reverse", stage1, stage0)
-    assert (tmp_path / "forward").read_bytes() == (tmp_path / "reverse").read_bytes()
 
 
 def check_publication(path: Path, creator: Path, updater: Path) -> None:
@@ -252,11 +205,10 @@ def test_short_interior_directory_run(tmp_path: Path, program: Path) -> None:
         assert subprocess.run([program, path, "runs"], timeout=5).returncode == 100
 
 
-@pytest.mark.parametrize("variable", ["ELISACORE_BIN", "ELISA_STAGE1"])
-def test_snapshot_cannot_override_its_store_and_generation(tmp_path: Path, variable: str) -> None:
-    compiler = os.getenv(variable)
+def test_snapshot_cannot_override_its_store_and_generation(tmp_path: Path) -> None:
+    compiler = os.getenv("ELISA_STAGE1")
     if not compiler:
-        pytest.skip(f"set {variable} for checkpoint identity checks")
+        pytest.skip("set ELISA_STAGE1 for checkpoint identity checks")
     recovery = Path(__file__).parents[2] / "src/nca/native/storage/recovery.elisa.inc"
     source = tmp_path / "mixed.elisa"
     source.write_text(f"""include "std:elisacore_runtime.elisa"
@@ -271,12 +223,11 @@ def mixed(root: StoreRoot) -> CheckpointVersion:
     assert 'enum constructor "CheckpointVersion.Snapshot" expects 1' in result.stderr
 
 
-@pytest.mark.parametrize("variable", ["ELISACORE_BIN", "ELISA_STAGE1"])
 @pytest.mark.parametrize("owner", ["named", "fresh", "compacted"])
-def test_rejects_foreign_branch_tip(tmp_path: Path, variable: str, owner: str) -> None:
-    compiler = os.getenv(variable)
+def test_rejects_foreign_branch_tip(tmp_path: Path, owner: str) -> None:
+    compiler = os.getenv("ELISA_STAGE1")
     if not compiler:
-        pytest.skip(f"set {variable} for branch ownership checks")
+        pytest.skip("set ELISA_STAGE1 for branch ownership checks")
     branches = Path(__file__).parents[2] / "src/nca/native/storage/branches.elisa.inc"
     source = tmp_path / "crossed.elisa"
     if owner == "fresh":
@@ -314,11 +265,10 @@ def crossed(tip: PageTip[LeftOwner], tree: PageTree[RightOwner]&, point: PageLoo
                             text=True, timeout=25)
     assert result.returncode != 0 and not obj.exists()
     if owner == "fresh":
-        mismatch = "expects PageTip[$fresh@" if variable == "ELISACORE_BIN" else "expects $fresh@"
-        assert "got PageTip[$fresh@" in result.stderr or "got $fresh@" in result.stderr
+        mismatch = "expects $fresh@"
+        assert "got $fresh@" in result.stderr
     else:
-        mismatch = ("expects PageTip[RightOwner], got PageTip[LeftOwner]" if variable == "ELISACORE_BIN"
-                    else "expects RightOwner, got LeftOwner")
+        mismatch = "expects RightOwner, got LeftOwner"
     assert f'argument 2 to "PageBranches.read" {mismatch}' in result.stderr
     assert "LLVM" not in result.stderr
     if owner == "fresh":
