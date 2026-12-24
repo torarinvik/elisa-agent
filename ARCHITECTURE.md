@@ -589,13 +589,14 @@ Python kernel.
 `ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect
 `AnswerStore` ([`runtime/answer_store.elisa.inc`](src/nca/native/runtime/answer_store.elisa.inc)); one that is found is no call.
 
-**Routes that change without harm.** `PlanRoutes` in [`public/plan_routes.elisa`](src/nca/native/public/plan_routes.elisa)
+**Routes that change without harm.** `PlanRoutes` in [`public/routes/plan_routes.elisa`](src/nca/native/public/routes/plan_routes.elisa)
 keeps which plan of a `Kernel` answers for a signature (§43.4, §43.5, §43.7). What a route is known to do well is what trusted issuers
 attest of it (`Attestations::retained`), asked for anew at each change; where a case is attested no longer, the route goes on and
 can't change before somebody attests it again. `changed` runs the present and the proposed plans on all these cases, `sampled` has a
 `SampledGate` draw some that no decision has seen, and `exchanges` proposes plans in which one expert gives way to another
 (`runtime/exchanged_plans.elisa.inc`). A change is made for all routes or for none, and going back is one like any other. The table
-runs nothing itself: it asks through `RouteTrials`, for which [`route_trials.elisa`](src/nca/native/public/route_trials.elisa) has a
+([`retention/route_tables.elisa.inc`](src/nca/native/retention/route_tables.elisa.inc)) neither holds plans nor runs them: it asks through
+`RoutedPlans` which there are, through `RouteEvidence` what is attested, and through `RouteTrials` how plans do, for which [`route_trials.elisa`](src/nca/native/public/routes/route_trials.elisa) has a
 handler on bytes, case by case, and one on a program's own messages, all cases together. `PlanFailures::is_own` says for all of them,
 and for `PlanReplays`, what counts as wrong and what stops the change. Through `ExpertContents` the table asks whether an expert is
 what it was when its plan came in; `packages/packaged_experts.elisa` checks the libraries of a folder by their digests.
@@ -837,7 +838,7 @@ are internal: they move and change without notice, and no package includes them.
   `channel_store.elisa`, named channels of bytes in a file, written step by step,
   `expert_catalog.elisa`, `expert_host.elisa` and `dispatching.elisa`, experts, composites of them and running both over
   many cases,
-  `plan_routes.elisa` and `route_trials.elisa`, which plan answers for a signature, changed only where that does no harm to attested
+  the files in `routes`, which plan answers for a signature, changed only where that does no harm to attested
   cases,
   `kernel.elisa`, a library of experts that plans a goal and runs the plan within an allowance,
   `own_experts.elisa`, what it asks of experts that are part of the program,

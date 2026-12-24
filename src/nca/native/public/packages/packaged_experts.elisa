@@ -1,5 +1,5 @@
 """
-What experts are, for a table of routes (`plan_routes.elisa`) over a `Kernel` that got its experts from the packages of a folder. An
+What experts are, for a table of routes (`routes/plan_routes.elisa`) over a `Kernel` that got its experts from the packages of a folder. An
 expert with a library is the object that describes it, which names the digest of that library. The library in the folder has to have
 this digest still, or a program that starts tomorrow would run something else under the name of what was judged today.
 
@@ -10,7 +10,7 @@ Parts of the program, and plans that composites export, have no library of their
 experts within such a plan are looked at one by one. A library that no package of the store has, or that two have under one name,
 has nobody to vouch for it.
 """
-include "../plan_routes.elisa"
+include "../routes/plan_routes.elisa"
 include "./package_folders.elisa"
 
 handler static PackagedExperts(kernel: Kernel&, folder: view[u8], store: PackageStore&) for ExpertContents:

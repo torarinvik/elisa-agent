@@ -7,7 +7,7 @@ the double of that. A world says what each expert makes of each number. Cases ar
 """
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../../src/nca/native/public/route_trials.elisa"
+include "../../../src/nca/native/public/routes/route_trials.elisa"
 include "../../../src/nca/native/public/planning/composed_plans.elisa"
 
 const Numbers: usize = 6
@@ -330,7 +330,7 @@ def loses_trust(kernel: Kernel&, plans: Plans) -> i32 error[PlanRouteError, Pack
         _ = |store|
             try attest(&store, Trusted[1], Whole, Cases[5:6], right[5:6])
         again: RouteChange = try changed(&table, kernel, &store, &every, proposal[:], Asking{trusted: believed(1)})
-        return 41 if not told(&again, true, 0, 0, 0) or again.verdicts[0].cases != 6
+        return 41 if not told(&again, true, 0, 0, 0) or again.verdicts[0].cases.count != 6
         # Two issuers who are believed disagree.
         opposite: bool[1] = [true]
         _ = |store|
@@ -449,7 +449,7 @@ def in_numbers(table: mutable PlanRouteTable&, kernel: Kernel&, store: PackageSt
     catch (changed(table, kernel, store, world, proposals, asking) can Global{Read,Write}):
         change:
             for verdict in change.verdicts |numbers: darray[i64] = [1 if change.accepted else 0]| -> numbers:
-                numbers.extend([verdict.route.number, verdict.cases, verdict.retained.losses, verdict.retained.wins, verdict.present.losses, verdict.present.wins][:])
+                numbers.extend([verdict.route.number, verdict.cases.count.i64(), verdict.retained.losses, verdict.retained.wins, verdict.present.losses, verdict.present.wins][:])
         error reason: [0 - reason_of(reason)]
 
 # Whether a plan is right about a number, by the world alone.
