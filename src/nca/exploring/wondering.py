@@ -44,7 +44,7 @@ class Wondering(Held, decided=("weighing",)):
 
     @property
     def changed(self) -> list[Hashable]:
-        """The tests that showed another outcome than was kept for them."""
+        """The tests that showed another outcome than was kept for them. A copy: adding to it changes nothing here."""
         return list(map(self.hypotheses._tests.__getitem__, self._kernel.changed_tests(self._state)))
 
     def _came(self, memory: WorkingMemory) -> tuple[Hashable, ...] | None:

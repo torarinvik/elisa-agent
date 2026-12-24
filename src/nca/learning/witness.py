@@ -140,7 +140,7 @@ class QuerySession(Held, settled=("limit",), decided=("ask_steps", "bind")):
 
     @property
     def answered(self) -> list[tuple[tuple[Any, ...], Any]]:
-        """The inputs asked and their answers, in order."""
+        """The inputs asked and their answers, in order. A copy: adding to it changes nothing here."""
         return list(self._answers)
 
     def bind(self, target: Specification) -> None:

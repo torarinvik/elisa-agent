@@ -27,14 +27,13 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from itertools import compress
-from types import MappingProxyType
 from typing import Any
 
 import numpy as np
 
 from nca import native
 from nca.abi import Choice
-from nca.held import Held
+from nca.held import Held, Reported
 
 try:
     import torch
@@ -118,8 +117,8 @@ class ResultCache(Held, settled=("check_rate", "limit")):
     def checks(self) -> Mapping[str, Checks]:
         """The checks of every expert that was checked, by its identity."""
         known = self._kernel.checks(self._kept)
-        return MappingProxyType({name.decode(): Checks(checked, mismatches) for name, checked, mismatches
-                                 in zip(known["names"], known["checked"], known["mismatches"]) if checked})
+        return Reported({name.decode(): Checks(checked, mismatches) for name, checked, mismatches
+                         in zip(known["names"], known["checked"], known["mismatches"]) if checked})
 
     @property
     def refuted(self) -> frozenset[str]:

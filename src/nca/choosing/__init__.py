@@ -248,6 +248,7 @@ class Choice:
 
     @property
     def explored(self) -> list[tuple[str, ...]]:
+        """The askings that were tried though another seemed better. A copy: adding to it changes nothing here."""
         return list(map(self.asked.__getitem__, self._kernel.promoted_askings(self._step)))
 
     def __iter__(self) -> Iterator[Concept]:

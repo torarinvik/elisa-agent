@@ -32,11 +32,10 @@ from array import array
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from operator import eq
-from types import MappingProxyType
 from typing import Any, Generic, TypeVar
 
 from nca import native
-from nca.held import Held
+from nca.held import Held, Reported
 
 X = TypeVar("X")
 Y = TypeVar("Y")
@@ -114,12 +113,12 @@ class Kept(Generic[X]):
     @property
     def rules(self) -> Mapping[Hashable, Rule]:
         """The rules kept, by what makes two of them one."""
-        return MappingProxyType(dict(zip(self._numbers, self._kept, strict=True)))
+        return Reported(zip(self._numbers, self._kept, strict=True))
 
     @property
     def times(self) -> Mapping[Hashable, int]:
         """How often each was kept."""
-        return MappingProxyType(dict(zip(self._numbers, self._native.times(self._order.held), strict=True)))
+        return Reported(zip(self._numbers, self._native.times(self._order.held), strict=True))
 
     def keep(self, rule: Rule) -> None:
         """Keep a rule, or count once more a rule already kept."""
@@ -203,16 +202,16 @@ class ByParts(Held, Generic[X, Y], decided=("believed", "held", "parts")):
     def sent(self) -> Mapping[Hashable, list[tuple[X, Hashable]]]:
         """The cases that peers sent back, by place."""
         rows = _rows(self._native.sent_rows(self._learner), 2)
-        return MappingProxyType({self._places[place]: [self._cases[case] for at, case in rows if at == place]
-                                 for place in self._native.sent_places(self._learner)})
+        return Reported({self._places[place]: [self._cases[case] for at, case in rows if at == place]
+                         for place in self._native.sent_places(self._learner)})
 
     @property
     def taken(self) -> Mapping[Hashable, Part[X]]:
         """The parts taken from peers, with the cases that stand over them."""
         standing = _rows(self._native.standing_rows(self._learner), 2)
-        return MappingProxyType({self._places[place]: self._taken(place, cases, asked,
-                                                                  [self._cases[case] for at, case in standing if at == place])
-                                 for place, cases, asked in _rows(self._native.part_rows(self._learner, True), 3)})
+        return Reported({self._places[place]: self._taken(place, cases, asked,
+                                                          [self._cases[case] for at, case in standing if at == place])
+                         for place, cases, asked in _rows(self._native.part_rows(self._learner, True), 3)})
 
     def _taken(self, place: int, cases: int, asked: int, over: Cases) -> Part[X]:
         says, same, *offered = self._rules[3 + 2 * place]
@@ -224,8 +223,8 @@ class ByParts(Held, Generic[X, Y], decided=("believed", "held", "parts")):
     def record(self) -> Mapping[Hashable, list[int]]:
         """How many of the parts that each peer offered were right on all that was held, and how many were not."""
         rows = _rows(self._native.records(self._learner), 2)
-        return MappingProxyType({peer: list(rows[number]) for peer, number in self._peers.items()
-                                 if number < len(rows) and any(rows[number])})
+        return Reported({peer: list(rows[number]) for peer, number in self._peers.items()
+                         if number < len(rows) and any(rows[number])})
 
     @property
     def by_parts(self) -> bool:
@@ -319,6 +318,7 @@ class Proposed(Held, Generic[X],
     is made of parts, each ``(slot, kind)``; ``first`` is then asked of a part, and a way is
     believed at first by the credit of its parts in the ways believed anywhere, with
     ``first`` counting for ``hold`` parts a slot (§82.15).
+    ``first``, ``wider`` and ``parts`` are asked once for each way or place, and their answers are kept.
     """
 
     def __init__(self, propose: Callable[[Hashable, X], Iterable[tuple[Hashable, ...]]],
@@ -449,18 +449,18 @@ class Proposed(Held, Generic[X],
     def votes(self) -> Mapping[Hashable, float]:
         """The votes that each way has of the places met."""
         ways = list(self._ways)
-        return MappingProxyType({ways[way]: vote for way, vote in zip(
+        return Reported({ways[way]: vote for way, vote in zip(
             self._native.voted_ways(self._learner), self._native.way_votes(self._learner), strict=True)})
 
     @property
     def credit(self) -> Mapping[tuple[Hashable, Hashable], float]:
         """The credit of each way at each place by the cases held."""
-        return MappingProxyType(self._table(True, False)[1])
+        return Reported(self._table(True, False)[1])
 
     @property
     def seen(self) -> Mapping[Hashable, float]:
         """The cases held that some way wrote right, at each place and anywhere."""
-        return MappingProxyType(self._table(True, False)[0])
+        return Reported(self._table(True, False)[0])
 
     def table(self) -> tuple[Seen, Credit]:
         """What this learner believes, its own and what it was given, for a peer to take: the
