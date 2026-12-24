@@ -1,0 +1,10 @@
+include "../../src/nca/native/abi/shortages.elisa"
+
+# An expert that gives back what it is given, but lacks a file for `Z`.
+def apply(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
+    return Shortage.File.i64() if input[0] == 'Z'
+    chance <- 1.0
+    output[0] <- input[0]
+    1
+
+export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 = apply

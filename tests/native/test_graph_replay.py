@@ -75,9 +75,19 @@ def test_graph_replay_leaves_the_last_outcomes_on_a_late_failure(library: Path, 
     before = tuple(map(bytes, replay.outcomes()))
     with pytest.raises(RuntimeError, match="InvalidResponse"):
         replay.gate(Packed(b"AXB", array("q", [2, 3])), labels, b"\x01\x01")
-    with pytest.raises(RuntimeError, match="Unavailable"):
-        replay.gate(Packed(b"A\xfe", array("q", [1, 2])), labels, b"\x01\x01")
     assert tuple(map(bytes, replay.outcomes())) == before
+
+
+def test_graph_replay_stops_for_an_expert_that_lacks_something(library: Path, tmp_path: Path) -> None:
+    target = tmp_path / "lacking.so"
+    subprocess.run(["cc", "-shared", compile_object("lacking", tmp_path), "-o", target], check=True, timeout=10)
+    identity, lacking = PortExpert(library, abi=1), PortExpert(target, abi=1)
+    replay = PreparedGraphReplay(_composition(identity, identity, steps=2, scratch=3),
+                                 _composition(lacking, identity, steps=2, scratch=3))
+    labels = Packed(b"AB", array("q", [1, 2]))
+    assert replay.gate(labels, labels, b"\x01\x01").accepted
+    with pytest.raises(RuntimeError, match="Unavailable"):
+        replay.gate(Packed(b"AZ", array("q", [1, 2])), labels, b"\x01\x01")
 
 
 def test_graph_replay_rejects_insufficient_per_case_budget_and_invalid_baseline(

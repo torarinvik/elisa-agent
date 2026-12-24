@@ -1,8 +1,6 @@
 def apply(input: view[u8], previous: view[u8], output: mutable view[u8], chance: mutable f64&) -> i64 can[Abort.Panic]:
     return -1 if input.len < 1 or output.len < 1
     return output.len.i64() + 1 if input.len > output.len
-    # What it would say if it lacked a file (`Shortage.File`).
-    return -9223372036854775806 if input[0] == 254
     chance <- 1.0
     output[0] <- input[0] if previous.len == 0 else previous[0] ^ input[0]
     1
