@@ -36,7 +36,8 @@ module KernelCases:
 
         # The same for a program that knows how much of its inputs each expert reads, which also handles `CaseDemands`. An expert
         # is not asked for what nobody reads: whoever would have got its answer gets the message `unread` in its place. What is
-        # `wanted` is what the program does with the answers of the plan. Null where a case has no answer.
+        # `wanted` is what the program does with the answers of the plan. Null where a case has no answer, and in every case of a
+        # plan with effects, slots or questions, which nobody can run together.
         def run_demanded(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], cases: CaseTable, unread: ValueNumber, wanted: CaseDemand, allowed: Allowance) -> darray[Kernels::HostedAnswer?] can[CaseHost, CaseFollowing, CaseDemands, MessageHost, Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             requires cases.arity == types.len.i64() and cases.count >= 0 and cases.values.len.i64() == cases.arity * cases.count
             KernelLibrary::case_answers(&kernel.held, plan, types, cases, wanted, unread, allowed) can Global{Read,Write}
