@@ -33,6 +33,5 @@ module PlanNodes:
         def described(rules: RuleTable&, plans: PlanTable&, wanted: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             for node in parts(rules, plans, wanted) |words: darray[i64] = []| -> words:
                 own: view[i64] = WordTables::entry(&plans.nodes, node)
-                words.push(node)
-                words.push(own.len.i64())
+                words.extend([node, own.len.i64()])
                 words.extend(own)

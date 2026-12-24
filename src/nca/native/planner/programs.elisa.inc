@@ -78,8 +78,7 @@ module RouteCompiler:
             header: darray[i64] =
                 given: darray[i64] = [WordTables::entry(&state.search.tables.lists, list).len.i64() for list in bodies.lists]
                 for body, limit in bodies.limits.enumerate() |words: darray[i64] = [given[0], 0, 0, 0, bodies.roots.count.i64()]| -> words:
-                    words.push(limit)
-                    words.push(given[body])
+                    words.extend([limit, given[body]])
             for code in bodies.codes |words: darray[i64] = header| -> words:
                 words.push(code)
 

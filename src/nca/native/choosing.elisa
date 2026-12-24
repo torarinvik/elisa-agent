@@ -222,8 +222,7 @@ def look_step(kept: KeptLooks&) -> i64:
 # How often each thing was looked at and when it last was, one after another.
 def look_rows(kept: KeptLooks&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
     for row in kept.state.rows |columns: darray[i64] = []| -> columns:
-        columns.push(row.times)
-        columns.push(row.last)
+        columns.extend([row.times, row.last])
 
 def seldom(kept: KeptLooks&, number: i64) -> f64 can[Abort.Panic]:
     LookBooks::seldom(&kept.state, number)

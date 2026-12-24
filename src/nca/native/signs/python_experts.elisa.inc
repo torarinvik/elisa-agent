@@ -39,8 +39,8 @@ module PythonWays:
         def add_way(experts: mutable HeldExperts&, table: HeldTable, rest: py::Object, expert: i64) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             for at in 0..<PyTuple_Size(rest) |experts|:
                 pair: py::Object = try PythonValues::item(rest, at)
-                experts.cases.rests.values.push(try part_number(experts, table, (try PythonValues::item(pair, 0))))
-                experts.cases.rests.values.push(try PythonValues::whole(try PythonValues::item(pair, 1)))
+                experts.cases.rests.values.extend([try part_number(experts, table, (try PythonValues::item(pair, 0))),
+                                                   try PythonValues::whole(try PythonValues::item(pair, 1))])
             experts.cases.rests.ends.push(experts.cases.rests.values.count.i64())
             experts.cases.members.values.push(experts.cases.experts.count.i64())
             experts.cases.experts.push(expert)
@@ -116,7 +116,6 @@ module GatheredWays:
         # For each way its expert and its place there, or -1 for both where it gives no value.
         def places(cases: SignCases&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             for expert in cases.experts |row: darray[i64] = [], met: darray[i64] = [0 for _ in cases.kept]| -> row:
-                row.push(expert)
-                row.push(met[expert] if expert >= 0 else -1)
+                row.extend([expert, met[expert] if expert >= 0 else -1])
                 continue if expert < 0
                 met[expert] <- met[expert] + 1

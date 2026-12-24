@@ -166,8 +166,7 @@ module RegionProposals:
             for axis, place in places.enumerate() |pairs: darray[i64] = []| -> pairs:
                 expert: i64 = choices[(families.ends[axis - 1] if axis > 0 else 0) + place].expert
                 if expert > 0:
-                    pairs.push(regions[axis].number)
-                    pairs.push(expert)
+                    pairs.extend([regions[axis].number, expert])
 
         # Offers experts for several regions together, `most` such offers.
         def combine(state: mutable RegionOffers&, regions: view[ErrorRegion], cases: view[i64], most: i64) -> void error[RegionError] can[RegionCaller, Memory.Allocate, Abort.Panic]:

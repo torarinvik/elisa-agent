@@ -88,8 +88,7 @@ module StructureLearning:
                     finish: i64 = table.cells if family + 1 == table.children.count else offsets[family + 1]
                     sample_size / ((finish - offsets[family]) / (domains[child] + 1)).f64()
                 raise CausalError.InvalidCost if mass / domains[child].f64() <= 0.0
-                alpha.push(mass / domains[child].f64())
-                alpha.push(mass)
+                alpha.extend([mass / domains[child].f64(), mass])
 
         def decoded(value: i64) -> i64:
             -1 - value if value < 0 else value

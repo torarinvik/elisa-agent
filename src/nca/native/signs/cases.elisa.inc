@@ -158,8 +158,7 @@ module SignCase:
         def rest(cases: SignCases&, names: SignNames&, among: NumberMap&, way: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             for part in Rows::row(&cases.ways, way) |row: darray[i64] = []| -> row:
                 if cases.experts[way] >= 0 and not names.leads[part]:
-                    row.push(part)
-                    row.push(NumberMaps::found(among, pair(cases.experts[way], part), 0))
+                    row.extend([part, NumberMaps::found(among, pair(cases.experts[way], part), 0)])
 
         # Lists the ways of each of the last experts in their order.
         def add_members(cases: mutable SignCases&, first: i64, before: i64, experts: i64) -> void can[Memory.Allocate, Abort.Panic]:

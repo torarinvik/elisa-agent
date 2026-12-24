@@ -92,8 +92,8 @@ module RoutePlans:
             expected: darray[ManifestCalls] = declared if expert.costs.expected is declared else expert.costs.calls
             for slot in 0..<expert.contract.slots.count |numbers: darray[f64] = []| -> numbers:
                 for charged in [expert.costs.calls, expected] |numbers|:
-                    numbers.push(charged[slot].fixed if slot < charged.count else 0.0)
-                    numbers.push(charged[slot].per_element if slot < charged.count else 0.0)
+                    numbers.extend([charged[slot].fixed if slot < charged.count else 0.0,
+                                    charged[slot].per_element if slot < charged.count else 0.0])
 
         # How many words of closures and settled goals are kept between requests. A planner with 300 experts then took
         # up to 560 MB, as the memory also has the lists that these have outgrown.
@@ -165,8 +165,7 @@ module RoutePlans:
         def pairs(state: mutable PlannerState&, text: view[u8]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             for entry in try declarations(&state.search.tables.types, text) |found: darray[i64] = []| -> found:
                 raise PlannerError.Malformed if entry.inputs.count != 1 or entry.slots.targets.count > 0
-                found.push(entry.inputs[0])
-                found.push(entry.output)
+                found.extend([entry.inputs[0], entry.output])
 
         # Installs experts as their libraries describe them (§93.4), all or none.
         def installed_as_described(state: mutable PlannerState&, experts: view[ExpertManifest]) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:

@@ -167,9 +167,7 @@ module RegionInterface:
         def routers_used(offered: RoutedOffers&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             for place, end in offered.ends.enumerate() |routers: darray[i64] = [], boundaries: i64 = 0| -> routers:
                 boundaries <- boundaries + offered.routers[place].last - offered.routers[place].first
-                routers.push(offered.routers[place].measurement)
-                routers.push(boundaries)
-                routers.push(end)
+                routers.extend([offered.routers[place].measurement, boundaries, end])
 
         def boundaries_used(offered: RoutedOffers&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
             for place in 0..<offered.ends.count |boundaries: darray[f64] = []| -> boundaries:

@@ -45,8 +45,8 @@ module ChooserPromotions:
         # How far each signal doubts what is known of each expert.
         def doubts(books: ChooserBooks&, offers: view[WaitingOffer]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
             for offer in offers |signals: darray[f64] = []| -> signals:
-                signals.push(LookBooks::seldom(&books.looks, offer.name))
-                signals.push(LookBooks::stale(&books.looks, offer.name, books.terms.lasting))
+                signals.extend([LookBooks::seldom(&books.looks, offer.name),
+                                LookBooks::stale(&books.looks, offer.name, books.terms.lasting)])
 
         def shares_of(choice: ActionChoice&) -> f64[DoubtSignals] can[Abort.Panic]:
             for place, share in choice.shares.enumerate() |shares: f64[DoubtSignals] = []| -> shares:

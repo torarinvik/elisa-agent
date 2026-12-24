@@ -95,9 +95,9 @@ module AttemptKeys:
                 written <-
                     letter: u8 = RecordCodec::escape(byte)
                     if letter != 0:
-                        written.push(92).push(letter)
+                        written.extend([92, letter])
                     elif byte < 32:
-                        written.push(92).push('u').push('0').push('0').push(RecordCodec::hex_digit(byte >> 4)).push(RecordCodec::hex_digit(byte & 15))
+                        written.extend([92, 'u', '0', '0', RecordCodec::hex_digit(byte >> 4), RecordCodec::hex_digit(byte & 15)])
                     else:
                         written.push(byte)
             written.extend("\""[:])
