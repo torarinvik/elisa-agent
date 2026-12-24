@@ -12,6 +12,12 @@ struct ContractTable:
     # The universe: the types that a free variable may stand for, each once.
     universe: darray[i64]
 
+# One application of an expert, by the names of types: what it takes, what the parts that fill its slots give, and what it gives.
+struct ExpertApplication:
+    inputs: view[sview]
+    filled: view[sview]
+    output: sview
+
 module SearchContracts:
     public:
         def read(contracts: view[u8], universe: view[u8]) -> ContractTable error[PlannerError] can[Memory.Allocate, Abort.Panic]:
@@ -64,6 +70,20 @@ module SearchContracts:
                 return false if not TypeTerms::matches(types, target, wanted.slots.targets[slot], values[:])
                 return false if not all_match(types, Rows::row(&contract.slots.inputs, slot.i64()), Rows::row(&wanted.slots.inputs, slot.i64()), values[:])
 
+        # The types that an expert calls its slots with, a row for each, where it takes `inputs`, its slots are filled with what
+        # gives `filled`, and it gives `output`. Null where its contract has no such instance or leaves such a type open.
+        def slots_called(types: mutable TypeTable&, contract: Declaration&, wanted: ExpertApplication) -> NumberRows? error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            values: mutable darray[i64] = [-1 for _ in contract.names]
+            _ = |types, values|
+                inputs: darray[i64] = try ground_types(types, wanted.inputs)
+                filled: darray[i64] = try ground_types(types, wanted.filled)
+                output: i64 = try ground_type(types, wanted.output[:])
+                return null if not TypeTerms::matches(types, contract.output, output, values[:]) or not all_match(types, contract.inputs[:], inputs[:], values[:]) or not all_match(types, contract.slots.targets[:], filled[:], values[:])
+            for slot in 0..<contract.slots.targets.count |types, called: NumberRows = Rows::empty()| -> called:
+                terms: darray[i64] = [TypeTerms::substituted(types, term, values[:]) for term in Rows::row(&contract.slots.inputs, slot.i64())]
+                return null if any term in terms where not TypeTerms::ground(types, term)
+                Rows::add(&called, terms[:])
+
         # Writes `values` into `chosen` with the free ones chosen from the universe.
         def fill(universe: view[i64], values: view[i64], digits: view[i64], chosen: mutable view[i64]) -> void can[Abort.Panic]:
             for place, value in values.enumerate() |chosen, free: usize = 0|:
@@ -101,6 +121,10 @@ module SearchContracts:
                     start <- place + 1
             found <- found.push(Line{start: found[found.count - 1].stop + 1 if found.count > 0 else 0, stop: text.len})
             found
+
+        def ground_types(types: mutable TypeTable&, names: view[sview]) -> darray[i64] error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            for name in names |types, terms: darray[i64] = []| -> terms:
+                terms.push(try ground_type(types, name[:]))
 
         def ground_type(types: mutable TypeTable&, text: view[u8]) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             read: TypeTerms::ReadTerm = try TypeTerms::read(types, text, 0, types.spans[0:0])

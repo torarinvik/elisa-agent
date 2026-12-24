@@ -930,7 +930,7 @@ are internal: they move and change without notice, and no package includes them.
   cases (with `plan_failures.elisa` and `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
-  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out, or for a single expert.
+  `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out, with the parts that fill the slots of an expert, or for a single expert.
   `type_texts.elisa` reads types as contracts write them: their parts and variables, their instances, and what makes
   a pattern a given type or two types one. The contracts of `nca.abi` ask it through the kernel `contracts`.
   [`public/choosing`](src/nca/native/public/choosing) has the order in which a program asks its own experts:
