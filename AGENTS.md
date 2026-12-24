@@ -128,7 +128,9 @@ These rules apply to all Elisa source in this repository.
   checked once. Keep the loop where it does more or reads better: it carries a
   value from one element to the next, as above, fills several arrays in one
   pass, leaves elements out or stops early. A new array of its own is a
-  comprehension, and a plain copy of one is `clone()`.
+  comprehension, and a plain copy of one is `clone()`. Several values
+  are added to a list with one `extend([first, second, third])`, not with a
+  `push` for each.
 
 - In `for` loops, iterate over a view, sview or container directly
   (`for item in collection:`) rather than by index. Use a range-based loop only

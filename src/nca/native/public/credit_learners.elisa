@@ -112,7 +112,5 @@ module CreditLearners:
             for one in cases |table: mutable CaseTable = Cases::empty()| -> table:
                 proposals: darray[i64] =
                     for way in one.ways |numbers: mutable darray[i64] = []| -> numbers:
-                        numbers.push(way.way)
-                        numbers.push(way.value)
-                        numbers.push(way.borne)
+                        numbers.extend([way.way, way.value, way.borne])
                 Cases::add(&table, one.place, get one.right else Cases::Nothing, proposals[:])

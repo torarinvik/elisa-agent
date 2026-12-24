@@ -182,8 +182,7 @@ module Hypotheses:
                     told[place] <- told[place] + 1
                 else:
                     NumberMaps::put(&places, outcome, told.count.i64() + 1)
-                    told.push(outcome)
-                    told.push(1)
+                    told.extend([outcome, 1])
 
         # The share of the rules behind each outcome that `foretell` gave.
         def shares(told: view[i64]) -> darray[f64] can[Memory.Allocate, Abort.Panic]:

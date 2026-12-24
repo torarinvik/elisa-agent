@@ -38,8 +38,7 @@ module Written:
     public:
         def table(entries: view[Keyed[ValueKey]]) -> darray[f64] can[Memory.Allocate]:
             for entry in entries |numbers: darray[f64] = [entries.len.f64()]| -> numbers:
-                numbers.push(entry.key.number.f64())
-                numbers.push(entry.target.number.f64())
+                numbers.extend([entry.key.number.f64(), entry.target.number.f64()])
 
         # A number for the kind of work, and what it has.
         def work(made: LearnedWork) -> darray[f64] can[Memory.Allocate]:

@@ -130,8 +130,7 @@ def learns() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsa
     given: darray[ValueNumber] =
         for case in 0..<16 |given: darray[ValueNumber] = [], values| -> given:
             row: f64[2] = [(case / 4).f64(), (case % 4).f64()]
-            given.push(keep(&values, row[0:1]))
-            given.push(keep(&values, row[1:2]))
+            given.extend([keep(&values, row[0:1]), keep(&values, row[1:2])])
     labels: darray[ValueKey] = [key(case % 4 if case / 4 == 2 else 9) for case in 0..<16]
     first: darray[ValueNumber] = asked(&learned, &catalog, &values, given[:], expert(0))
     second: darray[ValueNumber] = asked(&learned, &catalog, &values, given[:], expert(1))

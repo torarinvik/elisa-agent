@@ -19,8 +19,7 @@ module AgentLocks:
 
         def character(output: mutable darray[u8], scalar: u32) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             if scalar == 34 or scalar == 92:
-                output <- output.push(92)
-                output <- output.push(scalar.u8())
+                output <- output.extend([92, scalar.u8()])
             elif scalar >= 32 and scalar < 127:
                 output <- output.push(scalar.u8())
             elif scalar < 65536:

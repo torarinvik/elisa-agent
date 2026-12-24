@@ -110,9 +110,7 @@ def compose_features(seeds: view[i64], rules: i64, targets: view[i64], depth: i6
 
 def listed(made: ComposedFeatures&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
     for feature in 0..<made.rules.count |numbers: darray[i64] = []| -> numbers:
-        numbers.push(made.rules[feature])
-        numbers.push(made.types[feature])
-        numbers.push(Rows::size(&made.parts, feature.i64()))
+        numbers.extend([made.rules[feature], made.types[feature], Rows::size(&made.parts, feature.i64())])
         numbers.extend(Rows::row(&made.parts, feature.i64()))
 
 # The numbers of a list of types, equal ones alike.

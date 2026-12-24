@@ -347,9 +347,7 @@ module PageJournal:
                 while try next_row(statement) |rows, payload|:
                     raise PageJournalError.OutputCapacity if row_cells - rows.count < 3
                     payload <- try append_blob(database, statement, payload, byte_capacity)
-                    rows.push(request)
-                    rows.push(sqlite3_column_int64(statement, 0))
-                    rows.push(payload.count.i64())
+                    rows.extend([request, sqlite3_column_int64(statement, 0), payload.count.i64()])
                 try checked(sqlite3_reset(statement))
 
         def visible(memory: WorkingRead&, page: PageAddress, statement: JournalStatement) -> bool can[Abort.Panic]:
@@ -397,9 +395,7 @@ module PageJournal:
                                 false
                 if found:
                     raise PageJournalError.OutputCapacity if row_cells - rows.count < 3
-                    rows.push(request)
-                    rows.push(page.address)
-                    rows.push(payload.count.i64())
+                    rows.extend([request, page.address, payload.count.i64()])
 
         def open_reader(path: cstr) -> JournalDatabase error[PageJournalError]:
             database: JournalDatabase = try open_database(path)

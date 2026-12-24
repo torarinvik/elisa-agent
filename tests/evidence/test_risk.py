@@ -7,7 +7,7 @@ from random import Random
 import pytest
 
 from nca import native
-from nca.abi import Calls, Contract, Manifest
+from nca.abi import Calls, Contract, Demand, Manifest
 from nca.evidence import RiskProgram, rates, route_risk
 from nca.planner import Apply, Given, Map, Plan, RoutePlanner, RouteRequests
 
@@ -80,6 +80,22 @@ def test_what_an_answer_depends_on_is_charged_through_deep_routes() -> None:
     for _ in range(100_000):
         route = Apply(module, (route,))
     assert route_risk(route, lambda _: 2.**-20, relevant=True) == 100_000 * 2.**-20
+
+
+def test_shared_steps_are_followed_once_for_each_part_that_matters() -> None:
+    """The ways through the route double at each of its steps."""
+    class Joined(Expert):
+        def decides(self, place: int, demand: Demand) -> Demand:
+            asked.append(place)
+            return frozenset({"left" if place else "right"})
+
+    asked: list[int] = []
+    module = Joined(Manifest("join", "1", Contract(("a", "a"), "a"), effects=frozenset()), "join")
+    route: Plan = Given("a")
+    for _ in range(200):
+        route = Apply(module, (route, route))
+    assert route_risk(route, lambda _: .5, relevant=True) == .5 * (2.**200 - 1)
+    assert len(asked) == 2 + 4 * 199
 
 
 @pytest.mark.parametrize("relevant", [False, True])

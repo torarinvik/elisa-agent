@@ -206,6 +206,10 @@ module Thinking:
             state.cost <- turns.cost
             state.asks <- turns.asks
 
+        # What is left of the budget.
+        def left(turns: ThinkingTurns&) -> f64:
+            turns.rule.budget - turns.cost
+
         # Takes a turn, and gives the asking that it ended with.
         def asked_in(turns: mutable ThinkingTurns&, state: mutable ThinkingState&) -> Hypothesis? error[ThinkingError] can[Concepts, Memory.Allocate, Abort.Panic]:
             _ = try traverse_all(state, left(turns), turns.rule.passes)
@@ -241,14 +245,6 @@ module Thinking:
         def turns(rule: ThinkingRule) -> ThinkingTurns error[ThinkingError]:
             _ = try begun(rule)
             ThinkingTurns{rule: rule, asked: 0, cost: 0.0, asks: 0}
-
-        # What is left of the budget.
-        def left(turns: ThinkingTurns&) -> f64:
-            turns.rule.budget - turns.cost
-
-        # Takes what serving an asking cost from the budget too. A program that does not say it keeps the account itself.
-        def charge(turns: mutable ThinkingTurns&, cost: f64) -> void error[ThinkingError]:
-            turns.cost <- turns.cost + (try sound_cost(cost))
 
         # Thinks until an asking is to be served or the step is over. Each turn begins anew with all its passes and what is left
         # of the budget. Past the rounds allowed no asking is given, and nothing is put out. `Concepts.serve` is not asked.

@@ -157,8 +157,7 @@ def signed_claims(key: Ed25519::SigningKey&, stranger: Ed25519::SigningKey&) -> 
 def signature_of(claim: ClaimObject, key: Ed25519::SigningKey&) -> darray[u8] error[PackageObjectError] can[Abort.Panic, Memory.Allocate]:
     message: darray[u8] = try PackageObjects::written(PackageObject.Claim(claim))
     for byte in Ed25519::signed(key, message[:])[:] |digits: mutable darray[u8] = []| -> digits:
-        digits.push("0123456789abcdef"[byte / 16])
-        digits.push("0123456789abcdef"[byte % 16])
+        digits.extend(["0123456789abcdef"[byte / 16], "0123456789abcdef"[byte % 16]])
 
 def with_signature(claim: ClaimObject, signature: sview) -> PackageObject:
     PackageObject.Claim(ClaimObject{subject: claim.subject, kind: claim.kind, claim: claim.claim, issuer: claim.issuer, signature: signature})

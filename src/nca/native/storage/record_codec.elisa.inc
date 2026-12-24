@@ -105,10 +105,12 @@ module RecordCodec:
                     raise RootError.Exhausted if data.count >= budget
                     if code != 0:
                         raise RootError.Exhausted if budget - data.count < 2
-                        data.push(92).push(code)
+                        added: u8[2] = [92, code]
+                        data.extend(added[:])
                     elif byte < 32:
                         raise RootError.Exhausted if budget - data.count < 6
-                        data.push(92).push(117).push(48).push(48).push(hex_digit(byte >> 4)).push(hex_digit(byte & 15))
+                        added: u8[6] = [92, 117, 48, 48, hex_digit(byte >> 4), hex_digit(byte & 15)]
+                        data.extend(added[:])
                     else:
                         data.push(byte)
 
@@ -173,7 +175,7 @@ module RecordCodec:
                     try append_text(header, "],\"payload\":\"", budget)
                 raise RootError.Exhausted if payload.len > (budget - prefix.count) / 2
                 for byte in payload |data: mutable dstr = prefix| -> data:
-                    data <- data.push(hex_digit(byte >> 4)).push(hex_digit(byte & 15))
+                    data <- data.extend([hex_digit(byte >> 4), hex_digit(byte & 15)])
             encoded <- try append_text(encoded, "\",\"producer\":\"", budget)
             encoded <- try escaped(encoded, producer, budget)
             encoded <- try append_text(encoded, "\",\"supersedes\":", budget)

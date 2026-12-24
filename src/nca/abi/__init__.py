@@ -169,7 +169,12 @@ class Module(Protocol):
 
 @dataclass(frozen=True)
 class SequenceDemand:
-    """Demand on a sequence: what is read of element ``i`` of a length-``n`` sequence."""
+    """Demand on a sequence: what is read of element ``i`` of a length-``n`` sequence.
+
+    Two of these are equal only if they have the same ``element``. A rule that
+    makes a new function for every answer therefore has a shared step followed
+    once for each way to it, which can double with every level of a route;
+    give the same function for the same demand to avoid that."""
 
     element: Callable[[int, int], "Demand"]
 
