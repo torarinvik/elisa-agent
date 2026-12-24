@@ -26,7 +26,8 @@ module Attestations:
             try AttestedClaims::outcomes(claims_about(store, identity)[:], identity, benchmark, trusted)
 
         # Whether an expert was right on each kept record that somebody trusted evaluated it on, each once, in the order they are
-        # first named.
+        # first named. Claims that are not trusted or name no records are passed over, where Python's `RouteCatalog` refuses a
+        # change if one of the evaluations that it was given is such.
         def retained[@owner](store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> darray[RecordOutcome] @owner error[AttestationError] can[Abort.Panic, Memory.Allocate]:
             try AttestedClaims::on_records(claims_about(store, identity)[:], identity, trusted)
 
