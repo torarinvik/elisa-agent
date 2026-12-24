@@ -825,10 +825,12 @@ are internal: they move and change without notice, and no package includes them.
   Public modules that belong together stand in a folder: [`public/learned`](src/nca/native/public/learned) has
   learned experts as values (`values.elisa`), the learners that make them (`fitting.elisa`, `vectors.elisa`),
   adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
-  `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
+  `keeping.elisa`, `loading.elisa`). `regions.elisa` has specialists learned for the cases on which an expert errs, by
+  regions that a feature or cuts of a measurement tell apart. `portfolio.elisa` chooses among learners of any kind by cases kept from them.
   `library_acquiring.elisa` has a learner from a shared library fit an expert and tests it on fresh cases.
   `programs.elisa` learns programs from examples: compositions of a kernel's experts, tested on fresh cases, that go to
-  bytes and are installed as experts.
+  bytes and are installed as experts. `models.elisa` does the same for models of one value, made of tables, cuts,
+  directions, prototypes and affine maps; `learning_cases.elisa` has the cases that both learn from.
   A program includes one as `learned/experts.elisa`.
   [`public/live`](src/nca/native/public/live) has an agent stepped by its host (`live_loop.elisa`, with
   `loop_types.elisa`).

@@ -1,0 +1,10 @@
+"""
+Cases as bytes, from which programs (`programs.elisa`) and models of values (`models.elisa`) are learned.
+"""
+
+# Cases end to end, each the bytes of its inputs and then of its answer. A value ends at each of `ends`.
+struct LearningCases:
+    values: view[u8]
+    ends: view[i64]
+    # The first case that no decision has drawn.
+    position: mutable i64 = 0

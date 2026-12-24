@@ -28,7 +28,7 @@ struct CutDirections:
 module Directions:
     private:
         # The mean of each category.
-        def means(values: view[f64], width: usize, cases: LabelledCases&) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+        def means(values: view[f64], width: usize, cases: LabelledVectors&) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
             try VectorPrototypes::of_each(values, width, cases, 1, 0)
 
         # What a vector gives in a direction: the exact sum of the rounded products, rounded once.
@@ -44,13 +44,13 @@ module Directions:
                 IntervalError.Misplaced: VectorError.Misplaced
 
         # Whether a cut of what a direction says of the cases tells some apart. Writes its boundary and a case for either side.
-        def cuts(scores: view[f64], cases: LabelledCases&, placing: BoundaryPlacing, boundary: mutable view[f64], sides: mutable view[i64]) -> bool error[VectorError] can[IntervalCaller, Memory.Allocate, Abort.Panic]:
+        def cuts(scores: view[f64], cases: LabelledVectors&, placing: BoundaryPlacing, boundary: mutable view[f64], sides: mutable view[i64]) -> bool error[VectorError] can[IntervalCaller, Memory.Allocate, Abort.Panic]:
             catch Intervals::cut(scores, cases.labels[:], cases.classes, FittingWay{ranking: CutRanking.Lowest, placing: placing}, boundary, sides):
                 parts: parts > 1
                 error reason: raise told(reason)
 
         # Adds a direction if there is such a cut.
-        def add_cut(found: mutable CutDirections&, degree: i64, direction: view[f64], scores: view[f64], cases: LabelledCases&, placing: BoundaryPlacing) -> void error[VectorError] can[IntervalCaller, Memory.Allocate, Abort.Panic]:
+        def add_cut(found: mutable CutDirections&, degree: i64, direction: view[f64], scores: view[f64], cases: LabelledVectors&, placing: BoundaryPlacing) -> void error[VectorError] can[IntervalCaller, Memory.Allocate, Abort.Panic]:
             _ = |found|
                 boundary: mutable f64[1] = [0.0]
                 sides: mutable i64[2] = [0, 0]
@@ -63,7 +63,7 @@ module Directions:
 
         # Adds the directions between categories that a cut goes with. `seen` has the vectors of the cases, products already if
         # there is a basis; without `once` the cases are measured anew for what each direction says.
-        def add_cuts(found: mutable CutDirections&, degree: i64, seen: view[f64], width: usize, basis: Monomials&, cases: LabelledCases&, rule: DirectionRule&) -> void error[VectorError] can[VectorCaller, IntervalCaller, Memory.Allocate, Abort.Panic]:
+        def add_cuts(found: mutable CutDirections&, degree: i64, seen: view[f64], width: usize, basis: Monomials&, cases: LabelledVectors&, rule: DirectionRule&) -> void error[VectorError] can[VectorCaller, IntervalCaller, Memory.Allocate, Abort.Panic]:
             size: usize = width if degree < 0 else MonomialBases::count(basis)
             return if size == 0
             directions: darray[f64] = try between((try means(seen, size, cases))[:], size, rule.pairs)
@@ -105,12 +105,12 @@ module Directions:
             try said(vector, direction, partials[:])
 
         # The directions between the means of categories.
-        def fitted(measured: MeasuredVectors&, cases: LabelledCases&, pairs: i64) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
+        def fitted(measured: MeasuredVectors&, cases: LabelledVectors&, pairs: i64) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
             return [] if measured.width == 0
             try between((try means(measured.values[:], measured.width, cases))[:], measured.width, pairs)
 
         # The directions between the means of categories that a cut goes with.
-        def cut(measured: MeasuredVectors&, cases: LabelledCases&, rule: DirectionRule&) -> CutDirections error[VectorError] can[VectorCaller, IntervalCaller, Memory.Allocate, Abort.Panic]:
+        def cut(measured: MeasuredVectors&, cases: LabelledVectors&, rule: DirectionRule&) -> CutDirections error[VectorError] can[VectorCaller, IntervalCaller, Memory.Allocate, Abort.Panic]:
             found: mutable CutDirections = nothing()
             _ = |found|
                 basis: Monomials = MonomialBases::none()
@@ -119,7 +119,7 @@ module Directions:
 
         # The same among the products of the vectors up to each of some degrees. Without `once` only the width that was measured
         # counts.
-        def cut_products(measured: MeasuredVectors&, cases: LabelledCases&, degrees: view[i64], rule: DirectionRule&) -> CutDirections error[VectorError] can[VectorCaller, IntervalCaller, Memory.Allocate, Abort.Panic]:
+        def cut_products(measured: MeasuredVectors&, cases: LabelledVectors&, degrees: view[i64], rule: DirectionRule&) -> CutDirections error[VectorError] can[VectorCaller, IntervalCaller, Memory.Allocate, Abort.Panic]:
             for place, degree in degrees.enumerate() |found: CutDirections = nothing()| -> found:
                 raise VectorError.Malformed if degree < 1
                 basis: Monomials = try MonomialBases::upto(measured.width, degree.usize(), rule.products)

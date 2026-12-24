@@ -120,6 +120,11 @@ module LearnedWorks:
             state.operations[place] if place >= 0 else null
 
     public:
+        # What work that is kept makes of a value, or null where it makes nothing of it. `numbers` is room that is used again.
+        def worked(state: LearnedState&, operation: LearnedOperation, value: ValueNumber, numbers: mutable darray[f64]&) -> ValueNumber? can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            given: ValueNumber[1] = [value]
+            made(state, operation, given[:], numbers)
+
         def knows(state: LearnedState&, operation: OperationNumber) -> bool can[Abort.Panic]:
             NumberMaps::holds(&state.places_of_operations, operation.number)
 
@@ -142,3 +147,64 @@ module LearnedWorks:
             for case in 0..<cases.count |choices, done: i64 = 0| -> done:
                 choices[case] <- get way(state, known, cases.values[case]) else break
                 done <- case + 1
+
+# Keeps learned work with its tables and numbers.
+module KeptWorks:
+    public:
+        def labels(state: mutable LearnedState&, entries: view[Keyed[ValueKey]]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            keys: darray[ValueKey] = [label.key for label in entries]
+            targets: darray[usize] = [label.target.number for label in entries]
+            try table(state, keys[:], targets[:])
+
+        # A table of ways from one on, in the order of the keys.
+        def ways(state: mutable LearnedState&, keys: view[ValueKey]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            ways: darray[usize] = [place + 1 for place in 0..<keys.len]
+            try table(state, keys, ways[:])
+
+        # Keeps what the work needs, and says what does it.
+        def kept(state: mutable LearnedState&, work: LearnedWork) -> LearnedOperation error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            match work:
+                LearnedWork.Table(entries, otherwise): LearnedOperation.Table((try labels(state, entries[:])), otherwise)
+                LearnedWork.Products(dimension, degree, most): try products(state, dimension, degree, most)
+                LearnedWork.Projection(direction): LearnedOperation.Projection((try numbers(state, direction[:])), direction.count)
+                LearnedWork.Cuts(cuts):
+                    raise LearnedError.Numbers if not rising(cuts[:])
+                    LearnedOperation.Cuts((try numbers(state, cuts[:])), cuts.count)
+                LearnedWork.Line(slope, offset):
+                    raise LearnedError.Numbers if slope - slope != 0.0 or offset - offset != 0.0
+                    LearnedOperation.Line(slope, offset)
+                LearnedWork.Map(width, weights):
+                    raise LearnedError.Numbers if weights.count % (width + 1) != 0
+                    LearnedOperation.Map(width, (try numbers(state, weights[:])), weights.count)
+                LearnedWork.Nearest(dimension, centers):
+                    raise LearnedError.Numbers if dimension == 0 or centers.count == 0 or centers.count % dimension != 0
+                    LearnedOperation.Nearest(dimension, (try numbers(state, centers[:])), centers.count)
+
+    private:
+        # Keeps where keys lead, and gives the place of the table.
+        def table(state: mutable LearnedState&, keys: view[ValueKey], targets: view[usize]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            requires keys.len == targets.len
+            _ = |state|
+                map: mutable NumberMap = NumberMaps::empty()
+                for place, key in keys.enumerate() |map|:
+                    raise LearnedError.Twice(key) if NumberMaps::holds(&map, key.number.i64())
+                    NumberMaps::put(&map, key.number.i64(), targets[place].i64())
+                state.tables.push(map)
+            state.tables.count - 1
+
+        # Keeps finite numbers and gives where they begin.
+        def numbers(state: mutable LearnedState&, values: view[f64]) -> usize error[LearnedError] can[Memory.Allocate]:
+            raise LearnedError.Numbers if not Vectors::finite(values)
+            first: usize = state.numbers.count
+            state.numbers.extend(values)
+            first
+
+        def rising(cuts: view[f64]) -> bool can[Abort.Panic]:
+            all place in 1..<cuts.len where cuts[place - 1] < cuts[place]
+
+        def products(state: mutable LearnedState&, dimension: usize, degree: usize, most: usize) -> LearnedOperation error[LearnedError] can[Memory.Allocate, Abort.Panic]:
+            raise LearnedError.Numbers if degree == 0 or most == 0
+            catch MonomialBases::upto(dimension, degree, most):
+                basis: state.bases.push(basis)
+                error _: raise LearnedError.Numbers
+            LearnedOperation.Products(dimension, state.bases.count - 1)
