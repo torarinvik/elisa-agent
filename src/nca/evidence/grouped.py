@@ -8,14 +8,16 @@ which leaves a risk ledger uncertified (§33.2).
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from typing import Any
 
-import torch
+import numpy as np
 
 from nca.abi import Module
 from nca.effects import effect_call, invoke_scoped
-from nca.ladder import Calibrated, Rung
+from nca.ladder import Calibrated, Rung, _ask
+from nca.ladder.rungs import all_weights
 
 
 class Grouped:
@@ -38,17 +40,16 @@ class Grouped:
 def fit_groups(module: Module, group: Callable[[Any], Hashable], values: Sequence[Any],
                labels: Sequence[int]) -> dict[Hashable, Rung]:
     """One rung per group present among the labeled ``values``, each fitted on
-    that group's values (§37.2)."""
+    that group's values (§37.2). The expert may tell more classes apart in one
+    group than in another. It is asked about all values, in their order,
+    before anything is fitted."""
     if len(values) != len(labels):
         raise ValueError("fitting needs one label per value")
-    members: dict[Hashable, tuple[list[Any], list[int]]] = {}
-    for value, label in zip(values, labels):
-        chosen, targets = members.setdefault(group(value), ([], []))
-        chosen.append(value)
-        targets.append(label)
-    rungs = {}
-    for key, (chosen, targets) in members.items():
-        rung = Rung(module)
-        rung.calibrate(chosen, torch.tensor(targets))
-        rungs[key] = rung
-    return rungs
+    if not len(values):
+        return {}
+    numbers: dict[Hashable, int] = {}
+    groups = array("q", (numbers.setdefault(group(value), len(numbers)) for value in values))
+    weights = all_weights(module, values)
+    kept = _ask("fit_groups", np.concatenate(weights), array("q", map(len, weights)), array("q", labels), groups,
+                len(numbers))
+    return {key: Rung._keeping(module, _ask("group_rung", kept, number)) for key, number in numbers.items()}

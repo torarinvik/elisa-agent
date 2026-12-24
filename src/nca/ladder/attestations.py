@@ -57,6 +57,4 @@ def attested(module: Module, attestation: Attestation) -> _ladder.Rung:
     identity = getattr(module, "identity", None)
     if identity is not None and identity != attestation.subject:
         raise ValueError("the attestation is about another expert")
-    rung = _ladder.Rung(module)
-    rung._kept = _ladder._ask("claimed_rung", canonical(attestation.claim))
-    return rung
+    return _ladder.Rung._keeping(module, _ladder._ask("claimed_rung", canonical(attestation.claim)))

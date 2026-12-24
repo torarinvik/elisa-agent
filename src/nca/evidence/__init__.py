@@ -300,21 +300,20 @@ def recalibrate(rung: Any, values: Sequence[Any], labels: Sequence[int], subject
     """Refit ``rung``'s expert on the first half of an audit's labeled values
     and audit the refit on the second half (§35.2). Returns a calibration
     attestation about ``subject`` if that audit does not refute the refit at
-    ``alpha``, and the audit."""
-    import torch
+    ``alpha``, and the audit. The expert is asked about all values, in their
+    order, before anything is fitted."""
+    import numpy as np
 
-    from nca.ladder import Calibrated, Rung, calibration
+    from nca.ladder import Rung, _ask, calibration
+    from nca.ladder.rungs import all_weights
 
-    half = len(values) // 2
-    if half == 0 or len(labels) != len(values):
+    if len(values) < 2 or len(labels) != len(values):
         raise ValueError("recalibration needs at least two labeled values")
-    refit = Rung(rung.module)
-    refit.calibrate(list(values[:half]), torch.tensor(list(labels[:half])))
-    reader = Calibrated(refit)
-    outputs = [invoke_scoped(reader, value) for value in values[half:]]
-    result = audit([effect_call(reader.manifest.effects, reader.risk, output) for output in outputs],
-                   [max(range(len(o)), key=o.__getitem__) != label
-                    for o, label in zip(outputs, labels[half:], strict=True)], independent)
+    weights = np.stack(all_weights(rung.module, values))
+    cases = weights.reshape(-1), weights.shape[1], array("q", labels)
+    refit = Rung._keeping(rung.module, _ask("recalibrated_rung", *cases))
+    found = _ask("recalibration_audit", refit._kept, *cases, independent)
+    result = Audit(len(values) - len(values) // 2, found["reported"], found["failures"], found["chance"])
     return (None if result.refutes(alpha) else calibration(refit, subject, issuer=issuer)), result
 
 

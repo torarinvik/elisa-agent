@@ -115,6 +115,11 @@ def _weights(output: Any) -> np.ndarray:
     return np.ascontiguousarray(weights)
 
 
+def all_weights(module: Module, values: Sequence[Any]) -> list[np.ndarray]:
+    """What an expert gives for each value, asked in their order, as vectors of binary64 weights."""
+    return [_weights(invoke_scoped(module, value)) for value in values]
+
+
 class Rung(Held, decided=("temperature",)):
     """An expert read through temperatures fitted on held-out labeled inputs:
     one for its full output and one for each restricted decision it serves."""
@@ -127,6 +132,13 @@ class Rung(Held, decided=("temperature",)):
             self.held_out = held_out
         if temperatures:
             self.temperatures.update(temperatures)
+
+    @classmethod
+    def _keeping(cls, module: Module, kept: Any) -> Rung:
+        """A rung for ``module`` with temperatures and observations that Elisa made."""
+        rung = cls(module)
+        rung._kept = kept
+        return rung
 
     @property
     def temperatures(self) -> MutableMapping[DecisionKey, float]:

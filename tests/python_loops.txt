@@ -14,13 +14,13 @@
 4 19 src/nca/decoding/__init__.py
 5 28 src/nca/decoding/cursors.py
 14 144 src/nca/episodes.py
-16 56 src/nca/evidence/__init__.py
+13 44 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 8 40 src/nca/evidence/attestations.py
 56 203 src/nca/evidence/causes.py
 6 28 src/nca/evidence/experiments.py
 3 16 src/nca/evidence/explanations.py
-3 19 src/nca/evidence/grouped.py
+3 15 src/nca/evidence/grouped.py
 6 25 src/nca/evidence/redundancy.py
 5 19 src/nca/evidence/risk.py
 3 6 src/nca/evidence/verification.py
@@ -35,7 +35,7 @@
 3 9 src/nca/ladder/attestations.py
 3 8 src/nca/ladder/budgets.py
 10 46 src/nca/ladder/engine.py
-9 43 src/nca/ladder/rungs.py
+10 45 src/nca/ladder/rungs.py
 4 25 src/nca/learning/amending.py
 7 34 src/nca/learning/anchors.py
 13 38 src/nca/learning/apprentice.py

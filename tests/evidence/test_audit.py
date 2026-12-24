@@ -166,6 +166,53 @@ def test_grouped_calibration_holds_in_each_group_and_any_mixture() -> None:
     assert sparse.risk(sparse.invoke((0, 1, 5)), (0, 1, 5)) is None
 
 
+def test_groups_may_have_answers_of_different_lengths() -> None:
+    torch = pytest.importorskip("torch")
+    from nca.evidence.grouped import fit_groups
+    from nca.ladder import Rung
+
+    class Given:
+        manifest = Manifest("reader", "1", Contract(("weights.v1",), "label.v1"))
+
+        def invoke(self, value: tuple[float, ...]) -> tuple[float, ...]:
+            return value
+
+    expert: Any = Given()
+    values = [(0.7, 0.2, 0.1), (0.2, 0.8), (0.9, 0.1), (0.6, 0.3, 0.1)]
+    labels = [0, 1, 1, 1]
+    rungs = fit_groups(expert, len, values, labels)
+    assert list(rungs) == [3, 2]
+    for width, rung in rungs.items():
+        alone = Rung(expert)
+        cases = [(value, label) for value, label in zip(values, labels) if len(value) == width]
+        alone.calibrate([value for value, _ in cases], torch.tensor([label for _, label in cases]))
+        assert rung.temperature() == alone.temperature()
+    # As many weights as there have to be, and yet of two lengths within each group.
+    with pytest.raises(ValueError, match="belong together"):
+        fit_groups(expert, lambda value: value[0] > 0.65, [(0.7, 0.3), (0.6, 0.4), (0.8, 0.1, 0.1), (0.5, 0.3, 0.2)], labels)
+
+
+def test_an_expert_that_fails_on_a_later_value_leaves_no_rung_changed() -> None:
+    pytest.importorskip("torch")
+    from nca.evidence.grouped import fit_groups
+    from nca.ladder import Rung
+
+    class Failing(Overconfident):
+        def invoke(self, value: tuple[int, int]) -> tuple[float, ...]:
+            if value[1] == 99:
+                raise RuntimeError("no answer")
+            return super().invoke(value)
+
+    expert: Any = Failing()
+    values = [(0, 1), (1, 2), (2, 3), (0, 99)]
+    rung = Rung(expert, {None: 1.5})
+    with pytest.raises(RuntimeError, match="no answer"):
+        recalibrate(rung, values, [0, 1, 2, 0], "reader-ref", "auditor", 0.01)
+    assert dict(rung.temperatures) == {None: 1.5} and rung.held_out is None
+    with pytest.raises(RuntimeError, match="no answer"):
+        fit_groups(expert, lambda value: value[0], values, [0, 1, 2, 0])
+
+
 def test_cross_audits_refute_by_disagreement_without_labels() -> None:
     from nca.evidence import cross_audit
     from nca.runtime import Invocation

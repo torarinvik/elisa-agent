@@ -8,10 +8,12 @@ include "./decoding_parts/packed.elisa.inc"
 include "./decoding_parts/whole.elisa.inc"
 include "./decoding_parts/python_terms.elisa.inc"
 include "./ladder/reading.elisa.inc"
+include "./ladder/python_recalibration.elisa.inc"
 include "./ladder/python_climbs.elisa.inc"
 
 export pymodule decoding:
     class Rung = KeptRung
+    class RungGroups = KeptGroups
     class FormatCursor = KeptCursor
     class CertifiedBand = KeptBand
     class PriorEvidence = KeptSelection
@@ -102,6 +104,10 @@ export pymodule decoding:
     fn rung_temperatures
     fn rung_claim
     fn claimed_rung
+    fn recalibrated_rung = RungRecalibrations::recalibrated_rung
+    fn recalibration_audit = RungRecalibrations::recalibration_audit
+    fn fit_groups = RungRecalibrations::fit_groups
+    fn group_rung = RungRecalibrations::group_rung
     fn rung_read
     fn observed_logs
     fn rung_shares

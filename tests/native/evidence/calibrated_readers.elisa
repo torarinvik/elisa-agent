@@ -57,7 +57,9 @@ def opened(grouped: bool) -> Trial error[KernelError, RungError, EvidenceError] 
     weigher: ExpertNumber = try (Kernels::install_own(&kernel, Kernels::OwnExpert{identity: "example.weigher", version: "1", inputs: ["example.case"], output: "example.weights", effects: []}) can Global{Read,Write})
     _ = |kernel, readers|
         if grouped:
-            rungs: GroupedRungs = try GroupedCalibrations::fitted(labelled, held.groups[:], 3)
+            rungs: GroupedRungs =
+                apart: GroupedCases = GroupedCalibrations::of_one_width(labelled, held.groups[:], 3)
+                try GroupedCalibrations::fitted(&apart)
             _ = try (CalibratedReaders::install_grouped(&kernel, &readers, name, "example.case", rungs) can Global{Read,Write})
         else:
             rung: RungState = try Calibrations::fitted(labelled)

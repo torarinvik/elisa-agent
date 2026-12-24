@@ -165,7 +165,7 @@ def _ask(name: str, *arguments: Any) -> Any:
     kernel = _kernel("decoding")
     try:
         return getattr(kernel, name)(*arguments)
-    except kernel.RungError as error:
+    except (kernel.RungError, kernel.EvidenceError) as error:
         kind, text = _REFUSALS[error.variant]
         raise kind(text) from error
 
