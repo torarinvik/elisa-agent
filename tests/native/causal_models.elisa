@@ -1,0 +1,126 @@
+"""
+A program without Python that makes causal models, asks them and keeps one. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../src/nca/native/public/beliefs/causal_models.elisa"
+
+extern fabs(x: f64) -> f64
+
+def near(found: darray[f64], expected: darray[f64]) -> bool:
+    found.count == expected.count and not (any place in 0..<found.count where not (fabs(found[place] - expected[place]) < 0.000000000001))
+
+# The variable is what its parents and its noise add up to, modulo two.
+handler static Parity() for CausalMechanism:
+    def made(parents: view[i64], noise: i64) -> i64:
+        (sum + parent for parent in parents with sum: i64 = noise) % 2
+
+# It counts upwards in the last parent first, so that the order of the choices shows.
+handler static Places() for CausalMechanism:
+    def made(parents: view[i64], noise: i64) -> i64:
+        parents[0] * 6 + parents[1] * 2 + noise
+
+def coin(model: CausalModel) -> CausalModel error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    try CausalModels::with_variable(model, CausalVariable{values: 2, parents: [], noise: [0.5, 0.5]}, [0, 1])
+
+# What stands behind 1 and 2 drives both: 1 follows it four times in five, and 2 always. 1 does nothing to 2.
+def confounded() -> CausalModel error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    follower: CausalVariable = CausalVariable{values: 2, parents: [0], noise: [0.8, 0.2]}
+    try CausalModels::with_variable(try CausalModels::with_variable(try coin(CausalModels::empty()), follower, [0, 1, 1, 0]), CausalVariable{values: 2, parents: [0, 1], noise: [1.0]}, [0, 0, 1, 1])
+
+# Two fair coins, and a third variable that is their parity, or the first of them.
+def coins(parity: bool) -> CausalModel error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    can CausalMechanism with Parity():
+        return try CausalModels::with_mechanism(try coin(try coin(CausalModels::empty())), CausalVariable{values: 2, parents: ([0, 1] if parity else [0]), noise: [1.0]})
+
+def value(variable: i64, value: i64) -> VariableValue:
+    VariableValue{variable: variable, value: value}
+
+def watching_is_not_doing() -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    model: CausalModel = try confounded()
+    # Having made 1 and then seen 2, one knows what stands behind.
+    near(try CausalModels::watched(&model, 2, [value(1, 1)]), [0.2, 0.8]) and near(try CausalModels::done(&model, 2, [value(1, 1)]), [0.5, 0.5]) and near(try CausalModels::done(&model, 0, [value(1, 1)], [value(2, 1)]), [0.0, 1.0]) and (try CausalModels::cases(&model)) == 4
+
+# Proposition 91.4: both models lead to the same by doing, and differ in what would have been. Proposition 91.3: what was,
+# unchanged, is what was.
+def would_have_differed(parity: bool, changed: darray[f64]) -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    model: CausalModel = try coins(parity)
+    near(try CausalModels::done(&model, 2, [value(1, 0)]), [0.5, 0.5]) and near(try CausalModels::would_have_been(&model, 2, [value(1, 1), value(2, 1)], [value(1, 0)]), changed) and near(try CausalModels::would_have_been(&model, 2, [value(1, 1), value(2, 1)], [value(1, 1)]), [0.0, 1.0])
+
+# Parents of two and of three values: the last parent's change faster, and the noise fastest.
+def asks_in_order() -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    three: CausalModel = try CausalModels::with_variable(try coin(CausalModels::empty()), CausalVariable{values: 3, parents: [], noise: [0.2, 0.3, 0.5]}, [0, 1, 2])
+    can CausalMechanism with Places():
+        model: CausalModel = try CausalModels::with_mechanism(three, CausalVariable{values: 12, parents: [0, 1], noise: [0.5, 0.5]})
+        return not (any place, made in model.made[5:].enumerate() where made != place.i64()) and model.made.count == 17
+
+# An opened model answers and grows like the one that was saved.
+def goes_on() -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    grown: CausalModel =
+        opened: CausalModel = try CausalModelImages::opened((try confounded_image())[:])
+        try CausalModels::with_variable(opened, CausalVariable{values: 2, parents: [2], noise: [1.0]}, [1, 0])
+    near(try CausalModels::watched(&grown, 3, [value(1, 1)]), [0.8, 0.2])
+
+def confounded_image() -> darray[u8] error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    model: CausalModel = try confounded()
+    CausalModelImages::saved(&model)
+
+def keeps_nothing() -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    opened: CausalModel =
+        nothing: CausalModel = CausalModels::empty()
+        try CausalModelImages::opened(CausalModelImages::saved(&nothing)[:])
+    opened.domains.count == 0
+
+def kept() -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    (try goes_on()) and (try keeps_nothing()) and damage_shows(try confounded_image())
+
+def damage_shows(image: darray[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    for place in 0..<image.count |right: bool = true| -> right:
+        changed: mutable darray[u8] = image.clone()
+        changed[place] <- changed[place] ^ 1
+        right <- right and is_damaged(changed[:]) and is_damaged(image[0:place])
+
+def is_damaged(image: view[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch CausalModelImages::opened(image):
+        _: false
+        error reason: reason == CausalError.Damaged
+
+# Whether a variable of two values with these parents is refused beside two coins for this reason.
+def refuses(parents: darray[i64], noise: darray[f64], made: darray[i64], expected: CausalError) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch refused(parents, noise, made):
+        _: false
+        error reason: reason == expected
+
+def refused(parents: darray[i64], noise: darray[f64], made: darray[i64]) -> CausalModel error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    try CausalModels::with_variable(try coin(CausalModels::empty()), CausalVariable{values: 2, parents: parents, noise: noise}, made)
+
+def refuses_models() -> bool can[Memory.Allocate, Abort.Panic]:
+    refuses([1], [1.0], [0, 1], CausalError.InvalidGraph) and refuses([0, 0], [1.0], [0, 1, 0, 1], CausalError.InvalidGraph) and refuses([0], [1.0], [0, 2], CausalError.InvalidGraph) and refuses([0], [1.0], [0], CausalError.InvalidGraph) and refuses([], [0.5, 0.4], [0, 1], CausalError.InvalidCost) and refuses([], [1.0, 0.0], [0, 1], CausalError.InvalidCost)
+
+def refuses_question(variable: i64, seen: darray[VariableValue], most_cases: i64, expected: CausalError) -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    model: CausalModel = try confounded()
+    catch CausalModels::watched(&model, variable, seen, most_cases):
+        _: false
+        error reason: reason == expected
+
+def refuses_questions() -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    (try refuses_question(3, [], 9, CausalError.InvalidGraph)) and (try refuses_question(0, [value(2, 1), value(2, 1)], 9, CausalError.InvalidGraph)) and (try refuses_question(0, [value(0, 2)], 9, CausalError.InvalidGraph)) and (try refuses_question(0, [], 3, CausalError.ResourceLimit)) and (try refuses_question(1, [value(2, 1), value(0, 0)], 9, CausalError.Unavailable))
+
+def checked() -> i32 error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    if not (try watching_is_not_doing()):
+        1
+    elif not (try would_have_differed(true, [1.0, 0.0])) or not (try would_have_differed(false, [0.0, 1.0])):
+        2
+    elif not (try asks_in_order()):
+        3
+    elif not (try kept()):
+        4
+    elif not refuses_models():
+        5
+    else:
+        0 if (try refuses_questions()) else 6
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch checked():
+        status: status
+        error _: 9
