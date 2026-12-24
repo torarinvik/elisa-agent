@@ -72,24 +72,12 @@ def promote(modules: Sequence[Module], store: Store, bench: Ref, issuers: Issuer
     challenger the evidence supports, and the promotions made. Experts
     without an identity or without a trusted evaluation on ``bench`` are
     neither tested nor tested against."""
-    library, numbers = list(modules), {}
-    contracts = array("q", (numbers.setdefault(module.manifest.contract, len(numbers)) for module in library))
-    evaluated = [_outcomes(module, store, bench, issuers) for module in library]
-    starts, lengths, flags = array("q"), array("q"), bytearray()
-    for found in evaluated:
-        starts.append(-1 if found is None else len(flags))
-        lengths.append(0 if found is None else len(found))
-        flags += b"" if found is None else outcome_flags(found)
-    kernel = native.required("judging")
-    try:
-        exchanged = kernel.exchange_experts(contracts, starts, lengths, flags, alpha)
-    except kernel.EvidenceError as error:
-        raise ValueError(f"evaluations on {bench} have different lengths" if error.variant == "Shape" else
-                         "requires 1e-280 <= alpha < 1") from error
-    made, chances = exchanged["made"], exchanged["chances"]
-    promotions = [Promotion(library[made[at]], library[made[at + 1]], made[at + 2], made[at + 3], *chances[at // 2:at // 2 + 2])
-                  for at in range(0, len(made), 4)]
-    return [library[place] for place in exchanged["order"]], promotions
+    library: list[Module] = []
+    promotions: list[Promotion] = []
+    caller = (lambda module: _outcomes(module, store, bench, issuers), Promotion,
+              (ValueError, f"evaluations on {bench} have different lengths"), (ValueError, "requires 1e-280 <= alpha < 1"))
+    native.required("judging").promote(caller, list(modules), alpha, library, promotions)
+    return library, promotions
 
 
 def _outcomes(module: Module, store: Store, bench: Ref,
