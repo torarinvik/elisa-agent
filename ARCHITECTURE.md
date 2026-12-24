@@ -605,8 +605,11 @@ by their digests. `tests/native/evidence/plan_routes.elisa` compares both handle
 `RouteCatalog` and `Router` in Python are handles on the same table
 ([`retention/certifying/python_routes.elisa.inc`](src/nca/native/retention/certifying/python_routes.elisa.inc)). Python has the plans,
 experts and codecs, and tries a plan on a record when Elisa asks. A catalog is a snapshot: a change is made on a copy of the table,
-and all snapshots share the retained evaluations. An expert's exception counts as wrong, except for `BudgetExceeded`, `MemoryError`,
-`OSError` (which `EffectDenied` is) and `ImportError`: these stop the change.
+and all snapshots share the retained evaluations. What a change gives of each route is in the order of the catalog's routes. An
+expert's exception counts as wrong, except for `BudgetExceeded`, `MemoryError`, `OSError` (which `EffectDenied` is) and
+`ImportError`: these stop the change. An Elisa program tells an expert that used up its own allowance (`KernelError.Limited`, wrong)
+from a run that used up its own (`Calls`, `Funds`, which stop the change); in Python both are `BudgetExceeded` and stop it. Where
+memory runs out in Elisa, the process ends, and nothing is judged.
 
 **Answering selectively from Elisa.** `Refining` in
 [`ladder/refining.elisa.inc`](src/nca/native/ladder/refining.elisa.inc) reads items by ladders of calibrated experts until
@@ -808,7 +811,9 @@ calls (`ResidentLibraries`, `src/nca/native/libraries/resident.elisa.inc`).
 A library opens the first time a call needs it and is found again by its
 path. A call may use any number of libraries; when it ends, the least
 recently used close until at most the limit stay open, so no library closes
-while a call still holds it. A failure to close is reported as a release
+while a call still holds it. A library whose file was cut short is not
+opened (`LibraryImages`): the loader of Linux would take it, and the process
+would end at the first access behind the end of the file. A failure to close is reported as a release
 failure of the call that ended. The limit is 64 until `keep_libraries(limit)`
 of Elisa or Python, or `elisa_agent_experts_keep` of C, changes it, closes those
 past it at once and tells how many are open; with nought, each library closes

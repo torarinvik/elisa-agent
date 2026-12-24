@@ -18,8 +18,8 @@ module PlanFailures:
 
         # Whether the plan itself is at fault, so that it counts as wrong in the case. Anything else, such as an allowance of the
         # run that ran out, a library that can't be opened or an effect that isn't granted, says nothing about the plan, and
-        # whoever judges stops for it. What an expert lacks while it answers, such as memory or a file, can't be told from a
-        # failure yet.
+        # whoever judges stops for it. A file or a library that an expert lacks while it answers can't be told from a failure
+        # yet. Where memory runs out, the process ends.
         def is_own(reason: KernelError) -> bool:
             match reason:
                 KernelError.Abstained(_): true
