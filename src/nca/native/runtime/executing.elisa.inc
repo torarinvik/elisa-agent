@@ -33,6 +33,8 @@ struct PlanExpert:
     # The node that ends the plan which runs in its place, or -1, and what that run may spend at most, if that is limited.
     inside: i64
     allowed: mutable Allowance?
+    # The place of the slot whose filling it runs, of the expert that is a plan and has this one in it, or -1.
+    slot: mutable i64
 
 struct RunMessage:
     kind: i64
@@ -47,12 +49,21 @@ struct ChainLink:
     expert: i64
     before: i64
 
-# What a part of a plan runs with: its inputs among the bound messages, the experts it runs for, what is read of its
-# output and what a decision rests on, and whether the host checks each expert before its arguments are found.
+# The plans that fill the slots of an expert which is a plan: where they stand among the links, how many they are, and the
+# number of the fillings around them, on which they may call themselves, or -1.
+struct RunFillings:
+    first: i64
+    count: i64
+    around: i64
+
+# What a part of a plan runs with: its inputs among the bound messages, the experts it runs for, the number of the fillings
+# that it may call or -1, what is read of its output and what a decision rests on, and whether the host checks each expert
+# before its arguments are found.
 struct RunScope:
     first: i64
     count: i64
     chain: i64
+    fillings: i64
     demand: i64
     decision: i64
     checked: bool
@@ -122,6 +133,7 @@ struct PlanRun:
     messages: mutable darray[RunMessage]
     bound: mutable darray[i64]
     chains: mutable darray[ChainLink]
+    fillings: mutable darray[RunFillings]
     tasks: mutable darray[RunTask]
     values: mutable darray[i64]
     spending: mutable RunSpending
@@ -198,7 +210,7 @@ module PlanRuns:
             raise RunError.Unbound
 
         def reading(scope: RunScope, demand: i64, decision: i64) -> RunScope:
-            RunScope{first: scope.first, count: scope.count, chain: scope.chain, demand: demand, decision: decision, checked: scope.checked}
+            RunScope{first: scope.first, count: scope.count, chain: scope.chain, fillings: scope.fillings, demand: demand, decision: decision, checked: scope.checked}
 
         def visit(run: mutable PlanRun&, task: RunTask) -> bool error[RunError] can[Memory.Allocate, Abort.Panic]:
             node: PlanNode = run.nodes[task.node]
@@ -280,13 +292,27 @@ module PlanRuns:
         def ready(run: mutable PlanRun&, task: RunTask) -> bool error[RunError] can[Memory.Allocate, Abort.Panic]:
             node: PlanNode = run.nodes[task.node]
             run.values.resize(task.base + node.arguments.usize())
-            return opened_up(run, task, run.experts[node.detail].inside) if run.experts[node.detail].inside >= 0
+            return opened_up(run, task, run.experts[node.detail].inside, fillings_of(run, node, task.scope)) if run.experts[node.detail].inside >= 0
+            return try filled(run, task, run.experts[node.detail].slot) if run.experts[node.detail].slot >= 0
             return try invoked(run, task) if not run.cached or node.slots > 0
             moved(run, TaskStep.Looking, 0)
             tell(run, Look, [node.detail, task.node, task.scope.decision][:]) and appended(run, task.base, node.arguments.usize())
 
-        # An expert that is a plan runs in the place of its application, on the arguments.
-        def opened_up(run: mutable PlanRun&, task: RunTask, inside: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+        # What fills the slots of an expert that is applied.
+        def fillings_of(run: mutable PlanRun&, node: PlanNode, scope: RunScope) -> i64 can[Memory.Allocate, Abort.Panic]:
+            return -1 if node.slots == 0
+            run.fillings.push(RunFillings{first: node.first + node.arguments, count: node.slots, around: scope.fillings})
+            run.fillings.count.i64() - 1
+
+        # Calls a slot of the plan around: its filling runs in the place of the application, on the arguments, with what the
+        # filling may call where it stands.
+        def filled(run: mutable PlanRun&, task: RunTask, slot: i64) -> bool error[RunError] can[Memory.Allocate, Abort.Panic]:
+            raise RunError.Unbound if task.scope.fillings < 0 or slot >= run.fillings[task.scope.fillings].count
+            around: RunFillings = run.fillings[task.scope.fillings]
+            opened_up(run, task, run.links[around.first + slot], around.around)
+
+        # A plan runs in the place of an application, on the arguments, and may call these fillings.
+        def opened_up(run: mutable PlanRun&, task: RunTask, inside: i64, fillings: i64) -> bool can[Memory.Allocate, Abort.Panic]:
             first: i64 = run.bound.count.i64()
             for place in task.base..<run.values.count |run|:
                 run.bound.push(run.values[place])
@@ -296,7 +322,7 @@ module PlanRuns:
                 moved(run, TaskStep.Limited, 0)
             else:
                 _ = run.tasks.pop()
-            begun(run, TaskStep.Visit, inside, RunScope{first: first, count: run.bound.count.i64() - first, chain: task.scope.chain, demand: task.scope.demand, decision: task.scope.decision, checked: task.scope.checked}, 0)
+            begun(run, TaskStep.Visit, inside, RunScope{first: first, count: run.bound.count.i64() - first, chain: task.scope.chain, fillings: fillings, demand: task.scope.demand, decision: task.scope.decision, checked: task.scope.checked}, 0)
 
         def calls_of(allowed: Allowance) -> i64:
             get allowed.calls else 9223372036854775807
@@ -368,7 +394,7 @@ module PlanRuns:
         # What a map's body runs with: the one element.
         def alone(run: mutable PlanRun&, outer: RunScope, given: i64, demand: i64, decision: i64) -> RunScope can[Memory.Allocate, Abort.Panic]:
             run.bound.push(given)
-            RunScope{first: run.bound.count.i64() - 1, count: 1, chain: outer.chain, demand: demand, decision: decision, checked: outer.checked}
+            RunScope{first: run.bound.count.i64() - 1, count: 1, chain: outer.chain, fillings: outer.fillings, demand: demand, decision: decision, checked: outer.checked}
 
         # The map ends: its source and the results of all elements, in their order, make the last message.
         def collected(run: mutable PlanRun&, task: RunTask) -> bool can[Memory.Allocate, Abort.Panic]:
@@ -448,7 +474,7 @@ module PlanRuns:
                 run.links.push(child + node)
             for place, cost in columns.costs.enumerate() |run|:
                 inside: i64 = columns.experts[ExpertColumns * place + 1]
-                run.experts.push(PlanExpert{cost: cost, reads: columns.experts[ExpertColumns * place] % 2 != 0, weighs: columns.experts[ExpertColumns * place] / 2 % 2 != 0, inside: inside + node if inside >= 0 else -1, allowed: null})
+                run.experts.push(PlanExpert{cost: cost, reads: columns.experts[ExpertColumns * place] % 2 != 0, weighs: columns.experts[ExpertColumns * place] / 2 % 2 != 0, inside: inside + node if inside >= 0 else -1, allowed: null, slot: -1})
             node
 
         def add_nodes(run: mutable PlanRun&, columns: view[i64], link: i64, expert: i64) -> void can[Memory.Allocate, Abort.Panic]:
@@ -457,11 +483,11 @@ module PlanRuns:
                 run.nodes.push(PlanNode{kind: kind_of(row[0]), output: row[1], detail: row[2] + expert if row[0] == 2 else row[2], first: row[3] + link, arguments: row[4], slots: row[5]})
 
         # Bind messages of these types, which the host has got, as a part's inputs.
-        def with_inputs(run: mutable PlanRun&, kinds: view[i64], chain: i64, demand: i64, checked: bool) -> RunScope can[Memory.Allocate, Abort.Panic]:
+        def with_inputs(run: mutable PlanRun&, kinds: view[i64], chain: i64, fillings: i64, demand: i64, checked: bool) -> RunScope can[Memory.Allocate, Abort.Panic]:
             first: i64 = run.bound.count.i64()
             for kind in kinds |run|:
                 run.bound.push(arrived(run, kind))
-            RunScope{first: first, count: kinds.len.i64(), chain: chain, demand: demand, decision: Everything, checked: checked}
+            RunScope{first: first, count: kinds.len.i64(), chain: chain, fillings: fillings, demand: demand, decision: Everything, checked: checked}
 
     public:
         # What the host is told to do. Those of the first group answer nothing.
@@ -481,13 +507,13 @@ module PlanRuns:
 
         def empty(allowed: Allowance, cached: bool) -> PlanRun error[RunError] can[Memory.Allocate]:
             raise RunError.Shape if not Spending::sound(allowed)
-            PlanRun{nodes: [], links: [], experts: [], messages: [], bound: [], chains: [], tasks: [], values: [], spending: RunSpending{calls: calls_of(allowed), funds: funds_of(allowed), paid: 0.0}, limits: [], cached: cached, told: []}
+            PlanRun{nodes: [], links: [], experts: [], messages: [], bound: [], chains: [], fillings: [], tasks: [], values: [], spending: RunSpending{calls: calls_of(allowed), funds: funds_of(allowed), paid: 0.0}, limits: [], cached: cached, told: []}
 
         # Begin the run of a plan that ends at ROOT on inputs of these types, the first messages the host has.
         def opened(run: mutable PlanRun&, columns: PlanColumns, root: i64, kinds: view[i64], checked: bool) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
             raise RunError.Shape if run.nodes.count > 0 or not fits(columns, root, columns.links.len.i64(), (columns.nodes.len / NodeColumns).i64())
             _ = installed(run, columns)
-            inputs: RunScope = with_inputs(run, kinds, -1, Everything, checked)
+            inputs: RunScope = with_inputs(run, kinds, -1, -1, Everything, checked)
             _ = begun(run, TaskStep.Ending, -1, inputs, 0)
             _ = begun(run, TaskStep.Visit, root, inputs, 0)
 
@@ -495,6 +521,11 @@ module PlanRuns:
         def limited(run: mutable PlanRun&, expert: i64, allowed: Allowance) -> void error[RunError] can[Abort.Panic]:
             raise RunError.Shape if expert < 0 or expert >= run.experts.count.i64() or run.experts[expert].inside < 0 or not Spending::sound(allowed)
             run.experts[expert].allowed <- allowed
+
+        # Has an expert run what fills a slot of the plan around it.
+        def calling(run: mutable PlanRun&, expert: i64, slot: i64) -> void error[RunError] can[Abort.Panic]:
+            raise RunError.Shape if expert < 0 or expert >= run.experts.count.i64() or run.experts[expert].inside >= 0 or slot < 0
+            run.experts[expert].slot <- slot
 
         # The expert within whose plan the run is, the outermost if there are several, or null.
         def outermost(run: PlanRun&) -> i64? can[Abort.Panic]:
@@ -511,14 +542,14 @@ module PlanRuns:
             raise RunError.Shape if run.tasks.count == 0 or top(run).step != TaskStep.Waiting or not fits(columns, root, columns.links.len.i64(), (columns.nodes.len / NodeColumns).i64())
             node: i64 = installed(run, columns) + root
             moved(run, TaskStep.Answered, top(run).place)
-            inputs: RunScope = with_inputs(run, kinds, run.chains.count.i64() - 1, Everything, checked)
+            inputs: RunScope = with_inputs(run, kinds, run.chains.count.i64() - 1, top(run).scope.fillings, Everything, checked)
             _ = begun(run, TaskStep.Visit, node, inputs, 0)
 
         # The same with a plan that the run has already, which ends at NODE.
         def supplied_at(run: mutable PlanRun&, node: i64, kinds: view[i64]) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
             raise RunError.Shape if run.tasks.count == 0 or top(run).step != TaskStep.Waiting or node < 0 or node >= run.nodes.count.i64()
             moved(run, TaskStep.Answered, top(run).place)
-            inputs: RunScope = with_inputs(run, kinds, run.chains.count.i64() - 1, Everything, false)
+            inputs: RunScope = with_inputs(run, kinds, run.chains.count.i64() - 1, top(run).scope.fillings, Everything, false)
             _ = begun(run, TaskStep.Visit, node, inputs, 0)
 
         # Nobody answers the question that an expert asked last in its course. The host is told to let it go on, with -1 for
@@ -539,7 +570,7 @@ module PlanRuns:
         # An expert calls a slot while it is invoked: run the plan at NODE on inputs of these types, for the same experts.
         def entered(run: mutable PlanRun&, node: i64, kinds: view[i64], chain: i64, demand: i64, checked: bool) -> void error[RunError] can[Memory.Allocate, Abort.Panic]:
             raise RunError.Shape if node < 0 or node >= run.nodes.count.i64() or chain < -1 or chain >= run.chains.count.i64() or demand < 0
-            inputs: RunScope = with_inputs(run, kinds, chain, demand, checked)
+            inputs: RunScope = with_inputs(run, kinds, chain, top(run).scope.fillings if run.tasks.count > 0 else -1, demand, checked)
             _ = begun(run, TaskStep.Ending, -1, inputs, 0)
             _ = begun(run, TaskStep.Visit, node, inputs, 0)
 

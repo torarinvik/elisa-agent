@@ -29,7 +29,7 @@ extend KernelLibrary:
 
         def step_fits(state: KernelState&, given: view[sview], steps: view[Kernels::PlanStep], place: usize) -> void error[StepError] can[Memory.Allocate, Abort.Panic]:
             step: Kernels::PlanStep = steps[place]
-            raise StepError.Unfit(place) if any input in step.inputs where input < 0 or input >= place.i64()
+            raise StepError.Unfit(place) if step.slots.count > 0 or (any input in step.inputs where input < 0 or input >= place.i64())
             match step.kind:
                 Kernels::StepKind.Required(number):
                     raise StepError.Unfit(place) if step.inputs.len > 0 or number < 0 or number >= given.len.i64()

@@ -2,6 +2,7 @@
 How often the plan of a `Kernel` answers wrongly at most, from how often its experts fail (THEORY §31).
 
 A plan is charged the rate of failures of each expert once for every time it asks it, and in a sequence once for each element.
+What fills a slot of an expert is charged once for every time that the expert calls it at most, by its description.
 Where every rate bounds how often its expert fails on the inputs that it gets in this plan, the charge bounds how often the
 answer is wrong; from 1 on it says nothing.
 
@@ -46,7 +47,7 @@ module PlanRisks:
         struct ChargeTable:
             experts: mutable darray[ExpertNumber]
             sources: mutable darray[i64]
-            # For each step first the body that it runs on every element, up to its split, and then its inputs, up to its end.
+            # For each step first the body that it runs on every element or what fills its slots, up to its split, and then its inputs, up to its end.
             splits: mutable darray[i64]
             ends: mutable darray[i64]
             inputs: mutable darray[i64]
@@ -67,7 +68,7 @@ module PlanRisks:
             for step in try Kernels::steps(kernel, plan) |table: ChargeTable = nothing_charged()| -> table:
                 table <-
                     match step.kind:
-                        Kernels::StepKind.Expert(expert): asked(table, step.inputs, expert)
+                        Kernels::StepKind.Expert(expert): asked(with_fillings(table, step.slots[:], Kernels::manifest(kernel, expert).costs.calls[:]), step.inputs, expert)
                         Kernels::StepKind.Map: ended(with_input(table, step.inputs[1], 0.0, 1.0), step.inputs[0:1], -1)
                         _: ended(table, step.inputs, -1)
 
@@ -77,13 +78,18 @@ module PlanRisks:
             table.per_element.push(per_element)
             table
 
+        # The parts that fill the slots of an expert, each as often as it is called at most.
+        def with_fillings(table: mutable ChargeTable, slots: view[i64], calls: view[ManifestCalls]) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
+            for place, filling in slots.enumerate() |table| -> table:
+                table <- with_input(table, filling, calls[place].fixed, calls[place].per_element)
+
         # A step that asks an expert, which gets a column when it is met first.
         def asked(table: mutable ChargeTable, inputs: view[i64], expert: ExpertNumber) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
             column: usize = column_of(table.experts[:], expert)
             table.experts.push(expert) if column == table.experts.count
             ended(table, inputs, -3 - column.i64())
 
-        # Ends a step. The body that it runs on every element, if it has one, is among its inputs already. `source` is what
+        # Ends a step. What it runs itself, a body on every element or the fillings of slots, is among its inputs already. `source` is what
         # `RouteRisk` has for it: -1 where it is charged nothing itself, and -3 less an expert's column.
         def ended(table: mutable ChargeTable, inputs: view[i64], source: i64) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
             table.splits.push(table.inputs.count.i64())

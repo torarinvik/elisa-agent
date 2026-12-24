@@ -80,6 +80,11 @@ extend Kernels:
             try known(kernel, scope)
             try (KernelLibrary::refinement_installed(&kernel.held, scope.number, refinement) can Global{Read,Write})
 
+        # Adds an expert that stands for a slot, for plans that `install_plan` makes an expert with this slot of.
+        def install_required(kernel: mutable Kernel&, required: Required, scope: ScopeNumber = shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            try known(kernel, scope)
+            try (KernelLibrary::slot_installed(&kernel.held, scope.number, required) can Global{Read,Write})
+
         # Adds an expert that is a plan of the kernel, found in any scope. What the plan asks need not stand in the scope that
         # the expert is added to. Where something in it abstains or fails, this expert is named as the one that did.
         def install_plan(kernel: mutable Kernel&, plan: PlanNumber, expert: PlanExpert, scope: ScopeNumber = shared()) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:

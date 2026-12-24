@@ -283,6 +283,11 @@ def test_experts_that_are_plans_of_the_kernel(tmp_path: Path) -> None:
     run_program("exported", tmp_path)
 
 
+@pytest.mark.parametrize("level", ["-O0", "-O2"])
+def test_experts_that_leave_a_part_to_their_users(tmp_path: Path, level: str) -> None:
+    run_program("required", tmp_path, level)
+
+
 def test_a_plan_over_many_cases(tmp_path: Path) -> None:
     run_program("cases", tmp_path)
 

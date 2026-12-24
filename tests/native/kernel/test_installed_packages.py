@@ -15,7 +15,7 @@ from nca import agents, native
 from nca.abi import Contract, Message, Module, Request
 from nca.kernel import Kernel
 from nca.objects import Attestation, Composite, Constructor, Primitive, Store
-from nca.packages import Upcast, install_scopes
+from nca.packages import Export, Requirement, Upcast, install_scopes
 from nca.runtime import execute
 from nca.workspace import Workspace
 
@@ -85,21 +85,11 @@ def reference_answer(program: Program, store: Store, root: str, given: str, outp
             return [Upcast(one, place) for place in range(len(one.refines))]
         assert isinstance(one, Composite)
         inner = list({id(expert): expert for member in one.members for expert in of(member)}.values())
-        return inner if one.exports is None else [answering(inner, contract, f"{one.name}#{place}") for place, contract in enumerate(one.exports)]
+        return inner if one.exports is None else [Export(one, place, inner) for place in range(len(one.exports))]
 
-    def answering(inner: list[Module], contract: Contract, name: str) -> Module:
-        whole = Expert(int(hashlib.sha256(name.encode()).hexdigest()[:8], 16), contract, 0.0, 65521)
-        whole.invoke = lambda value: run(inner, contract.inputs[0], contract.output, value)  # type: ignore[method-assign]
-        return whole
-
-    def run(experts: list[Module], name: str, wanted: str, value: bytes) -> bytes:
-        plan = Kernel(experts).plan(Request(wanted, [(name, value)]))
-        assert plan is not None
-        return bytes(execute(plan, [Message(name, value, "given")], Workspace(), 1000).payload)
-
-    if Kernel(of(root)).plan(Request(output, [(given, GIVEN)])) is None:
-        return UNANSWERED
-    return run(of(root), given, output, GIVEN)
+    kernel = Kernel(of(root))
+    plan = kernel.plan(Request(output, [(given, GIVEN)]))
+    return UNANSWERED if plan is None else bytes(execute(plan, [Message(given, GIVEN, "given")], Workspace(), 1000, kernel).payload)
 
 
 def drawn(program: Program, seed: int) -> tuple[Store, list[str]]:
@@ -109,15 +99,17 @@ def drawn(program: Program, seed: int) -> tuple[Store, list[str]]:
     for place in range(source.randint(3, 8)):
         members = tuple(source.sample(made, source.randint(1, 4)))
         [inside] = install_scopes(store, [store.put(Composite("inside", str(place), members))])
+        requires = tuple(((given,), output) for given, output in [source.sample("abcd", 2) for _ in range(source.choice([0, 0, 1, 2]))])
+        inside = [*inside, *(Requirement("inside", str(place), number, slot) for number, slot in enumerate(requires))]
         reached = [contract for contract in (Contract((given,), output) for given in "abcd" for output in "abcd" if given != output)
                    if Kernel(inside).plan(Request(contract.output, [(contract.inputs[0], GIVEN)])) is not None]
         exports = tuple(source.sample(reached, source.randint(1, min(3, len(reached))))) if source.random() < 0.6 else None
-        made.append(store.put(Composite(f"composite {place}", "1", members, exports=exports)))
+        made.append(store.put(Composite(f"composite {place}", "1", members, requires=requires if exports is not None else (), exports=exports)))
     return store, made
 
 
 def test_random_packages_are_installed_as_python_does(program: Program, tmp_path: Path) -> None:
-    exports = answers = 0
+    exports = answers = filled = 0
     for seed in range(40):
         source = random.Random(seed)
         store, made = drawn(program, seed)
@@ -126,12 +118,27 @@ def test_random_packages_are_installed_as_python_does(program: Program, tmp_path
         offered = [module for scope in install_scopes(store, roots) for module in scope]
         assert program.installed(folder, *roots) == names(offered)
         exports += any("#" in name for name in names(offered))
+        filled += any(module.manifest.contract.slots for module in offered)
         for _ in range(4):
             given, output = source.sample("abcd", 2)
             expected = reference_answer(program, store, made[-1], given, output)
             assert program.answer(folder, given, output, made[-1]) == expected, (seed, given, output)
             answers += isinstance(expected, bytes)
-    assert exports > 10 and answers > 20
+    assert exports > 10 and answers > 20 and filled > 5
+
+
+def test_what_a_composite_requires_is_filled_where_it_is_used(program: Program, tmp_path: Path) -> None:
+    store = Store()
+    first, second, third = (program.put(store, place) for place in range(3))
+    needs = ((("b",), "c"),)
+    inner = store.put(Composite("inner", "1", (first,), requires=needs, exports=(Contract(("a",), "c"),)))
+    # Its own requirement fills the one of its member.
+    outer = store.put(Composite("outer", "1", (inner, third), requires=needs, exports=(Contract(("a",), "d"),)))
+    used = store.put(Composite("used", "1", (outer, second)))
+    folder = saved(program, tmp_path, store)
+    assert program.installed(folder, used) == ["outer#0@1", "example.e41@1"]
+    assert program.answer(folder, "a", "d", used) == reference_answer(program, store, used, "a", "d") != UNANSWERED
+    assert program.answer(folder, "a", "d", outer) == reference_answer(program, store, outer, "a", "d") == UNANSWERED
 
 
 def test_members_of_an_export_stay_private(program: Program, tmp_path: Path) -> None:
@@ -167,7 +174,7 @@ def test_refusals(program: Program, tmp_path: Path) -> None:
     again = store.put(Primitive(program.experts[0].manifest, "m:y", weights=weights))
     claim = store.put(Attestation(expert, "example.audit", {}))
     lost = store.put(Composite("lost", "1", (expert,), exports=(Contract(("b",), "a"),)))
-    slotted = store.put(Composite("slotted", "1", (expert,), requires=((("b",), "a"),), exports=(Contract(("a",), "b"),)))
+    slotted = store.put(Composite("slotted", "1", (expert,), exports=(Contract(("a",), "b", ((("b",), "a"),)),)))
     folder = saved(program, tmp_path, store)
     for references, status in (((claim,), CLAIM), ((slotted,), SLOTS), ((lost,), UNREACHABLE), ((bare,), LIBRARY),
                                ((other,), LIBRARY), ((expert, again), REFUSED)):

@@ -8,7 +8,8 @@ include "./expert_host.elisa"
 error KernelError:
     # A library or its description was refused.
     Manifest(reason: ManifestError)
-    # The expert calls slots, or, in a run for a host of its own values, asks questions, which the kernel cannot serve yet.
+    # The expert calls slots from its library, or, in a run for a host of its own values, asks questions, which the kernel
+    # cannot serve yet. Or the plan of an expert calls a slot in a map within a map, whose number of calls no description has.
     Unsupported
     # A type is not in canonical form, or has a variable: its place among the inputs, or their count for the output.
     Type(place: usize)
@@ -115,9 +116,24 @@ module Kernels:
             inputs: darray[sview]
             output: sview
 
+        # Something that an expert has others do for it, from the inputs to the output. A plan that asks the expert has a part
+        # for each of its slots, which is run whenever the expert calls the slot.
+        struct Slot:
+            inputs: darray[sview]
+            output: sview
+
+        # An expert that stands for the slot at a place, in the scope where the plan of a `PlanExpert` is found. Asking it runs
+        # what fills the slot. It costs nothing itself.
+        struct Required:
+            identity: sview
+            version: sview
+            place: i64
+            slot: Slot
+
         # What an expert is that runs a plan, from the inputs of its goal to the output. Each time it is asked, the plan spends
-        # at most `allowed`, and no more than the run around it has left. Its cost is the plan's where every sequence has
-        # `length` elements, and its effects are those of all experts in the plan.
+        # at most `allowed`, what fills its slots included, and no more than the run around it has left. Its cost is the plan's
+        # where every sequence has `length` elements, and its effects are those of all experts in the plan. A plan with experts
+        # that stand for slots runs only as such an expert.
         struct PlanExpert:
             identity: sview
             version: sview
@@ -125,6 +141,7 @@ module Kernels:
             output: sview
             allowed: Allowance
             length: f64 = 1.0
+            slots: darray[Slot] = []
 
         # That a value of one type is also one of another.
         struct Refinement:
@@ -148,6 +165,8 @@ module Kernels:
             inputs: view[i64]
             # The type of what it gives.
             output: sview
+            # The last step of the part that fills each slot of its expert.
+            slots: darray[i64] = []
 
         # What an expert would take and give that a kernel lacks.
         struct Contract:

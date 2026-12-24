@@ -1,0 +1,174 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/kernel.elisa"
+include "../../../src/nca/native/public/evidence/plan_risks.elisa"
+
+"""
+A program whose Kernel has plans that leave a part of the work to whoever uses them. `through` adds one to a byte and has the
+rest done by what fills its slot, and `each` does so for every element of a sequence. `around` leaves the work of `through` to a
+slot of its own. In the shared scope the slots are filled with `halved`, which gives nothing where a byte is odd, or with
+`doubled`.
+"""
+
+struct Numbers:
+    added: ExpertNumber
+    halved: ExpertNumber
+    doubled: ExpertNumber
+
+handler static Arithmetic(numbers: Numbers) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        computed(numbers, expert.number, inputs[0][0])
+
+def computed(numbers: Numbers, expert: i64, byte: u8) -> OwnAnswer can[Memory.Allocate]:
+    return OwnAnswer.Value([byte + 1], 1.0) if expert == numbers.added.number
+    return OwnAnswer.Value([byte * 2], 1.0) if expert == numbers.doubled.number
+    return OwnAnswer.Abstained if byte % 2 == 1
+    OwnAnswer.Value([byte / 2], 1.0)
+
+def own(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, identity: sview, input: sview, output: sview, cost: f64) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: identity, version: "1", inputs: [input], output: output, cost: cost, effects: []}, scope) can Global{Read,Write})
+
+def planned(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, input: sview, output: sview) -> Kernels::PlanNumber? error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = [input]
+    nothing: i64[1] = [0]
+    try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: output, required: nothing[0:0]}, scope) can Global{Read,Write})
+
+def slot(input: sview, output: sview) -> Kernels::Slot can[Memory.Allocate]:
+    Kernels::Slot{inputs: [input], output: output}
+
+# A scope with an expert that stands for this slot.
+def requiring(kernel: mutable Kernel&, required: Kernels::Slot) -> Kernels::ScopeNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inner: Kernels::ScopeNumber = Kernels::scope(kernel)
+    _ = |kernel|
+        _ = try (Kernels::install_required(kernel, Kernels::Required{identity: "example.required", version: "1", place: 0, slot: required}, inner) can Global{Read,Write})
+    inner
+
+# The plan of a scope as an expert with a slot. It says what it costs for three elements.
+def leaving(kernel: mutable Kernel&, plan: Kernels::PlanNumber, identity: sview, input: sview, output: sview, required: Kernels::Slot, allowed: Allowance = Allowance{}) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: identity, version: "1", inputs: [input], output: output, allowed: allowed, length: 3.0, slots: [required]}) can Global{Read,Write})
+
+# What came of a run in one number: the last byte of its answer, 100 and the expert that abstained, 200 where the calls ran out
+# and 300 where a slot has no filling. The calls and the cost have to be these.
+def outcome(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber, name: sview, bytes: view[u8], calls: i64, cost: f64) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    given: Kernels::Value[1] = [Kernels::Value{type_name: name, bytes: bytes}]
+    can OwnExperts with Arithmetic(numbers):
+        return code((Kernels::attempt_with(kernel, plan, given[:], Allowance{}) can Global{Read,Write}), calls, cost)
+
+def code(attempt: Kernels::Attempt, calls: i64, cost: f64) -> i64 can[Abort.Panic]:
+    match attempt:
+        Kernels::Attempt.Answered(answer): answer.bytes[answer.bytes.count - 1].i64() if answer.calls == calls and answer.cost == cost else -1
+        Kernels::Attempt.Stopped(reason, asked, paid): stopped(reason) if asked == calls and paid == cost else -2
+
+def stopped(reason: KernelError) -> i64:
+    match reason:
+        KernelError.Abstained(expert): 100 + expert.number
+        KernelError.Calls: 200
+        KernelError.Input: 300
+        _: -3
+
+def calls_right(kernel: Kernel&, expert: ExpertNumber, cost: f64, fixed: f64, per_element: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+    manifest: ExpertManifest = Kernels::manifest(kernel, expert)
+    calls: darray[ManifestCalls] = manifest.costs.calls
+    manifest.costs.cost == cost and manifest.contract.slots.count == 1 and calls.count == 1 and calls[0].fixed == fixed and calls[0].per_element == per_element
+
+# `through`, whose plan does not run by itself.
+def through_right(kernel: mutable Kernel&, numbers: Numbers, inner: Kernels::ScopeNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = get (try (planned(kernel, inner, "example.a", "example.c") can Global{Read,Write})) else return false
+    bytes: u8[1] = [7]
+    return false if (outcome(kernel, numbers, plan, "example.a", bytes[:], 1, 1.0) can Global{Read,Write}) != 300
+    refused: bool =
+        catch (leaving(kernel, plan, "example.wrong", "example.a", "example.c", slot("example.b", "example.a")) can Global{Read,Write}):
+            _: false
+            error reason: reason is KernelError.Input
+    through: ExpertNumber = try (leaving(kernel, plan, "example.through", "example.a", "example.c", slot("example.b", "example.c")) can Global{Read,Write})
+    refused and calls_right(kernel, through, 1.0, 1.0, 0.0)
+
+# `each`, whose slot is called once for each element.
+def each_right(kernel: mutable Kernel&, inner: Kernels::ScopeNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = get (try (planned(kernel, inner, "seq[example.a]", "seq[example.c]") can Global{Read,Write})) else return false
+    each: ExpertNumber = try (leaving(kernel, plan, "example.each", "seq[example.a]", "seq[example.c]", slot("example.b", "example.c"), Allowance{calls: 5}) can Global{Read,Write})
+    calls_right(kernel, each, 3.0, 0.0, 1.0)
+
+# A plan that would call its slot for each element of each sequence.
+def squared_refused(kernel: mutable Kernel&, inner: Kernels::ScopeNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = get (try (planned(kernel, inner, "seq[seq[example.a]]", "seq[seq[example.c]]") can Global{Read,Write})) else return false
+    catch (leaving(kernel, plan, "example.squared", "seq[seq[example.a]]", "seq[seq[example.c]]", slot("example.b", "example.c")) can Global{Read,Write}):
+        _: false
+        error reason: reason is KernelError.Unsupported
+
+# How often a plan answers wrongly that runs `each` and fills its slot: once for `each` and once for every element.
+def risk_right(kernel: Kernel&, plan: Kernels::PlanNumber, each: ExpertNumber, does: ExpertNumber) -> bool can[Memory.Allocate, Abort.Panic]:
+    rates: ExpertRate[2] = [ExpertRate{expert: each, rate: 0.25}, ExpertRate{expert: does, rate: 0.125}]
+    catch PlanRisks::charged(kernel, plan, rates[:], 3):
+        risk: risk is charge and charge == 0.625
+        error _: false
+
+# `around`, in whose plan the slot of `through` is filled with a slot.
+def around_right(kernel: mutable Kernel&, through: ExpertNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inner: Kernels::ScopeNumber = try (requiring(kernel, slot("example.b", "example.c")) can Global{Read,Write})
+    try (Kernels::enter(kernel, inner, through) can Global{Read,Write})
+    plan: Kernels::PlanNumber = get (try (planned(kernel, inner, "example.a", "example.c") can Global{Read,Write})) else return false
+    around: ExpertNumber =
+        required: Kernels::Slot = slot("example.b", "example.c")
+        try (Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: "example.around", version: "1", inputs: ["example.a"], output: "example.c", allowed: Allowance{}, slots: [required]}, inner) can Global{Read,Write})
+    calls_right(kernel, around, 1.0, 1.0, 0.0)
+
+# A scope with one of the experts that leave work, and with one that does it.
+def used(kernel: mutable Kernel&, leaves: sview, does: ExpertNumber, among: Kernels::ScopeNumber = Kernels::shared()) -> Kernels::ScopeNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    expert: ExpertNumber = get Kernels::expert(kernel, leaves, among) else raise KernelError.Unknown
+    outer: Kernels::ScopeNumber = Kernels::scope(kernel)
+    _ = |kernel|
+        try (Kernels::enter(kernel, outer, expert) can Global{Read,Write})
+        try (Kernels::enter(kernel, outer, does) can Global{Read,Write})
+    outer
+
+# The sequence of three bytes.
+def sequence(first: u8, second: u8, third: u8) -> darray[u8] can[Memory.Allocate]:
+    for byte in [first, second, third] |bytes: darray[u8] = [3, 0, 0, 0, 0, 0, 0, 0]| -> bytes:
+        bytes.extend([1, 0, 0, 0, 0, 0, 0, 0, byte][:])
+
+# The step that asks an expert with a slot names the one that fills it, which reads the slot's input.
+def steps_right(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic]:
+    steps: darray[Kernels::PlanStep] = try Kernels::steps(kernel, plan)
+    last: Kernels::PlanStep = steps[steps.count - 1]
+    last.slots.count == 1 and steps[steps[last.slots[0]].inputs[0]].output == "example.b" and steps[last.slots[0]].slots.count == 0
+
+def run(kernel: mutable Kernel&, numbers: Numbers, inner: Kernels::ScopeNumber) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 1 if not (try (through_right(kernel, numbers, inner) can Global{Read,Write}))
+    return 2 if not (try (each_right(kernel, inner) can Global{Read,Write})) or not (try (squared_refused(kernel, inner) can Global{Read,Write}))
+    through: ExpertNumber = get Kernels::expert(kernel, "example.through@1") else return 3
+    return 4 if not (try (around_right(kernel, through) can Global{Read,Write}))
+    _ = |kernel|
+        halving: Kernels::ScopeNumber = try (used(kernel, "example.through@1", numbers.halved) can Global{Read,Write})
+        plan: Kernels::PlanNumber = get (try (planned(kernel, halving, "example.a", "example.c") can Global{Read,Write})) else return 5
+        return 6 if not (try steps_right(kernel, plan)) or (try Kernels::price(kernel, plan, 1.0)) != 3.0
+        seven: u8[1] = [7]
+        eight: u8[1] = [8]
+        return 7 if (outcome(kernel, numbers, plan, "example.a", seven[:], 2, 3.0) can Global{Read,Write}) != 4
+        return 8 if (outcome(kernel, numbers, plan, "example.a", eight[:], 2, 3.0) can Global{Read,Write}) != 100 + through.number
+    _ = |kernel|
+        doubling: Kernels::ScopeNumber = try (used(kernel, "example.each@1", numbers.doubled) can Global{Read,Write})
+        plan: Kernels::PlanNumber = get (try (planned(kernel, doubling, "seq[example.a]", "seq[example.c]") can Global{Read,Write})) else return 9
+        return 12 if not risk_right(kernel, plan, (get Kernels::expert(kernel, "example.each@1") else return 13), numbers.doubled)
+        three: darray[u8] = sequence(1, 2, 3)
+        # What fills the slot counts within the five calls that `each` may make.
+        return 10 if (outcome(kernel, numbers, plan, "seq[example.a]", three[:], 5, 13.0) can Global{Read,Write}) != 200
+        two: darray[u8] =
+            bytes: mutable darray[u8] = three[0:26].clone()
+            bytes[0] <- 2
+            bytes
+        return 11 if (outcome(kernel, numbers, plan, "seq[example.a]", two[:], 4, 12.0) can Global{Read,Write}) != 6
+    0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (started(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 100
+
+def started(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    inner: Kernels::ScopeNumber = try (requiring(kernel, slot("example.b", "example.c")) can Global{Read,Write})
+    numbers: Numbers = |kernel|
+        beside: Kernels::ScopeNumber = Kernels::scope(kernel)
+        Numbers{added: try (own(kernel, inner, "example.added", "example.a", "example.b", 1.0) can Global{Read,Write}), halved: try (own(kernel, beside, "example.halved", "example.b", "example.c", 2.0) can Global{Read,Write}), doubled: try (own(kernel, beside, "example.doubled", "example.b", "example.c", 5.0) can Global{Read,Write})}
+    try (run(kernel, numbers, inner) can Global{Read,Write})
