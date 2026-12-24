@@ -4,12 +4,11 @@ import hashlib
 import json
 import os
 import random
-import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from watched_files import watched
 
 from nca import agents, native
 from nca.agents import Package
@@ -68,22 +67,20 @@ def test_a_program_writes_a_folder_and_reads_it_back(program: Path, tmp_path: Pa
 
 def test_a_name_reaches_the_drive_after_the_contents(program: Path, tmp_path: Path) -> None:
     """A power cut leaves no name on contents that the drive lacks, and takes no name away that a program was told of."""
-    if not shutil.which("cc"):
-        pytest.skip("the library that watches the calls needs a C compiler")
-    folder, weights, calls = tmp_path.resolve() / "made", tmp_path / "weights", tmp_path / "calls"
+    folder, weights = tmp_path.resolve() / "made", tmp_path / "weights"
     weights.write_bytes(b"weights")
-    library, kind = tmp_path / "watched", "-dynamiclib" if sys.platform == "darwin" else "-shared"
-    subprocess.run(["cc", kind, "-fPIC", "-o", library, Path(__file__).with_name("watched_files.c"), "-ldl"], check=True, timeout=60)
-    preload = "DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD"
-    subprocess.run([program, "make", folder, weights], check=True, timeout=30,
-                   env={**os.environ, preload: str(library), "WATCHED_FILES": str(calls)})
-    told = [line.split("\t") for line in calls.read_text().splitlines()]
-    written = [folder / "agent.lock", *(folder / "store").iterdir()]
-    assert len(written) == 4
+    told = watched([program, "make", folder, weights], tmp_path)
+    objects, blobs = [*(folder / "store").iterdir()], [*(folder / "blobs/sha256").iterdir()]
+    written = [folder / "agent.lock", *objects, *blobs]
+    assert len(objects) == 3 and len(blobs) == 1
     for path in written:
         named = next(place for place, call in enumerate(told) if call[0] == "named" and call[2] == str(path))
         assert ["kept", told[named][1], str(path.stat().st_size)] in told[:named]
         assert ["kept", str(path.parent), "0"] in told[named:]
+    # The names of many objects reach the drive together, and those of new folders in the folders above them.
+    assert told.count(["kept", str(folder / "store"), "0"]) == 1
+    for made in (folder, folder / "store", folder / "blobs", folder / "blobs/sha256"):
+        assert ["kept", str(made.parent), "0"] in told
 
 
 def test_random_folders_have_the_layout(program: Path, tmp_path: Path) -> None:

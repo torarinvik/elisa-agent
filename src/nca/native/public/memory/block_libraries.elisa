@@ -148,9 +148,9 @@ module HeldFiles:
         def folder(path: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
             try HomeFiles::folder(HomeFiles::ended(path)[:], HomeFiles::Shared) else raise ShelfError.File
 
-        # Writes a file beside its place, from which the shelf takes it.
+        # Writes a file beside its place, from which the shelf takes it and brings it to the drive.
         def written(shelf: Shelf&, name: sview, bytes: view[u8]) -> void error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
-            try HomeFiles::written(Shelves::path(shelf, name[:], true)[:], bytes, HomeFiles::Readable) else raise ShelfError.File
+            try HomeFiles::written(Shelves::path(shelf, name[:], true)[:], bytes, HomeFiles::Readable, FileReach.Later) else raise ShelfError.File
 
         # The number of a name whose bytes are now in memory.
         def loaded(shelf: mutable Shelf&, held: mutable ResultShelf&, name: sview) -> i64 error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:

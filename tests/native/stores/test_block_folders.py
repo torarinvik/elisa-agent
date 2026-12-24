@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from watched_files import watched
 
 from nca import native
 from nca.memory.blocks import BlockLibrary, KeyIndex, PartStore
@@ -33,6 +34,26 @@ def test_python_reads_what_a_native_program_keeps(tmp_path: Path, level: str) ->
     assert library.readers("c") == ("two",)
     parts = PartStore(folder / "parts", save, Path.read_bytes)
     assert [parts.get(name) for name in "xy"] == [b"later", b"beside"]
+
+
+def test_a_block_or_part_is_brought_to_the_drive_once(tmp_path: Path) -> None:
+    compiler = os.getenv("ELISA_STAGE1")
+    if not compiler:
+        pytest.skip("set ELISA_STAGE1 to build the native test program")
+    subprocess.run([compiler, *native.compile_flags(), "-O2", "-emit", "exe", "-o", tmp_path / "blocks", HERE / "blocks.elisa"],
+                   check=True, timeout=120)
+    folder = tmp_path.resolve() / "folder"
+    folder.mkdir()
+    told = watched([tmp_path / "blocks", folder], tmp_path)
+    placed = [at for at, call in enumerate(told) if call[0] == "named" and call[2].endswith((".block", ".part"))]
+    assert placed
+    for at in placed:
+        # The contents before the name, and the folder after it.
+        assert told[at - 1][:2] == ["kept", told[at][1]] and told[at + 1] == ["kept", str(Path(told[at][2]).parent), "0"]
+    # What was written under another name before that did not go to the drive as well.
+    beside = {told[at][1] for at in placed}
+    earlier = {call[1] for call in told if call[0] == "named" and call[2] in beside}
+    assert earlier and not any(call[0] == "kept" and call[1] in earlier for call in told)
 
 
 @pytest.mark.parametrize("level", ("-O0", "-O2"))
