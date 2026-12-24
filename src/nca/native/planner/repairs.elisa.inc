@@ -159,7 +159,7 @@ module Repairs:
 
         # The connectors of a way that lacks the fewest, none of them refused.
         def fewest(state: mutable PlannerState&, repair: Repair&) -> darray[MissingExpert] can[Memory.Allocate, Abort.Panic]:
-            pairs: darray[i64] =
+            pairs: darray[i64] = |state|
                 refused: darray[i64] = refused_pairs(repair)
                 get Gaps::connectors(state, refused[0:0], repair.goal, repair.limits.missing, refused[:]) else return []
             [MissingExpert{inputs: [pairs[2 * step]], output: pairs[2 * step + 1]} for step in 0..<pairs.count / 2]

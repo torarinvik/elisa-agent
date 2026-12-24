@@ -57,7 +57,7 @@ extend ProbeComposing:
         # A sameness and the same sameness written the other way round are one: the probe of theirs with the smaller number.
         def one_of_two(book: mutable ProbeBook&, probe: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             return probe if Probes::kind(book, probe) is not ProbeKind.Same
-            other: i64 =
+            other: i64 = |book|
                 parts: i64[2] = [Probes::parts(book, probe)[place] for place in 0..<2]
                 Probes::same(book, parts[1], parts[0])
             other if other < probe else probe

@@ -47,7 +47,7 @@ module SelectionImage:
 
         # The same with what the readings gave it.
         def gathered(selection: mutable EvidenceSelection, body: view[u8], place: mutable usize&, candidates: usize) -> EvidenceSelection error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
-            _ = |selection|
+            _ = |selection, place|
                 try LearnerRows::fill_reals(&selection.scores, body, place)
                 try LearnerRows::fill_reals(&selection.corrections, body, place)
                 selection.count <- try LearnerBytes::number_at(body, place)

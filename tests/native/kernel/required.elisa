@@ -76,7 +76,7 @@ def through_right(kernel: mutable Kernel&, numbers: Numbers, inner: Kernels::Sco
     plan: Kernels::PlanNumber = get (try (planned(kernel, inner, "example.a", "example.c") can Global{Read,Write})) else return false
     bytes: u8[1] = [7]
     return false if (outcome(kernel, numbers, plan, "example.a", bytes[:], 1, 1.0) can Global{Read,Write}) != 300
-    refused: bool =
+    refused: bool = |kernel|
         catch (leaving(kernel, plan, "example.wrong", "example.a", "example.c", slot("example.b", "example.a")) can Global{Read,Write}):
             _: false
             error reason: reason is KernelError.Input
@@ -108,7 +108,7 @@ def around_right(kernel: mutable Kernel&, through: ExpertNumber) -> bool error[K
     inner: Kernels::ScopeNumber = try (requiring(kernel, slot("example.b", "example.c")) can Global{Read,Write})
     try (Kernels::enter(kernel, inner, through) can Global{Read,Write})
     plan: Kernels::PlanNumber = get (try (planned(kernel, inner, "example.a", "example.c") can Global{Read,Write})) else return false
-    around: ExpertNumber =
+    around: ExpertNumber = |kernel|
         required: Kernels::Slot = slot("example.b", "example.c")
         try (Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: "example.around", version: "1", inputs: ["example.a"], output: "example.c", allowed: Allowance{}, slots: [required]}, inner) can Global{Read,Write})
     calls_right(kernel, around, 1.0, 1.0, 0.0)

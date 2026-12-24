@@ -9,7 +9,7 @@ include "./held_values.elisa.inc"
 
 # Whether an expert answers the cases (1, 2), (3, 4) and (5, 0) so, at this cost in all.
 def answers_so(learned: mutable LearnedParts&, catalog: mutable CatalogState&, made: Learned, expected: view[f64], cost: f64) -> bool can[Memory.Allocate, Abort.Panic]:
-    expert: ExpertNumber =
+    expert: ExpertNumber = |learned, catalog|
         catch LearnedExperts::add(learned, catalog, made, Price.Parts):
             number: number
             error _: return false
@@ -37,7 +37,7 @@ def dearest_so(catalog: CatalogState&, made: Learned, cost: f64) -> bool can[Mem
 
 # How many cases an expert answers with their label once it is added.
 def right_once_added(learned: mutable LearnedParts&, catalog: mutable CatalogState&, values: mutable Values&, given: view[ValueNumber], labels: view[ValueKey], made: Learned) -> i64 can[Memory.Allocate, Abort.Panic]:
-    added_expert: ExpertNumber =
+    added_expert: ExpertNumber = |learned, catalog|
         catch LearnedExperts::add(learned, catalog, made, Price.Parts):
             number: number
             error _: return -1

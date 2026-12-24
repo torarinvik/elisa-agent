@@ -45,7 +45,7 @@ module PriorSelection:
 
     private:
         def score(selection: mutable KeptSelection&, candidate: i64, given: OwnedAutomaton?) -> void error[DecodingError] can[Memory.Allocate, Abort.Panic]:
-            _: f64 =
+            _: f64 = |selection|
                 automaton: OwnedAutomaton = get given else return try without(selection, candidate)
                 try KeptSelections::score(selection, candidate, PriorShapes::automaton(&automaton))
 

@@ -327,7 +327,7 @@ module KernelLibrary:
             store.reporting <- keeping.trail
             # Beginning pays for the first expert.
             most: i64 = run.spending.calls
-            following: Following =
+            following: Following = |run|
                 catch Native::followed_from(&run, &store, keeping.trail):
                     following: following
                     error reason: raise failed_at(reason)

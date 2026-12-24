@@ -823,7 +823,8 @@ are internal: they move and change without notice, and no package includes them.
   `own_experts.elisa`, what it asks of experts that are part of the program,
   `hosted_kernel.elisa` and `message_host.elisa`, the same for a program that keeps the values itself,
   `certified_acquiring.elisa`, what a learner made admitted only after a test on fresh cases,
-  `routed_choosing.elisa`, which experts to ask about an observation, learned from what their answers were paid,
+  `routed_choosing.elisa`, which experts to ask about an observation, learned from what their answers were paid
+  (its types are in `routed_choosing_types.elisa`),
   `certified_votes.elisa`, the same for a vote over routes, `certification.elisa`, which both include, and
   `attempt_history.elisa`, their spent levels and refusals kept in a file. `packages/package_objects.elisa`
   makes and reads the objects that packages consist of, whose bytes and references are those of `nca.objects`,

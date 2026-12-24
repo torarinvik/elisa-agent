@@ -53,7 +53,7 @@ module RelevanceInterface:
 
         # The rows of `codes` in which no majority believes the action bad.
         def rival_rows(state: mutable RelevanceKnown&, codes: view[i64], action: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            rivals: darray[i64] =
+            rivals: darray[i64] = |state|
                 asked: darray[i64] = [action for _ in 0..<codes.len / state.components.count]
                 try Relevances::rivals(state, codes, asked[:])
             for place in rivals |read: darray[i64] = []| -> read:

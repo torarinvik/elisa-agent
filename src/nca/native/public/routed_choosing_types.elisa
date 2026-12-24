@@ -1,0 +1,135 @@
+"""
+What a program gives a `RoutedChooser` of `routed_choosing.elisa`, and what it hears back.
+"""
+error ChooserError:
+    # The width, the sharpness of keys, or how long a look lasts is not above nought.
+    Setting
+    # An expert without types, with a cost below one, with a group below nought or without a name.
+    Expert
+    # A key has another width than descriptions, or a number that is not finite.
+    Key
+    # An expert has not one finite number for each signal that is given.
+    Doubts
+    # There is no such expert.
+    Unknown
+    # An allowance, a trust or what opportunities count for is below nought or not finite.
+    Allowance
+    # The pace is no share above nought.
+    Pace
+    # A group is below nought or named twice.
+    Group
+    # A group explores already.
+    Exploring
+    # The state is one of another configuration.
+    OtherConfiguration
+    # These are not the bytes of a state, or not all of them, or some have changed.
+    Damaged
+
+# Why a batch failed, which then taught nothing.
+error ChoosingFailure:
+    InvalidContract
+    InvalidObservation
+    # A library cannot be opened, or nobody steps an expert that has none.
+    Unavailable
+    # A step failed, or answered with a length or a confidence out of range.
+    InvalidResponse
+    ReleaseFailed
+
+# What makes an expert doubtful, and so worth asking out of its turn.
+const enum DoubtSignal of i64:
+    # A number given with the expert.
+    Given = 0
+    # How seldom it was asked.
+    Seldom = 1
+    # How long ago it was asked.
+    Stale = 2
+
+struct ChooserSetting:
+    # How many numbers a description has.
+    width: i64
+    # How much more a key counts that points nearer.
+    sharpness: f64
+    # After how many askings a look is half forgotten.
+    lasting: f64
+
+# A library by its path, which ends with a zero byte, and the digest of the file.
+struct ChooserLibrary:
+    path: view[u8]
+    digest: view[u8]
+
+enum ChooserStep:
+    Library(library: ChooserLibrary)
+    # The program steps it. The name says what the step does: a state fits only where the names are the same.
+    Program(name: view[u8])
+
+struct ChooserExpert:
+    step: ChooserStep
+    input_type: view[u8]
+    output_type: view[u8]
+    cost: i64
+    group: i64
+    # The group that a router leads to.
+    leads_to: i64?
+
+struct ExploringTerms:
+    # What the allowance grows by at each asking, and its limit.
+    rate: f64
+    cap: f64
+    start: f64
+    # How far each signal is trusted at first and at least, and at what pace that follows what is paid.
+    trust: f64
+    floor: f64
+    pace: f64
+    # Over how many steps to come it counts what an expert is found worth.
+    opportunities: f64
+
+struct ChoosingTerms:
+    input_type: view[u8]
+    output_type: view[u8]
+    budget: i64
+    # What one observation may spend.
+    step_budget: i64?
+    # How much an answer's confidence, times how far its expert is believed, has to be.
+    confidence: f64
+    # The most bytes of an answer, and of a situation that a router writes.
+    capacity: i64
+    situation_capacity: i64
+    # The most experts of a group to offer in a situation.
+    offered: i64?
+
+struct ObservationBatch:
+    payload: view[u8]
+    # Where each observation ends.
+    ends: view[i64]
+    # What an accepted answer to each is paid, from nought to one, or -1 where that is not known. Empty where none is.
+    feedback: view[f64]
+
+# Where the answers go: `capacity` bytes for each, how long it is, and the last expert asked or -1.
+struct AnswerRoom:
+    output: mutable view[u8]
+    lengths: mutable view[i64]
+    choices: mutable view[i64]
+
+struct ChoosingOutcome:
+    spent: i64
+    attempts: i64
+    accepted: i64
+
+struct ChooserLearned:
+    # How often each expert was paid and how much, and how often it was asked and when last, or -1.
+    confirmed: mutable darray[i64]
+    paid: mutable darray[f64]
+    taken: mutable darray[i64]
+    last: mutable darray[i64]
+    # What each exploring may still give up, what it gave up, and how far it trusts each signal.
+    allowances: mutable darray[f64]
+    given_up: mutable darray[f64]
+    trust: mutable darray[f64]
+    # All askings, all judged answers, and what one is paid of late.
+    tally: mutable darray[i64]
+    usual: mutable darray[f64]
+
+struct ChooserState:
+    learned: ChooserLearned
+    # The digest of the configuration that the numbers belong to.
+    configuration: darray[u8]

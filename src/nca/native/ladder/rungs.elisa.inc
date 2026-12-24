@@ -132,7 +132,7 @@ module Rungs:
             whole: AskedDecision = AskedDecision{classes: decision.classes[0:0], sizes: decision.sizes[0:0]}
             try DecidedRows::observed(weights, logs)
             try DecidedRows::shares[f64](LogRows[f64]{values: logs, width: weights.len}, whole, try temperature(rung, whole), false, chances)
-            found: f64 =
+            found: f64 = |rung|
                 catch temperature(rung, decision):
                     found: found
                     error reason:

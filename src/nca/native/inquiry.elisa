@@ -50,7 +50,7 @@ def votes_viewed(learner: mutable InquiryLearner&, codes: view[i64], actions: vi
 # believes good, or 1 and the places to guess among.
 def choices(learner: mutable InquiryLearner&, actions: view[i64], codes: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
     places: mutable darray[i64] = [0 for _ in actions]
-    guessed: usize = |places|
+    guessed: usize = |learner, places|
         tallies: darray[f64] = try offered(learner, actions, codes)
         try RelevanceChoice::relevance_options(tallies[:], places[:])
     [(1 if guessed > 0 else 0), ...places[:max(guessed, 1)].clone()]

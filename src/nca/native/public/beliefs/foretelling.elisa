@@ -79,7 +79,7 @@ module Foretellings:
         # Score what was foretold on what came, and give the surprise of the mixture. Where the outcome was missed, which is
         # null, nothing is scored.
         def seen(held: mutable Foretelling&, outcome: i64?) -> f64 error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
-            surprise: f64 =
+            surprise: f64 = |held|
                 action: i64 = get held.action else raise ForetellingError.Unforetold
                 if outcome is came:
                     try scored(held, action, came)
@@ -103,7 +103,7 @@ module Foretellings:
         # Let a model go. Its weight goes to the open explanation.
         def left(held: mutable Foretelling&, model: i64) -> void error[ForetellingError] can[Memory.Allocate, Abort.Panic]:
             raise ForetellingError.Waiting if is_waiting(held)
-            _ =
+            _ = |held|
                 catch ExplanationBooks::dropped(&held.beliefs, ExplanationBooks::place_of(&held.beliefs, model)):
                     number: number
                     error _: raise ForetellingError.Setting
