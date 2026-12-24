@@ -235,7 +235,7 @@ module PythonHypotheses:
             rule: py::Object = try copied(try PythonValues::item(pair, 1))
             defer block:
                 Py_DecRef(rule)
-            pairs: darray[PythonPair] = pairs_of(rule)
+            pairs: darray[PythonPair] = try pairs_of(rule)
             name: py::Object = try PythonValues::item(pair, 0)
             return if (try is_denied(book, caller, pairs[:])) or (try number(caller, KeepingHeld.Names, name)) >= 0
             try take(book, caller, name, pairs[:])
@@ -267,7 +267,7 @@ module PythonHypotheses:
             defer block:
                 Py_DecRef(rule)
             try fill_rule(caller, entry, rule)
-            pairs: darray[PythonPair] = pairs_of(rule)
+            pairs: darray[PythonPair] = try pairs_of(rule)
             if entry.name < 0:
                 try take_shown(book, caller, pairs[0].first, pairs[0].second)
                 return
@@ -336,7 +336,7 @@ module PythonHypotheses:
 
         # Keeps a rule, a dictionary, under a name: 1, or 0 where the name has just this rule, or -1 where it has another.
         def propose(book: mutable HypothesisBook&, caller: py::Object, name: py::Object, rule: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            pairs: darray[PythonPair] = pairs_of(rule)
+            pairs: darray[PythonPair] = try pairs_of(rule)
             _ =
                 before: i64 = try number(caller, KeepingHeld.Names, name)
                 return (0 if (try is_same(book, caller, before, pairs[:])) else -1) if before >= 0
