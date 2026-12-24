@@ -48,15 +48,6 @@ module AgentRequests:
                 host.extend(word[:])
                 host.push(0)
 
-        # Reads `NAME VALUE` or `NAME=VALUE` where the words begin.
-        def option(words: view[sview], name: sview) -> OptionValue error[UsageError] can[Abort.Panic]:
-            word: sview = words[0]
-            if word == name:
-                raise UsageError.Missing if words.len == 1
-                return OptionValue{value: words[1], words: 2}
-            stated: bool = word.len > name.len and word[0:name.len] == name and word[name.len] == 61
-            OptionValue{value: word[name.len + 1:] if stated else "", words: 1 if stated else 0}
-
         # A word that is no option and stands alone.
         def alone(word: sview, before: sview) -> sview error[UsageError] can[Abort.Panic]:
             raise UsageError.Unknown if before.len > 0 or word.len == 0 or word[0] == 45
@@ -114,6 +105,15 @@ module AgentRequests:
             any word in words[:own] where word == "-h" or word == "--help"
 
     public:
+        # Reads `NAME VALUE` or `NAME=VALUE` where the words begin.
+        def option(words: view[sview], name: sview) -> OptionValue error[UsageError] can[Abort.Panic]:
+            word: sview = words[0]
+            if word == name:
+                raise UsageError.Missing if words.len == 1
+                return OptionValue{value: words[1], words: 2}
+            stated: bool = word.len > name.len and word[0:name.len] == name and word[name.len] == 61
+            OptionValue{value: word[name.len + 1:] if stated else "", words: 1 if stated else 0}
+
         def read(words: view[sview]) -> AgentRequest error[UsageError] can[Memory.Allocate, Abort.Panic]:
             raise UsageError.Command if words.len == 0
             return AgentRequest.Help if for_help(words)

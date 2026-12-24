@@ -31,7 +31,7 @@ def missing_tools() -> list[str]:
 
 def pytest_configure(config: pytest.Config) -> None:
     # Native programs include Elisa Learn's sources. Without them a compiler would turn skipped tests into failed ones.
-    if os.environ.get(native.LEARN_SOURCES):
+    if os.environ.get(native.LEARN_SOURCES) and native.BUILDER.is_file():
         os.environ.update(native.toolchain())
 
 

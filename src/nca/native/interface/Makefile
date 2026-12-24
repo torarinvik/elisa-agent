@@ -17,10 +17,11 @@ LIBRARY := $(BUILD)/libelisa_agent$(if $(filter Darwin,$(SYSTEM)),.dylib,.so)
 LINKED := $(if $(filter Darwin,$(SYSTEM)),otool -L,ldd)
 
 .PHONY: library command test test-without-python
-library: $(LIBRARY) $(BUILD)/libelisa_agent.a $(HEADERS)
+# Both also make the program that builds kernels and experts, which `python -m nca.native` runs.
+library: $(LIBRARY) $(BUILD)/libelisa_agent.a $(HEADERS) builder
 
 # The program that manages named agents.
-command: $(BUILD)/elisa-agent
+command: $(BUILD)/elisa-agent builder
 $(BUILD)/elisa-agent: ../homes/elisa_agent.elisa $(SOURCES)
 	mkdir -p "$(BUILD)"
 	"$(ELISAC)" $(FLAGS) -emit exe -o "$@" "$<"
@@ -157,3 +158,5 @@ python-free-build:
 
 python-free-run: test
 	"$(PYTHON_FREE_ROOT)" none . "$(ELISA_LEARN_SOURCES)" "$(BUILD)" -- $(IN_ROOT)
+
+include ../building/Makefile

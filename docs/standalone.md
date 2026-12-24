@@ -5,6 +5,15 @@ Python as thin callers. This page says what does so today and which check shows 
 algorithm, its loop and its state run in a program that never starts Python. *Kernel* means Elisa does the
 arithmetic while Python still holds the loop or the state. *Python* means there is no Elisa version.
 
+A fresh checkout holds no program yet. With `elisac-stage1` on `PATH`, or named in `ELISA_STAGE1`, one command makes the
+program that builds the kernels and experts of the core and of packages, and `make -C src/nca/native/interface library
+command` makes it too:
+
+    make -C src/nca/native/building
+
+It is `src/nca/native/elisa-agent-build`. `python -m nca.native` runs it with the same words for its own interpreter, and
+Elisa programs build libraries with `LibraryBuilds` (`native/building/builds.elisa.inc`).
+
 ## By capability
 
 | Capability | State | C functions | Check |

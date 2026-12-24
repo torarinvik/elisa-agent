@@ -432,7 +432,11 @@ planning module with its library. `python -m nca.native --package NAME`
 builds every source of a package that exports a pymodule as a Python
 extension and every source that exports `nca_step_v1`, `nca_step_v2`,
 `nca_step_v3` or the learner entry `nca_fit_v1` as a standalone library
-beside it; sources exporting none are parts that others include. `tests/native/test_native_build.py` and
+beside it; sources exporting none are parts that others include. The work is done by the Elisa program
+`elisa-agent-build` ([`native/building`](src/nca/native/building)), which `make -C src/nca/native/building` makes and which
+runs without Python for experts: `requests.elisa.inc` reads the line, `tools.elisa.inc` finds the compiler, its run-time
+object and Elisa Learn's sources, `sources.elisa.inc` finds what a package builds, and `builds.elisa.inc` stages the products
+and puts them in place together. Python's `nca.native` asks it for its tools and flags too. `tests/native/test_native_build.py` and
 `tests/native/test_episodes.py` cover both.
 
 An expert that asks for sub-results while it works (§14, continuation
@@ -3559,7 +3563,7 @@ result applies only to the named workload and its input preparation.
 Install and test the independent core with `uv sync`,
 `.venv/bin/python -m pytest -q`, and
 `NCA_NATIVE=0 .venv/bin/python -m pytest -q`. Build core kernels with
-`uv run python -m nca.native`. The import of stores of the
+`make -C src/nca/native/building` and then `uv run python -m nca.native`. The import of stores of the
 earlier format is built by `uv run python -m nca.native old_stores` where
 SQLite is installed.
 Elisa Learn owns reusable numerical kernels. Agent supplies the observations,
@@ -3608,7 +3612,7 @@ Set `--learn` or `ELISA_LEARN_SOURCES` to the `src` folder of a Learn checkout
 or source distribution. An explicit `--learn` overrides the environment for both
 kernels and standalone experts, including experts discovered via `--package`.
 The native builder checks the direct source interfaces
-in `nca.native.LEARN_INTERFACES` and passes the folder via `-I` to kernels,
+in `BuildPlaces::LearnSources` and passes the folder via `-I` to kernels,
 native tests and the CPU gate. Compilation checks transitive includes and
 signatures. The Learn Python package is unnecessary for these kernels.
 A package build compiles and links all selected experts and Python kernels
@@ -4305,7 +4309,7 @@ asks a function given for it through an effect handler.
 ## Native kernels
 
 `src/nca/native/` contains optional Elisa CPython extensions. Build with
-`.venv/bin/python -m nca.native`; `NCA_NATIVE=0` selects the reference paths.
+`make -C src/nca/native/building` and `.venv/bin/python -m nca.native`; `NCA_NATIVE=0` selects the reference paths.
 The default (`1`) permits absent extensions. Use `NCA_NATIVE=required` to
 reject missing or non-extension modules on load. Broken dependencies raise in
 both enabled modes. Loading a kernel alone does not establish that a workload

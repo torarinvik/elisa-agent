@@ -131,11 +131,13 @@ The tests of native code need the installed Elisa compiler, `elisac-stage1` on
 them they are skipped, and the end of the run says how many and why:
 
     export ELISA_LEARN_SOURCES=path/to/elisa-learn/src
+    make -C src/nca/native/building
     uv run python -m nca.native
     uv run python -m nca.native old_stores
 
-`ELISA_STAGE1` and `ELISA_RUNTIME_OBJ` name another compiler and its run-time
-object.
+The `make` command compiles the program that builds native code, which the
+others run. `ELISA_STAGE1` and `ELISA_RUNTIME_OBJ` name another compiler and its
+run-time object.
 
 The last kernel imports memory stores of the earlier format and needs SQLite, whose headers and library are in the package
 `libsqlite3-dev` on Debian and Ubuntu.

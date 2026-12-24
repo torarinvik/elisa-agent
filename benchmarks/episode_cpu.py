@@ -196,7 +196,7 @@ def build(directory: Path, kernel: str, entries: list[str], *, source: Path | No
     library = directory / (kernel + sysconfig.get_config_var("EXT_SUFFIX"))
     flags = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]
     subprocess.run(["cc", "-O2", "-fPIC", *flags, "-I", sysconfig.get_path("include"),
-                    wrapper, obj, runtime, *native.link_flags(source), *libraries, "-ldl", "-lm", "-o", library],
+                    wrapper, obj, runtime, *libraries, "-ldl", "-lm", "-o", library],
                    check=True, timeout=60)
     return library
 

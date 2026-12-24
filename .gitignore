@@ -10,3 +10,4 @@ __pycache__/
 /src/nca/**/*.so
 /src/nca/**/*.pyi
 GOAL.md
+/src/nca/native/elisa-agent-build

@@ -207,8 +207,9 @@ def test_programs_see_no_loose_names() -> None:
 
 
 def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() -> None:
-    from nca.native import ABI, LEARN_INTERFACES, PUBLIC
+    from nca.native import ABI, PUBLIC
 
+    offered_by_learn = set(re.findall(r'^            "(\S+)"', (PACKAGE / "native/building/tools.elisa.inc").read_text(), re.MULTILINE))
     external = set()
     # A folder of `public` holds public modules that belong together, and `internal` and its folders what is no interface.
     internal = {PUBLIC / "internal", *(folder for folder in (PUBLIC / "internal").rglob("*") if folder.is_dir())}
@@ -248,10 +249,10 @@ def test_native_dependencies_stay_within_core_and_declared_learn_interfaces() ->
                 if root != PACKAGE and offered:
                     assert len(offered) == 1 and not (path.parent / name).exists(), (path, name)
                     continue
-                assert name in LEARN_INTERFACES, (path, name)
+                assert name in offered_by_learn, (path, name)
                 # These search locations precede the public Learn source directory.
                 for folder in (path.parent, ABI, PUBLIC):
                     assert not (folder / name).exists(), (path, "shadows Learn", folder / name)
                 if root == PACKAGE:
                     external.add(name)
-    assert external == set(LEARN_INTERFACES)
+    assert external == offered_by_learn

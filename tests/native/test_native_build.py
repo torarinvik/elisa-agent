@@ -1,11 +1,12 @@
-"""The native builder locates optional packages without a fixed catalog."""
+"""Building and loading native code. The build program finds optional packages without a fixed catalog."""
 
 import os
+import re
+import signal
 import subprocess
 import sys
 import sysconfig
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -23,171 +24,238 @@ from nca.learning.state_machine import Machine
 from nca.learning.takeover import merge_choices, merge_states, practise, teach
 
 
-def test_builder_finds_kernels_in_an_independently_installed_package(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    package = tmp_path / "hypothetical_kernels"
-    package.mkdir()
-    (package / "__init__.py").write_text('"""Hypothetical plugin."""\n')
-    first, second = package / "first.elisa", package / "second.elisa"
-    first.write_text("# kernel fixture\nexport pymodule first:\n    fn run\n")
-    second.write_text("# kernel fixture\nexport pymodule second:\n    fn run\n")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--package",
-                                      "hypothetical_kernels", "first"])
-    calls = []
+RUNTIME = "runtime.o"
+FAILING = "fails.elisa"
+COMPILER = f"""#!/bin/sh
+# Notes its words and what it finds changed, and writes what a compiler would.
+[ -n "$PYTHON_BIN$ELISA_STAGE1_PIC" ] && printf 'python=%s pic=%s\\n' "$PYTHON_BIN" "$ELISA_STAGE1_PIC" >> "$NOTED"
+printf '%s\\n' "$@" --- >> "$NOTED"
+while [ $# -gt 1 ]; do [ "$1" = -o ] && product=$2; shift; done
+printf replacement > "$product"
+name=$(basename "$1")
+case "$product" in *.o) exit 0 ;; esac
+[ "$name" = {FAILING} ] && exit 3
+[ "$name" = slow.elisa ] && echo started && exec sleep 30
+printf stub > "$(dirname "$product")/${{name%.elisa}}.pyi"
+"""
+LINKER = """#!/bin/sh
+printf '%s\\n' cc "$@" --- >> "$NOTED"
+while [ $# -gt 1 ]; do shift; done
+[ "$(basename "$1")" = fails.so ] && exit 4
+printf library > "$1"
+"""
+SUFFIX = sysconfig.get_config_var("EXT_SUFFIX")
 
-    def build(compiler: Path, sources: list[Path], learn: Path | None = None) -> None:
-        calls.append((compiler, sources))
 
-    monkeypatch.setattr(native, "build", build)
-    native.main()
-    assert calls == [(Path("/compiler"), [first])]
-    monkeypatch.setattr(sys, "argv", [*sys.argv, "missing"])
-    with pytest.raises(SystemExit):
+class Workshop:
+    """The build program with a compiler and a linker that only note what they are asked, and a package to build."""
+
+    def __init__(self, folder: Path) -> None:
+        self.package = folder / "hypothetical_parts"
+        (self.package / "experts").mkdir(parents=True)
+        (self.package / "__init__.py").write_text('"""Hypothetical plugin."""\n')
+        self.noted = folder / "noted"
+        self.compiler, self.runtime = folder / "tools/compiler", folder / "tools" / RUNTIME
+        self.compiler.parent.mkdir()
+        self.runtime.touch()
+        for program, text in ((self.compiler, COMPILER), (self.compiler.with_name("cc"), LINKER)):
+            program.write_text(text)
+            program.chmod(0o755)
+        kept = {name: value for name, value in os.environ.items() if not name.startswith("ELISA_") and name != "PYTHON_BIN"}
+        self.environment = kept | {"NOTED": str(self.noted), "PATH": f"{self.compiler.parent}:{os.environ['PATH']}",
+                                   "PYTHONPATH": f"{folder}:{Path(native.__file__).parents[2]}"}
+
+    def source(self, name: str, text: str) -> Path:
+        path = self.package / name
+        path.write_text(text)
+        return path
+
+    def run(self, *words: str) -> subprocess.CompletedProcess[str]:
+        """What the command answers. The compiler is named unless the words show something else."""
+        self.noted.write_text("")
+        return subprocess.run([sys.executable, "-m", "nca.native", "--compiler", str(self.compiler), *words],
+                              env=self.environment, capture_output=True, text=True, timeout=60, check=False)
+
+    def calls(self) -> list[list[str]]:
+        return [call.split("\n") for call in self.noted.read_text().split("\n---\n") if call]
+
+    def built(self) -> list[str]:
+        """The sources compiled, in the order of their compilation."""
+        return [Path(call[-1]).name for call in self.calls() if "cc" not in call]
+
+    def files(self) -> dict[str, bytes]:
+        return {str(path.relative_to(self.package)): path.read_bytes() for path in self.package.rglob("*") if path.is_file()}
+
+
+KERNEL = "# kernel fixture\nexport pymodule {}:\n    fn run\n"
+EXPERT = "export fn nca_step_v{}(\n"
+
+
+@pytest.fixture
+def workshop(tmp_path: Path) -> Workshop:
+    if not native.BUILDER.is_file():
+        pytest.skip("needs the program that builds native code: make -C src/nca/native/building")
+    return Workshop(tmp_path)
+
+
+def test_builder_finds_kernels_in_an_independently_installed_package(workshop: Workshop) -> None:
+    first = workshop.source("first.elisa", KERNEL.format("first"))
+    workshop.source("second.elisa", KERNEL.format("second"))
+    package = ("--package", "hypothetical_parts")
+    for name in ("first", "hypothetical_parts.first"):
+        assert workshop.run(*package, name).returncode == 0
+        assert workshop.built() == ["first.elisa"]
+    assert first.with_suffix(SUFFIX).read_bytes() == b"replacement" and first.with_suffix(".pyi").read_bytes() == b"stub"
+    before = workshop.files()
+    refused = workshop.run(*package, "first", "missing", "absent")
+    assert refused.returncode == 2 and refused.stderr.endswith("error: unknown kernels: absent, missing\n")
+    refused = workshop.run("--package", "hypothetical_missing_package")
+    assert refused.returncode == 2 and "'hypothetical_missing_package' is not an installed Python package" in refused.stderr
+    assert workshop.calls() == [] and workshop.files() == before
+
+
+def test_builder_builds_kernels_and_experts_and_skips_included_parts(workshop: Workshop) -> None:
+    workshop.source("kernel.elisa", 'include "./part.elisa"\n\nexport pymodule kernel:\n    fn run\n')
+    workshop.source("part.elisa", "# export pymodule part:\ndef run() -> i64:\n    0\n")
+    for name, export in (("answer", "nca_step_v1"), ("join", "nca_step_v2"), ("table", "nca_fit_v1")):
+        workshop.source(f"experts/{name}.elisa", f"# expert fixture\nexport fn {export}(input: view[u8]) -> i64 = answer\n")
+    workshop.source("experts/other.elisa", "export fn nca_step_v4(input: view[u8]) -> i64 = answer\n")
+    before = workshop.files().keys()
+    assert workshop.run("--runtime", str(workshop.runtime), "--package", "hypothetical_parts").returncode == 0
+    assert workshop.built() == ["answer.elisa", "join.elisa", "table.elisa", "kernel.elisa"]
+    assert workshop.files().keys() - before == {
+        "experts/answer.so", "experts/join.so", "experts/table.so", f"kernel{SUFFIX}", "kernel.pyi"}
+    # The run-time object that stands beside the compiler is another one's name, so none is found.
+    refused = workshop.run("--package", "hypothetical_parts", "answer")
+    assert refused.returncode == 2 and "building standalone experts needs --runtime" in refused.stderr
+
+
+@pytest.mark.parametrize(("fixture", "status"), [(KERNEL, 3), (EXPERT, 4)])
+def test_a_failed_build_leaves_everything_that_was_installed(workshop: Workshop, fixture: str, status: int) -> None:
+    workshop.source("first.elisa", EXPERT.format(1))
+    workshop.source("second.elisa", KERNEL.format("second"))
+    assert workshop.run("--runtime", str(workshop.runtime), "--package", "hypothetical_parts").returncode == 0
+    # The compiler refuses a kernel of this name, and the linker the library of an expert.
+    workshop.source(FAILING, fixture.format(1))
+    for name in ("first.so", f"second{SUFFIX}", "second.pyi"):
+        (workshop.package / name).write_bytes(b"installed")
+    before = workshop.files()
+    failed = workshop.run("--runtime", str(workshop.runtime), "--package", "hypothetical_parts")
+    assert failed.returncode == 1 and f"ended with status {status} in building {workshop.package / FAILING}" in failed.stderr
+    assert workshop.files() == before and {path.name for path in workshop.package.iterdir() if path.is_dir()} == {"experts"}
+
+
+@pytest.mark.parametrize("request_to_stop", [signal.SIGINT, signal.SIGTERM])
+def test_a_build_that_is_stopped_stops_its_compiler_and_leaves_nothing(workshop: Workshop, request_to_stop: signal.Signals) -> None:
+    workshop.source("slow.elisa", KERNEL.format("slow"))
+    before = set(workshop.package.iterdir())
+    words = ("--compiler", str(workshop.compiler), "--package", "hypothetical_parts")
+    with subprocess.Popen([sys.executable, "-m", "nca.native", *words], env=workshop.environment,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as build:
+        assert build.stdout is not None and build.stdout.readline() == "started\n"
+        build.send_signal(request_to_stop)
+        # Its output ends once the compiler, which shares it, has ended too.
+        _, told = build.communicate(timeout=20)
+    assert build.returncode == 128 + request_to_stop and "error: stopped in building" in told
+    assert set(workshop.package.iterdir()) == before
+
+
+def test_every_build_is_strict_and_names_its_python(workshop: Workshop, tmp_path: Path) -> None:
+    source = workshop.source("kernel.elisa", KERNEL.format("kernel"))
+    assert workshop.run("--package", "hypothetical_parts").returncode == 0
+    call, = workshop.calls()
+    assert call[0] == f"python={sys.executable} pic=" and call[-1] == str(source)
+    assert call[1:7] == ["-Wnever-leak=strict", "-fstrict-fp", "-I", str(native.ABI), "-I", str(native.PUBLIC)]
+    assert call[7:10] == ["-emit", "pymodule-so", "-o"] and Path(call[10]).name == f"kernel{SUFFIX}"
+
+
+def test_an_expert_is_compiled_for_a_shared_library_with_the_learn_that_was_chosen(workshop: Workshop, tmp_path: Path) -> None:
+    learn, output = learn_sources(tmp_path), tmp_path / "expert.so"
+    workshop.environment[native.LEARN_SOURCES] = str(tmp_path / "obsolete")
+    words = ("--expert", "expert.elisa", "--runtime", str(workshop.runtime), "--output", str(output))
+    assert workshop.run(*words, "--learn", str(learn)).returncode == 0
+    compiled, linked = workshop.calls()
+    # Without position-independent code, Linux on x86-64 refuses to link the object into a shared library.
+    assert compiled[0] == "python= pic=1" and "-O2" in compiled and compiled[compiled.index("-emit") + 1] == "obj"
+    assert [compiled[i + 1] for i, word in enumerate(compiled) if word == "-I"] == [
+        str(native.ABI), str(native.PUBLIC), str(learn.resolve())]
+    assert linked[0] == "cc" and str(workshop.runtime) in linked and output.read_bytes() == b"library"
+    refused = workshop.run(*words)
+    assert refused.returncode == 2 and "Incomplete Elisa Learn source folder" in refused.stderr
+    assert output.read_bytes() == b"library"
+
+
+@pytest.mark.parametrize(("words", "reason"), [
+    (("--output", "expert.so"), "--output requires --expert"),
+    (("--expert", "expert.elisa", "--runtime", "r.o"), "--expert needs --output and --runtime"),
+    (("--expert", "expert.elisa", "--runtime", "r.o", "--output", "a.so", "first"), "takes no kernel selectors"),
+    (("--expert", "expert.elisa", "--runtime", "r.o", "--output", "a.txt"), "expected a .so or .dylib output"),
+    (("--expert", "a.so", "--runtime", "r.o", "--output", "a.so"), "output must be distinct from its inputs"),
+    (("--absent",), "takes no such argument"), (("--pack", "hypothetical_parts"), "takes no such argument"), (("--expert",), "lacks an argument"),
+])
+def test_a_line_that_asks_for_no_build_is_refused(workshop: Workshop, words: tuple[str, ...], reason: str) -> None:
+    refused = workshop.run(*words)
+    assert refused.returncode == 2 and reason in refused.stderr and workshop.calls() == []
+
+
+def test_the_import_of_old_stores_requires_explicit_selection(workshop: Workshop, tmp_path: Path) -> None:
+    core = tmp_path / "core/nca/native"
+    (core / "building").mkdir(parents=True)
+    for folder in (core.parent, core):
+        (folder / "__init__.py").touch()
+    for name in ("indexed_pages", "old_stores"):
+        (core / f"{name}.elisa").write_text(KERNEL.format(name))
+    builder = core / native.BUILDER.name
+    builder.write_bytes(native.BUILDER.read_bytes())
+    builder.chmod(0o755)
+    environment = workshop.environment | {"PYTHONPATH": str(tmp_path / "core")}
+    for names, built, links in (((), ["indexed_pages.elisa"], False), (("old_stores",), ["old_stores.elisa"], True)):
+        workshop.noted.write_text("")
+        subprocess.run([builder, "--compiler", workshop.compiler, "--python", sys.executable, *names],
+                       env=environment, timeout=60, check=True)
+        assert workshop.built() == built and all(("sqlite3" in call) == links for call in workshop.calls())
+
+
+def test_python_asks_the_program_for_its_builds(workshop: Workshop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in workshop.environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv(native.LEARN_SOURCES, raising=False)
+    workshop.noted.write_text("")
+    good, bad = tmp_path / "good.elisa", tmp_path / FAILING
+    native.build(workshop.compiler, [good])
+    assert good.with_suffix(SUFFIX).read_bytes() == b"replacement"
+    good.with_suffix(SUFFIX).write_bytes(b"installed")
+    with pytest.raises(subprocess.CalledProcessError):
+        native.build(workshop.compiler, [good, bad])
+    assert good.with_suffix(SUFFIX).read_bytes() == b"installed" and not bad.with_suffix(SUFFIX).exists()
+    native.build_expert(workshop.compiler, good, workshop.runtime, tmp_path / "good.so")
+    assert (tmp_path / "good.so").read_bytes() == b"library"
+    with pytest.raises(ValueError, match="refused"):
+        native.build_expert(workshop.compiler, good, workshop.runtime, tmp_path / "good.txt")
+
+
+def test_without_the_program_python_says_how_to_make_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(native, "BUILDER", tmp_path / "elisa-agent-build")
+    for call in (native.toolchain, native.tools, native.compile_flags, lambda: native.build(tmp_path, [tmp_path])):
+        with pytest.raises(RuntimeError, match=r"make -C .*building"):
+            call()
+    with pytest.raises(SystemExit, match=r"make -C .*building"):
         native.main()
-    assert len(calls) == 1
 
 
-def test_builder_builds_kernels_and_experts_and_skips_included_parts(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    package = tmp_path / "hypothetical_parts"
-    (package / "experts").mkdir(parents=True)
-    (package / "__init__.py").write_text('"""Hypothetical plugin."""\n')
-    kernel, part = package / "kernel.elisa", package / "part.elisa"
-    expert, second = package / "experts" / "answer.elisa", package / "experts" / "join.elisa"
-    learner = package / "experts" / "table.elisa"
-    kernel.write_text('include "./part.elisa"\n\nexport pymodule kernel:\n    fn run\n')
-    part.write_text("# only included\ndef run() -> i64:\n    0\n")
-    expert.write_text("export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], "
-                      "confidence: mutable f64&) -> i64 = answer\n")
-    second.write_text("export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], "
-                      "previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = join\n")
-    learner.write_text("export fn nca_fit_v1(inputs: view[u8], input_ends: view[i64], answers: view[u8], "
-                       "answer_ends: view[i64], parameters: mutable view[u8]) -> i64 = fit\n")
-    assert [native.role(path) for path in (kernel, part, expert, second, learner)] == [
-        "kernel", None, "expert", "expert", "expert"]
-    monkeypatch.syspath_prepend(str(tmp_path))
-    kernels: list[list[Path]] = []
-    experts: list[tuple[Path, Path, Path, Path | None]] = []
-    monkeypatch.setattr(native, "build", lambda compiler, sources, learn=None: kernels.append(sources))
-
-    def stage(staging: ExitStack, compiler: Path, source: Path, runtime: Path,
-              output: Path, learn: Path | None) -> Path:
-        experts.append((source, runtime, output, learn))
-        library = tmp_path / output.name
-        library.touch()
-        return library
-
-    monkeypatch.setattr(native, "_stage_expert", stage)
-    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--runtime", "/runtime.o",
-                                      "--package", "hypothetical_parts", "--learn", "/learn"])
-    native.main()
-    assert kernels == [[kernel]]
-    assert experts == [(expert, Path("/runtime.o"), expert.with_suffix(".so"), Path("/learn")),
-                       (second, Path("/runtime.o"), second.with_suffix(".so"), Path("/learn")),
-                       (learner, Path("/runtime.o"), learner.with_suffix(".so"), Path("/learn"))]
-    monkeypatch.delenv("ELISA_RUNTIME_OBJ", raising=False)
-    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--package", "hypothetical_parts",
-                                      "answer"])
-    with pytest.raises(SystemExit):
-        native.main()
-    assert len(experts) == 3
-
-
-@pytest.mark.parametrize("failure", ["second.so", "kernel.elisa"])
-def test_mixed_package_preserves_all_outputs_on_build_failure(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
-    package = tmp_path / "mixed_parts"
-    package.mkdir()
-    (package / "__init__.py").touch()
-    (package / "kernel.elisa").write_text("export pymodule kernel:\n")
-    for name in ("first", "second"):
-        (package / f"{name}.elisa").write_text("export fn nca_step_v1(\n")
-        (package / f"{name}.so").write_bytes(b"installed")
-    (package / ("kernel" + sysconfig.get_config_var("EXT_SUFFIX"))).write_bytes(b"installed")
-    (package / "kernel.pyi").write_bytes(b"installed")
-    before = {path: path.read_bytes() for path in package.iterdir()}
-
-    def run(command: list[str], *, check: bool, env: dict[str, str] | None = None) -> None:
-        target = Path(command[command.index("-o") + 1])
-        target.write_bytes(b"replacement")
-        if env is not None:
-            (target.parent / "kernel.pyi").write_bytes(b"replacement")
-        if target.name == failure or Path(command[-1]).name == failure:
-            raise RuntimeError("build failed")
-
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setattr(native.subprocess, "run", run)
-    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "compiler", "--runtime", "runtime.o",
-                                      "--package", package.name])
-    with pytest.raises(RuntimeError, match="build failed"):
-        native.main()
-    assert {path: path.read_bytes() for path in package.iterdir()} == before
-
-
-def test_builder_rejects_a_missing_package(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "/compiler", "--package",
-                                      "hypothetical_missing_package"])
-    with pytest.raises(SystemExit):
-        native.main()
-
-
-def test_build_requires_strict_floating_point_for_reference_equivalence(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = []
-
-    def run(command: list[str], *, check: bool, env: dict[str, str]) -> None:
-        Path(command[-2]).touch()
-        calls.append((command, check, env))
-
-    monkeypatch.setattr(native.subprocess, "run", run)
-    compiler, source = tmp_path / "compiler", tmp_path / "kernel.elisa"
-    native.build(compiler, [source])
-    assert len(calls) == 1
-    command, check, environment = calls[0]
-    assert command[0] == str(compiler) and command[-1] == str(source)
-    assert "-fstrict-fp" in command
-    assert "-Wnever-leak=strict" in command
-    assert check and environment["PYTHON_BIN"] == sys.executable
-
-
-def test_failed_kernel_batch_preserves_installed_extensions(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sources = [tmp_path / "first.elisa", tmp_path / "second.elisa"]
-    outputs = [source.with_suffix(sysconfig.get_config_var("EXT_SUFFIX")) for source in sources]
-    stubs = [source.with_suffix(".pyi") for source in sources]
-    for output in outputs + stubs:
-        output.write_bytes(b"installed")
-
-    def run(command: list[str], *, check: bool, env: dict[str, str]) -> None:
-        candidate = Path(command[-2])
-        candidate.write_bytes(b"replacement")
-        (candidate.parent / Path(command[-1]).with_suffix(".pyi").name).write_bytes(b"stub")
-        if command[-1] == str(sources[1]):
-            raise RuntimeError("link failed")
-
-    monkeypatch.setattr(native.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="link failed"):
-        native.build(Path("compiler"), sources)
-    assert set(tmp_path.iterdir()) == set(outputs + stubs)
-    assert all(output.read_bytes() == b"installed" for output in outputs + stubs)
-    native.build(Path("compiler"), sources[:1])
-    assert outputs[0].read_bytes() == b"replacement"
-    assert outputs[1].read_bytes() == b"installed"
-    assert [stub.read_bytes() for stub in stubs] == [b"stub", b"installed"]
-    assert set(tmp_path.iterdir()) == set(outputs + stubs)
+LEARN_INTERFACES = re.findall(r'^            "(\S+\.elisa)"', (Path(native.__file__).parent / "building/tools.elisa.inc").read_text(), re.MULTILINE)
 
 
 def learn_sources(tmp_path: Path) -> Path:
     learn = tmp_path / "learn"
-    for name in native.LEARN_INTERFACES:
+    for name in LEARN_INTERFACES:
         (learn / name).parent.mkdir(parents=True, exist_ok=True)
         (learn / name).touch()
     return learn
 
 
 def test_tools_are_those_the_environment_names_or_the_installed_ones(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        workshop: Workshop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (native.COMPILER, native.RUNTIME):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
@@ -247,43 +315,8 @@ def test_plugin_names_the_installed_compiler_and_counts_what_it_skipped(tmp_path
         assert "no Elisa Learn sources: set ELISA_LEARN_SOURCES" in run.stdout
 
 
-def test_standalone_expert_uses_explicit_learn_before_environment(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_flags_include_elisa_learn_where_a_folder_is_named(workshop: Workshop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     learn = learn_sources(tmp_path)
-    monkeypatch.setenv(native.LEARN_SOURCES, str(tmp_path / "obsolete"))
-    output = tmp_path / "expert.so"
-    monkeypatch.setattr(sys, "argv", ["native", "--compiler", "compiler", "--runtime", "runtime.o",
-                                      "--expert", "expert.elisa", "--output", str(output), "--learn", str(learn)])
-
-    def run(command: list[str], *, check: bool, env: dict[str, str] | None = None) -> None:
-        assert check
-        if command[0] == "cc":
-            Path(command[-1]).touch()
-        else:
-            includes = [command[i + 1] for i, flag in enumerate(command) if flag == "-I"]
-            assert includes == [str(native.ABI), str(native.PUBLIC), str(learn.resolve())]
-            # Without this, Linux on x86-64 refuses to link the object into a shared library.
-            assert env is not None and env["ELISA_STAGE1_PIC"] == "1"
-
-    monkeypatch.setattr(native.subprocess, "run", run)
-    native.main()
-    assert output.is_file()
-
-
-def test_build_searches_elisa_learn_sources_for_shared_algorithms(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    learn = learn_sources(tmp_path)
-    calls = []
-
-    def run(command: list[str], *, check: bool, env: dict[str, str]) -> None:
-        Path(command[-2]).touch()
-        calls.append(command)
-
-    monkeypatch.setattr(native.subprocess, "run", run)
-    monkeypatch.delenv(native.LEARN_SOURCES, raising=False)
-    native.build(tmp_path / "compiler", [tmp_path / "kernel.elisa"], learn)
-    flags = calls[0]
-    assert [flags[i + 1] for i, flag in enumerate(flags) if flag == "-I"] == [str(native.ABI), str(native.PUBLIC), str(learn.resolve())]
     monkeypatch.setenv(native.LEARN_SOURCES, str(learn))
     assert native.compile_flags()[-2:] == ("-I", str(learn.resolve()))
     (learn / "estimation/temperature.elisa").unlink()
@@ -350,26 +383,6 @@ def test_broken_kernel_import_is_never_treated_as_absent(monkeypatch: pytest.Mon
         native.load("hypothetical_kernel")
 
 
-def test_failed_link_preserves_installed_expert(tmp_path: Path,
-                                                monkeypatch: pytest.MonkeyPatch) -> None:
-    target = tmp_path / "example.so"
-    target.write_bytes(b"existing")
-
-    def run(command: list[str], *, check: bool, env: dict[str, str] | None = None) -> None:
-        assert check
-        if command[0] == "cc":
-            Path(command[-1]).write_bytes(b"partial")
-            raise RuntimeError("link failure")
-        assert "-Wnever-leak=strict" in command and "-fstrict-fp" in command
-        assert "obj" in command and "-O2" in command
-
-    monkeypatch.setattr(native.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="link failure"):
-        native.build_expert(Path("compiler"), Path("expert.elisa"), Path("runtime.o"), target)
-    assert target.read_bytes() == b"existing"
-    assert list(tmp_path.iterdir()) == [target]
-
-
 SORTING_EXPERT = '''include "std:collections.elisa"
 
 def less(left: u8, right: u8) -> bool:
@@ -402,21 +415,6 @@ def test_an_expert_using_the_standard_collections_links_beside_the_runtime(tmp_p
     result = session.run([b"\x03\x01\x02", b"\x09"], input_type="given", output_type="answer", capacity=8,
                          budget=2, confidence=1., feedback=[-1., -1.])
     assert [result.value(0), result.value(1)] == [b"\x01\x02\x03", b"\x09"]
-
-
-def test_the_import_of_old_stores_requires_explicit_selection(monkeypatch: pytest.MonkeyPatch) -> None:
-    builds: list[list[Path]] = []
-    monkeypatch.setattr(native, "build", lambda compiler, sources, learn=None: builds.append(sources))
-    command = ["native", "--compiler", "/compiler"]
-    monkeypatch.setattr(sys, "argv", command)
-    native.main()
-    assert any(source.stem == "indexed_pages" for source in builds[0])
-    assert all("sqlite3" not in native.link_flags(source) for source in builds[0])
-    monkeypatch.setattr(sys, "argv", [*command, "old_stores"])
-    native.main()
-    old, = builds[1]
-    assert old.stem == "old_stores"
-    assert native.link_flags(old) == ("-l", "sqlite3")
 
 
 def test_loading_follows_the_replaced_kernel_and_respects_mode(monkeypatch: pytest.MonkeyPatch) -> None:

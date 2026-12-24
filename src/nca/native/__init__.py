@@ -6,12 +6,15 @@ Numerical accelerators have Python references. Native episodes require the
 compiled binding. Build extensions with the Elisa self-hosted compiler for
 the running interpreter:
 
+    make -C src/nca/native/building
     uv run python -m nca.native
 
-which uses ``elisac-stage1`` from ``PATH`` (or ``--compiler``, or
-``ELISA_STAGE1``). Kernels include shared learning algorithms from Elisa
-Learn's Elisa sources: name their folder (``src`` of an Elisa Learn checkout
-or source distribution) with ``--learn`` or ``ELISA_LEARN_SOURCES``.
+The first command compiles the program ``elisa-agent-build``, which builds native
+code and which the second one runs. Both use ``elisac-stage1`` from ``PATH`` or
+``ELISA_STAGE1``, and the second also takes ``--compiler``. Kernels include
+shared learning algorithms from Elisa Learn's Elisa sources: name their folder
+(``src`` of an Elisa Learn checkout or source distribution) with ``--learn`` or
+``ELISA_LEARN_SOURCES``.
 The kernel ``old_stores``, which imports memory stores of the earlier format, links with
 the system's SQLite library.
 ``NCA_NATIVE=0`` disables the kernels at run time.
@@ -24,47 +27,52 @@ Kernels that run expert libraries keep up to 64 of them open between calls;
 
 from __future__ import annotations
 
-import argparse
 import importlib
 import importlib.machinery
 import importlib.util
 import os
-import re
-import shutil
+import shlex
 import subprocess
 import sys
-import sysconfig
-import tempfile
-from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 COMPILER, RUNTIME, LEARN_SOURCES = "ELISA_STAGE1", "ELISA_RUNTIME_OBJ", "ELISA_LEARN_SOURCES"
-LEARN_INTERFACES = (
-    "estimation/centered_fit.elisa",
-    "estimation/confidence/binomial.elisa",
-    "estimation/confidence/poisson_binomial.elisa",
-    "estimation/confidence/probability.elisa",
-    "estimation/exact_sum.elisa",
-    "estimation/least_squares.elisa",
-    "estimation/linear.elisa",
-    "estimation/log_mixture.elisa",
-    "estimation/log_weights.elisa",
-    "estimation/partitions.elisa",
-    "estimation/polynomial.elisa",
-    "estimation/prototypes.elisa",
-    "estimation/similarity.elisa",
-    "estimation/softmax.elisa",
-    "estimation/temperature.elisa",
-)
-_SQLITE_KERNELS = frozenset((Path(__file__).with_name("old_stores.elisa").resolve(),))
-
-
 ABI = Path(__file__).with_name("abi")
 """The folder of `expert_abi.elisa`, which experts and kernels include for the slot calls of ABI version 3."""
 PUBLIC = Path(__file__).with_name("public")
 """The folder of Elisa sources that packages compile into programs of their own."""
+
+
+BUILDER = Path(__file__).with_name("elisa-agent-build")
+"""The program that builds native code, once ``building/Makefile`` has made it from the sources beside it."""
+
+
+def _builder() -> str:
+    if not BUILDER.is_file():
+        folder = shlex.quote(str(BUILDER.with_name("building")))
+        raise RuntimeError("the program that builds native code is missing. This makes it, with elisac-stage1 on PATH or "
+                           f"in {COMPILER}:\n\n    make -C {folder}\n")
+    return str(BUILDER)
+
+
+def _shown(what: str, *words: str) -> list[str]:
+    done = subprocess.run([_builder(), "--show", what, *words], capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise ValueError(done.stderr.strip().removeprefix("error: "))
+    return done.stdout.splitlines()
+
+
+def _run_builder(*words: str) -> None:
+    done = subprocess.run([_builder(), *words], check=False)
+    if done.returncode == _REFUSED:
+        raise ValueError("the build was refused for the reason above")
+    done.check_returncode()
+
+
+_REFUSED = 2
+"""The status of a builder that was asked for what it does not do."""
 
 
 def toolchain(chosen: Path | None = None) -> dict[str, str]:
@@ -74,16 +82,8 @@ def toolchain(chosen: Path | None = None) -> dict[str, str]:
     compiler: beside it, or in the compiler's own folder or the bundle that its launcher belongs to. ``chosen`` is a
     compiler that goes before all of these.
     """
-    found = {name: os.environ[name] for name in (COMPILER, RUNTIME) if os.environ.get(name)}
-    if chosen is not None:
-        found[COMPILER] = str(chosen)
-    compiler = found.get(COMPILER) or shutil.which("elisac-stage1")
-    if compiler is None:
-        return found
-    folder = Path(compiler).absolute().parent
-    places = (folder, folder.parent / "build/runtime", folder.parent / "lang/bundled/compiler/build/runtime")
-    installed = [str(place / "elisacore_runtime.o") for place in places if (place / "elisacore_runtime.o").is_file()]
-    return {COMPILER: compiler, **({RUNTIME: installed[0]} if installed else {}), **found}
+    told = _shown("tools", *([] if chosen is None else ["--compiler", str(chosen)]))
+    return dict(line.split("=", 1) for line in told)
 
 
 def tools() -> tuple[Path, Path]:
@@ -102,13 +102,11 @@ def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
     ``learn`` (default: ``ELISA_LEARN_SOURCES``) is Elisa Learn's source
     folder, searched for the includes a kernel does not find beside itself.
     """
-    folder = learn or os.environ.get(LEARN_SOURCES)
-    if folder:
-        missing = [name for name in LEARN_INTERFACES if not Path(folder, name).is_file()]
-        if missing:
-            raise ValueError(f"Incomplete Elisa Learn source folder {folder}, missing {', '.join(missing)}")
-    return ("-Wnever-leak=strict", "-fstrict-fp", "-I", str(ABI), "-I", str(PUBLIC),
-            *(("-I", str(Path(folder).resolve())) if folder else ()))
+    return tuple(_shown("flags", *_learn_words(learn)))
+
+
+def _learn_words(learn: Path | None) -> list[str]:
+    return [] if learn is None else ["--learn", str(learn)]
 
 
 def object_environment() -> dict[str, str]:
@@ -178,35 +176,8 @@ def build(compiler: Path, sources: list[Path], learn: Path | None = None) -> Non
     Reference equivalence and conservative error accounting require ordinary
     division, including subnormal denominators, without reciprocal relaxation.
     """
-    suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    environment = dict(os.environ, PYTHON_BIN=sys.executable)
-    flags = compile_flags(learn)
-    # Stage beside each destination so replacement stays on one filesystem.
-    # A compiler failure must leave the entire installed kernel set intact.
-    with ExitStack() as staging:
-        pending = []
-        for source in sources:
-            out = source.with_suffix(suffix)
-            directory = staging.enter_context(tempfile.TemporaryDirectory(dir=out.parent))
-            candidate = Path(directory) / out.name
-            subprocess.run([str(compiler), *link_flags(source), *flags,
-                            "-emit", "pymodule-so", "-o", str(candidate), str(source)],
-                           check=True, env=environment)
-            if not candidate.is_file():
-                raise FileNotFoundError(f"Compiler produced no extension for {source}")
-            pending.append((candidate, out))
-            stub = candidate.parent / source.with_suffix(".pyi").name
-            if stub.is_file():
-                pending.append((stub, source.with_suffix(".pyi")))
-        for candidate, out in pending:
-            candidate.replace(out)
-
-
-def link_flags(source: Path) -> tuple[str, ...]:
-    """Platform library dependencies of core kernels."""
-    if source.resolve() in _SQLITE_KERNELS:
-        return ("-l", "sqlite3")
-    return ()
+    _run_builder("--compiler", str(compiler), "--python", sys.executable, *_learn_words(learn),
+                 *(f"--source={source}" for source in sources))
 
 
 def build_expert(compiler: Path, source: Path, runtime: Path, output: Path,
@@ -216,110 +187,14 @@ def build_expert(compiler: Path, source: Path, runtime: Path, output: Path,
     The expert is optimized, which also leaves only its exported entry points global: the
     standard-library definitions it includes stay private beside the runtime object's.
     """
-    with ExitStack() as staging:
-        _stage_expert(staging, compiler, source, runtime, output, learn).replace(output)
-
-
-def _stage_expert(staging: ExitStack, compiler: Path, source: Path, runtime: Path,
-                  output: Path, learn: Path | None) -> Path:
-    if output.suffix not in {".so", ".dylib"}:
-        raise ValueError("expected a .so or .dylib output")
-    if output.resolve() in {path.resolve() for path in (source, compiler, runtime)}:
-        raise ValueError("expert output must be distinct from its inputs")
-    directory = staging.enter_context(tempfile.TemporaryDirectory(dir=output.parent))
-    obj = Path(directory) / "expert.o"
-    library = Path(directory) / output.name
-    subprocess.run([str(compiler), *compile_flags(learn), "-O2", "-emit", "obj",
-                    "-o", str(obj), str(source)], check=True, env=object_environment())
-    flags = (["-dynamiclib", "-install_name", f"@rpath/{output.name}"]
-             if sys.platform == "darwin" else ["-shared", "-Wl,-z,defs"])
-    subprocess.run(["cc", *flags, str(obj), str(runtime), "-ldl", "-lm", "-o", str(library)],
-                   check=True)
-    if not library.is_file():
-        raise FileNotFoundError(f"Linker produced no library for {source}")
-    return library
-
-
-_KERNEL = re.compile(r"^export pymodule \w+:", re.MULTILINE)
-_EXPERT = re.compile(r"^export fn (nca_step_v[123]|nca_fit_v1)\(", re.MULTILINE)
-
-
-def role(source: Path) -> str | None:
-    """What a package's Elisa source builds: ``"kernel"`` for a Python extension (it exports a pymodule),
-    ``"expert"`` for a standalone expert library (it exports ``nca_step_v1``, ``nca_step_v2`` or ``nca_step_v3``, or
-    is a learner exporting ``nca_fit_v1``), and
-    ``None`` for a part that other sources include."""
-    text = source.read_text(encoding="utf-8")
-    if _KERNEL.search(text):
-        return "kernel"
-    return "expert" if _EXPERT.search(text) else None
+    _run_builder("--compiler", str(compiler), "--expert", str(source), "--runtime", str(runtime),
+                 "--output", str(output), *_learn_words(learn))
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build the native kernels.")
-    parser.add_argument("--compiler", type=Path,
-                        help=f"the Elisa stage1 compiler (default: {COMPILER}, or elisac-stage1 on PATH)")
-    parser.add_argument("names", nargs="*",
-                        help="kernels by name or package path (default: all except old_stores, which needs SQLite)")
-    parser.add_argument("--package", action="append", dest="packages",
-                        help="installed package whose kernels and standalone experts to build, each expert "
-                             "beside its source (repeatable; default: nca.native)")
-    parser.add_argument("--expert", type=Path, help="standalone expert source")
-    parser.add_argument("--runtime", type=Path, help="matching Elisa runtime object for standalone experts (default: "
-                             f"{RUNTIME}, or the one installed with the compiler)")
-    parser.add_argument("--output", type=Path, help="standalone shared library path")
-    parser.add_argument("--learn", type=Path,
-                        help=f"Elisa Learn's Elisa source folder (default: {LEARN_SOURCES})")
-    args = parser.parse_args()
-    found = toolchain(args.compiler)
-    args.compiler = args.compiler or (Path(found[COMPILER]) if COMPILER in found else None)
-    args.runtime = args.runtime or (Path(found[RUNTIME]) if RUNTIME in found else None)
-    if args.compiler is None:
-        parser.error("no compiler: install elisac-stage1, pass --compiler or set ELISA_STAGE1")
-    if args.expert is not None:
-        if args.names or args.packages or args.output is None or args.runtime is None:
-            parser.error("--expert needs --output and --runtime and takes no kernel selectors")
-        build_expert(args.compiler, args.expert, args.runtime, args.output, args.learn)
-        return
-    if args.output is not None:
-        parser.error("--output requires --expert")
-    sources: dict[Path, str] = {}
-    for name in args.packages or [__name__]:
-        try:
-            spec = importlib.util.find_spec(name)
-        except ModuleNotFoundError:
-            spec = None
-        if spec is None or spec.submodule_search_locations is None:
-            parser.error(f"{name!r} is not an installed Python package")
-        for location in spec.submodule_search_locations:
-            root = Path(location)
-            for source in root.rglob("*.elisa"):
-                if role(source) is not None:
-                    relative = ".".join(source.relative_to(root).with_suffix("").parts)
-                    sources[source] = f"{name}.{relative}"
-    if args.names:
-        requested = set(args.names)
-        selected = []
-        missing = requested.copy()
-        for source, name in sources.items():
-            aliases = {source.stem, name, name.removeprefix("nca.")}
-            if requested.intersection(aliases):
-                selected.append(source)
-                missing.difference_update(aliases)
-        if missing:
-            parser.error(f"unknown kernels: {', '.join(sorted(missing))}")
-    else:
-        selected = [source for source in sources if source.resolve() not in _SQLITE_KERNELS]
-    experts = sorted(source for source in selected if role(source) == "expert")
-    if experts and args.runtime is None:
-        parser.error("building standalone experts needs --runtime or ELISA_RUNTIME_OBJ")
-    kernels = sorted(source for source in selected if role(source) == "kernel")
-    with ExitStack() as staging:
-        pending = []
-        for source in experts:
-            output = source.with_suffix(".so")
-            library = _stage_expert(staging, args.compiler, source, args.runtime, output, args.learn)
-            pending.append((library, output))
-        build(args.compiler, kernels, args.learn)
-        for library, output in pending:
-            library.replace(output)
+    """Become the program that builds native code, for this interpreter unless the line names another one."""
+    try:
+        builder = _builder()
+    except RuntimeError as error:
+        raise SystemExit(f"error: {error}") from None
+    os.execv(builder, [builder, "--python", sys.executable, *sys.argv[1:]])

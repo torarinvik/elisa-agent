@@ -1,0 +1,10 @@
+"""
+The program that builds the core's kernels for a Python, and the experts of installed packages. It lies in the folder of the
+core's native sources, which it includes in every build. `python -m nca.native` runs it.
+"""
+include "./commands.elisa.inc"
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Blocking.IO, Thread.Sleep, Abort.Panic, Unsafe{PointerCast,UncheckedIndex}]:
+    words: darray[sview] = [word[:] for word in Program::arguments(argc, argv)[1:]]
+    path: darray[u8] = Program::own_path()
+    BuildCommands::run(words[:], BuildPlaces::folder_of(path[:])) can Global{Read,Write}
