@@ -49,8 +49,8 @@ module AgentAdding:
 
         def needs_no_newer_core[@r](said: mutable darray[u8]&, record: JsonValueHandle[r]) -> void error[HomeError] can[Memory.Allocate, Abort.Panic]:
             core: sview = field(record, "requires", "core")
-            return if core.len < 3 or not RecordTexts::before(CoreVersion, core[2:])
-            try HomePrograms::refuse(said, [PackageRecords::text(record, "name"), " ", PackageRecords::text(record, "version"), " needs core ", core, ", this is ", CoreVersion][:])
+            return if core.len < 3 or not RecordTexts::before(CoreRelease::CoreVersion, core[2:])
+            try HomePrograms::refuse(said, [PackageRecords::text(record, "name"), " ", PackageRecords::text(record, "version"), " needs core ", core, ", this is ", CoreRelease::CoreVersion][:])
 
         def offers[@r](record: JsonValueHandle[r], file: sview) -> bool can[Memory.Allocate, Abort.Panic]:
             any blob in files_of(record) where PackageRecords::optional(blob) and PackageRecords::text(blob, "name") == file

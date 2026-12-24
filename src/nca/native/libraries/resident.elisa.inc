@@ -59,7 +59,7 @@ module ResidentLibraries:
                     end: i64 = table.ends[slot]
                     assert 0 <= start and start <= end and end.usize() <= table.names.count
                     slot_removed(slot, path_removed(start, end))
-                close_library(handle.usize().cast[void&] can Unsafe.PointerCast)
+                LibraryHandles::close(handle.usize().cast[void&] can Unsafe.PointerCast)
 
         # Remove the bytes from `start` to `end` from the paths, moving the later ones down, and
         # give how many were removed.
@@ -94,7 +94,7 @@ module ResidentLibraries:
                 if slot >= 0:
                     table.used[slot] <- table.calls
                     table.handles[slot].usize().cast[void&] can Unsafe.PointerCast
-                elif open_library(path) is handle:
+                elif LibraryHandles::open(path) is handle:
                     table.names.extend(name[:])
                     table.ends.push(table.names.count.i64())
                     table.handles.push((handle.cast[usize] can Unsafe.PointerCast).u64())

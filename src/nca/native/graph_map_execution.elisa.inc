@@ -95,12 +95,12 @@ extend Native:
                 else:
                     raise EpisodeError.Unavailable
 
-        def execute_composed(program: view[i64], calls: view[GraphCall], layout: GraphMapLayout&, loaded: mutable view[BoundStep?], episode: GraphEpisode, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def execute_composed(program: view[i64], calls: view[GraphCall], layout: GraphMapLayout&, loaded: mutable view[BoundStep?], episode: GraphEpisode, payload: view[u8], ends: view[i64], arena: mutable view[u8], map_scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             frame: mutable GraphScratch = GraphScratch{values: [], starts: [0 for _ in 0..<layout.price.ports], stops: [0 for _ in 0..<layout.price.ports]}
             row_ends: mutable darray[i64] = [0 for _ in 0..<layout.given_count]
             sequence: mutable darray[u8] = [0 for _ in 0..<layout.source_capacity]
             previous: mutable darray[u8] = [0 for _ in 0..<episode.capacity]
-            for row in 0..<lengths.len |loaded, frame, row_ends, sequence, arena, map_scratch, output, lengths, choices, previous, previous_length: mutable i64 = 0, spent: mutable i64 = 0, attempts: mutable i64 = 0, accepted: mutable i64 = 0| -> Outcome{spent: spent, attempts: attempts, accepted: accepted}:
+            for row in 0..<lengths.len |loaded, frame, row_ends, sequence, arena, map_scratch, output, lengths, choices, previous, previous_length: mutable i64 = 0, spent: mutable i64 = 0, attempts: mutable i64 = 0, accepted: mutable i64 = 0| -> Experts::Outcome{spent: spent, attempts: attempts, accepted: accepted}:
                 lengths[row] <- 0
                 choices[row] <- -1
                 continue if layout.price.cost < 0 or layout.price.cost > episode.budget - spent
@@ -148,7 +148,7 @@ extend Native:
             raise EpisodeError.InvalidContract if counters.len != 3
             calls: darray[GraphCall] = try packed_calls(paths, columns)
             layout: GraphMapLayout = try check_composed(program, calls[0:calls.count])
-            outcome: Outcome = |arena, map_scratch, output, lengths, choices|
+            outcome: Experts::Outcome = |arena, map_scratch, output, lengths, choices|
                 episode: GraphEpisode = GraphEpisode{target: 0, budget: program[1], capacity: program[2], intermediate_capacity: program[3], confidence: confidence, tape_cells: 0}
                 try check_observations(episode, layout.given_count, payload, ends, output.len, lengths.len, choices.len)
                 if lengths.len > 0 and layout.price.cost >= 0:
