@@ -100,7 +100,43 @@ module PythonWorlds:
                         try PythonRefusals::refuse(refusal)
                     raise NumberingError.Raised
 
+        # Every variable's value where each has the only noise that the caller gives it.
+        def made_alone(held: WorldsHeld, settings: py::Object) -> darray[i64] error[NumberingError, WorldError] can[Memory.Allocate, Abort.Panic]:
+            shape: CausalShape = try shape_of(held)
+            fixed: darray[VariableValue] = try said(held, settings)
+            noises: darray[i64] = [0 for _ in shape.variables]
+            can WorldMechanism with CalledWorlds(held):
+                return try CausalWorlds::made(&shape, noises[:], fixed[:])
+
+        # Appends the values of these numbers to a list.
+        def appended(held: WorldsHeld, numbers: view[i64], found: py::Object) -> void error[NumberingError] can[Abort.Panic]:
+            for variable, number in numbers.enumerate():
+                raise NumberingError.Raised if PyList_Append(found, try PythonCalls::listed(try PythonValues::item(held.values, variable.isize()), number)) != 0
+
     public:
+        # The worlds of the caller's mechanisms that have a chance, as `CausalWorlds::worlds` gives them.
+        def worlds(mechanisms: py::Object, first: i64, most: i64) -> WeighedWorlds error[NumberingError, WorldError] can[Memory.Allocate, Abort.Panic]:
+            raise WorldError.Noise if first < 0 or most < 0
+            shape: CausalShape = try shape_of(WorldsHeld{mechanisms: mechanisms, values: mechanisms, numbers: mechanisms})
+            try CausalWorlds::worlds(&shape, first, most)
+
+        # Appends every variable's value to a list, where each mechanism has only the noise that it is to have and `settings` are
+        # made so. `refusal` is raised where the mechanisms make no world.
+        def made(mechanisms: py::Object, settings: py::Object, refusal: py::Object, found: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
+            values: py::Object = try empties(PyTuple_Size(mechanisms), true)
+            defer block:
+                Py_DecRef(values)
+            numbers: py::Object = try empties(PyTuple_Size(mechanisms), false)
+            defer block:
+                Py_DecRef(numbers)
+            held: WorldsHeld = WorldsHeld{mechanisms: mechanisms, values: values, numbers: numbers}
+            catch made_alone(held, settings):
+                made: try appended(held, made[:], found)
+                error _:
+                    if PyErr_Occurred() == null:
+                        try PythonRefusals::refuse(refusal)
+                    raise NumberingError.Raised
+
         # Puts the values that have a chance in answer to a question into a dictionary, each with its chance. `refusal` is raised
         # where what was seen has none.
         def answer(mechanisms: py::Object, question: WorldsAsked, refusal: py::Object, found: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:

@@ -59,10 +59,6 @@ def test_posteriors(prior: view[f64], likelihoods: view[f64], outcomes: usize) -
 def test_gain(chances: view[f64], after: view[f64], before: f64, opportunities: f64, price: f64) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
     try TestChoices::gain(chances, after, before, opportunities, price)
 
-# Some of the cases of a model's noises, from the case FIRST on.
-def weighed_cases(ends: view[i64], chances: view[f64], first: i64, most: i64) -> WeighedCases error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
-    try CaseEnumeration::weighed(ends, chances, first, most)
-
 export pymodule judging:
     fn route_tables = PythonCharges::tables
     fn route_charge = PythonCharges::charge
@@ -74,7 +70,6 @@ export pymodule judging:
     fn refine = PythonRefinements::refine
     fn charged_most
     fn greatest_first
-    fn weighed_cases
     fn sampled_places
     fn supported_answers
     fn verified_answers

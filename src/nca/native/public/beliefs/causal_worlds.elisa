@@ -8,7 +8,7 @@ about, once in every world, and nothing is listed or kept.
         chances: darray[ValueChance] = try CausalWorlds::watched(&shape, 0, [VariableValue{variable: 1, value: 7}])
 
 A world is a choice of every variable's noise. An answer goes through all worlds that have a chance, so this suits few variables
-with few noises.
+with few noises. `worlds` lays them out for a program that goes through them itself, and `made` says what one of them holds.
 """
 include "./causal_models.elisa"
 
@@ -25,6 +25,11 @@ struct CausalShape:
 struct ValueChance:
     value: i64
     chance: f64
+
+# Worlds with a chance: for each one after another the number of every variable's noise, and the logarithm of its chance.
+struct WeighedWorlds:
+    noises: darray[i64]
+    masses: darray[f64]
 
 effect WorldMechanism:
     # The value of a variable where its parents have these values and its noise is this one, or null where the program gives up.
@@ -73,16 +78,23 @@ module CausalWorlds:
                 raise WorldError.Variable if one.variable < 0 or one.variable >= row.count.i64() or row[one.variable] != null
                 row[one.variable] <- one.value
 
-        # Every variable's value in a world where `settings` are made so. `chosen` has the place of each one's noise.
-        def world(shape: CausalShape&, noises: LikelyNoises&, chosen: view[i64], settings: view[i64?]) -> darray[i64] error[WorldError] can[WorldMechanism, Memory.Allocate, Abort.Panic]:
+        # The worlds from the place FIRST on, at most MOST of them, the last variable's noise changing fastest.
+        def laid_out(likely: LikelyNoises&, first: i64, most: i64) -> WeighedWorlds error[WorldError] can[Memory.Allocate, Abort.Panic]:
+            cases: WeighedCases = try CaseEnumeration::weighed(likely.ends[:], likely.chances[:], first, most) else raise WorldError.Noise
+            noises: darray[i64] =
+                starts: darray[i64] = [(likely.ends[place - 1] if place > 0 else 0) for place in 0..<likely.ends.count]
+                [likely.numbers[starts[at % starts.count] + choice] for at, choice in cases.choices.enumerate()]
+            WeighedWorlds{noises: noises, masses: cases.masses}
+
+        # Every variable's value in a world with these noises where `settings` are made so.
+        def world(shape: CausalShape&, noises: view[i64], settings: view[i64?]) -> darray[i64] error[WorldError] can[WorldMechanism, Memory.Allocate, Abort.Panic]:
             for place, variable in shape.variables.enumerate() |values: mutable darray[i64] = []| -> values:
                 value: i64 = |values|
                     if settings[place] is made:
                         made
                     else:
                         parents: darray[i64] = [values[parent] for parent in variable.parents]
-                        noise: i64 = noises.numbers[(noises.ends[place - 1] if place > 0 else 0) + chosen[place]]
-                        get WorldMechanism.value(place.i64(), parents[:], noise) else raise WorldError.Stopped
+                        get WorldMechanism.value(place.i64(), parents[:], noises[place]) else raise WorldError.Stopped
                 values.push(value)
 
         def shows(values: view[i64], seen: view[i64?]) -> bool can[Abort.Panic]:
@@ -116,15 +128,15 @@ module CausalWorlds:
 
         def answered(shape: CausalShape&, question: WorldQuestion&) -> AnsweredWorlds error[WorldError] can[WorldMechanism, Memory.Allocate, Abort.Panic]:
             found, _ =
-                noises: LikelyNoises = try likely(shape)
+                chosen: LikelyNoises = try likely(shape)
                 width: usize = shape.variables.count
                 while more |found: AnsweredWorlds = AnsweredWorlds{known: {}, values: [], places: [], masses: []}, more: bool = true, first: i64 = 0| -> (found, first):
-                    worlds: WeighedCases = try CaseEnumeration::weighed(noises.ends[:], noises.chances[:], first, Together) else raise WorldError.Noise
+                    worlds: WeighedWorlds = try laid_out(&chosen, first, Together)
                     for number, mass in worlds.masses.enumerate() |found|:
-                        chosen: view[i64] = worlds.choices[number * width:(number + 1) * width]
-                        values: darray[i64] = try world(shape, &noises, chosen, question.present[:])
+                        noises: view[i64] = worlds.noises[number * width:(number + 1) * width]
+                        values: darray[i64] = try world(shape, noises, question.present[:])
                         if shows(values[:], question.seen[:]):
-                            asked: darray[i64] = (try world(shape, &noises, chosen, settings[:])) if question.settings is settings else values
+                            asked: darray[i64] = (try world(shape, noises, settings[:])) if question.settings is settings else values
                             found <- with_world(found, asked[question.variable], mass)
                     first <- first + worlds.masses.count.i64()
                     more <- worlds.masses.count.i64() == Together
@@ -138,6 +150,20 @@ module CausalWorlds:
             [ValueChance{value: value, chance: shares[place]} for place, value in found.values.enumerate()]
 
     public:
+        # The worlds that have a chance from the place FIRST on, at most MOST of them, the last variable's noise changing fastest.
+        def worlds(shape: CausalShape&, first: i64, most: i64) -> WeighedWorlds error[WorldError] can[Memory.Allocate, Abort.Panic]:
+            requires first >= 0 and most >= 0
+            chosen: LikelyNoises = try likely(shape)
+            try laid_out(&chosen, first, most)
+
+        # Every variable's value in the world where each has the noise of this number and `settings` are made so. The noise of a
+        # variable that is made so plays no part.
+        def made(shape: CausalShape&, noises: view[i64], settings: view[VariableValue]) -> darray[i64] error[WorldError] can[WorldMechanism, Memory.Allocate, Abort.Panic]:
+            _ = try likely(shape)
+            fixed: darray[i64?] = try row_of(shape, settings)
+            raise WorldError.Noise if noises.len != shape.variables.count or (any place, noise in noises.enumerate() where fixed[place] == null and (noise < 0 or noise >= shape.variables[place].noise.count.i64()))
+            try world(shape, noises, fixed[:])
+
         # Watching: the values that a variable has in the worlds that show `seen`, in the order in which they came up, and the
         # chance of each.
         def watched(shape: CausalShape&, variable: i64, seen: view[VariableValue]) -> darray[ValueChance] error[WorldError] can[WorldMechanism, Memory.Allocate, Abort.Panic]:

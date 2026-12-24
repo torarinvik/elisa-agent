@@ -90,6 +90,33 @@ def counts_many() -> bool error[WorldError] can[Memory.Allocate, Abort.Panic]:
             try CausalWorlds::watched(&coins, 13, nothing[:])
         return found.count == 14 and found[13].value == 13 and fabs(found[13].chance * 8192.0 - 1.0) < 1.0e-9 and fabs(found[1].chance * 8192.0 - 13.0) < 1.0e-9
 
+def alike(found: view[i64], expected: view[i64]) -> bool can[Abort.Panic]:
+    found.len == expected.len and (all place, number in found.enumerate() where number == expected[place])
+
+# The noises and the chance of the worlds from a place on.
+def lays_out(first: i64, noises: darray[i64], last: f64) -> bool error[WorldError] can[Memory.Allocate, Abort.Panic]:
+    worlds: WeighedWorlds = try CausalWorlds::worlds(&shape(), first, 9)
+    alike(worlds.noises[:], noises[:]) and fabs(exp(worlds.masses[worlds.masses.count - 1]) - last) < 1.0e-12
+
+def holds(noises: darray[i64], settings: darray[VariableValue], expected: darray[i64]) -> bool error[WorldError] can[Memory.Allocate, Abort.Panic]:
+    calls: mutable i64 = 0
+    can WorldMechanism with Numbers(&calls, 99):
+        return alike((try CausalWorlds::made(&shape(), noises[:], settings[:]))[:], expected[:])
+
+# The four worlds in their order, and what the last of them holds as it is and where the second variable is made 3.
+def goes_through_worlds() -> bool error[WorldError] can[Memory.Allocate, Abort.Panic]:
+    return false if not (try lays_out(0, [0, 0, 0, 0, 1, 0, 2, 0, 0, 2, 1, 0], 0.125)) or not (try lays_out(3, [2, 1, 0], 0.125))
+    (try holds([2, 1, 0], [], [20, 21, 441])) and (try holds([2, 1, 0], [value(1, 3)], [20, 3, 9]))
+
+def refuses_noises() -> bool can[Memory.Allocate, Abort.Panic]:
+    calls: mutable i64 = 0
+    noises: i64[3] = [0, 2, 0]
+    nothing: darray[VariableValue] = []
+    can WorldMechanism with Numbers(&calls, 99):
+        catch CausalWorlds::made(&shape(), noises[:], nothing[:]):
+            _: return false
+            error reason: return reason == WorldError.Noise
+
 def checked() -> i32 error[WorldError] can[Memory.Allocate, Abort.Panic]:
     if not (try answers()):
         1
@@ -97,8 +124,12 @@ def checked() -> i32 error[WorldError] can[Memory.Allocate, Abort.Panic]:
         2
     elif not refuses_all():
         3
+    elif not (try counts_many()):
+        4
+    elif not (try goes_through_worlds()):
+        5
     else:
-        0 if (try counts_many()) else 4
+        0 if refuses_noises() else 6
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     catch checked():
