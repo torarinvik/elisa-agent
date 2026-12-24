@@ -1,4 +1,4 @@
-include "../abi/expert_abi.elisa"
+include "./slot_steps.elisa.inc"
 
 """
 Slotted routes (§20.27). A program is a header of five words (given count, budget,
@@ -108,18 +108,6 @@ extend Native:
                     direct = applications == 1 and arity < limit - first and (all port in 0..<arity where codes[first + port] == -1 - port) and codes[first + arity] >= 0
                     bodies.push(Body{first: first, limit: limit, arity: arity, applications: applications, direct: direct, peak: peak})
                 first <- limit
-
-        # ABI 3 is ABI 2 with the expert's slot calls; the spans follow `invoke_ports`.
-        @inline(always)
-        def invoke_with_slots(entry: void&, local: bool, arena: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], storage: mutable view[u8], offset: i64, capacity: i64, table: SlotCalls&) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
-            requires offset >= 0 and capacity > 0 and capacity <= storage.len.i64() - offset
-            can ExpertPorts with SlottedPorts(entry, table):
-                inputs: view[u8] = storage[:offset] if local else arena
-                port_step(inputs, starts, stops, previous, storage[offset:offset + capacity])
-
-        handler static SlottedPorts(entry: void&, table: SlotCalls&) for ExpertPorts:
-            def apply(bytes: u8&, size: usize, first: i64&, last: i64&, count: usize, prior: u8&, prior_length: usize, output: mutable u8&, capacity: usize, confidence: mutable f64&) -> i64:
-                entry.call_as[fn(u8&, usize, i64&, usize, i64&, usize, u8&, usize, mutable u8&, usize, mutable f64&, SlotCalls&) -> i64](bytes, size, first, count, last, count, prior, prior_length, output, capacity, confidence, table) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
 
         # Charge before loading, including attempts whose implementation is unavailable.
         def admitted_call(state: mutable SlotState&, code: i64) -> BoundStep? can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Memory.Allocate]:
@@ -234,14 +222,14 @@ extend Native:
                 run_body(state, index, storage, starts, stops, storage[0:0], output) can Global{Read,Write} if state.failure == Failure.None else Answer{length: -1, confidence: 0.0, choice: -1}
             Answer{length: -1, confidence: 0.0, choice: -1} if state.failure != Failure.None or state.exhausted else answer
 
-        def slot_call(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate]:
+        def slot_call(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate, Global{Read,Write}]:
             confidence <- 0.0
             if context is place:
-                answer: Answer =
-                    state: mutable SlotState& = place.cast[mutable SlotState&] can Unsafe.PointerCast
-                    answer_slot(state, slot, storage, starts, stops, output) can[Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]
-                confidence <- answer.confidence
-                return answer.length
+                # The library has the context that it was called with, whose state lives until the library has answered.
+                trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                    answer: Answer = answer_slot(place.cast[mutable SlotState&], slot, storage, starts, stops, output) can Global{Read,Write}
+                    confidence <- answer.confidence
+                    return answer.length
             -1
 
         def walk_slotted(state: mutable SlotState&, given_count: i64, payload: view[u8], ends: view[i64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:

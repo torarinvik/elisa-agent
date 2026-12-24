@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import random
 import subprocess
@@ -15,7 +16,7 @@ from typing import Any
 import pytest
 
 from nca import native
-from nca.abi import Contract, Manifest, Message, Request
+from nca.abi import Calls, Contract, Manifest, Message, Request
 from nca.kernel import Kernel
 from nca.planner import Map
 from nca.planner.terms import plan_postorder
@@ -24,6 +25,7 @@ from nca.workspace import Workspace
 
 HERE = Path(__file__).parent
 TYPES = ("a", "b", "c", "d", "e", "seq[a]", "seq[b]", "seq[d]")
+CALLED = ("f", "g", "seq[f]")
 UNREACHABLE, CALLS, FUNDS, ABSTAINED = -1, -2, -3, -4
 
 LIBRARY = '''
@@ -61,6 +63,42 @@ def described(output: mutable view[u8]) -> i64 can[Abort.Panic, Memory.Allocate]
     Manifests::written(ExpertManifest{{identity: "example.e{number}", version: "1", contract: contract, costs: ManifestCosts{{cost: {cost}, calls: [], expected: null}}, effects: {effects}, entries: ["nca_step_v2"]}}, output)
 
 export fn nca_step_v2(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = answered
+export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = described
+'''
+
+# An expert that calls each of its slots on some of its own inputs, once or twice, and goes on from what came of it.
+CALLING = LIBRARY.split("def answered(")[0] + '''
+def folded(sum: i64, bytes: view[u8]) -> i64:
+    ((total * 31 + byte.i64()) % 65521 for byte in bytes with total: i64 = sum)
+
+# What the sum is after calling a slot, or -1 where the expert gives up.
+def called(slots: SlotCalls&, slot: i64, sum: i64, storage: view[u8], starts: view[i64], stops: view[i64]) -> i64 can[Abort.Panic, Memory.Allocate, Global{{Read,Write}}]:
+    output: mutable darray[u8] = [0 for _ in 0..<4096]
+    catch (Slots::call(slots, slot, storage, starts, stops, output[:]) can Global{{Read,Write}}):
+        answer: folded(sum, output[0:answer.length])
+        SlotError.Abstained: (sum * 31 + 7) % 65521 if {forgives} else -1
+        SlotError.Stopped: -1
+
+def slots_called(slots: SlotCalls&, start: i64, storage: view[u8], starts: view[i64], stops: view[i64]) -> i64 can[Abort.Panic, Memory.Allocate, Global{{Read,Write}}]:
+    given: usize[{slots}] = [{given}]
+    for slot, count in given.enumerate() |sum: i64 = start| -> sum:
+        for _ in 0..<(1 + (sum % 2).usize()) |sum|:
+            sum <- called(slots, slot.i64(), sum, storage, starts[0:count], stops[0:count]) can Global{{Read,Write}}
+            return -1 if sum < 0
+
+def answered(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&, slots: SlotCalls&) -> i64 can[Abort.Panic, Memory.Allocate, Global{{Read,Write}}]:
+    confidence[0] <- 1.0
+    start: i64 = (folded(sum, storage[start:stops[port]]) for port, start in starts.enumerate() with sum: i64 = {number})
+    sum: i64 = slots_called(slots, start, storage, starts, stops) can Global{{Read,Write}}
+    return 0 if sum < 0
+    {shape}(sum, output)
+
+def described(output: mutable view[u8]) -> i64 can[Abort.Panic, Memory.Allocate]:
+    contract: ManifestContract = ManifestContract{{inputs: [{inputs}], output: "{output}", slots: [{contracts}]}}
+    calls: darray[ManifestCalls] = [ManifestCalls{{fixed: 2.0, per_element: 0.0}} for _ in contract.slots]
+    Manifests::written(ExpertManifest{{identity: "example.e{number}", version: "1", contract: contract, costs: ManifestCosts{{cost: {cost}, calls: calls, expected: null}}, effects: {effects}, entries: ["nca_step_v3"]}}, output)
+
+export fn nca_step_v3(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&, slots: SlotCalls&) -> i64 = answered
 export fn nca_manifest_v1(output: mutable view[u8]) -> i64 = described
 '''
 
@@ -127,10 +165,12 @@ class Expert:
         self.asked.append(self.number)
         total = self.number
         for value in inputs:
-            for byte in encoded(value):
-                total = (total * 31 + byte) % 65521
+            total = folded(total, encoded(value))
         if total % self.abstains == 0:
             raise Abstained(self.number)
+        return self.shaped(total)
+
+    def shaped(self, total: int) -> Any:
         if self.contract.output.startswith("seq["):
             return [bytes([(total + place) % 256, self.number]) for place in range(total % 4)]
         return bytes([total % 256, self.number])
@@ -139,6 +179,47 @@ class Expert:
         return LIBRARY.format(number=self.number, abstains=self.abstains, cost=self.cost, effects=effects, output=self.contract.output,
                               shape="sequence" if self.contract.output.startswith("seq[") else "atom",
                               inputs=", ".join(f'"{name}"' for name in self.contract.inputs))
+
+
+@dataclass
+class Caller(Expert):
+    """An expert whose slots each take some of its first inputs."""
+
+    forgives: bool = False
+
+    @property
+    def manifest(self) -> Manifest:
+        return Manifest(f"example.e{self.number}", "1", self.contract, cost=self.cost, calls=tuple(Calls(2.0) for _ in self.contract.slots), effects=frozenset())
+
+    def invoke(self, *values: Any) -> Any:
+        self.asked.append(self.number)
+        count = len(self.contract.slots)
+        fillings, inputs, total = values[:count], values[count:], self.number
+        for value in inputs:
+            total = folded(total, encoded(value))
+        for (names, _), filling in zip(self.contract.slots, fillings, strict=True):
+            for _ in range(1 + total % 2):
+                try:
+                    total = folded(total, encoded(filling(*inputs[:len(names)])))
+                except Abstained as error:
+                    if not self.forgives:
+                        raise Abstained(self.number) from error
+                    total = (total * 31 + 7) % 65521
+        return self.shaped(total)
+
+    def source(self, effects: str = "[]") -> str:
+        slots = self.contract.slots
+        contracts = [f'ManifestSlot{{inputs: [{", ".join(json.dumps(name) for name in names)}], output: "{output}"}}' for names, output in slots]
+        return CALLING.format(number=self.number, cost=self.cost, effects=effects, output=self.contract.output, slots=len(slots),
+                              shape="sequence" if self.contract.output.startswith("seq[") else "atom", contracts=", ".join(contracts),
+                              given=", ".join(str(len(names)) for names, _ in slots), forgives=str(self.forgives).lower(),
+                              inputs=", ".join(f'"{name}"' for name in self.contract.inputs))
+
+
+def folded(total: int, encoding: bytes) -> int:
+    for byte in encoding:
+        total = (total * 31 + byte) % 65521
+    return total
 
 
 def encoded(value: Any) -> bytes:
@@ -181,10 +262,23 @@ def drawn_experts(generator: random.Random) -> list[Expert]:
                    generator.choice([7, 65521])) for number in range(10, 22)]
 
 
+def drawn_callers(generator: random.Random, experts: list[Expert]) -> list[Expert]:
+    """Experts whose slots others can fill, also earlier ones of these. No other expert gives what they give."""
+    callers: list[Expert] = []
+    for number in range(22, 28):
+        fits = [expert.contract for expert in [*experts, *callers]]
+        filled = generator.choice(fits)
+        inputs = (*filled.inputs, *generator.choices(TYPES, k=generator.randrange(2)))
+        slots = tuple((filled.inputs, filled.output) for _ in range(generator.choice([1, 1, 2])))
+        callers.append(Caller(number, Contract(inputs, generator.choice(CALLED), slots), generator.choice([0.5, 1.0]), 1, forgives=generator.random() < 0.5))
+    return callers
+
+
 @pytest.fixture(scope="module", params=range(3))
 def installed(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Path, list[Expert]]]:
     folder = tmp_path_factory.mktemp("installed")
     experts = drawn_experts(random.Random(request.param))
+    experts += drawn_callers(random.Random(100 + request.param), experts)
     for expert in experts:
         source = folder / f"e{expert.number}.elisa"
         source.write_text(expert.source())
@@ -213,14 +307,18 @@ def referred(experts: list[Expert], given: list[tuple[str, Any]], wanted: str, c
 
 def test_answers_as_the_python_kernel(answers: Any, installed: tuple[Path, list[Expert]]) -> None:
     folder, experts = installed
-    generator, seen = random.Random(str([expert.contract for expert in experts])), {"answers": 0, "joined": 0, "mapped": 0, "refusals": 0}
+    generator, seen = random.Random(str([expert.contract for expert in experts])), {"answers": 0, "joined": 0, "mapped": 0, "filled": 0, "refusals": 0}
     output, spent = (ctypes.c_uint8 * 65536)(), (ctypes.c_double * 2)()
     for _ in range(200):
         given = [(name, drawn_value(generator, name)) for name in generator.choices(TYPES, k=generator.randint(1, 3))]
-        wanted = generator.choice([*TYPES, "seq[c]", "seq[e]"])
+        wanted, each = generator.choice([*TYPES, *CALLED, "seq[c]", "seq[e]"]), None
         if generator.random() < 0.4:
             # What an expert makes of an element, wanted of each element of a sequence.
             each = generator.choice(experts).contract
+        elif generator.random() < 0.5:
+            asked_for = generator.choice([expert.contract for expert in experts if expert.contract.slots])
+            wanted, given = asked_for.output, [(name, drawn_value(generator, name)) for name in asked_for.inputs]
+        if each is not None:
             wanted = f"seq[{each.output}]"
             given = [(name, drawn_value(generator, name)) for name in (f"seq[{each.inputs[0]}]", *each.inputs[1:])]
         calls = generator.choice([None, None, generator.randrange(6)])
@@ -241,6 +339,7 @@ def test_answers_as_the_python_kernel(answers: Any, installed: tuple[Path, list[
             seen["answers"] += 1
             seen["joined"] += sum(bool(expert.asked) for expert in experts) > 1
             seen["mapped"] += mapped and asked > 1
+            seen["filled"] += any(expert.asked for expert in experts if expert.contract.slots)
         else:
             assert length == expected, (given, wanted)
             seen["refusals"] += expected != UNREACHABLE
@@ -257,7 +356,7 @@ def run_program(name: str, folder: Path, level: str = "-O2") -> None:
 
 def test_a_program_without_python(tmp_path: Path) -> None:
     (tmp_path / "experts").mkdir()
-    for name in ("codec", "described", "refused", "slotted"):
+    for name in ("codec", "described", "refused"):
         built(HERE.parents[1] / "interface" / f"{name}.elisa", tmp_path / "experts" / f"{name}.so")
     for number, effects in ((30, '["io"]'), (31, "null")):
         source = tmp_path / "experts" / f"e{number}.elisa"
@@ -291,8 +390,23 @@ def test_experts_that_are_plans_of_the_kernel(tmp_path: Path) -> None:
     run_program("exported", tmp_path)
 
 
+@pytest.mark.parametrize("level", ["-O0", "-O2"])
+def test_experts_that_leave_a_part_to_their_users(tmp_path: Path, level: str) -> None:
+    run_program("required", tmp_path, level)
+
+
 def test_a_plan_over_many_cases(tmp_path: Path) -> None:
     run_program("cases", tmp_path)
+
+
+def test_a_library_that_calls_its_slot(tmp_path: Path) -> None:
+    caller = Caller(40, Contract(("example.n",), "example.out", ((("example.n",), "example.total"),)), 1.0, 1, forgives=True)
+    sources = {"e40": caller.source(), **{name: ASKING.format(name=name) for name in ("total", "square")}}
+    for name, text in sources.items():
+        source = tmp_path / f"{name}.elisa"
+        source.write_text(text)
+        built(source, source.with_suffix(".so"))
+    run_program("calling", tmp_path)
 
 
 def test_libraries_that_ask_others(tmp_path: Path) -> None:

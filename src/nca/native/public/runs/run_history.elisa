@@ -23,7 +23,7 @@ enum MessageSource:
     # The program added it.
     Given
     # The expert with this reference, `identity@version`, answered it to the messages it came from. Where the expert asked others in
-    # its course, their answers stand behind its inputs there. `expert` is its number in the kernel that ran it.
+    # its course, their answers stand behind its inputs there. What filled its slots is not in the history. `expert` is its number in the kernel that ran it.
     Expert(expert: ExpertNumber, reference: sview)
     # What an expert gave to a question that it asked in its course.
     Question(expert: ExpertNumber, reference: sview)

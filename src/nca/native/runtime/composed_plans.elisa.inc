@@ -29,7 +29,7 @@ extend KernelLibrary:
 
         def step_fits(state: KernelState&, given: view[sview], steps: view[Kernels::PlanStep], place: usize) -> void error[StepError] can[Memory.Allocate, Abort.Panic]:
             step: Kernels::PlanStep = steps[place]
-            raise StepError.Unfit(place) if any input in step.inputs where input < 0 or input >= place.i64()
+            raise StepError.Unfit(place) if step.slots.count > 0 or (any input in step.inputs where input < 0 or input >= place.i64())
             match step.kind:
                 Kernels::StepKind.Required(number):
                     raise StepError.Unfit(place) if step.inputs.len > 0 or number < 0 or number >= given.len.i64()
@@ -48,7 +48,7 @@ extend KernelLibrary:
 
         # The columns of the steps, whose types have the kernel's numbers already.
         def program_of(state: KernelState&, steps: view[Kernels::PlanStep], numbers: mutable darray[ExpertNumber]&) -> PlanProgram can[Memory.Allocate, Abort.Panic]:
-            for step in steps |numbers, nodes: darray[i64] = [], links: darray[i64] = []| -> PlanProgram{nodes: nodes, links: links, rules: [], root: steps.len.i64() - 1}:
+            for step in steps |numbers, nodes: darray[i64] = [], links: darray[i64] = []| -> PlanProgram{nodes: nodes, links: links, slots: SlotInputs{types: Rows::empty(), first: [0 for _ in steps]}, rules: [], root: steps.len.i64() - 1}:
                 kind, detail = match step.kind:
                     Kernels::StepKind.Expert(expert): (2, program_place(numbers, expert))
                     Kernels::StepKind.Required(place): (0, place)

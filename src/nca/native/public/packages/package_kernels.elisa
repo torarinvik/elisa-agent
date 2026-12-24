@@ -8,7 +8,8 @@ Packages that a `Kernel` answers goals with, for programs written in Elisa (THEO
 An expert is run by the library that it names as its weights, and a constructor lets values of its type count as values of the
 types that it refines. A composite without exports brings what its members bring. One with exports brings one expert for each,
 named after the composite and the export's place, which runs a plan of the members; the members stand in a scope of their own,
-where no other plan finds them.
+where no other plan finds them. What a composite requires of its surroundings stands there too, as experts for the slots that each
+of its exports then has.
 
 Plans of a scope prefer what stands earlier: the objects come in the order in which they are given, and members in the order
 in which a composite names them. What an expert depends on is not brought along: its library calls that by itself.
@@ -26,7 +27,7 @@ struct PackageTerms:
 error PackageInstallError:
     # A claim cannot be installed.
     Claim
-    # The composite requires something of its surroundings, or an export has slots, which a kernel cannot serve yet.
+    # The contract of an export has slots of its own, where the slots are what the composite requires.
     Slots(object: usize)
     # The expert has no library in the folder, or not the one that its object describes.
     Library(object: usize, reason: PackageFolderError)
@@ -47,7 +48,7 @@ module InstalledPackages:
                 progress: mutable InstallProgress = try progress_begun(folder, store, &scopes, offers(&scopes, roots))
                 for object in scopes.objects |kernel, progress| -> progress:
                     if exports_wanted(&progress, object):
-                        try (composite_planned(kernel, &progress, object, terms) can Global{Read,Write})
+                        try (composite_planned(kernel, store, &progress, object, terms) can Global{Read,Write})
             for part in progress.offered.clone() |kernel, progress, experts: mutable darray[ExpertNumber] = []| -> experts:
                 experts.push(try (placed(kernel, &progress, part, terms, scope) can Global{Read,Write}))
 
@@ -63,6 +64,12 @@ module InstalledPackages:
         struct ExportTexts:
             name: darray[u8]
             version: darray[u8]
+            inputs: darray[darray[u8]]
+            output: darray[u8]
+            slots: darray[SlotTexts]
+
+        # Something that a composite requires.
+        struct SlotTexts:
             inputs: darray[darray[u8]]
             output: darray[u8]
 
@@ -119,9 +126,15 @@ module InstalledPackages:
             match PackageStores::object(store, object):
                 PackageObject.Composite(composite):
                     contract: ManifestContract = (get composite.exports else panic("an export stands among the exports"))[place].signature
-                    raise PackageInstallError.Slots(object) if composite.requires.count + contract.slots.count > 0
-                    ExportTexts{name: PackageScopes::export_name(composite.name, place), version: composite.version[:].clone(), inputs: [input[:].clone() for input in contract.inputs], output: contract.output[:].clone()}
+                    raise PackageInstallError.Slots(object) if contract.slots.count > 0
+                    ExportTexts{name: PackageScopes::export_name(composite.name, place), version: composite.version[:].clone(), inputs: [input[:].clone() for input in contract.inputs], output: contract.output[:].clone(), slots: [slot_texts(slot) for slot in composite.requires]}
                 _: panic("only a composite has exports")
+
+        def slot_texts(slot: ManifestSlot) -> SlotTexts can[Memory.Allocate]:
+            SlotTexts{inputs: [input[:].clone() for input in slot.inputs], output: slot.output[:].clone()}
+
+        def slot_of[@texts](slot: SlotTexts& @texts) -> Kernels::Slot @texts can[Memory.Allocate]:
+            Kernels::Slot{inputs: [input[:].sview() for input in slot.inputs], output: slot.output[:].sview()}
 
         # Whether something that is installed needs an export of this object.
         def exports_wanted(progress: InstallProgress&, object: ObjectScope) -> bool can[Abort.Panic]:
@@ -132,11 +145,22 @@ module InstalledPackages:
                 ReadyPart.Export(number, _): number == object
                 _: false
 
+        # Adds an expert for everything that a composite requires to the scope of its members.
+        def requirements_placed(kernel: mutable Kernel&, store: PackageStore&, object: usize, inner: Kernels::ScopeNumber) -> void error[PackageInstallError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            if PackageStores::object(store, object) is PackageObject.Composite(composite):
+                for place, slot in composite.requires.enumerate() |kernel|:
+                    name: darray[u8] = PackageScopes::requirement_name(composite.name, place)
+                    required: Kernels::Required = Kernels::Required{identity: name[:].sview(), version: composite.version, place: place.i64(), slot: Kernels::Slot{inputs: slot.inputs, output: slot.output}}
+                    catch (Kernels::install_required(kernel, required, inner) can Global{Read,Write}):
+                        _: pass
+                        error reason: raise PackageInstallError.Refused(object, reason)
+
         # Gives what a composite's members offer a scope of their own, and finds the plan of each export that is needed there.
-        def composite_planned(kernel: mutable Kernel&, progress: mutable InstallProgress&, object: ObjectScope, terms: PackageTerms) -> void error[PackageInstallError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        def composite_planned(kernel: mutable Kernel&, store: PackageStore&, progress: mutable InstallProgress&, object: ObjectScope, terms: PackageTerms) -> void error[PackageInstallError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             inner: Kernels::ScopeNumber = Kernels::scope(kernel)
             for part in object.inner |kernel, progress|:
                 _ = try (placed(kernel, progress, part, terms, inner) can Global{Read,Write})
+            try (requirements_placed(kernel, store, object.object, inner) can Global{Read,Write})
             for place, part in object.offered.enumerate() |kernel, progress|:
                 if progress.parts[part] is ReadyPart.Export(_, contract):
                     progress.plans[part] <- try (export_planned(kernel, object.object, place, contract, inner) can Global{Read,Write})
@@ -179,7 +203,7 @@ module InstalledPackages:
                 ReadyPart.Export(_, contract):
                     expert: Kernels::PlanExpert = Kernels::PlanExpert{
                         identity: contract.name[:].sview(), version: contract.version[:].sview(), inputs: [input[:].sview() for input in contract.inputs],
-                        output: contract.output[:].sview(), allowed: terms.allowed, length: terms.length
+                        output: contract.output[:].sview(), allowed: terms.allowed, length: terms.length, slots: [slot_of(&slot) for slot in contract.slots]
                     }
                     found: Kernels::PlanNumber = get plan else panic("an export is planned before it is needed")
                     try (Kernels::install_plan(kernel, found, expert, scope) can Global{Read,Write})

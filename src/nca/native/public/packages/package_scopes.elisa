@@ -84,6 +84,10 @@ module PackageScopes:
                     }
                 _: panic("only a constructor has refinements")
 
+        # What stands for the requirement at a place inside a composite.
+        def requirement_name(composite: sview, place: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            numbered(composite, "/requires/", place)
+
         # The name of the expert that a composite's export at a place is.
         def export_name(composite: sview, place: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
             numbered(composite, "#", place)
