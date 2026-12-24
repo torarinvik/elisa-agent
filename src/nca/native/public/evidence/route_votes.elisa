@@ -12,6 +12,7 @@ same inputs hard. `risk` and `charged` therefore hold however the failures depen
 that allows. `risk_assuming_independence` is far smaller and no bound unless the routes do fail independently, which nothing here
 shows. Its result has a type of its own, so that it does not pass for one.
 """
+include "./plan_failures.elisa"
 include "./plan_risks.elisa"
 
 struct RouteVote:
@@ -99,18 +100,9 @@ module RouteVotes:
                     match attempt:
                         Kernels::Attempt.Answered(answer): answers.push(answer.bytes)
                         Kernels::Attempt.Stopped(reason, _, _):
-                            raise reason if not is_failure(reason)
+                            raise reason if not PlanFailures::befell(reason)
             best = AnswerChoices::majority(numbered(answers[:])[:], attempts.len.i64())
             RouteVote{answer: answers[best.answer].clone() if best.answer >= 0 else null, agreeing: best.agreeing, routes: attempts.len.i64()}
-
-        # Whether a route stopped for what befell it, and not because it cannot be run so at all.
-        def is_failure(reason: KernelError) -> bool:
-            match reason:
-                KernelError.Abstained(_): true
-                KernelError.Failed(_): true
-                KernelError.Calls: true
-                KernelError.Funds: true
-                _: false
 
         # A number for each answer, the same for the same: the place of the first like it.
         def numbered(answers: view[darray[u8]]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:

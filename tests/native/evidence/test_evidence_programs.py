@@ -12,8 +12,8 @@ HERE = Path(__file__).parent
 
 
 @pytest.mark.parametrize("level", ("-O0", "-O2"))
-@pytest.mark.parametrize("source", ("attestations", "calibrations", "plan_risks", "promotions", "refined_answers",
-                                    "refinement_rounds", "route_votes"))
+@pytest.mark.parametrize("source", ("attestations", "calibrations", "plan_replays", "plan_risks", "promotions",
+                                    "refined_answers", "refinement_rounds", "route_votes"))
 def test_program(tmp_path: Path, source: str, level: str) -> None:
     compiler = os.getenv("ELISA_STAGE1")
     if not compiler:

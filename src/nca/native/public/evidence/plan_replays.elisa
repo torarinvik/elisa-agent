@@ -1,0 +1,71 @@
+"""
+Two plans of a `Kernel` side by side on cases whose answers are known: the one in use and one that may take its place (THEORY
+§43.5). A plan is right on a case where it gives exactly the bytes that are known to be the answer.
+
+    replayed: PlanReplay = try PlanReplays::replayed(&kernel, present, proposed, cases, before[:], Allowance{calls: 100})
+    if PlanReplays::accepted(replayed, 0): ...
+
+The proposed plan is held against the present one and against what was right `before`, so that a plan which has meanwhile become worse
+does not lower what is asked. `ExpertRoutes` does this for whole tables of routes and changes them; here nothing is changed.
+"""
+include "../kept_cases.elisa"
+include "../kernel.elisa"
+include "./plan_failures.elisa"
+include "./evidence_types.elisa"
+
+# Cases end to end: the values given for each, as many as a plan takes, and the bytes of its answer.
+struct KnownCases:
+    given: view[Kernels::Value]
+    inputs: usize
+    answers: view[view[u8]]
+
+struct PlanReplay:
+    # On which cases each plan was right.
+    present: darray[bool]
+    proposed: darray[bool]
+    # The proposed plan against what was right before, and against the present plan.
+    retained: Compared
+    since_present: Compared
+
+module PlanReplays:
+    public:
+        # Runs both plans on all cases, each run within an allowance of its own. `before` says on which cases the route was once
+        # right. A run that has no answer, fails or uses its allowance up is wrong on its case.
+        def replayed(kernel: Kernel&, present: Kernels::PlanNumber, proposed: Kernels::PlanNumber, cases: KnownCases, before: view[bool], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> PlanReplay error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            try checked(cases, before)
+            old: darray[bool] = [try is_right((Kernels::attempt(kernel, present, given_to(cases, case), allowed, granted) can Global{Read,Write}), cases.answers[case]) for case in 0..<cases.answers.len]
+            new: darray[bool] = [try is_right((Kernels::attempt(kernel, proposed, given_to(cases, case), allowed, granted) can Global{Read,Write}), cases.answers[case]) for case in 0..<cases.answers.len]
+            compared(old, new, before)
+
+        # The same where some experts are the program's own, which handles `OwnExperts`.
+        def replayed_with(kernel: Kernel&, present: Kernels::PlanNumber, proposed: Kernels::PlanNumber, cases: KnownCases, before: view[bool], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> PlanReplay error[KernelError, EvidenceError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            try checked(cases, before)
+            old: darray[bool] = [try is_right((Kernels::attempt_with(kernel, present, given_to(cases, case), allowed, granted) can Global{Read,Write}), cases.answers[case]) for case in 0..<cases.answers.len]
+            new: darray[bool] = [try is_right((Kernels::attempt_with(kernel, proposed, given_to(cases, case), allowed, granted) can Global{Read,Write}), cases.answers[case]) for case in 0..<cases.answers.len]
+            compared(old, new, before)
+
+        # Whether the proposed plan lost so many cases at most, of those right before and of those that the present plan has right.
+        def accepted(replay: PlanReplay&, most_losses: i64) -> bool:
+            replay.retained.losses <= most_losses and replay.since_present.losses <= most_losses
+
+    private:
+        def checked(cases: KnownCases, before: view[bool]) -> void error[EvidenceError]:
+            raise EvidenceError.Shape if before.len != cases.answers.len or cases.given.len != cases.answers.len * cases.inputs
+
+        def given_to(cases: KnownCases, case: usize) -> view[Kernels::Value] can[Abort.Panic]:
+            cases.given[case * cases.inputs:(case + 1) * cases.inputs]
+
+        def is_right(attempt: Kernels::Attempt, answer: view[u8]) -> bool error[KernelError]:
+            match attempt:
+                Kernels::Attempt.Answered(given): given.bytes[:].sview() == answer.sview()
+                Kernels::Attempt.Stopped(reason, _, _):
+                    raise reason if not PlanFailures::befell(reason)
+                    false
+
+        def compared(present: darray[bool], proposed: darray[bool], before: view[bool]) -> PlanReplay can[Abort.Panic]:
+            PlanReplay{present: present, proposed: proposed, retained: change(before, proposed[:]), since_present: change(present[:], proposed[:])}
+
+        def change(earlier: view[bool], later: view[bool]) -> Compared can[Abort.Panic]:
+            for place in 0..<earlier.len |losses: i64 = 0, wins: i64 = 0| -> Compared{losses: losses, wins: wins}:
+                losses <- losses + 1 if earlier[place] and not later[place] else losses
+                wins <- wins + 1 if later[place] and not earlier[place] else wins

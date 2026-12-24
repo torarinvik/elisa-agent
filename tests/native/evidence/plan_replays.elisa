@@ -1,0 +1,116 @@
+"""
+A program without Python that holds a plan which may take the place of another against it, on cases whose answers are known. It
+exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/plan_replays.elisa"
+
+# Three experts that double a number. The first is wrong from `limit` on and silent at 0, the second is right everywhere, and the
+# third is wrong at 1 alone.
+handler static Doubling(limit: u8) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        given: u8 = inputs[0][0]
+        if expert.number == 0 and given == 0:
+            OwnAnswer.Abstained
+        elif (expert.number == 0 and given >= limit) or (expert.number == 2 and given == 1):
+            OwnAnswer.Value([given], 1.0)
+        else:
+            OwnAnswer.Value([given * 2], 1.0)
+
+# A plan of one expert, which alone is in its scope.
+def plan_of(kernel: mutable Kernel&, name: sview) -> Kernels::PlanNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can Global{Read,Write}:
+        own: Kernels::ScopeNumber = |kernel|
+            own: Kernels::ScopeNumber = Kernels::scope(kernel)
+            _ = |kernel|
+                try Kernels::enter(kernel, own, try Kernels::install_own(kernel, Kernels::OwnExpert{identity: name, version: "1", inputs: ["example.number"], output: "example.double", effects: []}))
+            own
+        inputs: sview[1] = ["example.number"]
+        nothing: i64[1] = [0]
+        return get (try Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: "example.double", required: nothing[0:0]}, own)) else raise KernelError.Unknown
+
+struct ReplayAsked:
+    present: usize
+    proposed: usize
+    allowed: Allowance
+    before: darray[bool]
+
+# The numbers 0 to 4 and their doubles, and what two of the three plans make of them. The first knows what is below 3.
+def replayed(asked: ReplayAsked) -> PlanReplay error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+        plans: darray[Kernels::PlanNumber] = [try plan_of(&kernel, "example.first"), try plan_of(&kernel, "example.second"), try plan_of(&kernel, "example.third")]
+        numbers: u8[5] = [0, 1, 2, 3, 4]
+        doubles: u8[5] = [0, 2, 4, 6, 8]
+        given: darray[Kernels::Value] = [Kernels::Value{type_name: "example.number", bytes: numbers[place:place + 1]} for place in 0..<5]
+        answers: darray[view[u8]] = [doubles[place:place + 1] for place in 0..<5]
+        can OwnExperts with Doubling(3):
+            return try PlanReplays::replayed_with(&kernel, plans[asked.present], plans[asked.proposed], KnownCases{given: given[:], inputs: 1, answers: answers[:]}, asked.before[:], asked.allowed)
+
+def equal(found: darray[bool], wanted: darray[bool]) -> bool can[Abort.Panic]:
+    found.count == wanted.count and (all place in 0..<found.count where found[place] == wanted[place])
+
+def changed(change: Compared, losses: i64, wins: i64) -> bool:
+    change.losses == losses and change.wins == wins
+
+# The right plan takes the place of the first, and not the other way round.
+def takes_the_better() -> bool error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        gains: bool =
+            better: PlanReplay = try replayed(ReplayAsked{present: 0, proposed: 1, allowed: Allowance{calls: 9}, before: [false, true, true, false, false]})
+            equal(better.present, [false, true, true, false, false]) and equal(better.proposed, [true, true, true, true, true]) and changed(better.retained, 0, 3) and changed(better.since_present, 0, 3) and PlanReplays::accepted(&better, 0)
+        worse: PlanReplay = try replayed(ReplayAsked{present: 1, proposed: 0, allowed: Allowance{calls: 9}, before: [false, true, true, false, false]})
+        return gains and changed(worse.retained, 0, 0) and changed(worse.since_present, 3, 0) and not PlanReplays::accepted(&worse, 2) and PlanReplays::accepted(&worse, 3)
+
+# What was right before counts as lost although the present plan has it wrong as well.
+def remembers() -> bool error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        again: PlanReplay = try replayed(ReplayAsked{present: 0, proposed: 0, allowed: Allowance{calls: 9}, before: [true, true, true, true, false]})
+        third: PlanReplay = try replayed(ReplayAsked{present: 0, proposed: 2, allowed: Allowance{calls: 9}, before: [false, true, true, false, false]})
+        return changed(again.retained, 2, 0) and changed(again.since_present, 0, 0) and not PlanReplays::accepted(&again, 1) and changed(third.retained, 1, 3) and changed(third.since_present, 1, 3) and not PlanReplays::accepted(&third, 0)
+
+# Without a call no run ends, so that every case is wrong.
+def runs_within_its_allowance() -> bool error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        found: PlanReplay = try replayed(ReplayAsked{present: 1, proposed: 1, allowed: Allowance{calls: 0}, before: [true, false, false, false, false]})
+        return equal(found.proposed, [false, false, false, false, false]) and changed(found.retained, 1, 0)
+
+def refuses_shapes() -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (replayed(ReplayAsked{present: 0, proposed: 1, allowed: Allowance{calls: 9}, before: [true]}) can Global{Read,Write}):
+        _: false
+        EvidenceError.Shape: true
+        error _: false
+
+# A plan that the kernel does not have is an error, and not a plan that is always wrong.
+def refuses_unknown() -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (unknown() can Global{Read,Write}):
+        _: false
+        KernelError.Unknown: true
+        error _: false
+
+def unknown() -> PlanReplay error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: Kernel = Kernels::opened(Kernels::KernelTerms{})
+    byte: u8[1] = [1]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.number", bytes: byte[:]}]
+    answers: view[u8][1] = [byte[:]]
+    before: bool[1] = [true]
+    try (PlanReplays::replayed(&kernel, Kernels::PlanNumber{number: 0}, Kernels::PlanNumber{number: 1}, KnownCases{given: given[:], inputs: 1, answers: answers[:]}, before[:], Allowance{calls: 1}) can Global{Read,Write})
+
+def checked() -> i32 error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        if not (try takes_the_better()):
+            return 1
+        elif not (try remembers()):
+            return 2
+        elif not (try runs_within_its_allowance()):
+            return 3
+        elif not refuses_shapes():
+            return 4
+        else:
+            return 0 if refuses_unknown() else 5
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (checked() can Global{Read,Write}):
+        status: status
+        error _: 9
