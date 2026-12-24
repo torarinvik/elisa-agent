@@ -14,7 +14,7 @@
 4 19 src/nca/decoding/__init__.py
 5 28 src/nca/decoding/cursors.py
 14 144 src/nca/episodes.py
-43 208 src/nca/evidence/__init__.py
+16 56 src/nca/evidence/__init__.py
 17 75 src/nca/evidence/alternatives.py
 8 40 src/nca/evidence/attestations.py
 60 221 src/nca/evidence/causes.py
@@ -22,7 +22,7 @@
 3 16 src/nca/evidence/explanations.py
 3 19 src/nca/evidence/grouped.py
 6 25 src/nca/evidence/redundancy.py
-9 78 src/nca/evidence/risk.py
+5 19 src/nca/evidence/risk.py
 3 6 src/nca/evidence/verification.py
 1 12 src/nca/exploring/allowance.py
 1 10 src/nca/exploring/practice.py
@@ -68,7 +68,7 @@
 3 22 src/nca/learning/version_space.py
 10 46 src/nca/learning/witness.py
 12 48 src/nca/loader.py
-13 59 src/nca/memory/blocks.py
+10 59 src/nca/memory/blocks.py
 6 32 src/nca/memory/channels.py
 1 11 src/nca/memory/indexed.py
 11 88 src/nca/memory/indexed_records.py
@@ -83,7 +83,7 @@
 4 16 src/nca/objects/loaders.py
 4 23 src/nca/objects/store.py
 6 17 src/nca/optimize.py
-17 100 src/nca/packages.py
+17 98 src/nca/packages.py
 2 8 src/nca/planner/__init__.py
 2 19 src/nca/planner/agency.py
 3 23 src/nca/planner/branching.py
@@ -101,7 +101,6 @@
 11 29 src/nca/prefix/vocabulary.py
 3 17 src/nca/priors/__init__.py
 4 35 src/nca/priors/decoding.py
-20 79 src/nca/priors/reference.py
 2 38 src/nca/priors/selection.py
 6 29 src/nca/priors/symbols.py
 5 31 src/nca/registration.py

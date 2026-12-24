@@ -114,6 +114,34 @@ def joins(folder: sview) -> bool error[CheckError, ShelfError, JoiningError] can
         lonely: JoinedExpert = try joined(&library, &alone, "alone", [])
         return kept and are(plain.reads, "plain,") and same.asked[:].sview() == "+;a;b;c;ab+;" and are(lonely.reads, "alone,") and alone.asked[:].sview() == "+;" and are(try BlockLibraries::reading(&library, "new"), "b,c,new,") and leaves_alone(&library)
 
+# A teaching that reads the blocks from the library itself. What it loses falls with the letters that it reads.
+handler static Read(library: mutable BlockLibrary&) for BlockTeaching:
+    def teach(teaching: i64, reads: view[sview], fresh: bool) -> TaughtReading?:
+        catch (letters(library, reads) can Global{Read,Write}):
+            sum: TaughtReading{block: [120], loss: 1000.0 - sum.f64()}
+            error _: null
+
+def letters(library: mutable BlockLibrary&, reads: view[sview]) -> i64 error[ShelfError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    for name in reads |library, sum: i64 = 0| -> sum:
+        sum <- sum + (try (BlockLibraries::block(library, name) can Global{Read,Write}))[0].i64()
+
+def read_best(library: mutable BlockLibrary&, offered: darray[darray[u8]]) -> KeptReading error[JoiningError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    can BlockTeaching with Read(library):
+        return try JoinedExperts::best(offered[:], 2)
+
+def reads_while_teaching(folder: sview) -> bool error[CheckError, ShelfError, JoiningError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    can Global{Read,Write}:
+        library: mutable BlockLibrary = try opened(under(folder, "/reading")[:])
+        try BlockLibraries::add(&library, "a", "A"[:])
+        try BlockLibraries::add(&library, "b", "B"[:])
+        try BlockLibraries::add(&library, "c", "C"[:])
+        new: JoinedExpert = |library|
+            kept: KeptReading = |library|
+                known: darray[darray[u8]] = JoinedExperts::known(&library, offers()[:])
+                try read_best(&library, known)
+            try JoinedExperts::admit(&library, "new", kept)
+        return are(new.reads, "c,b,new,") and new.loss == 1000.0 - 66.0 - 67.0 and new.own_loss == 1000.0 and are(try BlockLibraries::reading(&library, "new"), "c,b,new,")
+
 # A name that is taken is refused before anything is taught, and a teaching that ends or has no loss adds nothing.
 def leaves_alone(library: mutable BlockLibrary&) -> bool can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
     can Global{Read,Write}:
@@ -133,7 +161,7 @@ def checked(folder: sview) -> i32 error[CheckError, ShelfError, KeyFileError, Jo
     if not (try (finds(folder) can Global{Read,Write})):
         1
     else:
-        0 if (try (joins(folder) can Global{Read,Write})) else 2
+        0 if (try (joins(folder) can Global{Read,Write})) and (try (reads_while_teaching(folder) can Global{Read,Write})) else 2
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     return 20 if argc != 2
