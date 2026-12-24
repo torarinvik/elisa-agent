@@ -8,6 +8,7 @@ include "./retention/pools.elisa.inc"
 include "./retention/plasticity.elisa.inc"
 include "./retention/reasons.elisa.inc"
 include "./retention/certifying/python_acquisition.elisa.inc"
+include "./retention/certifying/python_tests.elisa.inc"
 include "./retention/certifying/python_votes.elisa.inc"
 
 struct KeptPools:
@@ -25,9 +26,6 @@ struct KeptCases:
 struct KeptDue:
     memory: owned region
     state: mutable DueTable @memory
-
-struct KeptTest:
-    state: mutable LossTest
 
 error RetainingError:
     # A share outside nought to one, thresholds out of order, or a length that does not fit.
@@ -122,26 +120,6 @@ def note_due(kept: mutable KeptDue&, key: i64, calls: bool) -> bool can[Memory.A
 def settle_due(kept: mutable KeptDue&, key: i64) -> void can[Abort.Panic]:
     DueTables::settled(&kept.state, key)
 
-def open_test(cases: i64, most: i64, limit: i64) -> KeptTest error[RetainingError]:
-    raise RetainingError.Setting if not LossTests::fits(cases, most, limit)
-    KeptTest{state: LossTests::begun(cases, most, limit)}
-
-def test_wanted(kept: KeptTest&) -> i64:
-    LossTests::wanted(&kept.state)
-
-def test_came(kept: mutable KeptTest&, count: i64) -> bool:
-    LossTests::came(&kept.state, count)
-
-def test_noted(kept: mutable KeptTest&, right: bool) -> bool:
-    LossTests::noted(&kept.state, right)
-
-def test_finished(kept: mutable KeptTest&) -> void:
-    LossTests::finished(&kept.state)
-
-# The cases drawn and the errors so far.
-def test_counts(kept: KeptTest&) -> darray[i64] can[Memory.Allocate]:
-    [kept.state.drawn, kept.state.errors]
-
 def contradictions_needed(cases: u64, tolerance: f64, confidence: f64, index: u64) -> i64 error[RetainingError] can[Memory.Allocate, Abort.Panic]:
     raise RetainingError.Setting if not (tolerance > 0.0 and tolerance < 1.0 and confidence > 0.0 and confidence < 1.0)
     SignTests::contradictions_needed(cases, tolerance, confidence, index)
@@ -151,7 +129,6 @@ export pymodule retaining:
     class Plasticity = KeptPlasticity
     class Cases = KeptCases
     class Due = KeptDue
-    class Test = KeptTest
     class Acquirer = KeptAcquirer
     class Screen = KeptScreen
     class Search = KeptSearch
@@ -180,12 +157,7 @@ export pymodule retaining:
     fn open_due
     fn note_due
     fn settle_due
-    fn open_test
-    fn test_wanted
-    fn test_came
-    fn test_noted
-    fn test_finished
-    fn test_counts
+    fn test_cases
     fn contradictions_needed
     fn open_acquirer
     fn decide_acquisition

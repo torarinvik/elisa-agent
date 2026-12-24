@@ -1,0 +1,31 @@
+include "../../src/nca/native/public/certification.elisa"
+
+# Cases that all go right but the one at `wrong`, of which there are only so many.
+handler static NumberedCases(wrong: i64, available: i64, drawn: mutable i64&) for TestedCases:
+    def draw(count: i64) -> i64 error[CertificationError]:
+        came: i64 = min(count, available - drawn)
+        drawn <- drawn + came
+        came
+
+    def right(case: i64) -> bool error[CertificationError]:
+        # Only a drawn case may be judged.
+        raise CertificationError.Stopped if case < 0 or case >= drawn
+        case != wrong
+
+def tested(most: i64, wrong: i64, available: i64) -> TestOutcome error[CertificationError] can[Abort.Panic]:
+    drawn: mutable i64 = 0
+    can TestedCases with NumberedCases(wrong, available, &drawn):
+        return try CandidateTests::tested(TestPlan{cases: 20, most: most}, 6)
+
+def matches(found: TestOutcome, verdict: TestVerdict, drawn: i64, whole: i64, errors: i64) -> bool:
+    found.verdict == verdict and found.drawn == drawn and found.whole == whole and found.errors == errors
+
+# Batches of 1, 2, 4, 6, 6 and 1 cases.
+def main() -> i32 can[Abort.Panic]:
+    return 1 if not matches(try tested(0, -1, 100) else return 2, TestVerdict.Admitted, 20, 20, 0)
+    return 3 if not matches(try tested(0, 8, 100) else return 4, TestVerdict.Rejected, 13, 13, 1)
+    return 5 if not matches(try tested(1, 8, 100) else return 6, TestVerdict.Admitted, 20, 20, 1)
+    return 7 if not matches(try tested(0, -1, 10) else return 8, TestVerdict.Short, 10, 7, 0)
+    catch tested(20, -1, 100):
+        _: 9
+        error reason: 0 if reason == CertificationError.Setting else 10
