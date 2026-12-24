@@ -164,6 +164,7 @@ def test_a_joined_expert_reads_the_best_blocks_offered_only_where_that_is_better
 
     def teach(reads: tuple[str, ...], new: bool) -> tuple[object, float, object]:
         asked.append((tuple(reads), new))
+        assert len(held.read(reads, 1)) == len(reads)
         loss = {(): 0.5, ("a",): 0.9, ("b",): 0.2, ("c",): 0.4, ("b", "c"): 0.1}[tuple(reads)]
         return (Scaled(11) if new else None), loss, f"over {','.join(reads) or 'nothing'}"
 
@@ -177,6 +178,29 @@ def test_a_joined_expert_reads_the_best_blocks_offered_only_where_that_is_better
 
     assert join(held, "plain", worse, offered=["a"])[0] == ("plain",)
     assert join(held, "alone", worse)[0] == ("alone",) and held.read(held.reading("earlier"), 7) == before
+
+
+def test_a_joining_that_cannot_end_leaves_the_library_as_it_was(tmp_path: Path) -> None:
+    held = library(tmp_path)
+    held.add("a", Scaled(2))
+
+    def stopped(reads: tuple[str, ...], new: bool) -> tuple[object, float, object]:
+        if reads:
+            raise RuntimeError("out of time")
+        return Scaled(3), 0.5, None
+
+    def lossless(reads: tuple[str, ...], new: bool) -> tuple[object, float, object]:
+        return Scaled(3), float("nan"), None
+
+    with pytest.raises(RuntimeError, match="out of time"):
+        join(held, "new", stopped, offered=["a"])
+    with pytest.raises(ValueError, match="number"):
+        join(held, "new", lossless)
+    with pytest.raises(ValueError, match="number"):
+        choose({"own": 0.5, "few": float("nan")}, "own")
+    with pytest.raises(ValueError, match="already has a block"):
+        join(held, "a", stopped)
+    assert library(tmp_path).names() == ("a",)
 
 
 def test_what_a_killed_writer_left_half_done_is_not_seen_again(tmp_path: Path) -> None:

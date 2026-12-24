@@ -278,7 +278,7 @@ extend Native:
             produced, written = |scratch, sequence, loaded|
                 lengths: mutable i64[1] = []
                 choices: mutable i64[1] = []
-                result: Outcome = |scratch, sequence, lengths, choices, loaded|
+                result: Experts::Outcome = |scratch, sequence, lengths, choices, loaded|
                     given_count: i64 = source[0]
                     stage: GraphEpisode = GraphEpisode{target: 0, budget: budget, capacity: source[2], intermediate_capacity: source[3], confidence: confidence, tape_cells: 0}
                     try check_observations(stage, given_count, payload, ends, sequence.len, 1, 1)
@@ -297,7 +297,7 @@ extend Native:
             SequenceOutcome{spent: produced.spent + mapped.spent, attempts: produced.attempts + mapped.attempts, written: mapped.written}
 
         struct MappedLeaves:
-            outcome: Outcome
+            outcome: Experts::Outcome
             bytes: darray[u8]
             lengths: darray[i64]
 
@@ -305,7 +305,7 @@ extend Native:
             requires episode.capacity > 0 and ends.len.i64() <= 9223372036854775807 / episode.capacity
             elements: mutable darray[u8] = [0 for _ in 0..<(ends.len.i64() * episode.capacity)]
             lengths: mutable darray[i64] = [0 for _ in ends]
-            outcome: Outcome = |elements, lengths, scratch, loaded|
+            outcome: Experts::Outcome = |elements, lengths, scratch, loaded|
                 choices: mutable darray[i64] = [0 for _ in ends]
                 try execute_graph_stage(calls, loaded, codes, cost, applications, ports, 1, false, episode, payload, ends, scratch, elements[0:elements.count], lengths[0:lengths.count], choices[0:choices.count]) can Global{Read,Write}
             MappedLeaves{outcome: outcome, bytes: elements, lengths: lengths}

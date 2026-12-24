@@ -26,14 +26,14 @@ include "./searches/python_targets.elisa.inc"
 
 # The experts of `run`, `run_witness` and `plan` come packed as PackedExperts::unpacked reads them,
 # and `run` and `run_witness` leave a batch's counters as Outcomes::written does.
-def run(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, paths: view[u8], columns: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def run(state: mutable view[i64], carry: mutable view[u8], minimum_cost: bool, intermediate_capacity: i64, paths: view[u8], columns: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], episode: Experts::Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     raise EpisodeError.InvalidContract if counters.len != Outcomes::Counters
-    outcome: Outcome = try Native::advance(state, carry, minimum_cost, intermediate_capacity, try PackedExperts::unpacked(paths, columns), confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
+    outcome: Experts::Outcome = try Native::advance(state, carry, minimum_cost, intermediate_capacity, try PackedExperts::unpacked(paths, columns), confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
     Outcomes::written(outcome, counters)
 
-def run_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, paths: view[u8], columns: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], episode: Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def run_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i64], witness: view[i64], intermediate_capacity: i64, paths: view[u8], columns: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], episode: Experts::Episode, observations: darray[darray[u8]], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     raise EpisodeError.InvalidContract if counters.len != Outcomes::Counters
-    outcome: Outcome = try Native::advance_witness(state, carry, given, witness, intermediate_capacity, try PackedExperts::unpacked(paths, columns), confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
+    outcome: Experts::Outcome = try Native::advance_witness(state, carry, given, witness, intermediate_capacity, try PackedExperts::unpacked(paths, columns), confirmed, paid, episode, observations, payload, ends, feedback, output, lengths, choices) can Global{Read,Write}
     Outcomes::written(outcome, counters)
 
 # A prepared witness chain packs its fixed terms into `program`: input type, output type,
@@ -41,9 +41,9 @@ def run_witness(state: mutable view[i64], carry: mutable view[u8], given: view[i
 # witness. One batch then crosses as plain buffers, with no stream state carried over.
 def run_prepared_witness(program: view[i64], confidence: f64, paths: view[u8], columns: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], payload: view[u8], ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     raise EpisodeError.InvalidContract if counters.len != Outcomes::Counters or program.len < 6 or program[5] < 0 or program[5].usize() + 6 > program.len
-    outcome: Outcome =
+    outcome: Experts::Outcome =
         given_end: usize = 6 + program[5].usize()
-        episode: Episode = Episode{input_type: program[0], output_type: program[1], budget: program[2], confidence: confidence, capacity: program[3]}
+        episode: Experts::Episode = Experts::Episode{input_type: program[0], output_type: program[1], budget: program[2], confidence: confidence, capacity: program[3]}
         no_observations: darray[darray[u8]] = []
         state: mutable darray[i64] = []
         carry: mutable darray[u8] = []
@@ -57,10 +57,10 @@ def run_prepared_witness(program: view[i64], confidence: f64, paths: view[u8], c
 def run_prepared_witness_batches(program: view[i64], confidence: f64, paths: view[u8], columns: view[i64], confirmed: mutable view[i64], paid: mutable view[f64], payload: view[u8], ends: view[i64], batch_ends: view[i64], feedback: view[f64], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64], counters: mutable view[i64]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     raise EpisodeError.InvalidContract if counters.len != 3 * batch_ends.len or program.len < 6 or program[5] < 0 or program[5].usize() + 6 > program.len or program[3] <= 0
     given_end: usize = 6 + program[5].usize()
-    episode: Episode = Episode{input_type: program[0], output_type: program[1], budget: program[2], confidence: confidence, capacity: program[3]}
+    episode: Experts::Episode = Experts::Episode{input_type: program[0], output_type: program[1], budget: program[2], confidence: confidence, capacity: program[3]}
     try Native::advance_batches(program[6:given_end], program[given_end:program.len], program[4], try PackedExperts::unpacked(paths, columns), confirmed, paid, episode, payload, ends, batch_ends, feedback, output, lengths, choices, counters) can Global{Read,Write}
 
-def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64], payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+def run_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64], payload: view[u8], ends: view[i64], scratch: mutable view[u8], output: mutable view[u8], lengths: mutable view[i64], choices: mutable view[i64]) -> Experts::Outcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
     Native::run_graph(experts, givens, episode, witness, payload, ends, scratch, output, lengths, choices) can Global{Read,Write}
 
 def prepare_graph(experts: darray[PortExpert], givens: darray[PortType], episode: GraphEpisode, witness: view[i64]) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
@@ -251,7 +251,7 @@ def fit_regions(values: view[f64], labels: view[i64], classes: i64, purity: bool
     Partitions::refine(values, labels, classes.usize(), purity, starts, commonest)
 
 export pymodule episodes:
-    fn keep_libraries
+    fn keep_libraries = LibraryLimits::keep
     fn discover_libraries
     fn describe_library
     fn fit_centered_graph

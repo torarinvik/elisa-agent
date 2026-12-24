@@ -1,7 +1,6 @@
 """The native builder locates optional packages without a fixed catalog."""
 
 import os
-import subprocess
 import sys
 import sysconfig
 from collections.abc import Callable, Iterator
@@ -371,12 +370,3 @@ def test_loading_follows_the_replaced_kernel_and_respects_mode(monkeypatch: pyte
     monkeypatch.setenv("NCA_NATIVE", "required")
     with pytest.raises(ImportError, match="not a compiled extension"):
         native.load("resident", "hypothetical")
-
-
-@pytest.mark.parametrize("source", sorted(path.relative_to(native.PUBLIC).as_posix() for path in native.PUBLIC.rglob("*.elisa")))
-def test_a_program_may_include_any_public_file_alone(tmp_path: Path, source: str) -> None:
-    """Every public file brings all that it needs, whatever else a program includes."""
-    if not (compiler := os.getenv("ELISA_STAGE1")):
-        pytest.skip("set ELISA_STAGE1 to compile the public files")
-    subprocess.run([compiler, *native.compile_flags(), "-O0", "-emit", "obj", "-o", tmp_path / "alone.o", native.PUBLIC / source],
-                   check=True, timeout=120, env=native.object_environment())

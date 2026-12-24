@@ -64,12 +64,12 @@ struct LiveMemory:
 struct LiveLoop:
     table: LiveTable
     # How often each expert was confirmed and what it was paid (§32).
-    confirmed: darray[i64]
-    paid: darray[f64]
+    confirmed: mutable darray[i64]
+    paid: mutable darray[f64]
     # Two cells for each route, as `Native::advance` keeps them, and each route's last answer.
-    states: darray[i64]
-    carries: darray[u8]
-    streams: darray[LiveStream]
+    states: mutable darray[i64]
+    carries: mutable darray[u8]
+    streams: mutable darray[LiveStream]
     memory: mutable LiveMemory?
     # How many steps the loop has taken.
     steps: mutable u64
@@ -118,7 +118,7 @@ module Live:
             starts: darray[usize] = try starts_of(&loop, sizes, entries, lengths, answers)
             loop.memory <- try remembered(loop.memory, sizes, entries)
             loop.steps <- loop.steps + 1
-            experts: darray[Expert] =
+            experts: darray[Experts::Expert] =
                 catch PackedExperts::unpacked(loop.table.paths[0:loop.table.paths.count], loop.table.columns[0:loop.table.columns.count]):
                     unpacked:
                         unpacked
@@ -141,14 +141,14 @@ module Live:
 
     private:
         # Ask route `place` with `entry` and write its answer and the answer's length.
-        def asked(loop: mutable LiveLoop, experts: darray[Expert]&, place: usize, entry: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> LiveLoop can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+        def asked(loop: mutable LiveLoop, experts: darray[Experts::Expert]&, place: usize, entry: view[u8], lengths: mutable view[i64], answers: mutable view[u8]) -> LiveLoop can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             requires entry.len > 0 and place < loop.table.routes.count and place < lengths.len
             route: LiveRoute = loop.table.routes[place]
             # A step's budget is its own: what a route spent in the steps before is forgotten.
             loop.states[2 * place] <- 0
             _ = |loop, lengths, answers|
                 answered: bool =
-                    episode: Episode = Episode{input_type: route.input_type, output_type: route.output_type, budget: loop.table.terms.budget, confidence: loop.table.terms.confidence, capacity: route.capacity.i64()}
+                    episode: Experts::Episode = Experts::Episode{input_type: route.input_type, output_type: route.output_type, budget: loop.table.terms.budget, confidence: loop.table.terms.confidence, capacity: route.capacity.i64()}
                     ends: i64[1] = [entry.len.i64()]
                     # No one has judged the answer yet.
                     feedback: f64[1] = [-1.0]

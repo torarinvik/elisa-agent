@@ -66,7 +66,7 @@ module LearnedKeeping:
         def table(labels: view[Keyed[ValueKey]]) -> CanonicalValue error[LearnedObjectError] can[LearnedKeeper, Abort.Panic, Memory.Allocate]:
             for label in labels |keys: darray[darray[u8]] = [], pairs: darray[CanonicalValue] = []| -> CanonicalValues::list(pairs[:]):
                 key: CanonicalValue = try spelled(label.key)
-                place: usize = (count + (1 if Declarations::comes_before(known[:], key.spelling[:]) else 0) for known in keys with count: usize = 0)
+                place: usize = (count + (1 if CanonicalJson::before(known[:], key.spelling[:]) else 0) for known in keys with count: usize = 0)
                 pairs <- inserted(pairs, place, Spellings::pair(key, try spelled(label.target)))
                 keys <- inserted(keys, place, key.spelling)
 

@@ -73,8 +73,8 @@ extend Native:
         struct Libraries:
             names: darray[cstr]
             versions: Versions?
-            steps: darray[ExpertStep?]
-            judges: darray[Loaded?]
+            steps: mutable darray[ExpertStep?]
+            judges: mutable darray[Loaded?]
 
         # A span of fitted parameters, or none.
         const PlainVersion: i64 = -1

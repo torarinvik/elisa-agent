@@ -4,15 +4,15 @@ include "../planner/rows.elisa.inc"
 
 module LearnerRows:
     public:
-        def with_reals(output: darray[u8], values: view[f64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_reals(output: mutable darray[u8], values: view[f64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             bits: darray[i64] = [learner_number_bits(value).i64() for value in values]
             LearnerBytes::with_numbers(output, bits[:])
 
-        def with_truths(output: darray[u8], values: view[bool]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_truths(output: mutable darray[u8], values: view[bool]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             flags: darray[u8] = [LearnerBytes::flag(value).u8() for value in values]
             LearnerBytes::with_flags(output, flags[:])
 
-        def with_rows(output: darray[u8], rows: NumberRows&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_rows(output: mutable darray[u8], rows: NumberRows&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, rows.values[:]), rows.ends[:])
 
         # What follows fills tables where they are, so that they stay in the region of the learner that they belong to.

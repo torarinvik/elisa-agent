@@ -41,6 +41,6 @@ module Episodes:
                 match search:
                     Search.Direct: (false, episode.capacity)
                     Search.Chains(first, bytes): (first, bytes.i64())
-            asked: darray[Expert] = darray[Expert](experts)
+            asked: darray[Experts::Expert] = darray[Experts::Expert](experts)
             seen: darray[darray[u8]] = [observation.clone() for observation in observations]
             try Native::execute(cheapest, room, asked, tallies.confirmed, tallies.paid, episode, seen, requests.payload, requests.ends, requests.feedback, answers.bytes, answers.lengths, answers.choices) can Global{Read,Write}

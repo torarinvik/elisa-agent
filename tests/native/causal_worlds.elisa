@@ -1,0 +1,106 @@
+"""
+A program without Python that asks causal models whose values are not listed beforehand. It exits with the number of the first check
+that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../src/nca/native/public/beliefs/causal_worlds.elisa"
+
+extern fabs(x: f64) -> f64
+
+# The first variable is ten times its noise, the second adds its noise to the first, and the third squares the second.
+handler static Numbers(asked: mutable i64&, most: i64) for WorldMechanism:
+    def value(variable: i64, parents: view[i64], noise: i64) -> i64?:
+        asked[0] <- asked[0] + 1
+        return null if asked[0] > most
+        if variable == 0:
+            10 * noise
+        elif variable == 1:
+            parents[0] + noise
+        else:
+            parents[0] * parents[0]
+
+def shape() -> CausalShape can[Memory.Allocate]:
+    CausalShape{variables: [CausalNoise{parents: [], noise: [0.5, 0.0, 0.5]}, CausalNoise{parents: [0], noise: [0.75, 0.25]}, CausalNoise{parents: [1], noise: [1.0]}]}
+
+enum Asking:
+    Watched
+    Done
+    WouldHaveBeen
+
+struct Question:
+    asking: Asking
+    variable: i64
+    seen: darray[VariableValue]
+    settings: darray[VariableValue]
+
+def asked(shape: CausalShape, question: Question, calls: mutable i64&, most: i64) -> darray[ValueChance] error[WorldError] can[Memory.Allocate, Abort.Panic]:
+    can WorldMechanism with Numbers(calls, most):
+        return match question.asking:
+            Asking.Watched: try CausalWorlds::watched(&shape, question.variable, question.seen[:])
+            Asking.Done: try CausalWorlds::done(&shape, question.variable, question.settings[:], question.seen[:])
+            Asking.WouldHaveBeen: try CausalWorlds::would_have_been(&shape, question.variable, question.seen[:], question.settings[:])
+
+def value(variable: i64, value: i64) -> VariableValue:
+    VariableValue{variable: variable, value: value}
+
+def gives(question: Question, expected: darray[ValueChance], calls: i64) -> bool error[WorldError] can[Memory.Allocate, Abort.Panic]:
+    made: mutable i64 = 0
+    found: darray[ValueChance] = try asked(shape(), question, &made, 1000)
+    made == calls and found.count == expected.count and (all place in 0..<found.count where found[place].value == expected[place].value and fabs(found[place].chance - expected[place].chance) < 1.0e-12)
+
+def chance(value: i64, chance: f64) -> ValueChance:
+    ValueChance{value: value, chance: chance}
+
+# A noise without a chance makes no world, so there are four. The mechanisms are asked for each variable that is not made so.
+def answers() -> bool error[WorldError] can[Memory.Allocate, Abort.Panic]:
+    (try gives(Question{asking: Asking.Watched, variable: 2, seen: [], settings: []}, [chance(0, 0.375), chance(1, 0.125), chance(400, 0.375), chance(441, 0.125)], 12)) and (try gives(Question{asking: Asking.Watched, variable: 0, seen: [value(2, 441)], settings: []}, [chance(20, 1.0)], 12)) and (try gives(Question{asking: Asking.Done, variable: 2, seen: [], settings: [value(1, -3)]}, [chance(9, 1.0)], 8)) and (try gives(Question{asking: Asking.Done, variable: 0, seen: [value(2, 9)], settings: [value(1, 3)]}, [chance(0, 0.5), chance(20, 0.5)], 8))
+
+# What was added to the first stays as it was: had that been 5, the third would have been 36.
+def would_have_been() -> bool error[WorldError] can[Memory.Allocate, Abort.Panic]:
+    try gives(Question{asking: Asking.WouldHaveBeen, variable: 2, seen: [value(1, 21)], settings: [value(0, 5)]}, [chance(36, 1.0)], 14)
+
+def refuses(shape: CausalShape, question: Question, most: i64, expected: WorldError) -> bool can[Memory.Allocate, Abort.Panic]:
+    made: mutable i64 = 0
+    catch asked(shape, question, &made, most):
+        _: false
+        error reason: reason == expected
+
+def of_one(parents: darray[i64], noise: darray[f64]) -> CausalShape can[Memory.Allocate]:
+    CausalShape{variables: [CausalNoise{parents: parents, noise: noise}]}
+
+def watching(variable: i64, seen: darray[VariableValue]) -> Question:
+    Question{asking: Asking.Watched, variable: variable, seen: seen, settings: []}
+
+def refuses_all() -> bool can[Memory.Allocate, Abort.Panic]:
+    refuses(shape(), watching(3, []), 99, WorldError.Variable) and refuses(shape(), watching(0, [value(3, 0)]), 99, WorldError.Variable) and refuses(shape(), watching(0, [value(1, 0), value(1, 0)]), 99, WorldError.Variable) and refuses(shape(), watching(0, [value(1, 7)]), 99, WorldError.Unavailable) and refuses(shape(), watching(0, []), 5, WorldError.Stopped) and refuses(of_one([0], [1.0]), watching(0, []), 99, WorldError.Variable) and refuses(of_one([], [0.5]), watching(0, []), 99, WorldError.Noise) and refuses(of_one([], [1.5, -0.5]), watching(0, []), 99, WorldError.Noise) and refuses(of_one([], []), watching(0, []), 99, WorldError.Noise)
+
+# More worlds than are laid out at once: thirteen fair coins, all of which are first asked and then counted by the last variable.
+handler static Coins() for WorldMechanism:
+    def value(variable: i64, parents: view[i64], noise: i64) -> i64?:
+        (sum + parent for parent in parents with sum: i64 = noise)
+
+def counts_many() -> bool error[WorldError] can[Memory.Allocate, Abort.Panic]:
+    coins: CausalShape =
+        fair: darray[CausalNoise] = [CausalNoise{parents: [], noise: [0.5, 0.5]} for _ in 0..<13]
+        CausalShape{variables: [...fair, CausalNoise{parents: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], noise: [1.0]}]}
+    can WorldMechanism with Coins():
+        found: darray[ValueChance] =
+            nothing: darray[VariableValue] = []
+            try CausalWorlds::watched(&coins, 13, nothing[:])
+        return found.count == 14 and found[13].value == 13 and fabs(found[13].chance * 8192.0 - 1.0) < 1.0e-9 and fabs(found[1].chance * 8192.0 - 13.0) < 1.0e-9
+
+def checked() -> i32 error[WorldError] can[Memory.Allocate, Abort.Panic]:
+    if not (try answers()):
+        1
+    elif not (try would_have_been()):
+        2
+    elif not refuses_all():
+        3
+    else:
+        0 if (try counts_many()) else 4
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    catch checked():
+        status: status
+        error _: 9

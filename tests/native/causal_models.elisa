@@ -41,6 +41,12 @@ def watching_is_not_doing() -> bool error[CausalError] can[Memory.Allocate, Abor
     # Having made 1 and then seen 2, one knows what stands behind.
     near(try CausalModels::watched(&model, 2, [value(1, 1)]), [0.2, 0.8]) and near(try CausalModels::done(&model, 2, [value(1, 1)]), [0.5, 0.5]) and near(try CausalModels::done(&model, 0, [value(1, 1)], [value(2, 1)]), [0.0, 1.0]) and (try CausalModels::cases(&model)) == 4
 
+# Two questions end to end: 2 where 1 is seen, and 0 where 1 is made so and 2 is then seen.
+def answers_many() -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
+    model: CausalModel = try confounded()
+    questions: darray[i64] = [2, -1, -1, -1, -1, 1, -1, -1, -1, -1, 0, -1, 1, -1, -1, -1, 1, -1, 1, -1]
+    near(try CausalModels::answered(&model, questions[:]), [0.2, 0.8, -1.0, 1.0])
+
 # Proposition 91.4: both models lead to the same by doing, and differ in what would have been. Proposition 91.3: what was,
 # unchanged, is what was.
 def would_have_differed(parity: bool, changed: darray[f64]) -> bool error[CausalError] can[Memory.Allocate, Abort.Panic]:
@@ -107,7 +113,7 @@ def refuses_questions() -> bool error[CausalError] can[Memory.Allocate, Abort.Pa
     (try refuses_question(3, [], 9, CausalError.InvalidGraph)) and (try refuses_question(0, [value(2, 1), value(2, 1)], 9, CausalError.InvalidGraph)) and (try refuses_question(0, [value(0, 2)], 9, CausalError.InvalidGraph)) and (try refuses_question(0, [], 3, CausalError.ResourceLimit)) and (try refuses_question(1, [value(2, 1), value(0, 0)], 9, CausalError.Unavailable))
 
 def checked() -> i32 error[CausalError] can[Memory.Allocate, Abort.Panic]:
-    if not (try watching_is_not_doing()):
+    if not (try watching_is_not_doing()) or not (try answers_many()):
         1
     elif not (try would_have_differed(true, [1.0, 0.0])) or not (try would_have_differed(false, [0.0, 1.0])):
         2

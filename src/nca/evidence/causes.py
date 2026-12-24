@@ -105,27 +105,33 @@ class Causal:
                 ) -> dict[Value, float]:
         """The chance of each value of ``variable`` where ``given`` is seen, with ``settings`` made so: watching
         without settings, doing with them."""
-        return self._conditional(variable, given or {}, settings, settings)
+        return self._asked(variable, given or {}, settings or {}, False)
 
     def would_have(self, variable: Variable, *, seen: Row, settings: Row) -> dict[Value, float]:
         """The chance of each value ``variable`` would have had, in the case where ``seen`` was seen, had
         ``settings`` been made so (91.1)."""
-        return self._conditional(variable, seen, None, settings)
+        return self._asked(variable, seen, settings, True)
 
-    def _conditional(self, variable: Variable, evidence: Row, observed: Row | None,
-                     hypothetical: Row | None) -> dict[Value, float]:
-        numbers: dict[Value, int] = {}
-        found, masses = array("q"), array("d")
-        for log_mass, noises in self._log_cases():
-            values = self.made(noises, observed)
-            if not all(values[name] == value for name, value in evidence.items()):
-                continue
-            asked = values if hypothetical is observed else self.made(noises, hypothetical)
-            found.append(numbers.setdefault(asked[variable], len(numbers)))
-            masses.append(log_mass)
-        if not numbers:
-            raise ValueError("evidence has no chance")
-        return dict(zip(numbers, native.required("judging").value_shares(found, masses, len(numbers)), strict=True))
+    def _asked(self, variable: Variable, seen: Row, settings: Row, otherwise: bool) -> dict[Value, float]:
+        if not self.mechanisms.keys() >= settings.keys():
+            raise ValueError("unknown intervention variable")
+        names = {name: number for number, name in enumerate(self.mechanisms)}
+        chances: dict[Value, float] = {}
+        native.required("causal").answer_worlds(
+            _packed(self.mechanisms, names), names[variable], _numbered(names, seen), _numbered(names, settings),
+            otherwise, (ValueError, "evidence has no chance"), chances)
+        return chances
+
+
+def _numbered(names: Mapping[Variable, int], row: Row) -> tuple[tuple[int, Value], ...]:
+    return tuple((names[variable], value) for variable, value in row.items())
+
+
+def _packed(mechanisms: Mapping[Variable, Mechanism], names: Mapping[Variable, int]) -> tuple[tuple[object, ...], ...]:
+    """Each mechanism's function, the numbers of its parents, its noises that have a chance and those chances."""
+    return tuple((mechanism.make, tuple(names[parent] for parent in mechanism.parents),
+                  *zip(*((noise, chance) for noise, chance in mechanism.noise.items() if chance > 0.)))
+                 for mechanism in mechanisms.values())
 
 
 class CausalBatch:
@@ -148,23 +154,10 @@ class CausalBatch:
                for codes, values in zip(self._codes, self._values, strict=True)):
             raise ValueError("domains must contain distinct values and be nonempty")
         self._sizes = array("q", map(len, self._values))
-        self._parents, self._parent_ends = array("q"), array("q")
-        self._noise, self._noise_ends = array("d"), array("q")
-        self._responses = array("q")
-        for variable, mechanism in mechanisms.items():
-            parent_ids = tuple(self._names[parent] for parent in mechanism.parents)
-            self._parents.extend(parent_ids)
-            self._parent_ends.append(len(self._parents))
-            support = [(noise, probability) for noise, probability in mechanism.noise.items() if probability > 0.]
-            self._noise.extend(probability for _, probability in support)
-            self._noise_ends.append(len(self._noise))
-            codes = self._codes[self._names[variable]]
-            for row in product(*(self._values[parent] for parent in parent_ids)):
-                for noise, _ in support:
-                    value = mechanism.make(row, noise)
-                    if value not in codes:
-                        raise ValueError("mechanism returned a value outside its declared domain")
-                    self._responses.append(codes[value])
+        self._model = kernel.install_mechanisms(
+            _packed(mechanisms, self._names), self._values, self._codes,
+            (ValueError, "mechanism returned a value outside its declared domain"),
+            (ValueError, "invalid causal model, or one with too many choices"))
 
     def _row(self, mapping: Row) -> list[int]:
         row = [-1] * len(self._names)
@@ -199,8 +192,7 @@ class CausalBatch:
         """Write each query's distribution into ``masses``, one mass per value of its target in
         domain order, with -1 where the value cannot occur."""
         try:
-            self._kernel.infer_into(self._sizes, self._parent_ends, self._parents, self._noise_ends,
-                                    self._noise, self._responses, requests, self._max_cases, masses)
+            self._kernel.answer_mechanisms_into(self._model, requests, self._max_cases, masses)
         except self._kernel.CausalError as error:
             raise _query_error(error) from error
 
@@ -209,9 +201,7 @@ class CausalBatch:
         requests = self.encode(queries)
         targets = [self._names[query.variable] for query in queries]
         try:
-            probabilities = iter(self._kernel.infer(self._sizes, self._parent_ends, self._parents,
-                                                    self._noise_ends, self._noise, self._responses,
-                                                    requests, self._max_cases))
+            probabilities = iter(self._kernel.answered_mechanisms(self._model, requests, self._max_cases))
         except self._kernel.CausalError as error:
             raise _query_error(error) from error
         results = []

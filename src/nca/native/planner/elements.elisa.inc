@@ -119,6 +119,6 @@ module Elements:
         # variable where Theorem 12.19 lets them.
         def solvers(rules: RuleTable&, tables: mutable SearchTables&, chosen: Selection, closure: i64, goal: Pattern) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             return [rule for rule in 0..<chosen.limit if Rules::allows(chosen, rule)] if TypeTerms::is_variable(&tables.types, goal.term)
-            found: darray[i64] = rooted(rules, tables, chosen, closure, tables.types.root_of[goal.term])
+            found: mutable darray[i64] = rooted(rules, tables, chosen, closure, tables.types.root_of[goal.term])
             return found if not Closures::has_open(rules, chosen) or not (Closures::is_total(tables, closure) or tables.types.root_of[goal.term] == SequenceRoot or meets(rules, tables, chosen, closure, goal))
             Closures::ascending(with_open(rules, chosen, found)[:])

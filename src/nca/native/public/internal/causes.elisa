@@ -6,3 +6,4 @@ The enumeration of causal graphs, their shared tables and the learning of their 
 include "../../causal.elisa.inc"
 include "../../causal_graphs.elisa.inc"
 include "../../structure_learning.elisa.inc"
+include "../../evidence/enumeration.elisa.inc"

@@ -555,7 +555,9 @@ likes. `tests/native/kernel/hosted.elisa` is such a program.
 `KernelCases` in [`public/runs/kernel_cases.elisa`](src/nca/native/public/runs/kernel_cases.elisa) runs a plan on many cases and asks each
 expert about all of them at once, within a map about the elements of all sequences (THEORY §34). Each case gets what a run alone
 gives it. Where an expert may have an effect, the cases run one after another
-([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)).
+([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)). `run_followed` also asks the program which
+answers it has, asks an expert once about rows that are alike, and says which case each answer belongs to
+([`runtime/followed_cases.elisa.inc`](src/nca/native/runtime/followed_cases.elisa.inc)).
 
 `RecordedKernels` in [`public/runs/run_history.elisa`](src/nca/native/public/runs/run_history.elisa) runs plans on the messages of a
 `RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it
@@ -853,6 +855,7 @@ are internal: they move and change without notice, and no package includes them.
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
   support, `causal_models.elisa`, what watching shows, doing leads to and would have been in a causal model,
+  `causal_worlds.elisa`, the same where nobody lists the values that the variables may take,
   `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
   `causal_errors.elisa`), `competing_explanations.elisa`, explanations weighed by the evidence,
   `foretelling.elisa`, models that foretell outcomes before acting and are believed by how well they did, and

@@ -261,7 +261,7 @@ extend Native:
         struct WitnessProposal:
             status: i64
             goals: darray[darray[darray[u8]]]
-            cursor: darray[i64]
+            cursor: mutable darray[i64]
 
         # The witness's next decomposition of `answers` into `arity` goals: status 0 with them, -2
         # once there are no more, -1 where it refuses. Room is offered again while it asks for more,

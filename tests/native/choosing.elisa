@@ -33,7 +33,7 @@ def exploring_episode(hosted: bool) -> i32 can[Abort.Panic, Memory.Allocate, Uns
     lengths: mutable i64[2] = []
     choices: mutable i64[2] = []
     can ExpertSteps with Hesitant():
-        outcome: Outcome =
+        outcome: Experts::Outcome =
             # "./hesitant.so" and "./expert.so", each ended by a nought.
             paths: u8[26] = [46, 47, 104, 101, 115, 105, 116, 97, 110, 116, 46, 115, 111, 0, 46, 47, 101, 120, 112, 101, 114, 116, 46, 115, 111, 0]
             describer: u8[15] = [46, 47, 100, 101, 115, 99, 114, 105, 98, 101, 114, 46, 115, 111, 0]

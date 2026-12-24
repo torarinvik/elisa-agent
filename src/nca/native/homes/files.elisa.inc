@@ -117,13 +117,15 @@ module HomeFiles:
             raise HomeError.File if not there(path)
             try holds(path, content)
 
-        # Whether a new file got the name: false where something of that name was there first.
+        # Whether a new file got the name, which is then on the drive: false where something of that name was there first.
         def linked(path: view[u8], content: view[u8]) -> bool error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             staged: mutable darray[u8] = PosixFile::temporary_name(named(path))
             defer block:
                 _ = unlink(&staged[0])
             try filled((get PosixFile::create_temporary(staged[:]) else raise HomeError.File), content)
-            PosixFile::link_exclusive(named(staged[:]), named(path))
+            return false if not PosixFile::link_exclusive(named(staged[:]), named(path))
+            raise HomeError.File if not PosixFile::synchronize_parent(named(path))
+            true
 
         # Writes a new file until it is on the drive, and closes it in any case.
         def filled(stream: mutable heap void&, content: view[u8]) -> void error[HomeError] can[Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
@@ -135,13 +137,20 @@ module HomeFiles:
                 found: found[:].sview() == content.sview()
                 error _: raise HomeError.File
 
-        # Puts a file in place of any earlier one, whole.
+        # Puts a file in place of any earlier one, whole and on the drive. It has taken the place even where only its folder could
+        # not be brought there.
         def written(path: view[u8], content: view[u8], mode: u32) -> void error[HomeError] can[Memory{Allocate,Release}, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
             staged: mutable darray[u8] = PosixFile::temporary_name(named(path))
-            filled: bool =
+            _ = |staged|
                 stream: mutable heap void& = get PosixFile::create_temporary(staged[:]) else raise HomeError.File
-                whole: bool = content.len == 0 or fwrite((&content[0]).cast[void&], 1, content.len, stream) == content.len
-                fclose(stream) == 0 and whole
-            if not (filled and chmod(named(staged[:]), mode) == 0 and PosixFile::replace(named(staged[:]), named(path))):
-                _ = unlink(&staged[0])
-                raise HomeError.File
+                catch replaced(stream, named(staged[:]), path, content, mode):
+                    _: pass
+                    error reason:
+                        _ = unlink(&staged[0])
+                        raise reason
+            raise HomeError.File if not PosixFile::synchronize_parent(named(path))
+
+        # Fills a new file and gives it the place of another.
+        def replaced(stream: mutable heap void&, staged: cstr, path: view[u8], content: view[u8], mode: u32) -> void error[HomeError] can[Blocking.IO, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            try filled(stream, content)
+            raise HomeError.File if chmod(staged, mode) != 0 or not PosixFile::replace(staged, named(path))

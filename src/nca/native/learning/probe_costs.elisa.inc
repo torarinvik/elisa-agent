@@ -55,7 +55,7 @@ module ProbeCosts:
         # gets cheaper with further judgements, so a view that explains the action within it needs no other probe.
         def bounded_costs(judged: Judgements&, view_probes: view[i64], largest: i64, price: f64, offers: mutable view[f64], bounds: mutable view[f64]) -> f64 can[Memory.Allocate, Abort.Panic]:
             best: darray[f64] =
-                start: darray[f64] = [-log(0.0) for _ in 0..<(judged.probes * judged.kinds)]
+                start: mutable darray[f64] = [-log(0.0) for _ in 0..<(judged.probes * judged.kinds)]
                 deepest: i64 = (largest - 1) if largest - 1 < view_probes.len.i64() else view_probes.len.i64()
                 classes: darray[i64] = [0 for _ in 0..<judged.actions.len]
                 visit(judged, view_probes, classes, 1, 0, deepest, price, start)

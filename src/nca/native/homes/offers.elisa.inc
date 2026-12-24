@@ -71,7 +71,7 @@ module AgentOffers:
             raise HomeError.Name if not AgentHomes::valid(name)
             listing: PackageListing = try listed(folders) can Global{Read,Write}
             try kept(home, folders)
-            try AgentHomes::registered(home, name, (try AgentLocks::spelled(CoreName[:], CoreVersion[:], &listing))[:])
+            try AgentHomes::registered(home, name, (try AgentLocks::spelled(CoreRelease::CoreName[:], CoreRelease::CoreVersion[:], &listing))[:])
             PackageListings::count(&listing)
 
         # Keeps what the lock at a path with its nought names, if the folders offer all of it.
@@ -79,7 +79,7 @@ module AgentOffers:
             wanted: AgentLock = try AgentLocks::read(lock) can Global{Read,Write}
             reasons: darray[u8] =
                 held: PackageListing = try listed(folders) can Global{Read,Write}
-                AgentLocks::differences(CoreName[:], wanted.core[:], CoreVersion[:], &wanted.packages, &held)
+                AgentLocks::differences(CoreRelease::CoreName[:], wanted.core[:], CoreRelease::CoreVersion[:], &wanted.packages, &held)
             if reasons.count == 0:
                 try kept(home, folders)
             TakenLock{reasons: reasons, packages: PackageListings::count(&wanted.packages)}

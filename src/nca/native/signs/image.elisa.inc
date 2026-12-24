@@ -30,13 +30,13 @@ module SignImage:
             for value in header |output: darray[u8] = []| -> output:
                 output <- LearnerBytes::with_number(output, value)
 
-        def with_names(output: darray[u8], names: SignNames&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] = LearnerRows::with_truths(LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, names.slots[:]), names.contexts[:]), names.leads[:])
+        def with_names(output: mutable darray[u8], names: SignNames&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            told: mutable darray[u8] = LearnerRows::with_truths(LearnerBytes::with_numbers(LearnerBytes::with_numbers(output, names.slots[:]), names.contexts[:]), names.leads[:])
             LearnerRows::with_reals(LearnerRows::with_rows(told, &names.pieces), names.firsts[:])
 
         # The cases as the boards that they came from. Of one that no way reached only the signs are known.
-        def with_cases(output: darray[u8], cases: SignCases&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] = LearnerRows::with_rows(LearnerRows::with_rows(output, &cases.signs), &cases.ways)
+        def with_cases(output: mutable darray[u8], cases: SignCases&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            told: mutable darray[u8] = LearnerRows::with_rows(LearnerRows::with_rows(output, &cases.signs), &cases.ways)
             right: darray[i64] = [right_value(cases, case) for case in 0..<SignCase::count(cases)]
             LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(told, cases.values[:]), cases.ends[:]), right[:])
 
@@ -47,22 +47,22 @@ module SignImage:
 
         # A table with one number for each name that there is now: none for those forgotten since the last round, and nought
         # for those that came after it.
-        def with_each(output: darray[u8], values: view[f64], count: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_each(output: mutable darray[u8], values: view[f64], count: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             table: darray[f64] = [(values[place] if place < values.len else 0.0) for place in 0..<count]
             LearnerRows::with_reals(output, table[:])
 
-        def with_credit(output: darray[u8], credit: SignCredit&, names: SignNames&, pairs: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            by_pair: darray[u8] =
-                by_name: darray[u8] =
-                    by_slot: darray[u8] =
-                        by_part: darray[u8] = with_each(with_each(output, credit.parts[:], names.slots.count), credit.counted[:], names.slots.count)
+        def with_credit(output: mutable darray[u8], credit: SignCredit&, names: SignNames&, pairs: usize) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            by_pair: mutable darray[u8] =
+                by_name: mutable darray[u8] =
+                    by_slot: mutable darray[u8] =
+                        by_part: mutable darray[u8] = with_each(with_each(output, credit.parts[:], names.slots.count), credit.counted[:], names.slots.count)
                         with_each(with_each(by_part, credit.slots[:], names.slot_count.usize()), credit.contexts[:], names.context_count.usize())
                     LearnerBytes::with_numbers(with_each(by_slot, credit.pieces[:], names.firsts.count), credit.order[:])
                 logged: darray[i64] = pairs_logged(&credit.logs)
                 LearnerBytes::with_numbers(with_each(with_each(by_name, credit.pairs[:], pairs), credit.logs.values[:], pairs), logged[:])
             with_said(with_said(by_pair, &credit.own), &credit.within)
 
-        def with_said(output: darray[u8], rows: SaidRows&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+        def with_said(output: mutable darray[u8], rows: SaidRows&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             LearnerRows::with_reals(LearnerRows::with_rows(output, &rows.parts), rows.values[:])
 
         # The pairs that have a log, key after key in the order in which these got one.
@@ -169,7 +169,7 @@ module SignImage:
 
     public:
         def saved(learner: SignLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            told: darray[u8] = with_names(LearnerRows::with_reals(headed(learner), learner.holds[:]), &learner.names)
+            told: mutable darray[u8] = with_names(LearnerRows::with_reals(headed(learner), learner.holds[:]), &learner.names)
             LearnerBytes::sealed(with_credit(with_cases(told, &learner.cases), &Rounds::state(&learner.mind).credit, &learner.names, learner.mind.ledger.pairs.parts.count))
 
         # The learner that an image holds, refused as damaged unless every part of it is whole.

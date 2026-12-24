@@ -59,8 +59,15 @@ module Residency:
         def validate(sizes: view[i64], budgets: view[i64], count: i64) -> void error[ResidencyError] can[Abort.Panic]:
             raise ResidencyError.InvalidOutput if count != budgets.len
             try validate_sizes(sizes)
-            for index, budget in budgets.enumerate():
-                raise ResidencyError.InvalidBudget if budget < 0 or (index > 0 and budgets[index - 1] > budget)
+            raise ResidencyError.InvalidBudget if any budget in budgets where budget < 0
+
+        def rising(budgets: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            rising: mutable darray[i64] = budgets.clone()
+            sort[i64](rising, below)
+            rising
+
+        def below(left: i64, right: i64) -> bool:
+            left < right
 
     public:
         def validate_sizes(sizes: view[i64]) -> void error[ResidencyError] can[Abort.Panic]:
@@ -245,7 +252,8 @@ module Residency:
                 trace[index]
 
         # Inputs and output occupy disjoint storage. Each read is its page
-        # index. A write is the bitwise complement of that index.
+        # index. A write is the bitwise complement of that index. Budgets
+        # come in any order, and their misses in the same.
         def replay(sizes: view[i64], trace: view[i64], budgets: view[i64], misses: mutable view[i64], entries: i64 = 9223372036854775807) -> i64 error[ResidencyError] can[Memory.Allocate, Abort.Panic]:
             can Trace with PackedTrace(trace):
                 return try replay_trace(sizes, trace.len, budgets, misses, entries)
@@ -263,6 +271,7 @@ module Residency:
             raise ResidencyError.InvalidBudget if:
                 budgets.len >= 1152921504606846975
                 entries < 0
+            steps: darray[i64] = rising(budgets)
             stops, reads =
                 # Reverse positions make the most recent touches a prefix.
                 # Only track ranks when the entry limit can bind.
@@ -286,7 +295,7 @@ module Residency:
                                     if before == 0 or (ranks > 0 and prefix_sum(counts[0:counts.count], before) > entries):
                                         budgets.len.i64()
                                     else:
-                                        smaller(budgets, prefix_sum(tree[0:tree.count], before))
+                                        smaller(steps[:], prefix_sum(tree[0:tree.count], before))
                                 stops[end] <- stops[end] + 1
                             if ranks > 0:
                                 assert(before >= 0 and before < counts[0:counts.count].len and position > 0 and position < counts[0:counts.count].len)
@@ -295,11 +304,12 @@ module Residency:
                             relocate(tree[0:tree.count], before, position, sizes[page])
                         position
             # A read with stop j missed at every budget strictly below j.
-            _ =
-                for offset in 0..<budgets.len.i64() |misses, total: mutable i64 = 0| -> total:
-                    index: i64 = budgets.len.i64() - offset - 1
-                    total += stops[index + 1]
-                    misses[index] <- total
+            _ = |misses|
+                missed: darray[i64] =
+                    for offset in 0..<steps.count |missed: mutable darray[i64] = [0 for _ in steps], total: i64 = 0| -> missed:
+                        total <- total + stops[steps.count - offset]
+                        missed[steps.count - offset - 1] <- total
+                misses[:] <- [missed[smaller(steps[:], budget)] for budget in budgets]
             reads
 
 # The four latest reads are newest first. A count of zero means the
