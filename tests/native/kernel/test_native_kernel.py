@@ -428,6 +428,16 @@ def test_a_library_that_calls_its_slot(tmp_path: Path) -> None:
     run_program("calling", tmp_path)
 
 
+def test_libraries_that_cannot_be_opened_again(tmp_path: Path) -> None:
+    for name, text in (("step", Expert(30, Contract(("example.value",), "example.e30"), 1.0, 65521).source('[]')), ("asker", ASKING.format(name="total"))):
+        source = tmp_path / f"{name}.elisa"
+        source.write_text(text)
+        built(source, source.with_suffix(".so"))
+    whole = (tmp_path / "step.so").read_bytes()
+    (tmp_path / "step.cut").write_bytes(whole[:len(whole) // 2])
+    run_program("lost", tmp_path)
+
+
 def test_libraries_that_ask_others(tmp_path: Path) -> None:
     built(HERE.parents[1] / "interface" / "described.elisa", tmp_path / "described.so")
     for name in ("total", "square"):
