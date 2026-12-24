@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from copy import deepcopy
 from inspect import getattr_static
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NoReturn, TypeVar
 
-__all__ = ["Held", "check_methods"]
+__all__ = ["Held", "Reported", "check_methods"]
+
+K = TypeVar("K")
+V = TypeVar("V")
 
 
 def check_methods(given: object, kind: type, *names: str) -> None:
@@ -46,3 +51,26 @@ class Held:
         if name in self._settled and name in vars(self):
             raise AttributeError(f"{name} of {type(self).__name__} is settled when the object is made: make a new one to change it")
         super().__setattr__(name, value)
+
+
+def _refused(self: object, *_: object, **__: object) -> NoReturn:
+    raise TypeError("this is a report of what the kernel holds, which a change here would not reach: change a copy, dict(...)")
+
+
+class Reported(dict[K, V]):
+    """What a kernel holds, as a dictionary to read. A change is refused, since the kernel would not hear of it. A copy is
+    a plain dictionary, and a pickled one an ordered one."""
+
+    __slots__ = ()
+    __setitem__ = __delitem__ = __ior__ = _refused  # type: ignore[assignment]
+    clear = pop = popitem = setdefault = update = _refused  # type: ignore[assignment]
+
+    def __copy__(self) -> dict[K, V]:
+        return dict(self)
+
+    def __deepcopy__(self, copied: dict[int, Any]) -> dict[K, V]:
+        return deepcopy(dict(self), copied)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Torch, which loads no unknown types, takes an ordered dictionary.
+        return OrderedDict, (), None, None, iter(self.items())

@@ -125,7 +125,7 @@ class Foretelling:
 
     @property
     def record(self) -> list[Forecast]:
-        """What each model foretold and what came, since the record was last taken."""
+        """What each model foretold and what came, since the record was last taken. A copy: adding to it changes nothing here."""
         rows = iter(self._kernel.foretelling_record(self._kept))
         return [Forecast(self._names[model], self._foretold[at].action,
                          MappingProxyType(self._foretold[at].chances[self._names[model]]), self._foretold[at].outcomes[outcome], score)

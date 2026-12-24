@@ -13,11 +13,10 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import repeat
 from math import isfinite
-from types import MappingProxyType
 from typing import Any, Final
 
 from nca.exploring.worth import PARTS, Offer, Weighing, kernel
-from nca.held import Held
+from nca.held import Held, Reported
 
 Signal = Callable[[Hashable], float]
 """How strongly an action's estimate is in doubt, between nought and one, given the action's name."""
@@ -52,12 +51,12 @@ class Counts:
     @property
     def times(self) -> Mapping[Hashable, int]:
         """How often each action was taken."""
-        return MappingProxyType(dict(zip(self._numbers, self._kernel.look_rows(self._looks)[::2])))
+        return Reported(zip(self._numbers, self._kernel.look_rows(self._looks)[::2]))
 
     @property
     def last(self) -> Mapping[Hashable, int]:
         """The taking at which each action was last the one."""
-        return MappingProxyType(dict(zip(self._numbers, self._kernel.look_rows(self._looks)[1::2])))
+        return Reported(zip(self._numbers, self._kernel.look_rows(self._looks)[1::2]))
 
     def note(self, name: Hashable) -> None:
         """Count one taking of an action."""
@@ -108,7 +107,7 @@ class Exploring(Held, settled=("cap", "floor", "pace", "rate"), decided=("commit
     @property
     def trust(self) -> Mapping[str, float]:
         """How far each signal is trusted."""
-        return MappingProxyType(dict(zip(self.signals, self._kernel.allowance_state(self._kept)[2:], strict=True)))
+        return Reported(zip(self.signals, self._kernel.allowance_state(self._kept)[2:], strict=True))
 
     def choose(self, offers: Iterable[Offer]) -> Taken | None:
         """The permitted offer of greatest worth and bonus, the one of greater worth of those that tie, where the

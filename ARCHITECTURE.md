@@ -4222,8 +4222,9 @@ keeps that from being ignored in silence: the class header names the `settled`
 fields and the `decided` methods, and a later value for the one or another
 method for the other, on an object or in a subclass, is refused. Where only one
 use of an object goes past its methods, that use calls `held.check_methods`.
-What a kernel reports, such as counts and beliefs, is given as a mapping or a
-frozen record, to read. Where a caller is meant to decide something, the kernel
+What a kernel reports, such as counts and beliefs, is given to read, as a frozen
+record or a `held.Reported`, a dictionary whose copies can be changed and saved.
+Lists are copies. Where a caller is meant to decide something, the kernel
 asks a function given for it through an effect handler.
 
 ## Native kernels

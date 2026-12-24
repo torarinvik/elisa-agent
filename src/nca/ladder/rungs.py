@@ -228,6 +228,10 @@ class Rung(Held, decided=("temperature",)):
         _ask(_READ_ALONG[log.dtype], self._kept, _flat(log, log.dtype), log.shape[-1], *_packed(key), output.reshape(-1))
         return torch.from_numpy(output)
 
+    def _reads_plainly(self) -> bool:
+        """Whether the kernel may read along with the risk, since nobody replaced ``reading``."""
+        return type(self).reading is Rung.reading and "reading" not in vars(self)
+
     def reading(self, log: torch.Tensor | RankedObservation) -> torch.Tensor:
         """Numerical probabilities; ranked ordering remains on the observation."""
         return self._entries(log, None, logarithmic=False)
@@ -255,7 +259,7 @@ class Rung(Held, decided=("temperature",)):
         key = decision_key(classes)
         if isinstance(log, RankedObservation):
             log, choosers = log.logits, np.asarray(log.weights, dtype=np.float64)
-        elif reading is None and log.ndim == 1 and log.dtype in _READ_ALONG:
+        elif reading is None and log.ndim == 1 and log.dtype in _READ_ALONG and self._reads_plainly():
             return float(self._own_risks(log.detach()[None], key)[0])
         else:
             weights = self.reading(log) if reading is None else reading
@@ -292,7 +296,7 @@ class Rung(Held, decided=("temperature",)):
         _ladder._check_real(log, "log weights")
         key = decision_key(classes)
         if supplied is None:
-            if log.dtype in _READ_ALONG and not (log.requires_grad and torch.is_grad_enabled()):
+            if log.dtype in _READ_ALONG and not (log.requires_grad and torch.is_grad_enabled()) and self._reads_plainly():
                 return self._own_risks(log, key)
             supplied = self.reading(log.detach())
         _ladder._check_real(supplied, "reused reading or ordering")
