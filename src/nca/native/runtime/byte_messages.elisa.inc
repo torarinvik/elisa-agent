@@ -50,6 +50,7 @@ extend Native:
 
         def reply_kept(store: mutable ByteMessages&, reply: Reply) -> Asked can[Memory.Allocate, Abort.Panic]:
             return Asked.Abstained if reply.length == 0
+            return Asked.Untried(shortage) if Shortage.from_value(reply.length) is shortage
             message: ValueNumber = get port_answer(reply, &store.values) else return Asked.Failed
             sure_of(store, message, reply.confidence)
             Asked.Answered(message)
@@ -96,6 +97,7 @@ extend Native:
                     message
                 OwnAnswer.Abstained: raise HostedError.Abstained(responsible)
                 OwnAnswer.Failed: raise HostedError.Failed(responsible)
+                OwnAnswer.Untried(shortage): raise HostedError.Untried(responsible, shortage)
 
         def kept_copy(values: mutable ByteValues&, start: i64, stop: i64) -> void can[Memory.Allocate, Abort.Panic]:
             first: i64 = room_for(values, stop - start)

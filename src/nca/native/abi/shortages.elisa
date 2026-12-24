@@ -1,0 +1,12 @@
+"""
+How an expert says that it could not be tried: it lacks something that it needs to work out any answer. That says nothing about the
+expert, so whoever judges by its answers stops, and nobody counts or keeps it, as he would an answer or a failure.
+"""
+
+# What an expert lacks. The value stands where the length of an answer would, or the state of an invocation that asks others. A library
+# built before these were given values has none of them; whoever does not know them takes them for a failure, as any value below nought.
+const enum Shortage of i64:
+    # A library that could not be opened, or that lacks an entry.
+    Library = -9223372036854775807
+    # A file or a folder that is missing or can't be read.
+    File = -9223372036854775806

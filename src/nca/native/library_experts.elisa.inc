@@ -2,6 +2,7 @@
 # Handles stay in the table of open libraries between calls and never cross the host boundary. Whoever includes this file
 # also includes a module `ResidentLibraries`: `experts.elisa.inc` does, with a table of its own.
 include "./public/experts.elisa"
+include "./abi/shortages.elisa"
 include "./libraries/descriptions.elisa.inc"
 include "./libraries/manifests.elisa.inc"
 include "./libraries/registry.elisa.inc"
@@ -47,6 +48,10 @@ module Native:
             InvalidResponse
             InvalidObservation
             ResourceLimit
+
+        # Why there is no answer in a step's reply of this length, which is below nought or came without a confidence.
+        def refusal(length: i64) -> Failure:
+            Failure.Unavailable if Shortage.from_value(length) != null else Failure.InvalidResponse
 
         # Symbols remain valid until ResidentLibraries::settled ends the call.
         struct Loaded:
@@ -147,7 +152,7 @@ module Native:
             requires offset <= output.len and capacity <= output.len - offset
             confidence: mutable f64 = 0.0
             written: i64 = entry.call_as[fn(u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](&message[0], message.len, previous, prior_length, &output[offset], capacity, &confidence) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-            Reply{length: written if written >= 0 and written.usize() <= capacity else -1, confidence: confidence}
+            Reply{length: written if written <= capacity.i64() else -1, confidence: confidence}
 
         @inline(always)
         def invoke(expert: ExpertStep, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply can[Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -172,7 +177,7 @@ module Native:
                         # A fitted step takes its parameters first; empty ones point at the message.
                         parameter_bytes: u8& = &fitted[0] if fitted.len > 0 else &message[0]
                         entry.call_as[fn(u8&, usize, u8&, usize, u8&, usize, mutable u8&, usize, mutable f64&) -> i64](parameter_bytes, fitted.len, &message[0], message.len, previous, size, &storage[offset], capacity, &chance) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
-                    Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance}
+                    Reply{length: length if length <= capacity.i64() else -1, confidence: chance}
 
         struct Traversal:
             cost: i64
@@ -217,7 +222,7 @@ module Native:
                         else:
                             invoke(expert, message[0:0], message, alternate, 0, alternate.len, 0, 0)
                     if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0):
-                        failure <- Failure.InvalidResponse
+                        failure <- refusal(reply.length)
                         break
                     cost += experts[index].cost
                     calls += 1

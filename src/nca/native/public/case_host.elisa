@@ -30,7 +30,8 @@ effect CaseFollowing:
     # Writes the answers that the program has for the inputs with these keys, and leaves the others as they are, which is null.
     # The rows with a key get its answer.
     def kept(expert: ExpertNumber, keys: view[i64], answers: mutable view[ValueNumber?]) -> void can[Memory.Allocate, Abort.Panic]
-    # Hears what an expert answered to the inputs with keys for which there was no answer.
+    # Hears what an expert answered to the inputs with keys for which there was no answer. Where it gave none, that is null and
+    # nothing to keep: it abstained, failed or lacked something, and a run of the case by itself tells which.
     def keep(expert: ExpertNumber, keys: view[i64], answers: view[ValueNumber?]) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]
     # Hears of each row which case it belongs to, how much of the answer matters, and what it was. Rows without one are left out.
     def answered(expert: ExpertNumber, cases: CaseTable, owners: view[i64], matters: view[AnswerDemand], answers: view[ValueNumber]) -> void can[Memory.Allocate, Abort.Panic]

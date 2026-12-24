@@ -3,6 +3,7 @@ Experts that are part of the program and work on bytes, beside those in librarie
 `Kernels::run_with` or `Kernels::answer_with`.
 """
 include "./granted.elisa"
+include "../abi/shortages.elisa"
 
 # What came of asking an expert of the program's own.
 enum OwnAnswer:
@@ -11,6 +12,8 @@ enum OwnAnswer:
     # The expert has no answer.
     Abstained
     Failed
+    # It lacks a file or a library, which says nothing about it: the run stops, and nobody counts it as an answer.
+    Untried(shortage: Shortage)
 
 effect OwnExperts:
     # Runs an expert on its inputs, whose bytes stay as they are until it has answered. `authority` is what it may do meanwhile: one

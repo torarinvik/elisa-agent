@@ -5,6 +5,9 @@ the expert (`expert_requests.elisa`) and whoever answers it share.
 
 # How an invocation stands when its library returns.
 const enum TurnState of i64:
+    # The expert lacks what it needs to work out an answer: the values of `Shortage`.
+    LacksLibrary = -9223372036854775807
+    LacksFile = -9223372036854775806
     # The ticket names no suspended computation, or the expert failed.
     Failed = -1
     # The invocation ended without an answer.

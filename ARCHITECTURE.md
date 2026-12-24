@@ -311,6 +311,20 @@ borrows all storage for one call, writes up to the supplied capacity and
 sets confidence in [0, 1]. Return the byte count, zero for abstention or a
 negative value for failure. The previous output is empty on the first call.
 
+A step that lacks a file or a library to work out any answer returns a
+[`Shortage`](src/nca/native/abi/shortages.elisa) instead of a failure, for
+every version of the entry; an expert that asks others says it with
+`Requested::untried`, and one of the program's own with `OwnAnswer.Untried`.
+[`step_errors.elisa`](src/nca/native/abi/step_errors.elisa) gives it for the
+errors of the standard library, with one arm for each family of errors. The
+run stops with `KernelError.Untried` or `EpisodeError.Unavailable`, also where
+the expert fills a slot or answers a question. No result cache keeps it, and
+nothing that judges plans counts it (`PlanFailures::is_own`); a program that
+counts right and wrong itself, as for `RiskAudits` or `Promotions`, leaves
+such a case out. A library built before this never returns one, and a host
+that does not know it takes it for a failure. Memory that runs out ends the
+process, so there is no answer for it.
+
 ```elisa
 export fn nca_step_v1(input: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 = apply
 ```

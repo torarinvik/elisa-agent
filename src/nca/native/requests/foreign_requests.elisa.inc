@@ -1,6 +1,7 @@
 include "std:arena.elisa"
 include "std:effects.elisa"
 include "../abi/request_turns.elisa"
+include "../abi/shortages.elisa"
 include "../libraries/handles.elisa.inc"
 
 """
@@ -147,6 +148,8 @@ module ForeignRequests:
                     TurnState.Answered
                 elif code == TurnState.Abstained.i64() and delivery.ports == 0:
                     TurnState.Abstained
+                elif Shortage.from_value(code) is shortage and delivery.ports == 0:
+                    TurnState.LacksLibrary if shortage == Shortage.Library else TurnState.LacksFile
                 else:
                     TurnState.Failed
             Heard{state: state, request: turn.request, confidence: turn.confidence,
