@@ -72,24 +72,24 @@ def folded(sum: i64, bytes: view[u8]) -> i64:
     ((total * 31 + byte.i64()) % 65521 for byte in bytes with total: i64 = sum)
 
 # What the sum is after calling a slot, or -1 where the expert gives up.
-def called(slots: SlotCalls&, slot: i64, sum: i64, storage: view[u8], starts: view[i64], stops: view[i64]) -> i64 can[Abort.Panic, Memory.Allocate]:
+def called(slots: SlotCalls&, slot: i64, sum: i64, storage: view[u8], starts: view[i64], stops: view[i64]) -> i64 can[Abort.Panic, Memory.Allocate, Global{{Read,Write}}]:
     output: mutable darray[u8] = [0 for _ in 0..<4096]
-    catch Slots::call(slots, slot, storage, starts, stops, output[:]):
+    catch (Slots::call(slots, slot, storage, starts, stops, output[:]) can Global{{Read,Write}}):
         answer: folded(sum, output[0:answer.length])
         SlotError.Abstained: (sum * 31 + 7) % 65521 if {forgives} else -1
         SlotError.Stopped: -1
 
-def slots_called(slots: SlotCalls&, start: i64, storage: view[u8], starts: view[i64], stops: view[i64]) -> i64 can[Abort.Panic, Memory.Allocate]:
+def slots_called(slots: SlotCalls&, start: i64, storage: view[u8], starts: view[i64], stops: view[i64]) -> i64 can[Abort.Panic, Memory.Allocate, Global{{Read,Write}}]:
     given: usize[{slots}] = [{given}]
     for slot, count in given.enumerate() |sum: i64 = start| -> sum:
         for _ in 0..<(1 + (sum % 2).usize()) |sum|:
-            sum <- called(slots, slot.i64(), sum, storage, starts[0:count], stops[0:count])
+            sum <- called(slots, slot.i64(), sum, storage, starts[0:count], stops[0:count]) can Global{{Read,Write}}
             return -1 if sum < 0
 
-def answered(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&, slots: SlotCalls&) -> i64 can[Abort.Panic, Memory.Allocate]:
+def answered(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&, slots: SlotCalls&) -> i64 can[Abort.Panic, Memory.Allocate, Global{{Read,Write}}]:
     confidence[0] <- 1.0
     start: i64 = (folded(sum, storage[start:stops[port]]) for port, start in starts.enumerate() with sum: i64 = {number})
-    sum: i64 = slots_called(slots, start, storage, starts, stops)
+    sum: i64 = slots_called(slots, start, storage, starts, stops) can Global{{Read,Write}}
     return 0 if sum < 0
     {shape}(sum, output)
 

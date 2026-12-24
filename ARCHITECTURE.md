@@ -591,7 +591,8 @@ functions `refine` and `solve` pass their rungs and callbacks to it.
 An expert whose contract has slots (§20.2) implements ABI version 3:
 version 2 with a `SlotCalls` table, declared with `Slots::call` in
 [`native/abi/expert_abi.elisa`](src/nca/native/abi/expert_abi.elisa),
-which every kernel and expert build finds through `-I`.
+which every kernel and expert build finds through `-I`. The call has the effect `Global`, since what fills the slot runs in
+the program that asked and may use the libraries which that holds open.
 [`nca.runtime.slots.SlotRoute`](src/nca/runtime/slots.py) compiles a
 ground plan, maps excepted, once into bodies as §20.27 lays them out, and
 `run_slotted_graph` ([`native/graphs/slots.elisa.inc`](src/nca/native/graphs/slots.elisa.inc))

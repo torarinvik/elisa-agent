@@ -222,7 +222,7 @@ extend Native:
                 run_body(state, index, storage, starts, stops, storage[0:0], output) can Global{Read,Write} if state.failure == Failure.None else Answer{length: -1, confidence: 0.0, choice: -1}
             Answer{length: -1, confidence: 0.0, choice: -1} if state.failure != Failure.None or state.exhausted else answer
 
-        def slot_call(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate]:
+        def slot_call(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate, Global{Read,Write}]:
             confidence <- 0.0
             if context is place:
                 # The library has the context that it was called with, whose state lives until the library has answered.

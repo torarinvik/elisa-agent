@@ -51,7 +51,7 @@ extend Native:
                 unserved <- expert
                 OwnAnswer.Failed
 
-        def slot_called(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate]:
+        def slot_called(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate, Global{Read,Write}]:
             confidence <- 0.0
             if context is place:
                 # The library has the context of `slots_reply` alone, whose work lives until the library has answered. What the

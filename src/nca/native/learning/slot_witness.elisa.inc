@@ -70,14 +70,14 @@ extend Native:
         def frame_call(context: mutable void&?, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate]:
             confidence <- 0.0
             if context is place:
-                answer: darray[u8]? =
-                    frame: mutable SlotFrame& = place.cast[mutable SlotFrame&] can Unsafe.PointerCast
-                    slot_answer(frame, slot, storage, starts, stops) can[Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]
-                if answer is value:
-                    return -1 if value.count > output.len
-                    output[0:value.len] <- value
-                    confidence <- 1.0
-                    return value.count.i64()
+                # The library has the context of `slot_stepped`, whose frame lives until the library has answered.
+                trusted Unsafe.PointerCast, Unsafe.PointerArithmetic:
+                    answer: darray[u8]? = slot_answer(place.cast[mutable SlotFrame&], slot, storage, starts, stops)
+                    if answer is value:
+                        return -1 if value.count > output.len
+                        output[0:value.len] <- value
+                        confidence <- 1.0
+                        return value.count.i64()
             -1
 
         def slot_answer(frame: SlotFrame&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64]) -> darray[u8]? can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
