@@ -37,8 +37,8 @@ def compile_object(source: str, directory: Path) -> Path:
 
 PLANNERS = ("branching", "horizon", "adaptive", "rolling_prefix", "goal_model", "causal", "combined_experts",
             "composed_plans", "contingent_models", "delayed_feedback", "dispatching", "eviction", "forecasting",
-            "kernel_askings", "learned_experts", "learner_portfolio", "page_lessons", "planning", "policy_versions",
-            "repairs", "residency", "routes", "step_choosers", "wondering")
+            "kernel_askings", "learned_experts", "learner_portfolio", "page_budgets", "page_lessons", "planning",
+            "policy_versions", "repairs", "residency", "routes", "step_choosers", "wondering")
 
 
 @pytest.mark.parametrize("source", PLANNERS)

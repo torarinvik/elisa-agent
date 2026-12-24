@@ -835,7 +835,8 @@ are internal: they move and change without notice, and no package includes them.
   [`public/live`](src/nca/native/public/live) has an agent stepped by its host (`live_loop.elisa`, with
   `loop_types.elisa`).
   [`public/memory`](src/nca/native/public/memory) has how the pages of a memory were used (`uses.elisa`) and what a
-  rule for keeping them should have foretold (`lessons.elisa`). `eviction.elisa` chooses which records leave a full
+  rule for keeping them should have foretold (`lessons.elisa`), and what a log of them would have cost with other
+  amounts of memory (`budgets.elisa`). `eviction.elisa` chooses which records leave a full
   memory and tells the evidence of each; the program answers for its store and its gates.
   `records.elisa` has the records of a store: values with their origin, written, looked up, replayed and removed.
   `block_libraries.elisa` has blocks in a folder that are added and never changed, with who reads them, and parts that do

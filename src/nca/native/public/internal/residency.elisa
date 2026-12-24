@@ -1,0 +1,6 @@
+"""
+Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
+
+What a log of pages would have cost in memory of other sizes.
+"""
+include "../../residency.elisa.inc"
