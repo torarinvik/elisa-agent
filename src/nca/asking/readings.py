@@ -11,6 +11,7 @@ import numpy as np
 
 from nca import native
 from nca.asking.record import refusing
+from nca.held import Held
 
 
 class Reading:
@@ -26,7 +27,7 @@ class Reading:
         return output
 
 
-class Sureness:
+class Sureness(Held, settled=("errors", "shrink"), decided=("drift", "power")):
     """How sure to be, learned from one's own askings with no word on what was right (§76.16).
 
     It keeps, for each asking served, the stated chance of the answer held before and the stated chance of
@@ -75,7 +76,7 @@ class Sureness:
         return Reading(self._kernel.reading_power(self.book))
 
 
-class Trust:
+class Trust(Held, settled=("believed", "coin", "every", "pull", "start"), decided=("fit",)):
     """How far each source's word is believed, learned from one source taken as naming what was right (§76.17).
 
     The chance of an answer is the pool of what the sources said of it, each at its weight: proportional to

@@ -94,7 +94,7 @@ class _Shadows:
             shadow.missed = 0
 
 
-class WorkingMemoryReference(WorkingMemory):
+class WorkingMemoryReference(WorkingMemory, decided=("flush",)):
     """The memory with all its state in Python."""
 
     step: int = 0

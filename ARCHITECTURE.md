@@ -4214,6 +4214,18 @@ machinery. The zero-error default and optional fixed-size binomial test have
 different label costs. Scores, screens and retained counterexamples inform
 training; none makes training data fresh certification evidence.
 
+### Settings and methods that a kernel does not hear of
+
+A Python class whose work a native kernel does hands over its settings when it
+is made, and the kernel does not ask it for its public methods again. `held.Held`
+keeps that from being ignored in silence: the class header names the `settled`
+fields and the `decided` methods, and a later value for the one or another
+method for the other, on an object or in a subclass, is refused. Where only one
+use of an object goes past its methods, that use calls `held.check_methods`.
+What a kernel reports, such as counts and beliefs, is given as a mapping or a
+frozen record, to read. Where a caller is meant to decide something, the kernel
+asks a function given for it through an effect handler.
+
 ## Native kernels
 
 `src/nca/native/` contains optional Elisa CPython extensions. Build with

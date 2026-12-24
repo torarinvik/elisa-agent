@@ -24,9 +24,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from operator import index
 from threading import RLock
+from types import MappingProxyType
 from typing import TypeVar, cast, overload
 
 from nca import native
+from nca.held import Held, check_methods
 from nca.memory.backend import MemoryBackend
 from nca.memory.channels import Store
 from nca.memory.indexed import CachedPageReadResult, IndexedStore
@@ -57,7 +59,7 @@ class Codec:
     decode: Callable[[bytes], object]
 
 
-@dataclass
+@dataclass(frozen=True)
 class Paging:
     """What the paged channels hold in RAM, and what reading from the store has cost."""
 
@@ -69,7 +71,7 @@ class Paging:
     disk_seconds: float = 0.0
 
 
-class Scratchpad:
+class Scratchpad(Held, settled=("capacity",), decided=("drop",)):
     """Named notes over the working memory's count of steps (§76.6).
 
     A note is whatever its writer leaves, held as it is and never read here. Written under a name already
@@ -167,7 +169,7 @@ class AccessLog(Sequence[Access]):
                 for step, channel, address, reader, resident, wrote in zip(*[iter(columns)] * 6, strict=True)]
 
 
-class WorkingMemory:
+class WorkingMemory(Held, settled=("accesses", "capacities", "store"), decided=("flush",)):
     """Named channels and a scratchpad over one step clock, each with a host-selected limit.
 
     A channel with capacity ``None`` keeps all its writes. A channel address is its name and write step. A
@@ -205,11 +207,13 @@ class WorkingMemory:
             shared = isinstance(store, Store)
             pages = store.store if isinstance(store, Store) else cast(IndexedStore, store)
             if isinstance(store, Store):
+                check_methods(store, Store, "clock", "newest", "pin", "pinned", "read", "read_some", "write")
                 store._check_open()
                 store._memories.add(self)
             self._handle = self._refusing(_NATIVE.open_stored, pages._path, not shared, pages._budget, *budget)
         self._budget: tuple[int, int, float] = budget[:3]
-        self.capacities: dict[str, int | None] = {}
+        self._capacities: dict[str, int | None] = {}
+        self.capacities: Mapping[str, int | None] = MappingProxyType(self._capacities)
         self._places: dict[str, int] = {}
         self._codecs: dict[str, Codec] = {}
         self._items: dict[int, Entry] = {}
@@ -257,7 +261,7 @@ class WorkingMemory:
 
     def _add(self, channel: str, capacity: int | None, codec: Codec | None) -> None:
         self._places[channel] = self._call(_NATIVE.add_channel, channel.encode(), capacity or 0, codec is not None)
-        self.capacities[channel] = capacity
+        self._capacities[channel] = capacity
         if codec is not None:
             self._codecs[channel] = codec
 

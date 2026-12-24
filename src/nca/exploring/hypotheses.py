@@ -15,6 +15,7 @@ from types import MappingProxyType
 
 from nca import native
 from nca.exploring.worth import UNSOUND, Weighing
+from nca.held import Held
 from nca.memory.channels import Store
 from nca.value_codec import KINDS, REFUSED
 
@@ -42,7 +43,7 @@ def _keep(store: Store, channel: str, address: int, entry: bytes) -> None:
     store.write([(channel, address, entry, None)], store.clock())
 
 
-class Hypotheses:
+class Hypotheses(Held, decided=("open", "propose", "refuting", "show", "wonder")):
     """What was shown and what was proposed, in the channel ``channel`` of ``store``.
 
     Tests and outcomes that Python calls equal, such as ``1``, ``1.0`` and ``True``, are one here, since rules are

@@ -157,7 +157,7 @@ class SplitReference(Split):
         self.behind = max(self.behind, k + 1)
 
 
-class CertifiedSplitReference(CertifiedSplit):
+class CertifiedSplitReference(CertifiedSplit, decided=("normalizer", "result")):
     """``CertifiedSplit`` with its band and its tail at hand."""
 
     changes = 0

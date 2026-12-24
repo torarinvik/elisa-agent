@@ -1,0 +1,48 @@
+"""Objects whose settings and work are held in a native kernel."""
+
+from __future__ import annotations
+
+from inspect import getattr_static
+from typing import Any, ClassVar
+
+__all__ = ["Held", "check_methods"]
+
+
+def check_methods(given: object, kind: type, *names: str) -> None:
+    """Refuse an object that has methods of its own in place of those of its ``kind``, for a caller whose kernel does
+    their work without asking the object."""
+    replaced = [name for name in names if getattr_static(given, name, None) is not getattr_static(kind, name)]
+    if replaced:
+        raise TypeError(f"{type(given).__name__} replaces {', '.join(replaced)} of {kind.__name__}, which the kernel does not ask for")
+
+
+class Held:
+    """An object that a native kernel works for: it takes the settings when the object is made and does the work itself.
+
+    A class names two kinds of attributes in its header. Its ``settled`` fields were taken at the start, so that a new
+    value would not reach the kernel. Its ``decided`` methods have their work done in the kernel, which does not ask an
+    object for them, so that another method of that name would be asked by some callers and not by others. Both are
+    therefore refused: a second value for a settled field and a method set on an object with ``AttributeError``, and a
+    subclass that replaces a decided method with ``TypeError``. A subclass that does the work anew itself says so by
+    naming the method in its own header. What is restored from a saved state is not refused.
+    """
+
+    __slots__ = ()
+    _settled: ClassVar[frozenset[str]] = frozenset()
+    _decided: ClassVar[dict[str, Any]] = {}
+
+    def __init_subclass__(cls, *, settled: tuple[str, ...] = (), decided: tuple[str, ...] = (), **further: Any) -> None:
+        super().__init_subclass__(**further)
+        replaced = [name for name, method in cls._decided.items()
+                    if name not in decided and getattr_static(cls, name, None) is not method]
+        if replaced:
+            raise TypeError(f"{cls.__name__} replaces {', '.join(replaced)}, which the kernel works out without asking the object")
+        cls._settled = cls._settled.union(settled)
+        cls._decided = cls._decided | {name: getattr_static(cls, name, None) for name in decided}
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name in self._decided:
+            raise AttributeError(f"{name} of {type(self).__name__} is worked out in the kernel, which does not ask the object for it")
+        if name in self._settled and name in vars(self):
+            raise AttributeError(f"{name} of {type(self).__name__} is settled when the object is made: make a new one to change it")
+        super().__setattr__(name, value)

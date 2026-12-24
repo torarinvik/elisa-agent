@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Final
 
+from nca.held import Held
 from nca.native import required
 
 
@@ -62,7 +63,7 @@ class Evidence:
 
 
 @dataclass(frozen=True)
-class Levels:
+class Levels(Held, decided=("allowance",)):
     """Where shares are told apart: failures up to ``low`` are few and from ``nearly`` on nearly all, ``half``
     divides familiar from unfamiliar, and ``delta`` bounds the false alarm probability for a single fixed comparison (§86.3)."""
 
@@ -89,7 +90,7 @@ def reason(evidence: Evidence, levels: Levels = Levels()) -> Reason:
     return _REASONS[required("retaining").reason(shown, asdict(levels))]
 
 
-class Cases:
+class Cases(Held, settled=("latest", "levels"), decided=("evidence",)):
     """A record of each key's cases: the ``latest`` of them one by one, and counts of those before.
 
     A case passes from the latest to the earlier only while the latest do not fail more than chance allows, so
@@ -119,7 +120,7 @@ class Cases:
         self._kernel.settle_cases(self._kept, self._numbers.get(key, -1))
 
 
-class Due:
+class Due(Held, settled=("windows",), decided=("settle",)):
     """Says when a new expert is due for a key (§86.4): when a reason that calls for one has held for ``windows``
     windows running."""
 
