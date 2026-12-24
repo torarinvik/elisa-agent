@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Union
 
-from nca.abi import App, Calls, Contract, Manifest, Module, Slot, format_type, parse_type
+from nca.abi import Calls, Contract, Manifest, Module, Slot, applied_type
 from nca.native import library_path, required
 from nca.objects import loaders
 
@@ -280,7 +280,7 @@ class Constructor:
         """The type this constructor builds from ``arguments``."""
         if len(arguments) != self.arity:
             raise ValueError(f"{self.name} takes {self.arity} arguments, not {len(arguments)}")
-        return format_type(App(self.ref, tuple(parse_type(a) for a in arguments)))
+        return applied_type(self.ref, *arguments)
 
 
 Object = Union[Primitive, Composite, Attestation, Constructor]

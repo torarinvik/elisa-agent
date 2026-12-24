@@ -6,7 +6,7 @@ import json
 import math
 from dataclasses import dataclass, fields
 
-from nca.abi import TypeId, canonical_type
+from nca.abi import TypeId, require_types
 from nca.native import required
 from nca.objects import Ref
 
@@ -36,8 +36,7 @@ class MemoryRecord(_RecordState):
     supersedes: Ref | None = None
 
     def __post_init__(self) -> None:
-        if canonical_type(self.type_id) != self.type_id:
-            raise ValueError("memory type identifier must be canonical")
+        require_types((self.type_id,))
         if type(self.payload) is not bytes:
             raise TypeError("memory payload must be immutable bytes")
         if not isinstance(self.producer, str) or not self.producer:

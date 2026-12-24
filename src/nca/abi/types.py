@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
+
+from nca.native import required
 
 TypeId = str
 """A semantic type in its canonical text form (THEORY §1.1): a constructor
@@ -16,7 +18,19 @@ are the ``sha256:`` reference of a constructor object (§29.1). Variables
 
 Two values are compatible only if their type ids are equal; byte shape alone
 never implies compatibility. Conversions between types are modules.
+
+A type is ``name``, ``?variable`` or ``name[type,...]``, without spaces and with
+at most 256 brackets open at once.
 """
+
+
+def _asked(question: str, *arguments: Any) -> Any:
+    """What the native kernel of types answers; ``ValueError`` for a text that is no type."""
+    kernel = required("contracts")
+    try:
+        return getattr(kernel, question)(*arguments)
+    except kernel.TypeTextError as error:
+        raise ValueError(f"malformed type among {arguments!r}") from error
 
 
 class ScopedName(NamedTuple):
@@ -46,46 +60,25 @@ class App:
 Term = Var | App
 """A type term (THEORY §1.1)."""
 
-_TOKEN = re.compile(r"\s*(\??[A-Za-z0-9_][A-Za-z0-9_./:-]*|[\[\],])")
+_TOKEN = re.compile(r"[^\[\],]+|[\[\],]")
 
 
 @functools.lru_cache(maxsize=65536)
 def parse_type(type_id: TypeId) -> Term:
     """The term ``type_id`` denotes; ``ValueError`` if it is not well formed."""
-    tokens: list[str] = []
-    position = 0
-    text = type_id.rstrip()
-    while position < len(text):
-        match = _TOKEN.match(text, position)
-        if match is None:
-            raise ValueError(f"malformed type {type_id!r} at {position}")
-        tokens.append(match.group(1))
-        position = match.end()
+    tokens = _TOKEN.findall(canonical_type(type_id))
 
     def term(i: int) -> tuple[Term, int]:
-        if i >= len(tokens) or tokens[i] in "[],":
-            raise ValueError(f"malformed type {type_id!r}: expected a name")
-        name = tokens[i]
+        name, args = tokens[i], []
         if name.startswith("?"):
             return Var(name[1:]), i + 1
-        if i + 1 >= len(tokens) or tokens[i + 1] != "[":
-            return App(name), i + 1
-        args = []
-        i += 2
-        while True:
-            arg, i = term(i)
+        i += 1
+        while i < len(tokens) and tokens[i] == ("," if args else "["):
+            arg, i = term(i + 1)
             args.append(arg)
-            if i < len(tokens) and tokens[i] == ",":
-                i += 1
-            elif i < len(tokens) and tokens[i] == "]":
-                return App(name, tuple(args)), i + 1
-            else:
-                raise ValueError(f"malformed type {type_id!r}: expected ',' or ']'")
+        return App(name, tuple(args)), i + bool(args)
 
-    result, end = term(0)
-    if end != len(tokens):
-        raise ValueError(f"malformed type {type_id!r}: trailing input")
-    return result
+    return term(0)[0]
 
 
 def format_type(term: Term) -> TypeId:
@@ -100,15 +93,17 @@ def format_type(term: Term) -> TypeId:
 
 
 def canonical_type(type_id: TypeId) -> TypeId:
-    """``type_id`` in canonical form, without whitespace."""
-    # Validate before removing whitespace so adjacent names cannot fuse.
-    # The grammar preserves every non-whitespace character of a valid term.
-    term = parse_type(type_id)
-    if isinstance(term, App) and not term.args:
-        return term.name
-    if type(type_id) is not str:
-        return format_type(term)
-    return "".join(type_id.split())
+    """``type_id`` itself; ``ValueError`` if it is not a type in its one form."""
+    require_types((type_id,))
+    return type_id
+
+
+def require_types(type_ids: Iterable[TypeId]) -> None:
+    """``ValueError`` for the first of ``type_ids`` that is not a type in its canonical form."""
+    texts = list(type_ids)
+    malformed = required("contracts").first_malformed(texts)
+    if malformed >= 0:
+        raise ValueError(f"{texts[malformed]!r} is not a type in canonical form")
 
 
 def type_variables(term: Term) -> frozenset[VarName]:
@@ -175,22 +170,21 @@ Binding = tuple[tuple[str, TypeId], ...]
 """A substitution, as its variables (sorted) and the types bound to them."""
 
 
-@functools.lru_cache(maxsize=65536)
-def variables_of(type_id: TypeId) -> frozenset[VarName]:
-    """The variables occurring in the type ``type_id``; empty when it is ground."""
-    return type_variables(parse_type(type_id))
+def variables_of(*type_ids: TypeId) -> frozenset[str]:
+    """The variables occurring in the types; empty when they are ground."""
+    return frozenset(name.decode() for name in _asked("variables", type_ids))
 
 
-@functools.lru_cache(maxsize=65536)
+def applied_type(constructor: str, *arguments: TypeId) -> TypeId:
+    """The type that ``constructor`` builds from ``arguments``."""
+    return _asked("applied", constructor, arguments).decode()
+
+
 def seq_type(element: TypeId) -> TypeId:
     """The type of finite sequences of ``element``."""
-    return format_type(App("seq", (parse_type(element),)))
+    return applied_type("seq", element)
 
 
-@functools.lru_cache(maxsize=65536)
 def elem_type(type_id: TypeId) -> TypeId | None:
     """The element type if ``type_id`` is a sequence type, else ``None``."""
-    term = parse_type(type_id)
-    if isinstance(term, App) and term.name == "seq" and len(term.args) == 1:
-        return format_type(term.args[0])
-    return None
+    return _asked("element", type_id).decode() or None

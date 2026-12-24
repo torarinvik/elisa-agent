@@ -5,7 +5,7 @@ from typing import Any, Callable
 import numpy as np
 import pytest
 
-from nca.abi import (App, Contract, Manifest, Term, Var, canonical_type, elem_type, format_type,
+from nca.abi import (App, Contract, Manifest, Term, Var, applied_type, canonical_type, elem_type, format_type,
                      parse_type, resolve, seq_type, substitute, unify)
 from nca.planner import Apply, Given, Map
 from nca.router import Router, infer, sign_test
@@ -87,8 +87,7 @@ def test_type_terms_round_trip_and_substitution_commutes_with_seq() -> None:
         term = random_term(rng, 4)
         text = format_type(term)
         assert parse_type(text) == term
-        spaced = text.replace("[", " [\u2003").replace(",", "\t, ").replace("]", "\n]")
-        assert canonical_type(spaced) == text
+        assert canonical_type(text) == text
         assert elem_type(seq_type(text)) == text
         binding = {f"v{i}": random_term(rng, 2) for i in range(3)}
         assert (substitute(parse_type(seq_type(text)), binding)
@@ -96,8 +95,10 @@ def test_type_terms_round_trip_and_substitution_commutes_with_seq() -> None:
 
 
 def test_malformed_and_noncanonical_types_are_rejected() -> None:
-    assert canonical_type(" pair[ a.v1 , seq[b.v1] ] ") == "pair[a.v1,seq[b.v1]]"
-    for bad in ("", "seq[", "seq[]", "a]", "a b", "seq[a]]", "pair[a,]", "[a]", "a$"):
+    deepest = "seq[" * 256 + "a" + "]" * 256
+    assert canonical_type(deepest) == deepest
+    for bad in ("", "seq[", "seq[]", "a]", "a b", "seq[a]]", "pair[a,]", "[a]", "a$", " a", "a\n", "pair[a, b]",
+                "pair[a\u2003,b]", f"seq[{deepest}]", "seq[" * 100000 + "a" + "]" * 100000):
         with pytest.raises(ValueError):
             parse_type(bad)
         with pytest.raises(ValueError):
@@ -105,6 +106,19 @@ def test_malformed_and_noncanonical_types_are_rejected() -> None:
     with pytest.raises(ValueError, match="canonical"):
         Contract(("pair[a.v1, b.v1]",), C)
     assert Contract(("seq[?a]",), "length.v1").free == {"a"}
+
+
+def test_contracts_become_the_instances_that_a_goal_asks_for() -> None:
+    contract = Contract(("seq[?b]",), "pair[?a,?b]", ((("?b", "k"), "seq[?a]"),))
+    binding = contract.producing("pair[seq[x],y]")
+    assert binding == (("a", "seq[x]"), ("b", "y"))
+    assert contract.instance(binding) == Contract(("seq[y]",), "pair[seq[x],y]", ((("y", "k"), "seq[seq[x]]"),))
+    assert contract.instance((("a", "?b"),)) == Contract(("seq[?b]",), "pair[?b,?b]", ((("?b", "k"), "seq[?b]"),))
+    assert contract.producing("pair[x]") is None and Contract((), "pair[?a,?a]").producing("pair[x,y]") is None
+    assert Contract((), "k").producing("k") == ()
+    assert applied_type("pair", "x", "?a") == "pair[x,?a]" and elem_type("seq[x,y]") is None
+    with pytest.raises(ValueError, match="malformed"):
+        applied_type("pair", "x", "y z")
 
 
 def test_unify_returns_most_general_unifiers() -> None:

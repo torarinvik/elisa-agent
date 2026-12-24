@@ -1,0 +1,117 @@
+"""
+Types as contracts write them (THEORY §1.1): `name`, `?variable` or `name[term,...]`, without spaces and at most
+`TypeBytes::Deepest` brackets deep. Every text goes in and comes out in this one form, so two types are the same exactly
+when their texts are.
+
+    binding: darray[BoundVariable] = get (try TypeTexts::matched("pair[?a,?b]"[:], "pair[text,seq[image]]"[:])) else return
+    text: darray[u8] = try TypeTexts::instance("seq[?b]"[:], binding[:])
+"""
+include "std:collections.elisa"
+include "../internal/planning/types.elisa"
+
+error TypeTextError:
+    # Text that is no type, or one that nests deeper than any may.
+    Malformed
+    # A type has a variable where it may have none.
+    Open
+    # What the variables stand for makes a type that nests deeper than any may.
+    Deep
+
+# A variable by its name, without the question mark, and the type it stands for.
+struct BoundVariable:
+    name: darray[u8]
+    bound: darray[u8]
+
+module TypeTexts:
+    public:
+        # The place of the first text that is no type, or null.
+        def first_malformed(types: view[sview]) -> usize? can[Abort.Panic]:
+            for place, text in types.enumerate():
+                return place if not Manifests::canonical_type(text)
+            null
+
+        # The names of the variables that the types have, sorted, each once.
+        def variables(types: view[sview]) -> darray[darray[u8]] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+            table: mutable TypeTable = TypeTerms::empty()
+            names: darray[i64] =
+                text: darray[u8] = try joined(types, TypeBytes::Comma)
+                TypeTerms::variables_in(&table, text[:])
+            [TypeTerms::named(&table, name, []) for name in names]
+
+        # The type with each of the variables replaced by what it is bound to, and the others kept (THEORY §1.2).
+        def instance(text: view[u8], binding: view[BoundVariable]) -> darray[u8] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+            table: mutable TypeTable = TypeTerms::empty()
+            names: darray[i64] = names_in(&table, text, binding)
+            term: i64 = |table|
+                pattern: i64 = try whole(&table, text, names[:])
+                values: mutable darray[i64] = [-1 for _ in names]
+                for variable in binding |table, values|:
+                    place: i64 = try place_of(&table, names[:], variable.name[:])
+                    values[place] <- try whole(&table, variable.bound[:], names[:])
+                TypeTerms::substituted(&table, pattern, values[:])
+            raise TypeTextError.Deep if TypeTerms::too_deep(&table, term)
+            TypeTerms::spelling(&table, term, names[:])
+
+        # What the variables of `pattern`, in the order of their names, stand for where it becomes `goal`, which has none,
+        # or null where it cannot (THEORY §2.1).
+        def matched(pattern: view[u8], goal: view[u8]) -> darray[BoundVariable]? error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+            table: mutable TypeTable = TypeTerms::empty()
+            names: darray[i64] = TypeTerms::variables_in(&table, pattern)
+            values: mutable darray[i64] = [-1 for _ in names]
+            _ = |table, values|
+                wanted: i64 = try whole(&table, pattern, names[:])
+                found: i64 = try whole(&table, goal, names[0:0])
+                return null if not TypeTerms::matches(&table, wanted, found, values[:])
+            [BoundVariable{name: TypeTerms::named(&table, name, []), bound: TypeTerms::spelling(&table, values[place], names[0:0])} for place, name in names.enumerate()]
+
+        # The constructor's type with these arguments, or the constructor alone where there are none.
+        def applied(constructor: view[u8], arguments: view[sview]) -> darray[u8] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+            text: darray[u8] =
+                alone: darray[u8] = constructor.clone()
+                alone if arguments.len == 0 else alone.push(TypeBytes::Open).extend((try joined(arguments, TypeBytes::Comma))[:]).push(TypeBytes::Close)
+            raise TypeTextError.Malformed if not Manifests::canonical_type(text[:].sview())
+            text
+
+        # The element of a type of sequences, or null for any other type.
+        def element[@held](text: view[u8] @held) -> view[u8]? @held error[TypeTextError] can[Abort.Panic]:
+            raise TypeTextError.Malformed if not Manifests::canonical_type(text.sview())
+            inside: view[u8] @held =
+                before: sview = "seq["
+                return null if text.len < before.len + 2 or text[0:before.len].sview() != before
+                text[before.len:text.len - 1]
+            # `seq` may also be the name of a constructor with several arguments.
+            inside if Manifests::canonical_type(inside.sview()) else null
+
+    private:
+        # The texts, each of them a type, with `between` between them.
+        def joined(types: view[sview], between: u8) -> darray[u8] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+            raise TypeTextError.Malformed if first_malformed(types) != null
+            for text in types |all: darray[u8] = []| -> all:
+                all.push(between) if all.count > 0
+                all.extend(text[:])
+
+        # The names of the variables that the type or the binding has.
+        def names_in(table: mutable TypeTable&, text: view[u8], binding: view[BoundVariable]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            all: darray[u8] =
+                for variable in binding |all: darray[u8] = text.clone()| -> all:
+                    all.extend([TypeBytes::Comma, TypeBytes::Question])
+                    all.extend(variable.name[:])
+                    all.push(TypeBytes::Comma)
+                    all.extend(variable.bound[:])
+            TypeTerms::variables_in(table, all[:])
+
+        # The type that is the whole of a text.
+        def whole(table: mutable TypeTable&, text: view[u8], names: view[i64]) -> i64 error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+            read: TypeTerms::ReadTerm =
+                catch TypeTerms::read(table, text, 0, names):
+                    read: read
+                    error reason: raise (TypeTextError.Open if reason == PlannerError.Open else TypeTextError.Malformed)
+            raise TypeTextError.Malformed if read.next != text.len
+            read.term
+
+        # The place of a variable's name among `names`.
+        def place_of(table: mutable TypeTable&, names: view[i64], name: view[u8]) -> i64 error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+            for known, place in names.enumerate():
+                spelled: darray[u8] = TypeTerms::named(table, place, [])
+                return known.i64() if spelled[:].sview() == name.sview()
+            raise TypeTextError.Malformed

@@ -112,6 +112,7 @@ folders, beside the sources of Elisa Learn. The comment that opens each module s
 | Install experts and answer goals with them | `kernel.elisa` | `Kernels::opened`, `install_folder`, `install_own`, `answer` |
 | Leave part of a plan to whoever uses it | `kernel.elisa` | `Kernels::install_required`, `plan`, `install_plan` |
 | Ask one certain expert, or spell out a plan | `planning/composed_plans.elisa` | `ComposedPlans::of_expert`, `plan` |
+| Match a type to a contract's, or fill in its variables | `planning/type_texts.elisa` | `TypeTexts::matched`, `instance`, `variables` |
 | Say how often what is learned may be wrong | `certified_acquiring.elisa` | `CertifiedAcquirers::opened` |
 | Learn a program from examples | `learned/programs.elisa` | `LearnedPrograms::learned`, `install` |
 | Learn a model of one value | `learned/models.elisa` | `LearnedModels::learned`, `install`, and run plans with `OfModels` |
