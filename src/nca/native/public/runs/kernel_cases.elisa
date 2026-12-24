@@ -54,6 +54,9 @@ module KernelCases:
             def alike(expert: ExpertNumber, cases: CaseTable, keys: mutable view[i64]) -> bool:
                 false
 
+            def asking(expert: ExpertNumber, owners: view[i64]) -> void:
+                return
+
             def kept(expert: ExpertNumber, keys: view[i64], answers: mutable view[ValueNumber?]) -> void:
                 return
 

@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+pytest_plugins = ["nca.testing"]
+
 LEAN = Path(__file__).parents[1] / "lean"
 
 

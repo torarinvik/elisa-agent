@@ -40,7 +40,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-LEARN_SOURCES = "ELISA_LEARN_SOURCES"
+COMPILER, RUNTIME, LEARN_SOURCES = "ELISA_STAGE1", "ELISA_RUNTIME_OBJ", "ELISA_LEARN_SOURCES"
 LEARN_INTERFACES = (
     "estimation/centered_fit.elisa",
     "estimation/confidence/binomial.elisa",
@@ -65,6 +65,35 @@ ABI = Path(__file__).with_name("abi")
 """The folder of `expert_abi.elisa`, which experts and kernels include for the slot calls of ABI version 3."""
 PUBLIC = Path(__file__).with_name("public")
 """The folder of Elisa sources that packages compile into programs of their own."""
+
+
+def toolchain(chosen: Path | None = None) -> dict[str, str]:
+    """The compiler and its run-time object under ``ELISA_STAGE1`` and ``ELISA_RUNTIME_OBJ``, without those not found.
+
+    Names in the environment go first, then ``elisac-stage1`` on ``PATH`` and the object that was installed with the
+    compiler: beside it, or in the compiler's own folder or the bundle that its launcher belongs to. ``chosen`` is a
+    compiler that goes before all of these.
+    """
+    found = {name: os.environ[name] for name in (COMPILER, RUNTIME) if os.environ.get(name)}
+    if chosen is not None:
+        found[COMPILER] = str(chosen)
+    compiler = found.get(COMPILER) or shutil.which("elisac-stage1")
+    if compiler is None:
+        return found
+    folder = Path(compiler).absolute().parent
+    places = (folder, folder.parent / "build/runtime", folder.parent / "lang/bundled/compiler/build/runtime")
+    installed = [str(place / "elisacore_runtime.o") for place in places if (place / "elisacore_runtime.o").is_file()]
+    return {COMPILER: compiler, **({RUNTIME: installed[0]} if installed else {}), **found}
+
+
+def tools() -> tuple[Path, Path]:
+    """The compiler and its run-time object, for a program that cannot do without them."""
+    found = toolchain()
+    if COMPILER not in found:
+        raise RuntimeError(f"no Elisa compiler: put elisac-stage1 on PATH or set {COMPILER}")
+    if RUNTIME not in found:
+        raise RuntimeError(f"no run-time object beside {found[COMPILER]}: set {RUNTIME}")
+    return Path(found[COMPILER]), Path(found[RUNTIME])
 
 
 def compile_flags(learn: Path | None = None) -> tuple[str, ...]:
@@ -229,20 +258,22 @@ def role(source: Path) -> str | None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the native kernels.")
     parser.add_argument("--compiler", type=Path,
-                        default=os.environ.get("ELISA_STAGE1") or shutil.which("elisac-stage1"),
-                        help="the Elisa stage1 compiler (default: elisac-stage1 on PATH)")
+                        help=f"the Elisa stage1 compiler (default: {COMPILER}, or elisac-stage1 on PATH)")
     parser.add_argument("names", nargs="*",
                         help="kernels by name or package path (default: all except old_stores, which needs SQLite)")
     parser.add_argument("--package", action="append", dest="packages",
                         help="installed package whose kernels and standalone experts to build, each expert "
                              "beside its source (repeatable; default: nca.native)")
     parser.add_argument("--expert", type=Path, help="standalone expert source")
-    parser.add_argument("--runtime", type=Path, default=os.environ.get("ELISA_RUNTIME_OBJ"),
-                        help="matching Elisa runtime object for standalone experts")
+    parser.add_argument("--runtime", type=Path, help="matching Elisa runtime object for standalone experts (default: "
+                             f"{RUNTIME}, or the one installed with the compiler)")
     parser.add_argument("--output", type=Path, help="standalone shared library path")
     parser.add_argument("--learn", type=Path,
                         help=f"Elisa Learn's Elisa source folder (default: {LEARN_SOURCES})")
     args = parser.parse_args()
+    found = toolchain(args.compiler)
+    args.compiler = args.compiler or (Path(found[COMPILER]) if COMPILER in found else None)
+    args.runtime = args.runtime or (Path(found[RUNTIME]) if RUNTIME in found else None)
     if args.compiler is None:
         parser.error("no compiler: install elisac-stage1, pass --compiler or set ELISA_STAGE1")
     if args.expert is not None:

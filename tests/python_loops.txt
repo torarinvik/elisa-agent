@@ -79,7 +79,7 @@
 6 34 src/nca/memory/records.py
 4 53 src/nca/memory/replay.py
 17 99 src/nca/memory/working.py
-13 97 src/nca/native/__init__.py
+15 111 src/nca/native/__init__.py
 5 36 src/nca/native/manifests.py
 15 57 src/nca/objects/__init__.py
 4 16 src/nca/objects/loaders.py
@@ -130,5 +130,6 @@
 9 121 src/nca/runtime/slots.py
 28 135 src/nca/selective.py
 1 5 src/nca/shares.py
+3 10 src/nca/testing.py
 2 21 src/nca/thinking.py
 1 11 src/nca/workspace.py

@@ -60,6 +60,8 @@ struct HeldCases:
     # The keys of answers, or None where nothing is kept, and their numbers.
     keys: py::Object
     key_numbers: py::Object
+    # The cases of the rows that an expert is asked about next.
+    owners: mutable darray[i64]
     # Which experts declare what they read.
     declares: darray[bool]
     # The known answers that are compared with new ones, by the numbers of their keys.
@@ -146,13 +148,13 @@ module PythonCases:
             arguments: py::Object[3] = [expert, columns, cases.ledgers]
             try PythonCalls::applied((try held(cases, CasesHeld.Together)), arguments[:])
 
-        def all_answered(cases: HeldCases&, expert: py::Object, table: CaseTable, owners: view[i64], answers: mutable view[Asked]) -> void error[NumberingError] can[Abort.Panic]:
+        def all_answered(cases: HeldCases&, expert: py::Object, table: CaseTable, answers: mutable view[Asked]) -> void error[NumberingError] can[Abort.Panic]:
             told: py::Object = try told_together(cases, expert, table)
             defer block:
                 Py_DecRef(told)
             for row in 0..<table.count |answers|:
                 if Py_IsNone(told) != 0:
-                    answers[row] <- try row_answer(cases, expert, table, row, owners[row])
+                    answers[row] <- try row_answer(cases, expert, table, row, cases.owners[row])
                 else:
                     answers[row] <- try answer_kept(cases, expert, try PythonCalls::listed(told, row))
 
@@ -191,14 +193,14 @@ module PythonCases:
                     error _: Unread
 
         handler static ObjectExperts(cases: mutable HeldCases&) for CaseHost:
-            def invoke_all(expert: ExpertNumber, table: CaseTable, owners: view[i64], answers: mutable view[Asked]) -> void:
+            def invoke_all(expert: ExpertNumber, table: CaseTable, answers: mutable view[Asked]) -> void:
                 return if has_raised()
-                catch asked_all(cases, expert, table, owners, answers):
+                catch asked_all(cases, expert, table, answers):
                     _: pass
                     error _: pass
 
-        def asked_all(cases: HeldCases&, expert: ExpertNumber, table: CaseTable, owners: view[i64], answers: mutable view[Asked]) -> void error[NumberingError] can[Abort.Panic]:
-            try all_answered(cases, (try PythonCalls::listed(cases.experts, expert.number)), table, owners, answers)
+        def asked_all(cases: HeldCases&, expert: ExpertNumber, table: CaseTable, answers: mutable view[Asked]) -> void error[NumberingError] can[Abort.Panic]:
+            try all_answered(cases, (try PythonCalls::listed(cases.experts, expert.number)), table, answers)
 
         # A demand by its number: all, nothing, or a part.
         def demand_of(number: i64) -> AnswerDemand:
@@ -356,6 +358,9 @@ module PythonCases:
                     _: true
                     error _: false
 
+            def asking(expert: ExpertNumber, owners: view[i64]) -> void:
+                cases.owners <- owners.clone()
+
             def kept(expert: ExpertNumber, keys: view[i64], answers: mutable view[ValueNumber?]) -> void:
                 return if has_raised()
                 catch known_answers(cases, keys, answers):
@@ -433,7 +438,7 @@ module PythonCases:
             HeldCases{
                 caller: caller, experts: experts, ledgers: ledgers, values: values, opened: sequence, demands: demands, demand_numbers: numbers,
                 keys: (try list_in(holder)) if cached else none, key_numbers: try numbers_in(holder),
-                declares: try admitted(caller, experts), compared: NumberMaps::empty()}
+                owners: [], declares: try admitted(caller, experts), compared: NumberMaps::empty()}
 
         # A list that lives as long as another.
         def list_in(holder: py::Object) -> py::Object error[NumberingError]:
