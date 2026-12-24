@@ -52,12 +52,14 @@ error HistoryError:
 struct RunHistory:
     memory: owned region
     record: mutable RunRecord @memory
+    # Where a run keeps what is said in slots until the record has it.
+    slots: mutable SlotRecord
 
 module RunHistories:
     public:
         def opened() -> RunHistory can[Memory.Allocate]:
             region memory(4096)
-            RunHistory{memory: move memory, record: RunRecords::nothing()}
+            RunHistory{memory: move memory, record: RunRecords::nothing(), slots: SlotTrails::opened()}
 
         # Adds a value that the program has, under the canonical name of its type.
         def add(history: mutable RunHistory&, type_name: sview, bytes: view[u8]) -> MessageNumber can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -188,13 +190,13 @@ module RecordedKernels:
         # Runs a plan on messages of a history, the first of which is the plan's first input, like `Kernels::attempt`.
         def attempt(kernel: Kernel&, history: mutable RunHistory&, plan: Kernels::PlanNumber, given: view[MessageNumber], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> RecordedAttempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             numbers: darray[i64] = [message.number for message in given]
-            attempt, number = KernelLibrary::attempted_in_with_libraries(&kernel.held, &history.record, plan, numbers[:], allowed, granted) can Global{Read,Write}
+            attempt, number = KernelLibrary::attempted_in_with_libraries(&kernel.held, &history.record, &history.slots, plan, numbers[:], allowed, granted) can Global{Read,Write}
             recorded(attempt, number)
 
         # The same where some experts are the program's own, which handles `OwnExperts`.
         def attempt_with(kernel: Kernel&, history: mutable RunHistory&, plan: Kernels::PlanNumber, given: view[MessageNumber], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> RecordedAttempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             numbers: darray[i64] = [message.number for message in given]
-            attempt, number = KernelLibrary::attempted_in(&kernel.held, &history.record, plan, numbers[:], allowed, granted) can Global{Read,Write}
+            attempt, number = KernelLibrary::attempted_in(&kernel.held, &history.record, &history.slots, plan, numbers[:], allowed, granted) can Global{Read,Write}
             recorded(attempt, number)
 
         # What came of an attempt whose answer has this number in the history. For modules of this folder.

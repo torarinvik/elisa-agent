@@ -35,7 +35,7 @@ struct FilledSlots:
     heard: mutable darray[i64]
 
 # The same for a run and for those that run now in slots within it, each in the one before. The memory is its own, since it grows
-# while a library calls a slot.
+# while a library calls a slot. A run that comes later uses it again.
 struct SlotRecord:
     memory: owned region
     levels: mutable darray[FilledSlots] @memory
@@ -52,8 +52,10 @@ module SlotTrails:
         # Begins with a run that is within so many others.
         def entered(record: mutable SlotRecord&, level: usize) -> void can[Memory.Allocate, Abort.Panic]:
             requires level <= record.levels.count
-            record.levels.resize(level)
-            record.levels.push(nothing())
+            if level == record.levels.count:
+                record.levels.push(nothing())
+            else:
+                cleared(record, level)
 
         # Begins with a library that is given these messages of its run.
         def asked(record: mutable SlotRecord&, level: usize, given: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
@@ -105,6 +107,14 @@ module SlotTrails:
             numbers
 
     private:
+        def cleared(record: mutable SlotRecord&, level: usize) -> void can[Memory.Allocate, Abort.Panic]:
+            record.levels[level].messages.clear()
+            Rows::clear(&record.levels[level].parents)
+            record.levels[level].bytes.clear()
+            record.levels[level].ends.clear()
+            record.levels[level].answers.clear()
+            record.levels[level].heard.clear()
+
         # Has what was said in slots before a message kept, behind what `inner` numbers already.
         def with_filled(filled: FilledSlots&, inner: mutable darray[i64], numbers: view[i64], message: i64) -> darray[i64] can[SaidMessages, Memory.Allocate, Abort.Panic]:
             while inner.count < filled.messages.count and filled.messages[inner.count].before <= message |inner| -> inner:

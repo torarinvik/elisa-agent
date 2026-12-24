@@ -41,17 +41,14 @@ extend KernelLibrary:
                 return Native::trail_told(&work.asking, &work.following, &work.store)
 
         # Runs a plan on messages of a record. The number is that of the message it ends with, or below nought where it stops.
-        def worked_in(state: KernelState&, record: mutable RunRecord&, plan: Kernels::PlanNumber, given: view[i64], allowed: Allowance, granted: Kernels::Granted, results: bool) -> (attempt: Kernels::Attempt, number: i64) error[KernelError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        def worked_in(state: KernelState&, record: mutable RunRecord&, slots: mutable SlotRecord&, plan: Kernels::PlanNumber, given: view[i64], allowed: Allowance, granted: Kernels::Granted, results: bool) -> (attempt: Kernels::Attempt, number: i64) error[KernelError] can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             raise KernelError.Input if any number in given where number < 0 or number >= RunRecords::count(record)
             number: i64 = try admitted(state, plan, granted)
-            if any expert in state.plans[number].table.experts where calls_slots(state, expert):
-                slots: mutable SlotRecord = SlotTrails::opened()
-                SlotTrails::entered(&slots, 0)
-                work: mutable RunWork = try (work_in(state, record, &state.plans[number], given, allowed, RunKeeping{trail: true, slots: &slots, results: results}) can Global{Read,Write})
-                worked_out(state, record, &work, given) can Global{Read,Write}
-            else:
-                work: mutable RunWork = try (work_in(state, record, &state.plans[number], given, allowed, RunKeeping{trail: true, slots: null, results: results}) can Global{Read,Write})
-                worked_out(state, record, &work, given) can Global{Read,Write}
+            work: mutable RunWork = |slots|
+                calls: bool = any expert in state.plans[number].table.experts where calls_slots(state, expert)
+                SlotTrails::entered(slots, 0) if calls
+                try (work_in(state, record, &state.plans[number], given, allowed, RunKeeping{trail: true, slots: slots if calls else null, results: results}) can Global{Read,Write})
+            worked_out(state, record, &work, given) can Global{Read,Write}
 
         def work_in(state: KernelState&, record: RunRecord&, plan: KernelPlan&, given: view[i64], allowed: Allowance, keeping: RunKeeping) -> RunWork error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             values: darray[Kernels::Value] = [Kernels::Value{type_name: Places::name(&record.names, record.messages[number].type_name).sview(), bytes: RunRecords::bytes(record, number)} for number in given]
@@ -66,22 +63,22 @@ extend KernelLibrary:
 
     public:
         # Runs a plan on messages of a record, which keeps what is said on the way, also where the run stops.
-        def attempted_in(state: KernelState&, record: mutable RunRecord&, plan: Kernels::PlanNumber, given: view[i64], allowed: Allowance, granted: Kernels::Granted) -> (attempt: Kernels::Attempt, number: i64) can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        def attempted_in(state: KernelState&, record: mutable RunRecord&, slots: mutable SlotRecord&, plan: Kernels::PlanNumber, given: view[i64], allowed: Allowance, granted: Kernels::Granted) -> (attempt: Kernels::Attempt, number: i64) can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             can AnswerStore with NothingStored():
-                return attempted_in_storing(state, record, plan, given, allowed, granted, false) can Global{Read,Write}
+                return attempted_in_storing(state, record, slots, plan, given, allowed, granted, false) can Global{Read,Write}
 
         # The same, where the host may have `results` of the experts that were identified.
-        def attempted_in_storing(state: KernelState&, record: mutable RunRecord&, plan: Kernels::PlanNumber, given: view[i64], allowed: Allowance, granted: Kernels::Granted, results: bool) -> (attempt: Kernels::Attempt, number: i64) can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            attempt, number = |record|
-                catch (worked_in(state, record, plan, given, allowed, granted, results) can Global{Read,Write}):
+        def attempted_in_storing(state: KernelState&, record: mutable RunRecord&, slots: mutable SlotRecord&, plan: Kernels::PlanNumber, given: view[i64], allowed: Allowance, granted: Kernels::Granted, results: bool) -> (attempt: Kernels::Attempt, number: i64) can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            attempt, number = |record, slots|
+                catch (worked_in(state, record, slots, plan, given, allowed, granted, results) can Global{Read,Write}):
                     ended: ended
                     error reason: (Kernels::Attempt.Stopped(reason, 0, 0.0), -1)
             (attempt if (Native::let_go() can Global{Read,Write}) else unreleased(attempt), number)
 
         # The same for a plan whose experts all stand in libraries.
-        def attempted_in_with_libraries(state: KernelState&, record: mutable RunRecord&, plan: Kernels::PlanNumber, given: view[i64], allowed: Allowance, granted: Kernels::Granted) -> (attempt: Kernels::Attempt, number: i64) can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        def attempted_in_with_libraries(state: KernelState&, record: mutable RunRecord&, slots: mutable SlotRecord&, plan: Kernels::PlanNumber, given: view[i64], allowed: Allowance, granted: Kernels::Granted) -> (attempt: Kernels::Attempt, number: i64) can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             catch in_libraries(state, plan):
                 _:
                     can OwnExperts with NoOwnExperts():
-                        return attempted_in(state, record, plan, given, allowed, granted) can Global{Read,Write}
+                        return attempted_in(state, record, slots, plan, given, allowed, granted) can Global{Read,Write}
                 error reason: (Kernels::Attempt.Stopped(reason, 0, 0.0), -1)

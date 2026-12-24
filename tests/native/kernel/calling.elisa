@@ -104,17 +104,19 @@ def is_from(history: RunHistory&, number: i64, source: MessageSource, parents: d
         _: false
 
 # Each time `total` is a quarter sure and what answers it is half sure, and the caller has no doubt. A file from before histories
-# had this does not say what was risked, also once it is written anew. What a run adds to it is known.
+# had this does not say what was risked, also once it is written anew. What runs add to it is known,
+# and none has what another said.
 def files_right(kernel: mutable Kernel&, history: RunHistory&, total: ExpertNumber) -> bool error[KernelError, HistoryError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     image: darray[u8] = RunHistories::saved(history)
     return false if not (try risks(history, 0, total, 2.5, 1.0)) or not (try risks(&(try (RunHistories::resumed(image[:]) can Global{Read,Write})), 0, total, 2.5, 1.0))
     older: mutable RunHistory = try (RunHistories::resumed(without_slots(image[:])[:]) can Global{Read,Write})
     return false if not (try is_unreported(&older, 0)) or not (try is_unreported(&(try (RunHistories::resumed(RunHistories::saved(&older)[:]) can Global{Read,Write})), 0))
-    _ = |older|
+    for first in [10, 19] |older|:
         plan: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared()) can Global{Read,Write})) else return false
         given: MessageNumber[1] = [MessageNumber{number: 0}]
         _ = RecordedKernels::attempt(kernel, &older, plan, given[:], Allowance{}) can Global{Read,Write}
-    (try is_unreported(&older, 9)) and (try risks(&older, 10, total, 2.5, 1.0)) and (try RunHistories::slots_known(&older, MessageNumber{number: 10}))
+        return false if RunHistories::count(&older) != first + 9 or not (try risks(&older, first, total, 2.5, 1.0))
+    (try is_unreported(&older, 9)) and (try RunHistories::slots_known(&older, MessageNumber{number: 10}))
 
 def risks(history: RunHistory&, first: i64, total: ExpertNumber, all: f64, others: f64) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
     exact: ExpertNumber[1] = [total]
