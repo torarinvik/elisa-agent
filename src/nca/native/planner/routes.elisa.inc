@@ -15,6 +15,11 @@ struct KeptRoutes:
     runs: mutable NumberMap
     plans: mutable NumberMap
 
+# Which rules several routes may call although they should share none.
+effect SharedRules:
+    # Asked of each rule that a route calls, once for each route.
+    def shared(rule: i64) -> bool error[PlannerError]
+
 struct PlannerState:
     rules: mutable RuleTable
     search: mutable RouteSearch
@@ -232,6 +237,18 @@ module RoutePlans:
         def direct(state: mutable PlannerState&, excluded: view[i64], goal: Goal) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             begun(state)
             try shallow(state, excluded_run(state, excluded, Rules::count(&state.rules)), goal)
+
+        # Up to `count` routes, each the one of all rules but those that a route before it calls and that are not shared.
+        def disjoint(state: mutable PlannerState&, goal: Goal, count: i64) -> darray[i64] error[PlannerError] can[SharedRules, Memory.Allocate, Abort.Panic]:
+            while routes.count.i64() < count |state, routes: darray[i64] = [], used: darray[i64] = []| -> routes:
+                more: darray[i64] = |state, routes|
+                    route: i64 = try direct(state, used[:], goal)
+                    return routes if route < 0
+                    routes.push(route)
+                    [rule for rule in PlanNodes::called(&state.rules, &state.search.plans, route) if not (try SharedRules.shared(rule))]
+                # A route of shared rules alone would be found again and again.
+                break if more.count == 0
+                used.extend(more[:])
 
         # Whether every price, call and rate is a number to add, and there is a rate for every rule or none.
         def priceable(rules: RuleTable&, pricing: Pricing) -> bool can[Abort.Panic]:

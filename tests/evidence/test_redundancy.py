@@ -9,6 +9,8 @@ import pytest
 
 from nca.abi import Contract, Manifest, Message, Module
 from nca.evidence.redundancy import disjoint_routes, threshold, vote, vote_risk
+from nca.planner import Plan, plan
+from nca.runtime.columns import columns_of
 
 
 class Shift:
@@ -45,6 +47,61 @@ def test_a_shared_expert_may_appear_in_every_route() -> None:
     routes = disjoint_routes([*paths(3), hub], ("s",), "h", 3,
                              shared=lambda m: m.manifest.module_id == "hub")
     assert len(routes) == 3
+
+
+def test_a_route_of_shared_experts_alone_is_given_once() -> None:
+    assert len(disjoint_routes(paths(1), ("s",), "g", 3, shared=lambda m: True)) == 1
+    assert disjoint_routes(paths(1), ("s",), "g", 0) == disjoint_routes(paths(1), ("s",), "g", 3, fuel=0) == []
+
+
+def test_an_expert_that_is_given_twice_is_one_expert() -> None:
+    assert len(disjoint_routes([*paths(1), *paths(1)], ("s",), "g", 3)) == 2
+    once = paths(1)
+    assert len(disjoint_routes([*once, *once], ("s",), "g", 3)) == 1
+
+
+def test_only_the_experts_of_a_route_are_asked_whether_they_may_be_shared() -> None:
+    asked: list[str] = []
+
+    def shared(module: Module) -> bool:
+        asked.append(module.manifest.module_id)
+        return False
+
+    disjoint_routes([*paths(3), Shift("beside", "s", "elsewhere")], ("s",), "g", 2, shared=shared)
+    assert sorted(asked) == ["in0", "in1", "out0", "out1"]
+
+
+def test_what_the_callers_function_raises_reaches_the_caller() -> None:
+    def shared(module: Module) -> bool:
+        raise LookupError(module.manifest.module_id)
+
+    with pytest.raises(LookupError, match="in0"):
+        disjoint_routes(paths(2), ("s",), "g", 2, shared=shared)
+
+
+def greedily(modules: list[Module], count: int, shared: set[int]) -> list[Plan]:
+    """The definition: plan, and leave out what the plan calls."""
+    routes: list[Plan] = []
+    while len(routes) < count and (route := plan(modules, ("s", "seq[s]"), "g", 4)) is not None:
+        routes.append(route)
+        used = {id(module) for module in columns_of(route).modules} - shared
+        if not used:
+            break
+        modules = [module for module in modules if id(module) not in used]
+    return routes
+
+
+def test_routes_are_those_of_planning_again_without_the_experts_used() -> None:
+    rng = random.Random(3)
+    types, lengths = ("s", "a", "b", "g", "seq[a]"), set()
+    for _ in range(200):
+        modules: list[Module] = [Shift(f"e{place}", *rng.sample(types, 2)) for place in range(rng.randrange(1, 25))]
+        shared = {id(module) for module in modules if rng.random() < 0.2}
+        count = rng.randrange(1, 5)
+        routes = disjoint_routes(modules, ("s", "seq[s]"), "g", count, 4, shared=lambda m: id(m) in shared)
+        assert routes == greedily(modules, count, shared)
+        lengths.add(len(routes))
+    assert lengths == {0, 1, 2, 3, 4}
 
 
 def test_vote_corrects_a_minority_and_abstains_without_a_majority() -> None:

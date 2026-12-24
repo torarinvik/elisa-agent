@@ -21,7 +21,7 @@
 6 28 src/nca/evidence/experiments.py
 3 16 src/nca/evidence/explanations.py
 3 15 src/nca/evidence/grouped.py
-6 25 src/nca/evidence/redundancy.py
+5 18 src/nca/evidence/redundancy.py
 5 19 src/nca/evidence/risk.py
 3 6 src/nca/evidence/verification.py
 1 12 src/nca/exploring/allowance.py
@@ -49,7 +49,7 @@
 2 9 src/nca/learning/indexed_inquiry.py
 44 128 src/nca/learning/inquiry.py
 3 62 src/nca/learning/interfaces.py
-16 32 src/nca/learning/learned.py
+16 31 src/nca/learning/learned.py
 12 49 src/nca/learning/native_search.py
 1 6 src/nca/learning/numeric.py
 3 22 src/nca/learning/portfolio.py
@@ -78,7 +78,7 @@
 3 16 src/nca/memory/legacy.py
 6 34 src/nca/memory/records.py
 4 53 src/nca/memory/replay.py
-17 99 src/nca/memory/working.py
+17 98 src/nca/memory/working.py
 15 111 src/nca/native/__init__.py
 5 36 src/nca/native/manifests.py
 15 57 src/nca/objects/__init__.py

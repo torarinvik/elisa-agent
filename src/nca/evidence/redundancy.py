@@ -26,9 +26,9 @@ from typing import Any
 from nca import native
 from nca.abi import Message, Module, TypeId
 from nca.evidence.alternatives import numbered
-from nca.planner import Plan, plan
+from nca.planner import Plan
+from nca.planner.route_planner import RoutePlanner
 from nca.runtime import BudgetExceeded, Resolver, UnresolvedRequest, execute
-from nca.runtime.columns import columns_of
 from nca.workspace import Workspace
 
 
@@ -41,18 +41,10 @@ def disjoint_routes(modules: Sequence[Module], available: Sequence[TypeId], goal
                     shared: Callable[[Module], bool] = _never) -> list[Plan]:
     """Up to ``count`` routes to ``goal``, planned greedily, no two using the
     same expert unless ``shared`` admits it."""
-    remaining = list(modules)
-    routes: list[Plan] = []
-    while len(routes) < count:
-        route = plan(remaining, available, goal, fuel)
-        if route is None:
-            break
-        routes.append(route)
-        used = {id(m) for m in columns_of(route).modules if not shared(m)}
-        if not used:
-            break
-        remaining = [m for m in remaining if id(m) not in used]
-    return routes
+    if count <= 0 or fuel <= 0:
+        return []
+    distinct = list({id(module): module for module in modules}.values())
+    return RoutePlanner.available(distinct).disjoint(available, goal, fuel, count, shared)
 
 
 def threshold(routes: int) -> int:
