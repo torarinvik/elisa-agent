@@ -21,6 +21,8 @@ struct KeptRequest:
     memory: owned region
     store: RecordStore @memory
     references: darray[darray[u8]] @memory
+    # Of the bytes of each record, where these are asked for and not all.
+    parts: darray[BytesPart] @memory
     window: mutable RecordWindow
 
 struct PageRecords:
@@ -34,6 +36,11 @@ struct PageRecords:
 struct KeptPage:
     memory: owned region
     read: PageRecords @memory
+
+# Parts of the bytes of a page's records.
+struct KeptColumns:
+    memory: owned region
+    read: RecordColumns @memory
 
 struct PageBytes:
     values: darray[darray[u8]]
@@ -186,6 +193,13 @@ module RecordRequests:
             request.window <- after(request, batch.values.count, batch.next_window)
             PageBytes{values: batch.values, missing: batch.missing}
 
+        def columns(request: mutable KeptRequest&) -> RecordColumns error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+            read: RecordColumns =
+                texts: darray[sview] = [reference[:].sview() for reference in asked_for(request)]
+                try IndexedPages::lookup_parts(file(&request.store), request.store.channel[:], texts[:], request.parts[:], request.store.budget, request.store.room)
+            request.window <- after(request, read.count, read.next_window)
+            read
+
         def replayed(path: cstr, query: RecordQuery, budget: usize, room: usize) -> PageRecords error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
             rows: darray[ReplayRecord] = try IndexedPages::replay_records(path, query, budget, room)
             PageRecords{places: [row.position for row in rows], references: [row.reference for row in rows], values: [row.value for row in rows], missing: false}
@@ -194,9 +208,11 @@ module RecordRequests:
         def file(store: RecordStore&) -> cstr can[Abort.Panic, Unsafe.PointerCast]:
             (&store.path[0]).cast[cstr]
 
+        def asked_for[@request](request: KeptRequest& @request) -> view[darray[u8]] @request can[Abort.Panic]:
+            request.references[request.window.next:request.window.next + min(request.window.width, request.references.count - request.window.next)]
+
         def wanted(request: KeptRequest&) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
-            left: usize = request.references.count - request.window.next
-            [request.references[request.window.next + place] for place in 0..<(request.window.width if request.window.width < left else left)]
+            [reference.clone() for reference in asked_for(request)]
 
         def after(request: KeptRequest&, count: usize, width: usize) -> RecordWindow:
             RecordWindow{next: request.window.next + count, width: width}

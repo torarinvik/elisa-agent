@@ -902,7 +902,8 @@ are internal: they move and change without notice, and no package includes them.
   rule for keeping them should have foretold (`lessons.elisa`), and what a log of them would have cost with other
   amounts of memory (`budgets.elisa`). `eviction.elisa` chooses which records leave a full
   memory and tells the evidence of each; the program answers for its store and its gates.
-  `records.elisa` has the records of a store: values with their origin, written, looked up, replayed and removed.
+  `records.elisa` has the records of a store: values with their origin, written, looked up, replayed and removed, and any
+  parts of their bytes read as columns, such as the inputs and the labels of cases.
   `block_libraries.elisa` has blocks in a folder that are added and never changed, with who reads them, and parts that do
   change, a stated number of each in memory (with `block_errors.elisa`). `key_indexes.elisa` finds the names whose vectors
   are nearest a query, and `joining_blocks.elisa` makes a new expert on blocks that others read.
@@ -4901,14 +4902,14 @@ The `indexed record sliced forced eviction` control uses
 More generally, `PayloadSlices(slice(None, n), slice(n, None))` selects
 a prefix and the remaining bytes. Bounds are nonnegative, stop is
 exclusive and clipped to the payload, and stride must be one.
-For indexed records, `IndexedPages::lookup_columns` verifies a bounded
-page and packs both ranges in the same call. The static `PayloadSpan`
+For indexed records, `IndexedPages::lookup_parts` verifies a bounded
+page and packs any number of ranges in the same call, for `RecordStores::columns`
+and for `IndexedRecords.payload_columns` in Python. The static `PayloadSpan`
 projection checks the entire payload and decodes only the contiguous
-span from the earlier start to the later stop, clipped to each record.
+span from the earliest start to the latest stop, clipped to each record.
 This includes the gap between disjoint ranges. The page budget still
-counts whole encoded records. Both columns must fit before
-Elisa writes either set of cumulative offsets into the caller's buffers.
-Equal ranges at equal offsets share the left column. Python checks
+counts whole encoded records. The offsets of a column begin anew on each
+page. Where input and label are the same range, it is read once. Python checks
 read access again on each resume. An empty replay takes ownership of
 a single prepared page directly. Native readers borrow the packed bytes
 and offsets. The first subsequent append makes the byte buffers writable

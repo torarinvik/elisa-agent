@@ -23,8 +23,16 @@ def _check_window(after: int, limit: int) -> None:
         raise ValueError("scan cursor and limit must be nonnegative signed integers")
 
 
-def _payload_window(part: slice, start: int = 0) -> dict[str, int]:
-    return dict(first=part.start or 0, stop=(1 << 63) - 1 if part.stop is None else part.stop, start=start)
+Column = tuple[bytes, array[int]]
+"""Bytes end to end, and where each of them ends."""
+
+
+def _column(told: dict[str, Any]) -> Column:
+    return told["bytes"], array("q", told["ends"])
+
+
+def _payload_part(part: slice) -> dict[str, int]:
+    return dict(first=part.start or 0, stop=(1 << 63) - 1 if part.stop is None else part.stop)
 
 
 _Projection = TypeVar("_Projection")
@@ -153,7 +161,7 @@ class IndexedRecords:
 
     def _projection_source(self, left: slice, right: slice, page_cases: int) -> dict[str, object]:
         """Describe bounded native reads after checking this channel's read capability."""
-        return dict(path=self.store._path, inputs=_payload_window(left), labels=_payload_window(right),
+        return dict(path=self.store._path, inputs=_payload_part(left), labels=_payload_part(right),
                     directory_bytes=self.store._budget, page_bytes=self._budget, page_cases=page_cases,
                     channel=self._reader_name())
 
@@ -192,10 +200,11 @@ class IndexedRecords:
                 self._check_reader()
 
     def _pages(self, references: Sequence[Ref], read: Callable[[object], _Projection],
-               missing: Callable[[_Projection], bool]) -> Iterator[_Projection]:
+               missing: Callable[[_Projection], bool], parts: Sequence[slice] = ()) -> Iterator[_Projection]:
         """What the kernel reads for a request, page after page, until it is done or a reference is missing."""
         name, wanted, kernel = self._reader_name(), tuple(references), self.store._kernel
-        request = kernel.ask_records(self.store._path, name.decode(), wanted, self.store._budget, self._budget)
+        request = kernel.ask_records(self.store._path, name.decode(), wanted, list(map(_payload_part, parts)),
+                                     self.store._budget, self._budget)
         while kernel.request_open(request):
             self._check_reader()
             page = self._stored(read, request)
@@ -203,47 +212,16 @@ class IndexedRecords:
             if missing(page):
                 raise KeyError(wanted[kernel.request_place(request)])
 
-    def _payload_columns(self, references: tuple[Ref, ...], left: slice, right: slice, left_start: int,
-                         right_start: int) -> Iterator[tuple[bytes, array[int], bytes, array[int]] | None]:
-        """Project two nonempty windows per record. None denotes an empty selection."""
-        self._check_reader()
+    def payload_columns(self, references: Sequence[Ref], *parts: slice, filled: bool = False) -> Iterator[tuple[Column, ...]]:
+        """Parts of verified payloads in get_many order with the same page limits: for each page the bytes of every part,
+        end to end, and where those of each record end. With ``filled`` a record that has nothing in a part is refused."""
         kernel = self.store._kernel
-        if not hasattr(kernel, "lookup_columns"):
-            raise RuntimeError("payload projections require a rebuilt indexed_pages extension")
-        first = _payload_window(left, left_start)
-        second = _payload_window(right, right_start)
-        shared = first == second
-        start, window = 0, len(references)
-        while start < len(references):
-            keys = references[start:start + window]
-            left_ends = array("q", [0]) * len(keys)
-            right_ends = array("q") if shared else array("q", [0]) * len(keys)
-            try:
-                page = kernel.lookup_columns(self.store._path, self._reader_name(), keys,
-                                             first, second, left_ends, right_ends, self.store._budget, self._budget)
-            except kernel.RootError as error:
-                self.store._raise(error.variant)
-                raise
-            if page["empty"]:
-                yield None
-                return
-            window = page["count"]
-            if window:
-                del left_ends[window:]
-                if shared:
-                    right_ends = left_ends
-                else:
-                    del right_ends[window:]
-                first["start"], second["start"] = left_ends[-1], right_ends[-1]
-                yield page["left"], left_ends, page["left"] if shared else page["right"], right_ends
+        for page in self._pages(references, kernel.next_columns, kernel.columns_missing, parts):
+            if filled and kernel.columns_empty(page):
+                raise ValueError("a record has no bytes in a part that was asked for")
+            if kernel.columns_count(page):
+                yield tuple(map(_column, kernel.page_columns(page)))
                 self._check_reader()
-                start += window
-            if page["missing"]:
-                raise KeyError(references[start])
-            if not window or not page["next_window"]:
-                raise RuntimeError("native record lookup made no progress")
-            window = page["next_window"]
-            del page
 
     def get(self, reference: Ref) -> MemoryRecord:
         return next(self.get_many((reference,)))
