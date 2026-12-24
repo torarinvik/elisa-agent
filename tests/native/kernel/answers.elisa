@@ -1,6 +1,6 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
-include "../../../src/nca/native/public/kernel.elisa"
+include "../../../src/nca/native/public/evidence/refined_answers.elisa"
 
 """
 What a `Kernel` with the libraries of a folder answers, for tests that compare it. Not an interface.
@@ -50,3 +50,34 @@ def answers(folder: cstr, types: view[u8], payload: view[u8], ends: view[i64], c
         error reason: code(reason)
 
 export fn kernel_answers(folder: cstr, types: view[u8], payload: view[u8], ends: view[i64], calls: i64, funds: f64, output: mutable view[u8], spent: mutable view[f64]) -> i64 = answers
+
+handler static NobodyBetter() for ExpertRefinement:
+    def refine(expert: ExpertNumber, inputs: view[view[u8]]) -> bool:
+        false
+
+def goal_risked(folder: cstr, types: view[sview], payload: view[u8], ends: view[i64]) -> f64 error[KernelError, EvidenceError, HistoryError] can[Memory{Allocate,Release}, Blocking, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    _ = |kernel|
+        _ = try (Kernels::install_folder(&kernel, folder) can Global{Read,Write})
+    nothing: i64[1] = [0]
+    plan: Kernels::PlanNumber = get (try (Kernels::plan(&kernel, Kernels::Goal{inputs: types[0:ends.len], output: types[ends.len], required: nothing[0:0]}) can Global{Read,Write})) else return -1.0
+    history: mutable RunHistory = RunHistories::opened()
+    given: darray[MessageNumber] = |history|
+        [(RunHistories::add(&history, types[place], payload[(ends[place - 1] if place > 0 else 0):end]) can Global{Read,Write}) for place, end in ends.enumerate()]
+    terms: RefinementTerms =
+        nobody: ExpertNumber[1] = [ExpertNumber{number: 0}]
+        RefinementTerms{limit: 0.0, runs: 1, exact: nobody[0:0]}
+    can ExpertRefinement with NobodyBetter():
+        match try (RefinedAnswers::within(&kernel, &history, plan, given[:], Allowance{}, terms) can Global{Read,Write}):
+            RefinedAnswer.Within(_, risk, _): return risk
+            RefinedAnswer.Above(risk, _): return risk
+            RefinedAnswer.Stopped(_, _): return -1.0
+
+# What the experts of a run reported in all, or below nought where there is no answer.
+def risked(folder: cstr, types: view[u8], payload: view[u8], ends: view[i64]) -> f64 can[Memory{Allocate,Release}, Blocking, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    names: darray[sview] = lines(types)
+    catch (goal_risked(folder, names[:], payload, ends) can Global{Read,Write}):
+        risk: risk
+        error _: -2.0
+
+export fn kernel_risk(folder: cstr, types: view[u8], payload: view[u8], ends: view[i64]) -> f64 = risked

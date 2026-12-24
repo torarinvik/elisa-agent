@@ -56,6 +56,7 @@ def code(reason: KernelError) -> i64:
         KernelError.Failed(expert): 2000 + expert.number
         KernelError.Undeclared(expert): 3000 + expert.number
         KernelError.Denied(expert): 4000 + expert.number
+        KernelError.Exceeds(expert, helper, _): 6000 + 100 * expert.number + helper.number
         KernelError.Calls: 5000
         _: -3
 
@@ -99,7 +100,8 @@ def tried_out(kernel: mutable Kernel&, numbers: Numbers, row: Trial) -> i64 erro
     outcome((attempted(kernel, numbers.half, plan, given[:], row.allowed, Kernels::Granted.Everything) can Global{Read,Write}), row.calls, row.cost, row.confidence)
 
 # Two elements, 4 and 6, through a plan that is an expert: what its experts ask is answered as before, within its allowance,
-# and what the program's expert does counts among its effects.
+# and what the program's expert does counts among its effects. The square, which asks for that, declares no effect, so that no policy
+# lets it.
 def exported_right(kernel: mutable Kernel&, numbers: Numbers) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     inner: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared(), "example.n", "example.total") can Global{Read,Write})) else return 40
     outer: Kernels::ScopeNumber = Kernels::scope(kernel)
@@ -116,7 +118,7 @@ def exported_right(kernel: mutable Kernel&, numbers: Numbers) -> i32 error[Kerne
         one: Kernels::Value[1] = [Kernels::Value{type_name: "example.n", bytes: bytes[16:17]}]
         return 45 if outcome((attempted(kernel, numbers.half, inner, one[:], Allowance{}, Kernels::Granted.Only(effects[0:0])) can Global{Read,Write}), 0, 0.0, 0.0) != 4000 + numbers.half.number
     return 43 if outcome((attempted(kernel, numbers.half, plan, given[:], Allowance{}, Kernels::Granted.Only(effects[0:0])) can Global{Read,Write}), 0, 0.0, 0.0) != 4000 + whole.number
-    0 if outcome((attempted(kernel, numbers.half, plan, given[:], Allowance{}, Kernels::Granted.Only(effects[:])) can Global{Read,Write}), 6, 12.0, 0.125) == 205 else 44
+    0 if outcome((attempted(kernel, numbers.half, plan, given[:], Allowance{}, Kernels::Granted.Only(effects[:])) can Global{Read,Write}), 0, 0.0, 0.0) == 6000 + 100 * numbers.square.number + numbers.half.number else 44
 
 # A run for a host of its own values cannot serve experts that ask, in the plan or in one that is an expert of it.
 handler static Nobody() for MessageHost:

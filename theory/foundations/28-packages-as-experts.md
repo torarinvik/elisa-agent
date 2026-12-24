@@ -115,6 +115,11 @@ reading the outside world. The empty declaration states that the expert is
 composite must declare at least the effects of its members, so a pure
 composite contains only pure experts.
 
+What fills an expert's slot, or answers a question that it asks, works on
+its behalf. Under a policy it may therefore have only effects that are
+granted and that the expert declares. A map that is declared pure applies
+only pure experts, although the policy may grant more to others.
+
 A pure expert identified by reference `e` defines a function, and the pair
 of `e` and the digest of an input determines the output. A *result cache*
 maps such pairs to outputs.

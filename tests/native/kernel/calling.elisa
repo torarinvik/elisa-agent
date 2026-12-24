@@ -1,6 +1,7 @@
 include "std:elisacore_runtime_prelude.elisa"
 include "std:collections.elisa"
 include "../../../src/nca/native/public/hosted_kernel.elisa"
+include "../../../src/nca/native/public/evidence/refined_answers.elisa"
 
 """
 A program whose library calls a slot (`CALLING` in `test_native_kernel.py`): `example.e40` calls it once or twice on its number,
@@ -78,7 +79,62 @@ def host_refused(kernel: mutable Kernel&) -> bool error[KernelError] can[Memory.
             Kernels::HostedAttempt.Answered(_): return false
             Kernels::HostedAttempt.Stopped(reason, _, _): return reason is KernelError.Unsupported
 
-def run() -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+# What `total` says in the slot stands in the history like any answer, with what it was asked there: twice, for the number 5.
+def slots_recorded(kernel: mutable Kernel&, caller: ExpertNumber, total: ExpertNumber) -> bool error[KernelError, HistoryError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    history: mutable RunHistory = RunHistories::opened()
+    number: u8[1] = [5]
+    given: MessageNumber[1] = [RunHistories::add(&history, "example.n", number[:]) can Global{Read,Write}]
+    _ =
+        plan: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared()) can Global{Read,Write})) else return false
+        match (RecordedKernels::attempt(kernel, &history, plan, given[:], Allowance{}) can Global{Read,Write}):
+            RecordedAttempt.Answered(message, _, calls, _): return false if message.number != 9 or calls != 5
+            _: return false
+    right: bool =
+        answered: bool = (try is_from(&history, 4, MessageSource.Expert(total, "example.total@1"), [1, 3])) and (try is_from(&history, 8, MessageSource.Expert(total, "example.total@1"), [5, 7]))
+        put: bool = (try is_from(&history, 1, MessageSource.Question(caller, "example.e40@1"), [0])) and (try is_from(&history, 5, MessageSource.Question(caller, "example.e40@1"), [0, 4]))
+        answered and put and try is_from(&history, 9, MessageSource.Expert(caller, "example.e40@1"), [0, 4, 8])
+    right and (try (files_right(kernel, &history, total) can Global{Read,Write}))
+
+def is_from(history: RunHistory&, number: i64, source: MessageSource, parents: darray[i64]) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+    found: darray[MessageNumber] = try RunHistories::parents(history, MessageNumber{number: number})
+    return false if found.count != parents.count or (any place, parent in parents.enumerate() where found[place].number != parent)
+    match (try RunHistories::message(history, MessageNumber{number: number})).source:
+        MessageSource.Expert(expert, reference): (source is MessageSource.Expert(wanted, name)) and wanted.number == expert.number and name == reference
+        MessageSource.Question(expert, reference): (source is MessageSource.Question(wanted, name)) and wanted.number == expert.number and name == reference
+        _: false
+
+# Each time `total` is a quarter sure and what answers it is half sure, and the caller has no doubt. A file from before histories
+# had this does not say what was risked, also once it is written anew. What runs add to it is known,
+# and none has what another said.
+def files_right(kernel: mutable Kernel&, history: RunHistory&, total: ExpertNumber) -> bool error[KernelError, HistoryError, SavedLearnerError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    image: darray[u8] = RunHistories::saved(history)
+    return false if not (try risks(history, 0, total, 2.5, 1.0)) or not (try risks(&(try (RunHistories::resumed(image[:]) can Global{Read,Write})), 0, total, 2.5, 1.0))
+    older: mutable RunHistory = try (RunHistories::resumed(without_slots(image[:])[:]) can Global{Read,Write})
+    return false if not (try is_unreported(&older, 0)) or not (try is_unreported(&(try (RunHistories::resumed(RunHistories::saved(&older)[:]) can Global{Read,Write})), 0))
+    for first in [10, 19] |older|:
+        plan: Kernels::PlanNumber = get (try (planned(kernel, Kernels::shared()) can Global{Read,Write})) else return false
+        given: MessageNumber[1] = [MessageNumber{number: 0}]
+        _ = RecordedKernels::attempt(kernel, &older, plan, given[:], Allowance{}) can Global{Read,Write}
+        return false if RunHistories::count(&older) != first + 9 or not (try risks(&older, first, total, 2.5, 1.0))
+    (try is_unreported(&older, 9)) and (try RunHistories::slots_known(&older, MessageNumber{number: 10}))
+
+def risks(history: RunHistory&, first: i64, total: ExpertNumber, all: f64, others: f64) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+    exact: ExpertNumber[1] = [total]
+    whole: f64 = get (try RefinedAnswers::reported(history, MessageNumber{number: first}, exact[0:0])) else return false
+    rest: f64 = get (try RefinedAnswers::reported(history, MessageNumber{number: first}, exact[:])) else return false
+    whole == all and rest == others
+
+def is_unreported(history: RunHistory&, first: i64) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+    nobody: ExpertNumber[1] = [ExpertNumber{number: 0}]
+    (try RefinedAnswers::reported(history, MessageNumber{number: first}, nobody[0:0])) == null
+
+# The bytes of a history as they were in version 1: without the number at the end.
+def without_slots(image: view[u8]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    body: mutable darray[u8] = LearnerBytes::with_number([], 1)
+    body.extend(LearnerBytes::body(image)[8:LearnerBytes::body(image).len - 8])
+    LearnerBytes::sealed(body)
+
+def run() -> i32 error[KernelError, HistoryError, SavedLearnerError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
     kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
     caller: ExpertNumber = try (Kernels::install_library(&kernel, "./e40.so") can Global{Read,Write})
     total: ExpertNumber = |kernel|
@@ -88,6 +144,7 @@ def run() -> i32 error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, U
         _ = try (Kernels::install_library(&kernel, "./square.so", questions: nobody[:]) can Global{Read,Write})
         total
     return 1 if not (try (answers_right(&kernel, total) can Global{Read,Write}))
+    return 4 if not (try (slots_recorded(&kernel, caller, total) can Global{Read,Write}))
     return 2 if not (try (own_refused(&kernel, caller) can Global{Read,Write}))
     return 3 if not (try (host_refused(&kernel) can Global{Read,Write}))
     0

@@ -104,5 +104,5 @@ extend KernelLibrary:
                     catch (answers_of(state, scope, numbers[:], nobody[0:0]) can Global{Read,Write}):
                         answers: answers
                         error reason: raise StepError.Refused(reason)
-                state.plans.push(KernelPlans::of(program, numbers, answers, state.experts[:], state.plans[:]))
+                state.plans.push(plan_of(state, program, numbers, answers))
             Kernels::PlanNumber{number: state.plans.count.i64() - 1}

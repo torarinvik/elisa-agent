@@ -390,7 +390,7 @@ module PythonCases:
         def plan_of(nodes: view[i64], links: view[i64], experts: i64, root: i64) -> KernelPlan can[Memory.Allocate]:
             KernelPlan{
                 table: RunTable{nodes: nodes.clone(), links: links.clone(), slots: SlotInputs{types: Rows::empty(), first: []}, experts: [ExpertNumber{number: number} for number in 0..<experts], inside: [-1 for _ in 0..<experts], questions: [], answers: []},
-                own: PlanSize{nodes: 0, links: 0, slots: 0, experts: 0}, root: root, within: [], answers: [], open: []}
+                own: PlanSize{nodes: 0, links: 0, slots: 0, experts: 0}, root: root, within: [], answers: [], open: [], exceeding: [], around: []}
 
         # Admits the experts in their order, and says of each whether it declares what it reads.
         def admitted(caller: py::Object, experts: py::Object) -> darray[bool] error[NumberingError] can[Memory.Allocate, Abort.Panic]:

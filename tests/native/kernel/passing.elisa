@@ -1,0 +1,79 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/refined_answers.elisa"
+
+"""
+What a run of a `Kernel` comes to under a policy, for tests that compare it. Not an interface.
+"""
+
+const Unreachable: i64 = -1
+const Other: i64 = -2
+# How a refusal is told apart: the expert is in the first measure, and who it had work for it in the second.
+const Denied: i64 = -3
+const Undescribed: i64 = -4
+const Exceeds: i64 = -5
+
+struct Policy:
+    limits: bool
+    effects: view[sview]
+
+def pieces(text: view[u8], separator: u8) -> darray[sview] can[Memory.Allocate, Abort.Panic]:
+    for place, byte in text.enumerate() |found: darray[sview] = [], start: usize = 0| -> found:
+        if byte == separator:
+            found.push(text[start:place].sview())
+            start <- place + 1
+
+# Installs libraries in their order. Each has a line: its path, and then the output and the inputs of the question that it asks.
+def installed(kernel: mutable Kernel&, libraries: view[u8]) -> void error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    for line in pieces(libraries, 10) |kernel|:
+        words: darray[sview] = pieces(line[:], 32)
+        path: mutable darray[u8] = words[0][:].clone()
+        path.push(0)
+        questions: darray[Kernels::Question] = [Kernels::Question{inputs: words[2:].clone(), output: words[1]} for _ in 0..<(1 if words.count > 1 else 0)]
+        _ = try (Kernels::install_library(kernel, (&path[0]).cast[cstr], questions: questions[:]) can Global{Read,Write})
+
+def refusal(reason: KernelError, measures: mutable view[f64]) -> i64 can[Abort.Panic]:
+    match reason:
+        KernelError.Unreachable(_): Unreachable
+        KernelError.Denied(expert): named(measures, expert, expert, Denied)
+        KernelError.Undescribed(expert): named(measures, expert, expert, Undescribed)
+        KernelError.Exceeds(expert, helper, _): named(measures, expert, helper, Exceeds)
+        _: Other
+
+def named(measures: mutable view[f64], expert: ExpertNumber, helper: ExpertNumber, reason: i64) -> i64 can[Abort.Panic]:
+    measures[0] <- expert.number.f64()
+    measures[1] <- helper.number.f64()
+    reason
+
+# The length of the answer, whose calls, cost and reported risk are measured, or below nought.
+def goal_run(libraries: view[u8], types: view[sview], payload: view[u8], ends: view[i64], policy: Policy, output: mutable view[u8], measures: mutable view[f64]) -> i64 error[KernelError, HistoryError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    try (installed(&kernel, libraries) can Global{Read,Write})
+    nothing: i64[1] = [0]
+    plan: Kernels::PlanNumber = get (try (Kernels::plan(&kernel, Kernels::Goal{inputs: types[0:ends.len], output: types[ends.len], required: nothing[0:0]}) can Global{Read,Write})) else return Unreachable
+    history: mutable RunHistory = RunHistories::opened()
+    given: darray[MessageNumber] = |history|
+        [(RunHistories::add(&history, types[place], payload[(ends[place - 1] if place > 0 else 0):end]) can Global{Read,Write}) for place, end in ends.enumerate()]
+    granted: Kernels::Granted = Kernels::Granted.Only(policy.effects) if policy.limits else Kernels::Granted.Everything
+    match (RecordedKernels::attempt(&kernel, &history, plan, given[:], Allowance{}, granted) can Global{Read,Write}):
+        RecordedAttempt.Stopped(reason, calls, _): refusal(reason, measures) if calls == 0 else Other
+        RecordedAttempt.Answered(message, _, calls, cost):
+            measures[0] <- calls.f64()
+            measures[1] <- cost
+            measures[2] <- get (try risk_reported(&history, ends.len.i64())) else -1.0
+            bytes: view[u8] = (try RunHistories::message(&history, message)).bytes
+            output[0:bytes.len] <- bytes
+            bytes.len.i64()
+
+def risk_reported(history: RunHistory&, first: i64) -> f64? error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+    nobody: ExpertNumber[1] = [ExpertNumber{number: 0}]
+    try RefinedAnswers::reported(history, MessageNumber{number: first}, nobody[0:0])
+
+def goal_tried(libraries: view[u8], types: view[u8], payload: view[u8], ends: view[i64], limits: i64, effects: view[u8], output: mutable view[u8], measures: mutable view[f64]) -> i64 can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    granted: darray[sview] = pieces(effects, 10)
+    names: darray[sview] = pieces(types, 10)
+    catch (goal_run(libraries, names[:], payload, ends, Policy{limits: limits != 0, effects: granted[:]}, output, measures) can Global{Read,Write}):
+        length: length
+        error _: Other
+
+export fn kernel_tried(libraries: view[u8], types: view[u8], payload: view[u8], ends: view[i64], limits: i64, effects: view[u8], output: mutable view[u8], measures: mutable view[f64]) -> i64 = goal_tried

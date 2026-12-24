@@ -2,7 +2,7 @@
 Answers of a `Kernel` that are at most so likely to be wrong, by what its experts said of their own answers (THEORY §33, §34.4).
 
 The risk of a run is the sum of what its experts reported, each answer as often as it was given: an expert that was sure of an
-answer with a confidence of 0.98 adds 0.02. Where the reports are true, the answer of the run is wrong at most that often. If
+answer with a confidence of 0.98 adds 0.02. Who fills a slot of an expert or answers its question counts like any other. Where the reports are true, the answer of the run is wrong at most that often. If
 the sum is over the limit, the expert with the greatest report is asked to do better on those inputs, and the plan runs again,
 until it is within the limit or nobody can do better.
 
@@ -33,7 +33,7 @@ enum RefinedAnswer:
 
 effect ExpertRefinement:
     # Has an expert do better on these inputs from now on, or answers false where it cannot. The inputs are as many as it takes,
-    # and behind them stand the answers to what it asked in its course.
+    # and behind them stand the answers to what it asked in its course and what its slots gave.
     def refine(expert: ExpertNumber, inputs: view[view[u8]]) -> bool
 
 module RefinedAnswers:
@@ -58,6 +58,13 @@ module RefinedAnswers:
                         if message.confidence is confidence:
                             found.push(ReportedRisk{message: MessageNumber{number: number}, expert: expert, risk: 1.0 - confidence}) if not (any one in exact where one.number == expert.number)
                     _: pass
+
+        # Whether all that the experts said from `first` on is in the history.
+        def is_whole(history: RunHistory&, first: i64) -> bool error[HistoryError] can[Abort.Panic]:
+            for number in first..<RunHistories::count(history):
+                break if try RunHistories::slots_known(history, MessageNumber{number: number})
+                return false if (try RunHistories::message(history, MessageNumber{number: number})).source is MessageSource.Expert(_, _)
+            true
 
         def total(reports: view[ReportedRisk]) -> f64:
             (sum + report.risk for report in reports with sum: f64 = 0.0)
@@ -95,6 +102,14 @@ module RefinedAnswers:
                 null
 
     public:
+        # What the experts of the messages from `first` on reported in all, without those that are exact, or null where the history
+        # does not have the reports of all of them.
+        def reported(history: RunHistory&, first: MessageNumber, exact: view[ExpertNumber]) -> f64? error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+            raise HistoryError.Unknown if first.number < 0 or first.number > RunHistories::count(history)
+            return null if not try is_whole(history, first.number)
+            found: darray[ReportedRisk] = try reports(history, first.number, exact)
+            total(found[:])
+
         # Runs a plan on messages of a history until its risk is within the limit. Of these runs only the last leaves its messages
         # in the history. Where some experts are the program's own, it handles `OwnExperts`.
         def within_with(kernel: Kernel&, history: mutable RunHistory&, plan: Kernels::PlanNumber, given: view[MessageNumber], allowed: Allowance, terms: RefinementTerms, granted: Kernels::Granted = Kernels::Granted.Everything) -> RefinedAnswer error[EvidenceError, HistoryError] can[OwnExperts, ExpertRefinement, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:

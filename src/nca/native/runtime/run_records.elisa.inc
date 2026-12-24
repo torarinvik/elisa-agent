@@ -13,7 +13,7 @@ const enum RecordedKind of i64:
     # The element at the place `detail`.
     Element = 2
     Collected = 3
-    # What an expert with that reference gave to a question of its own.
+    # What an expert with that reference gave to a question of its own, or to one of its slots.
     Question = 4
 
 struct RecordedMessage:
@@ -36,11 +36,13 @@ struct RunRecord:
     ends: mutable darray[i64]
     calls: mutable i64
     cost: mutable f64
+    # Of so many messages, the first, nobody kept what was said in the slots of the experts.
+    unfilled: mutable i64
 
 module RunRecords:
     public:
         def nothing() -> RunRecord can[Memory.Allocate]:
-            RunRecord{names: Places::none(), messages: [], parents: Rows::empty(), bytes: [], ends: [], calls: 0, cost: 0.0}
+            RunRecord{names: Places::none(), messages: [], parents: Rows::empty(), bytes: [], ends: [], calls: 0, cost: 0.0, unfilled: 0}
 
         def count(record: RunRecord&) -> i64:
             record.messages.count.i64()
@@ -74,10 +76,11 @@ module RunRecords:
             record.messages.resize(kept.usize())
             record.ends.resize(kept.usize())
             Rows::cut(&record.parents, kept)
+            record.unfilled <- min(record.unfilled, kept)
 
         # Whether the parts belong together, for a record that was read from a file.
         def sound(record: RunRecord&) -> bool can[Abort.Panic]:
-            return false if record.ends.count != record.messages.count or record.parents.ends.count != record.messages.count or record.calls < 0 or not (record.cost >= 0.0)
+            return false if record.ends.count != record.messages.count or record.parents.ends.count != record.messages.count or record.calls < 0 or not (record.cost >= 0.0) or record.unfilled < 0 or record.unfilled > count(record)
             return false if not rising(record.ends[:], record.bytes.count.i64()) or not rising(record.parents.ends[:], record.parents.values.count.i64())
             all number in 0..<count(record) where message_sound(record, number)
 

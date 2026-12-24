@@ -32,7 +32,7 @@ module CachedKernels:
             use: mutable CacheUse = CacheUse{checked: null}
             numbers: darray[i64] = [message.number for message in given]
             can AnswerStore with InCache(kernel, cache, &use):
-                attempt, number = KernelLibrary::attempted_in_storing(&kernel.held, &history.record, plan, numbers[:], allowed, granted, true) can Global{Read,Write}
+                attempt, number = KernelLibrary::attempted_in_storing(&kernel.held, &history.record, &history.slots, plan, numbers[:], allowed, granted, true) can Global{Read,Write}
                 return RecordedKernels::recorded(attempt, number)
 
     private:

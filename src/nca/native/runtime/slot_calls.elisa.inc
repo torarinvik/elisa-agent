@@ -2,9 +2,15 @@
 Experts in libraries that call slots while they work (`abi/expert_abi.elisa`), within a run on bytes. The library stays entered
 while the filling of a slot runs. Each call is a run of its own over the same plan, which may spend what the run around it has
 left and is then counted there: nothing that the library's call came from grows meanwhile. Nobody asks experts of the program's
-own there or looks for results that it keeps, since a library's call cannot hand on the program's handlers.
+own there or looks for results that it keeps, since a library's call cannot hand on the program's handlers. A run that keeps a
+trail keeps what was said in its slots too.
 """
 include "../graphs/slot_steps.elisa.inc"
+
+# The place of a library among the plan's experts, and the message of the run that comes next.
+struct SlotCaller:
+    place: i64
+    next: i64
 
 # One entry into a library, which the runtime gets back with each call of a slot.
 struct SlotWork:
@@ -13,6 +19,7 @@ struct SlotWork:
     # The node that asks the library, and who is named where the library does not keep to its contract.
     node: i64
     asker: ExpertNumber
+    caller: SlotCaller
     # What went wrong within a call, after which no other is served.
     stopped: mutable HostedError?
 
@@ -73,15 +80,20 @@ extend Native:
                     work.stopped <- reason
                     SlotAnswer{length: -1, confidence: 0.0}
 
-        # Runs what fills a slot and writes its answer.
+        # Runs what fills a slot and writes its answer, and keeps what is said in it if the run around it keeps a trail.
         def filling_answered(work: mutable SlotWork&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> SlotAnswer error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             store: mutable ByteMessages = try given_to_slot(work, slot, storage, starts, stops)
             asking: mutable ByteRun = try filling_run(work, slot)
+            if asking.filled is record:
+                SlotTrails::entered(record, asking.level)
             bytes: darray[u8] = |work, asking, store|
                 had: i64 = asking.run.spending.calls
                 defer block:
                     PlanRuns::counted(&work.asking.run, &asking.run, had)
-                try (ended_in_libraries(&asking, &store) can Global{Read,Write})
+                following: mutable Following = try followed_from(&asking.run, &store, store.reporting)
+                defer block:
+                    slot_trail_kept(work, &asking, &following, &store)
+                try (ended_in_libraries(&asking, &following, &store) can Global{Read,Write})
             raise HostedError.Failed(work.asker) if bytes.count > output.len
             output[0:bytes.count] <- bytes
             SlotAnswer{length: bytes.count.i64(), confidence: store.confidence}
@@ -99,25 +111,53 @@ extend Native:
             values: mutable ByteValues = ByteValues{bytes: [], bounds: [0]}
             for place, start in starts.enumerate() |values|:
                 _ = message_kept(&values, storage[start:stops[place]])
-            ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: work.store.steps, capacities: work.store.capacities, places: work.store.places, cursors: NumberMaps::empty(), confidence: 1.0, reporting: false, answers: [], confidences: []}
+            ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: work.store.steps, capacities: work.store.capacities, places: work.store.places, cursors: NumberMaps::empty(), confidence: 1.0, reporting: work.store.reporting, answers: [], confidences: []}
 
         def filling_run(work: SlotWork&, slot: i64) -> ByteRun error[HostedError] can[Memory.Allocate, Abort.Panic]:
             run: PlanRun =
                 node: PlanNode = work.asking.run.nodes[work.node]
                 try PlanRuns::aside(&work.asking.run, work.asking.run.links[node.first + node.arguments + slot], (get slot_types(work, slot) else raise HostedError.Shape)) else raise HostedError.Shape
-            ByteRun{run: run, experts: work.asking.experts, by: work.asking.by, questions: work.asking.questions, waiting: [], stored: [false for _ in work.asking.stored], slots: work.asking.slots}
+            ByteRun{run: run, experts: work.asking.experts, by: work.asking.by, questions: work.asking.questions, waiting: [], stored: [false for _ in work.asking.stored], slots: work.asking.slots, filled: work.asking.filled, level: work.asking.level + 1}
 
-        def ended_in_libraries(asking: mutable ByteRun&, store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+        # Keeps the messages of a slot's run for the run around it. What the library gave the slot came from all that it had heard.
+        handler static AroundSlot(record: mutable SlotRecord&, level: usize, caller: SlotCaller) for SaidMessages:
+            def given(place: i64, type_name: i64, bytes: view[u8]) -> i64:
+                heard: darray[i64] = record.levels[level].heard.clone()
+                SlotTrails::kept(record, level, FilledMessage{type_name: type_name, origin: TrailOrigin.Question(caller.place), confidence: null, before: caller.next}, bytes, heard[:])
+
+            def said(type_name: i64, origin: TrailOrigin, confidence: f64?, bytes: view[u8], parents: view[i64]) -> i64:
+                SlotTrails::kept(record, level, FilledMessage{type_name: type_name, origin: origin, confidence: confidence, before: caller.next}, bytes, parents)
+
+        # Keeps what was said in a slot, also where its run stopped. Only an answer is heard by the library.
+        def slot_trail_kept(work: mutable SlotWork&, asking: ByteRun&, following: Following&, store: ByteMessages&) -> void can[Memory.Allocate, Abort.Panic]:
+            if work.asking.filled is record:
+                numbers: darray[i64] = numbers_around(record, work.asking.level, work.caller, asking, following, store)
+                if HostedRuns::has_ended(following):
+                    SlotTrails::told_library(record, work.asking.level, numbers[HostedRuns::last_number(&asking.run)])
+
+        def numbers_around(record: mutable SlotRecord&, level: usize, caller: SlotCaller, asking: ByteRun&, following: Following&, store: ByteMessages&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+            can SaidMessages with AroundSlot(record, level, caller):
+                return trail_told(asking, following, store)
+
+        # The number of each message of a run that keeps a trail, for whoever keeps them.
+        def trail_told(asking: ByteRun&, following: Following&, store: ByteMessages&) -> darray[i64] can[SaidMessages, Memory.Allocate, Abort.Panic]:
+            confidences: darray[f64?] = confidences_told(store, following, asking.by[:])
+            if asking.filled is record:
+                SlotTrails::told(&asking.run, following, &record.levels[asking.level], store.values.bytes[:], store.values.bounds[:], confidences[:])
+            else:
+                filled: FilledSlots = SlotTrails::nothing()
+                SlotTrails::told(&asking.run, following, &filled, store.values.bytes[:], store.values.bounds[:], confidences[:])
+
+        def ended_in_libraries(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             unserved: mutable ExpertNumber? = null
-            catch (ended_alone(asking, store, &unserved) can Global{Read,Write}):
+            catch (ended_alone(asking, following, store, &unserved) can Global{Read,Write}):
                 bytes: bytes
                 error reason: raise (HostedError.Unserved(expert) if unserved is expert else reason)
 
-        def ended_alone(asking: mutable ByteRun&, store: mutable ByteMessages&, unserved: mutable ExpertNumber?&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            following: mutable Following = try followed_from(&asking.run, store, false)
+        def ended_alone(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&, unserved: mutable ExpertNumber?&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             can OwnExperts with LibrariesAlone(unserved):
                 can AnswerStore with NothingStored():
-                    return try (ended_with(asking, &following, store) can Global{Read,Write})
+                    return try (ended_with(asking, following, store) can Global{Read,Write})
 
         # What a library that calls slots writes to `output`, given these messages.
         def slots_reply(work: mutable SlotWork&, entry: void&, inputs: view[ValueNumber], output: mutable view[u8]) -> Reply error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
@@ -143,12 +183,17 @@ extend Native:
         def slots_answer(asking: mutable ByteRun&, following: Following&, store: mutable ByteMessages&, place: i64, entry: void&) -> ValueNumber error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
             output: mutable darray[u8] = [0 for _ in 0..<store.capacities[place]]
             asker: ExpertNumber = responsible_for(asking, place)
+            given: darray[i64] = HostedRuns::trailed_inputs(&asking.run, following)
+            if asking.filled is record:
+                SlotTrails::asked(record, asking.level, given[:])
             reply: Reply = |asking, output|
                 inputs: darray[ValueNumber] = HostedRuns::inputs(&asking.run, following)
-                work: mutable SlotWork = SlotWork{asking: asking, store: store, node: asking.run.told[2], asker: asker, stopped: null}
+                work: mutable SlotWork = SlotWork{asking: asking, store: store, node: asking.run.told[2], asker: asker, caller: SlotCaller{place: place, next: following.numbers.count.i64()}, stopped: null}
                 try slots_reply(&work, entry, inputs[:], output[:])
             raise HostedError.Abstained(asker) if reply.length == 0
             raise HostedError.Failed(asker) if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
+            if asking.filled is record:
+                SlotTrails::answered(record, asking.level, given.count, following.numbers.count.i64())
             kept_reply(store, output[0:reply.length], reply.confidence)
 
         def kept_reply(store: mutable ByteMessages&, bytes: view[u8], confidence: f64) -> ValueNumber can[Memory.Allocate, Abort.Panic]:

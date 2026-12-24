@@ -36,6 +36,10 @@ struct ByteRun:
     # Whether the host keeps results of each expert.
     stored: darray[bool]
     slots: SlotInputs
+    # What was said in the slots that libraries called, if the run keeps a trail and has such libraries.
+    filled: mutable SlotRecord&?
+    # Within how many others this run is, each in a slot of the one before.
+    level: usize
 
 include "./slot_calls.elisa.inc"
 

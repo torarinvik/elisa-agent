@@ -20,7 +20,7 @@ from nca.abi import Calls, Contract, Manifest, Message, Request
 from nca.kernel import Kernel
 from nca.planner import Map
 from nca.planner.terms import plan_postorder
-from nca.runtime import BudgetExceeded, execute
+from nca.runtime import BudgetExceeded, RiskLedger, execute
 from nca.workspace import Workspace
 
 HERE = Path(__file__).parent
@@ -51,10 +51,10 @@ def atom(sum: i64, output: mutable view[u8]) -> i64 can[Abort.Panic]:
     2
 
 def answered(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64 can[Abort.Panic]:
-    confidence[0] <- 1.0
     sum: i64 =
         for port, start in starts.enumerate() |sum: i64 = {number}| -> sum:
             sum <- ((total * 31 + byte.i64()) % 65521 for byte in storage[start:stops[port]] with total: i64 = sum)
+    confidence[0] <- 1.0 - (sum % {doubts}).f64() / 64.0
     return 0 if sum % {abstains} == 0
     {shape}(sum, output)
 
@@ -87,10 +87,10 @@ def slots_called(slots: SlotCalls&, start: i64, storage: view[u8], starts: view[
             return -1 if sum < 0
 
 def answered(storage: view[u8], starts: view[i64], stops: view[i64], previous: view[u8], output: mutable view[u8], confidence: mutable f64&, slots: SlotCalls&) -> i64 can[Abort.Panic, Memory.Allocate, Global{{Read,Write}}]:
-    confidence[0] <- 1.0
     start: i64 = (folded(sum, storage[start:stops[port]]) for port, start in starts.enumerate() with sum: i64 = {number})
     sum: i64 = slots_called(slots, start, storage, starts, stops) can Global{{Read,Write}}
     return 0 if sum < 0
+    confidence[0] <- 1.0 - (sum % {doubts}).f64() / 64.0
     {shape}(sum, output)
 
 def described(output: mutable view[u8]) -> i64 can[Abort.Panic, Memory.Allocate]:
@@ -156,6 +156,9 @@ class Expert:
     cost: float
     abstains: int
     asked: list[int] = field(default_factory=list)
+    doubts: int = 1
+    """It holds its answer wrong with one of so many chances, or never where there is one."""
+    reported: float = 0.0
 
     @property
     def manifest(self) -> Manifest:
@@ -170,13 +173,18 @@ class Expert:
             raise Abstained(self.number)
         return self.shaped(total)
 
+    def risk(self, output: Any, *inputs: Any) -> float:
+        """What it said of the answer that it gave last."""
+        return self.reported
+
     def shaped(self, total: int) -> Any:
+        self.reported = total % self.doubts / 64
         if self.contract.output.startswith("seq["):
             return [bytes([(total + place) % 256, self.number]) for place in range(total % 4)]
         return bytes([total % 256, self.number])
 
     def source(self, effects: str = "[]") -> str:
-        return LIBRARY.format(number=self.number, abstains=self.abstains, cost=self.cost, effects=effects, output=self.contract.output,
+        return LIBRARY.format(number=self.number, abstains=self.abstains, doubts=self.doubts, cost=self.cost, effects=effects, output=self.contract.output,
                               shape="sequence" if self.contract.output.startswith("seq[") else "atom",
                               inputs=", ".join(f'"{name}"' for name in self.contract.inputs))
 
@@ -210,7 +218,7 @@ class Caller(Expert):
     def source(self, effects: str = "[]") -> str:
         slots = self.contract.slots
         contracts = [f'ManifestSlot{{inputs: [{", ".join(json.dumps(name) for name in names)}], output: "{output}"}}' for names, output in slots]
-        return CALLING.format(number=self.number, cost=self.cost, effects=effects, output=self.contract.output, slots=len(slots),
+        return CALLING.format(number=self.number, doubts=self.doubts, cost=self.cost, effects=effects, output=self.contract.output, slots=len(slots),
                               shape="sequence" if self.contract.output.startswith("seq[") else "atom", contracts=", ".join(contracts),
                               given=", ".join(str(len(names)) for names, _ in slots), forgives=str(self.forgives).lower(),
                               inputs=", ".join(f'"{name}"' for name in self.contract.inputs))
@@ -247,6 +255,7 @@ def answers(tmp_path_factory: pytest.TempPathFactory) -> Any:
     built(HERE / "answers.elisa", target)
     library = ctypes.CDLL(str(target))
     library.kernel_answers.restype = ctypes.c_int64
+    library.kernel_risk.restype = ctypes.c_double
     return library
 
 
@@ -259,7 +268,7 @@ def drawn_value(generator: random.Random, name: str) -> Any:
 def drawn_experts(generator: random.Random) -> list[Expert]:
     return [Expert(number, Contract(tuple(generator.choices(TYPES, k=generator.choice([1, 1, 1, 2, 2, 3]))),
                                     generator.choice(TYPES)), generator.choice([0.5, 1.0, 2.25]),
-                   generator.choice([7, 65521])) for number in range(10, 22)]
+                   generator.choice([7, 65521]), doubts=8) for number in range(10, 22)]
 
 
 def drawn_callers(generator: random.Random, experts: list[Expert]) -> list[Expert]:
@@ -270,7 +279,7 @@ def drawn_callers(generator: random.Random, experts: list[Expert]) -> list[Exper
         filled = generator.choice(fits)
         inputs = (*filled.inputs, *generator.choices(TYPES, k=generator.randrange(2)))
         slots = tuple((filled.inputs, filled.output) for _ in range(generator.choice([1, 1, 2])))
-        callers.append(Caller(number, Contract(inputs, generator.choice(CALLED), slots), generator.choice([0.5, 1.0]), 1, forgives=generator.random() < 0.5))
+        callers.append(Caller(number, Contract(inputs, generator.choice(CALLED), slots), generator.choice([0.5, 1.0]), 1, doubts=8, forgives=generator.random() < 0.5))
     return callers
 
 
@@ -287,8 +296,9 @@ def installed(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathF
 
 
 def referred(experts: list[Expert], given: list[tuple[str, Any]], wanted: str, calls: int | None,
-             funds: float | None) -> tuple[Any, int, float, bool]:
-    """What the Python Kernel answers, or why it has no answer, what was asked and spent, and whether the plan maps."""
+             funds: float | None, ledger: RiskLedger) -> tuple[Any, int, float, bool]:
+    """What the Python Kernel answers, or why it has no answer, what was asked and spent, and whether the plan maps. ``ledger``
+    gets what the experts reported."""
     for expert in experts:
         expert.asked.clear()
     plan, workspace = Kernel(experts).plan(Request(wanted, given)), Workspace()
@@ -296,7 +306,7 @@ def referred(experts: list[Expert], given: list[tuple[str, Any]], wanted: str, c
         return UNREACHABLE, 0, 0.0, False
     try:
         answer = execute(plan, [Message(name, value, "given") for name, value in given], workspace,
-                         10**6 if calls is None else calls, cost_budget=funds)
+                         10**6 if calls is None else calls, cost_budget=funds, ledger=ledger)
     except BudgetExceeded as error:
         return (FUNDS if "cost" in str(error) else CALLS), 0, 0.0, False
     except Abstained as error:
@@ -307,7 +317,7 @@ def referred(experts: list[Expert], given: list[tuple[str, Any]], wanted: str, c
 
 def test_answers_as_the_python_kernel(answers: Any, installed: tuple[Path, list[Expert]]) -> None:
     folder, experts = installed
-    generator, seen = random.Random(str([expert.contract for expert in experts])), {"answers": 0, "joined": 0, "mapped": 0, "filled": 0, "refusals": 0}
+    generator, seen = random.Random(str([expert.contract for expert in experts])), {"answers": 0, "joined": 0, "mapped": 0, "filled": 0, "doubted": 0, "refusals": 0}
     output, spent = (ctypes.c_uint8 * 65536)(), (ctypes.c_double * 2)()
     for _ in range(200):
         given = [(name, drawn_value(generator, name)) for name in generator.choices(TYPES, k=generator.randint(1, 3))]
@@ -323,7 +333,8 @@ def test_answers_as_the_python_kernel(answers: Any, installed: tuple[Path, list[
             given = [(name, drawn_value(generator, name)) for name in (f"seq[{each.inputs[0]}]", *each.inputs[1:])]
         calls = generator.choice([None, None, generator.randrange(6)])
         funds = generator.choice([None, None, generator.randrange(8) * 0.75])
-        expected, asked, cost, mapped = referred(experts, given, wanted, calls, funds)
+        ledger = RiskLedger()
+        expected, asked, cost, mapped = referred(experts, given, wanted, calls, funds, ledger)
         types = "".join(f"{name}\n" for name in [*(name for name, _ in given), wanted]).encode()
         payload, ends = b"", array("q")
         for _, value in given:
@@ -336,7 +347,11 @@ def test_answers_as_the_python_kernel(answers: Any, installed: tuple[Path, list[
             ctypes.c_size_t(2))
         if isinstance(expected, bytes):
             assert (bytes(output[:max(length, 0)]), *spent) == (expected, asked, cost), (given, wanted, length)
+            risk = answers.kernel_risk(str(folder).encode(), types, ctypes.c_size_t(len(types)), payload, ctypes.c_size_t(len(payload)),
+                                       (ctypes.c_int64 * len(ends))(*ends), ctypes.c_size_t(len(ends)))
+            assert ledger.certified and risk == ledger.charge, (given, wanted)
             seen["answers"] += 1
+            seen["doubted"] += risk > 0 and any(expert.asked for expert in experts if expert.contract.slots)
             seen["joined"] += sum(bool(expert.asked) for expert in experts) > 1
             seen["mapped"] += mapped and asked > 1
             seen["filled"] += any(expert.asked for expert in experts if expert.contract.slots)
@@ -393,6 +408,10 @@ def test_experts_that_are_plans_of_the_kernel(tmp_path: Path) -> None:
 @pytest.mark.parametrize("level", ["-O0", "-O2"])
 def test_experts_that_leave_a_part_to_their_users(tmp_path: Path, level: str) -> None:
     run_program("required", tmp_path, level)
+
+
+def test_plans_that_pass_on_what_fills_their_slots(tmp_path: Path) -> None:
+    run_program("passed_on", tmp_path)
 
 
 def test_a_plan_over_many_cases(tmp_path: Path) -> None:

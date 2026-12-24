@@ -45,6 +45,16 @@ struct PlanSize:
     slots: usize
     experts: usize
 
+# An expert that works on another's behalf: it fills a slot of that one, or answers a question.
+struct Reliance:
+    expert: ExpertNumber
+    helper: ExpertNumber
+
+# An expert on whose behalf a plan calls one of its slots.
+struct SlotGuard:
+    slot: i64
+    expert: ExpertNumber
+
 struct KernelPlan:
     table: RunTable
     # What the plan takes itself, at the front, and its last node. Behind stand the plans with the numbers `within`.
@@ -55,6 +65,9 @@ struct KernelPlan:
     answers: darray[i64]
     # Every expert that a run may ask by the plan's own account: its own, and those that answer their questions.
     open: darray[ExpertNumber]
+    # Where an expert of its own passes on effects that it does not declare, and who has the plan's slots filled.
+    exceeding: darray[Reliance]
+    around: darray[SlotGuard]
 
 module KernelPlans:
     private:
@@ -71,11 +84,6 @@ module KernelPlans:
             match kind:
                 ExpertKind.Plan(plan, _): plan
                 _: -1
-
-        def questions_of(kind: ExpertKind) -> i64:
-            match kind:
-                ExpertKind.Asker(_, count): count
-                _: 0
 
         # These experts, and those that answer their questions.
         def opened(numbers: view[ExpertNumber], answers: view[i64], plans: view[KernelPlan]) -> darray[ExpertNumber] can[Memory.Allocate, Abort.Panic]:
@@ -129,8 +137,13 @@ module KernelPlans:
                         read[part] <- true
 
     public:
+        def questions_of(kind: ExpertKind) -> i64:
+            match kind:
+                ExpertKind.Asker(_, count): count
+                _: 0
+
         # A plan of these experts, whose program names them by their places, with the plans that answer their questions.
-        def of(program: PlanProgram, numbers: darray[ExpertNumber], answers: darray[i64], experts: view[KernelExpert], plans: view[KernelPlan]) -> KernelPlan can[Memory.Allocate, Abort.Panic]:
+        def of(program: PlanProgram, numbers: darray[ExpertNumber], answers: darray[i64], exceeding: darray[Reliance], around: darray[SlotGuard], experts: view[KernelExpert], plans: view[KernelPlan]) -> KernelPlan can[Memory.Allocate, Abort.Panic]:
             own: PlanSize = PlanSize{nodes: program.nodes.count / 6, links: program.links.count, slots: program.slots.types.ends.count, experts: numbers.count}
             open: darray[ExpertNumber] = opened(numbers[:], answers[:], plans)
             within: darray[i64] =
@@ -150,7 +163,7 @@ module KernelPlans:
                         size, answered = (own.experts, answers[:]) if place == 0 else (plans[within[place - 1]].own.experts, plans[within[place - 1]].answers[:])
                         with_questions(&table, [questions_of(experts[expert.number].kind) for expert in table.experts[first:first + size]], [end_of(answer, plans, within[:], starts[:]) for answer in answered])
                         first + size
-            KernelPlan{table: table, own: own, root: program.root, within: within, answers: answers, open: open}
+            KernelPlan{table: table, own: own, root: program.root, within: within, answers: answers, open: open, exceeding: exceeding, around: around}
 
         # Whether the plan runs on inputs of these types, by the kernel's numbers, and ends with this one.
         def takes(plan: KernelPlan&, inputs: view[i64], output: i64) -> bool can[Memory.Allocate, Abort.Panic]:
