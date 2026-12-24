@@ -2,7 +2,8 @@
 What issuers attest of experts in a `PackageStore`, and whom of them a program believes (THEORY §30, §32).
 
 An evaluation says on which samples of a benchmark an expert was right, `exact` that it never fails on right inputs, and
-`purity` how many of its kept outputs another run did not give. An expert is named by its identity: the reference of its object
+`purity` how many of its kept outputs another run did not give. A calibration states the temperatures through which an expert is
+to be read (`calibrations.elisa`). An expert is named by its identity: the reference of its object
 in the store, or that of a composite with `#` and the export behind it. A benchmark is named by the digest of its samples. A claim
 is nobody's until it is `named`. A signature signs the encoding of the claim without one, and stands in it in hexadecimal digits.
 
@@ -14,6 +15,7 @@ What an issuer says is believed for its signature or its name. Whether it is tru
 """
 include "std:cryptography/ed25519.elisa"
 include "../internal/attesting.elisa"
+include "../internal/refinement.elisa"
 include "../packages/package_stores.elisa"
 include "./evidence_types.elisa"
 
@@ -50,6 +52,22 @@ module Attestations:
                 found.clone()
             ExpertProof.Cases(right[:])
 
+        # How somebody trusted calibrated an expert, or null where nobody did. The rung knows the temperatures stated and no
+        # cases to fit others to. Calibrations of one expert that differ were made for other inputs, and it is not for this to
+        # choose between them.
+        def calibrated(store: PackageStore&, identity: sview, trusted: TrustedIssuers) -> RungState? error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+            spellings: darray[darray[u8]] = [try temperatures_in(claim[:]) for claim in AttestedClaims::said(claims_about(store, identity)[:], "calibration", identity, trusted)]
+            return null if spellings.count == 0
+            raise AttestationError.Disagree if any other in spellings where other[:].sview() != spellings[0][:].sview()
+            try rung_of(spellings[0][:])
+
+        # That an expert is to be read through the temperatures that a rung knows.
+        def calibration[@owner](identity: sview, rung: RungState&) -> ClaimObject @owner error[CanonicalValueError, AttestationError] can[Abort.Panic, Memory.Allocate]:
+            stated: CanonicalValue =
+                claim: darray[u8] = try RungClaims::written(rung) else raise AttestationError.Calibration
+                get CanonicalValues::field(&(try CanonicalValues::read(claim[:])), "temperatures") else raise AttestationError.Calibration
+            try about(identity, "calibration", [CanonicalField{name: "temperatures", value: stated}])
+
         # That an expert was right or wrong on each sample of a benchmark.
         def evaluation[@owner](identity: sview, benchmark: sview, right: view[bool]) -> ClaimObject @owner error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
             try about(identity, "evaluation", try evaluated(benchmark, right))
@@ -82,6 +100,14 @@ module Attestations:
             hexadecimal(Ed25519::public_key(key)[:], "ed25519:")
 
     private:
+        def rung_of(claim: view[u8]) -> RungState error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+            try RungClaims::read(claim) else raise AttestationError.Calibration
+
+        # The temperatures of a claim alone, spelled in one way.
+        def temperatures_in(claim: view[u8]) -> darray[u8] error[AttestationError] can[Abort.Panic, Memory.Allocate]:
+            rung: RungState = try rung_of(claim)
+            try RungClaims::written(&rung) else raise AttestationError.Calibration
+
         # The fields of every evaluation, its outcomes spelled in 1 and 0.
         def evaluated(benchmark: sview, right: view[bool]) -> darray[CanonicalField] error[CanonicalValueError] can[Abort.Panic, Memory.Allocate]:
             spelled: darray[u8] = [(49 if one else 48) for one in right]
