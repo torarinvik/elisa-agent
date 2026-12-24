@@ -1,0 +1,145 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "teaching/amendable.elisa"
+
+"""
+A machine whose part errs where it is used, with no Python in the process (THEORY §52.13). The right action after a history is the
+state of a machine of three states. The part is taught on episodes of three observations and then used in longer ones. The program
+exits with the number of the first check that fails.
+"""
+
+const Next: i64[9] = [1, 2, 0, 2, 0, 1, 0, 0, 2]
+
+struct World:
+    draw: mutable i64
+    left: mutable i64
+    longest: i64
+    position: mutable i64 = 0
+
+def drawn(world: mutable World&, below: i64) -> i64:
+    world.draw <- (world.draw * 1103515245 + 12345) % 2147483648
+    (world.draw / 65536) % below
+
+def right(seen: view[i64]) -> i64 can[Abort.Panic]:
+    for observation in seen |state: i64 = 0| -> state:
+        state <- Next[3 * state + observation]
+
+# The actions move the position, which is what is observed.
+handler static Loop(world: mutable World&) for TakeoverTeacher:
+    def begin() -> void error[TeacherStopped]:
+        world.left <- world.longest
+        world.position <- drawn(world, 7)
+    def observe() -> i64? error[TeacherStopped]:
+        if world.left == 0:
+            null
+        else:
+            world.left <- world.left - 1
+            world.position % 3
+    # A helper that is right after no more than three observations, and has no answer after more.
+    def help(helper: i64, seen: view[i64]) -> HelperAnswer error[TeacherStopped]:
+        HelperAnswer.Action(right(seen)) if seen.len < 4 else HelperAnswer.Refused
+    def show(seen: view[i64]) -> i64 error[TeacherStopped]:
+        right(seen)
+    def act(action: i64) -> void error[TeacherStopped]:
+        world.position <- (world.position + action + drawn(world, 3)) % 7
+    def accepts(action: i64, seen: view[i64]) -> bool error[TeacherStopped]:
+        raise TeacherStopped.Stopped
+    def delay() -> i64 error[TeacherStopped]:
+        raise TeacherStopped.Stopped
+    def answer(seen: view[i64]) -> i64 error[TeacherStopped]:
+        raise TeacherStopped.Stopped
+
+def merged(world: mutable World&, machines: mutable AmendableMachines&, helpers: view[MachineHelper]) -> AmendableNumber error[TeachingRefusal] can[Memory.Allocate, Abort.Panic]:
+    nothing: darray[ShownEpisode] = []
+    can TakeoverTeacher with Loop(world):
+        return try AmendedTeaching::merged(machines, nothing[:], helpers)
+
+def taught(world: mutable World&, machines: mutable AmendableMachines&, machine: AmendableNumber, terms: AmendingTerms) -> AmendedOutcome error[TeachingRefusal] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    can TakeoverTeacher with Loop(world):
+        return try AmendedTeaching::taught(machines, machine, terms)
+
+# On how many of forty long histories a machine is wrong.
+def wrong(machines: AmendableMachines&, machine: AmendableNumber) -> i64 error[TeachingRefusal] can[Memory.Allocate, Abort.Panic]:
+    world: mutable World = World{draw: 4242, left: 0, longest: 0}
+    for _ in 0..<40 |world, errors: i64 = 0| -> errors:
+        seen: darray[i64] = [drawn(&world, 3) for _ in 0..<12]
+        said: i64? = try action(&world, machines, machine, seen[:])
+        errors <- errors + (0 if said is known and known == right(seen[:]) else 1)
+
+def action(world: mutable World&, machines: AmendableMachines&, machine: AmendableNumber, seen: view[i64]) -> i64? error[TeachingRefusal] can[Memory.Allocate, Abort.Panic]:
+    can TakeoverTeacher with Loop(world):
+        return try AmendedTeaching::action(machines, machine, seen)
+
+def part_of(machines: AmendableMachines&, machine: AmendableNumber) -> AmendableNumber? can[Memory.Allocate, Abort.Panic]:
+    helpers: darray[MachineHelper] = AmendedTeaching::helpers(machines, machine)
+    return null if helpers.count != 1
+    match helpers[0]:
+        MachineHelper.Machine(part): part
+        MachineHelper.Program(_): null
+
+def checked() -> i32 error[TeachingRefusal] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    machines: mutable AmendableMachines = AmendedTeaching::opened()
+    short: mutable World = World{draw: 2, left: 0, longest: 3}
+    part: AmendedOutcome = |machines, short|
+        nobody: darray[MachineHelper] = []
+        begun: AmendableNumber = try merged(&short, &machines, nobody[:])
+        try taught(&short, &machines, begun, AmendingTerms{clean: 3, episodes: 200})
+    before: i64 = try wrong(&machines, part.machine)
+    return 1 if not part.passed or before == 0
+    long: mutable World = World{draw: 6, left: 0, longest: 12}
+    whole: AmendedOutcome = |machines, long|
+        helpers: MachineHelper[1] = [MachineHelper.Machine(part.machine)]
+        begun: AmendableNumber = try merged(&long, &machines, helpers[:])
+        try taught(&long, &machines, begun, AmendingTerms{clean: 60, episodes: 3000})
+    return 2 if not whole.passed or whole.effort.takeovers < 1
+    # The rule stays one state that leaves all to the part, which was shown more, and the part as it was is untouched.
+    amended: AmendableNumber = get part_of(&machines, whole.machine) else return 3
+    alone: LearnedMachine = AmendedTeaching::machine(&machines, whole.machine)
+    return 4 if amended.number == part.machine.number or LearnedMachines::states(&alone) != 1 or AmendedTeaching::states(&machines, whole.machine) != 1 + AmendedTeaching::states(&machines, amended)
+    return 5 if (try wrong(&machines, whole.machine)) != 0 or (try wrong(&machines, part.machine)) != before
+    try kept(&machines, whole.machine)
+
+# From bytes all machines answer as before, and one is shown more.
+def kept(machines: AmendableMachines&, machine: AmendableNumber) -> i32 error[TeachingRefusal] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    image: darray[u8] = AmendedTeaching::saved(machines)
+    again: mutable AmendableMachines =
+        catch AmendedTeaching::resumed(image[:]):
+            again: move again
+            error _: return 11
+    return 12 if AmendedTeaching::count(&again) != AmendedTeaching::count(machines) or (try wrong(&again, machine)) != 0
+    second: darray[u8] = AmendedTeaching::saved(&again)
+    return 13 if second.count != image.count or (any place in 0..<image.count where second[place] != image[place])
+    world: mutable World = World{draw: 77, left: 0, longest: 9}
+    more: AmendedOutcome = |again, world|
+        try taught(&world, &again, machine, AmendingTerms{clean: 20, episodes: 100})
+    return 14 if not more.passed
+    damaged: darray[u8] = [byte ^ 1 if at == 20 else byte for at, byte in image.enumerate()]
+    refused: bool = catch AmendedTeaching::resumed(damaged[:]):
+        _: false
+        error _: true
+    0 if refused else 15
+
+# A helper of the program's stays as it is: the machine learns what that does not answer.
+def with_program() -> i32 error[TeachingRefusal] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    machines: mutable AmendableMachines = AmendedTeaching::opened()
+    world: mutable World = World{draw: 9, left: 0, longest: 12}
+    outcome: AmendedOutcome = |machines, world|
+        helpers: MachineHelper[1] = [MachineHelper.Program(0)]
+        begun: AmendableNumber = try merged(&world, &machines, helpers[:])
+        try taught(&world, &machines, begun, AmendingTerms{clean: 60, episodes: 3000})
+    return 21 if not outcome.passed or (try wrong(&machines, outcome.machine)) != 0
+    unknown: MachineHelper[1] = [MachineHelper.Machine(AmendableNumber{number: 500})]
+    refused: bool = |machines, world|
+        catch merged(&world, &machines, unknown[:]):
+            _: false
+            error reason: reason == TeachingRefusal.Terms
+    0 if refused else 22
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    first: i32 = catch checked():
+        status: status
+        error _: 31
+    return first if first != 0
+    catch with_program():
+        status: status
+        error _: 32

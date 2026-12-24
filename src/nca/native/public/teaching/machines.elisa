@@ -1,0 +1,154 @@
+"""
+Machines that are taught (THEORY §51, §52): each observation moves one from its state to another, and each state has an answer.
+`takeovers.elisa` and `apprentices.elisa` make them from a teacher who takes over, `LearnedMachines::merged` from episodes that
+were shown.
+
+    answer: MachineAnswer? = LearnedMachines::answer(&machine, seen[:])
+    bytes: darray[u8] = MachineImages::saved(&machine)
+
+Observations and actions are the program's own, numbered from nought on. A machine may leave its action to a helper, which is an
+expert of the program's, such as a machine taught earlier.
+"""
+include "../internal/teaching.elisa"
+
+enum MachineAnswer:
+    # No action was ever seen in this state.
+    Unlabelled
+    Action(action: i64)
+    # What the helper of this number answers after the same observations.
+    Helper(helper: i64)
+
+struct MachineMove:
+    state: i64
+    observation: i64
+    next: i64
+
+# It begins in state 0.
+struct LearnedMachine:
+    held: TaughtMachine
+
+# The observations of an episode and the right action after each, or null where nothing is known.
+struct ShownEpisode:
+    seen: darray[i64]
+    right: darray[i64?]
+
+error MachineRefusal:
+    # Numbers are below nought or too great, or an episode has not as many actions as observations.
+    Malformed
+    # These are not the bytes of a machine, or some have changed.
+    Damaged
+
+module LearnedMachines:
+    private:
+        # The numbers that merging takes: the observations and rows of evidence, each with where they end.
+        struct ShownNumbers:
+            seen: mutable darray[i64]
+            ends: mutable darray[i64]
+            told: mutable NumberRows
+
+        def add_episode(numbers: mutable ShownNumbers&, episode: ShownEpisode&) -> void error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+            raise MachineRefusal.Malformed if episode.seen.count != episode.right.count
+            raise MachineRefusal.Malformed if any known in episode.right where (get known else 0) < 0
+            numbers.seen.extend(episode.seen[:])
+            numbers.ends.push(numbers.seen.count.i64())
+            for known in episode.right |numbers|:
+                if known is action:
+                    choices: i64[1] = [MachineNumbers::choice(MachineAnswer.Action(action))]
+                    _ = Evidence::add_shown(&numbers.told, choices[:])
+                else:
+                    numbers.told.ends.push(numbers.told.values.count.i64())
+
+        def numbers_of(episodes: view[ShownEpisode]) -> ShownNumbers error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+            for place in 0..<episodes.len |numbers: ShownNumbers = ShownNumbers{seen: [], ends: [], told: Rows::empty()}| -> numbers:
+                try add_episode(&numbers, &episodes[place])
+
+    public:
+        # The machine of one state that knows no answer, with which teaching begins.
+        def untaught() -> LearnedMachine can[Memory.Allocate]:
+            LearnedMachine{held: Machines::unlabelled()}
+
+        def states(machine: LearnedMachine&) -> i64:
+            machine.held.answers.count.i64()
+
+        def moves(machine: LearnedMachine&) -> darray[MachineMove] can[Memory.Allocate, Abort.Panic]:
+            row: view[i64] = machine.held.moves[:]
+            [MachineMove{state: row[3 * place], observation: row[3 * place + 1], next: row[3 * place + 2]} for place in 0..<row.len / 3]
+
+        # The answer of a state.
+        def answer_in(machine: LearnedMachine&, state: i64) -> MachineAnswer can[Abort.Panic]:
+            requires state >= 0 and state < states(machine)
+            MachineNumbers::answer(machine.held.answers[state])
+
+        # The state after an observation in a state, or null where that was never met.
+        def after(machine: LearnedMachine&, state: i64, observation: i64) -> i64? can[Abort.Panic]:
+            requires state >= 0
+            return null if observation < 0 or observation >= HistoryTrees::Symbols
+            next: i64 = Machines::moved(&machine.held, state, observation)
+            next if next >= 0 else null
+
+        # The answer after these observations, or null where they leave what the machine has met.
+        def answer(machine: LearnedMachine&, seen: view[i64]) -> MachineAnswer? can[Abort.Panic]:
+            state: i64 =
+                for observation in seen |state: i64 = 0| -> state:
+                    state <- get after(machine, state, observation) else return null
+            answer_in(machine, state)
+
+        # The machine left by merging the states of the histories in these episodes: the shortest first, and each into the first
+        # state that contradicts nothing seen of it.
+        def merged(episodes: view[ShownEpisode]) -> LearnedMachine error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+            machine: mutable TaughtMachine = Machines::unlabelled()
+            _ = |machine|
+                numbers: ShownNumbers = try numbers_of(episodes)
+                made: FinishedMachine =
+                    catch Lessons::merged(numbers.seen[:], numbers.ends[:], numbers.told.values[:], numbers.told.ends[:]):
+                        made: move made
+                        error _: raise MachineRefusal.Malformed
+                Machines::replace(&machine, &made)
+                destroy made
+            LearnedMachine{held: machine}
+
+# How the numbers of machines stand for answers: 0 for none, an action one higher than its own, and helper h as -1 - h.
+module MachineNumbers:
+    public:
+        def answer(choice: i64) -> MachineAnswer:
+            return MachineAnswer.Unlabelled if choice == 0
+            MachineAnswer.Action(choice - 1) if choice > 0 else MachineAnswer.Helper(-1 - choice)
+
+        def choice(answer: MachineAnswer) -> i64:
+            match answer:
+                MachineAnswer.Unlabelled: 0
+                MachineAnswer.Action(action): action + 1
+                MachineAnswer.Helper(helper): -1 - helper
+
+"""
+A machine as bytes, to be kept and opened again. Which observations, actions and helpers the numbers stand for is the program's to
+keep.
+"""
+module MachineImages:
+    public:
+        def saved(machine: LearnedMachine&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            LearnerBytes::sealed(LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_number([], Format), machine.held.moves[:]), machine.held.answers[:]))
+
+        def opened(image: view[u8]) -> LearnedMachine error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+            catch read(image):
+                machine: machine
+                error _: raise MachineRefusal.Damaged
+
+    private:
+        # "MACHINE" with the format's number.
+        const Format: i64 = 0x01454E494843414D
+
+        def read(image: view[u8]) -> LearnedMachine error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            moves, answers, stop = try numbers_in(LearnerBytes::body(image))
+            raise SavedLearnerError.Damaged if stop != LearnerBytes::body(image).len or not Lessons::machine_fits(moves[:], answers[:])
+            LearnedMachine{held: Machines::made_of(moves[:], answers[:])}
+
+        def numbers_in(body: view[u8]) -> (moves: darray[i64], answers: darray[i64], stop: usize) error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            place: mutable usize = 0
+            moves: darray[i64] = |place|
+                raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(body, &place)) != Format
+                try LearnerBytes::numbers_at(body, &place)
+            answers: darray[i64] = |place|
+                try LearnerBytes::numbers_at(body, &place)
+            (moves, answers, place)
