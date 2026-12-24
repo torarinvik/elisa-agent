@@ -358,21 +358,27 @@ def acquire(incumbent: Module, train: Callable[[Sequence[Any], Sequence[Any]], M
     the labeled ``values`` and promote it if the paired sign test of
     ``promote`` on the second half supports it at ``alpha`` (Theorem 36.1).
     ``correct(output, label)`` scores an output."""
-    half = len(values) // 2
-    if half == 0 or len(labels) != len(values):
-        raise ValueError("acquisition needs at least two labeled values")
-    challenger = train(values[:half], labels[:half])
-    if challenger.manifest.contract != incumbent.manifest.contract:
-        raise ValueError("the challenger must have the incumbent's contract")
-    held = list(zip(values[half:], labels[half:], strict=True))
-    base = tuple(correct(invoke_scoped(incumbent, v), y) for v, y in held)
-    found = tuple(correct(invoke_scoped(challenger, v), y) for v, y in held)
-    if not 0 < alpha < 1:
-        raise ValueError("requires 0 < alpha < 1")
-    test = native.required("stats").evidence_sign_test(outcome_flags(base), outcome_flags(found), alpha)
-    promotion = (Promotion(incumbent, challenger, test["wins"], test["losses"], test["chance"], alpha)
-                 if test["accepted"] else None)
-    return Acquisition(challenger, base, found, promotion)
+    if len(labels) != len(values):
+        raise ValueError("acquisition needs a label for each value")
+
+    def trained() -> Module:
+        half = len(values) // 2
+        challenger = train(values[:half], labels[:half])
+        if challenger.manifest.contract != incumbent.manifest.contract:
+            raise ValueError("the challenger must have the incumbent's contract")
+        return challenger
+
+    def is_right(module: Module, case: int) -> bool:
+        return correct(invoke_scoped(module, values[case]), labels[case])
+
+    experts: list[Module] = [incumbent]
+    before: list[bool] = []
+    after: list[bool] = []
+    promotions: list[Promotion] = []
+    caller = (is_right, Promotion, (ValueError, "acquisition needs at least two labeled values"),
+              (ValueError, "requires 0 < alpha < 1"), trained)
+    native.required("judging").acquire(caller, experts, len(values), alpha, before, after, promotions)
+    return Acquisition(experts[1], tuple(before), tuple(after), promotions[0] if promotions else None)
 
 
 def sample_invocations(ledgers: Sequence[RiskLedger], rate: float, seed: int = 0,
@@ -404,16 +410,16 @@ def cross_audit(invocations: Sequence[Invocation], reference: Module,
     each invocation's inputs, ``same`` compares the two decisions, and the
     disagreements are audited against the sums of both reports. A refutation
     means at least one of the two is miscalibrated."""
-    reports, disagreements = [], []
-    for invocation in invocations:
+    def refer(invocation: Invocation) -> tuple[float, float, bool]:
         if invocation.expert.manifest.contract != reference.manifest.contract:
             raise ValueError("the reference must have the audited expert's contract")
         output = invoke_scoped(reference, *invocation.values)
         report = getattr(reference, "risk", None)
-        second = (None if report is None else
-                  effect_call(reference.manifest.effects, report, output, *invocation.values))
-        if second is None:
+        risk = None if report is None else effect_call(reference.manifest.effects, report, output, *invocation.values)
+        if risk is None:
             raise ValueError(f"{reference.manifest.ref} reports no risk")
-        reports.append(min(1.0, invocation.report + second))
-        disagreements.append(not same(invocation.output, output))
-    return audit(reports, disagreements, independent)
+        return invocation.report, risk, same(invocation.output, output)
+
+    found = native.required("judging").cross_audit(refer, list(invocations), independent,
+                                                   (ValueError, "reports must be probabilities"))
+    return Audit(len(invocations), found["reported"], found["failures"], found["chance"])

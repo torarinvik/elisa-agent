@@ -200,6 +200,9 @@ def test_cross_audits_refute_by_disagreement_without_labels() -> None:
     silent.manifest = Manifest("c", "1", Contract(("glyph.v1",), "other.v1"))
     with pytest.raises(ValueError, match="contract"):
         cross_audit(sample(honest, 3), silent, same)
+    for wrong in (-0.01, 1.5, float("nan")):  # The other report must not make up for one that is no risk.
+        with pytest.raises(ValueError, match="probabilities"):
+            cross_audit(sample(honest, 3), Reader("d", 0.0, wrong), same)
 
 
 def test_route_levels_respect_exact_proportions() -> None:

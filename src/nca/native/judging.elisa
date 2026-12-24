@@ -6,6 +6,7 @@ include "./evidence/choices.elisa.inc"
 include "./evidence/enumeration.elisa.inc"
 include "./evidence/python_charges.elisa.inc"
 include "./evidence/python_promotions.elisa.inc"
+include "./evidence/python_audits.elisa.inc"
 
 struct ChargedExperts:
     experts: darray[i64]
@@ -69,6 +70,8 @@ export pymodule judging:
     fn route_charge = PythonCharges::charge
     fn route_bound = PythonCharges::bound
     fn promote = PythonPromotions::promote
+    fn acquire = PythonPromotions::acquire
+    fn cross_audit = PythonAudits::cross_audit
     fn charged_most
     fn greatest_first
     fn weighed_cases
