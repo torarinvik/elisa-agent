@@ -30,7 +30,7 @@ from nca.planner.terms import plan_postorder
 from nca.retention import _MOST, ReplayGate, ReplayResult, _replay_limits
 from nca.retention.graph import GraphReplayBinding, ReplayPayload, exact_bytes, modules_of
 from nca.retention.route_replay import KnownExperts, RetainedEvidence, RouteEvidence, RouteReplay, compiled
-from nca.retention.sampled import SampledDecision, SampledGate, SampledRoute, packed
+from nca.retention.sampled import SampledDecision, SampledGate, SampledRoute, joined, packed
 from nca.router import infer
 from nca.runtime import Resolver
 from nca.runtime.columns import columns_of
@@ -162,16 +162,16 @@ class RouteCatalog:
 
     def __init__(self, routes: Sequence[ProtectedRoute], retained: Sequence[Attestation]) -> None:
         rows, experts = tuple(routes), KnownExperts()
-        types = [(*route.available, output_type(route.plan)) for route in rows]
+        names, types = [route.anchor for route in rows], [(*route.available, output_type(route.plan)) for route in rows]
         kernel = native.required("retaining")
         try:
-            table = kernel.open_routes(experts.stands, *packed(route.anchor for route in rows),
+            table = kernel.open_routes(experts.stands, *packed(names),
                                        *packed(chain.from_iterable(types)), array("q", accumulate(map(len, types))),
                                        _offered(rows, experts))
         except kernel.RouteTableError as error:
             _refuse(error, "duplicate protected route anchor")
         positions: dict[str, list[int]] = {}
-        entries = {route.anchor: route for route in rows}
+        entries = dict(zip(names, rows, strict=True))
         encoded = tuple(canonical(attestation.data()) for attestation in retained)
         for index, attestation in enumerate(map(RetainedEvidence(encoded, {}).read, range(len(encoded)))):
             identity = attestation.claim.get("identity")
@@ -215,7 +215,7 @@ class RouteCatalog:
 
     @property
     def retained(self) -> tuple[Attestation, ...]:
-        return tuple(self._retained.read(index) for index in range(len(self._retained.encoded)))
+        return tuple(map(self._retained.read, range(len(self._retained.encoded))))
 
     @property
     def record_evidence(self) -> tuple[tuple[str, tuple[Ref, ...]], ...]:
@@ -313,12 +313,13 @@ class RouteCatalog:
         Available inputs, output type, codec and scorer stay attached to the root.
         Different internal wiring is allowed; opaque old objects are never edited.
         """
-        given = dict(plans)
-        for anchor, candidate in given.items():
-            if output_type(candidate) != output_type(self.routes[anchor].plan):
+        proposed = {}
+        for anchor, candidate in plans.items():
+            route = self.routes[anchor]
+            if output_type(candidate) != output_type(route.plan):
                 raise ValueError("candidate changes the protected route output type")
-        proposed = {number: replace(self.routes[anchor], plan=given[anchor]) for number, anchor in enumerate(self._anchors)
-                    if anchor in given and given[anchor] is not self.routes[anchor].plan}
+            if candidate is not route.plan:
+                proposed[self._anchors.index(anchor)] = replace(route, plan=candidate)
         return self._publish(
             proposed,
             memory,
@@ -351,25 +352,23 @@ class RouteCatalog:
         _replay_limits(max_cases, max_losses)
         self.validate_versions()
         kernel, experts = native.required("retaining"), KnownExperts(self._experts.entries)
-        replay = RouteReplay(self, proposed, memory, budget, cost_budget)
-        table, numbers = kernel.copy_routes(self._table), array("q", proposed)
+        numbers = array("q", sorted(proposed))
+        proposed = dict(zip(numbers, map(proposed.__getitem__, numbers), strict=True))
+        replay, table = RouteReplay(self, proposed, memory, budget, cost_budget), kernel.copy_routes(self._table)
         plans = _offered(proposed.values(), experts, sampler is None and replay.native_proposal)
-        anchors = tuple(route.anchor for route in proposed.values())
+        anchors = tuple(map(self._anchors.__getitem__, numbers))
         try:
             if sampler is not None:
                 found = kernel.sample_routes(table, sampler._kept, replay.tried_drawn, experts.stands, numbers, plans)
-                decision = _decision(found, anchors, replay.drawn)
+                decision = _decision(found, anchors, map(replay.drawn.__getitem__, numbers))
                 accepted, gates = decision.accepted, (ReplayGate(()), ReplayGate(()), decision)
             else:
                 evidence = [self._retained.of_route(anchor, issuers) for anchor in anchors]
-                ends = array("q", accumulate(len(each.bits) for each in evidence))
-                right = bytearray(2 * (ends[-1] if ends else 0))
-                replay.evidence, replay.max_losses = dict(zip(numbers, evidence)), max_losses
-                replay.right = {number: memoryview(right)[2 * (end - len(each.bits)):2 * end]
-                                for number, each, end in zip(numbers, evidence, ends, strict=True)}
+                once, ends = joined([each.bits for each in evidence])
+                right = replay.expect(evidence, ends, max_losses)
                 found = kernel.change_routes(
                     table, (replay.replay, replay.record, replay.tried), experts.stands, numbers, plans,
-                    dict(once=b"".join(each.bits for each in evidence), ends=ends, right=right),
+                    dict(once=once, ends=ends, right=right),
                     min(max_cases, _MOST), min(max_losses, _MOST))
                 accepted, gates = found["accepted"], (*_gates(found, anchors, evidence, ends, max_losses), None)
         except kernel.RouteTableError as error:
@@ -378,7 +377,7 @@ class RouteCatalog:
         if accepted and anchors:
             tapes = {anchor: tape for anchor, tape in self._graph_tapes.items() if anchor not in anchors}
             catalog = object.__new__(RouteCatalog)
-            catalog._hold(self._routes | {route.anchor: route for route in proposed.values()}, table,
+            catalog._hold(self._routes | dict(zip(anchors, proposed.values(), strict=True)), table,
                           experts.only(kernel.route_experts(table)), self._retained, tapes | replay.tapes)
         return GuardedUpdate(self, catalog, anchors, *gates)
 
@@ -408,13 +407,13 @@ def _gates(found: Mapping[str, Any], anchors: tuple[str, ...], evidence: Sequenc
     return gate("retained"), gate("present")
 
 
-def _decision(found: Mapping[str, Any], anchors: tuple[str, ...], drawn: Mapping[int, list[Ref]]) -> SampledDecision:
+def _decision(found: Mapping[str, Any], anchors: tuple[str, ...], drawn: Iterable[list[Ref]]) -> SampledDecision:
     if found["decision"] < 0:
         return SampledDecision(None, found["cases"], (), tuple(
             anchor for anchor, losses in zip(anchors, found["losses"], strict=True) if losses < 0))
     return SampledDecision(found["decision"], found["cases"], tuple(
         SampledRoute(anchor, tuple(records), losses)
-        for anchor, records, losses in zip(anchors, drawn.values(), found["losses"], strict=True)))
+        for anchor, records, losses in zip(anchors, drawn, found["losses"], strict=True)))
 
 
 def _refuse(error: Any, named: str = "there is no such route", active: KnownExperts | None = None) -> NoReturn:

@@ -117,9 +117,9 @@
 6 30 src/nca/retention/native_sampled.py
 1 5 src/nca/retention/plasticity.py
 2 8 src/nca/retention/reasons.py
-14 78 src/nca/retention/route_replay.py
-32 114 src/nca/retention/routes.py
-12 40 src/nca/retention/sampled.py
+13 69 src/nca/retention/route_replay.py
+25 113 src/nca/retention/routes.py
+12 39 src/nca/retention/sampled.py
 4 22 src/nca/retention/signals.py
 6 10 src/nca/retention/testing.py
 4 20 src/nca/router.py

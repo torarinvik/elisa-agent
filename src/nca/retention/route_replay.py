@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from types import MappingProxyType
@@ -133,11 +134,19 @@ class RouteReplay:
         self.catalog, self.proposed, self.memory = catalog, proposed, memory
         self.budget, self.cost_budget = budget, cost_budget
         self.evidence: dict[int, RouteEvidence] = {}
-        self.right: dict[int, memoryview] = {}
-        self.max_losses = 0
+        self.ends: dict[int, int] = {}
+        self.right, self.max_losses = memoryview(b""), 0
         self.graphs: dict[int, tuple[PreparedGraph, PreparedGraph]] | None = None
         self.tapes: dict[str, tuple[int, float | None, PreparedGraph]] = {}
-        self.drawn: dict[int, list[Ref]] = {number: [] for number in proposed}
+        self.drawn: defaultdict[int, list[Ref]] = defaultdict(list)
+
+    def expect(self, evidence: Sequence[RouteEvidence], ends: Sequence[int], max_losses: int) -> bytearray:
+        """Take what is retained of each route, up to where ``ends`` says, and give the bytes that ``replay`` fills: for each
+        route its present plan on all cases and then the proposed one."""
+        self.evidence, self.ends = dict(zip(self.proposed, evidence, strict=True)), dict(zip(self.proposed, ends, strict=True))
+        right = bytearray(2 * (ends[-1] if ends else 0))
+        self.right, self.max_losses = memoryview(right), max_losses
+        return right
 
     @cached_property
     def native_proposal(self) -> bool:
@@ -149,13 +158,13 @@ class RouteReplay:
 
     def replay(self, number: int) -> bool:
         """Score a route whose plans have native graphs. Others are asked for case by case."""
-        route, evidence = self.proposed[number], self.evidence[number]
-        binding = route.graph_replay
+        route, evidence, end = self.proposed[number], self.evidence[number], self.ends[number]
+        binding, right = route.graph_replay, self.right[2 * (end - len(evidence.bits)):2 * end]
         if self.native_proposal:
             assert binding is not None and isinstance(self.memory, IndexedRecords)
             tape = admit_indexed_candidate(
                 self.memory, route, evidence.references, evidence.bits, self._present_graph(route.anchor), binding,
-                self.budget, self.cost_budget, self.max_losses, self.right[number])
+                self.budget, self.cost_budget, self.max_losses, right)
             if tape is not None:
                 self.tapes[route.anchor] = self.budget, self.cost_budget, tape
             return True
@@ -166,7 +175,7 @@ class RouteReplay:
         if binding is None:
             return False
         score_graph_route(self.memory, route, evidence.references, evidence.bits, *self.graphs[number], binding,
-                          self.right[number])
+                          right)
         return True
 
     def _present_graph(self, anchor: str) -> PreparedGraph:
