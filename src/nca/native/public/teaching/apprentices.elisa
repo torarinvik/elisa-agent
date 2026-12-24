@@ -1,0 +1,99 @@
+"""
+Learning a machine from takeovers that are sometimes later than assumed (THEORY §52.9), one episode after another as they happen.
+A takeover marks an action as bad, and no mark is kept for good: after every takeover each is judged again by the others.
+
+    apprentice: mutable Apprentice = try LearnedApprentices::opened(ApprenticeTerms{})
+    try LearnedApprentices::taken_over(&apprentice, seen[:], played[:], shown[:])
+    action: i64? = LearnedApprentices::action(&apprentice, seen[:])
+
+An apprentice goes to bytes and learns on from them.
+"""
+include "./machines.elisa"
+
+struct ApprenticeTerms:
+    # How many of the apprentice's actions, up to the one marked, are not recorded as good.
+    unjudged: i64 = 2
+    # A mark is believed once its transition has so many marks against the action, which are more than this share of all that
+    # was judged of it there.
+    needed: i64 = 2
+    share: f64 = 0.25
+    # The most times that marks are judged after one takeover.
+    rounds: i64 = 4
+
+struct Apprentice:
+    terms: ApprenticeTerms
+    held: mutable Apprenticeship
+
+module LearnedApprentices:
+    private:
+        # "APPRENT" with the format's number.
+        const Format: i64 = 0x01544E4552505041
+
+        def rule_of(terms: ApprenticeTerms) -> ApprenticeRule:
+            ApprenticeRule{unjudged: terms.unjudged, needed: terms.needed, share: terms.share, rounds: terms.rounds}
+
+        # An action shown as learning takes it.
+        def shown_number(action: i64?) -> i64:
+            known: i64 = get action else return -1
+            known + 1
+
+        def numbers_in(body: view[u8]) -> (terms: ApprenticeTerms, learned: darray[i64], stop: usize) error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            place: mutable usize = 0
+            terms: ApprenticeTerms = |place|
+                raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(body, &place)) != Format
+                counts: darray[i64] = try LearnerBytes::numbers_at(body, &place)
+                share: darray[f64] = try KeptNumbers::at(body, &place)
+                raise SavedLearnerError.Damaged if counts.count != 3 or share.count != 1
+                ApprenticeTerms{unjudged: counts[0], needed: counts[1], share: share[0], rounds: counts[2]}
+            learned: darray[i64] = |place|
+                try LearnerBytes::numbers_at(body, &place)
+            (terms, learned, place)
+
+    public:
+        def opened(terms: ApprenticeTerms) -> Apprentice error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+            catch Apprentices::opened(rule_of(terms)):
+                held: Apprentice{terms: terms, held: move held}
+                error _: raise MachineRefusal.Malformed
+
+        def takeovers(apprentice: Apprentice&) -> i64:
+            apprentice.held.takeovers
+
+        # The machine as learned so far.
+        def machine(apprentice: Apprentice&) -> LearnedMachine can[Memory.Allocate, Abort.Panic]:
+            LearnedMachine{held: Machines::made_of(apprentice.held.machine.moves[:], apprentice.held.machine.answers[:])}
+
+        # The machine's action after these observations, or null where it has none.
+        def action(apprentice: Apprentice&, seen: view[i64]) -> i64? can[Abort.Panic]:
+            choice: i64 = Apprentices::action(&apprentice.held, seen)
+            choice - 1 if choice > 0 else null
+
+        # Learns from an episode that the teacher took over. The actions `played` are the apprentice's own and answered the
+        # first of the observations `seen`; those `shown` are the teacher's and answered the rest, null where they did not show
+        # it. The action `late` before the apprentice's last is marked, and none where the apprentice `asked` for the takeover.
+        def taken_over(apprentice: mutable Apprentice&, seen: view[i64], played: view[i64], shown: view[i64?], late: i64 = 0, asked: bool = false) -> void error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+            raise MachineRefusal.Malformed if played.len + shown.len != seen.len or (any action in played where action < 0) or (any action in shown where (get action else 0) < 0)
+            actions: darray[i64] = [played[step] + 1 if step < played.len else shown_number(shown[step - played.len]) for step in 0..<seen.len]
+            catch Apprentices::taken_over(&apprentice.held, seen, actions[:], played.len.i64(), asked, late):
+                _: pass
+                error _: raise MachineRefusal.Malformed
+
+        def saved(apprentice: Apprentice&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            head: darray[u8] =
+                counts: i64[3] = [apprentice.terms.unjudged, apprentice.terms.needed, apprentice.terms.rounds]
+                share: f64[1] = [apprentice.terms.share]
+                KeptNumbers::written(LearnerBytes::with_numbers(LearnerBytes::with_number([], Format), counts[:]), share[:])
+            LearnerBytes::sealed(LearnerBytes::with_numbers(head, Apprentices::written(&apprentice.held)[:]))
+
+        def resumed(image: view[u8]) -> Apprentice error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+            raise MachineRefusal.Damaged if not LearnerBytes::undamaged(image)
+            terms, learned, stop =
+                catch numbers_in(LearnerBytes::body(image)):
+                    numbers: numbers
+                    error _: raise MachineRefusal.Damaged
+            raise MachineRefusal.Damaged if stop != LearnerBytes::body(image).len
+            apprentice: mutable Apprentice = try opened(terms)
+            _ = |apprentice|
+                catch Apprentices::read(&apprentice.held, learned[:]):
+                    _: pass
+                    error _: raise MachineRefusal.Damaged
+            move apprentice

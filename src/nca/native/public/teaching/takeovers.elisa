@@ -1,0 +1,216 @@
+"""
+Teaching a machine by takeover (THEORY §52). The machine acts while a teacher watches. At its first action that the teacher would
+not have chosen the teacher takes over, and what they do from there on is what the machine learns from.
+
+    can TakeoverTeacher with MyTeacher(&world):
+        taught: TaughtMachineOutcome = try Takeovers::taught(TeachingTerms{clean: 20, episodes: 1000})
+
+The program handles `TakeoverTeacher`: it has the episodes, the teacher and the helpers. A machine that was taught is a proposal,
+which is to be tested on episodes of its own.
+"""
+include "./machines.elisa"
+
+enum HelperAnswer:
+    Action(action: i64)
+    # The helper has no answer after these observations.
+    Refused
+
+# The teacher or an episode could not go on, which ends the teaching.
+error TeacherStopped:
+    Stopped
+
+# `seen` has the observations of the episode so far.
+effect TakeoverTeacher:
+    # An episode begins.
+    def begin() -> void error[TeacherStopped]
+    # The next observation, or null where the episode is over.
+    def observe() -> i64? error[TeacherStopped]
+    def help(helper: i64, seen: view[i64]) -> HelperAnswer error[TeacherStopped]
+    # The action that the teacher chooses.
+    def show(seen: view[i64]) -> i64 error[TeacherStopped]
+    # An action takes effect.
+    def act(action: i64) -> void error[TeacherStopped]
+    # Whether the teacher lets an action stand. Asked under `TeacherManner.Judges` alone.
+    def accepts(action: i64, seen: view[i64]) -> bool error[TeacherStopped]
+    # How many more steps pass before the teacher takes over. Asked under `TeacherManner.Late` alone.
+    def delay() -> i64 error[TeacherStopped]
+    # The right action after observations that did not occur. Asked under `TeacherManner.Answers` alone.
+    def answer(seen: view[i64]) -> i64 error[TeacherStopped]
+
+enum TeacherManner:
+    # Has one right action after each history, and takes over at the first other one.
+    Shows
+    # Takes over late. The last `unjudged` actions before that count as neither right nor wrong. They should be no fewer than
+    # the longest delay.
+    Late(unjudged: i64)
+    # Chooses freely among several good actions.
+    Judges
+    # Answers any history too, by which every takeover adds a state that the machine lacks. No helpers take part.
+    Answers
+
+struct TeachingTerms:
+    # Teaching has passed with so many episodes in a row that need no takeover.
+    clean: i64
+    # The most episodes, takeovers and states, where null is no limit.
+    episodes: i64
+    takeovers: i64? = null
+    states: i64? = null
+    helpers: i64 = 0
+    manner: TeacherManner = TeacherManner.Shows
+
+error TeachingRefusal:
+    # A limit is not positive, a count is below nought, or helpers stand beside a teacher who answers any history.
+    Terms
+    # The teacher stopped, or gave a number below nought.
+    Stopped
+
+struct TeachingEffort:
+    # The episodes in a row at the end that needed no takeover.
+    clean: i64
+    episodes: i64
+    takeovers: i64
+    # The actions that the teacher made take effect, the answers asked for on histories that did not occur, and the machine's
+    # wrong actions that took effect.
+    demonstrated: i64
+    questions: i64
+    mistakes: i64
+
+struct TaughtMachineOutcome:
+    machine: LearnedMachine
+    passed: bool
+    effort: TeachingEffort
+
+# How a machine did until the teacher took over once, and the episode of that if there was one.
+struct PractisedMachine:
+    effort: TeachingEffort
+    shown: ShownEpisode?
+
+module Takeovers:
+    private:
+        # The actions that helpers gave at this step, and the one that the teacher showed last. Actions are one higher here.
+        struct TeachingStep:
+            helped: mutable darray[i64]
+            shown: mutable i64
+
+        # An action's number as teaching takes it.
+        def numbered(action: i64) -> i64:
+            action + 1 if action >= 0 and action < Limits else TeachingAnswers::Stopped
+
+        const Limits: i64 = 4611686018427387904
+
+        def observed() -> i64 can[TakeoverTeacher]:
+            catch TakeoverTeacher.observe():
+                observation: (get observation else return TeachingAnswers::Over) if (get observation else 0) >= 0 else TeachingAnswers::Stopped
+                error _: TeachingAnswers::Stopped
+
+        def helped(step: mutable TeachingStep&, helper: i64, seen: view[i64]) -> i64 can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            said: i64 =
+                catch TakeoverTeacher.help(helper, seen):
+                    answer: match answer:
+                        HelperAnswer.Action(action): numbered(action)
+                        HelperAnswer.Refused: TeachingAnswers::Refused
+                    error _: TeachingAnswers::Stopped
+            step.helped.push(said)
+            said
+
+        def showed(step: mutable TeachingStep&, seen: view[i64]) -> i64 can[TakeoverTeacher]:
+            step.shown <- catch TakeoverTeacher.show(seen):
+                action: numbered(action)
+                error _: TeachingAnswers::Stopped
+            step.shown
+
+        # The program's number of the action that a choice stands for.
+        def action_of(step: TeachingStep&, choice: i64) -> i64 can[Abort.Panic]:
+            (choice if choice >= 0 else step.helped[-1 - choice]) - 1
+
+        def acted(action: i64) -> i64 can[TakeoverTeacher]:
+            catch TakeoverTeacher.act(action):
+                _: 0
+                error _: TeachingAnswers::Stopped
+
+        def begun() -> i64 can[TakeoverTeacher]:
+            catch TakeoverTeacher.begin():
+                _: 0
+                error _: TeachingAnswers::Stopped
+
+        def accepted(action: i64, seen: view[i64]) -> i64 can[TakeoverTeacher]:
+            catch TakeoverTeacher.accepts(action, seen):
+                stands: 1 if stands else 0
+                error _: TeachingAnswers::Stopped
+
+        def delayed() -> i64 can[TakeoverTeacher]:
+            catch TakeoverTeacher.delay():
+                steps: max(steps, 0)
+                error _: TeachingAnswers::Stopped
+
+        def answered(seen: view[i64]) -> i64 can[TakeoverTeacher]:
+            catch TakeoverTeacher.answer(seen):
+                action: numbered(action)
+                error _: TeachingAnswers::Stopped
+
+        handler static AskedTeacher(step: mutable TeachingStep&) for TeachingCaller:
+            def ask(question: i64, number: i64, history: view[i64]) -> i64 can[TakeoverTeacher]:
+                if question == TeachingQuestion.Observe.i64():
+                    step.helped.resize(0)
+                    observed()
+                elif question == TeachingQuestion.Begin.i64():
+                    begun()
+                elif question == TeachingQuestion.Help.i64():
+                    helped(step, number, history)
+                elif question == TeachingQuestion.Show.i64():
+                    showed(step, history)
+                elif question == TeachingQuestion.Judge.i64():
+                    accepted(action_of(step, number), history)
+                elif question == TeachingQuestion.Delay.i64():
+                    delayed()
+                elif question == TeachingQuestion.Act.i64():
+                    acted(action_of(step, number))
+                elif question == TeachingQuestion.Follow.i64():
+                    acted(step.shown - 1)
+                else:
+                    answered(history)
+
+        def rule_of(terms: TeachingTerms) -> TeachingRule:
+            late, unjudged = match terms.manner:
+                TeacherManner.Late(unjudged): (true, unjudged)
+                _: (false, 0)
+            TeachingRule{clean: terms.clean, episodes: terms.episodes, takeovers: get terms.takeovers else Limits, states: get terms.states else Limits, helpers: terms.helpers, unjudged: unjudged, answering: terms.manner is TeacherManner.Answers, delayed: late, judging: terms.manner is TeacherManner.Judges}
+
+        def effort_of(counts: TeachingCounts, questions: i64) -> TeachingEffort:
+            TeachingEffort{clean: counts.run, episodes: counts.episodes, takeovers: counts.takeovers, demonstrated: counts.demonstrated, questions: questions, mistakes: counts.mistakes}
+
+        def episode_of(lesson: Lesson&) -> ShownEpisode can[Memory.Allocate]:
+            ShownEpisode{seen: lesson.seen.clone(), right: [action - 1 for action in lesson.right]}
+
+        def told(reason: TeachingError) -> TeachingRefusal:
+            TeachingRefusal.Terms if reason == TeachingError.Malformed else TeachingRefusal.Stopped
+
+        def taught_in(teaching: mutable Teaching&, rule: TeachingRule) -> TeachingCounts error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            step: mutable TeachingStep = TeachingStep{helped: [], shown: 0}
+            can TeachingCaller with AskedTeacher(&step):
+                catch Lessons::taught(teaching, rule):
+                    counts: return counts
+                    error reason: raise told(reason)
+
+        def practised_in(teaching: mutable Teaching&, rule: TeachingRule, machine: LearnedMachine&) -> TeachingCounts error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            step: mutable TeachingStep = TeachingStep{helped: [], shown: 0}
+            can TeachingCaller with AskedTeacher(&step):
+                catch Lessons::practised(teaching, rule, machine.held.moves[:], machine.held.answers[:]):
+                    counts: return counts
+                    error reason: raise told(reason)
+
+    public:
+        # Teaches a machine from nothing, until it has passed or a limit is reached.
+        def taught(terms: TeachingTerms) -> TaughtMachineOutcome error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            teaching: mutable Teaching = Lessons::opened()
+            counts: TeachingCounts = |teaching|
+                try taught_in(&teaching, rule_of(terms))
+            TaughtMachineOutcome{machine: LearnedMachine{held: Machines::made_of(teaching.machine.moves[:], teaching.machine.answers[:])}, passed: counts.run >= terms.clean, effort: effort_of(counts, teaching.table.questions)}
+
+        # Lets a machine act, which stays as it is, until the teacher takes over once, it needed that in none of `clean` episodes
+        # in a row, or there were `episodes`.
+        def practised(machine: LearnedMachine&, clean: i64, episodes: i64, helpers: i64 = 0) -> PractisedMachine error[TeachingRefusal] can[TakeoverTeacher, Memory.Allocate, Abort.Panic]:
+            teaching: mutable Teaching = Lessons::opened()
+            counts: TeachingCounts = |teaching|
+                try practised_in(&teaching, rule_of(TeachingTerms{clean: clean, episodes: episodes, takeovers: 1, helpers: helpers}), machine)
+            PractisedMachine{effort: effort_of(counts, 0), shown: episode_of(&teaching.lesson) if counts.takeovers > 0 else null}

@@ -1,0 +1,221 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "teaching/takeovers.elisa"
+include "teaching/apprentices.elisa"
+
+"""
+Machines taught by takeover, with no Python in the process (THEORY §52). An episode has up to eight observations out of two. The
+teacher counts how often the second was seen and gives the rest by three, except as a test says. The program exits with the number
+of the first check that fails.
+"""
+
+const Longest: i64 = 8
+
+struct World:
+    # Draws the observations.
+    draw: mutable i64
+    left: mutable i64
+    # The actions that took effect in this episode, and the observations.
+    acted: mutable darray[i64]
+    seen: mutable darray[i64]
+    lateness: i64 = 0
+    # The teacher stops after so many episodes.
+    episodes: mutable i64 = 100000
+    # Whether the action at the first observation is 7, and the helper gives those after it.
+    helped: bool = false
+
+def world() -> World can[Memory.Allocate]:
+    World{draw: 12345, left: 0, acted: [], seen: []}
+
+def drawn(world: mutable World&, below: i64) -> i64:
+    world.draw <- (world.draw * 1103515245 + 12345) % 2147483648
+    (world.draw / 65536) % below
+
+def seconds(seen: view[i64]) -> i64:
+    (count + one for one in seen with count: i64 = 0)
+
+def by_three(seen: view[i64]) -> i64:
+    seconds(seen) % 3
+
+handler static Counting(world: mutable World&) for TakeoverTeacher:
+    def begin() -> void error[TeacherStopped]:
+        raise TeacherStopped.Stopped if world.episodes == 0
+        world.episodes <- world.episodes - 1
+        world.left <- 1 + drawn(world, Longest)
+        world.acted.resize(0)
+        world.seen.resize(0)
+    def observe() -> i64? error[TeacherStopped]:
+        if world.left == 0:
+            null
+        else:
+            world.left <- world.left - 1
+            world.seen.push(drawn(world, 2))
+            world.seen[world.seen.count - 1]
+    def help(helper: i64, seen: view[i64]) -> HelperAnswer error[TeacherStopped]:
+        HelperAnswer.Action(by_three(seen)) if seen.len > 1 else HelperAnswer.Refused
+    def show(seen: view[i64]) -> i64 error[TeacherStopped]:
+        by_three(seen) if not world.helped or seen.len > 1 else 7
+    def act(action: i64) -> void error[TeacherStopped]:
+        world.acted.push(action)
+    # Either the rest by three, or ten more.
+    def accepts(action: i64, seen: view[i64]) -> bool error[TeacherStopped]:
+        action % 10 == by_three(seen)
+    def delay() -> i64 error[TeacherStopped]:
+        world.lateness
+    def answer(seen: view[i64]) -> i64 error[TeacherStopped]:
+        by_three(seen)
+
+def taught(world: mutable World&, terms: TeachingTerms) -> TaughtMachineOutcome? can[Memory.Allocate, Abort.Panic]:
+    can TakeoverTeacher with Counting(world):
+        catch Takeovers::taught(terms):
+            outcome: return outcome
+            error _: return null
+
+# Whether the machine is right after every history of up to so many observations.
+def is_right(machine: LearnedMachine&, longest: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    for number in 1..<(1 << (longest + 1)):
+        seen: darray[i64] =
+            for place in 0..<longest |seen: darray[i64] = [], rest: i64 = number| -> seen:
+                break if rest == 1
+                seen.push(rest % 2)
+                rest <- rest / 2
+        return false if not (LearnedMachines::answer(machine, seen[:]) is MachineAnswer.Action(action) and action == by_three(seen[:])) and seen.count > 0
+    true
+
+def shows() -> i32 can[Memory.Allocate, Abort.Panic]:
+    room: mutable World = world()
+    outcome: TaughtMachineOutcome = |room|
+        get taught(&room, TeachingTerms{clean: 60, episodes: 3000}) else return 1
+    return 2 if not outcome.passed or outcome.effort.mistakes != 0 or outcome.effort.takeovers < 1 or outcome.effort.clean != 60
+    0 if is_right(&outcome.machine, 8) and LearnedMachines::states(&outcome.machine) <= 4 else 3
+
+def late() -> i32 can[Memory.Allocate, Abort.Panic]:
+    room: mutable World = World{draw: 99, left: 0, acted: [], seen: [], lateness: 1}
+    outcome: TaughtMachineOutcome = |room|
+        get taught(&room, TeachingTerms{clean: 60, episodes: 5000, manner: TeacherManner.Late(2)}) else return 11
+    0 if outcome.passed and outcome.effort.mistakes > 0 and is_right(&outcome.machine, 8) else 12
+
+# The empty history has no answer, and so a state of its own.
+def answers() -> i32 can[Memory.Allocate, Abort.Panic]:
+    room: mutable World = world()
+    outcome: TaughtMachineOutcome = |room|
+        get taught(&room, TeachingTerms{clean: 60, episodes: 3000, manner: TeacherManner.Answers}) else return 21
+    0 if outcome.passed and outcome.effort.questions > 0 and LearnedMachines::states(&outcome.machine) == 4 and is_right(&outcome.machine, 8) else 22
+
+def judges() -> i32 can[Memory.Allocate, Abort.Panic]:
+    room: mutable World = world()
+    outcome: TaughtMachineOutcome = |room|
+        get taught(&room, TeachingTerms{clean: 60, episodes: 5000, manner: TeacherManner.Judges}) else return 31
+    0 if outcome.passed and is_right(&outcome.machine, 8) else 32
+
+# One state leaves its action to the helper.
+def helped() -> i32 can[Memory.Allocate, Abort.Panic]:
+    room: mutable World = World{draw: 7, left: 0, acted: [], seen: [], helped: true}
+    outcome: TaughtMachineOutcome = |room|
+        get taught(&room, TeachingTerms{clean: 60, episodes: 3000, helpers: 1}) else return 41
+    return 42 if not outcome.passed or LearnedMachines::states(&outcome.machine) > 3
+    seen: i64[2] = [1, 1]
+    0 if LearnedMachines::answer(&outcome.machine, seen[:]) is MachineAnswer.Helper(helper) and helper == 0 and LearnedMachines::answer(&outcome.machine, seen[0:1]) is MachineAnswer.Action(action) and action == 7 else 43
+
+def practised(room: mutable World&, machine: LearnedMachine&, clean: i64) -> PractisedMachine? can[Memory.Allocate, Abort.Panic]:
+    can TakeoverTeacher with Counting(room):
+        catch Takeovers::practised(machine, clean, 500):
+            practised: return practised
+            error _: return null
+
+# A machine from bytes acts as the one that was saved, and one that knows nothing is taken over at once.
+def kept() -> i32 can[Memory.Allocate, Abort.Panic]:
+    room: mutable World = world()
+    outcome: TaughtMachineOutcome = |room|
+        get taught(&room, TeachingTerms{clean: 60, episodes: 3000}) else return 51
+    image: darray[u8] = MachineImages::saved(&outcome.machine)
+    machine: LearnedMachine =
+        catch MachineImages::opened(image[:]):
+            machine: machine
+            error _: return 52
+    done: PractisedMachine = |room|
+        get practised(&room, &machine, 100) else return 53
+    return 54 if done.effort.clean != 100 or done.shown != null
+    untaught: LearnedMachine = LearnedMachines::untaught()
+    stopped: PractisedMachine = |room|
+        get practised(&room, &untaught, 100) else return 55
+    shown: ShownEpisode = get stopped.shown else return 56
+    return 57 if stopped.effort.clean != 0 or stopped.effort.demonstrated != shown.seen.count.i64() or shown.right.count != shown.seen.count
+    # What it was shown makes a machine that is right on that.
+    merged: LearnedMachine =
+        catch LearnedMachines::merged([shown][:]):
+            merged: merged
+            error _: return 58
+    return 59 if not (LearnedMachines::answer(&merged, shown.seen[:]) is MachineAnswer.Action(action) and action == by_three(shown.seen[:]))
+    for place in 0..<image.count:
+        damaged: darray[u8] = [byte ^ 4 if at == place else byte for at, byte in image.enumerate()]
+        whole: bool = catch MachineImages::opened(damaged[:]):
+            _: true
+            error _: false
+        return 60 if whole
+    0
+
+def refused(room: mutable World&, terms: TeachingTerms, expected: TeachingRefusal) -> bool can[Memory.Allocate, Abort.Panic]:
+    can TakeoverTeacher with Counting(room):
+        catch Takeovers::taught(terms):
+            _: return false
+            error reason: return reason == expected
+
+def refusals() -> i32 can[Memory.Allocate, Abort.Panic]:
+    room: mutable World = World{draw: 1, left: 0, acted: [], seen: [], episodes: 2}
+    stopped: bool = |room|
+        refused(&room, TeachingTerms{clean: 60, episodes: 3000}, TeachingRefusal.Stopped)
+    return 71 if not stopped
+    unfit: bool = |room|
+        refused(&room, TeachingTerms{clean: 60, episodes: 3000, helpers: 1, manner: TeacherManner.Answers}, TeachingRefusal.Terms)
+    0 if unfit else 72
+
+# An episode that an apprentice plays until its first wrong action.
+def played(room: mutable World&, apprentice: mutable Apprentice&) -> bool error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+    seen: darray[i64] = [drawn(room, 2) for _ in 0..<1 + drawn(room, Longest)]
+    own: darray[i64] =
+        for step in 0..<seen.count |own: darray[i64] = []| -> own:
+            action: i64 = get LearnedApprentices::action(apprentice, seen[0:step + 1]) else break
+            own.push(action)
+            break if action != by_three(seen[0:step + 1])
+    right: bool = own.count == seen.count and own[own.count - 1] == by_three(seen[:])
+    return true if right
+    asked: bool = own.count == 0 or own[own.count - 1] == by_three(seen[0:own.count])
+    shown: darray[i64?] = [by_three(seen[0:step + 1]) for step in own.count..<seen.count]
+    try LearnedApprentices::taken_over(apprentice, seen[:], own[:], shown[:], 0, asked)
+    false
+
+def practise(room: mutable World&, apprentice: mutable Apprentice&, episodes: i64) -> i64 error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+    for _ in 0..<episodes |room, apprentice, clean: i64 = 0| -> clean:
+        right: bool = try played(room, apprentice)
+        clean <- clean + 1 if right else 0
+
+# Learns half, is saved, and learns on from the bytes as the one that was not.
+def apprentice() -> i32 error[MachineRefusal] can[Memory.Allocate, Abort.Panic]:
+    room: mutable World = world()
+    first: mutable Apprentice = try LearnedApprentices::opened(ApprenticeTerms{})
+    _ = |room, first|
+        try practise(&room, &first, 12)
+    image: darray[u8] = LearnedApprentices::saved(&first)
+    second: mutable Apprentice = try LearnedApprentices::resumed(image[:])
+    other: mutable World = World{draw: room.draw, left: 0, acted: [], seen: []}
+    clean: i64 = |room, first|
+        try practise(&room, &first, 400)
+    again: i64 = |other, second|
+        try practise(&other, &second, 400)
+    return 81 if clean < 50 or again != clean or LearnedApprentices::takeovers(&first) != LearnedApprentices::takeovers(&second)
+    machine: LearnedMachine = LearnedApprentices::machine(&second)
+    return 82 if not is_right(&machine, 8)
+    damaged: darray[u8] = [byte ^ 1 if at == 30 else byte for at, byte in image.enumerate()]
+    refused: bool = catch LearnedApprentices::resumed(damaged[:]):
+        _: false
+        error reason: reason == MachineRefusal.Damaged
+    0 if refused else 83
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    checks: i32[7] = [shows(), late(), answers(), judges(), helped(), kept(), refusals()]
+    for status in checks:
+        return status if status != 0
+    catch apprentice():
+        status: status
+        error _: 84
