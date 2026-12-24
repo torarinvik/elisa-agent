@@ -1,0 +1,129 @@
+"""
+Judgements that carry over to every observation which agrees on the components that matter (THEORY §53).
+
+An observation is a row of readings, one for each component, and an action a number. Readings and actions are the program's own
+numbers from nought on. Told which actions were good in which observations, the learner finds out by which sets of components
+the verdicts go, and judges actions in observations that it never saw. In a question -1 stands for a reading or an action that
+was never met.
+
+    learner: mutable RelevanceLearner = try CarriedJudgements::opened(JudgementSettings{components: 3, largest: 2})
+    try CarriedJudgements::judge(&learner, seen[:], 4, true)
+    place: usize = try CarriedJudgements::decide(&learner, offered[:], actions[:])
+
+A set that a judgement contradicts loses weight: it keeps the share `keep` of it, so with `keep` nought it is dropped, which is
+right where no verdict is ever wrong. Components that are `ordered` have readings of which the larger or the smaller may be
+preferred; `prefer` teaches which. An error teaches nothing.
+"""
+include "../internal/relevance.elisa"
+
+error JudgementError:
+    # A count, a share or a component outside its bounds, or a component named twice.
+    Setting
+    # Readings that do not come as one row for each action, a number below nought in what is judged, or nothing to decide among.
+    Shape
+    # More classes of observations than the learner can count.
+    Room
+    # These are not the bytes of a learner, or not all of them, or some have changed.
+    Damaged
+
+struct JudgementSettings:
+    # How many readings an observation has, and of how many a set has at most.
+    components: i64
+    largest: i64
+    # The components whose readings split the problem: each combination of them is learned by itself.
+    always: view[i64]
+    # The components whose readings can be compared. They are left out of the sets.
+    ordered: view[i64]
+    # The share of its weight that a set keeps at each contradiction, and the share of the best weight below which it is dropped.
+    keep: f64 = 0.0
+    negligible: f64 = 0.000000001
+    # Whether a set votes by the odds that it is right instead (§53.9). None is dropped then.
+    odds: bool = false
+    # Whether each action is learned by itself, where not all go by the same components (§53.8).
+    apart: bool = false
+    # Where the guesses of `decide` begin.
+    seed: u64 = 0
+
+# The weight of the sets that judge an action good, and of those that judge it bad.
+struct CarriedVotes:
+    good: f64
+    bad: f64
+
+module CarriedJudgements:
+    private:
+        def told(reason: EpisodeError) -> JudgementError:
+            match reason:
+                EpisodeError.ResourceLimit: JudgementError.Room
+                _: JudgementError.Shape
+
+    public:
+        # A learner that was told nothing yet.
+        def opened(settings: JudgementSettings) -> RelevanceLearner error[JudgementError] can[Memory.Allocate, Abort.Panic]:
+            raise JudgementError.Setting if settings.components < 0 or settings.largest < 0
+            components: RelevanceComponents = RelevanceComponents{count: settings.components.usize(), always: settings.always.clone(), ordered: settings.ordered.clone(), apart: settings.apart}
+            catch Relevances::opened(components, settings.largest.usize(), settings.keep, settings.negligible, settings.odds, settings.seed):
+                learner: learner
+                error _: raise JudgementError.Setting
+
+        # Learns that an action is good or bad in an observation.
+        def judge(learner: mutable RelevanceLearner&, observation: view[i64], action: i64, good: bool) -> void error[JudgementError] can[Memory.Allocate, Abort.Panic]:
+            actions: i64[1] = [action]
+            verdicts: bool[1] = [good]
+            try judge_each(learner, observation, actions[:], verdicts[:])
+
+        # Learns from many judgements in order. The observations lie end to end.
+        def judge_each(learner: mutable RelevanceLearner&, observations: view[i64], actions: view[i64], good: view[bool]) -> void error[JudgementError] can[Memory.Allocate, Abort.Panic]:
+            verdicts: darray[u8] = [1.u8() if verdict else 0.u8() for verdict in good]
+            catch Relevances::judge(&learner.state, observations, actions, verdicts[:]):
+                _: pass
+                error reason: raise told(reason)
+
+        def votes(learner: mutable RelevanceLearner&, observation: view[i64], action: i64) -> CarriedVotes error[JudgementError] can[Memory.Allocate, Abort.Panic]:
+            actions: i64[1] = [action]
+            tallies: mutable f64[2] = [0.0, 0.0]
+            catch Relevances::votes(&learner.state, observation, actions[:], tallies[:]):
+                _: CarriedVotes{good: tallies[0], bad: tallies[1]}
+                error reason: raise told(reason)
+
+        # The place of the action to take, of which each has an observation of its own: one believed good, the furthest in the
+        # preferred directions and then by the widest majority, or else a guess among those that no majority believes bad.
+        def decide(learner: mutable RelevanceLearner&, observations: view[i64], actions: view[i64]) -> usize error[JudgementError] can[Memory.Allocate, Abort.Panic]:
+            catch Relevances::decide(&learner.state, observations, actions):
+                place: place.usize()
+                error reason: raise told(reason)
+
+        # Learns that an action was chosen in one observation before the same action in each of the others, which lie end to end.
+        def prefer(learner: mutable RelevanceLearner&, chosen: view[i64], others: view[i64], action: i64) -> void error[JudgementError] can[Memory.Allocate, Abort.Panic]:
+            catch Relevances::preferred(&learner.state, chosen, others, action):
+                _: pass
+                error reason: raise told(reason)
+
+        # Above nought where larger readings of an ordered component are preferred and below where smaller ones are, or null
+        # where the component is not ordered.
+        def direction(learner: RelevanceLearner&, component: i64) -> f64? can[Abort.Panic]:
+            for ordered, place in learner.state.components.ordered.enumerate():
+                return Relevances::direction(learner.state, ordered) if place == component
+            null
+
+        # How many sets of components still vote on an action in an observation.
+        def surviving(learner: RelevanceLearner&, observation: view[i64], action: i64) -> usize error[JudgementError] can[Memory.Allocate, Abort.Panic]:
+            catch Relevances::surviving(learner.state, observation, action):
+                sets: sets
+                error reason: raise told(reason)
+
+        # How many judgements the learner was told.
+        def judgements(learner: RelevanceLearner&) -> usize:
+            RelevanceParts::judgements(learner.state)
+
+        # How many preferences.
+        def preferences(learner: RelevanceLearner&) -> i64:
+            learner.state.preferences
+
+        # The learner as bytes, to be kept in a file.
+        def saved(learner: RelevanceLearner&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            RelevanceImage::saved(learner.state)
+
+        def resumed(image: view[u8]) -> RelevanceLearner error[JudgementError] can[Memory.Allocate, Abort.Panic]:
+            catch RelevanceImage::resumed(image):
+                learner: learner
+                error _: raise JudgementError.Damaged

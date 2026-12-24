@@ -51,21 +51,6 @@ module RelevanceInterface:
             output[0] <- value
             Success
 
-        # The rows of `codes` in which no majority believes the action bad.
-        def rival_rows(state: mutable RelevanceKnown&, codes: view[i64], action: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            rivals: darray[i64] = |state|
-                asked: darray[i64] = [action for _ in 0..<codes.len / state.components.count]
-                try Relevances::rivals(state, codes, asked[:])
-            for place in rivals |read: darray[i64] = []| -> read:
-                read.extend(codes[place.usize() * state.components.count:(place.usize() + 1) * state.components.count])
-
-        def preferred(state: mutable RelevanceKnown&, codes: view[i64], action: i64) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            raise EpisodeError.InvalidContract if state.components.count == 0 or codes.len < state.components.count or codes.len % state.components.count != 0
-            signs: darray[i64] = |state|
-                read: darray[i64] = try rival_rows(state, codes[state.components.count:], action)
-                Relevances::signs(state, codes[:state.components.count], read[:])
-            try Relevances::prefer(state, signs[:])
-
         # Whatever makes a learner grow is given the learner whole, as `Handles::at` asks.
         def judged(learner: mutable RelevanceLearner&, codes: view[i64], actions: view[i64], good: view[u8]) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             try Relevances::judge(&learner.state, codes, actions, good)
@@ -77,7 +62,9 @@ module RelevanceInterface:
             try Relevances::decide(&learner.state, codes, actions)
 
         def informed(learner: mutable RelevanceLearner&, codes: view[i64], action: i64) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
-            try preferred(&learner.state, codes, action)
+            width: usize = learner.state.components.count
+            raise EpisodeError.InvalidContract if width == 0 or codes.len < width
+            try Relevances::preferred(&learner.state, codes[:width], codes[width:], action)
 
     public:
         def open(rule: ElisaAgentRelevance&, components: i64, always: view[i64], ordered: view[i64], handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

@@ -216,6 +216,20 @@ module Relevances:
             for row in 0..<(rivals.len / better.len if better.len > 0 else 0) |signs: darray[i64] = []| -> signs:
                 signs.extend([(1 if rivals[row * better.len + place.usize()] > better[place.usize()] else 0) - (1 if rivals[row * better.len + place.usize()] < better[place.usize()] else 0) for place in state.components.ordered])
 
+        # An action was chosen in one observation before each of the others, for such callers. Those in which a majority believes
+        # it bad were no rivals.
+        def preferred(state: mutable RelevanceKnown&, better: view[i64], others: view[i64], action: i64) -> void error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
+            raise EpisodeError.InvalidContract if better.len == 0 or better.len != state.components.count or others.len % better.len != 0
+            signs: darray[i64] = |state|
+                read: darray[i64] = |state|
+                    believed: darray[i64] =
+                        asked: darray[i64] = [action for _ in 0..<others.len / better.len]
+                        try rivals(state, others, asked[:])
+                    for place in believed |read: darray[i64] = []| -> read:
+                        read.extend(row_of(state, others, place.usize()))
+                signs(state, better, read[:])
+            try prefer(state, signs[:])
+
         # Take one of several actions, for such callers. Where none is believed good the guess is the learner's own.
         def decide(state: mutable RelevanceKnown&, codes: view[i64], actions: view[i64]) -> i64 error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.InvalidContract if codes.len != actions.len * state.components.count

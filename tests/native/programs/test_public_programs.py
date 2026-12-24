@@ -12,7 +12,7 @@ HERE = Path(__file__).parent
 
 
 @pytest.mark.parametrize("level", ("-O0", "-O2"))
-@pytest.mark.parametrize("source", ("shared_parts",))
+@pytest.mark.parametrize("source", ("carried_judgements", "shared_parts"))
 def test_program(tmp_path: Path, source: str, level: str) -> None:
     if not (compiler := os.getenv("ELISA_STAGE1")):
         pytest.skip("set ELISA_STAGE1 to build the native test program")

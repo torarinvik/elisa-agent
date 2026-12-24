@@ -2173,11 +2173,14 @@ of batches. `IndexedInquiries` checks columns, ends and room before it admits
 anything. Where memory runs out in a window, the error carries the rounds
 that were completed.
 
-An Elisa program runs a learner against its own world with
-`InquiryLoop::run`, against a library exporting `nca_world_v1` with
-`run_world`, and against a function with `InquiryWorlds::run_called`. C
-programs use the `elisa_agent_inquiry_*`, `elisa_agent_relevance_*` and
-`elisa_agent_wholes_*` functions.
+An Elisa program holds a learner of relevance by `CarriedJudgements`
+(`native/public/learned/carried_judgements.elisa`), which judges, votes,
+decides, learns preferences and saves without Python, as
+`tests/native/programs/carried_judgements.elisa` shows. It runs an inquiring
+learner against its own world with `InquiryLoop::run`, against a library
+exporting `nca_world_v1` with `run_world`, and against a function with
+`InquiryWorlds::run_called`. C programs use the `elisa_agent_inquiry_*`,
+`elisa_agent_relevance_*` and `elisa_agent_wholes_*` functions.
 
 The CPU gate checks each inquiry batch against its fixed size and compares
 its results with a separate count before and after each sample.
