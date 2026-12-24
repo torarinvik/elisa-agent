@@ -3,17 +3,6 @@
 include "std:collections.elisa"
 include "../public/kept_cases.elisa"
 
-error GateError:
-    Shape
-    # An evaluation names a record twice.
-    Repeated
-    # Two evaluations differ about a record.
-    Disagree
-    # There are more cases than the caller allows.
-    Budget
-    # A reported risk is no probability.
-    Report
-
 # Each route's cases, without repetition: where they end, and for each its place among the given ones.
 struct RouteCases:
     ends: darray[i64]
@@ -53,6 +42,13 @@ module KeptEvidence:
             for case, old in earlier.enumerate() |losses: i64 = 0, wins: i64 = 0| -> Compared{losses: losses, wins: wins}:
                 losses <- losses + 1 if old != 0 and later[case] == 0
                 wins <- wins + 1 if old == 0 and later[case] != 0
+
+        # The same of outcomes that are as many.
+        def changed(earlier: view[bool], later: view[bool]) -> Compared can[Abort.Panic]:
+            requires earlier.len == later.len
+            for case, old in earlier.enumerate() |losses: i64 = 0, wins: i64 = 0| -> Compared{losses: losses, wins: wins}:
+                losses <- losses + 1 if old and not later[case]
+                wins <- wins + 1 if later[case] and not old
 
         # Each key's mean report. A key without reports has 0, and one that an audit refuted has 1.
         def surprises(keys: view[i64], reports: view[f64], refuted: view[u8]) -> darray[f64] error[GateError] can[Memory.Allocate, Abort.Panic]:

@@ -1,6 +1,27 @@
 """
 What is known of the cases that routes have answered, and how a later outcome compares with an earlier one (THEORY §43.4).
 """
+
+error GateError:
+    # What was given doesn't belong together: outcomes of another number than the cases, or a route without a name.
+    Shape
+    # An evaluation names a case twice.
+    Repeated
+    # Two evaluations differ about a case.
+    Disagree
+    # There are more cases than the program allows.
+    Budget
+    # A reported risk is no probability.
+    Report
+    # The program couldn't judge a case.
+    Stopped
+
+# Cases that a trusted evaluation of a route has, and whether the route was right in each.
+struct RetainedCases:
+    route: sview
+    cases: view[sview]
+    right: view[bool]
+
 # Evaluations: each one's route and where its cases end, and for each case its record and whether it was right.
 struct Evaluations:
     routes: view[i64]

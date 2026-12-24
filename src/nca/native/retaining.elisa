@@ -1,19 +1,14 @@
 """
-Retention for Python: pools of fresh cases for sampled admission, how ready each key is to change, why it surprises,
-tests of a fixed candidate, and decisions about what a learner makes. Routes, records and keys are numbers here, whose names
-Python keeps.
+Retention for Python: gates on fresh cases, how ready each key is to change, why it surprises, tests of a fixed candidate, and
+decisions about what a learner makes. Keys are numbers here, whose names Python keeps.
 """
 include "std:elisacore_runtime_prelude.elisa"
-include "./retention/pools.elisa.inc"
 include "./retention/plasticity.elisa.inc"
 include "./retention/reasons.elisa.inc"
+include "./retention/certifying/python_gates.elisa.inc"
 include "./retention/certifying/python_acquisition.elisa.inc"
 include "./retention/certifying/python_tests.elisa.inc"
 include "./retention/certifying/python_votes.elisa.inc"
-
-struct KeptPools:
-    memory: owned region
-    state: mutable RoutePools @memory
 
 struct KeptPlasticity:
     memory: owned region
@@ -30,35 +25,6 @@ struct KeptDue:
 error RetainingError:
     # A share outside nought to one, thresholds out of order, or a length that does not fit.
     Setting
-
-def open_pools(tolerance: f64, risk: f64, most: i64, seed: u64) -> KeptPools error[PoolError] can[Memory.Allocate, Abort.Panic]:
-    raise PoolError.Shape if not PoolBooks::terms_fit(PoolTerms{tolerance: tolerance, risk: risk, most: most})
-    region memory(4096)
-    KeptPools{memory: move memory, state: PoolBooks::empty(PoolTerms{tolerance: tolerance, risk: risk, most: most}, xoshiro256_new(seed))}
-
-def admit(kept: mutable KeptPools&, routes: view[i64], ends: view[i64], numbers: view[i64], right: view[u8]) -> void error[PoolError] can[Memory.Allocate, Abort.Panic]:
-    try PoolBooks::admitted(&kept.state, routes, ends, numbers, right)
-
-# How many cases of a route were drawn and how many not.
-def pool_sizes(kept: KeptPools&, route: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    [PoolBooks::drawn(&kept.state, route), PoolBooks::unused(&kept.state, route)]
-
-def pool_cases(kept: KeptPools&, route: i64, first: i64, count: i64) -> darray[i64] error[PoolError] can[Memory.Allocate, Abort.Panic]:
-    cases: darray[PoolCase] = try PoolBooks::cases_of(&kept.state, route, first, count)
-    [case.number for case in cases]
-
-def pool_marks(kept: KeptPools&, route: i64, first: i64, count: i64) -> darray[u8] error[PoolError] can[Memory.Allocate, Abort.Panic]:
-    cases: darray[PoolCase] = try PoolBooks::cases_of(&kept.state, route, first, count)
-    [1.u8() if case.right else 0.u8() for case in cases]
-
-def draw(kept: mutable KeptPools&, routes: view[i64]) -> PoolDraw error[PoolError] can[Abort.Panic]:
-    try PoolBooks::draw(&kept.state, routes)
-
-def withdraw(kept: mutable KeptPools&, numbers: view[i64], lost: mutable view[i64]) -> void error[PoolError] can[Memory.Allocate, Abort.Panic]:
-    try PoolBooks::withdrawn(&kept.state, numbers, lost)
-
-def pool_numbers(kept: KeptPools&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-    PoolBooks::remembered(&kept.state)
 
 def decision_level(risk: f64, index: i64) -> f64:
     SampleSizes::decision_level(risk, index)
@@ -125,21 +91,24 @@ def contradictions_needed(cases: u64, tolerance: f64, confidence: f64, index: u6
     SignTests::contradictions_needed(cases, tolerance, confidence, index)
 
 export pymodule retaining:
-    class Pools = KeptPools
+    class Gate = KeptGate
     class Plasticity = KeptPlasticity
     class Cases = KeptCases
     class Due = KeptDue
     class Acquirer = KeptAcquirer
     class Screen = KeptScreen
     class Search = KeptSearch
-    fn open_pools
-    fn admit
-    fn pool_sizes
-    fn pool_cases
-    fn pool_marks
-    fn pool_numbers
-    fn draw
-    fn withdraw
+    fn open_gate
+    fn gate_add
+    fn gate_knows
+    fn gate_routes
+    fn gate_drawn
+    fn gate_unused
+    fn gate_remaining
+    fn gate_withdraw
+    fn gate_decide
+    fn gate_saved
+    fn gate_resumed
     fn decision_level
     fn required_cases
     fn open_plasticity

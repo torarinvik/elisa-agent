@@ -4,10 +4,13 @@ from __future__ import annotations
 import math
 import random
 from array import array
+from collections.abc import Callable, Iterable
+from itertools import accumulate
 
 import pytest
 
 from nca import native
+from nca.retention.sampled import packed
 import retaining_reference as reference
 import weighing_reference as weighing
 
@@ -16,43 +19,61 @@ pytestmark = pytest.mark.skipif(None in (kernel, stats), reason="the retention k
 SEEDS = range(30)
 
 
+def named(numbers: Iterable[int]) -> tuple[bytes, array[int]]:
+    return packed(map(str, numbers))
+
+
+def refusal(call: Callable[[], None], kind: type[Exception]) -> str | None:
+    try:
+        call()
+    except kind as error:
+        return error.variant
+    return None
+
+
 @pytest.mark.parametrize("seed", SEEDS)
 def test_pools_draw_the_same_cases(seed: int) -> None:
     draw = random.Random(seed)
     terms = draw.choice([0.5, 0.8]), 0.5, draw.choice([40, 400]), seed
-    pools = [(kernel, kernel.open_pools(*terms)), (reference, reference.open_pools(*terms))]
+    pools, gate = reference.open_pools(*terms), kernel.open_gate(*terms)
     right = {(route, case): draw.randrange(2) for route in range(4) for case in range(60)}
     for _ in range(60):
-        routes = array("q", draw.sample(range(4), draw.randint(1, 4)))
+        routes = draw.sample(range(4), draw.randint(1, 4))
         if draw.random() < 0.5:
             chosen = [draw.sample(range(60), draw.randrange(12)) for _ in routes]
-            ends = array("q", [sum(map(len, chosen[:place + 1])) for place in range(len(chosen))])
-            numbers = array("q", [case for cases in chosen for case in cases])
-            marks = bytearray(right[route, case] ^ (draw.random() < 0.002)
-                              for route, cases in zip(routes, chosen, strict=True) for case in cases)
-            refusals = []
-            for functions, kept in pools:
-                try:
-                    functions.admit(kept, routes, ends, numbers, marks)
-                    refusals.append(None)
-                except functions.PoolError as error:
-                    refusals.append(error.variant)
+            ends = array("q", accumulate(map(len, chosen)))
+            numbers = [case for cases in chosen for case in cases]
+            marks = bytes(right[route, case] ^ (draw.random() < 0.002)
+                          for route, cases in zip(routes, chosen, strict=True) for case in cases)
+            refusals = [refusal(lambda: reference.admit(pools, routes, ends, numbers, marks), reference.PoolError),
+                        refusal(lambda: kernel.gate_add(gate, *named(routes), ends, *named(numbers), marks), kernel.SampledGateError)]
             assert refusals[0] == refusals[1]
         elif draw.random() < 0.6:
-            assert len({str(functions.draw(kept, routes)) for functions, kept in pools}) == 1
+            asked: list[tuple[str, str, bool]] = []
+            found = kernel.gate_decide(gate, lambda *case: asked.append(case) or len(asked) % 7 == 0, *named(routes))
+            expected = reference.draw(pools, routes)
+            assert (found["decision"], found["cases"]) == (expected["decision"], expected["cases"])
+            if expected["decision"] < 0:
+                assert not asked
+                assert [lost < 0 for lost in found["losses"]] == [max(reference.pool_sizes(pools, route)[1], 0) < found["cases"] for route in routes]
+            else:
+                drawn = [(route, reference.pool_sizes(pools, route)[0] - found["cases"]) for route in routes]
+                assert asked == [(str(route), str(case), bool(bit)) for route, first in drawn
+                                 for case, bit in zip(reference.pool_cases(pools, route, first, found["cases"]),
+                                                      reference.pool_marks(pools, route, first, found["cases"]), strict=True)]
+                assert sum(found["losses"]) == len(asked) // 7
         else:
-            gone, known = array("q", draw.sample(range(70), 9)), len(pools[1][1].pools)
-            lost = [array("q", bytes(8 * known)) for _ in pools]
-            for (functions, kept), counts in zip(pools, lost, strict=True):
-                functions.withdraw(kept, gone, counts)
-            assert lost[0] == lost[1]
+            gone, lost = draw.sample(range(70), 9), array("q", bytes(8 * len(pools.pools)))
+            reference.withdraw(pools, gone, lost)
+            assert list(kernel.gate_withdraw(gate, *named(gone))) == list(lost)
+        if draw.random() < 0.1:
+            gate = kernel.gate_resumed(kernel.gate_saved(gate))
+        assert kernel.gate_routes(gate) == list(map(str, pools.pools))
         for route in range(4):
-            sizes = kernel.pool_sizes(pools[0][1], route)
-            assert sizes == reference.pool_sizes(pools[1][1], route)
-            for read in ("pool_cases", "pool_marks"):
-                assert len({str(list(getattr(functions, read)(kept, route, 0, max(sum(sizes), 0))))
-                            for functions, kept in pools}) == 1
-        assert sorted(kernel.pool_numbers(pools[0][1])) == sorted(reference.pool_numbers(pools[1][1]))
+            drawn, unused = (max(size, 0) for size in reference.pool_sizes(pools, route))
+            cases = list(map(str, reference.pool_cases(pools, route, 0, drawn + unused)))
+            assert kernel.gate_drawn(gate, str(route)) == cases[:drawn] and kernel.gate_unused(gate, str(route)) == cases[drawn:]
+            assert kernel.gate_remaining(gate, str(route)) == unused and kernel.gate_knows(gate, str(route)) == (route in pools.pools)
 
 
 @pytest.mark.parametrize("seed", SEEDS)

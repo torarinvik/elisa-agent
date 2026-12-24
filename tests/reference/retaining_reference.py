@@ -139,10 +139,6 @@ def pool_marks(kept: _Pools, route: int, first: int, count: int) -> list[int]:
     return [bit for _, bit in kept.pools.get(route, _Pool()).cases[first:first + count]]
 
 
-def pool_numbers(kept: _Pools) -> list[int]:
-    return [number for pool in kept.pools.values() for number in (*pool.known, *pool.retired)]
-
-
 def draw(kept: _Pools, routes: Sequence[int]) -> Draw:
     level = decision_level(kept.risk, kept.decisions)
     try:

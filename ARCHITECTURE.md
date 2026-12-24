@@ -893,7 +893,8 @@ are internal: they move and change without notice, and no package includes them.
   a `PackageStore`, also on records that are kept, `refined_answers.elisa`, which has experts do better until an
   answer of a `Kernel` risks little enough, `refinement_rounds.elisa`, which does so for many cases at a time that
   the program runs in its own way, `route_votes.elisa`, routes of a `Kernel` that share no expert, a vote over them and
-  how often it is wrong at most, `calibrations.elisa`, how sure an expert may be of its answers, fitted on some
+  how often it is wrong at most, `replay_gates.elisa`, what a change wins and loses on all retained cases,
+  `sampled_gates.elisa`, whether it may be admitted, on retained cases that no decision has seen, `calibrations.elisa`, how sure an expert may be of its answers, fitted on some
   cases and audited on others, also for each group of inputs, `calibrated_readers.elisa`, the same as experts of a
   `Kernel`, and `plan_replays.elisa`, what a plan of a `Kernel` that may take another's place wins and loses on known
   cases (with `plan_failures.elisa` and `evidence_types.elisa`).
@@ -4916,7 +4917,9 @@ an admitted prefix. `SampledGate.bind_add` snapshots the claims and validates
 the baseline once. It checks current issuer trust, conflicts and freshness
 on every invocation. Rebind when inputs change.
 
-The Python sampler bounds live route/record pairs across admissions.
+`SampledGate` is a handle on `SampledGates`
+([`public/evidence/sampled_gates.elisa`](src/nca/native/public/evidence/sampled_gates.elisa)), which keeps the pools,
+draws, asks the caller of each drawn case and decides. It bounds live route/record pairs across admissions.
 Withdrawal releases those slots. A rejected batch leaves the pools and
 seeded shuffle unchanged. Withdrawal retires each previously drawn reference for that route for the
 gate's lifetime. Re-admission cannot make it fresh. The gate retains one

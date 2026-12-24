@@ -18,9 +18,9 @@ from __future__ import annotations
 
 from array import array
 from copy import deepcopy
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from itertools import count
+from itertools import accumulate, chain
 
 from nca.evidence import Issuers, trusted
 from nca.held import Held
@@ -29,6 +29,10 @@ from nca.native import required
 from nca.objects import Attestation, Ref
 from nca.retention import _Baseline, _validated_baselines
 from nca.stats import family_audit_alpha
+
+
+# The most cases that a gate counts.
+_MOST = 2**63 - 1
 
 
 def decision_level(confidence: float, index: int) -> float:
@@ -51,6 +55,12 @@ def required_cases(tolerance: float, level: float) -> int:
     if cases < 0:
         raise ValueError("tolerance and level need more cases than can be counted")
     return cases
+
+
+def packed(names: Iterable[str]) -> tuple[bytes, array[int]]:
+    """Names one after another, and where each ends."""
+    rows = [name.encode() for name in names]
+    return b"".join(rows), array("q", accumulate(map(len, rows)))
 
 
 def checked_seed(seed: int) -> int:
@@ -105,13 +115,8 @@ class SampledGate(Held, settled=("confidence", "tolerance"), decided=("drawn", "
         self._memory, self._issuers, self._max_cases = memory, issuers, max_cases
         if type(max_cases) is not int or max_cases < 0:
             raise ValueError("case budget must be a nonnegative integer")
-        # Pools hold numbers for routes and records, whose names are kept here.
-        self._routes: dict[str, int] = {}
-        self._numbers: dict[Ref, int] = {}
-        self._references: dict[int, Ref] = {}
-        self._next, self._room = count(), 1024
         self._kernel = required("retaining")
-        self._kept = self._kernel.open_pools(tolerance, confidence, max_cases, checked_seed(seed))
+        self._kept = self._kernel.open_gate(tolerance, confidence, min(max_cases, _MOST), checked_seed(seed))
         self.add(retained)
 
     def add(self, retained: Sequence[Attestation]) -> None:
@@ -135,54 +140,32 @@ class SampledGate(Held, settled=("confidence", "tolerance"), decided=("drawn", "
         return admit
 
     def _admit(self, validated: dict[str, _Baseline]) -> None:
-        named = dict(self._routes)
-        routes, ends, numbers, right = array("q"), array("q"), array("q"), bytearray()
-        for identity, baseline in validated.items():
-            routes.append(named.setdefault(identity, len(named)))
-            numbers.extend(map(self._number, baseline.references))
-            right += baseline.right
-            ends.append(len(numbers))
+        columns = validated.values()
         try:
-            self._kernel.admit(self._kept, routes, ends, numbers, right)
-        except self._kernel.PoolError as error:
+            self._kernel.gate_add(self._kept, *packed(validated), array("q", accumulate(len(each.references) for each in columns)),
+                                  *packed(chain.from_iterable(each.references for each in columns)),
+                                  b"".join(each.right for each in columns))
+        except self._kernel.SampledGateError as error:
             raise ValueError("trusted retained outcomes disagree" if error.variant == "Disagree"
                              else "retained replay exceeds case budget") from None
-        self._routes = named
-
-    def _number(self, reference: Ref) -> int:
-        number = self._numbers.get(reference)
-        if number is None:
-            number = self._numbers[reference] = next(self._next)
-            self._references[number] = reference
-        return number
-
-    def _cases(self, identity: str, first: int, many: int) -> tuple[Ref, ...]:
-        """Some of a route's records, in pool order."""
-        numbers = self._kernel.pool_cases(self._kept, self._routes.get(identity, -1), first, many)
-        return tuple(map(self._references.__getitem__, numbers))
-
-    def _sizes(self, identity: str) -> tuple[int, int]:
-        """How many cases of a route were drawn, and how many not."""
-        drawn, unused = self._kernel.pool_sizes(self._kept, self._routes.get(identity, -1))
-        return max(drawn, 0), max(unused, 0)
 
     def knows(self, identity: str) -> bool:
         """Whether trusted retained cases were ever added for ``identity``."""
-        return identity in self._routes
+        return bool(self._kernel.gate_knows(self._kept, identity))
 
     @property
     def identities(self) -> tuple[str, ...]:
-        return tuple(self._routes)
+        return tuple(self._kernel.gate_routes(self._kept))
 
     def drawn(self, identity: str) -> tuple[Ref, ...]:
         """Cases of ``identity`` already drawn, in draw order: no decision will
         use them again, so they are the first candidates for eviction."""
-        return self._cases(identity, 0, self._sizes(identity)[0])
+        return tuple(self._kernel.gate_drawn(self._kept, identity))
 
     def record_refs(self, *, drawn: bool) -> Iterator[Ref]:
-        """Yield record references in route and pool order for eviction."""
-        for identity in self._routes:
-            yield from self.drawn(identity) if drawn else self._cases(identity, *self._sizes(identity))
+        """Record references in route and pool order, for eviction."""
+        read = self._kernel.gate_drawn if drawn else self._kernel.gate_unused
+        return chain.from_iterable(read(self._kept, identity) for identity in self.identities)
 
     def withdraw_records(self, references: frozenset[Ref]) -> dict[str, int]:
         return self.withdraw(references)
@@ -192,23 +175,16 @@ class SampledGate(Held, settled=("confidence", "tolerance"), decided=("drawn", "
         the unused cases each route lost. Later draws come only from what
         remains unused (``NCA.withdraw_fresh``), so fewer cases can mean
         refusals for insufficient evidence, never acceptance without it."""
-        lost = array("q", bytes(8 * len(self._routes)))
-        gone = array("q", [self._numbers[reference] for reference in references if reference in self._numbers])
-        self._kernel.withdraw(self._kept, gone, lost)
-        if len(self._references) > self._room:
-            # Forget the names that no pool mentions, each time as many again have come.
-            self._references = {number: self._references[number] for number in self._kernel.pool_numbers(self._kept)}
-            self._numbers = {reference: number for number, reference in self._references.items()}
-            self._room = 2 * len(self._references) + 1024
-        return {identity: many for identity, many in zip(self._routes, lost, strict=True) if many}
+        lost = self._kernel.gate_withdraw(self._kept, *packed(references))
+        return {identity: many for identity, many in zip(self.identities, lost, strict=True) if many}
 
     def unused(self, identity: str) -> frozenset[Ref]:
         """Cases of ``identity`` no decision has drawn yet; proposals must not
         be trained on them (``NCA.allocate_skips_drawn``)."""
-        return frozenset(self._cases(identity, *self._sizes(identity)))
+        return frozenset(self._kernel.gate_unused(self._kept, identity))
 
     def remaining(self, identity: str) -> int:
-        return self._sizes(identity)[1]
+        return int(self._kernel.gate_remaining(self._kept, identity))
 
     def decide(self, identities: Sequence[str],
                loss: Callable[[str, MemoryRecord, bool], bool]) -> SampledDecision:
@@ -222,28 +198,22 @@ class SampledGate(Held, settled=("confidence", "tolerance"), decided=("drawn", "
         further losses (Theorem 43.1 holds for any fixed per-case loss).
         """
         affected = tuple(dict.fromkeys(identities))
-        if not affected:
-            return SampledDecision(None, 0, ())
+        # As they were drawn, whatever ``loss`` does to the gate.
+        drawn: dict[str, list[Ref]] = {identity: [] for identity in affected}
+
+        def judged(identity: str, reference: Ref, right: bool) -> bool:
+            lost = loss(identity, self._memory.get(reference), right)
+            if type(lost) is not bool:
+                raise TypeError("sampled loss must be a boolean")
+            drawn[identity].append(reference)
+            return lost
+
         try:
-            found = self._kernel.draw(self._kept, array("q", [self._routes.get(identity, -1) for identity in affected]))
-        except self._kernel.PoolError:
+            found = self._kernel.gate_decide(self._kept, judged, *packed(affected))
+        except self._kernel.SampledGateError:
             raise ValueError("no number of cases is known to show so small a loss rate") from None
-        cases = found["cases"]
+        cases, losses = found["cases"], dict(zip(affected, found["losses"], strict=True))
         if found["decision"] < 0:
-            return SampledDecision(None, cases, (),
-                                   tuple(identity for identity in affected if self.remaining(identity) < cases))
-        drawn = {}
-        for identity, route in ((identity, self._routes[identity]) for identity in affected):
-            start = self._sizes(identity)[0] - cases
-            drawn[identity] = (self._cases(identity, start, cases),
-                               self._kernel.pool_marks(self._kept, route, start, cases))
-        routes = []
-        for identity, (records, right) in drawn.items():
-            losses = 0
-            for record, bit in zip(records, right, strict=True):
-                lost = loss(identity, self._memory.get(record), bool(bit))
-                if type(lost) is not bool:
-                    raise TypeError("sampled loss must be a boolean")
-                losses += lost
-            routes.append(SampledRoute(identity, records, losses))
-        return SampledDecision(found["decision"], cases, tuple(routes))
+            return SampledDecision(None, cases, (), tuple(identity for identity, lost in losses.items() if lost < 0))
+        return SampledDecision(found["decision"], cases, tuple(
+            SampledRoute(identity, tuple(drawn[identity]), lost) for identity, lost in losses.items()))

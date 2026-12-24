@@ -177,8 +177,7 @@ module RoutedChoosers:
                     experts.digests.extend(counted(name)[:])
 
         def type_number(types: mutable KeyTable&, name: view[u8]) -> i64 can[Memory.Allocate, Abort.Panic]:
-            known: i64 = KeyTables::number(types, 0, name)
-            known if known >= 0 else KeyTables::added(types, 0, name)
+            KeyTables::entered(types, 0, name)
 
         def keyed(chooser: mutable RoutedChooser&, expert: i64, key: view[f64]) -> void can[Memory.Allocate]:
             chooser.configuration.clear()

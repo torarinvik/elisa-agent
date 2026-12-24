@@ -1,8 +1,7 @@
 """Eviction for a Python caller, whose store and gates are its own objects."""
-include "../credit/calls.elisa.inc"
+include "../credit/names.elisa.inc"
 include "../public/memory/eviction.elisa"
 
-extern PyUnicode_FromStringAndSize(text: cstr, size: isize) -> py::Object?
 extern PyBytes_FromStringAndSize(bytes: u8&, size: isize) -> py::Object?
 extern PyErr_GetRaisedException() -> py::Object?
 extern PyErr_SetRaisedException(raised: py::Object) -> void
@@ -22,7 +21,7 @@ module PythonShelf:
         def names(records: view[sview]) -> py::Object error[NumberingError]:
             made: py::Object = get PyTuple_New(records.len.isize()) else raise NumberingError.Raised
             for place, record in records.enumerate():
-                name: py::Object = get PyUnicode_FromStringAndSize(record.data, record.len.isize()) else raise NumberingError.Raised
+                name: py::Object = try PythonNames::named(record)
                 raise NumberingError.Raised if PyTuple_SetItem(made, place.isize(), name) != 0
             made
 

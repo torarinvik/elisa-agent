@@ -1,0 +1,213 @@
+"""
+Whether a change may be admitted, decided on retained cases that no decision has seen (THEORY §43.7).
+
+Every route has a pool of cases that a trusted version answered. A decision draws as many unused cases from each route that a change
+affects as its share of the risk needs, and admits the change only if it loses none. A case is used up once it is drawn, whatever
+comes of it. If each pool is a fair sample of what its route is asked, any decision ever admits a change that loses more than
+`tolerance` of a route's cases with a chance of `risk` at most, however many decisions there are.
+
+    gate: mutable SampledGate = try SampledGates::opened(SampledTerms{tolerance: 0.05, risk: 0.01, most: 100000}, seed)
+    try SampledGates::add(&gate, retained[:])
+    can SampledCases with Judging(&changed):
+        verdict: SampledVerdict = try SampledGates::decided(&gate, ["example.route"][:])
+        if SampledGates::admits(verdict): ...
+
+`saved` has the pools, what was drawn, and what was spent of the risk. A gate that is made anew for each decision keeps no promise.
+"""
+include "./sampled_types.elisa"
+include "../internal/keeping.elisa"
+include "../internal/case_tests.elisa"
+
+# A program that has a changed version and can try it on retained cases.
+effect SampledCases:
+    # Whether the change loses this case, in which the trusted version was right or wrong. Most programs count a case as lost that
+    # was right and is wrong now.
+    def loses(route: sview, case: sview, was_right: bool) -> bool error[SampledGateError]
+
+struct SampledGate:
+    memory: owned region
+    pools: mutable RoutePools @memory
+    # The names of the routes, by the numbers that they have in the pools, and those of the cases.
+    routes: mutable KeyTable @memory
+    cases: mutable KeyTable @memory
+
+module SampledGates:
+    public:
+        # A gate without cases. `seed` decides in which order the cases of each `add` are drawn.
+        def opened(terms: SampledTerms, seed: u64) -> SampledGate error[SampledGateError] can[Memory.Allocate, Abort.Panic]:
+            raise SampledGateError.Setting if not PoolBooks::terms_fit(terms)
+            region memory(4096)
+            SampledGate{memory: move memory, pools: PoolBooks::empty(terms, xoshiro256_new(seed)), routes: KeyTables::empty(), cases: KeyTables::empty()}
+
+        # Puts the cases that are new behind the unused ones of their routes, in a random order, or none at all where it fails. Each
+        # route is named once, and each case once in a route. A route may come without any.
+        def add(gate: mutable SampledGate&, retained: view[RetainedCases]) -> void error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            raise SampledGateError.Shape if any each in retained where each.route.len == 0 or each.right.len != each.cases.len
+            raise SampledGateError.Shape if any each in retained where (any case in each.cases where case.len == 0)
+            routes: darray[i64] = [entered(&gate.routes, each.route) for each in retained]
+            cases: darray[i64] = [entered(&gate.cases, case) for each in retained for case in each.cases]
+            catch filed(gate, retained, routes[:], cases[:]):
+                _: return
+                error reason:
+                    forget_routes(gate, routes[:])
+                    forget_cases(gate, cases[:])
+                    raise reason
+
+        # Whether cases were ever added for a route, also none.
+        def knows(gate: SampledGate&, route: sview) -> bool can[Abort.Panic]:
+            number_of(gate, route) >= 0
+
+        # The names of the routes, in the order in which they came. They are the gate's, like all names here, until it changes.
+        def routes[@storage](gate: SampledGate& @storage) -> darray[sview] @storage can[Memory.Allocate, Abort.Panic]:
+            [KeyTables::key(&gate.routes, pool.route).sview() for pool in gate.pools.pools]
+
+        # The cases of a route that were drawn, in their order. Those of the last decision about the route are the last.
+        def drawn[@storage](gate: SampledGate& @storage, route: sview) -> darray[sview] @storage can[Memory.Allocate, Abort.Panic]:
+            named(gate, route, 0, max(PoolBooks::drawn(&gate.pools, number_of(gate, route)), 0))
+
+        # The cases that no decision has seen, in the order in which they will be drawn. A change must not be made with their help.
+        def unused[@storage](gate: SampledGate& @storage, route: sview) -> darray[sview] @storage can[Memory.Allocate, Abort.Panic]:
+            named(gate, route, max(PoolBooks::drawn(&gate.pools, number_of(gate, route)), 0), remaining(gate, route))
+
+        # How many there are of these.
+        def remaining(gate: SampledGate&, route: sview) -> i64 can[Abort.Panic]:
+            max(PoolBooks::unused(&gate.pools, number_of(gate, route)), 0)
+
+        # Takes cases out of every pool, and says how many unused ones each route lost, in the order of `routes`. One that was drawn
+        # doesn't become fresh by being added again, and an unused one may be.
+        def withdraw(gate: mutable SampledGate&, cases: view[sview]) -> darray[i64] error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            numbers: darray[i64] =
+                found: darray[i64] = [KeyTables::number(&gate.cases, 0, case[:]) for case in cases]
+                [number for number in found if number >= 0]
+            lost: mutable darray[i64] = [0 for _ in gate.pools.pools]
+            _ = |gate, lost|
+                try PoolBooks::withdrawn(&gate.pools, numbers[:], lost[:])
+                forget_cases(gate, numbers[:])
+            lost
+
+        # Draws fresh cases from each of these routes and has the program judge them.
+        def decided(gate: mutable SampledGate&, affected: view[sview]) -> SampledVerdict error[SampledGateError] can[SampledCases, Memory.Allocate, Abort.Panic]:
+            routes: darray[sview] = [route for place, route in affected.enumerate() if not (any earlier in affected[0:place] where earlier == route)]
+            return SampledVerdict.Unaffected if routes.count == 0
+            numbers: darray[i64] = [number_of(gate, route) for route in routes]
+            drawn: PoolDraw = try PoolBooks::draw(&gate.pools, numbers[:])
+            if drawn.decision < 0:
+                return SampledVerdict.Short(drawn.cases, [route for route in routes if remaining(gate, route) < drawn.cases])
+            # All are taken out before the first is judged, since a program may change the gate while it judges.
+            cases: darray[DrawnCase] = [case for number in numbers for case in try last_drawn(gate, number, drawn.cases)]
+            losses: darray[SampledLosses] =
+                for place, route in routes.enumerate() |losses: darray[SampledLosses] = []| -> losses:
+                    losses.push(SampledLosses{route: route, losses: try lost_of(route, cases[place * drawn.cases.usize():(place + 1) * drawn.cases.usize()])})
+            SampledVerdict.Judged(drawn.decision, drawn.cases, losses)
+
+        # Whether the change that a verdict is about may be admitted.
+        def admits(verdict: SampledVerdict) -> bool:
+            match verdict:
+                SampledVerdict.Unaffected: true
+                SampledVerdict.Short(_, _): false
+                SampledVerdict.Judged(_, _, routes): all route in routes where route.losses == 0
+
+        # The gate as bytes, for a file.
+        def saved(gate: SampledGate&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            names: darray[u8] = with_names(with_names(LearnerBytes::with_number([], Version), &gate.routes), &gate.cases)
+            LearnerBytes::sealed(PoolBooks::saved(names, &gate.pools))
+
+        # The gate that such bytes hold.
+        def resumed(image: view[u8]) -> SampledGate error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            raise SavedLearnerError.Damaged if not LearnerBytes::undamaged(image)
+            region memory(4096)
+            tables: GateTables = try tables_resumed(LearnerBytes::body(image))
+            SampledGate{memory: move memory, pools: tables.pools, routes: tables.routes, cases: tables.cases}
+
+    private:
+        const Version: i64 = 1
+
+        struct DrawnCase:
+            name: darray[u8]
+            right: bool
+
+        # What a gate holds, for `resumed`, which gives it a region of its own.
+        struct GateTables:
+            pools: RoutePools
+            routes: KeyTable
+            cases: KeyTable
+
+        def tables_resumed(body: view[u8]) -> GateTables error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            tables: GateTables =
+                place: mutable usize = 0
+                raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(body, &place)) != Version
+                routes: KeyTable = try names_resumed(body, &place)
+                cases: KeyTable = try names_resumed(body, &place)
+                GateTables{pools: try PoolBooks::resumed(body, &place), routes: routes, cases: cases}
+            raise SavedLearnerError.Damaged if not (all pool in tables.pools.pools where names_all(&tables, pool))
+            tables
+
+        def number_of(gate: SampledGate&, route: sview) -> i64 can[Abort.Panic]:
+            KeyTables::number(&gate.routes, 0, route[:])
+
+        # The number of a name, which gets one if it has none.
+        def entered(names: mutable KeyTable&, name: sview) -> i64 can[Memory.Allocate, Abort.Panic]:
+            KeyTables::entered(names, 0, name[:])
+
+        def filed(gate: mutable SampledGate&, retained: view[RetainedCases], routes: view[i64], cases: view[i64]) -> void error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            ends: darray[i64] =
+                for each in retained |ends: darray[i64] = [], stop: i64 = 0| -> ends:
+                    stop <- stop + each.cases.len.i64()
+                    ends.push(stop)
+            raise SampledGateError.Shape if named_twice(routes, [routes.len.i64()][:], gate.routes.rows.count) or named_twice(cases, ends[:], gate.cases.rows.count)
+            right: darray[u8] = [(1.u8() if was_right else 0) for each in retained for was_right in each.right]
+            try PoolBooks::admitted(&gate.pools, routes, ends[:], cases, right[:])
+
+        # Whether a number below `room` stands twice in one of the rows that end at `ends`.
+        def named_twice(numbers: view[i64], ends: view[i64], room: usize) -> bool can[Memory.Allocate, Abort.Panic]:
+            for row, stop in ends.enumerate() |seen: darray[i64] = [-1 for _ in 0..<room], first: usize = 0| -> false:
+                for number in numbers[first:stop.usize()] |seen|:
+                    return true if seen[number] == row.i64()
+                    seen[number] <- row.i64()
+                first <- stop.usize()
+
+        # Drops the names of routes that have no pool.
+        def forget_routes(gate: mutable SampledGate&, routes: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            for route in routes |gate|:
+                if gate.routes.rows[route].held and PoolBooks::drawn(&gate.pools, route) < 0:
+                    KeyTables::removed(&gate.routes, route)
+
+        # Drops the names of cases that no pool remembers.
+        def forget_cases(gate: mutable SampledGate&, cases: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+            for case in cases |gate|:
+                if gate.cases.rows[case].held and not PoolBooks::remembers(&gate.pools, case):
+                    KeyTables::removed(&gate.cases, case)
+
+        def named[@storage](gate: SampledGate& @storage, route: sview, first: i64, count: i64) -> darray[sview] @storage can[Memory.Allocate, Abort.Panic]:
+            cases: darray[PoolCase] = try PoolBooks::cases_of(&gate.pools, number_of(gate, route), first, count) else panic("a pool has fewer cases than it says")
+            [KeyTables::key(&gate.cases, case.number).sview() for case in cases]
+
+        def last_drawn(gate: SampledGate&, route: i64, count: i64) -> darray[DrawnCase] error[SampledGateError] can[Memory.Allocate, Abort.Panic]:
+            cases: darray[PoolCase] = try PoolBooks::cases_of(&gate.pools, route, PoolBooks::drawn(&gate.pools, route) - count, count)
+            [DrawnCase{name: KeyTables::key(&gate.cases, case.number).clone(), right: case.right} for case in cases]
+
+        def lost_of(route: sview, cases: view[DrawnCase]) -> i64 error[SampledGateError] can[SampledCases]:
+            for case in cases |losses: i64 = 0| -> losses:
+                lost: bool = try SampledCases.loses(route, case.name[:].sview(), case.right)
+                losses <- losses + 1 if lost else losses
+
+        # A name for each number, empty for one that stands for nothing now.
+        def with_names(output: mutable darray[u8], names: KeyTable&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            for place, row in names.rows.enumerate() |written: darray[u8] = LearnerBytes::with_number(output, names.rows.count.i64())| -> written:
+                written <- LearnerBytes::with_flags(written, KeyTables::key(names, place.i64()) if row.held else [])
+
+        def names_resumed(body: view[u8], place: mutable usize&) -> KeyTable error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            names, vacant =
+                for number in 0..<try LearnerBytes::number_at(body, place) |place, names: KeyTable = KeyTables::empty(), vacant: darray[i64] = []| -> (names, vacant):
+                    name: darray[u8] = try LearnerBytes::flags_at(body, place)
+                    raise SavedLearnerError.Damaged if name.count > 0 and KeyTables::number(&names, 0, name[:]) >= 0
+                    vacant.push(number) if name.count == 0
+                    _ = KeyTables::added(&names, 0, name[:])
+            for number in vacant |kept: KeyTable = names| -> kept:
+                KeyTables::removed(&kept, number)
+
+        def names_all(tables: GateTables&, pool: RoutePool) -> bool can[Abort.Panic]:
+            is_named(&tables.routes, pool.route) and all case in pool.cases where is_named(&tables.cases, case.number)
+
+        def is_named(names: KeyTable&, number: i64) -> bool can[Abort.Panic]:
+            number >= 0 and number < names.rows.count.i64() and names.rows[number].held

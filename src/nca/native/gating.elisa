@@ -5,6 +5,7 @@ include "std:elisacore_runtime_prelude.elisa"
 include "./retention/kept_evidence.elisa.inc"
 include "./retention/rewiring.elisa.inc"
 include "./retention/python_eviction.elisa.inc"
+include "./retention/python_replays.elisa.inc"
 
 # The records are names here.
 def merge_evaluations(routes: view[i64], ends: view[i64], records: darray[sview], right: view[u8], count: usize, standing: view[i64], capacity: i64) -> RouteCases error[GateError] can[Memory.Allocate, Abort.Panic]:
@@ -43,5 +44,6 @@ export pymodule gating:
     fn eviction_candidates
     fn evict
     fn compare_outcomes
+    fn score_route
     fn mean_reports
     fn changed_nodes
