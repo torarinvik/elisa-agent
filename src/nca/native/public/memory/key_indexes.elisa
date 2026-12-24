@@ -1,0 +1,50 @@
+"""
+A vector for each name, in a folder, and the names whose vectors are nearest a query (THEORY §66). The vectors are read a piece at
+a time, so that a question takes no memory that grows with them. Several programs may use a folder at once.
+
+    index: mutable KeyIndex = try KeyIndexes::opened(folder, 64)
+    try KeyIndexes::add(&index, "edges", key[:])
+    names: darray[darray[u8]] = try KeyIndexes::nearest(&index, query[:], 3)
+"""
+include "./block_errors.elisa"
+include "../internal/blocks.elisa"
+include "../internal/packages.elisa"
+
+struct KeyIndex:
+    memory: owned region
+    columns: mutable KeyColumns @memory
+
+module KeyIndexes:
+    public:
+        # The index in a folder, which is made where there is none, of vectors of `width` numbers.
+        def opened(folder: view[u8], width: usize) -> KeyIndex error[KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            requires width > 0
+            try HomeFiles::folder(HomeFiles::ended(folder)[:], HomeFiles::Shared) else raise KeyFileError.File
+            index: mutable KeyIndex = unread(folder, width)
+            _ = |index|
+                try (refresh(&index) can Global{Read,Write})
+            move index
+
+        # Takes in what other programs added, which `add` does by itself.
+        def refresh(index: mutable KeyIndex&) -> void error[KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            try (KeyFiles::refreshed(&index.columns) can Global{Read,Write})
+
+        # Gives a name its vector, which it keeps.
+        def add(index: mutable KeyIndex&, name: sview, key: view[f32]) -> void error[KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            try (KeyFiles::added(&index.columns, name[:], key) can Global{Read,Write})
+
+        def count(index: KeyIndex&) -> usize:
+            index.columns.ends.count
+
+        # So many names at most, the one nearest the query first, and of equals the one that came first.
+        def nearest(index: KeyIndex&, query: view[f32], count: usize) -> darray[darray[u8]] error[KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            places: darray[usize] = try KeyFiles::nearest(&index.columns, query, count)
+            [name_at(index, place).clone() for place in places]
+
+    private:
+        def unread(folder: view[u8], width: usize) -> KeyIndex can[Abort.Panic, Memory.Allocate]:
+            region memory(4096)
+            KeyIndex{memory: move memory, columns: KeyFiles::empty(DigestFiles::joined(folder, "keys.f32"[:])[:], DigestFiles::joined(folder, "keys.names"[:])[:], width)}
+
+        def name_at[@storage](index: KeyIndex& @storage, place: usize) -> view[u8] @storage can[Abort.Panic]:
+            index.columns.texts[(index.columns.ends[place - 1] if place > 0 else 0):index.columns.ends[place]]

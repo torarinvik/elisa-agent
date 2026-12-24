@@ -205,29 +205,36 @@ def refine_within(plan: Plan, inputs: Sequence[Message], delta: float,
                   exact: Callable[[Module], bool] | None = None, budget: int = 10_000,
                   resolver: Resolver | None = None) -> tuple[Any, RiskLedger, int]:
     """``answer_within`` with refinement (§33.3): while the ledger exceeds
-    ``delta``, raise the charged invocation with the largest report whose
-    expert can ``refine`` its inputs, and execute again. Returns the answer
+    ``delta``, raise the charged invocation with the largest positive report
+    whose expert can ``refine`` its inputs, and execute again. Returns the answer
     (``None`` if no climb is left), the final ledger and the number of
     executions, at most the bound of Theorem 33.3."""
-    executions = 0
-    while True:
-        answer, ledger = answer_within(plan, inputs, delta, exact, budget, resolver)
-        executions += 1
-        if not ledger.certified or ledger.charge <= delta:
-            return answer, ledger, executions
-        for module, values in _most_charged(ledger):
-            climb = getattr(module, "refine", None)
-            if climb is not None and climb(*values):
-                break
-        else:
-            return None, ledger, executions
+    answers: list[Any] = [None]
+    ledgers = [RiskLedger()]
+
+    def run(_: list[int]) -> None:
+        answers[0], ledgers[0] = answer_within(plan, inputs, delta, exact, budget, resolver)
+
+    executions = _refined(run, ledgers, delta, id)
+    return answers[0], ledgers[0], executions
 
 
-def _most_charged(ledger: RiskLedger) -> list[tuple[Module, tuple[Any, ...]]]:
-    """The charged invocations' experts and inputs, those with the greatest reports first."""
-    entries = ledger.entries
-    order = native.required("judging").greatest_first(array("d", (report for _, _, report in entries)))
-    return [entries[place][:2] for place in order]
+_Entry = tuple[Module, tuple[Any, ...], float]
+
+
+def _refined(run: Callable[[list[int]], None], ledgers: list[RiskLedger], delta: float,
+             key: Callable[[_Entry], Any]) -> int:
+    """How many rounds the cases of ``ledgers`` took until each was within ``delta`` or no expert could climb. In a round
+    entries with one ``key`` are raised once."""
+    def subject(entry: _Entry) -> Any:
+        return None if getattr(entry[0], "refine", None) is None else key(entry)
+
+    def climb(entry: _Entry) -> bool:
+        module: Any = entry[0]
+        return module.refine(*entry[1])
+
+    caller = (run, subject, climb, (ValueError, "the limit is a risk that is not negative"))
+    return native.required("judging").refine(caller, ledgers, delta)
 
 
 def refine_batch(plan: Plan, available: Sequence[TypeId], rows: Sequence[tuple[Any, ...]],
@@ -237,37 +244,25 @@ def refine_batch(plan: Plan, available: Sequence[TypeId], rows: Sequence[tuple[A
 
     Each round evaluates the undecided rows together; each row over
     ``delta`` raises its charged invocation with the largest report whose
-    expert can climb, a climb shared by several rows being made once per
-    round. Returns the answers (``None`` for abstentions), each row's final
+    expert can climb. In a round an expert is asked once about the same
+    inputs, whichever rows share them. Returns the answers (``None`` for abstentions), each row's final
     ledger and the number of rounds."""
     compiled = compile_route(plan, available)
     answers: list[Any] = [None] * len(rows)
     ledgers: list[RiskLedger] = [RiskLedger() for _ in rows]
-    pending = list(range(len(rows)))
-    rounds = 0
-    while pending:
-        rounds += 1
-        fresh = [RiskLedger() if exact is None else RiskLedger(exact) for _ in pending]
-        outputs = compiled([rows[j] for j in pending], cache=cache, ledgers=fresh)
-        climbed: set[tuple[int, str | None]] = set()
-        undecided = []
-        for j, output, ledger in zip(pending, outputs, fresh, strict=True):
-            ledgers[j] = ledger
-            if not ledger.certified:
-                continue
-            if ledger.charge <= delta:
-                answers[j] = output
-                continue
-            for module, values in _most_charged(ledger):
-                climb = getattr(module, "refine", None)
-                if climb is None:
-                    continue
-                key = (id(module), value_digest(list(values)))
-                if key in climbed or climb(*values):
-                    climbed.add(key)
-                    undecided.append(j)
-                    break
-        pending = undecided
+
+    def run(cases: list[int]) -> None:
+        fresh = [RiskLedger() if exact is None else RiskLedger(exact) for _ in cases]
+        outputs = compiled([rows[case] for case in cases], cache=cache, ledgers=fresh)
+        for case, output, ledger in zip(cases, outputs, fresh, strict=True):
+            ledgers[case] = ledger
+            answers[case] = output if ledger.certified and ledger.charge <= delta else None
+
+    def asked(entry: _Entry) -> Any:
+        digest = value_digest(list(entry[1]))
+        return object() if digest is None else (id(entry[0]), digest)  # Inputs without a digest are like no others.
+
+    rounds = _refined(run, ledgers, delta, asked)
     return answers, ledgers, rounds
 
 

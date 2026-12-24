@@ -41,68 +41,12 @@ module LearnedExperts:
             state.operations.push(work)
             number
 
-        # Keeps where keys lead, and gives the place of the table.
-        def table(state: mutable LearnedState&, keys: view[ValueKey], targets: view[usize]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
-            requires keys.len == targets.len
-            _ = |state|
-                map: mutable NumberMap = NumberMaps::empty()
-                for place, key in keys.enumerate() |map|:
-                    raise LearnedError.Twice(key) if NumberMaps::holds(&map, key.number.i64())
-                    NumberMaps::put(&map, key.number.i64(), targets[place].i64())
-                state.tables.push(map)
-            state.tables.count - 1
-
-        def label_table(state: mutable LearnedState&, labels: view[Keyed[ValueKey]]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
-            keys: darray[ValueKey] = [label.key for label in labels]
-            targets: darray[usize] = [label.target.number for label in labels]
-            try table(state, keys[:], targets[:])
-
-        # A table of ways from one on, in the order of the keys.
-        def way_table(state: mutable LearnedState&, keys: view[ValueKey]) -> usize error[LearnedError] can[Memory.Allocate, Abort.Panic]:
-            ways: darray[usize] = [place + 1 for place in 0..<keys.len]
-            try table(state, keys, ways[:])
-
-        # Keeps finite numbers and gives where they begin.
-        def numbers(state: mutable LearnedState&, values: view[f64]) -> usize error[LearnedError] can[Memory.Allocate]:
-            raise LearnedError.Numbers if not Vectors::finite(values)
-            first: usize = state.numbers.count
-            state.numbers.extend(values)
-            first
-
-        def rising(cuts: view[f64]) -> bool can[Abort.Panic]:
-            all place in 1..<cuts.len where cuts[place - 1] < cuts[place]
-
-        def products(state: mutable LearnedState&, dimension: usize, degree: usize, most: usize) -> LearnedOperation error[LearnedError] can[Memory.Allocate, Abort.Panic]:
-            raise LearnedError.Numbers if degree == 0 or most == 0
-            catch MonomialBases::upto(dimension, degree, most):
-                basis: state.bases.push(basis)
-                error _: raise LearnedError.Numbers
-            LearnedOperation.Products(dimension, state.bases.count - 1)
-
-        def kept_work(state: mutable LearnedState&, work: LearnedWork) -> LearnedOperation error[LearnedError] can[Memory.Allocate, Abort.Panic]:
-            match work:
-                LearnedWork.Table(labels, otherwise): LearnedOperation.Table((try label_table(state, labels[:])), otherwise)
-                LearnedWork.Products(dimension, degree, most): try products(state, dimension, degree, most)
-                LearnedWork.Projection(direction): LearnedOperation.Projection((try numbers(state, direction[:])), direction.count)
-                LearnedWork.Cuts(cuts):
-                    raise LearnedError.Numbers if not rising(cuts[:])
-                    LearnedOperation.Cuts((try numbers(state, cuts[:])), cuts.count)
-                LearnedWork.Line(slope, offset):
-                    raise LearnedError.Numbers if slope - slope != 0.0 or offset - offset != 0.0
-                    LearnedOperation.Line(slope, offset)
-                LearnedWork.Map(width, weights):
-                    raise LearnedError.Numbers if weights.count % (width + 1) != 0
-                    LearnedOperation.Map(width, (try numbers(state, weights[:])), weights.count)
-                LearnedWork.Nearest(dimension, centers):
-                    raise LearnedError.Numbers if dimension == 0 or centers.count == 0 or centers.count % dimension != 0
-                    LearnedOperation.Nearest(dimension, (try numbers(state, centers[:])), centers.count)
-
         def node_steps(state: mutable LearnedState&, catalog: mutable CatalogState&, node: DecisionNode) -> TreeSteps error[LearnedError] can[Memory.Allocate, Abort.Panic]:
             match node:
                 DecisionNode.Asks(feature, answer, children):
                     choice: OperationNumber = |state, catalog|
                         keys: darray[ValueKey] = [child.key for child in children]
-                        operation(state, catalog, LearnedOperation.Way(try way_table(state, keys[:])))
+                        operation(state, catalog, LearnedOperation.Way(try KeptWorks::ways(state, keys[:])))
                     places: darray[usize] = [child.target for child in children]
                     TreeSteps.Asks(feature, choice, operation(state, catalog, LearnedOperation.Answer(answer)), places)
                 DecisionNode.Gives(answer): TreeSteps.Gives(operation(state, catalog, LearnedOperation.Answer(answer)))
@@ -111,20 +55,20 @@ module LearnedExperts:
         def written(state: mutable LearnedState&, catalog: mutable CatalogState&, arity: i64, expert: Learned) -> WrittenSteps error[LearnedError] can[Memory.Allocate, Abort.Panic]:
             match expert:
                 Learned.Decoded(feature, head): LearnedSteps::decoded(arity, feature, head)
-                Learned.Measured(measurement, work): LearnedSteps::measured(arity, measurement, operation(state, catalog, (try kept_work(state, work))))
-                Learned.Applied(work): LearnedSteps::applied(operation(state, catalog, (try kept_work(state, work))))
+                Learned.Measured(measurement, work): LearnedSteps::measured(arity, measurement, operation(state, catalog, (try KeptWorks::kept(state, work))))
+                Learned.Applied(work): LearnedSteps::applied(operation(state, catalog, (try KeptWorks::kept(state, work))))
                 Learned.Combined(head, features):
                     raise LearnedError.Unfed if features.count == 0
                     LearnedSteps::combined(arity, head, features[:])
                 Learned.Joint(left, right): LearnedSteps::joint(arity, left, right, operation(state, catalog, LearnedOperation.Pair))
                 Learned.Corrected(incumbent, feature, labels):
-                    labelled: usize = try label_table(state, labels[:])
+                    labelled: usize = try KeptWorks::labels(state, labels[:])
                     known: OperationNumber = operation(state, catalog, LearnedOperation.Known(labelled))
                     LearnedSteps::corrected(arity, incumbent, feature, known, operation(state, catalog, LearnedOperation.Found(labelled)))
                 Learned.Regional(incumbent, feature, regions):
                     keys: darray[ValueKey] = [region.key for region in regions]
                     specialists: darray[ExpertNumber] = [region.target for region in regions]
-                    LearnedSteps::regional(arity, incumbent, feature, specialists[:], operation(state, catalog, LearnedOperation.Way(try way_table(state, keys[:]))))
+                    LearnedSteps::regional(arity, incumbent, feature, specialists[:], operation(state, catalog, LearnedOperation.Way(try KeptWorks::ways(state, keys[:]))))
                 Learned.Tree(features, nodes):
                     try DecisionTrees::checked(nodes[:], features.count)
                     steps: darray[TreeSteps] = [try node_steps(state, catalog, node) for node in nodes]

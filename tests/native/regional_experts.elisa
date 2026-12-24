@@ -1,0 +1,145 @@
+"""
+Learns specialists for the cases on which an expert errs, and answers with them, with no Python in the process (THEORY §36.26 to
+§36.39). A case is a number below 24 and how many eights it has. The expert in use gives the number itself, which is
+right for the first eight. The program exits with the number of the first check that fails.
+"""
+include "learned/fitting.elisa"
+include "learned/regions.elisa"
+include "./held_values.elisa.inc"
+
+const Cases: usize = 24
+
+def truth(number: i64) -> i64:
+    number if number < 8 else (3 * number + 1 if number < 16 else 100 - 2 * number)
+
+# Learns lines, and what it was asked for.
+struct Workshop:
+    catalog: mutable CatalogState
+    learned: mutable LearnedParts
+    values: mutable Values
+    given: darray[ValueNumber]
+    proposed: mutable usize = 0
+    refined: mutable usize = 0
+    # Stops when it is asked for more than so many regions.
+    most: usize = 100
+
+handler static LineLearner(shop: mutable Workshop&) for RegionLearner:
+    # The first cases of a region alone, so that something is left to refine.
+    def propose(cases: view[i64]) -> darray[ExpertNumber] error[RegionalError]:
+        shop.proposed <- shop.proposed + 1
+        raise RegionalError.Stopped if shop.proposed > shop.most
+        [try line_from(shop, cases[0:1])]
+    def refine(expert: ExpertNumber, cases: view[i64]) -> darray[ExpertNumber] error[RegionalError]:
+        shop.refined <- shop.refined + 1
+        [try line_from(shop, cases)]
+    def right(expert: ExpertNumber, case: i64) -> bool error[RegionalError]:
+        said_of(shop, expert, case) == truth(case).f64()
+    def cost(expert: ExpertNumber) -> f64? error[RegionalError]:
+        1.0
+
+def said_of(shop: mutable Workshop&, expert: ExpertNumber, case: i64) -> f64 can[Memory.Allocate, Abort.Panic]:
+    answers: darray[ValueNumber] = asked(&shop.learned, &shop.catalog, &shop.values, shop.given[2 * case:2 * case + 2], expert)
+    shop.values.kept[answers[0].number][0]
+
+# The line through these cases, after the expert in use.
+def line_from(shop: mutable Workshop&, cases: view[i64]) -> ExpertNumber error[RegionalError] can[Memory.Allocate, Abort.Panic]:
+    line: LearnedWork =
+        inputs: darray[f64] = [case.f64() for case in cases]
+        targets: darray[f64] = [truth(case).f64() for case in cases]
+        catch LearnedFitting::line(inputs[:], targets[:]):
+            line: line
+            error _: raise RegionalError.Numbers
+    try add(shop, Learned.Measured(expert(0), line))
+
+def add(shop: mutable Workshop&, made: Learned) -> ExpertNumber error[RegionalError] can[Memory.Allocate, Abort.Panic]:
+    catch LearnedExperts::add(&shop.learned, &shop.catalog, made, Price.Parts):
+        number: number
+        error _: raise RegionalError.Foreign
+
+def workshop(most: usize) -> Workshop can[Memory.Allocate, Abort.Panic]:
+    values: mutable Values = Values{kept: []}
+    catalog: mutable CatalogState = Catalogs::no_experts()
+    _ = |catalog|
+        added(&catalog, 2, 1.0)
+        added(&catalog, 2, 1.0)
+    given: darray[ValueNumber] =
+        for case in 0..<Cases |given: darray[ValueNumber] = [], values| -> given:
+            row: f64[2] = [case.f64(), (case / 8).f64()]
+            given.push(keep(&values, row[0:1]))
+            given.push(keep(&values, row[1:2]))
+    Workshop{catalog: catalog, learned: LearnedExperts::none(), values: values, given: given, most: most}
+
+def right_with(shop: mutable Workshop&, made: Learned) -> i64 error[RegionalError] can[Memory.Allocate, Abort.Panic]:
+    number: ExpertNumber = try add(shop, made)
+    for case in 0..<Cases.i64() |shop, right: i64 = 0| -> right:
+        right <- right + (1 if said_of(shop, number, case) == truth(case).f64() else 0)
+
+def offers_with(shop: mutable Workshop&, limits: RegionalLimits) -> darray[RegionalOffer] error[RegionalError] can[Memory.Allocate, Abort.Panic]:
+    said: darray[ValueKey] = [key(case / 8) for case in 0..<Cases]
+    can RegionLearner with LineLearner(shop):
+        return try LearnedRegions::offers(expert(0), said[:], limits)
+
+# By a feature that is known, the regions of which the second expert names.
+def by_feature() -> i32 error[RegionalError] can[Memory.Allocate, Abort.Panic]:
+    shop: mutable Workshop = workshop(100)
+    offers: darray[RegionalOffer] = |shop|
+        try offers_with(&shop, RegionalLimits{regions: 5, combinations: 1, refinements: 2})
+    # Two regions with a first and a refined specialist each, and the best of both together.
+    return 1 if offers.count != 5 or shop.proposed != 2 or shop.refined != 2
+    return 2 if offers[0].regions.count != 1 or offers[0].regions[0].key.number != 1 or offers[2].regions[0].key.number != 2
+    best: i64 = |shop|
+        try right_with(&shop, Learned.Regional(expert(0), expert(1), offers[4].regions.clone()))
+    return 3 if offers[4].regions.count != 2 or best != Cases.i64()
+    one: i64 = |shop|
+        try right_with(&shop, Learned.Regional(expert(0), expert(1), offers[3].regions.clone()))
+    0 if one == 16 else 4
+
+def routers_with(shop: mutable Workshop&, signals: view[ValueKey]?, terms: RoutingTerms) -> darray[LearnedRouter] error[RegionalError] can[Memory.Allocate, Abort.Panic]:
+    # The first measurement says nothing, the second is the number.
+    measured: darray[f64] = [(place % 2).f64() if place < Cases else (place - Cases).f64() for place in 0..<2 * Cases]
+    can LearnedHost with HeldValues(&shop.values):
+        can RegionLearner with LineLearner(shop):
+            return try LearnedRegions::routers(expert(0), measured[:], Cases, terms, RegionalLimits{regions: 3, combinations: 1, refinements: 3}, signals)
+
+# By cuts of the number, which the signals of the cases place.
+def by_measurement() -> i32 error[RegionalError] can[Memory.Allocate, Abort.Panic]:
+    shop: mutable Workshop = workshop(100)
+    signals: darray[ValueKey] = [key(50 + case / 8) for case in 0..<Cases]
+    found: darray[LearnedRouter] = |shop|
+        try routers_with(&shop, signals[:], RoutingTerms{routers: 1, intervals: 3, screening: true})
+    return 11 if found.count != 1 or found[0].measurement != 1
+    return 12 if not (found[0].cuts is LearnedWork.Cuts(cuts) and cuts.count == 2 and cuts[0] == 8.0 and cuts[1] == 16.0)
+    feature: ExpertNumber = |shop|
+        try add(&shop, Learned.Measured(expert(0), found[0].cuts))
+    right: i64 = |shop|
+        try right_with(&shop, Learned.Regional(expert(0), feature, found[0].offers[found[0].offers.count - 1].regions.clone()))
+    return 13 if right != Cases.i64()
+    # Without signals failures alone are told apart, by one cut.
+    plain: darray[LearnedRouter] = |shop|
+        try routers_with(&shop, null, RoutingTerms{routers: 2, screening: true})
+    0 if plain.count == 2 and plain[0].measurement == 1 and plain[0].cuts is LearnedWork.Cuts(cuts) and cuts.count == 1 and cuts[0] == 8.0 else 14
+
+# The refusals keep what the program said.
+def refusals() -> i32 can[Memory.Allocate, Abort.Panic]:
+    shop: mutable Workshop = workshop(1)
+    stopped: bool = |shop|
+        catch offers_with(&shop, RegionalLimits{regions: 5}):
+            _: false
+            error reason: reason == RegionalError.Stopped
+    return 21 if not stopped
+    unlimited: bool = |shop|
+        catch offers_with(&shop, RegionalLimits{regions: 0}):
+            _: false
+            error reason: reason == RegionalError.Cases
+    0 if unlimited else 22
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    first: i32 = catch by_feature():
+        status: status
+        error _: 31
+    return first if first != 0
+    second: i32 = catch by_measurement():
+        status: status
+        error _: 32
+    return second if second != 0
+    refusals()

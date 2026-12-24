@@ -1,0 +1,174 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "learned/models.elisa"
+
+"""
+Learning models of values from examples, with no Python in the process and no library (THEORY §36, §45.6). The program fits
+each kind of model, has one tested on fresh cases, keeps it as bytes, opens these and runs the model in plans of a kernel. It
+exits with the number of the first check that fails.
+"""
+
+const Cases: usize = 600
+const Training: i64 = 60
+const Point: sview = "example.point"
+const Side: sview = "example.side"
+
+enum Kind:
+    # Which side of a line a point is on, as a letter.
+    Side
+    # Whether a point is near the middle.
+    Near
+    # An affine image of the point.
+    Image
+    # A number that is a product of the point's.
+    Product
+
+def spread(case: usize, step: usize) -> f64:
+    ((case * step + 7) % 199).f64() / 100.0 - 1.0
+
+def answer_to(kind: Kind, x: f64, y: f64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    match kind:
+        Kind.Side: ["L"[0] if x + 2.0 * y < 0.31 else "R"[0]]
+        Kind.Near: ["n"[0] if x * x + y * y < 0.5 else "f"[0]]
+        Kind.Image: encoded([2.0 * x - y + 0.5, 3.0 * y][:])
+        Kind.Product: encoded([4.0 * x * y - 1.0][:])
+
+def encoded(numbers: view[f64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    LearnedModels::encoded(numbers)
+
+# The cases, whose answers are wrong from one of them on.
+def written(kind: Kind, wrong_from: usize) -> (values: darray[u8], ends: darray[i64]) can[Memory.Allocate, Abort.Panic]:
+    for case in 0..<Cases |values: darray[u8] = [], ends: darray[i64] = []| -> (values, ends):
+        x, y = (spread(case, 37), spread(case, 91))
+        values.extend(encoded([x, y][:])[:])
+        ends.push(values.count.i64())
+        values.extend(answer_to(kind, x if case < wrong_from else 0.0 - x, y if case < wrong_from else 0.0 - y)[:])
+        ends.push(values.count.i64())
+
+def acquirer() -> CertifiedAcquirer? can[Memory.Allocate, Abort.Panic]:
+    stages: i64[1] = [Training]
+    catch CertifiedAcquirers::opened(CertificationTerms{tolerance: 0.15, confidence: 0.1, validation_cases: 200, batch_limit: 0, known_decisions: 0}, stages[:]):
+        acquirer: acquirer
+        error _: null
+
+def goal() -> ModelGoal:
+    ModelGoal{input: Point, output: Side}
+
+def learned(kind: Kind, wrong_from: usize, learners: view[ModelLearner], within: f64 = 0.0) -> ModelOutcome? error[ModelError] can[Memory.Allocate, Abort.Panic]:
+    values, ends = written(kind, wrong_from)
+    cases: mutable LearningCases = LearningCases{values: values[:], ends: ends[:]}
+    learner: mutable CertifiedAcquirer = get acquirer() else return null
+    outcome: ModelOutcome = |cases, learner|
+        try LearnedModels::learned(goal(), &cases, ModelSearch{learners: learners, within: within}, &learner)
+    return null if cases.position != learner.labels
+    outcome
+
+# The model that was certified, or null.
+def model(kind: Kind, learners: view[ModelLearner], within: f64 = 0.0) -> LearnedModel? error[ModelError] can[Memory.Allocate, Abort.Panic]:
+    match get (try learned(kind, Cases, learners, within)) else return null:
+        ModelOutcome.Certified(model): model
+        ModelOutcome.Refused(_): null
+
+# Whether an image opens as the same model, and no image with one byte changed does.
+def is_kept(image: view[u8]) -> bool error[ModelError] can[Memory.Allocate, Abort.Panic]:
+    again: darray[u8] =
+        opened: LearnedModel = try ModelImages::opened(image)
+        ModelImages::saved(&opened)
+    return false if again.count != image.len or (any place in 0..<image.len where image[place] != again[place])
+    all place in 0..<image.len where not opens([(byte ^ 1 if at == place else byte) for at, byte in image.enumerate()])
+
+def opens(image: darray[u8]) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch ModelImages::opened(image[:]):
+        _: true
+        error _: false
+
+# What a kernel answers with a model that was kept, on a point given as bytes.
+def answered(image: view[u8], given: view[u8]) -> Kernels::Attempt error[ModelError, KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    models: mutable ModelSet = LearnedModels::none()
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    _ = |kernel, models|
+        opened: LearnedModel = try ModelImages::opened(image)
+        _ = try (LearnedModels::install(&kernel, &models, &opened, ModelName{identity: "example.model", version: "1"}) can Global{Read,Write})
+    plan: Kernels::PlanNumber = |kernel|
+        inputs: sview[1] = [Point]
+        get (try (Kernels::plan(&kernel, Kernels::Goal{inputs: inputs[:], output: Side}) can Global{Read,Write})) else raise KernelError.Unknown
+    values: Kernels::Value[1] = [Kernels::Value{type_name: Point, bytes: given}]
+    can OwnExperts with OfModels(&models):
+        return Kernels::attempt_with(&kernel, plan, values[:], Allowance{calls: 1}) can Global{Read,Write}
+
+def answers(image: view[u8], x: f64, y: f64, wanted: view[u8], within: f64) -> bool error[ModelError, KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    match (try (answered(image, encoded([x, y][:])[:]) can Global{Read,Write})):
+        Kernels::Attempt.Answered(answer):
+            alike: bool =
+                if within == 0.0:
+                    same(answer.bytes[:], wanted)
+                else:
+                    said: darray[f64] = LearnedModels::decoded(answer.bytes[:])
+                    asked: darray[f64] = LearnedModels::decoded(wanted)
+                    said.count == asked.count and all place in 0..<said.count where said[place] - asked[place] < within and asked[place] - said[place] < within
+            alike and answer.confidence == 0.85
+        Kernels::Attempt.Stopped(_, _, _): false
+
+def same(left: view[u8], right: view[u8]) -> bool can[Abort.Panic]:
+    left.len == right.len and all place in 0..<left.len where left[place] == right[place]
+
+# Learns a kind of answer, keeps the model, and has a kernel answer with it: null where all is well, or what was not.
+def learns(kind: Kind, learners: view[ModelLearner], within: f64) -> i32 error[ModelError, KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    image: darray[u8] =
+        found: LearnedModel = get (try model(kind, learners, within)) else return 1
+        ModelImages::saved(&found)
+    return 2 if not (try is_kept(image[:]))
+    return 3 if not (try (answers(image[:], -0.9, -0.8, answer_to(kind, -0.9, -0.8)[:], within) can Global{Read,Write}))
+    return 4 if not (try (answers(image[:], 0.3, 0.3, answer_to(kind, 0.3, 0.3)[:], within) can Global{Read,Write}))
+    0
+
+# A table answers what it has seen, and the commonest answer otherwise.
+def tables() -> i32 error[ModelError] can[Memory.Allocate, Abort.Panic]:
+    values: u8[15] = ["a"[0], "x"[0], "b"[0], "b"[0], "y"[0], "a"[0], "x"[0], "c"[0], "y"[0], "a"[0], "z"[0], "d"[0], "x"[0], "d"[0], "x"[0]]
+    ends: i64[14] = [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    learners: ModelLearner[1] = [ModelLearner.Table]
+    found: darray[LearnedModel] = try LearnedModels::fitted(goal(), values[:], ends[:], ModelSearch{learners: learners[:]})
+    return 1 if found.count != 1 or found[0].confidence != 6.0 / 7.0
+    ready: OpenModel = try LearnedModels::opened(&found[0])
+    return 2 if not LearnedModels::right(&ready, "bb"[:], "y"[:]) or not LearnedModels::right(&ready, "a"[:], "x"[:])
+    0 if LearnedModels::right(&ready, "new"[:], "x"[:]) else 3
+
+def refusals() -> i32 error[ModelError] can[Memory.Allocate, Abort.Panic]:
+    learners: ModelLearner[1] = [ModelLearner.Directions(1)]
+    wrong: ModelOutcome = get (try learned(Kind.Side, Training.usize() + 1, learners[:])) else return 1
+    return 2 if not (wrong is ModelOutcome.Refused(reason) and reason == RefusalReason.Unlearned)
+    # Bytes that are no whole numbers.
+    values: u8[4] = [1, 2, 3, 4]
+    ends: i64[4] = [1, 2, 3, 4]
+    malformed: bool = catch LearnedModels::fitted(goal(), values[:], ends[:], ModelSearch{learners: learners[:]}):
+        _: false
+        error reason: reason is ModelError.Cases
+    return 3 if not malformed
+    # Works that do not follow on each other, and a code as the last.
+    unsound: LearnedModel = LearnedModel{input: Point[:].clone(), output: Side[:].clone(), works: [LearnedWork.Line(1.0, 0.0), LearnedWork.Projection([1.0, 2.0])], labels: [], confidence: 1.0}
+    return 4 if is_sound(&unsound)
+    coded: LearnedModel = LearnedModel{input: Point[:].clone(), output: Side[:].clone(), works: [LearnedWork.Cuts([1.0])], labels: [], confidence: 1.0}
+    5 if is_sound(&coded) else 0
+
+def is_sound(model: LearnedModel&) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch LearnedModels::opened(model):
+        _: true
+        error _: false
+
+def checked() -> i32 error[ModelError, KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    straight: ModelLearner[2] = [ModelLearner.Prototypes(6, 3, 3), ModelLearner.Directions(1)]
+    curved: ModelLearner[2] = [ModelLearner.Directions(1), ModelLearner.Products([2], 20, 1)]
+    affine: ModelLearner[1] = [ModelLearner.Map]
+    curve: ModelLearner[1] = [ModelLearner.Curve(ProductGrowth{degree: 2, products: 20, tolerance: 0.000001})]
+    results: i32[6] = [
+        try (learns(Kind.Side, straight[:], 0.0) can Global{Read,Write}), try (learns(Kind.Near, curved[:], 0.0) can Global{Read,Write}),
+        try (learns(Kind.Image, affine[:], 0.000001) can Global{Read,Write}), try (learns(Kind.Product, curve[:], 0.000001) can Global{Read,Write}), try tables(), try refusals()
+    ]
+    for place, result in results[:].enumerate():
+        return 10 * (place.i32() + 1) + result if result != 0
+    0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    catch (checked() can Global{Read,Write}):
+        result: result
+        error _: 99

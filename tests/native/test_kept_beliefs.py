@@ -17,7 +17,7 @@ from nca.planner.foretelling import ForecastBatch, Foretelling
 
 
 @pytest.mark.parametrize("level", ["-O0", "-O2"])
-@pytest.mark.parametrize("name", ["alternative_answers", "causal_structures", "competing_explanations", "foretelling",
+@pytest.mark.parametrize("name", ["alternative_answers", "causal_models", "causal_structures", "competing_explanations", "foretelling",
                                   "sealed_forecasts"])
 def test_a_program_goes_on_from_the_beliefs_it_kept(tmp_path: Path, name: str, level: str) -> None:
     compiler, learn = os.getenv("ELISA_STAGE1"), os.getenv("ELISA_LEARN_SOURCES")

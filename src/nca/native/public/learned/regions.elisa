@@ -1,0 +1,220 @@
+"""
+Learns experts for those cases on which one in use errs (THEORY §36.26 to §36.39). Cases fall into regions, by what a feature
+says of them or by cuts of a measurement that tell errors apart. For the regions with the most errors the program learns
+specialists as it likes, by handling `RegionLearner`. What comes of it are offers, each the regions of a `Learned.Regional`:
+
+    offers: darray[RegionalOffer] = try LearnedRegions::offers(incumbent, said[:], RegionalLimits{regions: 2, combinations: 4})
+    expert: ExpertNumber = try LearnedExperts::add(&learned, &catalog, Learned.Regional(incumbent, feature, offers[0].regions), Price.Parts)
+
+Offers are made of the training cases alone. Which is best is judged on others.
+"""
+include "./values.elisa"
+include "../internal/regions.elisa"
+
+error RegionalError:
+    # There are too few cases, their numbers do not fit together, or a limit is nought.
+    Cases
+    # A measured number or a cost is not finite, or a cost is below nought.
+    Numbers
+    # The host has no key for a code.
+    Codes
+    # An expert that was learned takes or gives something else than the one in use.
+    Foreign
+    # The program's own learner could not go on.
+    Stopped
+
+# What the program does while regions get experts. Cases are places among those learned from.
+effect RegionLearner:
+    # Learns experts from these cases of one region, and gives them. There may be none.
+    def propose(cases: view[i64]) -> darray[ExpertNumber] error[RegionalError]
+    # Learns experts that go on from the best for a region, which errs on some of its cases.
+    def refine(expert: ExpertNumber, cases: view[i64]) -> darray[ExpertNumber] error[RegionalError]
+    # Whether an expert is right on a case.
+    def right(expert: ExpertNumber, case: i64) -> bool error[RegionalError]
+    # What an expert costs, or null where it cannot stand in for the one in use.
+    def cost(expert: ExpertNumber) -> f64? error[RegionalError]
+
+struct RegionalLimits:
+    # How many regions get experts, those with the most errors first.
+    regions: usize
+    # How many offers for several regions together follow those for one.
+    combinations: usize = 0
+    # How often the best expert of a region is refined.
+    refinements: usize = 0
+
+# Regions, by the keys of what tells them apart, and their specialists.
+struct RegionalOffer:
+    regions: darray[Keyed[ExpertNumber]]
+
+struct RoutingTerms:
+    # How many measurements get offers.
+    routers: usize
+    # Into how many intervals a measurement is cut at the most.
+    intervals: usize = 2
+    # Whether the measurements whose intervals tell the signals best come first, and not the first ones.
+    screening: bool = false
+    placing: CutPlacing = CutPlacing.Upper
+
+# The place of a measurement and its cuts, whose codes are the regions of the offers. Add it first as `Learned.Measured`.
+struct LearnedRouter:
+    measurement: usize
+    cuts: LearnedWork
+    offers: darray[RegionalOffer]
+
+module LearnedRegions:
+    private:
+        # The experts of a search by their numbers there, of which 0 is in use, and why the program stopped.
+        struct Regions:
+            numbers: darray[i64]
+            experts: mutable darray[ExpertNumber]
+            failure: mutable RegionalError?
+
+        def told(reason: RoutingError, regions: Regions&) -> RegionalError:
+            match reason:
+                RoutingError.Malformed: RegionalError.Cases
+                RoutingError.Foreign: RegionalError.Foreign
+                RoutingError.Costly: RegionalError.Numbers
+                RoutingError.Unmeasured: RegionalError.Numbers
+                _: get regions.failure else RegionalError.Stopped
+
+        def told_of_regions(reason: RegionError, regions: Regions&) -> RegionalError:
+            match reason:
+                RegionError.Malformed: RegionalError.Cases
+                RegionError.Foreign: RegionalError.Foreign
+                RegionError.Costly: RegionalError.Numbers
+                RegionError.Stopped: get regions.failure else RegionalError.Stopped
+
+        # Keeps why the program stopped, which the search hears as a number below nought.
+        def stopped(regions: mutable Regions&, reason: RegionalError) -> i64:
+            regions.failure <- reason
+            -1
+
+        def is_right(regions: mutable Regions&, expert: i64, case: i64) -> i64 can[RegionLearner, Abort.Panic]:
+            catch RegionLearner.right(regions.experts[expert], case):
+                right: 1 if right else 0
+                error reason: stopped(regions, reason)
+
+        # Adds what the program learned, and says how many it learned in all.
+        def learned(regions: mutable Regions&, experts: view[ExpertNumber]) -> i64 can[Memory.Allocate]:
+            regions.experts.extend(experts)
+            regions.experts.count.i64() - 1
+
+        handler static LearnedByProgram(regions: mutable Regions&) for RegionCaller:
+            def region(row: i64) -> i64:
+                regions.numbers[row]
+            def right(expert: i64, row: i64) -> i64 can[RegionLearner]:
+                is_right(regions, expert, row)
+            def propose(rows: view[i64]) -> i64 can[RegionLearner]:
+                catch RegionLearner.propose(rows):
+                    experts: learned(regions, experts[:])
+                    error reason: stopped(regions, reason)
+            def refine(expert: i64, rows: view[i64]) -> i64 can[RegionLearner]:
+                catch RegionLearner.refine(regions.experts[expert], rows):
+                    experts: learned(regions, experts[:])
+                    error reason: stopped(regions, reason)
+            def describe(expert: i64, cost: mutable f64&) -> i64 can[RegionLearner]:
+                catch RegionLearner.cost(regions.experts[expert]):
+                    known:
+                        cost[0] <- get known else 0.0
+                        2 if known == null else (0 if regions.experts[expert].number == regions.experts[0].number else 1)
+                    error reason: stopped(regions, reason)
+
+        # The signals as numbers, or none where failing is the signal, and what is measured, a row for each measurement.
+        struct Signalled:
+            incumbent: ExpertNumber
+            signals: view[i64]
+            measured: view[f64]
+            cases: i64
+
+        struct HeardSignals:
+            # Whether the expert in use fails on the first case, which gives its signal the number 0.
+            first: mutable bool = false
+            failure: mutable RegionalError? = null
+
+        handler static GivenSignals(given: Signalled, heard: mutable HeardSignals&) for RoutingCaller:
+            def signal(row: i64, fails: mutable bool&) -> i64 can[RegionLearner]:
+                wrong: bool =
+                    catch RegionLearner.right(given.incumbent, row):
+                        right: not right
+                        error reason:
+                            heard.failure <- reason
+                            return -1
+                fails[0] <- wrong
+                heard.first <- wrong if row == 0 else heard.first
+                given.signals[row] if given.signals.len > 0 else (0 if wrong == heard.first else 1)
+            def learn(most: i64) -> i64:
+                given.measured.len.i64() / given.cases
+            def fits(measurement: i64) -> i64:
+                1
+            def measured(measurement: i64, row: i64, value: mutable f64&) -> i64:
+                value[0] <- given.measured[measurement * given.cases + row]
+                0
+
+        def limits_of(limits: RegionalLimits) -> RegionLimits:
+            RegionLimits{regions: LearnedCases::limit(limits.regions), combinations: LearnedCases::limit(limits.combinations), refinements: LearnedCases::limit(limits.refinements)}
+
+        # Offers `first` up to `last`, whose regions have these keys.
+        def offers_of(made: RegionOffers&, first: i64, last: i64, keys: view[ValueKey], experts: view[ExpertNumber]) -> darray[RegionalOffer] can[Memory.Allocate, Abort.Panic]:
+            [offer_of(Rows::row(&made.offers, offer), keys, experts) for offer in first..<last]
+
+        # A row has pairs of a region and an expert.
+        def offer_of(row: view[i64], keys: view[ValueKey], experts: view[ExpertNumber]) -> RegionalOffer can[Memory.Allocate, Abort.Panic]:
+            RegionalOffer{regions: [Keyed[ExpertNumber]{key: keys[row[2 * place]], target: experts[row[2 * place + 1]]} for place in 0..<row.len / 2]}
+
+        # The key of each region, by its number.
+        def keys_met(said: view[ValueKey], numbers: view[i64]) -> darray[ValueKey] can[Memory.Allocate, Abort.Panic]:
+            for case, number in numbers.enumerate() |keys: darray[ValueKey] = []| -> keys:
+                keys.push(said[case]) if number == keys.count.i64()
+
+        def code_keys(count: i64) -> darray[ValueKey] error[RegionalError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            for code in 0..<count |keys: darray[ValueKey] = []| -> keys:
+                catch LearnedCases::code_key(code.usize()):
+                    key: keys.push(key)
+                    error _: raise RegionalError.Codes
+
+        def router_of(made: RoutedOffers&, place: usize, experts: view[ExpertNumber]) -> LearnedRouter error[RegionalError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
+            router: Router = made.routers[place]
+            keys: darray[ValueKey] = try code_keys(router.last - router.first + 1)
+            LearnedRouter{measurement: router.measurement.usize(), cuts: LearnedWork.Cuts(made.boundaries[router.first:router.last].clone()), offers: offers_of(&made.offered, made.ends[place - 1] if place > 0 else 0, made.ends[place], keys[:], experts)}
+
+        def routed(given: Signalled, regions: mutable Regions&, limits: RoutingLimits&) -> RoutedOffers error[RegionalError] can[RegionLearner, Memory.Allocate, Abort.Panic]:
+            heard: mutable HeardSignals = HeardSignals{}
+            can RoutingCaller with GivenSignals(given, &heard):
+                can IntervalCaller with NobodyMeasures():
+                    can RegionCaller with LearnedByProgram(regions):
+                        catch Routing::offered(given.cases, given.measured.len.i64() / given.cases, limits):
+                            made: return made
+                            error reason: raise get heard.failure else told(reason, regions)
+
+        def proposed(regions: mutable Regions&, limits: RegionLimits&) -> RegionOffers error[RegionalError] can[RegionLearner, Memory.Allocate, Abort.Panic]:
+            can RegionCaller with LearnedByProgram(regions):
+                catch RegionProposals::proposed(regions.numbers.len.i64(), limits):
+                    made: return made
+                    error reason: raise told_of_regions(reason, regions)
+
+    public:
+        # Specialists for regions that a feature tells apart, of which `said` has what it says of each case. First comes each
+        # specialist alone, in the order in which they were learned, and then come those for several regions, the ones that are
+        # right on the most cases first.
+        def offers(incumbent: ExpertNumber, said: view[ValueKey], limits: RegionalLimits) -> darray[RegionalOffer] error[RegionalError] can[RegionLearner, Memory.Allocate, Abort.Panic]:
+            raise RegionalError.Cases if said.len == 0 or limits.regions == 0
+            numbers: darray[i64] = LearnedCases::numbered(said)
+            regions: mutable Regions = Regions{numbers: numbers.clone(), experts: [incumbent], failure: null}
+            made: RegionOffers = |regions|
+                most: RegionLimits = limits_of(limits)
+                try proposed(&regions, &most)
+            offers_of(&made, 0, made.offers.ends.count.i64(), keys_met(said, numbers[:])[:], regions.experts[:])
+
+        # Cuts measurements where signals change, and has specialists learned for the intervals. That of measurement `m` for case
+        # `c` stands at `m * cases + c`. The signal of a case is whether the expert in use fails, or what `signals` has for it.
+        # Nothing comes of it where the expert never fails or all signals are one.
+        def routers(incumbent: ExpertNumber, measured: view[f64], cases: usize, terms: RoutingTerms, limits: RegionalLimits, signals: view[ValueKey]? = null) -> darray[LearnedRouter] error[RegionalError] can[RegionLearner, LearnedHost, Memory.Allocate, Abort.Panic]:
+            raise RegionalError.Cases if cases < 2 or measured.len == 0 or measured.len % cases != 0 or terms.routers == 0 or terms.intervals == 0 or limits.regions == 0
+            raise RegionalError.Cases if signals is given and given.len != cases
+            regions: mutable Regions = Regions{numbers: [], experts: [incumbent], failure: null}
+            made: RoutedOffers = |regions|
+                numbers: darray[i64] = LearnedCases::numbered(given) if signals is given else []
+                most: RoutingLimits = RoutingLimits{measurements: (measured.len / cases).i64(), routers: LearnedCases::limit(terms.routers), screening: terms.screening, intervals: LearnedCases::limit(terms.intervals), way: FittingWay{ranking: CutRanking.Lowest, placing: LearnedCases::placed(terms.placing)}, regions: limits_of(limits)}
+                try routed(Signalled{incumbent: incumbent, signals: numbers[:], measured: measured, cases: cases.i64()}, &regions, &most)
+            for place in 0..<made.ends.count |found: darray[LearnedRouter] = []| -> found:
+                found.push(try router_of(&made, place, regions.experts[:]))

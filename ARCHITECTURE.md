@@ -825,23 +825,30 @@ are internal: they move and change without notice, and no package includes them.
   Public modules that belong together stand in a folder: [`public/learned`](src/nca/native/public/learned) has
   learned experts as values (`values.elisa`), the learners that make them (`fitting.elisa`, `vectors.elisa`),
   adding and running them (`experts.elisa`), and keeping them in a store and loading them again (`objects.elisa`,
-  `keeping.elisa`, `loading.elisa`). `portfolio.elisa` chooses among learners of any kind by cases kept from them.
+  `keeping.elisa`, `loading.elisa`). `regions.elisa` has specialists learned for the cases on which an expert errs, by
+  regions that a feature or cuts of a measurement tell apart. `portfolio.elisa` chooses among learners of any kind by cases kept from them.
   `library_acquiring.elisa` has a learner from a shared library fit an expert and tests it on fresh cases.
   `programs.elisa` learns programs from examples: compositions of a kernel's experts, tested on fresh cases, that go to
-  bytes and are installed as experts.
+  bytes and are installed as experts. `models.elisa` does the same for models of one value, made of tables, cuts,
+  directions, prototypes and affine maps; `learning_cases.elisa` has the cases that both learn from.
   A program includes one as `learned/experts.elisa`.
   [`public/live`](src/nca/native/public/live) has an agent stepped by its host (`live_loop.elisa`, with
   `loop_types.elisa`).
   [`public/memory`](src/nca/native/public/memory) has how the pages of a memory were used (`uses.elisa`) and what a
-  rule for keeping them should have foretold (`lessons.elisa`). `eviction.elisa` chooses which records leave a full
+  rule for keeping them should have foretold (`lessons.elisa`), and what a log of them would have cost with other
+  amounts of memory (`budgets.elisa`). `eviction.elisa` chooses which records leave a full
   memory and tells the evidence of each; the program answers for its store and its gates.
   `records.elisa` has the records of a store: values with their origin, written, looked up, replayed and removed.
+  `block_libraries.elisa` has blocks in a folder that are added and never changed, with who reads them, and parts that do
+  change, a stated number of each in memory (with `block_errors.elisa`). `key_indexes.elisa` finds the names whose vectors
+  are nearest a query, and `joining_blocks.elisa` makes a new expert on blocks that others read.
   `working.elisa` has working memory itself: channels by step or key, in memory or paged to a store, pins, notes and the rule by
   which pages leave. `typed_channels.elisa` gives its channels types of the program's own, and `kernel_channels.elisa` has a
   `Kernel` answer from what they hold and writes the answer to one.
   [`public/beliefs`](src/nca/native/public/beliefs) has beliefs that evidence revises and that go to bytes:
   `alternative_answers.elisa`, how often each alternative of an expert is right, and answers that alternatives
-  support, `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
+  support, `causal_models.elisa`, what watching shows, doing leads to and would have been in a causal model,
+  `causal_structures.elisa`, causal structures weighed by the rows seen (with their errors in
   `causal_errors.elisa`), `competing_explanations.elisa`, explanations weighed by the evidence,
   `foretelling.elisa`, models that foretell outcomes before acting and are believed by how well they did, and
   `sealed_forecasts.elisa`, forecasts sealed before acting and scored by what came.
@@ -853,8 +860,9 @@ are internal: they move and change without notice, and no package includes them.
   challenger takes an incumbent's place, `risk_audits.elisa`, whether reported risks hold and how often an expert or
   a verifier fails, `plan_risks.elisa`, how often a plan of a `Kernel` answers wrongly at most, for all of its
   steps or for those that the answer depends on, `attestations.elisa`, what trusted issuers attest of experts in
-  a `PackageStore`, also on records that are kept, and `refined_answers.elisa`, which has experts do better until an
-  answer risks little enough (with `evidence_types.elisa`).
+  a `PackageStore`, also on records that are kept, `refined_answers.elisa`, which has experts do better until an
+  answer of a `Kernel` risks little enough, and `refinement_rounds.elisa`, which does so for many cases at a time that
+  the program runs in its own way (with `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
   `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out.
