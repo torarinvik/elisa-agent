@@ -1,0 +1,226 @@
+"""
+A program that has experts loaded and given up within a budget (see test_native_kernel.py). It compares every step with a plain
+list of what should be loaded, in the order of its use, and checks that whatever it loaded was given back once. It exits with the
+number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/loaded_experts.elisa"
+
+const Experts: i64 = 8
+
+# What the program has loaded, and whether it can load an expert.
+struct Files:
+    loaded: mutable bool[8]
+    broken: mutable bool[8]
+    # Whether an expert was ever loaded twice or dropped without being there.
+    wrong: mutable bool
+    asked: mutable darray[i64]
+
+handler static Reading(files: mutable Files&) for ExpertLoading:
+    def load(expert: ExpertNumber) -> bool:
+        files.asked.push(expert.number)
+        files.wrong <- files.wrong or files.loaded[expert.number]
+        files.loaded[expert.number] <- not files.broken[expert.number]
+        files.loaded[expert.number]
+
+    def drop(expert: ExpertNumber) -> void:
+        files.wrong <- files.wrong or not files.loaded[expert.number]
+        files.loaded[expert.number] <- false
+
+# What should be loaded, the one used longest ago first, and what is prepared.
+struct Model:
+    held: mutable darray[i64]
+    prepared: mutable darray[i64]
+    budget: i64
+
+const enum Outcome of i64:
+    Done = 0
+    Large = 1
+    Room = 2
+    Route = 3
+    Failed = 4
+    Other = 5
+
+# The sizes, and whom each may ask: 0 asks 1 and 2, 1 asks 2, and 6 asks 7, which asks 6.
+def bytes_of(expert: i64) -> i64 can[Abort.Panic]:
+    sizes: i64[8] = [10, 20, 5, 40, 15, 0, 25, 30]
+    sizes[expert]
+
+def needs_of(expert: i64) -> darray[i64] can[Memory.Allocate]:
+    if expert == 0:
+        [1, 2]
+    elif expert == 1:
+        [2]
+    elif expert == 6:
+        [7]
+    elif expert == 7:
+        [6]
+    else:
+        []
+
+def listed(values: view[i64], value: i64) -> bool:
+    any known in values where known == value
+
+def with_needs(found: darray[i64], expert: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    return found if listed(found[:], expert)
+    for need in needs_of(expert) |all: darray[i64] = found.push(expert)| -> all:
+        all <- with_needs(all, need)
+
+def taken(experts: view[i64]) -> i64 can[Abort.Panic]:
+    (sum + bytes_of(expert) for expert in experts with sum: i64 = 0)
+
+def without(experts: view[i64], gone: i64) -> darray[i64] can[Memory.Allocate]:
+    [expert for expert in experts if expert != gone]
+
+# What stays if those used longest ago that are not prepared make room for so many bytes, or null where they are too few.
+def roomed(model: Model&, size: i64) -> darray[i64]? can[Memory.Allocate, Abort.Panic]:
+    for expert in model.held |left: darray[i64] = model.held.clone()| -> (left if taken(left[:]) + size <= model.budget else null):
+        break if taken(left[:]) + size <= model.budget
+        left <- without(left[:], expert) if not listed(model.prepared[:], expert) else left
+
+def kept(model: mutable Model&, held: view[i64]) -> void can[Memory.Allocate]:
+    model.held.clear()
+    model.held.extend(held)
+
+def acquired(model: mutable Model&, expert: i64, broken: bool) -> Outcome can[Memory.Allocate, Abort.Panic]:
+    ended: Outcome = |model|
+        known: bool = listed(model.held[:], expert)
+        return Outcome.Large if not known and bytes_of(expert) > model.budget
+        _ = |model|
+            left: darray[i64] = without(model.held[:], expert) if known else get roomed(model, bytes_of(expert)) else return Outcome.Room
+            kept(model, left[:])
+        Outcome.Failed if not known and broken else Outcome.Done
+    if ended == Outcome.Done:
+        model.held.push(expert)
+    ended
+
+def closed(route: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    for expert in route |all: darray[i64] = []| -> all:
+        all <- with_needs(all, expert)
+
+def pinned(model: mutable Model&, experts: view[i64]) -> void can[Memory.Allocate]:
+    model.prepared.clear()
+    model.prepared.extend(experts)
+
+def prepared(model: mutable Model&, route: view[i64], now: bool, broken: view[bool]) -> Outcome can[Memory.Allocate, Abort.Panic]:
+    missing: darray[i64] = [expert for expert in closed(route) if not listed(model.held[:], expert)]
+    return Outcome.Route if taken(closed(route)[:]) > model.budget
+    # Those prepared before that come back if one cannot be loaded, unless they are given up meanwhile.
+    lost, before =
+        before: darray[i64] = model.prepared.clone()
+        ([expert for expert in before if listed(model.held[:], expert)], before)
+    pinned(model, closed(route)[:])
+    return Outcome.Done if not now
+    kept(model, (get roomed(model, taken(missing[:])) else return Outcome.Other)[:])
+    if (any expert in missing where broken[expert]):
+        for expert in missing |model|:
+            break if acquired(model, expert, broken[expert]) != Outcome.Done
+        _ = |model|
+            still: darray[i64] = [former for former in before if listed(model.held[:], former) or not listed(lost[:], former)]
+            pinned(model, still[:])
+        Outcome.Failed
+    else:
+        model.held.extend(missing[:])
+        Outcome.Done
+
+def outcome_of(reason: LoadingError) -> Outcome:
+    match reason:
+        LoadingError.Large(_): Outcome.Large
+        LoadingError.Room(_): Outcome.Room
+        LoadingError.Route: Outcome.Route
+        LoadingError.Failed(_): Outcome.Failed
+        _: Outcome.Other
+
+def acquire(loads: mutable LoadedExperts&, files: mutable Files&, expert: i64) -> Outcome can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can ExpertLoading with Reading(files):
+        catch (ExpertLoads::acquire(loads, ExpertNumber{number: expert}) can Global{Read,Write}):
+            _: return Outcome.Done
+            error reason: return outcome_of(reason)
+
+def prepare(loads: mutable LoadedExperts&, files: mutable Files&, route: view[i64], now: bool) -> Outcome can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    experts: darray[ExpertNumber] = [ExpertNumber{number: expert} for expert in route]
+    can ExpertLoading with Reading(files):
+        catch (ExpertLoads::prepare(loads, experts[:], now) can Global{Read,Write}):
+            _: return Outcome.Done
+            error reason: return outcome_of(reason)
+
+def same(experts: darray[ExpertNumber], expected: view[i64]) -> bool can[Abort.Panic]:
+    experts.count == expected.len and (all place in 0..<expected.len where experts[place].number == expected[place])
+
+def agrees(loads: LoadedExperts&, model: Model&, files: Files&) -> bool can[Memory.Allocate, Abort.Panic]:
+    return false if files.wrong or not same(ExpertLoads::held(loads), model.held[:]) or ExpertLoads::bytes(loads) != taken(model.held[:])
+    return false if not same(ExpertLoads::prepared(loads), model.prepared[:])
+    all expert in 0..<Experts where files.loaded[expert] == listed(model.held[:], expert) and ExpertLoads::holds(loads, ExpertNumber{number: expert}) == files.loaded[expert]
+
+def opened(budget: i64) -> LoadedExperts error[LoadingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    loads: mutable LoadedExperts = try ExpertLoads::opened(budget)
+    for expert in 0..<Experts |loads|:
+        needs: darray[ExpertNumber] = [ExpertNumber{number: need} for need in needs_of(expert)]
+        try (ExpertLoads::describe(&loads, ExpertNumber{number: expert}, bytes_of(expert), needs) can Global{Read,Write})
+    move loads
+
+def no_files() -> Files can[Memory.Allocate]:
+    Files{loaded: [false for _ in 0..<8], broken: [false for _ in 0..<8], wrong: false, asked: []}
+
+# One step in both, chosen by a number, and whether the two agree.
+def stepped(loads: mutable LoadedExperts&, files: mutable Files&, model: mutable Model&, draw: i64) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    expert: i64 = draw / 16 % Experts
+    # A sixteenth of the steps breaks a file or mends it.
+    if draw % 16 == 0:
+        files.broken[expert] <- not files.broken[expert]
+        true
+    elif draw % 16 < 11:
+        expected: Outcome = acquired(model, expert, files.broken[expert])
+        (acquire(loads, files, expert) can Global{Read,Write}) == expected
+    else:
+        route: i64[2] = [expert, draw / 128 % Experts]
+        experts: view[i64] = route[0:draw / 1024 % 3]
+        expected: Outcome = prepared(model, experts, draw / 4096 % 2 == 0, files.broken[:])
+        (prepare(loads, files, experts, draw / 4096 % 2 == 0) can Global{Read,Write}) == expected
+
+def compared(budget: i64, seed: i64) -> bool error[LoadingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    loads: mutable LoadedExperts = try (opened(budget) can Global{Read,Write})
+    files: mutable Files = no_files()
+    model: mutable Model = Model{held: [], prepared: [], budget: budget}
+    for _ in 0..<4000 |loads, files, model, state: i64 = seed|:
+        state <- (state * 1103515245 + 12345) % 2147483648
+        return false if not (stepped(&loads, &files, &model, state / 65536) can Global{Read,Write}) or not agrees(&loads, &model, &files)
+    released(&loads, &files) can Global{Read,Write}
+
+def released(loads: mutable LoadedExperts&, files: mutable Files&) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    can ExpertLoading with Reading(files):
+        ExpertLoads::release(loads) can Global{Read,Write}
+    not files.wrong and not (any loaded in files.loaded where loaded) and ExpertLoads::bytes(loads) == 0 and ExpertLoads::counts(loads).loads == ExpertLoads::counts(loads).evictions
+
+def over_budget(loads: mutable LoadedExperts&, budget: i64) -> bool can[Abort.Panic]:
+    catch ExpertLoads::limit(loads, budget):
+        _: false
+        error reason: reason is LoadingError.Budget
+
+def described_twice(loads: mutable LoadedExperts&) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    catch (ExpertLoads::describe(loads, ExpertNumber{number: 3}, 1) can Global{Read,Write}):
+        _: false
+        error reason: reason is LoadingError.Known(_)
+
+def refusals_right() -> bool error[LoadingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    loads: mutable LoadedExperts = try (opened(50) can Global{Read,Write})
+    files: mutable Files = no_files()
+    return false if (acquire(&loads, &files, 3) can Global{Read,Write}) != Outcome.Done or (acquire(&loads, &files, 99) can Global{Read,Write}) != Outcome.Other
+    return false if not over_budget(&loads, 39) or over_budget(&loads, 40) or not (described_twice(&loads) can Global{Read,Write})
+    _ = |loads|
+        try (ExpertLoads::describe(&loads, ExpertNumber{number: 50}, 1, [ExpertNumber{number: 51}]) can Global{Read,Write})
+    lacking: i64[1] = [50]
+    (prepare(&loads, &files, lacking[:], true) can Global{Read,Write}) == Outcome.Other and files.asked.count == 1
+
+def checked() -> i32 error[LoadingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    _ =
+        budgets: i64[5] = [0, 30, 60, 100, 145]
+        for place, budget in budgets.enumerate():
+            return 10 + place.i32() if not (try (compared(budget, 101 + place.i64()) can Global{Read,Write}))
+    0 if (try (refusals_right() can Global{Read,Write})) else 1
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    catch (checked() can Global{Read,Write}):
+        status: status
+        error _: 9

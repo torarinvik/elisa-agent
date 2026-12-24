@@ -104,16 +104,20 @@ module Holding:
                     freed <- freed + state.experts[place].size
                 place <- UseOrders::later(&state.uses, place)
 
+        # Gives up an expert that is held.
+        def forsaken(state: mutable HeldExperts&, place: i64) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            state.bytes <- state.bytes - state.experts[place].size
+            state.experts[place].held <- false
+            state.counts.evictions <- state.counts.evictions + 1
+            state.dropped.push(place)
+            UseOrders::left(&state.uses, place)
+            released(state, place) can Global{Read,Write}
+
         # Gives up as few as leave room for so many bytes, but nothing if the pinned ones leave too little.
         def roomed(state: mutable HeldExperts&, size: i64) -> void error[HoldingError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             return if state.budget < 0 or size <= state.budget - state.bytes
             for place in try victims(state, size - (state.budget - state.bytes)) |state|:
-                state.bytes <- state.bytes - state.experts[place].size
-                state.experts[place].held <- false
-                state.counts.evictions <- state.counts.evictions + 1
-                state.dropped.push(place)
-                UseOrders::left(&state.uses, place)
-                released(state, place) can Global{Read,Write}
+                forsaken(state, place) can Global{Read,Write}
 
         def pinned_bytes(state: HeldExperts&) -> i64 can[Abort.Panic]:
             (sum + state.experts[place].size for place in state.pins with sum: i64 = 0)
@@ -256,6 +260,13 @@ module Holding:
                 if (entry.held and entry.owner == former.owner) or not (entry.held or former.held):
                     pin(state, former.place, former.owner, former.size)
             settled(state) can Global{Read,Write}
+
+        # Gives up all that is held, and takes every pin away.
+        def emptied(state: mutable HeldExperts&) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            settled(state) can Global{Read,Write}
+            unpinned(state, false) can Global{Read,Write}
+            for place in UseOrders::listed(&state.uses) |state|:
+                forsaken(state, place) can Global{Read,Write}
 
         # The places given up since the last call, whose experts the host lets go.
         def given_up(state: mutable HeldExperts&) -> darray[i64] can[Memory.Allocate]:

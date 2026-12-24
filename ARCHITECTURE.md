@@ -4195,6 +4195,7 @@ strict floating-point compilation for conservative numeric bounds.
 | `results.elisa` | `cache.ResultCache`: which results of pure experts are kept within a limit, how often one is checked and which experts are refuted (§28.5, §32.3) |
 | `public/result_cache.elisa` | The same for Elisa programs, with the results as bytes, a limit of entries and of bytes, and a saved form (`caching/result_shelf.elisa.inc`) |
 | `residents.elisa` | `loader`: which experts stay in memory within a budget |
+| `public/loaded_experts.elisa` | The same for Elisa programs, which load and drop their experts in a handler of `ExpertLoading`, with what each expert may ask (`caching/described_experts.elisa.inc`) |
 | `asking.elisa` | `asking`: the record of askings and what it says they are worth, what is learned from one's own askings and from names, and which asking an inquiry sets beside its answers (§76.13–76.23). Elisa and C callers number places, askings and sources themselves |
 | `thinking.elisa` | `thinking.think`, `thinking.thinking`: asking concepts in turn and deciding when to put out (§76) |
 | `wayfinding.elisa` | `planner.dynamics`, `planner.waypoints`: shortest ways over predictions, ways through learned waypoints, and what is kept of the way followed |

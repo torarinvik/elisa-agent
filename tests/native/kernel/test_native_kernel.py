@@ -275,6 +275,10 @@ def test_a_kernel_that_changes_places_with_its_experts(tmp_path: Path, level: st
     run_program("moved", tmp_path, level)
 
 
+def test_a_program_has_experts_loaded_within_a_budget(tmp_path: Path) -> None:
+    run_program("loaded", tmp_path)
+
+
 def test_experts_that_are_plans_of_the_kernel(tmp_path: Path) -> None:
     run_program("exported", tmp_path)
 
