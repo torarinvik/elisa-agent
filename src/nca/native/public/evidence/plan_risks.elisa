@@ -2,6 +2,7 @@
 How often the plan of a `Kernel` answers wrongly at most, from how often its experts fail (THEORY §31).
 
 A plan is charged the rate of failures of each expert once for every time it asks it, and in a sequence once for each element.
+What fills a slot of an expert is charged once for every time that the expert calls it at most, by its description.
 Where every rate bounds how often its expert fails on the inputs that it gets in this plan, the charge bounds how often the
 answer is wrong; from 1 on it says nothing.
 
@@ -136,7 +137,7 @@ module PlanRisks:
                 if asked >= 0 and (get numbers[asked] else -1) < 0:
                     numbers.put(asked, plan.experts.count.i64())
                     plan.experts.push(ExpertNumber{number: asked})
-                plan.nodes.push(node_of(step, form_of(kernel, step), get numbers[asked] else -1))
+                plan.nodes.push(node_of(step, form_of(kernel, step), get numbers[asked] else -1, fillings_of(kernel, step)))
 
         # The number of the expert that a step asks, or -1 where it asks none that can fail.
         def asked_by(kernel: Kernel&, step: Kernels::PlanStep) -> i64 can[Abort.Panic]:
@@ -145,11 +146,19 @@ module PlanRisks:
                 _: -1
 
         # A map runs its second input on every element of its first.
-        def node_of(step: Kernels::PlanStep, form: PartForm, expert: i64) -> PlanPart can[Memory.Allocate, Abort.Panic]:
+        def node_of(step: Kernels::PlanStep, form: PartForm, expert: i64, slots: darray[SlotFilling]) -> PlanPart can[Memory.Allocate, Abort.Panic]:
             if form == PartForm.Map:
                 PlanPart{form: form, expert: -1, inputs: [step.inputs[0]], slots: [], route: step.inputs[1], counted: true}
             else:
-                PlanPart{form: form, expert: expert, inputs: [input for input in step.inputs], slots: [], route: -1, counted: true}
+                PlanPart{form: form, expert: expert, inputs: [input for input in step.inputs], slots: slots, route: -1, counted: true}
+
+        # The parts that fill the slots of a step's expert, each as often as it is called at most.
+        def fillings_of(kernel: Kernel&, step: Kernels::PlanStep) -> darray[SlotFilling] can[Memory.Allocate, Abort.Panic]:
+            if step.kind is Kernels::StepKind.Expert(expert) and step.slots.count > 0:
+                calls: darray[ManifestCalls] = Kernels::manifest(kernel, expert).costs.calls
+                [SlotFilling{node: filling, fixed: calls[place].fixed, per_element: calls[place].per_element} for place, filling in step.slots.enumerate()]
+            else:
+                []
 
         def form_of(kernel: Kernel&, step: Kernels::PlanStep) -> PartForm can[Abort.Panic]:
             match step.kind:

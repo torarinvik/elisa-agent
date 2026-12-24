@@ -4,7 +4,7 @@ Installs objects of a folder of packages and answers goals with them, for test_i
     packages FOLDER install REFERENCE...           print the reference of each expert that the kernel then has, in order
     packages FOLDER answer TYPE OUTPUT REFERENCE   answer from the bytes 7, 8 and 9 under a type, and print each byte
 
-It exits with 10 for a claim, 20 for slots, 21 for an export that nothing leads to, 30 and more for a library that is refused, 40 for what the kernel refuses, and 50
+It exits with 10 for a claim, 20 for an export with slots of its own, 21 for an export that nothing leads to, 30 and more for a library that is refused, 40 for what the kernel refuses, and 50
 where a goal has no answer.
 """
 include "packages/package_kernels.elisa"

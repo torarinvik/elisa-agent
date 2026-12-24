@@ -535,13 +535,17 @@ that keeps the messages, which handles the effect `MessageHost`, and
 experts of its own to plan with, which `enter` fills with experts that the kernel has. `Kernels::install_refinement` lets a
 value of one type count as one of a wider type. `Kernels::install_plan` makes a plan an expert of its own, with an allowance
 each time it is asked; [`runtime/kernel_plans.elisa.inc`](src/nca/native/runtime/kernel_plans.elisa.inc) puts a plan together
-with all that it may come to. Every expert's effects are checked before any is asked. A run that stops raises why;
+with all that it may come to. Such a plan may leave work to whoever uses the expert: `Kernels::install_required` adds an expert
+that stands for a slot to the scope where the plan is found, and the plan that later fills the slot runs in its place
+(`tests/native/kernel/required.elisa`). Every expert's effects are checked before any is asked. A run that stops raises why;
 `Kernels::attempt` also says how many experts it had asked and what they cost. `Kernels::steps` shows a plan, and
 `Kernels::missing` says which single experts a goal without a plan lacks (§20.9). A library whose expert asks others in its course
 is installed with the types of its questions, and may ask nothing else. Who answers is settled when a plan is found, so the
 effects of those experts are checked with the rest;
-[`runtime/conversations.elisa.inc`](src/nca/native/runtime/conversations.elisa.inc) carries the questions and answers. Experts
-with slots are refused when they are installed.
+[`runtime/conversations.elisa.inc`](src/nca/native/runtime/conversations.elisa.inc) carries the questions and answers. A
+library whose expert calls slots stays entered while the filling runs, within the same run
+([`runtime/slot_calls.elisa.inc`](src/nca/native/runtime/slot_calls.elisa.inc)). It reaches experts in libraries and plans of
+these, but none that is part of the program, since a library's call cannot carry the program's handler.
 `tests/native/kernel` compares it with the Python kernel on random contracts, each a library of its own.
 
 `HostedKernels` in [`public/hosted_kernel.elisa`](src/nca/native/public/hosted_kernel.elisa) runs the same plans for a program
@@ -587,7 +591,8 @@ functions `refine` and `solve` pass their rungs and callbacks to it.
 An expert whose contract has slots (§20.2) implements ABI version 3:
 version 2 with a `SlotCalls` table, declared with `Slots::call` in
 [`native/abi/expert_abi.elisa`](src/nca/native/abi/expert_abi.elisa),
-which every kernel and expert build finds through `-I`.
+which every kernel and expert build finds through `-I`. The call has the effect `Global`, since what fills the slot runs in
+the program that asked and may use the libraries which that holds open.
 [`nca.runtime.slots.SlotRoute`](src/nca/runtime/slots.py) compiles a
 ground plan, maps excepted, once into bodies as §20.27 lays them out, and
 `run_slotted_graph` ([`native/graphs/slots.elisa.inc`](src/nca/native/graphs/slots.elisa.inc))

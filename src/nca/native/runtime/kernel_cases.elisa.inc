@@ -6,13 +6,20 @@ include "./plan_cases.elisa.inc"
 
 extend KernelLibrary:
     private:
+        # Whether an expert waits for others while it is asked, or stands for them.
+        def involves_others(kind: ExpertKind) -> bool:
+            match kind:
+                ExpertKind.Asker(_, _): true
+                ExpertKind.Slot(_): true
+                _: false
+
         # Whether nobody can tell from its effects in which order the experts of a plan are asked. Whatever else keeps the plan
         # from running, each case is to say for itself.
         def runs_together(state: KernelState&, plan: Kernels::PlanNumber, names: view[sview], allowed: Allowance, granted: Kernels::Granted) -> bool can[Memory.Allocate, Abort.Panic]:
             return false if not has_plan(state, plan) or not Spending::sound(allowed) or (any name in names where Places::of(&state.types, name[:]) < 0)
             catch permitted(state, state.plans[plan.number].open[:], granted):
                 _:
-                    has_none(effects(state, plan)) and not (any expert in state.plans[plan.number].table.experts where state.experts[expert.number].kind is ExpertKind.Asker(_, _))
+                    has_none(effects(state, plan)) and not KernelPlans::has_slots(&state.plans[plan.number]) and not (any expert in state.plans[plan.number].table.experts where involves_others(state.experts[expert.number].kind))
                 error _: false
 
         def has_none(effects: darray[sview]?) -> bool:
