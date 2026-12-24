@@ -1,6 +1,7 @@
 """The native builder locates optional packages without a fixed catalog."""
 
 import os
+import subprocess
 import sys
 import sysconfig
 from collections.abc import Callable, Iterator
@@ -183,6 +184,67 @@ def learn_sources(tmp_path: Path) -> Path:
         (learn / name).parent.mkdir(parents=True, exist_ok=True)
         (learn / name).touch()
     return learn
+
+
+def test_tools_are_those_the_environment_names_or_the_installed_ones(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (native.COMPILER, native.RUNTIME):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    with pytest.raises(RuntimeError, match="no Elisa compiler"):
+        native.tools()
+    launcher = tmp_path / "bin/elisac-stage1"
+    launcher.parent.mkdir()
+    launcher.write_text("#!/bin/sh\n")
+    launcher.chmod(0o755)
+    with pytest.raises(RuntimeError, match="no run-time object beside"):
+        native.tools()
+    # The bundle, a compiler's own folder, and the folder of the launcher: the nearest goes first.
+    for folder in ("lang/bundled/compiler/build/runtime", "build/runtime", "bin"):
+        runtime = tmp_path / folder / "elisacore_runtime.o"
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        runtime.touch()
+        assert native.tools() == (launcher, runtime)
+    named = tmp_path / "other/scripts/compiler.sh"
+    monkeypatch.setenv(native.COMPILER, str(named))
+    assert native.toolchain() == {native.COMPILER: str(named)}
+    beside = tmp_path / "other/build/runtime/elisacore_runtime.o"
+    beside.parent.mkdir(parents=True)
+    beside.touch()
+    assert native.tools() == (named, beside)
+    # A compiler that a caller chooses never gets the object of another one.
+    assert native.toolchain(Path("/chosen/compiler")) == {native.COMPILER: "/chosen/compiler"}
+    monkeypatch.setenv(native.RUNTIME, "/chosen.o")
+    assert native.tools() == (named, Path("/chosen.o"))
+
+
+@pytest.mark.parametrize("has_learn", [False, True])
+def test_plugin_names_the_installed_compiler_and_counts_what_it_skipped(tmp_path: Path, has_learn: bool) -> None:
+    (tmp_path / "bin").mkdir()
+    launcher = tmp_path / "bin/elisac-stage1"
+    launcher.write_text("#!/bin/sh\n")
+    launcher.chmod(0o755)
+    (tmp_path / "bin/elisacore_runtime.o").touch()
+    (tmp_path / "conftest.py").write_text('pytest_plugins = ["nca.testing"]\n')
+    (tmp_path / "test_native.py").write_text(
+        "import os\nimport pytest\n"
+        "@pytest.mark.parametrize('place', range(3))\n"
+        "def test_native(place):\n"
+        "    if 'ELISA_STAGE1' not in os.environ:\n"
+        "        pytest.skip('requires the compiler')\n"
+        "    assert os.environ['ELISA_STAGE1'].endswith('bin/elisac-stage1')\n"
+        "    assert os.environ['ELISA_RUNTIME_OBJ'].endswith('bin/elisacore_runtime.o')\n")
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("ELISA_")}
+    environment |= {"PATH": str(tmp_path / "bin"), "PYTHONPATH": str(Path(native.__file__).parents[2])}
+    if has_learn:
+        environment[native.LEARN_SOURCES] = str(tmp_path)
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(tmp_path)],
+                         env=environment, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
+    assert run.returncode == 0, run.stdout
+    assert ("3 passed" in run.stdout) == has_learn
+    if not has_learn:
+        assert "3 requires the compiler" in run.stdout
+        assert "no Elisa Learn sources: set ELISA_LEARN_SOURCES" in run.stdout
 
 
 def test_standalone_expert_uses_explicit_learn_before_environment(

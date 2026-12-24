@@ -160,8 +160,7 @@ def localize_collections(obj: Path, runtime: Path) -> None:
 
 
 def _emit(directory: Path, kernel: str, source: Path, external: bool) -> None:
-    compiler = os.environ["ELISA_STAGE1"]
-    runtime = os.environ["ELISA_RUNTIME_OBJ"]
+    compiler, runtime = native.tools()
     obj, wrapper = directory / (kernel + ".o"), directory / "module.c"
     # pymodule-so defaults to optimized PIC. Plain object emission defaults
     # to O0, which inflates the native denominator and hides boundary costs.
@@ -170,13 +169,13 @@ def _emit(directory: Path, kernel: str, source: Path, external: bool) -> None:
         subprocess.run([compiler, "-O2", *native.compile_flags(), "-emit", mode,
                         "-o", target, source], env=environment, check=True, timeout=120 if external or kernel in ("planning", "indexed_pages", "working_memory", "episodes", "replaying") else 25)
     if external or kernel == "planning":
-        localize_collections(obj, Path(runtime))
+        localize_collections(obj, runtime)
 
 
 def build(directory: Path, kernel: str, entries: list[str], *, source: Path | None = None,
           libraries: tuple[str, ...] = (), profile_host: bool = False) -> Path:
     """Use the ordinary emitter with a timed wrapper in an isolated directory."""
-    runtime = os.environ["ELISA_RUNTIME_OBJ"]
+    _, runtime = native.tools()
     external = source is not None
     source = source or Path(native.__file__).with_name(kernel + ".elisa")
     # A suite has a private directory and runs its children sequentially.

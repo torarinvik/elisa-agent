@@ -126,13 +126,16 @@ Measurements, including negative results, are in the dated research diary.
     uv sync
     uv run pytest
 
-The tests of native code are skipped until they find an Elisa compiler, its
-runtime object and Elisa Learn's sources, and the kernels that this builds:
+The tests of native code need the installed Elisa compiler, `elisac-stage1` on
+`PATH`, Elisa Learn's sources, and the kernels that this builds. Without one of
+them they are skipped, and the end of the run says how many and why:
 
-    export ELISA_STAGE1=path/to/elisac-stage1 ELISA_RUNTIME_OBJ=path/to/elisacore_runtime.o
     export ELISA_LEARN_SOURCES=path/to/elisa-learn/src
     uv run python -m nca.native
     uv run python -m nca.native old_stores
+
+`ELISA_STAGE1` and `ELISA_RUNTIME_OBJ` name another compiler and its run-time
+object.
 
 The last kernel imports memory stores of the earlier format and needs SQLite, whose headers and library are in the package
 `libsqlite3-dev` on Debian and Ubuntu.
