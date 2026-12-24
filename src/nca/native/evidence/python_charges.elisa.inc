@@ -13,6 +13,11 @@ const enum ChargeHeld of i64:
     # Gives what matters of an element, from what matters of its sequence, its place and the length.
     Element = 12
 
+# The parts of values that a caller spoke of: a list of them by their numbers, and a dictionary with the number of each.
+struct DemandParts:
+    values: py::Object
+    numbers: py::Object
+
 # Routes as `RouteRisk` takes them.
 struct RouteTables:
     sources: darray[i64]
@@ -63,16 +68,24 @@ module PythonCharges:
             return try refused(caller) if found < 0.0 or found - found != 0.0
             found
 
-        # What the caller's function answered about a demand. Parts are numbered by their places in a list.
-        def demand_of(answer: py::Object, caller: py::Object, parts: py::Object) -> AnswerDemand error[NumberingError]:
-            number: i64 = PyList_Size(parts).i64()
-            try PythonCalls::append_new(parts, answer)
+        # Kept as long as `kept`, a list of the caller's.
+        def no_parts(kept: py::Object) -> DemandParts error[NumberingError]:
+            values: py::Object = try new_list()
+            try PythonCalls::append_new(kept, values)
+            numbers: py::Object = get PyDict_New() else raise NumberingError.Raised
+            try PythonCalls::append_new(kept, numbers)
+            DemandParts{values: values, numbers: numbers}
+
+        # What the caller's function answered about a demand. Equal parts have one number.
+        def demand_of(answer: py::Object, caller: py::Object, parts: DemandParts) -> AnswerDemand error[NumberingError]:
+            defer block:
+                Py_DecRef(answer)
             if Py_IsNone(answer) != 0:
                 AnswerDemand.Everything
             elif try is_nothing(answer, caller):
                 AnswerDemand.Nothing
             else:
-                AnswerDemand.Part(number)
+                AnswerDemand.Part(try PythonCalls::numbered(answer, parts.numbers, parts.values))
 
         def is_nothing(answer: py::Object, caller: py::Object) -> bool error[NumberingError]:
             same: py::Object = try PythonCalls::equality(answer, try held(caller, ChargeHeld.Nothing))
@@ -80,7 +93,7 @@ module PythonCharges:
                 Py_DecRef(same)
             try PythonCalls::truth(same)
 
-        def input_demand(caller: py::Object, route: py::Object, parts: py::Object, input: i64, wanted: AnswerDemand) -> AnswerDemand error[NumberingError] can[Abort.Panic]:
+        def input_demand(caller: py::Object, route: py::Object, parts: DemandParts, input: i64, wanted: AnswerDemand) -> AnswerDemand error[NumberingError] can[Abort.Panic]:
             place: py::Object = try PythonCalls::integer(input)
             defer block:
                 Py_DecRef(place)
@@ -90,28 +103,28 @@ module PythonCharges:
             arguments: py::Object[3] = [expert, place, try spoken(caller, parts, wanted)]
             try demand_of(try PythonCalls::applied((try held(caller, ChargeHeld.Decided)), arguments[:]), caller, parts)
 
-        def element_demand(caller: py::Object, parts: py::Object, part: i64, place: i64, length: i64) -> AnswerDemand error[NumberingError] can[Abort.Panic]:
+        def element_demand(caller: py::Object, parts: DemandParts, part: i64, place: i64, length: i64) -> AnswerDemand error[NumberingError] can[Abort.Panic]:
             at: py::Object = try PythonCalls::integer(place)
             defer block:
                 Py_DecRef(at)
             size: py::Object = try PythonCalls::integer(length)
             defer block:
                 Py_DecRef(size)
-            arguments: py::Object[3] = [try PythonCalls::listed(parts, part), at, size]
+            arguments: py::Object[3] = [try PythonCalls::listed(parts.values, part), at, size]
             try demand_of(try PythonCalls::applied((try held(caller, ChargeHeld.Element)), arguments[:]), caller, parts)
 
         # A demand as the caller has it.
-        def spoken(caller: py::Object, parts: py::Object, demand: AnswerDemand) -> py::Object error[NumberingError]:
+        def spoken(caller: py::Object, parts: DemandParts, demand: AnswerDemand) -> py::Object error[NumberingError]:
             match demand:
                 AnswerDemand.Everything: try held(caller, ChargeHeld.Everything)
                 AnswerDemand.Nothing: try held(caller, ChargeHeld.Nothing)
-                AnswerDemand.Part(number): try PythonCalls::listed(parts, number)
+                AnswerDemand.Part(number): try PythonCalls::listed(parts.values, number)
 
         # Whether a function of the caller's has raised. After that nothing more is asked, and the charge is not used.
         def has_raised() -> bool:
             PyErr_Occurred() != null
 
-        handler static AskedDemands(caller: py::Object, steps: view[py::Object], parts: py::Object) for StepDemands:
+        handler static AskedDemands(caller: py::Object, steps: view[py::Object], parts: DemandParts) for StepDemands:
             def of_input(step: i64, input: i64, wanted: AnswerDemand) -> AnswerDemand:
                 return AnswerDemand.Nothing if has_raised()
                 catch input_demand(caller, steps[step], parts, input, wanted):
@@ -149,7 +162,7 @@ module PythonCharges:
                 Py_DecRef(level)
             try told(try PythonCalls::called(bound, (try PythonCalls::listed(experts, column)), level))
 
-        def relevant_charge(caller: py::Object, reading: RouteReading&, rates: view[f64], length: i64, parts: py::Object) -> f64? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+        def relevant_charge(caller: py::Object, reading: RouteReading&, rates: view[f64], length: i64, parts: DemandParts) -> f64? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
             can StepDemands with AskedDemands(caller, reading.steps[:], parts):
                 return try StepRisks::depended(&reading.table, rates, length)
 
@@ -185,7 +198,7 @@ module PythonCharges:
             found: f64? =
                 reading: RouteReading = try read_alone(caller, route, experts, shift, true, kept)
                 rates: darray[f64] = try rates_of(caller, experts, reading.factors[:], length, rate, shift)
-                catch (relevant_charge(caller, &reading, rates[:], length, kept) if relevant else StepRisks::total(&reading.table, rates[:], length)):
+                catch (relevant_charge(caller, &reading, rates[:], length, try no_parts(kept)) if relevant else StepRisks::total(&reading.table, rates[:], length)):
                     found: found
                     error _: return try refused(caller)
             raise NumberingError.Raised if has_raised()

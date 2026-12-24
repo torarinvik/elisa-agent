@@ -108,6 +108,34 @@ def relevant_charges(kernel: Kernel&, experts: Experts&, sums: Kernels::PlanNumb
     else:
         0
 
+# The names of the levels of a tower differ in how many marks they have.
+const Marks: sview = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+
+# Each level of a tower takes the one below it twice.
+def install_tower(kernel: mutable Kernel&) -> void error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    for level in 0..<Marks.len:
+        below: darray[u8] = f"example.level{Marks[0:level]}"
+        above: darray[u8] = f"example.level{Marks[0:level + 1]}"
+        name: darray[u8] = f"example.join{Marks[0:level]}"
+        _ = try (installed(kernel, name.as_sview(), [below.as_sview(), below.as_sview()], above.as_sview()) can Global{Read,Write})
+
+# Of every value the same part matters.
+handler static OnePart for AnswerDemands:
+    def of_input(expert: ExpertNumber, input: i64, wanted: AnswerDemand) -> AnswerDemand:
+        AnswerDemand.Part(1)
+
+    def of_element(part: i64, place: i64, length: i64) -> AnswerDemand:
+        AnswerDemand.Part(part)
+
+# From the top of a tower twice as many ways lead to each level as to the one above it, which are not followed one by one.
+def shared_steps(kernel: mutable Kernel&) -> i32 error[KernelError, EvidenceError, CheckError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (install_tower(kernel) can Global{Read,Write})
+    top: darray[u8] = f"example.level{Marks}"
+    tower: Kernels::PlanNumber = try (planned(kernel, "example.level", top.as_sview()) can Global{Read,Write})
+    rates: darray[ExpertRate] = [rate(use.expert, 0.5) for use in try PlanRisks::uses(kernel, tower, 1)]
+    can AnswerDemands with OnePart:
+        return 0 if (get (try PlanRisks::relevant(kernel, tower, rates[:], 1)) else -1.0) == 140737488355327.5 else 50
+
 # A word is a text, and what is known of texts holds for words only as far as something is known of words.
 def narrowed_charges(kernel: mutable Kernel&, experts: Experts&) -> i32 error[KernelError, EvidenceError, CheckError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     _ = try (Kernels::install_refinement(kernel, Kernels::Refinement{identity: "example.word_is_text", version: "1", input: "example.word", output: "example.text"}) can Global{Read,Write})
@@ -131,20 +159,21 @@ def nested_uses(kernel: mutable Kernel&) -> f64 error[KernelError, EvidenceError
     (try PlanRisks::uses(kernel, plan, 3))[0].times
 
 def checked() -> i32 error[KernelError, EvidenceError, CheckError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
-    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{depth: 64})
     experts: Experts = try (experts_of(&kernel) can Global{Read,Write})
     sums: Kernels::PlanNumber = try (planned(&kernel, "seq[example.text]", "example.total") can Global{Read,Write})
     # Three texts in each of three sequences.
     return 5 if (try (nested_uses(&kernel) can Global{Read,Write})) != 9.0
     pairs: Kernels::PlanNumber = try (planned(&kernel, "example.text", "example.pair") can Global{Read,Write})
-    for step in 0..<4 |status: i32 = 0| -> status:
+    for step in 0..<5 |status: i32 = 0| -> status:
         break if status != 0
         status <-
             match step:
                 0: try charges(&kernel, &experts, sums, pairs)
                 1: try bounds(&kernel, &experts, sums)
                 2: try relevant_charges(&kernel, &experts, sums, pairs)
-                _: try (narrowed_charges(&kernel, &experts) can Global{Read,Write})
+                3: try (narrowed_charges(&kernel, &experts) can Global{Read,Write})
+                _: try (shared_steps(&kernel) can Global{Read,Write})
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     catch (checked() can Global{Read,Write}):
