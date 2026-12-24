@@ -10,7 +10,8 @@ answers within a limit errs at most that often among them (Theorem 33.2).
         RiskVerdict.Within: ...
 
 The sum is never below the exact one: each step is rounded up (Theorem 33.6). An expert that reported nothing leaves the answer
-without a bound, however little the others risk. Every answer counts, also one that the final answer turns out not to depend on.
+without a bound, however little the others risk, unless it is known to be exact. What an exact expert does report counts like any
+other report: whoever knows a risk of its own answer is believed. Every answer counts, also one that the final answer turns out not to depend on.
 Leaving that out is sound only where a run follows what matters of each answer (the demands of Theorem 33.1), which the Python kernel
 does.
 """
@@ -33,11 +34,14 @@ module RiskLedgers:
         def empty() -> RiskLedger:
             RiskLedger{charge: 0.0, unreported: 0}
 
-        # Adds what an expert reported of an answer, or null where it reported nothing.
-        def charged(ledger: RiskLedger, risk: f64?) -> RiskLedger:
+        # Adds what an expert reported of an answer, or null where it reported nothing. An `exact` expert is right by its
+        # construction or by proof, and costs nothing where it reports nothing.
+        def charged(ledger: RiskLedger, risk: f64?, exact: bool = false) -> RiskLedger:
             if risk is reported:
                 assert(is_report(reported))
                 RiskLedger{charge: ProbabilityBound::add_above(ledger.charge, reported), unreported: ledger.unreported}
+            elif exact:
+                ledger
             else:
                 RiskLedger{charge: ledger.charge, unreported: ledger.unreported + 1}
 

@@ -32,8 +32,15 @@ def judges() -> bool can[Abort.Panic]:
     return false if RiskLedgers::verdict(silent, 1.0) != RiskVerdict.Unreported or RiskLedgers::risk(silent) != null
     (get RiskLedgers::risk(known) else 1.0) == 0.5 and not RiskLedgers::is_report(-0.5) and not RiskLedgers::is_report(1.0 / 0.0) and RiskLedgers::is_report(0.0)
 
+# An exact expert that knows a risk of its answer is charged with it, and one that reports nothing costs nothing.
+def believes_exact_experts() -> bool:
+    known: RiskLedger = RiskLedgers::charged(RiskLedgers::empty(), 0.25, exact: true)
+    silent: RiskLedger = RiskLedgers::charged(known, null, exact: true)
+    known.charge == 0.25 and silent.charge == 0.25 and silent.unreported == 0 and RiskLedgers::charged(silent, null).unreported == 1
+
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     return 1 if not counts_small_risks()
     return 2 if not adds_no_more()
     return 3 if not rounds_risks_up()
-    0 if judges() else 4
+    return 4 if not judges()
+    0 if believes_exact_experts() else 5
