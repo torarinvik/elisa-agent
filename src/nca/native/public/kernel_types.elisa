@@ -38,6 +38,8 @@ error KernelError:
     # An expert may have an effect that is not granted, or does not say what it does.
     Denied(expert: ExpertNumber)
     Undescribed(expert: ExpertNumber)
+    # An expert has a slot filled or a question answered by a helper that may have this effect, which it does not declare itself.
+    Exceeds(expert: ExpertNumber, helper: ExpertNumber, effect: sview)
     # The kernel has no such plan, scope or expert.
     Unknown
     # A library did not let go.
@@ -62,7 +64,9 @@ module Kernels:
             # The most bytes of one answer.
             answer_bytes: i64 = 65536
 
-        # Which effects experts may have that a run asks.
+        # Which effects experts may have that a run asks. Where only some are granted, an expert passes on no more than it declares
+        # itself: what fills its slots and who answers its questions may have only effects that are granted and that it declares. An
+        # expert that calls its slot for each element of a sequence and declares no effect thus takes none there that draws a sample.
         enum Granted:
             Everything
             Only(effects: view[sview])

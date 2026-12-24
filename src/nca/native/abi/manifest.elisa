@@ -49,7 +49,8 @@ struct ExpertManifest:
     version: sview
     contract: ManifestContract
     costs: ManifestCosts
-    # What an invocation may do besides computing its output (§28.5); null when undeclared.
+    # What an invocation may do besides computing its output (§28.5); null when undeclared. Under a policy, what fills the expert's
+    # slots and who answers its questions may do no more than this.
     effects: darray[sview]?
     # The entry points the library exports.
     entries: darray[sview]

@@ -537,7 +537,10 @@ value of one type count as one of a wider type. `Kernels::install_plan` makes a 
 each time it is asked; [`runtime/kernel_plans.elisa.inc`](src/nca/native/runtime/kernel_plans.elisa.inc) puts a plan together
 with all that it may come to. Such a plan may leave work to whoever uses the expert: `Kernels::install_required` adds an expert
 that stands for a slot to the scope where the plan is found, and the plan that later fills the slot runs in its place
-(`tests/native/kernel/required.elisa`). Every expert's effects are checked before any is asked. A run that stops raises why;
+(`tests/native/kernel/required.elisa`). Every expert's effects are checked before any is asked. Under a policy an expert also
+passes on only what it declares: `KernelError.Exceeds` names one that has a slot filled or a question answered by another with an
+effect that it does not declare, that other one and the effect
+([`runtime/plan_grants.elisa.inc`](src/nca/native/runtime/plan_grants.elisa.inc)). A run that stops raises why;
 `Kernels::attempt` also says how many experts it had asked and what they cost. `Kernels::steps` shows a plan, and
 `Kernels::missing` says which single experts a goal without a plan lacks (§20.9). A library whose expert asks others in its course
 is installed with the types of its questions, and may ask nothing else. Who answers is settled when a plan is found, so the

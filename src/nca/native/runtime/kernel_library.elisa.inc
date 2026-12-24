@@ -2,7 +2,7 @@
 What a `Kernel` holds (THEORY §20, §31.6; lean/NCA/Execution): its experts, and scopes to plan in. A scope has a planner of its
 own and finds only the experts that were entered into it, in the order in which they were. The first is the shared one.
 """
-include "./kernel_plans.elisa.inc"
+include "./plan_grants.elisa.inc"
 include "./conversations.elisa.inc"
 include "../planner/gaps.elisa.inc"
 
@@ -121,8 +121,17 @@ module KernelLibrary:
                 key: darray[i64] = waiting_key(found, waiting) if (any expert in numbers where state.experts[expert.number].kind is ExpertKind.Asker(_, _)) else [0, found]
                 WordTables::append(&state.scopes[scope].kept, key[:])
                 state.scopes[scope].plans.push(state.plans.count.i64())
-                state.plans.push(KernelPlans::of(program, numbers, answers, state.experts[:], state.plans[:]))
+                state.plans.push(plan_of(state, program, numbers, answers))
             Kernels::PlanNumber{number: state.plans.count.i64() - 1}
+
+        # A plan of these experts, compared with those that work on their behalf.
+        def plan_of(state: KernelState&, program: PlanProgram, numbers: darray[ExpertNumber], answers: darray[i64]) -> KernelPlan can[Memory.Allocate, Abort.Panic]:
+            relied: Reliances = PassedEffects::of(&program, numbers[:], answers[:], state.experts[:], state.plans[:])
+            exceeding: darray[Reliance] = PlanGrants::exceeding(described(state), relied.pairs[:])
+            KernelPlans::of(program, numbers, answers, exceeding, relied.around, state.experts[:], state.plans[:])
+
+        def described[@storage](state: KernelState& @storage) -> DescribedExperts @storage:
+            DescribedExperts{experts: state.experts[:], manifests: state.manifests[:]}
 
         # The plan for each question of these experts, or -1. An expert is not asked while it waits, so that this ends.
         def answers_of(state: mutable KernelState&, scope: i64, numbers: view[ExpertNumber], waiting: view[i64]) -> darray[i64] error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -189,13 +198,6 @@ module KernelLibrary:
             bytes: mutable darray[u8] = [0 for _ in 0..<Manifests::written(manifest, nothing[0:0])]
             _ = Manifests::written(manifest, bytes[:])
             bytes
-
-        # Refuses a plan with an expert that may do what is not granted.
-        def permitted(state: KernelState&, experts: view[ExpertNumber], granted: Kernels::Granted) -> void error[KernelError] can[Memory.Allocate, Abort.Panic]:
-            if granted is Kernels::Granted.Only(effects):
-                for expert in experts:
-                    needed: darray[sview] = get manifest(state, expert).effects else raise KernelError.Undescribed(expert)
-                    raise KernelError.Denied(expert) if any effect in needed where not (any allowed in effects where allowed == effect)
 
         def failed_at(reason: HostedError) -> KernelError:
             match reason:
@@ -386,7 +388,7 @@ module KernelLibrary:
         # The number of a plan that may run with these effects.
         def admitted(state: KernelState&, plan: Kernels::PlanNumber, granted: Kernels::Granted) -> i64 error[KernelError] can[Memory.Allocate, Abort.Panic]:
             raise KernelError.Unknown if not has_plan(state, plan)
-            try permitted(state, state.plans[plan.number].open[:], granted)
+            try PlanGrants::permitted(described(state), &state.plans[plan.number], state.plans[:], granted)
             plan.number
 
         def admitted_and_answered(state: KernelState&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:

@@ -1,0 +1,113 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/kernel.elisa"
+
+"""
+A program whose Kernel has plans as experts that leave a part to whoever uses them, under a policy. `through` draws a sample and has
+the rest done by what fills its slot. `around` leaves the work of `through` to a slot of its own and then reads. What fills the slot
+of either may sample. It may read in neither: `around` declares that, but `through`, which calls the slot, does not.
+"""
+
+handler static Increments() for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        OwnAnswer.Value([inputs[0][0] + 1], 1.0)
+
+# An expert of the program from one type to another.
+struct Work:
+    identity: sview
+    input: sview
+    output: sview
+    effect: sview
+
+def installed(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, work: Work) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: work.identity, version: "1", inputs: [work.input], output: work.output, effects: [work.effect]}, scope) can Global{Read,Write})
+
+def planned(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, output: sview) -> Kernels::PlanNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inputs: sview[1] = ["example.a"]
+    nothing: i64[1] = [0]
+    get (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: output, required: nothing[0:0]}, scope) can Global{Read,Write})) else raise KernelError.Unknown
+
+def left_open() -> Kernels::Slot can[Memory.Allocate]:
+    Kernels::Slot{inputs: ["example.b"], output: "example.c"}
+
+# A scope with an expert that stands for the slot from b to c.
+def requiring(kernel: mutable Kernel&) -> Kernels::ScopeNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inner: Kernels::ScopeNumber = Kernels::scope(kernel)
+    _ = |kernel|
+        _ = try (Kernels::install_required(kernel, Kernels::Required{identity: "example.required", version: "1", place: 0, slot: left_open()}, inner) can Global{Read,Write})
+    inner
+
+def leaving(kernel: mutable Kernel&, scope: Kernels::ScopeNumber, identity: sview, output: sview) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    plan: Kernels::PlanNumber = try (planned(kernel, scope, output) can Global{Read,Write})
+    try (Kernels::install_plan(kernel, plan, Kernels::PlanExpert{identity: identity, version: "1", inputs: ["example.a"], output: output, allowed: Allowance{}, slots: [left_open()]}) can Global{Read,Write})
+
+# The plan that has an expert's slot filled by another.
+def filled(kernel: mutable Kernel&, expert: ExpertNumber, helper: ExpertNumber, output: sview) -> Kernels::PlanNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    outer: Kernels::ScopeNumber = Kernels::scope(kernel)
+    _ = |kernel|
+        try (Kernels::enter(kernel, outer, expert) can Global{Read,Write})
+        try (Kernels::enter(kernel, outer, helper) can Global{Read,Write})
+    try (planned(kernel, outer, output) can Global{Read,Write})
+
+def attempted(kernel: Kernel&, plan: Kernels::PlanNumber, granted: Kernels::Granted) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    byte: u8[1] = [1]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.a", bytes: byte[:]}]
+    can OwnExperts with Increments():
+        return Kernels::attempt_with(kernel, plan, given[:], Allowance{}, granted) can Global{Read,Write}
+
+def answers(kernel: Kernel&, plan: Kernels::PlanNumber, granted: Kernels::Granted) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    (attempted(kernel, plan, granted) can Global{Read,Write}) is Kernels::Attempt.Answered(_)
+
+# Whether a run is refused before it asks anyone, since the helper would read on behalf of this expert.
+def exceeds(kernel: Kernel&, plan: Kernels::PlanNumber, granted: Kernels::Granted, expert: ExpertNumber, helper: ExpertNumber) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    match (attempted(kernel, plan, granted) can Global{Read,Write}):
+        Kernels::Attempt.Stopped(reason, calls, _):
+            (reason is KernelError.Exceeds(asker, other, effect)) and asker.number == expert.number and other.number == helper.number and effect == "read" and calls == 0
+        _: false
+
+# Two experts that may fill the slot from b to c.
+struct Fillers:
+    drawing: ExpertNumber
+    reading: ExpertNumber
+
+# Whether a plan with this expert runs where what fills the slot samples, and not under a policy where it reads.
+def guarded(kernel: mutable Kernel&, expert: ExpertNumber, output: sview, fillers: Fillers, through: ExpertNumber) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    effects: sview[2] = ["sample", "read"]
+    both: Kernels::Granted = Kernels::Granted.Only(effects[:])
+    _ = |kernel|
+        sampled: Kernels::PlanNumber = try (filled(kernel, expert, fillers.drawing, output) can Global{Read,Write})
+        return false if not (answers(kernel, sampled, both) can Global{Read,Write})
+    read: Kernels::PlanNumber = try (filled(kernel, expert, fillers.reading, output) can Global{Read,Write})
+    (answers(kernel, read, Kernels::Granted.Everything) can Global{Read,Write}) and (exceeds(kernel, read, both, through, fillers.reading) can Global{Read,Write})
+
+def through_added(kernel: mutable Kernel&) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inner: Kernels::ScopeNumber = try (requiring(kernel) can Global{Read,Write})
+    _ = |kernel|
+        _ = try (installed(kernel, inner, Work{identity: "example.drawn", input: "example.a", output: "example.b", effect: "sample"}) can Global{Read,Write})
+    try (leaving(kernel, inner, "example.through", "example.c") can Global{Read,Write})
+
+def around_added(kernel: mutable Kernel&, through: ExpertNumber) -> ExpertNumber error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    inner: Kernels::ScopeNumber = try (requiring(kernel) can Global{Read,Write})
+    _ = |kernel|
+        try (Kernels::enter(kernel, inner, through) can Global{Read,Write})
+        _ = try (installed(kernel, inner, Work{identity: "example.looked", input: "example.c", output: "example.d", effect: "read"}) can Global{Read,Write})
+    try (leaving(kernel, inner, "example.around", "example.d") can Global{Read,Write})
+
+def fillers_added(kernel: mutable Kernel&) -> Fillers error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    beside: Kernels::ScopeNumber = Kernels::scope(kernel)
+    drawing: ExpertNumber = |kernel|
+        try (installed(kernel, beside, Work{identity: "example.drawing", input: "example.b", output: "example.c", effect: "sample"}) can Global{Read,Write})
+    Fillers{drawing: drawing, reading: try (installed(kernel, beside, Work{identity: "example.reading", input: "example.b", output: "example.c", effect: "read"}) can Global{Read,Write})}
+
+def run(kernel: mutable Kernel&) -> i32 error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    through: ExpertNumber = try (through_added(kernel) can Global{Read,Write})
+    around: ExpertNumber = try (around_added(kernel, through) can Global{Read,Write})
+    fillers: Fillers = try (fillers_added(kernel) can Global{Read,Write})
+    return 1 if not (try (guarded(kernel, through, "example.c", fillers, through) can Global{Read,Write}))
+    0 if (try (guarded(kernel, around, "example.d", fillers, through) can Global{Read,Write})) else 2
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (run(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 100

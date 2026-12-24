@@ -142,7 +142,9 @@ class Manifest:
     """What an invocation may do besides computing its output from its inputs
     (THEORY §28.5), for example ``{"random"}`` or ``{"io"}``. The empty set
     declares a pure expert, whose results may be cached and shared; ``None``
-    declares nothing, so nothing may be assumed."""
+    declares nothing, so nothing may be assumed. Under a policy, what fills the
+    expert's slots and who answers its questions may do no more than it declares:
+    a map that declares no effect applies no expert that draws a sample."""
     witness: str | None = None
     """Optional loader identifier for a proposal-only goal-decomposition witness."""
     witness_queries: bool = False

@@ -17,7 +17,7 @@ extend KernelLibrary:
         # from running, each case is to say for itself.
         def runs_together(state: KernelState&, plan: Kernels::PlanNumber, names: view[sview], allowed: Allowance, granted: Kernels::Granted) -> bool can[Memory.Allocate, Abort.Panic]:
             return false if not has_plan(state, plan) or not Spending::sound(allowed) or (any name in names where Places::of(&state.types, name[:]) < 0)
-            catch permitted(state, state.plans[plan.number].open[:], granted):
+            catch PlanGrants::permitted(described(state), &state.plans[plan.number], state.plans[:], granted):
                 _:
                     has_none(effects(state, plan)) and not KernelPlans::has_slots(&state.plans[plan.number]) and not (any expert in state.plans[plan.number].table.experts where involves_others(state.experts[expert.number].kind))
                 error _: false

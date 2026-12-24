@@ -410,6 +410,10 @@ def test_experts_that_leave_a_part_to_their_users(tmp_path: Path, level: str) ->
     run_program("required", tmp_path, level)
 
 
+def test_plans_that_pass_on_what_fills_their_slots(tmp_path: Path) -> None:
+    run_program("passed_on", tmp_path)
+
+
 def test_a_plan_over_many_cases(tmp_path: Path) -> None:
     run_program("cases", tmp_path)
 
