@@ -560,6 +560,16 @@ expert about all of them at once, within a map about the elements of all sequenc
 gives it. Where an expert may have an effect, the cases run one after another
 ([`runtime/plan_cases.elisa.inc`](src/nca/native/runtime/plan_cases.elisa.inc)).
 
+`RecordedKernels` in [`public/run_history.elisa`](src/nca/native/public/run_history.elisa) runs plans on the messages of a
+`RunHistory`, which adds what the experts say: the bytes of each message under its type, who gave it, and the messages that it
+came from. One history serves many runs, says what they cost and has a saved form. A run keeps a trail
+([`runtime/run_trails.elisa.inc`](src/nca/native/runtime/run_trails.elisa.inc)) only for such a caller, and
+[`runtime/recorded_runs.elisa.inc`](src/nca/native/runtime/recorded_runs.elisa.inc) adds it to the history when the run ends.
+
+`CachedKernels` in [`public/cached_kernel.elisa`](src/nca/native/public/cached_kernel.elisa) runs plans with the results that a
+`ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect
+`AnswerStore` ([`runtime/answer_store.elisa.inc`](src/nca/native/runtime/answer_store.elisa.inc)); one that is found is no call.
+
 **Routes that change without harm.** `Routes` in [`public/expert_routes.elisa`](src/nca/native/public/expert_routes.elisa)
 keeps which expert or composite answers for a signature, with retained cases for each route (§43.4, §43.5). `changed`
 proposes other experts for some routes, and `replaced` lets an expert give way to another wherever a route uses it:
@@ -848,8 +858,9 @@ are internal: they move and change without notice, and no package includes them.
   a taught machine and keeps it as bytes.
   [`public/evidence`](src/nca/native/public/evidence) has what outcomes decide about experts: `promotions.elisa`, which
   challenger takes an incumbent's place, `risk_audits.elisa`, whether reported risks hold and how often an expert or
-  a verifier fails, and `plan_risks.elisa`, how often a plan of a `Kernel` answers wrongly at most (with
-  `evidence_types.elisa`).
+  a verifier fails, `plan_risks.elisa`, how often a plan of a `Kernel` answers wrongly at most, for all of its
+  steps or for those that the answer depends on, and `attestations.elisa`, what trusted issuers attest of experts in
+  a `PackageStore` (with `evidence_types.elisa`).
   [`public/planning`](src/nca/native/public/planning) has plans of the program's own actions:
   `contingent_models.elisa`, a finite model of what actions may lead to and show, and plans that branch on it.
   `composed_plans.elisa` makes a plan of a `Kernel` from steps that the program spells out.

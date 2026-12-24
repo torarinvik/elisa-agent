@@ -33,6 +33,21 @@ struct KernelState:
     manifests: mutable darray[u8]
     ports: mutable PortTable
     terms: Kernels::KernelTerms
+    # Under which name the results of each expert may be kept, or none.
+    identities: mutable darray[darray[u8]]
+
+# What a run keeps for its host: where its messages came from, and results of experts in an `AnswerStore`.
+struct RunKeeping:
+    trail: bool
+    results: bool
+
+# A run on bytes, how far it has come, and what it keeps.
+struct RunWork:
+    # The calls that it may make.
+    most: i64
+    asking: mutable ByteRun
+    following: mutable Following
+    store: mutable ByteMessages
 
 module KernelLibrary:
     private:
@@ -223,15 +238,15 @@ module KernelLibrary:
                 ExpertKind.Plan(_, _): Answers.Host
                 ExpertKind.Slot(_): Answers.Host
 
-        def unopened(allowed: Allowance) -> PlanRun error[KernelError] can[Memory.Allocate]:
-            catch PlanRuns::empty(allowed, false):
+        def unopened(allowed: Allowance, cached: bool) -> PlanRun error[KernelError] can[Memory.Allocate]:
+            catch PlanRuns::empty(allowed, cached):
                 run: run
                 error _: raise KernelError.Allowance
 
         # The run of a program of these experts, before anyone is asked.
-        def run_of(state: KernelState&, plan: KernelPlan&, types: view[i64], allowed: Allowance) -> PlanRun error[KernelError] can[Memory.Allocate, Abort.Panic]:
+        def run_of(state: KernelState&, plan: KernelPlan&, types: view[i64], allowed: Allowance, cached: bool) -> PlanRun error[KernelError] can[Memory.Allocate, Abort.Panic]:
             raise KernelError.Allowance if not Spending::sound(allowed)
-            run: mutable PlanRun = try unopened(allowed)
+            run: mutable PlanRun = try unopened(allowed, cached)
             # No expert says what it reads or weighs a question.
             columns: darray[i64] = [plan.table.inside[place / 2] if place % 2 == 1 else 0 for place in 0..<2 * plan.table.experts.count]
             costs: darray[f64] = [state.experts[expert.number].cost for expert in plan.table.experts]
@@ -249,9 +264,9 @@ module KernelLibrary:
                     try PlanRuns::calling(&run, place.i64(), slot) else raise KernelError.Unknown
 
         # The run of a plan on what has these types.
-        def run_begun(state: KernelState&, plan: KernelPlan&, names: view[sview], allowed: Allowance) -> PlanRun error[KernelError] can[Memory.Allocate, Abort.Panic]:
+        def run_begun(state: KernelState&, plan: KernelPlan&, names: view[sview], allowed: Allowance, cached: bool) -> PlanRun error[KernelError] can[Memory.Allocate, Abort.Panic]:
             types: darray[i64] = [try given_type(state, name) for name in names]
-            try run_of(state, plan, types[:], allowed)
+            try run_of(state, plan, types[:], allowed, cached)
 
         def reference_of(manifest: ExpertManifest&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for text in [manifest.identity, manifest.version] |reference: darray[u8] = []| -> reference:
@@ -303,17 +318,44 @@ module KernelLibrary:
             Resolving::named(&state.scopes[scope].names, described.identity[:], reference[:]) can Global{Read,Write}
             state.scopes[scope].members.push(expert)
 
-        # Runs a program, whose libraries stay open until `attempted` has them let go. Raises only where nobody was asked.
-        def answered(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
-            run: PlanRun =
+        # A run that nobody was asked in yet. Its libraries stay open until `attempted` has them let go.
+        def work_begun(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance, keeping: RunKeeping) -> RunWork error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            run: mutable PlanRun =
                 names: darray[sview] = [value.type_name for value in given]
-                try run_begun(state, plan, names[:], allowed)
+                try run_begun(state, plan, names[:], allowed, keeping.results)
             store: mutable ByteMessages = try (store_of(state, plan.table.experts[:], given) can Global{Read,Write})
-            asking: mutable ByteRun = ByteRun{run: run, experts: plan.table.experts, by: answering(state, plan.table.experts[:], Answers.Follower), questions: try (question_table(state, plan) can Global{Read,Write}), waiting: [], slots: plan.table.slots}
+            store.reporting <- keeping.trail
+            # Beginning pays for the first expert.
             most: i64 = run.spending.calls
-            catch Native::ended_with(&asking, &store):
-                bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: store.confidence, calls: most - asking.run.spending.calls, cost: asking.run.spending.paid})
-                error reason: Kernels::Attempt.Stopped(failed_at(reason), most - asking.run.spending.calls, asking.run.spending.paid)
+            following: Following =
+                catch Native::followed_from(&run, &store, keeping.trail):
+                    following: following
+                    error reason: raise failed_at(reason)
+            stored: darray[bool] = [keeping.results and identity(state, expert).len > 0 for expert in plan.table.experts]
+            questions: QuestionTable = try (question_table(state, plan) can Global{Read,Write})
+            RunWork{most: most, asking: ByteRun{run: run, experts: plan.table.experts, by: asked_by(state, plan.table.experts[:], stored[:]), questions: questions, waiting: [], stored: stored, slots: plan.table.slots}, following: following, store: store}
+
+        # Who answers for each expert in a run on bytes. The results of those that are `stored` pass through whoever follows it.
+        def asked_by(state: KernelState&, experts: view[ExpertNumber], stored: view[bool]) -> darray[Answers] can[Memory.Allocate, Abort.Panic]:
+            [(Answers.Follower if stored[place] else each) for place, each in answering(state, experts, Answers.Follower).enumerate()]
+
+        # Ends a run without kept results.
+        def work_ended(work: mutable RunWork&) -> Kernels::Attempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            can AnswerStore with NothingStored():
+                return work_ended_storing(work) can Global{Read,Write}
+
+        def work_ended_storing(work: mutable RunWork&) -> Kernels::Attempt can[OwnExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            catch (Native::ended_with(&work.asking, &work.following, &work.store) can Global{Read,Write}):
+                bytes: Kernels::Attempt.Answered(Kernels::Answer{bytes: bytes, confidence: work.store.confidence, calls: calls_made(work), cost: work.asking.run.spending.paid})
+                error reason: Kernels::Attempt.Stopped(failed_at(reason), calls_made(work), work.asking.run.spending.paid)
+
+        def calls_made(work: RunWork&) -> i64:
+            work.most - work.asking.run.spending.calls
+
+        # Runs a program. Raises only where nobody was asked.
+        def answered(state: KernelState&, plan: KernelPlan&, given: view[Kernels::Value], allowed: Allowance) -> Kernels::Attempt error[KernelError] can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            work: mutable RunWork = try (work_begun(state, plan, given, allowed, RunKeeping{trail: false, results: false}) can Global{Read,Write})
+            work_ended(&work) can Global{Read,Write}
 
         # The questions of a plan's experts, and the libraries that ask them.
         def question_table(state: KernelState&, plan: KernelPlan&) -> QuestionTable error[KernelError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Global{Read,Write}]:
@@ -332,7 +374,7 @@ module KernelLibrary:
             raise KernelError.Unsupported if any expert in plan.table.experts where calls_slots(state, expert) or state.experts[expert.number].kind is ExpertKind.Asker(_, _)
             run: mutable PlanRun =
                 names: darray[sview] = [each.type_name for each in given]
-                try run_begun(state, plan, names[:], allowed)
+                try run_begun(state, plan, names[:], allowed, false)
             most: i64 = run.spending.calls
             messages: darray[ValueNumber] = [each.message for each in given]
             by: darray[Answers] = answering(state, plan.table.experts[:], Answers.Host)
@@ -362,7 +404,7 @@ module KernelLibrary:
 
     public:
         def nothing(terms: Kernels::KernelTerms) -> KernelState can[Memory.Allocate, Abort.Panic]:
-            KernelState{scopes: [empty_scope()], experts: [], plans: [], questions: [], types: Places::none(), manifests: [], ports: PortTable{paths: [], path_starts: [], versions: [], capacities: []}, terms: terms}
+            KernelState{scopes: [empty_scope()], experts: [], plans: [], questions: [], types: Places::none(), manifests: [], ports: PortTable{paths: [], path_starts: [], versions: [], capacities: []}, terms: terms, identities: []}
 
         def has_scope(state: KernelState&, scope: i64) -> bool:
             scope >= 0 and scope < state.scopes.count.i64()
@@ -388,6 +430,15 @@ module KernelLibrary:
             requires expert.number >= 0 and expert.number < state.experts.count.i64()
             entry: KernelExpert = state.experts[expert.number]
             try Manifests::read(state.manifests[entry.first:entry.stop]) else panic("a description was read before it was installed")
+
+        # The name of an expert's results, which is empty if they are not kept.
+        def identity[@storage](state: KernelState& @storage, expert: ExpertNumber) -> view[u8] @storage can[Abort.Panic]:
+            return state.manifests[0:0] if expert.number >= state.identities.count.i64()
+            state.identities[expert.number][:]
+
+        def is_refinement(state: KernelState&, expert: ExpertNumber) -> bool can[Abort.Panic]:
+            requires expert.number >= 0 and expert.number < state.experts.count.i64()
+            state.experts[expert.number].kind is ExpertKind.Refinement
 
         def of_reference(state: KernelState&, scope: i64, reference: sview) -> ExpertNumber? can[Abort.Panic]:
             rule: i64 = Resolving::of(&state.scopes[scope].names, reference[:]).number

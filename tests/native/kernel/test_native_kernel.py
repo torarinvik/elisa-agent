@@ -378,6 +378,14 @@ def test_a_program_has_experts_loaded_within_a_budget(tmp_path: Path) -> None:
     run_program("loaded", tmp_path)
 
 
+def test_a_program_reads_what_its_runs_said(tmp_path: Path) -> None:
+    run_program("history", tmp_path)
+
+
+def test_a_run_uses_results_that_were_kept(tmp_path: Path) -> None:
+    run_program("cached", tmp_path)
+
+
 def test_experts_that_are_plans_of_the_kernel(tmp_path: Path) -> None:
     run_program("exported", tmp_path)
 

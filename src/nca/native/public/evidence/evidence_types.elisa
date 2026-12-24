@@ -1,5 +1,6 @@
 """
-What evidence about experts says (`promotions.elisa`, `risk_audits.elisa`), and why it may be refused.
+What evidence about experts says (`promotions.elisa`, `risk_audits.elisa`, `plan_risks.elisa`, `attestations.elisa`), and why
+it may be refused.
 """
 
 error EvidenceError:
@@ -7,6 +8,32 @@ error EvidenceError:
     Shape
     # A level, a rate or a risk is not a probability, or a level is one that nothing can be tested at.
     Setting
+
+error AttestationError:
+    # Trusted evaluations of one expert on one benchmark differ.
+    Disagree
+
+# Whose attestations are believed.
+enum TrustedIssuers:
+    # Everything that bears one of these names, which nothing authenticates.
+    Named(names: view[sview])
+    # What one of these keys signed, each `ed25519:` and 64 hexadecimal digits.
+    Signed(keys: view[sview])
+
+# Why an expert is taken to be right.
+enum ExpertProof:
+    # The expert never fails on right inputs, by its construction.
+    Exact
+    # In which cases it was right. They are to be drawn like the inputs that it gets in the plan, each expert's apart from the
+    # choice of the plan.
+    Cases(right: view[bool])
+
+# What of a value matters for the answer of a plan.
+enum AnswerDemand:
+    Everything
+    Nothing
+    # A part that the program has under this number.
+    Part(number: i64)
 
 # Reported risks compared with the failures that followed.
 struct RiskAudit:

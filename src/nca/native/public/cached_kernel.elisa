@@ -1,0 +1,64 @@
+"""
+Runs the plans of a `Kernel` with results that experts gave before. An expert is asked again only for inputs that it did not have,
+or to check it, and a result that is used again counts as no call and costs nothing. The program says for which experts:
+
+    try Kernels::identify(&kernel, expert, digest[:])
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{bytes: 100000000, check_rate: 0.01})
+    attempt: Kernels::Attempt = CachedKernels::attempt(&kernel, &cache, plan, given[:], Allowance{calls: 100})
+
+An answer that is checked and differs is the one that the run goes on with, and nothing of that expert is kept from then on. One
+cache may serve several kernels. What a library calls in a slot is always asked anew.
+"""
+include "./run_history.elisa"
+include "./result_cache.elisa"
+
+module CachedKernels:
+    public:
+        # Runs a plan like `Kernels::attempt`.
+        def attempt(kernel: Kernel&, cache: mutable ResultCache&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            use: mutable CacheUse = CacheUse{checked: null}
+            can AnswerStore with InCache(kernel, cache, &use):
+                return KernelLibrary::attempted_storing_in_libraries(&kernel.held, plan, given, allowed, granted) can Global{Read,Write}
+
+        # The same where some experts are the program's own, which handles `OwnExperts`.
+        def attempt_with(kernel: Kernel&, cache: mutable ResultCache&, plan: Kernels::PlanNumber, given: view[Kernels::Value], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> Kernels::Attempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            use: mutable CacheUse = CacheUse{checked: null}
+            can AnswerStore with InCache(kernel, cache, &use):
+                return KernelLibrary::attempted_storing(&kernel.held, plan, given, allowed, granted) can Global{Read,Write}
+
+        # Runs a plan on messages of a history, which gets what the experts say, like `RecordedKernels::attempt_with`. A result that
+        # is used again stands there as the answer that it is.
+        def attempt_recorded(kernel: Kernel&, cache: mutable ResultCache&, history: mutable RunHistory&, plan: Kernels::PlanNumber, given: view[MessageNumber], allowed: Allowance, granted: Kernels::Granted = Kernels::Granted.Everything) -> RecordedAttempt can[OwnExperts, Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            use: mutable CacheUse = CacheUse{checked: null}
+            numbers: darray[i64] = [message.number for message in given]
+            can AnswerStore with InCache(kernel, cache, &use):
+                attempt, number = KernelLibrary::attempted_in_storing(&kernel.held, &history.record, plan, numbers[:], allowed, granted, true) can Global{Read,Write}
+                return RecordedKernels::recorded(attempt, number)
+
+    private:
+        # The result that the answer to come is compared with.
+        struct CacheUse:
+            checked: mutable ResultNumber?
+
+        handler static InCache(kernel: Kernel&, cache: mutable ResultCache&, use: mutable CacheUse&) for AnswerStore:
+            def find(expert: ExpertNumber, inputs: view[view[u8]]) -> StoredAnswer:
+                found_in(kernel, cache, use, expert, inputs)
+
+            def keep(expert: ExpertNumber, inputs: view[view[u8]], bytes: view[u8], confidence: f64) -> void:
+                kept_in(kernel, cache, use, expert, inputs, bytes, confidence) can Global{Read,Write}
+
+        def found_in(kernel: Kernel&, cache: mutable ResultCache&, use: mutable CacheUse&, expert: ExpertNumber, inputs: view[view[u8]]) -> StoredAnswer can[Memory.Allocate, Abort.Panic]:
+            use.checked <- null
+            match ResultCaches::find(cache, KernelLibrary::identity(&kernel.held, expert), inputs):
+                ResultFound.None: StoredAnswer.None
+                ResultFound.Kept(result): StoredAnswer.Kept(ResultCaches::bytes(cache, result).clone(), ResultCaches::confidence(cache, result))
+                ResultFound.Check(result):
+                    use.checked <- result
+                    StoredAnswer.None
+
+        def kept_in(kernel: Kernel&, cache: mutable ResultCache&, use: mutable CacheUse&, expert: ExpertNumber, inputs: view[view[u8]], bytes: view[u8], confidence: f64) -> void can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+            if use.checked is result:
+                alike: bool = ResultCaches::bytes(cache, result).sview() == bytes.sview() and ResultCaches::confidence(cache, result) == confidence
+                ResultCaches::compared(cache, KernelLibrary::identity(&kernel.held, expert), alike) can Global{Read,Write}
+            else:
+                ResultCaches::keep(cache, KernelLibrary::identity(&kernel.held, expert), inputs, bytes, confidence) can Global{Read,Write}

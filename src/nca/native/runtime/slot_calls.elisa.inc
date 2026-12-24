@@ -2,7 +2,7 @@
 Experts in libraries that call slots while they work (`abi/expert_abi.elisa`), within a run on bytes. The library stays entered
 while the filling of a slot runs. Each call is a run of its own over the same plan, which may spend what the run around it has
 left and is then counted there: nothing that the library's call came from grows meanwhile. Nobody asks experts of the program's
-own there, since a library's call cannot hand on the program's handler.
+own there or looks for results that it keeps, since a library's call cannot hand on the program's handlers.
 """
 include "../graphs/slot_steps.elisa.inc"
 
@@ -56,16 +56,16 @@ extend Native:
             if context is place:
                 answer: SlotAnswer =
                     work: mutable SlotWork& = place.cast[mutable SlotWork&] can Unsafe.PointerCast
-                    filling_told(work, slot, storage, starts, stops, output) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                    filling_told(work, slot, storage, starts, stops, output) can[Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]
                 confidence <- answer.confidence
                 return answer.length
             -1
 
         # What the library is told of a call: an answer without bytes where the filling abstained, and -1 for its length where
         # the run has stopped.
-        def filling_told(work: mutable SlotWork&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> SlotAnswer can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+        def filling_told(work: mutable SlotWork&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> SlotAnswer can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             return SlotAnswer{length: -1, confidence: 0.0} if work.stopped is not null
-            catch filling_answered(work, slot, storage, starts, stops, output):
+            catch (filling_answered(work, slot, storage, starts, stops, output) can Global{Read,Write}):
                 answer: answer
                 error reason:
                     return SlotAnswer{length: 0, confidence: 0.0} if reason is HostedError.Abstained(_)
@@ -73,14 +73,14 @@ extend Native:
                     SlotAnswer{length: -1, confidence: 0.0}
 
         # Runs what fills a slot and writes its answer.
-        def filling_answered(work: mutable SlotWork&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> SlotAnswer error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+        def filling_answered(work: mutable SlotWork&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> SlotAnswer error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             store: mutable ByteMessages = try given_to_slot(work, slot, storage, starts, stops)
             asking: mutable ByteRun = try filling_run(work, slot)
             bytes: darray[u8] = |work, asking, store|
                 had: i64 = asking.run.spending.calls
                 defer block:
                     PlanRuns::counted(&work.asking.run, &asking.run, had)
-                try ended_in_libraries(&asking, &store)
+                try (ended_in_libraries(&asking, &store) can Global{Read,Write})
             raise HostedError.Failed(work.asker) if bytes.count > output.len
             output[0:bytes.count] <- bytes
             SlotAnswer{length: bytes.count.i64(), confidence: store.confidence}
@@ -98,23 +98,25 @@ extend Native:
             values: mutable ByteValues = ByteValues{bytes: [], bounds: [0]}
             for place, start in starts.enumerate() |values|:
                 _ = message_kept(&values, storage[start:stops[place]])
-            ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: work.store.steps, capacities: work.store.capacities, places: work.store.places, cursors: NumberMaps::empty(), confidence: 1.0}
+            ByteMessages{values: values, room: PortRoom{starts: [], stops: []}, steps: work.store.steps, capacities: work.store.capacities, places: work.store.places, cursors: NumberMaps::empty(), confidence: 1.0, reporting: false, answers: [], confidences: []}
 
         def filling_run(work: SlotWork&, slot: i64) -> ByteRun error[HostedError] can[Memory.Allocate, Abort.Panic]:
             run: PlanRun =
                 node: PlanNode = work.asking.run.nodes[work.node]
                 try PlanRuns::aside(&work.asking.run, work.asking.run.links[node.first + node.arguments + slot], (get slot_types(work, slot) else raise HostedError.Shape)) else raise HostedError.Shape
-            ByteRun{run: run, experts: work.asking.experts, by: work.asking.by, questions: work.asking.questions, waiting: [], slots: work.asking.slots}
+            ByteRun{run: run, experts: work.asking.experts, by: work.asking.by, questions: work.asking.questions, waiting: [], stored: [false for _ in work.asking.stored], slots: work.asking.slots}
 
-        def ended_in_libraries(asking: mutable ByteRun&, store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+        def ended_in_libraries(asking: mutable ByteRun&, store: mutable ByteMessages&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
             unserved: mutable ExpertNumber? = null
-            catch ended_alone(asking, store, &unserved):
+            catch (ended_alone(asking, store, &unserved) can Global{Read,Write}):
                 bytes: bytes
                 error reason: raise (HostedError.Unserved(expert) if unserved is expert else reason)
 
-        def ended_alone(asking: mutable ByteRun&, store: mutable ByteMessages&, unserved: mutable ExpertNumber?&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+        def ended_alone(asking: mutable ByteRun&, store: mutable ByteMessages&, unserved: mutable ExpertNumber?&) -> darray[u8] error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+            following: mutable Following = try followed_from(&asking.run, store, false)
             can OwnExperts with LibrariesAlone(unserved):
-                return try ended_with(asking, store)
+                can AnswerStore with NothingStored():
+                    return try (ended_with(asking, &following, store) can Global{Read,Write})
 
         # What a library that calls slots writes to `output`, given these messages.
         def slots_reply(work: mutable SlotWork&, entry: void&, inputs: view[ValueNumber], output: mutable view[u8]) -> Reply error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
@@ -133,14 +135,22 @@ extend Native:
         # Asks an expert that calls slots.
         def slots_served(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&, place: i64, entry: void&) -> void error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
             message: ValueNumber = |asking, store|
-                output: mutable darray[u8] = [0 for _ in 0..<store.capacities[place]]
-                asker: ExpertNumber = responsible_for(asking, place)
-                reply: Reply = |asking, output|
-                    inputs: darray[ValueNumber] = HostedRuns::inputs(&asking.run, following)
-                    work: mutable SlotWork = SlotWork{asking: asking, store: store, node: asking.run.told[2], asker: asker, stopped: null}
-                    try slots_reply(&work, entry, inputs[:], output[:])
-                raise HostedError.Abstained(asker) if reply.length == 0
-                raise HostedError.Failed(asker) if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
-                store.confidence <- min(store.confidence, reply.confidence)
-                message_kept(&store.values, output[0:reply.length])
-            try HostedRuns::answered(&asking.run, following, message)
+                try slots_answer(asking, following, store, place, entry)
+            nothing: i64[1] = [0]
+            try HostedRuns::answered(&asking.run, following, message, nothing[0:0])
+
+        def slots_answer(asking: mutable ByteRun&, following: Following&, store: mutable ByteMessages&, place: i64, entry: void&) -> ValueNumber error[HostedError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}]:
+            output: mutable darray[u8] = [0 for _ in 0..<store.capacities[place]]
+            asker: ExpertNumber = responsible_for(asking, place)
+            reply: Reply = |asking, output|
+                inputs: darray[ValueNumber] = HostedRuns::inputs(&asking.run, following)
+                work: mutable SlotWork = SlotWork{asking: asking, store: store, node: asking.run.told[2], asker: asker, stopped: null}
+                try slots_reply(&work, entry, inputs[:], output[:])
+            raise HostedError.Abstained(asker) if reply.length == 0
+            raise HostedError.Failed(asker) if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
+            kept_reply(store, output[0:reply.length], reply.confidence)
+
+        def kept_reply(store: mutable ByteMessages&, bytes: view[u8], confidence: f64) -> ValueNumber can[Memory.Allocate, Abort.Panic]:
+            message: ValueNumber = message_kept(&store.values, bytes)
+            sure_of(store, message, confidence)
+            message

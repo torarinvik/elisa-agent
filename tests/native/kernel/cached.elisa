@@ -1,0 +1,178 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/cached_kernel.elisa"
+
+"""
+Runs with kept results. `twice` doubles a number, `sum` adds up doubles and says what it does, and `noted` has an effect. Random
+sequences are run with and without a cache: the answers are the same, and with one each expert is asked once for each input.
+"""
+
+struct Numbers:
+    twice: ExpertNumber
+    sum: ExpertNumber
+
+# How often each expert was asked, what `twice` adds to be wrong, and how sure it is.
+struct Asking:
+    twice: mutable i64
+    sum: mutable i64
+    shift: mutable u8
+    sure: mutable f64
+
+handler static Sums(numbers: Numbers, asking: mutable Asking&) for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]]) -> OwnAnswer:
+        if expert.number == numbers.twice.number:
+            asking.twice <- asking.twice + 1
+            # It has no answer for 7, and is less sure of 5.
+            OwnAnswer.Abstained if inputs[0][0] == 7 else OwnAnswer.Value([2 * inputs[0][0] + asking.shift], 0.5 if inputs[0][0] == 5 else asking.sure)
+        else:
+            asking.sum <- asking.sum + 1
+            OwnAnswer.Value([1 + (all + inputs[0][16 + 9 * place] for place in 0..<inputs[0][0].usize() with all: u8 = 0)], 1.0)
+
+def installed(kernel: mutable Kernel&) -> Numbers error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    twice: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.twice", version: "1", inputs: ["example.n"], output: "example.double", cost: 2.0, effects: []}) can Global{Read,Write})
+    sum: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.sum", version: "1", inputs: ["seq[example.double]"], output: "example.total", cost: 1.0, effects: []}) can Global{Read,Write})
+    try Kernels::identify(kernel, twice, "twice"[:])
+    try Kernels::identify(kernel, sum, "sum"[:])
+    Numbers{twice: twice, sum: sum}
+
+# An expert that has an effect, or does not say, has no results to keep.
+def refusals_right(kernel: mutable Kernel&) -> bool error[KernelError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
+    noted: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.noted", version: "1", inputs: ["example.n"], output: "example.note", effects: ["io"]}) can Global{Read,Write})
+    silent: ExpertNumber = try (Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.silent", version: "1", inputs: ["example.n"], output: "example.word", effects: null}) can Global{Read,Write})
+    refused(kernel, noted) and refused(kernel, silent) and refused(kernel, ExpertNumber{number: 99})
+
+def refused(kernel: mutable Kernel&, expert: ExpertNumber) -> bool can[Memory.Allocate, Abort.Panic]:
+    catch Kernels::identify(kernel, expert, "name"[:]):
+        _: false
+        error _: true
+
+def sequence(values: view[u8]) -> darray[u8] can[Memory.Allocate]:
+    for value in values |bytes: darray[u8] = [values.len.u8(), 0, 0, 0, 0, 0, 0, 0]| -> bytes:
+        for size in [1, 0, 0, 0, 0, 0, 0, 0] |bytes|:
+            bytes.push(size)
+        bytes.push(value)
+
+# The attempt of the plan on a sequence, with a cache or without one.
+def attempted(kernel: Kernel&, cache: mutable ResultCache&, asking: mutable Asking&, numbers: Numbers, plan: Kernels::PlanNumber, values: view[u8], allowed: Allowance, cached: bool) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: darray[u8] = sequence(values)
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "seq[example.n]", bytes: bytes[:]}]
+    can OwnExperts with Sums(numbers, asking):
+        return CachedKernels::attempt_with(kernel, cache, plan, given[:], allowed) can Global{Read,Write} if cached
+        return Kernels::attempt_with(kernel, plan, given[:], allowed) can Global{Read,Write}
+
+# Whether both ended alike, the first having asked no more than the second.
+def alike(first: Kernels::Attempt, second: Kernels::Attempt) -> bool can[Abort.Panic]:
+    match first:
+        Kernels::Attempt.Answered(answer):
+            match second:
+                Kernels::Attempt.Answered(other): answer.bytes[:].sview() == other.bytes[:].sview() and answer.confidence == other.confidence and answer.calls <= other.calls and answer.cost <= other.cost
+                _: false
+        Kernels::Attempt.Stopped(reason, calls, _):
+            match second:
+                Kernels::Attempt.Stopped(other, more, _): reason is KernelError.Abstained(_) and other is KernelError.Abstained(_) and calls <= more
+                _: false
+
+def nobody_asked() -> Asking:
+    Asking{twice: 0, sum: 0, shift: 0, sure: 0.75}
+
+# 300 sequences of up to five numbers below ten.
+def runs_alike(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber, terms: ResultTerms, once: bool) -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(terms)
+    asking: mutable Asking = nobody_asked()
+    plain: mutable Asking = nobody_asked()
+    for _ in 0..<300 |cache, asking, plain, state: i64 = 7|:
+        state <- (state * 1103515245 + 12345) % 2147483648
+        _ = |cache, asking, plain|
+            draw: i64 = state / 256
+            values: u8[5] = [(draw / 10 % 10).u8(), (draw / 100 % 10).u8(), (draw / 1000 % 10).u8(), (draw / 10000 % 10).u8(), (draw / 100000 % 10).u8()]
+            expected: Kernels::Attempt = attempted(kernel, &cache, &plain, numbers, plan, values[0:draw % 6], Allowance{}, false) can Global{Read,Write}
+            return false if not alike((attempted(kernel, &cache, &asking, numbers, plan, values[0:draw % 6], Allowance{}, true) can Global{Read,Write}), expected)
+    # Nine numbers have an answer. The seven has none, so that it is asked for each time.
+    counts: ResultCounts = ResultCaches::counts(&cache)
+    not once or (asking.twice < plain.twice / 2 and asking.sum <= plain.sum and counts.hits > 0 and ResultCaches::size(&cache).results == 9 + asking.sum)
+
+# What a run asks once more costs nothing: no call is allowed the second time.
+def costs_nothing(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber) -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{})
+    asking: mutable Asking = nobody_asked()
+    values: u8[3] = [5, 5, 3]
+    return false if not answered((attempted(kernel, &cache, &asking, numbers, plan, values[:], Allowance{}, true) can Global{Read,Write}), 27, 0.5, 3, 5.0)
+    again: Kernels::Attempt = attempted(kernel, &cache, &asking, numbers, plan, values[:], Allowance{calls: 0, funds: 0.0}, true) can Global{Read,Write}
+    answered(again, 27, 0.5, 0, 0.0) and asking.twice == 2 and asking.sum == 1
+
+# In a history a result that is used again stands as an answer, with its confidence and what it came from.
+def recorded_right(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber) -> bool error[ResultError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{})
+    history: mutable RunHistory = RunHistories::opened()
+    asking: mutable Asking = nobody_asked()
+    for allowed in [Allowance{}, Allowance{calls: 0}] |cache, history, asking|:
+        return false if not (recorded_run(kernel, &cache, &history, &asking, numbers, plan, allowed) can Global{Read,Write})
+    # A sequence, its element, the double, the sequence of doubles and the total, twice.
+    return false if any number in 0..<5 where not (try same_message(&history, MessageNumber{number: number}, MessageNumber{number: number + 5}))
+    double: HistoryMessage = try RunHistories::message(&history, MessageNumber{number: 7})
+    (get double.confidence else 2.0) == 0.75 and RunHistories::count(&history) == 10 and RunHistories::spent(&history).calls == 2 and asking.twice == 1
+
+def same_message(history: RunHistory&, first: MessageNumber, second: MessageNumber) -> bool error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+    return false if (try parent_count(history, first)) != (try parent_count(history, second))
+    message: HistoryMessage = try RunHistories::message(history, first)
+    other: HistoryMessage = try RunHistories::message(history, second)
+    message.bytes.sview() == other.bytes.sview() and (get message.confidence else 2.0) == (get other.confidence else 2.0)
+
+def parent_count(history: RunHistory&, message: MessageNumber) -> usize error[HistoryError] can[Memory.Allocate, Abort.Panic]:
+    (try RunHistories::parents(history, message)).count
+
+def single(value: u8) -> darray[u8] can[Memory.Allocate]:
+    values: u8[1] = [value]
+    sequence(values[:])
+
+def recorded_run(kernel: Kernel&, cache: mutable ResultCache&, history: mutable RunHistory&, asking: mutable Asking&, numbers: Numbers, plan: Kernels::PlanNumber, allowed: Allowance) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    given: MessageNumber[1] = [RunHistories::add(history, "seq[example.n]", single(3)[:]) can Global{Read,Write}]
+    can OwnExperts with Sums(numbers, asking):
+        return (CachedKernels::attempt_recorded(kernel, cache, history, plan, given[:], allowed) can Global{Read,Write}) is RecordedAttempt.Answered(_, _, _, _)
+
+def answered(attempt: Kernels::Attempt, value: u8, confidence: f64, calls: i64, cost: f64) -> bool can[Abort.Panic]:
+    match attempt:
+        Kernels::Attempt.Answered(answer): answer.bytes[0] == value and answer.confidence == confidence and answer.calls == calls and answer.cost == cost
+        _: false
+
+# An expert that is no longer as sure of the same answer differs as well.
+def surer_refuted(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber) -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{check_rate: 1.0})
+    asking: mutable Asking = nobody_asked()
+    values: u8[1] = [3]
+    for sure in [0.75, 0.875] |cache, asking|:
+        asking.sure <- sure
+        return false if not answered((attempted(kernel, &cache, &asking, numbers, plan, values[:], Allowance{}, true) can Global{Read,Write}), 7, sure, 2, 3.0)
+    ResultCaches::refutes(&cache, "twice"[:])
+
+# An expert that begins to answer differently is found out where every result is checked, and is asked each time from then on.
+def refuted_right(kernel: Kernel&, numbers: Numbers, plan: Kernels::PlanNumber) -> bool error[ResultError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    cache: mutable ResultCache = try ResultCaches::opened(ResultTerms{check_rate: 1.0})
+    asking: mutable Asking = nobody_asked()
+    values: u8[1] = [3]
+    for _ in 0..<2 |cache, asking|:
+        return false if not answered((attempted(kernel, &cache, &asking, numbers, plan, values[:], Allowance{}, true) can Global{Read,Write}), 7, 0.75, 2, 3.0)
+    return false if ResultCaches::refutes(&cache, "twice"[:])
+    asking.shift <- 1
+    return false if not answered((attempted(kernel, &cache, &asking, numbers, plan, values[:], Allowance{}, true) can Global{Read,Write}), 8, 0.75, 2, 3.0)
+    ResultCaches::refutes(&cache, "twice"[:]) and not ResultCaches::refutes(&cache, "sum"[:]) and ResultCaches::size(&cache).results == 2 and asking.twice == 3
+
+def checked(kernel: mutable Kernel&) -> i32 error[KernelError, ResultError, HistoryError] can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    numbers: Numbers = try (installed(kernel) can Global{Read,Write})
+    return 1 if not (try (refusals_right(kernel) can Global{Read,Write}))
+    plan: Kernels::PlanNumber = |kernel|
+        inputs: sview[1] = ["seq[example.n]"]
+        nothing: i64[1] = [0]
+        get (try (Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: "example.total", required: nothing[0:0]}) can Global{Read,Write})) else return 2
+    return 3 if not (try (runs_alike(kernel, numbers, plan, ResultTerms{}, true) can Global{Read,Write}))
+    return 4 if not (try (runs_alike(kernel, numbers, plan, ResultTerms{entries: 3, check_rate: 0.3, seed: 5}, false) can Global{Read,Write}))
+    return 5 if not (try (costs_nothing(kernel, numbers, plan) can Global{Read,Write}))
+    return 7 if not (try (surer_refuted(kernel, numbers, plan) can Global{Read,Write}))
+    return 8 if not (try (recorded_right(kernel, numbers, plan) can Global{Read,Write}))
+    0 if (try (refuted_right(kernel, numbers, plan) can Global{Read,Write})) else 6
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (checked(&kernel) can Global{Read,Write}):
+        status: status
+        error _: 9

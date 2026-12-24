@@ -9,11 +9,15 @@ answer is wrong; from 1 on it says nothing.
     rates: ExpertRate[2] = [ExpertRate{expert: parser, rate: 0.01}, ExpertRate{expert: adder, rate: 0.0}]
     risk: f64? = try PlanRisks::charged(&kernel, plan, rates[:], 20)
 
-`bounded` takes what each expert got right on cases of its own instead, and gives a bound that holds with a chance of
-`1 - level` for the plan as a whole.
+A rate that was measured on inputs of a wider type says nothing of the narrower one that a refinement feeds an expert. With
+`narrowed` such an expert is charged by what is known of its inputs there, and the plan has no bound where nothing is.
+
+`relevant` leaves out what the answer does not depend on, which the program says through `AnswerDemands`. `bounded` takes what
+each expert got right on cases of its own instead of rates, and gives a bound that holds with a chance of `1 - level` for the
+plan as a whole.
 
 An expert that is a plan itself, or that asks others in its course, is one step here: its rate is that of all it does. A
-refinement cannot fail, so its rate is 0.
+refinement cannot fail and needs no rate.
 """
 include "../internal/risks.elisa"
 include "../internal/case_tests.elisa"
@@ -25,102 +29,125 @@ struct ExpertRate:
     # At most how often it fails, from 0 to 1.
     rate: f64
 
+# What is known of an expert that refinements feed.
+struct NarrowedInputs:
+    expert: ExpertNumber
+    # The types that its inputs have before any refinement, in order.
+    types: view[sview]
+    # An input is at most so many times as likely there as where the rate was measured, so this is 1 at least (THEORY §29.7).
+    factor: f64
+
 # How often a plan asks an expert.
 struct ExpertUse:
     expert: ExpertNumber
     times: f64
 
-enum ExpertProof:
-    # The expert never fails on right inputs, by its construction.
-    Exact
-    # In which cases it was right. They are to be drawn like the inputs that it gets in the plan, each expert's apart from the
-    # choice of the plan.
-    Cases(right: view[bool])
-
 struct ProvenExpert:
     expert: ExpertNumber
     proof: ExpertProof
 
+effect AnswerDemands:
+    # What an expert's answer depends on in its input at a place, where this much of the answer matters.
+    def of_input(expert: ExpertNumber, input: i64, wanted: AnswerDemand) -> AnswerDemand
+    # What matters of the element at a place, where this part of a sequence of `length` elements does.
+    def of_element(part: i64, place: i64, length: i64) -> AnswerDemand
+
 module PlanRisks:
     private:
-        # The steps of a plan as a table: what each step is charged itself, and from which steps it takes what they were charged.
-        struct ChargeTable:
-            experts: mutable darray[ExpertNumber]
-            sources: mutable darray[i64]
-            # For each step first the body that it runs on every element or what fills its slots, up to its split, and then its inputs, up to its end.
-            splits: mutable darray[i64]
-            ends: mutable darray[i64]
-            inputs: mutable darray[i64]
-            fixed: mutable darray[f64]
-            per_element: mutable darray[f64]
+        # What a column of rates is for: an expert, and what its rate is taken times.
+        struct RateColumn:
+            expert: ExpertNumber
+            factor: f64
 
-        def nothing_charged() -> ChargeTable can[Memory.Allocate]:
-            ChargeTable{experts: [], sources: [], splits: [], ends: [], inputs: [], fixed: [], per_element: []}
+        struct PlanCharges:
+            steps: ChargeTable
+            columns: darray[RateColumn]
 
-        # The column of an expert, or how many there are where it has none yet.
-        def column_of(experts: view[ExpertNumber], expert: ExpertNumber) -> usize can[Abort.Panic]:
-            for place, known in experts.enumerate() |column: usize = experts.len| -> column:
-                if known.number == expert.number:
-                    column <- place
+        # What the steps of a walk ask, answered for the experts in them.
+        handler static OfExperts(experts: view[ExpertNumber?]) for StepDemands:
+            def of_input(step: i64, input: i64, wanted: AnswerDemand) -> AnswerDemand can[AnswerDemands]:
+                if experts[step] is expert:
+                    AnswerDemands.of_input(expert, input, wanted)
+                else:
+                    wanted
+
+            def of_element(part: i64, place: i64, length: i64) -> AnswerDemand can[AnswerDemands]:
+                AnswerDemands.of_element(part, place, length)
+
+        # The place of a column, or how many there are where it is not among them.
+        def place_of(columns: view[RateColumn], wanted: RateColumn) -> usize can[Abort.Panic]:
+            for place, column in columns.enumerate() |found: usize = columns.len| -> found:
+                if column.expert.number == wanted.expert.number and column.factor == wanted.factor:
+                    found <- place
                     break
 
-        def table_of(kernel: Kernel&, plan: Kernels::PlanNumber) -> ChargeTable error[KernelError] can[Memory.Allocate, Abort.Panic]:
-            for step in try Kernels::steps(kernel, plan) |table: ChargeTable = nothing_charged()| -> table:
+        # What each step that can fail is charged by, or null for the others and where nothing is known of an expert's inputs.
+        def charged_by(kernel: Kernel&, steps: view[Kernels::PlanStep], narrowed: view[NarrowedInputs]?) -> darray[RateColumn?] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            for step in steps |charged: mutable darray[RateColumn?] = []| -> charged:
+                charged.push(try column_of(kernel, steps, step, narrowed))
+
+        def column_of(kernel: Kernel&, steps: view[Kernels::PlanStep], step: Kernels::PlanStep, narrowed: view[NarrowedInputs]?) -> RateColumn? error[EvidenceError] can[Abort.Panic]:
+            expert: ExpertNumber = get expert_of(kernel, step) else return null
+            factor: f64 = get (try factor_of(kernel, steps, step, expert, narrowed)) else return null
+            RateColumn{expert: expert, factor: factor}
+
+        # Each column once, in the order of the steps.
+        def distinct(charged: view[RateColumn?]) -> darray[RateColumn] can[Memory.Allocate, Abort.Panic]:
+            for one in charged |columns: mutable darray[RateColumn] = []| -> columns:
+                if one is column:
+                    columns.push(column) if place_of(columns[:], column) == columns.count
+
+        def charges_of(kernel: Kernel&, steps: view[Kernels::PlanStep], narrowed: view[NarrowedInputs]?) -> PlanCharges error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            columns, table =
+                charged: darray[RateColumn?] = try charged_by(kernel, steps, narrowed)
+                columns: darray[RateColumn] = distinct(charged[:])
+                (columns, table_of(kernel, steps, charged[:], columns[:]))
+            PlanCharges{steps: table, columns: columns}
+
+        def table_of(kernel: Kernel&, steps: view[Kernels::PlanStep], charged: view[RateColumn?], columns: view[RateColumn]) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
+            for place, step in steps.enumerate() |table: ChargeTable = StepRisks::nothing_charged(columns.len.i64())| -> table:
+                # A map runs its second input on every element of its first.
                 table <-
-                    match step.kind:
-                        Kernels::StepKind.Expert(expert): asked(with_fillings(table, step.slots[:], Kernels::manifest(kernel, expert).costs.calls[:]), step.inputs, expert)
-                        Kernels::StepKind.Map: ended(with_input(table, step.inputs[1], 0.0, 1.0), step.inputs[0:1], -1)
-                        _: ended(table, step.inputs, -1)
+                    if step.kind is Kernels::StepKind.Map:
+                        StepRisks::ended(StepRisks::with_input(table, step.inputs[1], 0.0, 1.0), step.inputs[0:1], -1, true)
+                    else:
+                        StepRisks::ended(with_fillings(kernel, table, step), step.inputs, source_of(kernel, step, charged[place], columns))
 
-        def with_input(table: mutable ChargeTable, step: i64, fixed: f64, per_element: f64) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
-            table.inputs.push(step)
-            table.fixed.push(fixed)
-            table.per_element.push(per_element)
+        # The parts that fill the slots of a step's expert, each as often as it is called at most.
+        def with_fillings(kernel: Kernel&, table: mutable ChargeTable, step: Kernels::PlanStep) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
+            if step.kind is Kernels::StepKind.Expert(expert) and step.slots.count > 0:
+                calls: darray[ManifestCalls] = Kernels::manifest(kernel, expert).costs.calls
+                for place, filling in step.slots.enumerate() |table|:
+                    table <- StepRisks::with_input(table, filling, calls[place].fixed, calls[place].per_element)
             table
 
-        # The parts that fill the slots of an expert, each as often as it is called at most.
-        def with_fillings(table: mutable ChargeTable, slots: view[i64], calls: view[ManifestCalls]) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
-            for place, filling in slots.enumerate() |table| -> table:
-                table <- with_input(table, filling, calls[place].fixed, calls[place].per_element)
+        # What a step is charged itself, as `ChargeTable` has it.
+        def source_of(kernel: Kernel&, step: Kernels::PlanStep, charged: RateColumn?, columns: view[RateColumn]) -> i64 can[Abort.Panic]:
+            if charged is column:
+                -3 - place_of(columns, column).i64()
+            else:
+                -1 if expert_of(kernel, step) == null else -2
 
-        # A step that asks an expert, which gets a column when it is met first.
-        def asked(table: mutable ChargeTable, inputs: view[i64], expert: ExpertNumber) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
-            column: usize = column_of(table.experts[:], expert)
-            table.experts.push(expert) if column == table.experts.count
-            ended(table, inputs, -3 - column.i64())
+        # What an expert's rate is taken times, or null where a refinement feeds it and nothing is known of that.
+        def factor_of(kernel: Kernel&, steps: view[Kernels::PlanStep], step: Kernels::PlanStep, expert: ExpertNumber, narrowed: view[NarrowedInputs]?) -> f64? error[EvidenceError] can[Abort.Panic]:
+            known: view[NarrowedInputs] = get narrowed else return 1.0
+            return 1.0 if not (any input in step.inputs where before_refinements(kernel, steps, input) != input)
+            for inputs in known |factor: f64? = null| -> factor:
+                raise EvidenceError.Setting if not (inputs.factor >= 1.0 and inputs.factor - inputs.factor == 0.0)
+                if inputs.expert.number == expert.number and inputs.types.len == step.inputs.len and (all place, input in step.inputs.enumerate() where steps[before_refinements(kernel, steps, input)].output == inputs.types[place]):
+                    raise EvidenceError.Shape if factor != null
+                    factor <- inputs.factor
 
-        # Ends a step. What it runs itself, a body on every element or the fillings of slots, is among its inputs already. `source` is what
-        # `RouteRisk` has for it: -1 where it is charged nothing itself, and -3 less an expert's column.
-        def ended(table: mutable ChargeTable, inputs: view[i64], source: i64) -> ChargeTable can[Memory.Allocate, Abort.Panic]:
-            table.splits.push(table.inputs.count.i64())
-            for input in inputs |table|:
-                table <- with_input(table, input, 1.0, 0.0)
-            table.ends.push(table.inputs.count.i64())
-            table.sources.push(source)
-            table
+        # The step that gave a value before any refinement of it.
+        def before_refinements(kernel: Kernel&, steps: view[Kernels::PlanStep], step: i64) -> i64 can[Abort.Panic]:
+            while expert_of(kernel, steps[place]) == null and steps[place].kind is Kernels::StepKind.Expert(_) |place: i64 = step| -> place:
+                place <- steps[place].inputs[0]
 
-        # What the plan is charged at these rates, one for each column and -1 where none is known, or null where that is asked.
-        def total(table: ChargeTable&, rates: view[f64], length: i64) -> f64? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
-            charge: mutable f64[1] = [0.0 for _ in 0..<1]
-            root: i64[1] = [table.sources.count.i64() - 1]
-            lengths: i64[1] = [length]
-            catch RouteRisk::evaluate(table.experts.count.i64(), table.sources[:], table.splits[:], table.ends[:], table.inputs[:], table.fixed[:], table.per_element[:], root[:], lengths[:], rates, charge[:]):
-                _: null if charge[0] < 0.0 else charge[0]
-                error _: raise EvidenceError.Setting
-
-        def times_of(table: ChargeTable&, length: i64) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
-            times: mutable darray[f64] = [0.0 for _ in table.experts]
-            root: i64[1] = [table.sources.count.i64() - 1]
-            catch RouteRisk::counts(table.experts.count.i64(), table.sources[:], table.splits[:], table.ends[:], table.inputs[:], table.fixed[:], table.per_element[:], root[:], length, times[:]):
-                _: times
-                error _: raise EvidenceError.Setting
-
-        # Shares of a level by how often each expert is asked, as least numbers. An exact expert needs none.
-        def shares(times: view[f64], proven: view[ProvenExpert?], level: f64) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
-            weights: mutable darray[f64] = [(0.0 if is_exact(proven[column]) else count) for column, count in times.enumerate()]
-            catch RouteRisk::allocate(level, weights[:]):
-                _: weights
-                error _: raise EvidenceError.Setting
+        # The expert that a step asks, or null where it asks none that can fail.
+        def expert_of(kernel: Kernel&, step: Kernels::PlanStep) -> ExpertNumber? can[Abort.Panic]:
+            match step.kind:
+                Kernels::StepKind.Expert(expert): null if Kernels::is_refinement(kernel, expert) else expert
+                _: null
 
         def is_exact(proven: ProvenExpert?) -> bool:
             if proven is known:
@@ -132,7 +159,7 @@ module PlanRisks:
         # charged for nothing.
         def rate_of(proven: ProvenExpert?, share: f64) -> f64 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
             return 0.0 if share == 0.0
-            known: ProvenExpert = get proven else return -1.0
+            known: ProvenExpert = get proven else return StepRisks::Unknown
             match known.proof:
                 ExpertProof.Exact: 0.0
                 ExpertProof.Cases(right): try EvidenceDecisions::failure_bound(EvidenceDecisions::flags(right)[:], share)
@@ -144,36 +171,60 @@ module PlanRisks:
                     found <- known
 
         def rate_among(rates: view[ExpertRate], expert: ExpertNumber) -> f64 error[EvidenceError] can[Abort.Panic]:
-            for known in rates |found: f64 = -1.0| -> found:
+            for known in rates |found: f64 = StepRisks::Unknown| -> found:
                 raise EvidenceError.Setting if not (known.rate >= 0.0 and known.rate <= 1.0)
                 if known.expert.number == expert.number:
                     raise EvidenceError.Shape if found >= 0.0
                     found <- known.rate
 
+        # The rate of each column. None is above 1.
+        def column_rates(charges: PlanCharges&, rates: view[ExpertRate]) -> darray[f64] error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+            for column in charges.columns |found: mutable darray[f64] = []| -> found:
+                rate: f64 = try rate_among(rates, column.expert)
+                found.push(rate if rate < 0.0 else fmin(1.0, column.factor * rate))
+
     public:
         # At most how often the plan answers wrongly where every sequence has `length` elements at most, or null where an expert
-        # that it asks has no rate.
-        def charged(kernel: Kernel&, plan: Kernels::PlanNumber, rates: view[ExpertRate], length: i64) -> f64? error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
+        # that it asks has no rate. Without `narrowed` the rates are taken to hold for what refinements feed the experts.
+        def charged(kernel: Kernel&, plan: Kernels::PlanNumber, rates: view[ExpertRate], length: i64, narrowed: view[NarrowedInputs]? = null) -> f64? error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
             raise EvidenceError.Setting if length < 0
-            table: ChargeTable = try table_of(kernel, plan)
-            columns: darray[f64] = [try rate_among(rates, expert) for expert in table.experts]
-            try total(&table, columns[:], length)
+            charges: PlanCharges =
+                steps: darray[Kernels::PlanStep] = try Kernels::steps(kernel, plan)
+                try charges_of(kernel, steps[:], narrowed)
+            try StepRisks::total(&charges.steps, (try column_rates(&charges, rates))[:], length)
+
+        # The same for what the answer depends on alone: a step whose answer does not matter costs nothing and needs no rate.
+        def relevant(kernel: Kernel&, plan: Kernels::PlanNumber, rates: view[ExpertRate], length: i64, narrowed: view[NarrowedInputs]? = null) -> f64? error[KernelError, EvidenceError] can[AnswerDemands, Memory.Allocate, Abort.Panic]:
+            raise EvidenceError.Setting if length < 0
+            experts, charges, columns =
+                steps: darray[Kernels::PlanStep] = try Kernels::steps(kernel, plan)
+                charges: PlanCharges = try charges_of(kernel, steps[:], narrowed)
+                columns: darray[f64] = try column_rates(&charges, rates)
+                ([expert_of(kernel, step) for step in steps], charges, columns)
+            can StepDemands with OfExperts(experts[:]):
+                return try StepRisks::depended(&charges.steps, columns[:], length)
 
         # How often the plan asks each of its experts then, in the order of its steps.
         def uses(kernel: Kernel&, plan: Kernels::PlanNumber, length: i64) -> darray[ExpertUse] error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
             raise EvidenceError.Setting if length < 0
-            table: ChargeTable = try table_of(kernel, plan)
-            times: darray[f64] = try times_of(&table, length)
-            [ExpertUse{expert: expert, times: times[column]} for column, expert in table.experts.enumerate()]
+            charges: PlanCharges =
+                steps: darray[Kernels::PlanStep] = try Kernels::steps(kernel, plan)
+                try charges_of(kernel, steps[:], null)
+            times: darray[f64] = try StepRisks::times(&charges.steps, length)
+            [ExpertUse{expert: column.expert, times: times[place]} for place, column in charges.columns.enumerate()]
 
         # The same as `charged` from cases that the experts were tried on. The bound is wrong with a chance of `level` at most,
         # which the experts share by how often they are asked, before any outcome is looked at. Null where an expert that is
         # asked has no proof.
         def bounded(kernel: Kernel&, plan: Kernels::PlanNumber, proven: view[ProvenExpert], level: f64, length: i64) -> f64? error[KernelError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
             raise EvidenceError.Setting if length < 0
-            table: ChargeTable = try table_of(kernel, plan)
+            charges: PlanCharges =
+                steps: darray[Kernels::PlanStep] = try Kernels::steps(kernel, plan)
+                try charges_of(kernel, steps[:], null)
             rates: darray[f64] =
-                proofs: darray[ProvenExpert?] = [try proof_of(proven, expert) for expert in table.experts]
-                parts: darray[f64] = try shares((try times_of(&table, length))[:], proofs[:], level)
+                proofs: darray[ProvenExpert?] = [try proof_of(proven, column.expert) for column in charges.columns]
+                parts: darray[f64] =
+                    exact: darray[bool] = [is_exact(proof) for proof in proofs]
+                    try StepRisks::shares((try StepRisks::times(&charges.steps, length))[:], exact[:], level)
                 [try rate_of(proof, parts[column]) for column, proof in proofs.enumerate()]
-            try total(&table, rates[:], length)
+            try StepRisks::total(&charges.steps, rates[:], length)
