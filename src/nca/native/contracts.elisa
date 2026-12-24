@@ -7,21 +7,40 @@ def first_malformed(types: view[sview]) -> i64 can[Abort.Panic]:
 def variables(types: view[sview]) -> darray[darray[u8]] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
     try TypeTexts::variables(types)
 
+def bound_to(names: view[sview], bound: view[sview]) -> darray[BoundVariable] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+    raise TypeTextError.Malformed if names.len != bound.len
+    [BoundVariable{name: name[:].clone(), bound: bound[place][:].clone()} for place, name in names.enumerate()]
+
 # The types with the variables called `names` replaced by the types `bound`.
 def instances(types: view[sview], names: view[sview], bound: view[sview]) -> darray[darray[u8]] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
-    binding: darray[BoundVariable] = [BoundVariable{name: name[:].clone(), bound: bound[place][:].clone()} for place, name in names.enumerate()]
+    binding: darray[BoundVariable] = try bound_to(names, bound)
     for text in types |spelled: darray[darray[u8]] = []| -> spelled:
         spelled.push(try TypeTexts::instance(text[:], binding[:]))
 
-# The names of a pattern's variables, each followed by what it stands for in `goal`, if the pattern `fits` that.
-struct MatchedType:
-    fits: bool
+# If the types `fit` each other, the names of the variables, each followed by what it stands for.
+struct FittingTypes:
+    fit: bool
     texts: darray[darray[u8]]
 
-def matched(pattern: sview, goal: sview) -> MatchedType error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
-    binding: darray[BoundVariable] = get (try TypeTexts::matched(pattern[:], goal[:])) else return MatchedType{fits: false, texts: []}
-    for variable in binding |texts: darray[darray[u8]] = []| -> MatchedType{fits: true, texts: texts}:
+def fitting(binding: darray[BoundVariable]?) -> FittingTypes can[Memory.Allocate, Abort.Panic]:
+    for variable in (get binding else return FittingTypes{fit: false, texts: []}) |texts: darray[darray[u8]] = []| -> FittingTypes{fit: true, texts: texts}:
         texts.extend([variable.name.clone(), variable.bound.clone()])
+
+# How a pattern becomes `goal`, where the variables called `names` stand for `bound` already.
+def matched(pattern: sview, goal: sview, names: view[sview], bound: view[sview]) -> FittingTypes error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+    fitting(try TypeTexts::matched(pattern[:], goal[:], (try bound_to(names, bound))[:]))
+
+# How two types become one, where the variables called `names` stand for `bound` already.
+def unified(left: sview, right: sview, names: view[sview], bound: view[sview]) -> FittingTypes error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+    fitting(try TypeTexts::unified(left[:], right[:], (try bound_to(names, bound))[:]))
+
+def renamed(types: view[sview], scope: i64) -> darray[darray[u8]] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+    raise TypeTextError.Malformed if scope < 0
+    for text in types |spelled: darray[darray[u8]] = []| -> spelled:
+        spelled.push(try TypeTexts::renamed(text[:], scope.usize()))
+
+def parts(text: sview) -> darray[darray[u8]] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+    [part.clone() for part in try TypeTexts::parts(text[:])]
 
 def applied(constructor: sview, arguments: view[sview]) -> darray[u8] error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
     try TypeTexts::applied(constructor[:], arguments)
@@ -36,5 +55,8 @@ export pymodule contracts:
     fn variables
     fn instances
     fn matched
+    fn unified
+    fn renamed
+    fn parts
     fn applied
     fn element

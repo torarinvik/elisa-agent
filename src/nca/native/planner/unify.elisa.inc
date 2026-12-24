@@ -72,15 +72,16 @@ module Unification:
                 for part in 0..<TypeTerms::arity(types, left.term) |bindings| -> true:
                     return false if not (try unified_inside(types, bindings, argument(types, left, part), argument(types, right, part), brackets - 1))
 
-        # `closed` where `brackets` more of the pattern may be entered.
-        def closed_inside(types: mutable TypeTable&, bindings: mutable BindingTable&, pattern: Pattern, brackets: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+        # The type a pattern has become, where `brackets` more of it may be entered. A free variable stays as the slot it is
+        # if `opened`, and otherwise makes the answer -1.
+        def closed_inside(types: mutable TypeTable&, bindings: mutable BindingTable&, pattern: Pattern, opened: bool, brackets: i64) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             words: darray[i64] = |types, bindings|
                 found: Pattern = followed(types, bindings, pattern)
                 return found.term if TypeTerms::ground(types, found.term)
-                return -1 if TypeTerms::is_variable(types, found.term)
+                return (TypeTerms::variable(types, found.base + TypeTerms::variable_of(types, found.term)) if opened else -1) if TypeTerms::is_variable(types, found.term)
                 try enter(bindings, brackets)
                 for part in 0..<TypeTerms::arity(types, found.term) |types, bindings, words: darray[i64] = [TypeTerms::constructor(types, found.term)]| -> words:
-                    inside: i64 = try closed_inside(types, bindings, argument(types, found, part), brackets - 1)
+                    inside: i64 = try closed_inside(types, bindings, argument(types, found, part), opened, brackets - 1)
                     return -1 if inside < 0
                     words.push(inside)
             TypeTerms::intern(types, words[:])
@@ -136,4 +137,9 @@ module Unification:
         # The type a pattern has become, or -1 while one of its variables is free.
         def closed(types: mutable TypeTable&, bindings: mutable BindingTable&, pattern: Pattern) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
             bindings.entered <- 0
-            try closed_inside(types, bindings, pattern, TypeBytes::Deepest)
+            try closed_inside(types, bindings, pattern, false, TypeBytes::Deepest)
+
+        # The same with every free variable as the slot it is.
+        def settled(types: mutable TypeTable&, bindings: mutable BindingTable&, pattern: Pattern) -> i64 error[PlannerError] can[Memory.Allocate, Abort.Panic]:
+            bindings.entered <- 0
+            try closed_inside(types, bindings, pattern, true, TypeBytes::Deepest)

@@ -1,6 +1,7 @@
 """
 Not an interface: programs neither include this file nor name anything it brings, which changes without notice.
 
-The terms of the planner's types.
+The terms of the planner's types and their unification.
 """
-include "../../../planner/types.elisa.inc"
+include "std:collections.elisa"
+include "../../../planner/unify.elisa.inc"

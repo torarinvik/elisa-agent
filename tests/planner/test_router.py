@@ -1,12 +1,13 @@
 import itertools
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import numpy as np
 import pytest
 
-from nca.abi import (App, Contract, Manifest, Term, Var, applied_type, canonical_type, elem_type, format_type,
-                     parse_type, resolve, seq_type, substitute, unify)
+from nca.abi import (Binding, Contract, Manifest, applied_type, canonical_type, elem_type, seq_type, substitute,
+                     type_parts, unify)
 from nca.planner import Apply, Given, Map
 from nca.router import Router, infer, sign_test
 
@@ -72,26 +73,25 @@ def test_sign_test() -> None:
     assert sign_test(current, current) == (False, 1.0)
 
 
-def random_term(rng: np.random.Generator, depth: int) -> Term:
+def random_type(rng: np.random.Generator, depth: int) -> str:
     if depth == 0 or rng.random() < 0.3:
-        return Var(f"v{rng.integers(3)}") if rng.random() < 0.3 else App(f"ns.c{rng.integers(3)}.v1")
+        return f"?v{rng.integers(3)}" if rng.random() < 0.3 else f"ns.c{rng.integers(3)}.v1"
     name = "seq" if rng.random() < 0.4 else f"ns.k{rng.integers(3)}.v2"
-    return App(name, tuple(random_term(rng, depth - 1) for _ in range(int(rng.integers(1, 3)))))
+    return f"{name}[{','.join(random_type(rng, depth - 1) for _ in range(int(rng.integers(1, 3))))}]"
 
 
-def test_type_terms_round_trip_and_substitution_commutes_with_seq() -> None:
-    """Canonical text denotes its term exactly, and substitution commutes with
+def test_types_are_made_of_their_parts_and_substitution_commutes_with_seq() -> None:
+    """A type is its constructor applied to its arguments, and substitution commutes with
     the sequence former (the premise of Theorem 1.2)."""
     rng = np.random.default_rng(0)
     for _ in range(500):
-        term = random_term(rng, 4)
-        text = format_type(term)
-        assert parse_type(text) == term
+        text = random_type(rng, 4)
+        assert applied_type(*type_parts(text)) == text
         assert canonical_type(text) == text
         assert elem_type(seq_type(text)) == text
-        binding = {f"v{i}": random_term(rng, 2) for i in range(3)}
-        assert (substitute(parse_type(seq_type(text)), binding)
-                == parse_type(seq_type(format_type(substitute(term, binding)))))
+        binding = tuple((f"v{i}", random_type(rng, 2)) for i in range(3))
+        bound, sequence = substitute((text, seq_type(text)), binding)
+        assert sequence == seq_type(bound)
 
 
 def test_malformed_and_noncanonical_types_are_rejected() -> None:
@@ -100,7 +100,7 @@ def test_malformed_and_noncanonical_types_are_rejected() -> None:
     for bad in ("", "seq[", "seq[]", "a]", "a b", "seq[a]]", "pair[a,]", "[a]", "a$", " a", "a\n", "pair[a, b]",
                 "pair[a\u2003,b]", f"seq[{deepest}]", "seq[" * 100000 + "a" + "]" * 100000):
         with pytest.raises(ValueError):
-            parse_type(bad)
+            type_parts(bad)
         with pytest.raises(ValueError):
             canonical_type(bad)
     with pytest.raises(ValueError, match="canonical"):
@@ -121,40 +121,49 @@ def test_contracts_become_the_instances_that_a_goal_asks_for() -> None:
         applied_type("pair", "x", "y z")
 
 
+NAMES = ("a", "b", "c")
+CONSTANTS = ("k0", "k1")
+GROUND = (*CONSTANTS, *(f"box[{t}]" for t in CONSTANTS), *(f"pair[{s},{t}]" for s in CONSTANTS for t in CONSTANTS))
+
+
+def small_type(rng: np.random.Generator, depth: int, leaf: float, variable: float) -> str:
+    if depth == 0 or rng.random() < leaf:
+        return f"?{rng.choice(NAMES)}" if rng.random() < variable else CONSTANTS[int(rng.integers(2))]
+    if rng.random() < 0.5:
+        return f"box[{small_type(rng, depth - 1, leaf, variable)}]"
+    return f"pair[{small_type(rng, depth - 1, leaf, variable)},{small_type(rng, depth - 1, leaf, variable)}]"
+
+
+def written(text: str, tau: dict[str, str]) -> str:
+    """The type with its variables, whose names have one letter, replaced as plain text."""
+    return re.sub(r"\?(\w)", lambda name: tau[name[1]], text)
+
+
+def factored(equations: list[tuple[str, str]], binding: Binding | None) -> bool:
+    """Checks what unifying the equations gave against every unifier over ``GROUND``, and tells whether there is any."""
+    unifiers = [tau for values in itertools.product(GROUND, repeat=3)
+                if all(written(left, tau := dict(zip(NAMES, values))) == written(right, tau) for left, right in equations)]
+    if binding is None:
+        assert not unifiers
+        return False
+    assert all(len(set(substitute(equation, binding))) == 1 for equation in equations)
+    bound = substitute([f"?{name}" for name in NAMES], binding)
+    assert all(written(value, tau) == tau[name] for tau in unifiers for name, value in zip(NAMES, bound))
+    return bool(unifiers)
+
+
 def test_unify_returns_most_general_unifiers() -> None:
-    """Whenever a substitution unifies two terms, ``unify`` succeeds and returns
+    """Whenever a substitution unifies two types, ``unify`` succeeds and returns
     a unifier ``σ`` with ``τ = τ ∘ σ`` for every unifier ``τ`` (Theorem 2.7).
-    Unifiers ``τ`` are enumerated over ground terms of depth at most 1."""
+    Unifiers ``τ`` are enumerated over ground types of depth at most 1."""
     rng = np.random.default_rng(5)
-    names = ["a", "b", "c"]
-    constants = [App("k0"), App("k1")]
-    ground = [*constants, *(App("box", (t,)) for t in constants),
-              *(App("pair", (s, t)) for s in constants for t in constants)]
-
-    def small(depth: int) -> Term:
-        if depth == 0 or rng.random() < 0.35:
-            return Var(str(rng.choice(names))) if rng.random() < 0.5 else constants[int(rng.integers(2))]
-        if rng.random() < 0.5:
-            return App("box", (small(depth - 1),))
-        return App("pair", (small(depth - 1), small(depth - 1)))
-
-    unified = factored = 0
+    unified = some = 0
     for _ in range(300):
-        left, right = small(3), small(3)
-        binding: dict[str, Term] = {}
-        found = unify(left, right, binding)
-        unifiers = [dict(zip(names, values)) for values in itertools.product(ground, repeat=3)
-                    if substitute(left, dict(zip(names, values)))
-                    == substitute(right, dict(zip(names, values)))]
-        if not found:
-            assert not unifiers
-            continue
-        unified += 1
-        assert resolve(left, binding) == resolve(right, binding)
-        factored += bool(unifiers)
-        for tau in unifiers:
-            assert all(substitute(resolve(Var(v), binding), tau) == tau[v] for v in names)
-    assert unified > 50 and factored > 30
+        left, right = (small_type(rng, 3, 0.35, 0.5) for _ in range(2))
+        binding = unify(left, right)
+        unified += binding is not None
+        some += factored([(left, right)], binding)
+    assert unified > 50 and some > 30
 
 
 def test_sequential_unification_is_most_general() -> None:
@@ -162,35 +171,15 @@ def test_sequential_unification_is_most_general() -> None:
     search does, succeeds whenever the whole list has a unifier and returns a
     most general one (Theorem 2.8)."""
     rng = np.random.default_rng(6)
-    names = ["a", "b", "c"]
-    constants = [App("k0"), App("k1")]
-    ground = [*constants, *(App("box", (t,)) for t in constants),
-              *(App("pair", (s, t)) for s in constants for t in constants)]
-
-    def small(depth: int) -> Term:
-        if depth == 0 or rng.random() < 0.4:
-            return Var(str(rng.choice(names))) if rng.random() < 0.6 else constants[int(rng.integers(2))]
-        if rng.random() < 0.5:
-            return App("box", (small(depth - 1),))
-        return App("pair", (small(depth - 1), small(depth - 1)))
-
-    solved = factored = 0
+    solved = some = 0
     for _ in range(1200):
-        equations = [(small(2), small(2)) for _ in range(int(rng.integers(2, 4)))]
-        binding: dict[str, Term] = {}
-        found = all(unify(left, right, binding) for left, right in equations)
-        unifiers = [tau for values in itertools.product(ground, repeat=3)
-                    if all(substitute(left, tau := dict(zip(names, values)))
-                           == substitute(right, tau) for left, right in equations)]
-        if not found:
-            assert not unifiers
-            continue
-        solved += 1
-        assert all(resolve(left, binding) == resolve(right, binding) for left, right in equations)
-        factored += bool(unifiers)
-        for tau in unifiers:
-            assert all(substitute(resolve(Var(v), binding), tau) == tau[v] for v in names)
-    assert solved > 70 and factored > 30
+        equations = [(small_type(rng, 2, 0.4, 0.6), small_type(rng, 2, 0.4, 0.6)) for _ in range(int(rng.integers(2, 4)))]
+        binding: Binding | None = ()
+        for left, right in equations:
+            binding = None if binding is None else unify(left, right, binding)
+        solved += binding is not None
+        some += factored(equations, binding)
+    assert solved > 70 and some > 30
 
 
 def test_sign_test_wants_more_than_its_level_and_pairs() -> None:

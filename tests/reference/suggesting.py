@@ -6,7 +6,7 @@ from typing import Any
 
 from reference.learning import questions as engine
 
-from nca.abi import Contract, Manifest, Term, format_type, match_type, parse_type
+from nca.abi import Binding, Contract, Manifest, match_type
 from nca.learning.witness import VALUE_KINDS, Decomposition, Need, Progress, Request, Specification
 from nca.objects import loaders
 
@@ -82,14 +82,10 @@ def decomposition_steps(manifest: Manifest, request: Request, queries: Any = Non
     if (len(pattern.inputs) != len(expert.inputs) or len(pattern.slots) != len(expert.slots)
             or any(len(a[0]) != len(b[0]) for a, b in zip(pattern.slots, expert.slots, strict=True))):
         raise ValueError("expert contract is not an instance of the manifest")
-    patterns = (*pattern.inputs, pattern.output,
-                *(typ for inputs, output in pattern.slots for typ in (*inputs, output)))
-    ground = (*expert.inputs, expert.output,
-              *(typ for inputs, output in expert.slots for typ in (*inputs, output)))
-    binding: dict[str, Term] = {}
-    if (not all(match_type(parse_type(left), parse_type(right), binding)
-                for left, right in zip(patterns, ground, strict=True))
-            or pattern.instance(tuple(sorted((name, format_type(value)) for name, value in binding.items()))) != expert):
+    binding: Binding | None = ()
+    for left, right in zip(pattern.types, expert.types, strict=True):
+        binding = None if binding is None else match_type(left, right, binding)
+    if binding is None or pattern.instance(binding) != expert:
         raise ValueError("expert contract is not an instance of the manifest")
     provider = loaders.resolve(manifest.witness)
     source = iter(provider(request))

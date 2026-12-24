@@ -11,26 +11,18 @@ from typing import Any, Protocol
 
 from nca.abi.types import (
     TypeId as TypeId,
-    ScopedName as ScopedName,
-    VarName as VarName,
-    Var as Var,
-    App as App,
-    Term as Term,
-    parse_type as parse_type,
-    format_type as format_type,
+    Binding as Binding,
     canonical_type as canonical_type,
     require_types as require_types,
-    applied_type as applied_type,
-    _asked,
-    type_variables as type_variables,
     variables_of as variables_of,
-    substitute as substitute,
-    match_type as match_type,
-    resolve as resolve,
-    unify as unify,
-    Binding as Binding,
+    type_parts as type_parts,
+    applied_type as applied_type,
     seq_type as seq_type,
     elem_type as elem_type,
+    substitute as substitute,
+    rename_apart as rename_apart,
+    match_type as match_type,
+    unify as unify,
 )
 
 
@@ -94,17 +86,14 @@ class Contract:
         """The contract with ``binding`` substituted."""
         if not binding:
             return self
-        names, bound = zip(*binding)
-        types = iter([text.decode() for text in _asked("instances", self.types, names, bound)])
+        types = iter(substitute(self.types, binding))
         return Contract(tuple(islice(types, len(self.inputs))), next(types),
                         tuple((tuple(islice(types, len(inputs))), next(types)) for inputs, _ in self.slots), self.relevant)
 
     def producing(self, goal: TypeId) -> Binding | None:
         """The binding of the unique instance whose output is the ground type
         ``goal`` (THEORY §2.1, Theorem 2.4), or ``None`` if there is none."""
-        found = _asked("matched", self.output, goal)
-        texts = [text.decode() for text in found["texts"]]
-        return tuple(zip(texts[::2], texts[1::2])) if found["fits"] else None
+        return match_type(self.output, goal)
 
 
 @dataclass(frozen=True)

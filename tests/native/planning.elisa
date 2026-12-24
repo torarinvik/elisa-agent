@@ -290,6 +290,18 @@ def refuses_long() -> bool can[Memory.Allocate, Abort.Panic]:
         _: false
         error failure: failure == TypeTextError.Large
 
+# Two contracts that both have a variable `?a`, the second one's output meeting what the first takes.
+def joined_types() -> bool error[TypeTextError] can[Memory.Allocate, Abort.Panic]:
+    output: darray[u8] =
+        further: darray[BoundVariable] =
+            binding: darray[BoundVariable] =
+                taken, made = (try TypeTexts::renamed("seq[?a]"[:], 1), try TypeTexts::renamed("?a"[:], 20))
+                get (try TypeTexts::unified(made[:], taken[:])) else return false
+            get (try TypeTexts::unified("?a:1"[:], "k"[:], binding[:])) else return false
+        try TypeTexts::instance("pair[?a:20,?a]"[:], further[:])
+    parts: darray[view[u8]] = try TypeTexts::parts(output[:])
+    parts.count == 3 and parts[1].sview() == "seq[k]" and parts[2].sview() == "?a"
+
 # What a program that has types as texts learns of them.
 def type_texts() -> i32 can[Memory.Allocate, Abort.Panic]:
     _ =
@@ -300,6 +312,7 @@ def type_texts() -> i32 can[Memory.Allocate, Abort.Panic]:
         return 214 if instance[:].sview() != "k[x,?c]"
     return 220 if not refuses_long()
     return 215 if (try TypeTexts::matched("k[?a,?a]"[:], "k[x,y]"[:]) else return 216) != null
+    return 221 if not (try joined_types() else return 222)
     element: view[u8] = get (try TypeTexts::element("seq[seq[x]]"[:]) else return 217) else return 218
     0 if element.sview() == "seq[x]" else 219
 
