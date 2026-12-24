@@ -1,0 +1,116 @@
+"""
+A new expert on a library of blocks that others read already (THEORY §66.4): taught on a block of its own, and on earlier blocks
+beside one. It keeps the reading that did best on what was held back from its teaching, so that it does no worse there than with
+its own block alone. No block that the library has is changed.
+
+    offered: darray[darray[u8]] = try JoinedExperts::shortlist(&library, &index, key[:], 4, 2)
+    can BlockTeaching with Taught(&lessons):
+        joined: JoinedExpert = try JoinedExperts::join(&library, "example.reader", offered, 2)
+"""
+include "./block_libraries.elisa"
+include "./key_indexes.elisa"
+
+struct TaughtReading:
+    # The new block, or nothing where none was asked for.
+    block: darray[u8]
+    # What was lost on the cases held back.
+    loss: f64
+
+effect BlockTeaching:
+    # Teaches what the program puts on top of the blocks named, beside a new block if `fresh`. Teachings are numbered from
+    # nought. It answers null where the program gives up.
+    def teach(teaching: i64, reads: view[sview], fresh: bool) -> TaughtReading?
+
+struct JoinedExpert:
+    # The blocks it reads, its own last.
+    reads: darray[darray[u8]]
+    # The number of the teaching that was kept, and its loss.
+    teaching: i64
+    loss: f64
+    # The loss with its own block alone.
+    own_loss: f64
+
+error JoiningError:
+    # The program gave up a teaching.
+    Stopped
+    # A loss is not a number.
+    Loss
+
+module JoinedExperts:
+    private:
+        struct TriedReading:
+            reads: darray[darray[u8]]
+            teaching: i64
+            taught: TaughtReading
+
+        # A block offered, by its place, and the loss of reading it alone.
+        struct TriedBlock:
+            place: usize
+            loss: f64
+
+        def less_lost(left: TriedBlock, right: TriedBlock) -> bool:
+            left.loss < right.loss or (left.loss == right.loss and left.place < right.place)
+
+        def spelled[@storage](names: view[darray[u8]] @storage) -> darray[sview] @storage can[Memory.Allocate, Abort.Panic]:
+            [name[:].sview() for name in names]
+
+        def with_name(names: mutable darray[darray[u8]], name: sview) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+            names <- names.push(name[:].clone())
+            names
+
+        def holds(names: view[darray[u8]], name: view[u8]) -> bool can[Abort.Panic]:
+            any one in names where one[:].sview() == name.sview()
+
+        # The names once each, in their order, that the library has.
+        def known(library: BlockLibrary&, names: view[darray[u8]]) -> darray[darray[u8]] can[Memory.Allocate, Abort.Panic]:
+            for name in names |known: mutable darray[darray[u8]] = []| -> known:
+                known.push(name.clone()) if not holds(known[:], name[:]) and BlockLibraries::has(library, name[:].sview())
+
+        def taught(teaching: i64, reads: darray[darray[u8]], fresh: bool) -> TriedReading error[JoiningError] can[BlockTeaching, Memory.Allocate, Abort.Panic]:
+            found: TaughtReading =
+                names: darray[sview] = spelled(reads[:])
+                get BlockTeaching.teach(teaching, names[:], fresh) else raise JoiningError.Stopped
+            raise JoiningError.Loss if found.loss != found.loss
+            TriedReading{reads: reads, teaching: teaching, taught: found}
+
+        # So many of the blocks offered that lose least where each is read alone, without a new block.
+        def best_alone(offered: view[darray[u8]], most: usize) -> darray[darray[u8]] error[JoiningError] can[BlockTeaching, Memory.Allocate, Abort.Panic]:
+            tried: mutable darray[TriedBlock] =
+                for place in 0..<offered.len |tried: mutable darray[TriedBlock] = []| -> tried:
+                    tried.push(TriedBlock{place: place, loss: (try taught(place.i64() + 1, [offered[place].clone()], false)).taught.loss})
+            sort[TriedBlock](tried, less_lost)
+            [offered[one.place].clone() for one in tried[0:(most if most < tried.count else tried.count)]]
+
+    public:
+        # The blocks worth trying for a key: the `near` nearest it that the library has, and then the `read` that the most
+        # experts read, each once.
+        def shortlist(library: BlockLibrary&, index: KeyIndex&, key: view[f32], near: usize, read: usize) -> darray[darray[u8]] error[KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+            names: mutable darray[darray[u8]] = try KeyIndexes::nearest(index, key, near)
+            _ = |names|
+                for name in BlockLibraries::most_read(library, read) |names|:
+                    names.push(name)
+            known(library, names[:])
+
+        # Teaches an expert with a block of its own, then with each block offered alone, and then with the `most` best of these
+        # beside a block of its own. The better of the two with a block of its own is kept, the first of equals: its block is
+        # added under the expert's name, and what the expert reads is recorded.
+        def join(library: mutable BlockLibrary&, expert: sview, offered: view[darray[u8]], most: usize) -> JoinedExpert error[ShelfError, JoiningError] can[BlockTeaching, Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+            raise ShelfError.Known if BlockLibraries::has(library, expert)
+            own: TriedReading = try taught(0, [], true)
+            kept: TriedReading =
+                candidates: darray[darray[u8]] = known(library, offered)
+                try better(own, candidates, most)
+            try (BlockLibraries::add(library, expert, kept.taught.block[:]) can Global{Read,Write})
+            reads: darray[darray[u8]] = with_name(kept.reads.clone(), expert)
+            _ = |library|
+                names: darray[sview] = spelled(reads[:])
+                try (BlockLibraries::register(library, expert, names[:]) can Global{Read,Write})
+            JoinedExpert{reads: reads, teaching: kept.teaching, loss: kept.taught.loss, own_loss: own.taught.loss}
+
+    private:
+        def better(own: TriedReading, candidates: darray[darray[u8]], most: usize) -> TriedReading error[JoiningError] can[BlockTeaching, Memory.Allocate, Abort.Panic]:
+            return own if candidates.count == 0 or most == 0
+            beside: TriedReading =
+                best: darray[darray[u8]] = try best_alone(candidates[:], most)
+                try taught(candidates.count.i64() + 1, best, true)
+            beside if beside.taught.loss < own.taught.loss else own

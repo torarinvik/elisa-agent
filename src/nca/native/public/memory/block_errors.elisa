@@ -1,0 +1,24 @@
+"""
+Why folders of blocks, of parts and of keys refuse what they are asked (THEORY §66).
+"""
+error ShelfError:
+    # The name has a block already, or the expert's reading is recorded.
+    Known
+    # No block or expert has the name.
+    Unknown
+    # An expert reads the block.
+    Read
+    # The log holds a line that no library writes, or lost lines.
+    Damaged
+    # A file could not be written or read. The library is as before.
+    File
+    # A name is not UTF-8.
+    Name
+
+error KeyFileError:
+    # A key or a query has another width.
+    Width
+    # A file could not be read or written, or holds fewer keys than names.
+    File
+    # A line of the log is not a name, or a name is not UTF-8.
+    Name

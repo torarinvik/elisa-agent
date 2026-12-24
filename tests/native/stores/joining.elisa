@@ -1,0 +1,143 @@
+"""
+A program without Python that finds blocks by keys and makes new experts on them, in the folder it is given. It exits with the
+number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/memory/joining_blocks.elisa"
+
+error CheckError:
+    Refused
+
+def under(folder: sview, name: sview) -> darray[u8] can[Memory.Allocate]:
+    path: mutable darray[u8] = darray[u8](folder[:])
+    path.extend(name[:])
+    path
+
+def are(names: darray[darray[u8]], expected: sview) -> bool can[Memory.Allocate, Abort.Panic]:
+    text: darray[u8] =
+        for name in names |text: mutable darray[u8] = []| -> text:
+            text.extend(name[:])
+            text.extend(","[:])
+    text[:].sview() == expected
+
+# Two digits, so that names sort nothing.
+def numbered(number: i64) -> darray[u8] can[Memory.Allocate]:
+    [48 + (number / 10).u8(), 48 + (number % 10).u8()]
+
+def opened(folder: view[u8]) -> BlockLibrary error[CheckError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    library: BlockLibrary = try (BlockLibraries::opened(folder, 4) can Global{Read,Write}) else raise CheckError.Refused
+    move library
+
+def indexed(folder: view[u8]) -> KeyIndex error[CheckError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    index: KeyIndex = try (KeyIndexes::opened(folder, 2) can Global{Read,Write}) else raise CheckError.Refused
+    move index
+
+# Sixty blocks with keys along a line, of which 50 is read by two experts and 03 by one.
+def fill(library: mutable BlockLibrary&, index: mutable KeyIndex&) -> void error[ShelfError, KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    for number in 0..<60 |library, index|:
+        name: darray[u8] = numbered(number)
+        key: f32[2] = [number.f32(), 0.0]
+        try (KeyIndexes::add(index, name[:].sview(), key[:]) can Global{Read,Write})
+        # The index may know names that the library has no block for.
+        if number != 11:
+            try (BlockLibraries::add(library, name[:].sview(), name[:]) can Global{Read,Write})
+    reads: sview[2] = ["50", "03"]
+    try (BlockLibraries::register(library, "one", reads[0:1]) can Global{Read,Write})
+    try (BlockLibraries::register(library, "two", reads[:]) can Global{Read,Write})
+
+def finds(folder: sview) -> bool error[CheckError, ShelfError, KeyFileError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    can Global{Read,Write}:
+        library: mutable BlockLibrary = try opened(under(folder, "/found")[:])
+        index: mutable KeyIndex = try indexed(under(folder, "/keys")[:])
+        _ = |library, index|
+            try fill(&library, &index)
+        again: KeyIndex = try indexed(under(folder, "/keys")[:])
+        near: f32[2] = [10.2, 0.0]
+        far: f32[2] = [49.9, 0.0]
+        nearest: bool = are(try KeyIndexes::nearest(&again, near[:], 3), "10,11,09,") and KeyIndexes::count(&again) == 60 and (try KeyIndexes::nearest(&again, near[:], 99)).count == 60
+        return nearest and are(try JoinedExperts::shortlist(&library, &again, near[:], 3, 2), "10,09,50,03,") and are(try JoinedExperts::shortlist(&library, &again, far[:], 2, 1), "50,49,") and refuses_width(&index)
+
+def refuses_width(index: mutable KeyIndex&) -> bool can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    wide: f32[3] = [1.0, 2.0, 3.0]
+    catch (KeyIndexes::add(index, "wide", wide[:]) can Global{Read,Write}):
+        _: false
+        error reason: reason == KeyFileError.Width
+
+struct Lessons:
+    # The loss of a new block alone, of "a", "b" and "c" alone, and of blocks beside a new one.
+    losses: f64[5]
+    asked: mutable darray[u8]
+    # The teaching at which the program gives up, or -1.
+    stops: i64
+
+handler static Taught(lessons: mutable Lessons&) for BlockTeaching:
+    def teach(teaching: i64, reads: view[sview], fresh: bool) -> TaughtReading?:
+        return null if teaching == lessons.stops
+        for name in reads |lessons|:
+            lessons.asked.extend(name[:])
+        lessons.asked.extend("+;"[:] if fresh else ";"[:])
+        place: usize =
+            if reads.len == 0:
+                0
+            elif fresh:
+                4
+            else:
+                (reads[0][0] - 96).usize()
+        TaughtReading{block: ([110, 48 + teaching.u8()] if fresh else []), loss: lessons.losses[place]}
+
+def joined(library: mutable BlockLibrary&, lessons: mutable Lessons&, expert: sview, offered: darray[darray[u8]]) -> JoinedExpert error[ShelfError, JoiningError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    can BlockTeaching with Taught(lessons):
+        return try (JoinedExperts::join(library, expert, offered[:], 2) can Global{Read,Write})
+
+def taught(losses: f64[5], stops: i64 = -1) -> Lessons can[Memory.Allocate]:
+    Lessons{losses: losses, asked: [], stops: stops}
+
+def offers() -> darray[darray[u8]] can[Memory.Allocate]:
+    [[97], [98], [99], [98], [120]]
+
+def joins(folder: sview) -> bool error[CheckError, ShelfError, JoiningError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    can Global{Read,Write}:
+        library: mutable BlockLibrary = try opened(under(folder, "/joined")[:])
+        try BlockLibraries::add(&library, "a", "A"[:])
+        try BlockLibraries::add(&library, "b", "B"[:])
+        try BlockLibraries::add(&library, "c", "C"[:])
+        # "b" and "c" are best alone, and better together with a new block than that block alone.
+        kept: bool = |library|
+            lessons: mutable Lessons = taught([0.5, 0.9, 0.2, 0.4, 0.1])
+            new: JoinedExpert = try joined(&library, &lessons, "new", offers())
+            are(new.reads, "b,c,new,") and new.teaching == 4 and new.loss == 0.1 and new.own_loss == 0.5 and lessons.asked[:].sview() == "+;a;b;c;bc+;" and (try BlockLibraries::block(&library, "new")).sview() == "n4"
+        # Equal losses keep the expert's own block, and among equals the block offered first is taken.
+        same: mutable Lessons = taught([0.3, 0.2, 0.2, 0.2, 0.3])
+        plain: JoinedExpert = try joined(&library, &same, "plain", offers())
+        alone: mutable Lessons = taught([0.3, 0.0, 0.0, 0.0, 0.0])
+        lonely: JoinedExpert = try joined(&library, &alone, "alone", [])
+        return kept and are(plain.reads, "plain,") and same.asked[:].sview() == "+;a;b;c;ab+;" and are(lonely.reads, "alone,") and alone.asked[:].sview() == "+;" and are(try BlockLibraries::reading(&library, "new"), "b,c,new,") and leaves_alone(&library)
+
+# A name that is taken is refused before anything is taught, and a teaching that ends or has no loss adds nothing.
+def leaves_alone(library: mutable BlockLibrary&) -> bool can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    can Global{Read,Write}:
+        nothing: f64 = 0.0
+        return refusal(library, "new", taught([0.1, 0.1, 0.1, 0.1, 0.1])) == 1 and refusal(library, "late", taught([0.5, 0.1, 0.1, 0.1, 0.1], 3)) == 2 and refusal(library, "odd", taught([0.5, 0.1, nothing / nothing, 0.1, 0.1])) == 3 and are(BlockLibraries::names(library), "a,b,c,new,plain,alone,")
+
+def refusal(library: mutable BlockLibrary&, expert: sview, given: Lessons) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    lessons: mutable Lessons = given
+    catch (joined(library, &lessons, expert, offers()) can Global{Read,Write}):
+        _: 0
+        ShelfError.Known: 1 if lessons.asked.count == 0 else 8
+        JoiningError.Stopped: 2
+        JoiningError.Loss: 3
+        error _: 9
+
+def checked(folder: sview) -> i32 error[CheckError, ShelfError, KeyFileError, JoiningError] can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast, Global{Read,Write}]:
+    if not (try (finds(folder) can Global{Read,Write})):
+        1
+    else:
+        0 if (try (joins(folder) can Global{Read,Write})) else 2
+
+def main(argc: i64, argv: mutable void&) -> i32 can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    return 20 if argc != 2
+    folder: sview = argv.cast[mutable cstr&&][1].cast[cstr][:]
+    catch (checked(folder) can Global{Read,Write}):
+        status: status
+        error _: 10

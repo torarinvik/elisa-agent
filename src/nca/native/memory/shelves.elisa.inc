@@ -10,20 +10,7 @@ include "std:collections.elisa"
 include "./keys.elisa.inc"
 include "./ledger.elisa.inc"
 include "./line_log.elisa.inc"
-
-error ShelfError:
-    # The name has a block already, or the expert's reading is recorded.
-    Known
-    # No block or expert has the name.
-    Unknown
-    # An expert reads the block.
-    Read
-    # The log holds a line that no library writes, or lost lines.
-    Damaged
-    # A file could not be written or read. The library is as before.
-    File
-    # A name is not UTF-8.
-    Name
+include "../public/memory/block_errors.elisa"
 
 struct ShelfRow:
     # In which order the name came.
