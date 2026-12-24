@@ -46,11 +46,11 @@ module PythonGates:
                 start <- end
 
         # The columns of a caller as cases of each route.
-        def retained(routes: darray[sview]&, ends: view[i64], cases: darray[sview]&, right: darray[bool]&) -> darray[RetainedCases] error[SampledGateError] can[Memory.Allocate, Abort.Panic]:
+        def retained(routes: darray[sview]&, ends: view[i64], cases: darray[sview]&, right: darray[bool]&) -> darray[RouteEvaluation] error[SampledGateError] can[Memory.Allocate, Abort.Panic]:
             raise SampledGateError.Shape if ends.len != routes.count or right.count != cases.count
-            for place, stop in ends.enumerate() |given: darray[RetainedCases] = [], first: i64 = 0| -> given:
+            for place, stop in ends.enumerate() |given: darray[RouteEvaluation] = [], first: i64 = 0| -> given:
                 raise SampledGateError.Shape if stop < first or stop > cases.count.i64()
-                given.push(RetainedCases{route: routes[place], cases: cases[first.usize():stop.usize()], right: right[first.usize():stop.usize()]})
+                given.push(RouteEvaluation{route: routes[place], cases: cases[first.usize():stop.usize()], right: right[first.usize():stop.usize()]})
                 first <- stop
 
         def found(verdict: SampledVerdict, gate: SampledGate&, routes: view[sview]) -> FoundLosses can[Memory.Allocate, Abort.Panic]:
@@ -75,7 +75,7 @@ def gate_add(kept: mutable KeptGate&, routes: view[u8], route_ends: view[i64], l
     route_names: darray[sview] = try PythonGates::names_of(PackedNames{text: routes, ends: route_ends})
     case_names: darray[sview] = try PythonGates::names_of(PackedNames{text: cases, ends: case_ends})
     flags: darray[bool] = [flag != 0 for flag in right]
-    given: darray[RetainedCases] = try PythonGates::retained(&route_names, last, &case_names, &flags)
+    given: darray[RouteEvaluation] = try PythonGates::retained(&route_names, last, &case_names, &flags)
     try SampledGates::add(&kept.state, given[:])
 
 def gate_knows(kept: KeptGate&, route: sview) -> bool can[Abort.Panic]:

@@ -41,7 +41,7 @@ module SampledGates:
 
         # Puts the cases that are new behind the unused ones of their routes, in a random order, or none at all where it fails. Each
         # route is named once, and each case once in a route. A route may come without any.
-        def add(gate: mutable SampledGate&, retained: view[RetainedCases]) -> void error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+        def add(gate: mutable SampledGate&, retained: view[RouteEvaluation]) -> void error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             raise SampledGateError.Shape if any each in retained where each.route.len == 0 or each.right.len != each.cases.len
             raise SampledGateError.Shape if any each in retained where (any case in each.cases where case.len == 0)
             routes: darray[i64] = [entered(&gate.routes, each.route) for each in retained]
@@ -149,7 +149,7 @@ module SampledGates:
         def entered(names: mutable KeyTable&, name: sview) -> i64 can[Memory.Allocate, Abort.Panic]:
             KeyTables::entered(names, 0, name[:])
 
-        def filed(gate: mutable SampledGate&, retained: view[RetainedCases], routes: view[i64], cases: view[i64]) -> void error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+        def filed(gate: mutable SampledGate&, retained: view[RouteEvaluation], routes: view[i64], cases: view[i64]) -> void error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
             ends: darray[i64] =
                 for each in retained |ends: darray[i64] = [], stop: i64 = 0| -> ends:
                     stop <- stop + each.cases.len.i64()

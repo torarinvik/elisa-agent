@@ -36,7 +36,7 @@ module ReplayGates:
     public:
         # What trusted evaluations say together: each route in the order in which it is first named, and its cases likewise. They may
         # name a case again, and agree about it then.
-        def baselines(evaluations: view[RetainedCases], most_cases: i64) -> darray[RouteBaseline] error[GateError] can[Memory.Allocate, Abort.Panic]:
+        def baselines(evaluations: view[RouteEvaluation], most_cases: i64) -> darray[RouteBaseline] error[GateError] can[Memory.Allocate, Abort.Panic]:
             raise GateError.Shape if any each in evaluations where each.route.len == 0 or each.right.len != each.cases.len
             cases: darray[sview] = [case for each in evaluations for case in each.cases]
             right: darray[bool] = [was_right for each in evaluations for was_right in each.right]
@@ -57,7 +57,7 @@ module ReplayGates:
             RouteReplay{route: baseline.route, cases: baseline.cases, right: right, against: KeptEvidence::changed(baseline.right[:], right[:])}
 
         # Both: nothing is judged before all evaluations are known to agree and to have `most_cases` different cases at most.
-        def replayed(evaluations: view[RetainedCases], most_cases: i64) -> darray[RouteReplay] error[GateError] can[ReplayedCases, Memory.Allocate, Abort.Panic]:
+        def replayed(evaluations: view[RouteEvaluation], most_cases: i64) -> darray[RouteReplay] error[GateError] can[ReplayedCases, Memory.Allocate, Abort.Panic]:
             for baseline in try baselines(evaluations, most_cases) |replays: darray[RouteReplay] = []| -> replays:
                 replays.push(try scored(baseline))
 
@@ -66,7 +66,7 @@ module ReplayGates:
             all replay in replays where replay.against.losses <= most_losses
 
     private:
-        def merged_cases(evaluations: view[RetainedCases], routes: view[i64], cases: view[sview], right: view[bool], most_cases: i64) -> RouteCases error[GateError] can[Memory.Allocate, Abort.Panic]:
+        def merged_cases(evaluations: view[RouteEvaluation], routes: view[i64], cases: view[sview], right: view[bool], most_cases: i64) -> RouteCases error[GateError] can[Memory.Allocate, Abort.Panic]:
             ends: darray[i64] =
                 for each in evaluations |ends: darray[i64] = [], stop: i64 = 0| -> ends:
                     stop <- stop + each.cases.len.i64()

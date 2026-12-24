@@ -19,7 +19,7 @@ def replayed(wrong: sview, broken: sview, judged: mutable i64&, most_cases: i64 
     third: sview[2] = ["c", "d"]
     right: bool[3] = [true, false, true]
     also_right: bool[2] = [agree, true]
-    evaluations: RetainedCases[3] = [RetainedCases{route: "left", cases: first[:], right: right[:]}, RetainedCases{route: "right", cases: second[:], right: right[0:1]}, RetainedCases{route: "left", cases: third[:], right: also_right[:]}]
+    evaluations: RouteEvaluation[3] = [RouteEvaluation{route: "left", cases: first[:], right: right[:]}, RouteEvaluation{route: "right", cases: second[:], right: right[0:1]}, RouteEvaluation{route: "left", cases: third[:], right: also_right[:]}]
     can ReplayedCases with Erring(wrong, broken, judged):
         return try ReplayGates::replayed(evaluations[:], most_cases)
 

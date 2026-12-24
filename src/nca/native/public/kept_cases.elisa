@@ -17,7 +17,7 @@ error GateError:
     Stopped
 
 # Cases that a trusted evaluation of a route has, and whether the route was right in each.
-struct RetainedCases:
+struct RouteEvaluation:
     route: sview
     cases: view[sview]
     right: view[bool]

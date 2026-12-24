@@ -22,7 +22,7 @@ def added(gate: mutable SampledGate&, route: sview, first: u8, count: usize) -> 
     names: darray[darray[u8]] = [named(first, number) for number in 0..<count]
     cases: darray[sview] = [name[:].sview() for name in names]
     right: darray[bool] = [true for _ in 0..<count]
-    retained: RetainedCases[1] = [RetainedCases{route: route, cases: cases[:], right: right[:]}]
+    retained: RouteEvaluation[1] = [RouteEvaluation{route: route, cases: cases[:], right: right[:]}]
     try SampledGates::add(gate, retained[:])
 
 def decided(gate: mutable SampledGate&, routes: view[sview], first: u8, broken: sview = "") -> (admits: bool, judged: i64) error[SampledGateError] can[Memory.Allocate, Abort.Panic]:
@@ -66,8 +66,8 @@ def stops() -> bool error[SampledGateError] can[Memory.Allocate, Memory.Release,
             error reason: reason == SampledGateError.Stopped
     stopped and SampledGates::remaining(&gate, "left") < 20 and SampledGates::drawn(&gate, "left")[0] == first[:].sview()
 
-def refuses(gate: mutable SampledGate&, retained: RetainedCases, wanted: SampledGateError) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
-    both: RetainedCases[2] = [RetainedCases{route: "fresh", cases: retained.cases, right: retained.right}, retained]
+def refuses(gate: mutable SampledGate&, retained: RouteEvaluation, wanted: SampledGateError) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
+    both: RouteEvaluation[2] = [RouteEvaluation{route: "fresh", cases: retained.cases, right: retained.right}, retained]
     refused: bool =
         catch SampledGates::add(gate, both[:]):
             _: false
@@ -81,10 +81,10 @@ def checks_what_comes() -> bool error[SampledGateError] can[Memory.Allocate, Mem
     known: sview[1] = ["a00"]
     twice: sview[2] = ["new", "new"]
     wrong: bool[2] = [false, false]
-    return false if not refuses(&gate, RetainedCases{route: "left", cases: known[:], right: wrong[0:1]}, SampledGateError.Disagree)
-    return false if not refuses(&gate, RetainedCases{route: "left", cases: twice[:], right: wrong[:]}, SampledGateError.Shape)
-    return false if not refuses(&gate, RetainedCases{route: "left", cases: twice[0:1], right: wrong[:]}, SampledGateError.Shape)
-    refuses(&gate, RetainedCases{route: "left", cases: twice[0:1], right: wrong[0:1]}, SampledGateError.Full)
+    return false if not refuses(&gate, RouteEvaluation{route: "left", cases: known[:], right: wrong[0:1]}, SampledGateError.Disagree)
+    return false if not refuses(&gate, RouteEvaluation{route: "left", cases: twice[:], right: wrong[:]}, SampledGateError.Shape)
+    return false if not refuses(&gate, RouteEvaluation{route: "left", cases: twice[0:1], right: wrong[:]}, SampledGateError.Shape)
+    refuses(&gate, RouteEvaluation{route: "left", cases: twice[0:1], right: wrong[0:1]}, SampledGateError.Full)
 
 # What was drawn doesn't come back by being added again, and what wasn't does.
 def forgets() -> bool error[SampledGateError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
