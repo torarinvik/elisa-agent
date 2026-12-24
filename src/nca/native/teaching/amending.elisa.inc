@@ -25,21 +25,25 @@ struct ShownEpisodes:
     answers: mutable NumberMap
 
 # The last episode that a machine was shown and the link to those before it, or -1.
-struct ShownLinks:
-    episodes: mutable darray[i64]
-    before: mutable darray[i64]
+struct ShownLink:
+    episode: i64
+    before: i64
 
-# How far each machine has read the episode in hand: the reading it is of, the steps read and the state, or -1.
+# How far a machine has read the episode in hand: the reading it is of, the steps read and the state, or -1.
+struct MachineReading:
+    reading: mutable i64
+    steps: mutable i64
+    state: mutable i64
+
 struct Readings:
     now: mutable i64
-    readings: mutable darray[i64]
-    steps: mutable darray[i64]
-    states: mutable darray[i64]
+    # One for each machine.
+    machines: mutable darray[MachineReading]
 
 struct AmendedMachines:
     memory: owned region
     episodes: mutable ShownEpisodes @memory
-    links: mutable ShownLinks @memory
+    links: mutable darray[ShownLink] @memory
     # For each machine its link, its helpers, each the caller's number or -1 - m for machine m, and its states with those of
     # its parts.
     shown: mutable darray[i64] @memory
@@ -75,22 +79,19 @@ module Amending:
             rows.ends.resize(count)
 
         def marked(machines: AmendedMachines&) -> AmendingMarks:
-            AmendingMarks{machines: machines.shown.count, episodes: machines.episodes.seen.ends.count, links: machines.links.episodes.count}
+            AmendingMarks{machines: machines.shown.count, episodes: machines.episodes.seen.ends.count, links: machines.links.count}
 
         # Forgets the machines and episodes that came after the marks.
         def forget(machines: mutable AmendedMachines&, marks: AmendingMarks) -> void can[Memory.Allocate, Abort.Panic]:
             shrink(&machines.episodes.seen, marks.episodes)
             machines.episodes.right.resize(machines.episodes.seen.values.count)
             machines.episodes.nodes.resize(machines.episodes.seen.values.count)
-            machines.links.episodes.resize(marks.links)
-            machines.links.before.resize(marks.links)
+            machines.links.resize(marks.links)
             for rows in [&machines.helpers, &machines.moves, &machines.answers, &machines.places]:
                 shrink(rows, marks.machines)
             machines.shown.resize(marks.machines)
             machines.states.resize(marks.machines)
-            machines.readings.readings.resize(marks.machines)
-            machines.readings.steps.resize(marks.machines)
-            machines.readings.states.resize(marks.machines)
+            machines.readings.machines.resize(marks.machines)
 
         # The place among a machine's places where the move from a state for an observation is or would be.
         def place_of(machines: AmendedMachines&, machine: i64, state: i64, symbol: i64) -> i64 can[Abort.Panic]:
@@ -129,14 +130,12 @@ module Amending:
 
         # The state in which a machine is after a step of the episode in hand, or -1. Steps are asked for in their order.
         def state_at(machines: mutable AmendedMachines&, machine: i64, episode: i64, step: i64) -> i64 can[Abort.Panic]:
-            if machines.readings.readings[machine] != machines.readings.now or machines.readings.steps[machine] > step + 1:
-                machines.readings.readings[machine] <- machines.readings.now
-                machines.readings.steps[machine] <- 0
-                machines.readings.states[machine] <- 0
-            while machines.readings.steps[machine] <= step |machines|:
-                machines.readings.states[machine] <- moved(machines, machine, machines.readings.states[machine], Rows::at(&machines.episodes.seen, episode, machines.readings.steps[machine]))
-                machines.readings.steps[machine] <- machines.readings.steps[machine] + 1
-            machines.readings.states[machine]
+            if machines.readings.machines[machine].reading != machines.readings.now or machines.readings.machines[machine].steps > step + 1:
+                machines.readings.machines[machine] <- MachineReading{reading: machines.readings.now, steps: 0, state: 0}
+            while machines.readings.machines[machine].steps <= step |machines|:
+                machines.readings.machines[machine].state <- moved(machines, machine, machines.readings.machines[machine].state, Rows::at(&machines.episodes.seen, episode, machines.readings.machines[machine].steps))
+                machines.readings.machines[machine].steps <- machines.readings.machines[machine].steps + 1
+            machines.readings.machines[machine].state
 
         # What a machine holds after a step: an action, 0 for none, or -1 - h for what its helper h answers.
         def choice_at(machines: mutable AmendedMachines&, machine: i64, episode: i64, step: i64) -> i64 can[Abort.Panic]:
@@ -193,8 +192,8 @@ module Amending:
         def shown_by(machines: AmendedMachines&, link: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             backwards: darray[i64] =
                 while at >= 0 |at: i64 = link, episodes: darray[i64] = []| -> episodes:
-                    episodes.push(machines.links.episodes[at])
-                    at <- machines.links.before[at]
+                    episodes.push(machines.links[at].episode)
+                    at <- machines.links[at].before
             [backwards[backwards.count - 1 - at] for at in 0..<backwards.count]
 
         # The states of the parts of a machine.
@@ -209,9 +208,7 @@ module Amending:
             Rows::add(&machines.answers, answers)
             add_places(machines, machines.shown.count.i64() - 1)
             machines.states.push(answers.len.i64() + states_below(machines, machines.shown.count.i64() - 1))
-            machines.readings.readings.push(-1)
-            machines.readings.steps.push(0)
-            machines.readings.states.push(0)
+            machines.readings.machines.push(MachineReading{reading: -1, steps: 0, state: 0})
             machines.shown.count.i64() - 1
 
         def make(machines: mutable AmendedMachines&, link: i64) -> i64 error[TeachingError] can[AmendingCaller, Memory.Allocate, Abort.Panic]:
@@ -221,9 +218,8 @@ module Amending:
             number
 
         def add_link(machines: mutable AmendedMachines&, before: i64, episode: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
-            machines.links.episodes.push(episode)
-            machines.links.before.push(before)
-            machines.links.episodes.count.i64() - 1
+            machines.links.push(ShownLink{episode: episode, before: before})
+            machines.links.count.i64() - 1
 
         # Adds the helpers of a machine once more, the one at `place` replaced.
         def add_helpers(machines: mutable AmendedMachines&, machine: i64, place: i64, other: i64) -> void can[Memory.Allocate, Abort.Panic]:
@@ -285,9 +281,9 @@ module Amending:
             AmendedMachines{
                 memory: move memory,
                 episodes: ShownEpisodes{seen: Rows::empty(), right: [], nodes: [], following: NumberMaps::empty(), count: 1, answers: NumberMaps::empty()},
-                links: ShownLinks{episodes: [], before: []}, shown: [], helpers: Rows::empty(), states: [],
+                links: [], shown: [], helpers: Rows::empty(), states: [],
                 moves: Rows::empty(), answers: Rows::empty(), places: Rows::empty(),
-                readings: Readings{now: 0, readings: [], steps: [], states: []}, learner: -1, said: []
+                readings: Readings{now: 0, machines: []}, learner: -1, said: []
             }
 
         # Adds an episode: the observations and the right action after each, or -1 for a step that is not judged.

@@ -119,7 +119,7 @@ module Apprentices:
             placed: mutable darray[i64] = [-1 for _ in learner.marks.actions]
             tally: mutable TransitionTally = TransitionTally{places: WordTables::empty(), good: [], bad: []}
             _ = |placed, tally|
-                for episode in 0..<learner.episodes.ends.count.i64() |placed, tally, visited: darray[bool] = [false for _ in learner.tree.known]|:
+                for episode in 0..<learner.episodes.ends.count.i64() |placed, tally, visited: darray[bool] = [false for _ in learner.tree.nodes]|:
                     nodes: view[i64] = Rows::row(&learner.episodes, episode)
                     symbols: view[i64] = Rows::row(&learner.seen, episode)
                     for step in 0..<nodes.len |placed, tally, visited, state: i64 = 0|:
@@ -137,7 +137,7 @@ module Apprentices:
         def give_evidence(learner: mutable Apprenticeship&) -> void can[Memory.Allocate, Abort.Panic]:
             learner.tree.evidence.values.resize(0)
             learner.tree.evidence.ends.resize(0)
-            for node in 0..<learner.tree.known.count.i64() |learner|:
+            for node in 0..<learner.tree.nodes.count.i64() |learner|:
                 good: darray[i64] =
                     while at >= 0 |good: darray[i64] = [], at: i64 = Judgements::first_of(&learner.good, node)| -> good:
                         good.extend([learner.good.actions[at], learner.good.counts[at]])
@@ -146,7 +146,7 @@ module Apprentices:
                     while at >= 0 |bad: darray[i64] = [], at: i64 = Judgements::first_of(&learner.marks, node)| -> bad:
                         bad.push(learner.marks.actions[at]) if learner.marks.believed[at]
                         at <- learner.marks.next[at]
-                learner.tree.known[node] <- Evidence::add_judged(&learner.tree.evidence, good[:], bad[:]) if good.count + bad.count > 0 else -1
+                learner.tree.nodes[node].known <- Evidence::add_judged(&learner.tree.evidence, good[:], bad[:]) if good.count + bad.count > 0 else -1
 
         # Judges the marks and merges by turns until the same are believed again.
         def merge(learner: mutable Apprenticeship&) -> void can[Memory.Allocate, Abort.Panic]:
@@ -268,6 +268,6 @@ module Apprentices:
             raise ApprenticeError.Malformed if learner.seen.ends.count > 0
             learner.takeovers <- try word_at(words, 0)
             _ = |learner|
-                marks: i64 = try read_judgements(words, (try read_episodes(learner, words)), learner.tree.known.count.i64(), false, &learner.good)
-                raise ApprenticeError.Malformed if (try read_judgements(words, marks, learner.tree.known.count.i64(), true, &learner.marks)) != words.len.i64()
+                marks: i64 = try read_judgements(words, (try read_episodes(learner, words)), learner.tree.nodes.count.i64(), false, &learner.good)
+                raise ApprenticeError.Malformed if (try read_judgements(words, marks, learner.tree.nodes.count.i64(), true, &learner.marks)) != words.len.i64()
             rebuild(learner)

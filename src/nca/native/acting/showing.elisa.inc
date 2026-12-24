@@ -25,9 +25,7 @@ effect ShowingCaller:
 # Where each action leads from each place asked about.
 struct ShownMoves:
     rows: mutable NumberMap
-    afters: mutable darray[i64]
-    outcomes: mutable darray[i64]
-    paid: mutable darray[f64]
+    told: mutable darray[ToldMove]
     asking: mutable bool
 
 struct ToldMove:
@@ -35,16 +33,24 @@ struct ToldMove:
     outcome: i64
     paid: f64
 
+# An outcome, its chance and where its places end in the order.
+struct OutcomeGroup:
+    outcome: i64
+    chance: mutable f64
+    end: mutable i64
+
+# Of a place weighed its row of moves, its weight and its group.
+struct WeighedPlace:
+    row: i64
+    weight: f64
+    group: i64
+
 # A belief split by what an action shows. Each outcome is a group, in the order met.
 struct SplitBelief:
     reward: mutable f64
-    outcomes: mutable darray[i64]
-    chances: mutable darray[f64]
-    # Of each weighed place its row of moves, its weight and its group, and the places group by group.
-    rows: mutable darray[i64]
-    weights: mutable darray[f64]
-    groups: mutable darray[i64]
-    ends: mutable darray[i64]
+    groups: mutable darray[OutcomeGroup]
+    # The places weighed, and their numbers group by group.
+    places: mutable darray[WeighedPlace]
     order: mutable darray[i64]
     # The group of each outcome.
     numbers: mutable NumberMap
@@ -73,20 +79,15 @@ module ShownBeliefs:
         def ask(moves: mutable ShownMoves&, place: i64, act: i64) -> void error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
             move_told: ToldMove = try told(moves, place, act)
             raise ShowingError.Malformed if not valid(move_told.after) or not valid(move_told.outcome)
-            moves.afters.push(move_told.after)
-            moves.outcomes.push(move_told.outcome)
-            moves.paid.push(move_told.paid)
+            moves.told.push(move_told)
 
         # Puts a place weighed into the group of what the action shows there.
         def sort(split: mutable SplitBelief&, moves: mutable ShownMoves&, place: i64, weight: f64, act: i64) -> void error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
-            group: i64 = |split, moves|
-                found: i64 = try row(moves, place, act)
-                split.rows.push(found)
-                split.reward <- split.reward + weight * moves.paid[found]
-                group_of(split, moves.outcomes[found])
-            split.weights.push(weight)
-            split.groups.push(group)
-            split.chances[group] <- split.chances[group] + weight
+            found: i64 = try row(moves, place, act)
+            split.reward <- split.reward + weight * moves.told[found].paid
+            group: i64 = group_of(split, moves.told[found].outcome)
+            split.places.push(WeighedPlace{row: found, weight: weight, group: group})
+            split.groups[group].chance <- split.groups[group].chance + weight
 
         # The group of an outcome, a new one if none has it.
         def group_of(split: mutable SplitBelief&, outcome: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
@@ -94,34 +95,33 @@ module ShownBeliefs:
             _ =
                 held: i64 = NumberMaps::found(&split.numbers, outcome, -1)
                 return held if held >= 0
-            group: i64 = split.outcomes.count.i64()
+            group: i64 = split.groups.count.i64()
             NumberMaps::put(&split.numbers, outcome, group)
-            split.outcomes.push(outcome)
-            split.chances.push(0.0)
-            split.ends.push(0)
+            split.groups.push(OutcomeGroup{outcome: outcome, chance: 0.0, end: 0})
             group
 
         # Orders the weighed places by group, those of a group as they came.
         def arrange(split: mutable SplitBelief&) -> void can[Memory.Allocate, Abort.Panic]:
-            for group in split.groups |split|:
-                split.ends[group] <- split.ends[group] + 1
-            for group in 1..<split.ends.count |split|:
-                split.ends[group] <- split.ends[group] + split.ends[group - 1]
-            split.order.resize(split.rows.count)
-            for back in 1..=split.groups.count |split, free: darray[i64] = split.ends.clone()|:
-                entry: usize = split.groups.count - back
-                free[split.groups[entry]] <- free[split.groups[entry]] - 1
-                split.order[free[split.groups[entry]]] <- entry.i64()
+            for place in split.places |split|:
+                split.groups[place.group].end <- split.groups[place.group].end + 1
+            for group in 1..<split.groups.count |split|:
+                split.groups[group].end <- split.groups[group].end + split.groups[group - 1].end
+            split.order.resize(split.places.count)
+            for back in 1..=split.places.count |split, free: darray[i64] = [group.end for group in split.groups]|:
+                entry: usize = split.places.count - back
+                group: i64 = split.places[entry].group
+                free[group] <- free[group] - 1
+                split.order[free[group]] <- entry.i64()
 
     public:
         # The greatest number of a place, an action or an outcome.
         const Most: i64 = 2147483647
 
         def moves() -> ShownMoves can[Memory.Allocate]:
-            ShownMoves{rows: NumberMaps::empty(), afters: [], outcomes: [], paid: [], asking: false}
+            ShownMoves{rows: NumberMaps::empty(), told: [], asking: false}
 
         def split() -> SplitBelief can[Memory.Allocate]:
-            SplitBelief{reward: 0.0, outcomes: [], chances: [], rows: [], weights: [], groups: [], ends: [], order: [], numbers: NumberMaps::empty()}
+            SplitBelief{reward: 0.0, groups: [], places: [], order: [], numbers: NumberMaps::empty()}
 
         def held() -> HeldBelief can[Memory.Allocate]:
             HeldBelief{places: [], weights: [], slots: NumberMaps::empty()}
@@ -132,7 +132,7 @@ module ShownBeliefs:
             key: i64 = place * (Most + 1) + act
             if not NumberMaps::holds(&moves.rows, key):
                 try ask(moves, place, act)
-                NumberMaps::put(&moves.rows, key, moves.afters.count.i64() - 1)
+                NumberMaps::put(&moves.rows, key, moves.told.count.i64() - 1)
             NumberMaps::found(&moves.rows, key, -1)
 
         # Forgets the belief held and keeps the room.
@@ -170,30 +170,26 @@ module ShownBeliefs:
 
         # Holds the belief that a group leaves, of weight one in all.
         def gather(belief: mutable HeldBelief&, split: SplitBelief&, moves: ShownMoves&, group: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            requires group >= 0 and group < split.ends.count.i64()
+            requires group >= 0 and group < split.groups.count.i64()
             clear(belief)
-            for entry in split.order[(split.ends[group - 1] if group > 0 else 0):split.ends[group]] |belief|:
-                add(belief, moves.afters[split.rows[entry]], split.weights[entry])
-            belief.weights[:] /= split.chances[group]
+            for entry in split.order[(split.groups[group - 1].end if group > 0 else 0):split.groups[group].end] |belief|:
+                add(belief, moves.told[split.places[entry].row].after, split.places[entry].weight)
+            belief.weights[:] /= split.groups[group].chance
 
         # Holds what is left of a belief once an action showed an outcome: nothing if it could not.
         def narrow(belief: mutable HeldBelief&, split: mutable SplitBelief&, moves: mutable ShownMoves&, places: view[i64], weights: view[f64], act: i64, outcome: i64) -> void error[ShowingError] can[ShowingCaller, Memory.Allocate, Abort.Panic]:
             requires places.len == weights.len
             try split_by(split, moves, places, weights, act)
             clear(belief)
-            for entry in 0..<split.rows.count |belief|:
-                continue if moves.outcomes[split.rows[entry]] != outcome
-                add(belief, moves.afters[split.rows[entry]], split.weights[entry])
+            for weighed in split.places |belief|:
+                continue if moves.told[weighed.row].outcome != outcome
+                add(belief, moves.told[weighed.row].after, weighed.weight)
             total: f64 = ExactSum::of(belief.weights[:])
             belief.weights[:] /= total
 
     private:
         def empty(split: mutable SplitBelief&) -> void can[Abort.Panic]:
             split.reward <- 0.0
-            split.outcomes.resize(0)
-            split.chances.resize(0)
-            split.rows.resize(0)
-            split.weights.resize(0)
             split.groups.resize(0)
-            split.ends.resize(0)
+            split.places.resize(0)
             NumberMaps::clear(&split.numbers)

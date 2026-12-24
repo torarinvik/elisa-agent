@@ -106,11 +106,11 @@ module BranchPlans:
                     branches.calls <- branches.calls + 1 if weight > 0.0 else branches.calls
                 raise ShowingError.Exhausted if branches.calls > branches.budget
                 try ShownBeliefs::split_by(&branches.split, &branches.moves, branches.nodes.places[first:last], branches.nodes.weights[first:last], act)
-            for group in 0..<branches.split.outcomes.count.i64() |branches|:
+            for group in 0..<branches.split.groups.count.i64() |branches|:
                 ShownBeliefs::gather(&branches.held, &branches.split, &branches.moves, group)
                 branches.edges.children.push(node_of(&branches.nodes, &branches.held, branches.nodes.depths[node] - 1))
-                branches.edges.outcomes.push(branches.split.outcomes[group])
-                branches.edges.chances.push(branches.split.chances[group])
+                branches.edges.outcomes.push(branches.split.groups[group].outcome)
+                branches.edges.chances.push(branches.split.groups[group].chance)
             branches.edges.rewards.push(branches.split.reward)
             branches.edges.ends.push(branches.edges.children.count.i64())
 
@@ -214,8 +214,8 @@ module BranchPlans:
                 act: i64 = ShowingCaller.followed(held.places[:], held.weights[:])
                 raise ShowingError.Stopped if act < 0
                 row: i64 = try ShownBeliefs::row(moves, here, act)
-                here <- moves.afters[row]
-                worth <- worth + factor * moves.paid[row]
+                here <- moves.told[row].after
+                worth <- worth + factor * moves.told[row].paid
                 factor <- factor * discount
                 before: HeldBelief = HeldBelief{places: held.places.clone(), weights: held.weights.clone(), slots: NumberMaps::empty()}
-                try ShownBeliefs::narrow(held, split, moves, before.places[:], before.weights[:], act, moves.outcomes[row])
+                try ShownBeliefs::narrow(held, split, moves, before.places[:], before.weights[:], act, moves.told[row].outcome)

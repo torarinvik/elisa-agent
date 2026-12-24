@@ -11,13 +11,17 @@
 # entry that opens libraries releases the lock.
 module ResidentLibraries:
     private:
+        # An open library: where its path ends among the names, its handle, and the call that it was last used in, so the
+        # least recently used close first.
+        struct Resident:
+            end: i64
+            handle: u64
+            used: mutable i64
+
         struct Table:
-            # The resident libraries' paths one after another, in slot order, and where each ends.
+            # The resident libraries' paths one after another, in slot order.
             names: mutable darray[u8]
-            ends: mutable darray[i64]
-            handles: mutable darray[u64]
-            # The call each library was last used in, so the least recently used close first.
-            used: mutable darray[i64]
+            libraries: mutable darray[Resident]
             # The calls ended so far.
             calls: mutable i64
 
@@ -28,18 +32,18 @@ module ResidentLibraries:
         # Where the path of the library in `slot` starts in `table.names`.
         def start_of(slot: usize) -> i64 can[Abort.Panic, Global.Read]:
             can Global.Read:
-                0 if slot == 0 else table.ends[slot - 1]
+                0 if slot == 0 else table.libraries[slot - 1].end
 
         # Whether the library in `slot` has the path `path`.
         def named(slot: usize, path: sview) -> bool can[Abort.Panic, Global.Read]:
             can Global.Read:
                 start: i64 = start_of(slot)
-                table.ends[slot] - start == path.len and (all position in 0..<path.len where table.names[(start + position).usize()] == path[position])
+                table.libraries[slot].end - start == path.len and (all position in 0..<path.len where table.names[(start + position).usize()] == path[position])
 
         # Where the library at `path` is resident, or -1.
         def slot_of(path: sview) -> i64 can[Abort.Panic, Global.Read]:
             can Global.Read:
-                for slot in 0..<table.ends.count |found: mutable i64 = -1| -> found:
+                for slot in 0..<table.libraries.count |found: mutable i64 = -1| -> found:
                     if named(slot, path):
                         found <- slot.i64()
                         break
@@ -47,16 +51,16 @@ module ResidentLibraries:
         # The resident library used least recently, the first of them on a tie.
         def least_recent() -> usize can[Abort.Panic, Global.Read]:
             can Global.Read:
-                for index, call in table.used.enumerate() |oldest: mutable usize = 0| -> oldest:
-                    oldest <- index if call < table.used[oldest] else oldest
+                for slot, library in table.libraries.enumerate() |oldest: mutable usize = 0| -> oldest:
+                    oldest <- slot if library.used < table.libraries[oldest].used else oldest
 
         # Close the resident library in `slot`, moving the later ones and their paths down a place.
         def evicted(slot: usize) -> bool can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
             can Global{Read,Write}:
-                handle: u64 = table.handles[slot]
+                handle: u64 = table.libraries[slot].handle
                 _ =
                     start: i64 = start_of(slot)
-                    end: i64 = table.ends[slot]
+                    end: i64 = table.libraries[slot].end
                     assert 0 <= start and start <= end and end.usize() <= table.names.count
                     slot_removed(slot, path_removed(start, end))
                 LibraryHandles::close(handle.usize().cast[void&] can Unsafe.PointerCast)
@@ -76,14 +80,11 @@ module ResidentLibraries:
         # place, and give how many stay.
         def slot_removed(slot: usize, length: i64) -> usize can[Abort.Panic, Global.Read, Global.Write]:
             can Global{Read,Write}:
-                for later in slot + 1..<table.ends.count:
-                    table.ends[later - 1] <- table.ends[later] - length
-                    table.handles[later - 1] <- table.handles[later]
-                    table.used[later - 1] <- table.used[later]
-                _ = table.ends.pop()
-                _ = table.handles.pop()
-                _ = table.used.pop()
-                table.ends.count
+                for later in slot + 1..<table.libraries.count:
+                    moved: Resident = table.libraries[later]
+                    table.libraries[later - 1] <- Resident{end: moved.end - length, handle: moved.handle, used: moved.used}
+                _ = table.libraries.pop()
+                table.libraries.count
 
     public:
         # The handle of the library at `path`, opened now unless it is resident; null if it cannot open.
@@ -92,13 +93,11 @@ module ResidentLibraries:
                 name: sview = path[:]
                 slot: i64 = slot_of(name)
                 if slot >= 0:
-                    table.used[slot] <- table.calls
-                    table.handles[slot].usize().cast[void&] can Unsafe.PointerCast
+                    table.libraries[slot].used <- table.calls
+                    table.libraries[slot].handle.usize().cast[void&] can Unsafe.PointerCast
                 elif LibraryHandles::open(path) is handle:
                     table.names.extend(name[:])
-                    table.ends.push(table.names.count.i64())
-                    table.handles.push((handle.cast[usize] can Unsafe.PointerCast).u64())
-                    table.used.push(table.calls)
+                    table.libraries.push(Resident{end: table.names.count.i64(), handle: (handle.cast[usize] can Unsafe.PointerCast).u64(), used: table.calls})
                     handle
                 else:
                     null
@@ -107,8 +106,8 @@ module ResidentLibraries:
         # False if any failed to close; it is no longer resident either way.
         def settled() -> bool can[Abort.Panic, Memory.Allocate, Global.Read, Global.Write]:
             can Global{Read,Write}:
-                closed: bool = for _ in 0..<table.handles.count |closed: mutable bool = true| -> closed:
-                    break if table.handles.count.i64() <= limit
+                closed: bool = for _ in 0..<table.libraries.count |closed: mutable bool = true| -> closed:
+                    break if table.libraries.count.i64() <= limit
                     closed <- evicted(least_recent()) and closed
                 table.calls <- table.calls + 1
                 closed
@@ -123,4 +122,4 @@ module ResidentLibraries:
         # How many libraries are open now.
         def resident() -> i64 can[Global.Read]:
             can Global.Read:
-                table.handles.count.i64()
+                table.libraries.count.i64()

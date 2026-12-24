@@ -17,10 +17,13 @@ struct OfferedCredit:
 
 # What a table replaced since it was opened, which undoes it from the last on.
 struct CreditJournal:
-    entries: mutable darray[i64]
-    shares: mutable darray[f64]
-    counted: mutable darray[i64]
-    counts: mutable darray[f64]
+    shares: mutable darray[ReplacedCredit]
+    counts: mutable darray[ReplacedCredit]
+
+# What stood at an entry of a table before.
+struct ReplacedCredit:
+    entry: i64
+    was: f64
 
 # How long a table and its journal were at some time.
 struct CreditMark:
@@ -47,20 +50,18 @@ struct TakingState:
 module Taking:
     private:
         def marked(learner: CreditLearner&, journal: CreditJournal&) -> CreditMark:
-            CreditMark{entries: learner.beliefs.given.shares.count, counts: learner.beliefs.given.counts.count, shares_changed: journal.entries.count, counts_changed: journal.counted.count}
+            CreditMark{entries: learner.beliefs.given.shares.count, counts: learner.beliefs.given.counts.count, shares_changed: journal.shares.count, counts_changed: journal.counts.count}
 
         def keep_share(journal: mutable CreditJournal&, given: CreditTable&, entry: i64) -> void can[Memory.Allocate, Abort.Panic]:
             return if entry < 0
-            journal.entries.push(entry)
-            journal.shares.push(given.shares[entry])
+            journal.shares.push(ReplacedCredit{entry: entry, was: given.shares[entry]})
 
         # Adds a place's rows to those given, and keeps what they replace.
         def give(learner: mutable CreditLearner&, taking: mutable TakingState&, offered: OfferedCredit&, at: usize) -> void can[Memory.Allocate, Abort.Panic]:
             _ = |taking|
                 counted: i64 = Credits::seen_entry(&learner.beliefs.given, offered.places[at])
                 if counted >= 0:
-                    taking.journal.counted.push(counted)
-                    taking.journal.counts.push(learner.beliefs.given.counts[counted])
+                    taking.journal.counts.push(ReplacedCredit{entry: counted, was: learner.beliefs.given.counts[counted]})
             Credits::add_count(&learner.beliefs.given, offered.places[at], offered.counts[at])
             while row >= 0 |learner, taking, row: i64 = Chains::start(&taking.rows, offered.places[at])|:
                 _ = |learner, taking|
@@ -72,13 +73,13 @@ module Taking:
 
         # Puts back what was given at a mark.
         def undo(learner: mutable CreditLearner&, journal: mutable CreditJournal&, mark: CreditMark) -> void can[Memory.Allocate, Abort.Panic]:
-            for back in 1..<journal.entries.count - mark.shares_changed + 1 |learner|:
-                learner.beliefs.given.shares[journal.entries[journal.entries.count - back]] <- journal.shares[journal.entries.count - back]
-            for back in 1..<journal.counted.count - mark.counts_changed + 1 |learner|:
-                learner.beliefs.given.counts[journal.counted[journal.counted.count - back]] <- journal.counts[journal.counted.count - back]
-            journal.entries.resize(mark.shares_changed)
+            for back in 1..<journal.shares.count - mark.shares_changed + 1 |learner|:
+                replaced: ReplacedCredit = journal.shares[journal.shares.count - back]
+                learner.beliefs.given.shares[replaced.entry] <- replaced.was
+            for back in 1..<journal.counts.count - mark.counts_changed + 1 |learner|:
+                replaced: ReplacedCredit = journal.counts[journal.counts.count - back]
+                learner.beliefs.given.counts[replaced.entry] <- replaced.was
             journal.shares.resize(mark.shares_changed)
-            journal.counted.resize(mark.counts_changed)
             journal.counts.resize(mark.counts_changed)
             Credits::cut(&learner.beliefs.given, mark.entries, mark.counts)
             Votes::tally(&learner.beliefs, &learner.names, learner.rule.parted)
@@ -166,7 +167,7 @@ module Taking:
             raise CreditError.Malformed if refused.len != offered.places.len or Cases::count(cases) != Cases::count(&learner.cases) or not Cases::named(cases, &learner.names) or not fits(learner, &offered)
             # What is only needed for this table goes when it was taken, and not with the learner.
             region taking_scope:
-                taking: mutable TakingState = TakingState{rows: Chains::empty(), refused: [], guessed: [], right: [], broken: [], alone: Believing::unmet(learner.beliefs.trust), written: Writing::empty(), journal: CreditJournal{entries: [], shares: [], counted: [], counts: []}, judged: 0, failed: 0}
+                taking: mutable TakingState = TakingState{rows: Chains::empty(), refused: [], guessed: [], right: [], broken: [], alone: Believing::unmet(learner.beliefs.trust), written: Writing::empty(), journal: CreditJournal{shares: [], counts: []}, judged: 0, failed: 0}
                 _ = |learner, taking|
                     start: CreditMark = marked(learner, &taking.journal)
                     take_places(learner, &taking, &offered, cases)

@@ -7,23 +7,27 @@ its own on anything seen, or becomes a state. Merging works on a copy of the tre
 """
 include "./evidence.elisa.inc"
 
-# The edges in the order they were added. Edge e reads observation `symbols[e]` and leads to `nodes[e]`; `before[e]` and
-# `after[e]` are the edges next to it that leave the same node, or -1.
-struct HistoryEdges:
-    symbols: mutable darray[i64]
-    nodes: mutable darray[i64]
-    before: mutable darray[i64]
-    after: mutable darray[i64]
-    # The edge of a node for an observation, or -1 where it was taken away again.
-    places: mutable NumberMap
+# An edge reads an observation and leads to a node. `before` and `after` are the edges next to it that leave the same node,
+# or -1.
+struct HistoryEdge:
+    symbol: i64
+    node: mutable i64
+    before: i64
+    after: mutable i64
+
+# A node's row of evidence, and its first and its last edge, each -1 where there is none.
+struct HistoryNode:
+    known: mutable i64
+    first: mutable i64
+    last: mutable i64
 
 # The tree of the histories shown. Node 0 is the empty one.
 struct HistoryTree:
-    # Each node's row of evidence, its first and its last edge, or -1.
-    known: mutable darray[i64]
-    first: mutable darray[i64]
-    last: mutable darray[i64]
-    edges: mutable HistoryEdges
+    nodes: mutable darray[HistoryNode]
+    # The edges in the order they were added.
+    edges: mutable darray[HistoryEdge]
+    # The edge of a node for an observation, or -1 where it was taken away again.
+    places: mutable NumberMap
     evidence: mutable NumberRows
 
 # A machine over numbered observations. State 0 is the first and `answers[s]` is the choice of state s. `moves` has three
@@ -42,60 +46,56 @@ module HistoryTrees:
             requires node >= 0 and symbol >= 0
             node * Symbols + symbol
 
+        # A node of which nothing is known and that nothing leaves.
+        def bare() -> HistoryNode:
+            HistoryNode{known: -1, first: -1, last: -1}
+
         def empty() -> HistoryTree can[Memory.Allocate]:
-            HistoryTree{known: [-1], first: [-1], last: [-1], edges: HistoryEdges{symbols: [], nodes: [], before: [], after: [], places: NumberMaps::empty()}, evidence: Rows::empty()}
+            HistoryTree{nodes: [bare()], edges: [], places: NumberMaps::empty(), evidence: Rows::empty()}
 
         # The edge of a node for an observation, or -1.
         def edge(tree: HistoryTree&, node: i64, symbol: i64) -> i64 can[Abort.Panic]:
-            NumberMaps::found(&tree.edges.places, key(node, symbol), -1)
+            NumberMaps::found(&tree.places, key(node, symbol), -1)
 
         def attach(tree: mutable HistoryTree&, node: i64, symbol: i64, target: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            added: i64 = tree.edges.symbols.count.i64()
-            tree.edges.symbols.push(symbol)
-            tree.edges.nodes.push(target)
-            tree.edges.before.push(tree.last[node])
-            tree.edges.after.push(-1)
-            if tree.last[node] >= 0:
-                tree.edges.after[tree.last[node]] <- added
+            added: i64 = tree.edges.count.i64()
+            tree.edges.push(HistoryEdge{symbol: symbol, node: target, before: tree.nodes[node].last, after: -1})
+            if tree.nodes[node].last >= 0:
+                tree.edges[tree.nodes[node].last].after <- added
             else:
-                tree.first[node] <- added
-            tree.last[node] <- added
-            NumberMaps::put(&tree.edges.places, key(node, symbol), added)
+                tree.nodes[node].first <- added
+            tree.nodes[node].last <- added
+            NumberMaps::put(&tree.places, key(node, symbol), added)
 
         # Takes the last edge that was added away from its node.
         def detach(tree: mutable HistoryTree&, node: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            requires tree.last[node] == tree.edges.symbols.count.i64() - 1
-            gone: i64 = tree.last[node]
-            NumberMaps::put(&tree.edges.places, key(node, tree.edges.symbols[gone]), -1)
-            tree.last[node] <- tree.edges.before[gone]
-            if tree.last[node] >= 0:
-                tree.edges.after[tree.last[node]] <- -1
+            requires tree.nodes[node].last == tree.edges.count.i64() - 1
+            gone: i64 = tree.nodes[node].last
+            NumberMaps::put(&tree.places, key(node, tree.edges[gone].symbol), -1)
+            tree.nodes[node].last <- tree.edges[gone].before
+            if tree.nodes[node].last >= 0:
+                tree.edges[tree.nodes[node].last].after <- -1
             else:
-                tree.first[node] <- -1
-            tree.edges.symbols.resize(gone.usize())
-            tree.edges.nodes.resize(gone.usize())
-            tree.edges.before.resize(gone.usize())
-            tree.edges.after.resize(gone.usize())
+                tree.nodes[node].first <- -1
+            tree.edges.resize(gone.usize())
 
         # The node after an observation at a node, a new one where it was never met.
         def follow(tree: mutable HistoryTree&, node: i64, symbol: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             _ =
                 known: i64 = edge(tree, node, symbol)
-                return tree.edges.nodes[known] if known >= 0
-            fresh: i64 = tree.known.count.i64()
-            tree.known.push(-1)
-            tree.first.push(-1)
-            tree.last.push(-1)
+                return tree.edges[known].node if known >= 0
+            fresh: i64 = tree.nodes.count.i64()
+            tree.nodes.push(bare())
             attach(tree, node, symbol, fresh)
             fresh
 
         # Adds what a row of evidence tells to what is known at a node.
         def learn(tree: mutable HistoryTree&, node: i64, told: view[i64]) -> void can[Memory.Allocate, Abort.Panic]:
             Rows::add(&tree.evidence, told)
-            tree.known[node] <- |tree|
+            tree.nodes[node].known <- |tree|
                 both: i64 =
                     row: i64 = tree.evidence.ends.count.i64() - 1
-                    Evidence::join(&tree.evidence, tree.known[node], row) if tree.known[node] >= 0 else row
+                    Evidence::join(&tree.evidence, tree.nodes[node].known, row) if tree.nodes[node].known >= 0 else row
                 both if both >= 0 else Evidence::add_conflict(&tree.evidence)
 
 module Machines:
@@ -160,11 +160,11 @@ module Merges:
     private:
         # The nodes in the order of their length and of when they were met.
         def by_length(tree: HistoryTree&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for place in 0..<tree.known.count |nodes: darray[i64] = [0]| -> nodes:
-                edge: i64 = tree.first[nodes[place]]
+            for place in 0..<tree.nodes.count |nodes: darray[i64] = [0]| -> nodes:
+                edge: i64 = tree.nodes[nodes[place]].first
                 while at >= 0 |nodes, at: i64 = edge|:
-                    nodes.push(tree.edges.nodes[at])
-                    at <- tree.edges.after[at]
+                    nodes.push(tree.edges[at].node)
+                    at <- tree.edges[at].after
 
         def merging_of(tree: HistoryTree&) -> Merging can[Memory.Allocate, Abort.Panic]:
             nodes: darray[i64] = by_length(tree)
@@ -174,7 +174,7 @@ module Merges:
             Merging{tree: tree.clone(), order: order, nodes: nodes, states: [], state_of: [-1 for _ in nodes], waiting: [], edge_to: [-1 for _ in nodes], undo: [], folding: []}
 
         def wait(merging: mutable Merging&, edge: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            place: i64 = merging.order[merging.tree.edges.nodes[edge]]
+            place: i64 = merging.order[merging.tree.edges[edge].node]
             merging.edge_to[place] <- edge
             merging.waiting.push(place)
             while at > 0 and merging.waiting[(at - 1) / 2] > place |merging, at: usize = merging.waiting.count - 1|:
@@ -203,20 +203,20 @@ module Merges:
         def add_state(merging: mutable Merging&, node: i64) -> void can[Memory.Allocate, Abort.Panic]:
             merging.state_of[node] <- merging.states.count.i64()
             merging.states.push(node)
-            while at >= 0 |merging, at: i64 = merging.tree.first[node]|:
+            while at >= 0 |merging, at: i64 = merging.tree.nodes[node].first|:
                 wait(merging, at)
-                at <- merging.tree.edges.after[at]
+                at <- merging.tree.edges[at].after
 
         # Joins what is known at a node to what is known at the one it is merged into, whose edges are next. False where
         # the two cannot be of one state.
         def meet(merging: mutable Merging&, kept: i64, merged: i64) -> bool can[Memory.Allocate, Abort.Panic]:
-            mine, theirs = (merging.tree.known[kept], merging.tree.known[merged])
+            mine, theirs = (merging.tree.nodes[kept].known, merging.tree.nodes[merged].known)
             if theirs >= 0:
                 both: i64 = Evidence::join(&merging.tree.evidence, mine, theirs) if mine >= 0 else theirs
                 return false if both < 0 or Evidence::conflicting(&merging.tree.evidence, both)
                 merging.undo.extend([kept, -1, mine])
-                merging.tree.known[kept] <- both
-            merging.folding.extend([kept, merging.tree.first[merged]])
+                merging.tree.nodes[kept].known <- both
+            merging.folding.extend([kept, merging.tree.nodes[merged].first])
             true
 
         # Merges a node and all after it into another, depth first. False where something contradicts, with the changes so
@@ -229,13 +229,13 @@ module Merges:
                 if edge < 0:
                     merging.folding.resize(merging.folding.count - 2)
                     continue
-                merging.folding[merging.folding.count - 1] <- merging.tree.edges.after[edge]
-                symbol, target = (merging.tree.edges.symbols[edge], merging.tree.edges.nodes[edge])
+                merging.folding[merging.folding.count - 1] <- merging.tree.edges[edge].after
+                symbol, target = (merging.tree.edges[edge].symbol, merging.tree.edges[edge].node)
                 known: i64 = HistoryTrees::edge(&merging.tree, into, symbol)
                 if known >= 0:
-                    return false if not meet(merging, merging.tree.edges.nodes[known], target)
+                    return false if not meet(merging, merging.tree.edges[known].node, target)
                 else:
-                    merging.undo.extend([into, merging.tree.edges.symbols.count.i64(), 0])
+                    merging.undo.extend([into, merging.tree.edges.count.i64(), 0])
                     HistoryTrees::attach(&merging.tree, into, symbol, target)
 
         # Takes back what the last fold changed, the latest first, and the evidence joined for it.
@@ -246,7 +246,7 @@ module Merges:
                 if edge >= 0:
                     HistoryTrees::detach(&merging.tree, node)
                 else:
-                    merging.tree.known[node] <- before
+                    merging.tree.nodes[node].known <- before
             merging.tree.evidence.ends.resize(rows)
             merging.tree.evidence.values.resize(values)
 
@@ -262,11 +262,11 @@ module Merges:
             edge, node = (merging.edge_to[place], merging.nodes[place])
             rows, values = (merging.tree.evidence.ends.count, merging.tree.evidence.values.count)
             for state in 0..<merging.states.count |merging|:
-                merging.tree.edges.nodes[edge] <- merging.states[state]
+                merging.tree.edges[edge].node <- merging.states[state]
                 if fold(merging, merging.states[state], node):
                     settle(merging)
                     return
-                merging.tree.edges.nodes[edge] <- node
+                merging.tree.edges[edge].node <- node
                 take_back(merging, rows, values)
             add_state(merging, node)
 
@@ -277,13 +277,13 @@ module Merges:
 
         # What the evidence at a node answers, or 0.
         def answer(tree: HistoryTree&, node: i64) -> i64 can[Abort.Panic]:
-            Evidence::chosen(&tree.evidence, tree.known[node]) if tree.known[node] >= 0 else 0
+            Evidence::chosen(&tree.evidence, tree.nodes[node].known) if tree.nodes[node].known >= 0 else 0
 
         def moves_of(merging: Merging&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             for state, node in merging.states.enumerate() |moves: darray[i64] = []| -> moves:
-                while at >= 0 |moves, at: i64 = merging.tree.first[node]|:
-                    moves.extend([state.i64(), merging.tree.edges.symbols[at], merging.state_of[merging.tree.edges.nodes[at]]])
-                    at <- merging.tree.edges.after[at]
+                while at >= 0 |moves, at: i64 = merging.tree.nodes[node].first|:
+                    moves.extend([state.i64(), merging.tree.edges[at].symbol, merging.state_of[merging.tree.edges[at].node]])
+                    at <- merging.tree.edges[at].after
 
     public:
         # The machine that merging the histories leaves: the moves of each state in the order of its edges.

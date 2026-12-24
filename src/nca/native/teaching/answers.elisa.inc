@@ -33,10 +33,10 @@ module AnswerTables:
             node: i64 =
                 for place in 0..<table.word.count |table, node: i64 = 0| -> node:
                     node <- HistoryTrees::follow(&table.tree, node, table.word[place])
-            if table.tree.known[node] < 0:
-                table.tree.known[node] <- 1 + try Teachers::asked(TeachingQuestion.Answer, 0, table.word[:], 0)
+            if table.tree.nodes[node].known < 0:
+                table.tree.nodes[node].known <- 1 + try Teachers::asked(TeachingQuestion.Answer, 0, table.word[:], 0)
                 table.questions <- table.questions + 1
-            table.tree.known[node] - 1
+            table.tree.nodes[node].known - 1
 
         def spell(table: mutable AnswerTable&, state: i64, symbol: i64, suffix: i64) -> void can[Memory.Allocate, Abort.Panic]:
             table.word.resize(0)
@@ -91,7 +91,7 @@ module AnswerTables:
         def empty() -> AnswerTable can[Memory.Allocate, Abort.Panic]:
             tree: HistoryTree =
                 started: mutable HistoryTree = HistoryTrees::empty()
-                started.known[0] <- 1
+                started.nodes[0].known <- 1
                 started
             AnswerTable{tree: tree, questions: 0, symbols: 0, access: NumberRows{values: [], ends: [0]}, suffixes: NumberRows{values: [], ends: [0]}, rows: WordTables::empty(), state_of: NumberMaps::empty(), reached: NumberMaps::empty(), word: [], row: []}
 
@@ -101,7 +101,7 @@ module AnswerTables:
             before: i64 = table.symbols
             for place in 0..<seen.len |table, node: i64 = 0| -> table.symbols > before:
                 node <- HistoryTrees::follow(&table.tree, node, seen[place])
-                table.tree.known[node] <- right[place] + 1 if table.tree.known[node] < 0
+                table.tree.nodes[node].known <- right[place] + 1 if table.tree.nodes[node].known < 0
                 table.symbols <- seen[place] + 1 if seen[place] >= table.symbols
 
         # Puts the machine that the answers describe in the place of the one given, asking for those that are missing. False,

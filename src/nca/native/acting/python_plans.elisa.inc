@@ -67,16 +67,16 @@ module Foresight:
 
     private:
         def write_parts(asked: BranchObjects, split: SplitBelief&, moves: ShownMoves&, into: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            for group in 0..<split.outcomes.count.i64() |held: HeldBelief = ShownBeliefs::held()|:
+            for group in 0..<split.groups.count.i64() |held: HeldBelief = ShownBeliefs::held()|:
                 ShownBeliefs::gather(&held, split, moves, group)
                 belief: py::Object = get PyDict_New() else raise NumberingError.Raised
                 defer block:
                     Py_DecRef(belief)
                 try BranchLabels::write(asked, held.places[:], held.weights[:], belief)
-                part: py::Object = try BranchLabels::with_number(split.chances[group], belief)
+                part: py::Object = try BranchLabels::with_number(split.groups[group].chance, belief)
                 defer block:
                     Py_DecRef(part)
-                raise NumberingError.Raised if PyDict_SetItem(into, (try BranchLabels::outcome(asked, split.outcomes[group])), part) != 0
+                raise NumberingError.Raised if PyDict_SetItem(into, (try BranchLabels::outcome(asked, split.groups[group].outcome)), part) != 0
 
 def objects(asked: py::Object) -> BranchObjects error[ShowingError]:
     catch BranchLabels::of(asked):
