@@ -13,8 +13,8 @@ handler static Doubling(fails: bool) for AlternativeWork:
         OfferedAlternatives{stratum: case % 2, alternatives: 3, charge: before}
 
     def followed(alternatives: view[Alternative], found: mutable view[FollowedAlternative]) -> bool:
-        for place, alternative in alternatives.enumerate() |found| -> not fails:
-            found[place] <- FollowedAlternative{answer: 2 * alternative.case + alternative.rank, charge: 0.01}
+        found[0:alternatives.len] <- [FollowedAlternative{answer: 2 * alternative.case + alternative.rank, charge: 0.01} for alternative in alternatives]
+        not fails
 
 # 400 labelled cases. The first alternative is right for even cases and the second for odd ones.
 def fitted() -> RankedRates error[AlternativeError] can[Memory.Allocate, Abort.Panic]:

@@ -20,8 +20,8 @@ def observe(storage: view[u8], starts: view[i64], stops: view[i64], previous: vi
                     start: usize = 0 if position == 0 else 8 + (position - 1) * 16
                     return 0 if data[start] != expected or any byte in data[start + 1:start + 8] where byte != 0
             output[0:8] <- data[32:40]
-            for index, byte in data[16:24].enumerate() |output| -> 16:
-                output[8 + index] <- byte
+            output[8:16] <- data[16:24]
+            16
         _:
             0
 
