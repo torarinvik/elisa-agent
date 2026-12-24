@@ -7,7 +7,7 @@ import pytest
 from nca.abi import NOTHING, Contract, Demand, Manifest, Module, TypeId
 from nca.evidence import route_risk
 from nca.objects import Constructor
-from nca.packages import Upcast
+from nca.packages import Export, Upcast
 from nca.planner import Apply, Given, Plan
 
 GENERAL = Constructor("record", "1.0.0", 0, "A hypothetical general value.")
@@ -73,3 +73,16 @@ def test_no_certificate_is_needed_where_nothing_depends_on_the_answer() -> None:
 def test_a_certificate_is_a_finite_number_that_is_not_negative(wrong: float) -> None:
     with pytest.raises(ValueError, match="out of range"):
         route_risk(fed_route(), rate, shift=lambda m, t: wrong)
+
+
+def test_certificates_are_asked_for_in_the_routes_of_packages() -> None:
+    def packaged(route: Plan) -> Plan:
+        package = Export.__new__(Export)
+        package.route, package.manifest = route, Manifest("package", "1.0.0", Contract(("source",), "answer"))
+        return Apply(package, (Given("source"),))
+
+    for route in (packaged(fed_route()), packaged(packaged(fed_route()))):
+        for relevant in (False, True):
+            assert route_risk(route, rate, relevant=relevant) == pytest.approx(0.03)
+            assert route_risk(route, rate, shift=lambda m, t: 3.0, relevant=relevant) == pytest.approx(0.07)
+            assert route_risk(route, rate, shift=lambda m, t: None, relevant=relevant) is None

@@ -50,9 +50,6 @@ enum FedInputs:
 struct OpenRoute:
     route: py::Object
     ready: bool
-    # Whether it lies in the route of an expert, where no certificate is asked for: rates are taken to hold for what upcasts feed
-    # there. It is false where the caller gives no certificates, since it makes no difference then.
-    inside: bool
 
 struct RouteReading:
     table: mutable ChargeTable
@@ -60,8 +57,7 @@ struct RouteReading:
     steps: mutable darray[py::Object]
     # The factor of each column.
     factors: mutable darray[f64]
-    # Of each route by its key the step, or -1 while it is open, and what it is charged itself. A route that lies inside an
-    # expert and outside too is two steps.
+    # Of each route by its address the step, or -1 while it is open, and what it is charged itself.
     places: mutable dict[i64, i64]
     sources: mutable dict[i64, i64]
     roots: mutable darray[i64]
@@ -78,10 +74,6 @@ module PythonRoutes:
 
         def address(value: py::Object) -> i64 can[Unsafe.PointerCast]:
             value.cast[uintptr].i64()
-
-        # Objects lie at even addresses, so the last bit is free to say where a route lies.
-        def route_key(route: py::Object, inside: bool) -> i64 can[Unsafe.PointerCast]:
-            address(route) + (1 if inside else 0)
 
         # An attribute that lives as long as `kept`, a list of the caller's.
         def kept_part(value: py::Object, name: cstr, kept: py::Object) -> py::Object error[NumberingError]:
@@ -136,7 +128,7 @@ module PythonRoutes:
             types
 
         def fed_inputs(open: OpenRoute, expert: py::Object, caller: py::Object, columns: RouteColumns&, kept: py::Object) -> FedInputs error[NumberingError]:
-            return FedInputs.AsMeasured if open.inside or is_none(columns.shift)
+            return FedInputs.AsMeasured if is_none(columns.shift)
             types: py::Object = get (try types_before(open.route, caller, kept)) else return FedInputs.AsMeasured
             found: py::Object = try PythonCalls::called(columns.shift, expert, types)
             defer block:
@@ -181,54 +173,54 @@ module PythonRoutes:
         def with_parts(waiting: mutable darray[OpenRoute], reading: mutable RouteReading&, open: OpenRoute, caller: py::Object, columns: RouteColumns&, kept: py::Object) -> darray[OpenRoute] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             return waiting if try is_a(open.route, caller, RouteHeld.Given)
             if try is_a(open.route, caller, RouteHeld.Map):
-                waiting <- waiting.push(OpenRoute{route: try kept_part(open.route, "body", kept), ready: false, inside: open.inside})
-                waiting <- waiting.push(OpenRoute{route: try kept_part(open.route, "source", kept), ready: false, inside: open.inside})
+                waiting <- waiting.push(OpenRoute{route: try kept_part(open.route, "body", kept), ready: false})
+                waiting <- waiting.push(OpenRoute{route: try kept_part(open.route, "source", kept), ready: false})
                 return waiting
-            waiting <- try with_each(waiting, try kept_parts(open.route, "slots", kept), open.inside)
-            waiting <- try with_each(waiting, try kept_parts(open.route, "args", kept), open.inside)
+            waiting <- try with_each(waiting, try kept_parts(open.route, "slots", kept))
+            waiting <- try with_each(waiting, try kept_parts(open.route, "args", kept))
             expert: py::Object = try kept_part(open.route, "module", kept)
             if (try source_of(reading, open, expert, caller, columns, kept)) is source:
-                reading.sources.put(route_key(open.route, open.inside), source)
+                reading.sources.put(address(open.route), source)
             else:
-                waiting <- waiting.push(OpenRoute{route: try kept_part(expert, "route", kept), ready: false, inside: not is_none(columns.shift)})
+                waiting <- waiting.push(OpenRoute{route: try kept_part(expert, "route", kept), ready: false})
             waiting
 
         # Opens some routes, of which the first is read first.
-        def with_each(waiting: mutable darray[OpenRoute], routes: py::Object, inside: bool) -> darray[OpenRoute] error[NumberingError] can[Memory.Allocate]:
+        def with_each(waiting: mutable darray[OpenRoute], routes: py::Object) -> darray[OpenRoute] error[NumberingError] can[Memory.Allocate]:
             for back in 1..<PyTuple_Size(routes) + 1 |waiting|:
-                waiting <- waiting.push(OpenRoute{route: try PythonValues::item(routes, PyTuple_Size(routes) - back), ready: false, inside: inside})
+                waiting <- waiting.push(OpenRoute{route: try PythonValues::item(routes, PyTuple_Size(routes) - back), ready: false})
             waiting
 
-        def place_of(reading: RouteReading&, route: py::Object, inside: bool) -> i64 can[Abort.Panic, Unsafe.PointerCast]:
-            get reading.places[route_key(route, inside)] else panic("a route is read after what it takes from")
+        def place_of(reading: RouteReading&, route: py::Object) -> i64 can[Abort.Panic, Unsafe.PointerCast]:
+            get reading.places[address(route)] else panic("a route is read after what it takes from")
 
         # The steps that some routes became.
-        def places_of(reading: RouteReading&, routes: py::Object, inside: bool) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def places_of(reading: RouteReading&, routes: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             for at in 0..<PyTuple_Size(routes) |places: mutable darray[i64] = []| -> places:
-                places.push(place_of(reading, try PythonValues::item(routes, at), inside))
+                places.push(place_of(reading, try PythonValues::item(routes, at)))
 
         # Adds the step of a route, after all that it takes from.
-        def with_step(table: mutable ChargeTable, reading: RouteReading&, open: OpenRoute, caller: py::Object, certified: bool, kept: py::Object) -> ChargeTable error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+        def with_step(table: mutable ChargeTable, reading: RouteReading&, open: OpenRoute, caller: py::Object, kept: py::Object) -> ChargeTable error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             if try is_a(open.route, caller, RouteHeld.Given):
                 StepRisks::ended(table, reading.roots[0:0], -1)
             elif try is_a(open.route, caller, RouteHeld.Map):
-                source: i64[1] = [place_of(reading, try kept_part(open.route, "source", kept), open.inside)]
-                StepRisks::ended(StepRisks::with_input(table, place_of(reading, try kept_part(open.route, "body", kept), open.inside), 0.0, 1.0), source[:], -1, true)
+                source: i64[1] = [place_of(reading, try kept_part(open.route, "source", kept))]
+                StepRisks::ended(StepRisks::with_input(table, place_of(reading, try kept_part(open.route, "body", kept)), 0.0, 1.0), source[:], -1, true)
             else:
-                try with_expert(table, reading, open, try kept_part(open.route, "module", kept), caller, certified, kept)
+                try with_expert(table, reading, open, try kept_part(open.route, "module", kept), caller, kept)
 
         # An expert whose slots are not as many as the calls it declares is charged something unknown.
-        def with_expert(table: mutable ChargeTable, reading: RouteReading&, open: OpenRoute, expert: py::Object, caller: py::Object, certified: bool, kept: py::Object) -> ChargeTable error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            slots: darray[i64] = try places_of(reading, try kept_parts(open.route, "slots", kept), open.inside)
-            inputs: darray[i64] = try places_of(reading, try kept_parts(open.route, "args", kept), open.inside)
+        def with_expert(table: mutable ChargeTable, reading: RouteReading&, open: OpenRoute, expert: py::Object, caller: py::Object, kept: py::Object) -> ChargeTable error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            slots: darray[i64] = try places_of(reading, try kept_parts(open.route, "slots", kept))
+            inputs: darray[i64] = try places_of(reading, try kept_parts(open.route, "args", kept))
             calls: py::Object = try kept_parts(try kept_part(expert, "manifest", kept), "calls", kept)
             if slots.count == 0 or slots.count == PyTuple_Size(calls).usize():
-                StepRisks::ended(try with_slots(table, slots[:], calls), inputs[:], try own_source(reading, open, expert, caller, certified, kept))
+                StepRisks::ended(try with_slots(table, slots[:], calls), inputs[:], try own_source(reading, open, expert, caller, kept))
             else:
                 StepRisks::ended(table, inputs[:], -2)
 
-        def own_source(reading: RouteReading&, open: OpenRoute, expert: py::Object, caller: py::Object, certified: bool, kept: py::Object) -> i64 error[NumberingError] can[Abort.Panic, Unsafe.PointerCast]:
-            source: i64 = get reading.sources[route_key(open.route, open.inside)] else return place_of(reading, try kept_part(expert, "route", kept), certified)
+        def own_source(reading: RouteReading&, open: OpenRoute, expert: py::Object, caller: py::Object, kept: py::Object) -> i64 error[NumberingError] can[Abort.Panic, Unsafe.PointerCast]:
+            source: i64 = get reading.sources[address(open.route)] else return place_of(reading, try kept_part(expert, "route", kept))
             source
 
         def with_slots(table: mutable ChargeTable, slots: view[i64], calls: py::Object) -> ChargeTable error[NumberingError] can[Memory.Allocate, Abort.Panic]:
@@ -251,22 +243,22 @@ module PythonRoutes:
                 for at in 0..<PyList_Size(routes).i64() |reading|:
                     route: py::Object = try PythonCalls::listed(routes, at)
                     try read_one(&reading, route, caller, &columns, kept)
-                    reading.roots.push(place_of(&reading, route, false))
+                    reading.roots.push(place_of(&reading, route))
             reading.table.width <- PyList_Size(columns.experts).i64()
             reading
 
     private:
         def read_one(reading: mutable RouteReading&, route: py::Object, caller: py::Object, columns: RouteColumns&, kept: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            while waiting.count > 0 |reading, waiting: mutable darray[OpenRoute] = [OpenRoute{route: route, ready: false, inside: false}]|:
+            while waiting.count > 0 |reading, waiting: mutable darray[OpenRoute] = [OpenRoute{route: route, ready: false}]|:
                 open: OpenRoute = waiting.pop()
-                known: i64 = get reading.places[route_key(open.route, open.inside)] else -2
+                known: i64 = get reading.places[address(open.route)] else -2
                 if open.ready:
-                    reading.table <- try with_step(reading.table, reading, open, caller, not is_none(columns.shift), kept)
-                    reading.places.put(route_key(open.route, open.inside), reading.steps.count.i64())
+                    reading.table <- try with_step(reading.table, reading, open, caller, kept)
+                    reading.places.put(address(open.route), reading.steps.count.i64())
                     reading.steps.push(open.route)
                 elif known == -2:
-                    reading.places.put(route_key(open.route, open.inside), -1)
-                    waiting <- waiting.push(OpenRoute{route: open.route, ready: true, inside: open.inside})
+                    reading.places.put(address(open.route), -1)
+                    waiting <- waiting.push(OpenRoute{route: open.route, ready: true})
                     waiting <- try with_parts(waiting, reading, open, caller, columns, kept)
                 elif known == -1:
                     try PythonRefusals::refuse(try held(caller, RouteHeld.Cyclic))

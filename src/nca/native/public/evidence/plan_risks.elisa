@@ -15,8 +15,8 @@ A rate that was measured on inputs of a wider type says nothing of the narrower 
 each expert got right on cases of its own instead of rates, and gives a bound that holds with a chance of `1 - level` for the
 plan as a whole.
 
-An expert that is a plan itself, or that asks others in its course, is one step here: its rate is that of all it does. A
-refinement cannot fail and needs no rate.
+An expert that is a plan itself, or that asks others in its course, is one step here: its rate is that of all it does, also on
+what refinements feed the experts within it. A refinement cannot fail and needs no rate.
 """
 include "../internal/risks.elisa"
 include "../internal/case_tests.elisa"
