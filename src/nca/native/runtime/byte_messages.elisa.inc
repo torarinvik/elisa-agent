@@ -2,7 +2,7 @@
 The messages of a run as bytes, for experts in libraries. A sequence is a count and then each element behind its length, as in
 `sequence_execution.elisa.inc`.
 """
-include "./hosted_runs.elisa.inc"
+include "./slot_trails.elisa.inc"
 include "./port_host.elisa.inc"
 include "../public/own_experts.elisa"
 include "../sequence_execution.elisa.inc"
@@ -56,6 +56,14 @@ extend Native:
             if store.reporting:
                 store.answers.push(message.number)
                 store.confidences.push(confidence)
+
+        # How sure each message's expert said that it was, or null for what no expert said and for one that only passes on what it is
+        # given. `by` has who answers for each expert.
+        def confidences_told(store: ByteMessages&, following: Following&, by: view[Answers]) -> darray[f64?] can[Memory.Allocate, Abort.Panic]:
+            told: darray[f64?] =
+                for place, message in store.answers.enumerate() |told: darray[f64?] = [null for _ in 0..<value_count(&store.values)]| -> told:
+                    told[message] <- store.confidences[place]
+            [(told[following.numbers[place].number] if origin is TrailOrigin.Expert(expert) and by[expert] != Answers.Input else null) for place, origin in following.trail.origins.enumerate()]
 
         def newest(values: ByteValues&) -> ValueNumber:
             ValueNumber{number: value_count(values) - 1}

@@ -569,6 +569,10 @@ charges a ledger per row. `tests/runtime/test_compile.py` compares it with the e
 came from. One history serves many runs, says what they cost and has a saved form. A run keeps a trail
 ([`runtime/run_trails.elisa.inc`](src/nca/native/runtime/run_trails.elisa.inc)) only for such a caller, and
 [`runtime/recorded_runs.elisa.inc`](src/nca/native/runtime/recorded_runs.elisa.inc) adds it to the history when the run ends.
+What fills a slot is said in a run of its own, whose messages
+[`runtime/slot_trails.elisa.inc`](src/nca/native/runtime/slot_trails.elisa.inc) puts before the answer of the expert that called the
+slot, so `RefinedAnswers` charges them like any other (Theorem 33.1). A history from a file of version 1 lacks them:
+`RefinedAnswers::reported` gives no sum for its answers.
 
 `CachedKernels` in [`public/runs/cached_kernel.elisa`](src/nca/native/public/runs/cached_kernel.elisa) runs plans with the results that a
 `ResultCache` holds of experts which `Kernels::identify` gave a name for their content. A run asks for them through the effect

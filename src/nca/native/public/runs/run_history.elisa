@@ -11,6 +11,7 @@ history for as many runs as it likes. It adds what it knows, and a run takes mes
                 RunHistories::message(&history, source) ...
 
 The answer of one run may be given to the next. Where a run stops, what was said until then stays, and the program may cut it off.
+A file that was written before histories had what is said in slots does not tell who answered there: `slots_known`.
 """
 include "../kernel.elisa"
 include "../internal/keeping.elisa"
@@ -23,9 +24,9 @@ enum MessageSource:
     # The program added it.
     Given
     # The expert with this reference, `identity@version`, answered it to the messages it came from. Where the expert asked others in
-    # its course, their answers stand behind its inputs there. What filled its slots is not in the history. `expert` is its number in the kernel that ran it.
+    # its course or called its slots, their answers stand behind its inputs there. `expert` is its number in the kernel that ran it.
     Expert(expert: ExpertNumber, reference: sview)
-    # What an expert gave to a question that it asked in its course.
+    # What an expert gave to a question that it asked in its course, or to one of its slots.
     Question(expert: ExpertNumber, reference: sview)
     # An element of the sequence it came from, by its place.
     Element(place: i64)
@@ -83,6 +84,11 @@ module RunHistories:
             try known(history, message)
             [MessageNumber{number: source} for source in Origins::of(&history.record.parents, message.number)]
 
+        # Whether the history has what was said in the slots that the expert of a message called, if it called any.
+        def slots_known(history: RunHistory&, message: MessageNumber) -> bool error[HistoryError]:
+            try known(history, message)
+            message.number >= history.record.unfilled
+
         # How many experts all runs asked and what they cost, also those runs that stopped or whose messages were cut off.
         def spent(history: RunHistory&) -> (calls: i64, cost: f64):
             (history.record.calls, history.record.cost)
@@ -95,8 +101,10 @@ module RunHistories:
         # The history as bytes, for a file.
         def saved(history: RunHistory&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             record: RunRecord& = &history.record
-            columns: mutable darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(with_messages(with_names([], record), record), record.parents.values[:]), record.parents.ends[:]), record.ends[:])
-            LearnerBytes::sealed(LearnerBytes::with_number(LearnerBytes::with_number(LearnerBytes::with_flags(columns, record.bytes[:]), record.calls), learner_number_bits(record.cost).i64()))
+            spent: darray[u8] =
+                columns: darray[u8] = LearnerBytes::with_numbers(LearnerBytes::with_numbers(LearnerBytes::with_numbers(with_messages(with_names([], record), record), record.parents.values[:]), record.parents.ends[:]), record.ends[:])
+                LearnerBytes::with_number(LearnerBytes::with_number(LearnerBytes::with_flags(columns, record.bytes[:]), record.calls), learner_number_bits(record.cost).i64())
+            LearnerBytes::sealed(LearnerBytes::with_number(spent, record.unfilled))
 
         # The history that such bytes hold.
         def resumed(image: view[u8]) -> RunHistory error[SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
@@ -107,7 +115,9 @@ module RunHistories:
             move history
 
     private:
-        const Version: i64 = 1
+        const Version: i64 = 2
+        # Without what is said in slots, and so without `unfilled`.
+        const WithoutSlots: i64 = 1
 
         def known(history: RunHistory&, message: MessageNumber) -> void error[HistoryError]:
             raise HistoryError.Unknown if message.number < 0 or message.number >= count(history)
@@ -132,7 +142,10 @@ module RunHistories:
         # Fills an empty record.
         def taken_in(record: mutable RunRecord&, body: view[u8]) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             place: mutable usize = 0
-            raise SavedLearnerError.Damaged if (try LearnerBytes::number_at(body, &place)) != Version
+            has_slots: bool = |place|
+                version: i64 = try LearnerBytes::number_at(body, &place)
+                raise SavedLearnerError.Damaged if version != Version and version != WithoutSlots
+                version == Version
             _ = |record, place|
                 try (names_taken_in(&record.names, body, &place) can Global{Read,Write})
                 try messages_taken_in(record, body, &place)
@@ -142,7 +155,8 @@ module RunHistories:
                 record.bytes.extend((try LearnerBytes::flags_at(body, &place))[:])
                 record.calls <- try LearnerBytes::number_at(body, &place)
                 record.cost <- learner_number((try LearnerBytes::number_at(body, &place)).u64())
-            raise SavedLearnerError.Damaged if place != body.len or not RunRecords::sound(record)
+                record.unfilled <- (try LearnerBytes::number_at(body, &place)) if has_slots else RunRecords::count(record)
+                raise SavedLearnerError.Damaged if place != body.len or not RunRecords::sound(record)
 
         def names_taken_in(names: mutable NamedPlaces&, body: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
             for _ in 0..<try LearnerBytes::number_at(body, place) |place, names|:

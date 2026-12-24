@@ -77,7 +77,8 @@ module Kernels:
 
         struct Answer:
             bytes: darray[u8]
-            # The least that an expert on the way held its answer right with.
+            # The least that an expert on the way held its answer right with. One that asked others or called its slots was told how
+            # sure those were and answers for them, so this alone is no bound on the risk (`evidence/refined_answers.elisa`).
             confidence: f64
             calls: i64
             cost: f64
