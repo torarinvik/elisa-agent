@@ -80,7 +80,9 @@ extend Native:
                             invoke_ports(expert, false, arena[0:used], frame.starts[0:inputs], frame.stops[0:inputs], previous, output, offset, episode.capacity)
                         else:
                             invoke_ports(expert, true, previous[0:0], frame.starts[0:inputs], frame.stops[0:inputs], previous[0:0], arena, used, episode.intermediate_capacity)
-                    raise EpisodeError.InvalidResponse if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
+                    if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0):
+                        raise EpisodeError.Unavailable if refusal(reply.length) == Failure.Unavailable
+                        raise EpisodeError.InvalidResponse
                     spent += calls[code].cost
                     reserved -= calls[code].cost
                     attempts += 1

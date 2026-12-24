@@ -75,6 +75,8 @@ def test_graph_replay_leaves_the_last_outcomes_on_a_late_failure(library: Path, 
     before = tuple(map(bytes, replay.outcomes()))
     with pytest.raises(RuntimeError, match="InvalidResponse"):
         replay.gate(Packed(b"AXB", array("q", [2, 3])), labels, b"\x01\x01")
+    with pytest.raises(RuntimeError, match="Unavailable"):
+        replay.gate(Packed(b"A\xfe", array("q", [1, 2])), labels, b"\x01\x01")
     assert tuple(map(bytes, replay.outcomes())) == before
 
 

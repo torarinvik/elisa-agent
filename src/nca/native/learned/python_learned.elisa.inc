@@ -95,6 +95,7 @@ module LearnedRefusals:
                 KernelError.Funds: LearnedRefusal.Allowance
                 KernelError.Limited(_): LearnedRefusal.Allowance
                 KernelError.Unavailable(_): LearnedRefusal.Library
+                KernelError.Untried(_, _): LearnedRefusal.Library
                 KernelError.Abstained(_): LearnedRefusal.Abstained
                 KernelError.Failed(_): LearnedRefusal.Failed
                 KernelError.Undeclared(_): LearnedRefusal.Failed

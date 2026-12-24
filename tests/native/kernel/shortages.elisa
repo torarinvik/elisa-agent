@@ -1,0 +1,90 @@
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/plan_replays.elisa"
+include "../../../src/nca/native/public/planning/composed_plans.elisa"
+
+"""
+A program with experts that lack something they need (`test_shortages.py`): `reader.so` a file, whether a plan asks it, `caller.so` calls
+it in a slot or `total.so` asks it a question; `lacking.so` a library, which it says in its own turn; and one of the program's own. Each run
+stops with `Untried` and names the one that lacks something. Once the file is there, all but the last two answer. The program exits with
+the number of the first check that fails.
+"""
+
+const Given: u8 = 4
+
+extern rename(source: cstr, target: cstr) -> i32 can[Blocking.IO]
+
+handler static Lacking() for OwnExperts:
+    def invoke(expert: ExpertNumber, inputs: view[view[u8]], authority: Authority) -> OwnAnswer:
+        OwnAnswer.Untried(Shortage.File)
+
+struct Trial:
+    plan: Kernels::PlanNumber
+    # Who lacks what.
+    expert: ExpertNumber
+    shortage: Shortage
+
+def attempted(kernel: Kernel&, plan: Kernels::PlanNumber) -> Kernels::Attempt can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [Given]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.n", bytes: bytes[:]}]
+    can OwnExperts with Lacking():
+        return Kernels::attempt_with(kernel, plan, given[:], Allowance{}) can Global{Read,Write}
+
+def is_untried(kernel: Kernel&, trial: Trial) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    match (attempted(kernel, trial.plan) can Global{Read,Write}):
+        Kernels::Attempt.Stopped(KernelError.Untried(expert, shortage), _, _): expert.number == trial.expert.number and shortage == trial.shortage
+        _: false
+
+def answers(kernel: Kernel&, trial: Trial) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    (attempted(kernel, trial.plan) can Global{Read,Write}) is Kernels::Attempt.Answered(_)
+
+# Whether a plan of libraries is judged at all.
+def is_judged(kernel: Kernel&, trial: Trial) -> bool can[Memory.Allocate, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    bytes: u8[1] = [Given]
+    given: Kernels::Value[1] = [Kernels::Value{type_name: "example.n", bytes: bytes[:]}]
+    known: view[u8][1] = [bytes[:]]
+    before: bool[1] = [true]
+    catch (PlanReplays::replayed(kernel, trial.plan, trial.plan, KnownCases{given: given[:], inputs: 1, answers: known[:]}, before[:], Allowance{}) can Global{Read,Write}):
+        _: true
+        KernelError.Untried(_, _): false
+        error _: true
+
+def asking(kernel: mutable Kernel&, library: cstr) -> ExpertNumber error[KernelError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    questions: Kernels::Question[2] = [Kernels::Question{inputs: ["example.n"], output: "example.read"}, Kernels::Question{inputs: ["example.n"], output: "example.read"}]
+    try (Kernels::install_library(kernel, library, questions: questions[:]) can Global{Read,Write})
+
+def trials(kernel: mutable Kernel&) -> darray[Trial] error[KernelError, StepError] can[Memory{Allocate,Release}, Abort.Panic, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        reader: ExpertNumber = try Kernels::install_library(kernel, "./reader.so")
+        total: ExpertNumber = try asking(kernel, "./total.so")
+        caller: Kernels::PlanNumber = |kernel|
+            _ = try Kernels::install_library(kernel, "./caller.so")
+            inputs: sview[1] = ["example.n"]
+            nothing: i64[1] = [0]
+            get (try Kernels::plan(kernel, Kernels::Goal{inputs: inputs[:], output: "example.e31", required: nothing[0:0]})) else raise KernelError.Unknown
+        lacking: ExpertNumber = try asking(kernel, "./lacking.so")
+        own: ExpertNumber = try Kernels::install_own(kernel, Kernels::OwnExpert{identity: "example.own", version: "1", inputs: ["example.n"], output: "example.own", effects: []})
+        return [
+            Trial{plan: try ComposedPlans::of_expert(kernel, reader), expert: reader, shortage: Shortage.File},
+            Trial{plan: try ComposedPlans::of_expert(kernel, total), expert: reader, shortage: Shortage.File},
+            Trial{plan: caller, expert: reader, shortage: Shortage.File},
+            Trial{plan: try ComposedPlans::of_expert(kernel, lacking), expert: lacking, shortage: Shortage.Library},
+            Trial{plan: try ComposedPlans::of_expert(kernel, own), expert: own, shortage: Shortage.File}]
+
+def checked(kernel: mutable Kernel&) -> i32 error[KernelError, StepError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    can Global{Read,Write}:
+        tried: darray[Trial] = try trials(kernel)
+        for place, trial in tried.enumerate():
+            return 10 + place.i32() if not is_untried(kernel, trial)
+        for place, trial in tried[0:4].enumerate():
+            return 20 + place.i32() if is_judged(kernel, trial)
+        return 1 if rename("known.kept", "known.txt") != 0
+        for place, trial in tried[0:3].enumerate():
+            return 30 + place.i32() if not answers(kernel, trial) or not is_judged(kernel, trial)
+        return 0 if is_untried(kernel, tried[3]) and is_untried(kernel, tried[4]) else 2
+
+def main() -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe{PointerCast,PointerArithmetic}, Global{Read,Write}]:
+    kernel: mutable Kernel = Kernels::opened(Kernels::KernelTerms{})
+    catch (checked(&kernel) can Global{Read,Write}):
+        code: code
+        error _: 99

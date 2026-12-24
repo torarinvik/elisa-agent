@@ -16,6 +16,8 @@ error HostedError:
     Unbound
     Abstained(expert: ExpertNumber)
     Failed(expert: ExpertNumber)
+    # An expert lacks what it needs to work out an answer.
+    Untried(expert: ExpertNumber, shortage: Shortage)
     # An expert asked what it was not installed to ask.
     Undeclared(expert: ExpertNumber)
     # A library's call of a slot led to an expert of the program's own, whom nobody can ask there.
@@ -77,6 +79,7 @@ module HostedRuns:
                 Asked.Answered(message): message
                 Asked.Abstained: raise HostedError.Abstained(responsible(run, experts, expert))
                 Asked.Failed: raise HostedError.Failed(responsible(run, experts, expert))
+                Asked.Untried(shortage): raise HostedError.Untried(responsible(run, experts, expert), shortage)
 
         # The next element, or null where there is none.
         def next_element(run: PlanRun&, numbers: view[ValueNumber]) -> ValueNumber? error[HostedError] can[MessageHost, Abort.Panic]:

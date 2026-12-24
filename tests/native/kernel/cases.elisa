@@ -54,6 +54,7 @@ def sifted(items: Items&, list: ValueNumber) -> Asked can[Abort.Panic]:
 
 def answered(items: mutable Items&, expert: ExpertNumber, inputs: view[ValueNumber]) -> Asked can[Memory.Allocate, Abort.Panic]:
     return sifted(items, inputs[0]) if expert.number == (get items.sifts else -1)
+    return Asked.Untried(Shortage.File) if expert.number == 1 and number_of(items, inputs[0]) == 17
     items.kept.push(Item.Number(get answer_of(items, expert, inputs) else return Asked.Abstained))
     Asked.Answered(ValueNumber{number: items.kept.count.i64() - 1})
 
@@ -143,9 +144,12 @@ def told(items: Items&, attempt: Kernels::HostedAttempt) -> (answered: bool, num
         Kernels::HostedAttempt.Answered(answer): (true, number_of(items, answer.message), answer.calls, answer.cost)
         Kernels::HostedAttempt.Stopped(reason, calls, cost): (false, code(reason), calls, cost)
 
+const LacksFile: i64 = 200
+
 def code(reason: KernelError) -> i64:
     match reason:
         KernelError.Abstained(expert): 100 + expert.number
+        KernelError.Untried(expert, Shortage.File): LacksFile + expert.number
         KernelError.Calls: 1
         KernelError.Funds: 2
         KernelError.Sequence: 3
@@ -301,6 +305,8 @@ def all_told(items: Items&, attempts: view[Kernels::HostedAttempt]) -> darray[En
 struct Seen:
     answered: i64
     stopped: i64
+    # Those that stopped because an expert lacks a file.
+    lacking: i64
     together: i64
     single: i64
 
@@ -310,22 +316,25 @@ def compared(kernel: Kernel&, plan: Kernels::PlanNumber, types: view[sview], see
     attempts: darray[Kernels::HostedAttempt] = ran_together(kernel, plan, &items, types, allowed) can Global{Read,Write}
     together, single = (items.together, items.single)
     return null if attempts.count.i64() != Count
-    for case, attempt in attempts.enumerate() |items, seen: Seen = Seen{answered: 0, stopped: 0, together: together, single: single}| -> seen:
+    for case, attempt in attempts.enumerate() |items, seen: Seen = Seen{answered: 0, stopped: 0, lacking: 0, together: together, single: single}| -> seen:
         answered, number, calls, cost = told(&items, attempt)
         expected, value, needed, price = |items|
             alone: Kernels::HostedAttempt = ran_alone(kernel, plan, &items, types, case.i64(), allowed)
             told(&items, alone)
         return null if answered != expected or number != value or calls != needed or cost != price
-        seen <- Seen{answered: seen.answered + (1 if answered else 0), stopped: seen.stopped + (0 if answered else 1), together: together, single: single}
+        seen <- Seen{answered: seen.answered + (1 if answered else 0), stopped: seen.stopped + (0 if answered else 1), lacking: seen.lacking + (1 if not answered and number >= LacksFile else 0), together: together, single: single}
 
 # Every setting and allowance on random cases, some of which stop and some of which do not.
 def all_agree(kernel: Kernel&, plan: Kernels::PlanNumber, together: bool) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     types: sview[2] = ["seq[example.number]", "example.small"]
     allowances: Allowance[4] = [Allowance{}, Allowance{calls: 7}, Allowance{funds: 10.0}, Allowance{calls: 9, funds: 9.0}]
-    for allowed in allowances |right: bool = true| -> right:
-        for seed in 1..<6 |right|:
-            seen: Seen = get (compared(kernel, plan, types[:], seed * 7919, 20, true, allowed) can Global{Read,Write}) else return false
-            right <- right and seen.answered > 0 and seen.stopped > 0 and (seen.together > 0) == together
+    right, lacking =
+        for allowed in allowances |right: bool = true, lacking: i64 = 0| -> (right, lacking):
+            for seed in 1..<6 |right, lacking|:
+                seen: Seen = get (compared(kernel, plan, types[:], seed * 7919, 20, true, allowed) can Global{Read,Write}) else return false
+                right <- right and seen.answered > 0 and seen.stopped > 0 and (seen.together > 0) == together
+                lacking <- lacking + seen.lacking
+    right and lacking > 0
 
 # Nothing is answered without calls, with an allowance that is none or from a type that the kernel does not know.
 def stops_right(kernel: Kernel&, plan: Kernels::PlanNumber) -> bool can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:

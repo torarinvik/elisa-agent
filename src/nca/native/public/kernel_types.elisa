@@ -2,6 +2,7 @@
 What a program gives a `Kernel` of `kernel.elisa`, and what it hears back.
 """
 include "../abi/manifest.elisa"
+include "../abi/shortages.elisa"
 include "./allowance.elisa"
 include "./granted.elisa"
 include "./expert_host.elisa"
@@ -32,6 +33,8 @@ error KernelError:
     Failed(expert: ExpertNumber)
     # The library of an expert could not be opened, which says nothing about its answers.
     Unavailable(expert: ExpertNumber)
+    # An expert lacks what it needs to work out an answer, which says nothing about its answers either.
+    Untried(expert: ExpertNumber, shortage: Shortage)
     # An expert asked what it was not installed to ask, or gave other inputs than it was to.
     Undeclared(expert: ExpertNumber)
     # Questions for an expert that asks none.

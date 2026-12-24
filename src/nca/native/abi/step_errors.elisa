@@ -1,0 +1,37 @@
+"""
+What a step returns for an error of the standard library, for experts to include as `include "step_errors.elisa"`. A step that reads
+files or opens libraries raises their errors in a function of its own, and the exported one has an arm for each family of them:
+
+    def step(input: view[u8], previous: view[u8], output: mutable view[u8], confidence: mutable f64&) -> i64:
+        catch answer(input, output, confidence):
+            length: length
+            WholeFileError reason: StepErrors::told(reason)
+            LibraryError reason: StepErrors::told(reason)
+
+What is missing counts as a `Shortage`, so that nobody holds it against the expert. Anything else is a failure.
+"""
+include "std:whole_files.elisa"
+include "std:elisacore_directories.elisa"
+include "std:elisacore_dynamic_library.elisa"
+include "./shortages.elisa"
+
+module StepErrors:
+    public:
+        const Failed: i64 = -1
+
+        def told(reason: WholeFileError) -> i64:
+            match reason:
+                WholeFileError.Missing | WholeFileError.Unreadable: Shortage.File.i64()
+                _: Failed
+
+        def told(reason: FileIoError) -> i64:
+            match reason:
+                FileIoError.OpenFailed(_) | FileIoError.ReadFailed(_): Shortage.File.i64()
+                _: Failed
+
+        def told(reason: DirectoryError) -> i64:
+            Shortage.File.i64() if reason is DirectoryError.NotOpened else Failed
+
+        def told(reason: LibraryError) -> i64:
+            match reason:
+                LibraryError.NotOpened | LibraryError.MissingSymbol: Shortage.Library.i64()

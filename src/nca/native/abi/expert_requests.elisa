@@ -34,6 +34,7 @@ that role's name with the same parameters, and shares the other two entries.
 
 include "std:parking.elisa"
 include "./request_turns.elisa"
+include "./shortages.elisa"
 
 effect Requests:
     # Asks for REQUEST of the expert's contract on PORTS and goes on with the reply.
@@ -63,6 +64,11 @@ module Requested:
 
         def failed() -> Progress:
             Progress{state: TurnState.Failed, request: 0, ports: [], confidence: 0.0, rest: null}
+
+        # For an expert that lacks what it needs to work out an answer.
+        def untried(shortage: Shortage) -> Progress:
+            state: TurnState = TurnState.LacksLibrary if shortage == Shortage.Library else TurnState.LacksFile
+            Progress{state: state, request: 0, ports: [], confidence: 0.0, rest: null}
 
         # Hands PROGRESS to the caller and returns how it stands: its ports to RECEIVER, the
         # rest of the computation to a ticket in TURN.

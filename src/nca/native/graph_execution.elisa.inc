@@ -58,7 +58,7 @@ extend Native:
                 first: i64& = &starts[0] if starts.len > 0 else &placeholder
                 last: i64& = &stops[0] if stops.len > 0 else &placeholder
                 ExpertPorts.apply(bytes, size, first, last, starts.len, prior, previous.len, &storage[0], storage.len, &confidence)
-            Reply{length: length if length >= 0 and length <= storage.len.i64() else -1, confidence: confidence}
+            Reply{length: length if length <= storage.len.i64() else -1, confidence: confidence}
 
         handler static PlainPorts(entry: void&) for ExpertPorts:
             def apply(bytes: u8&, size: usize, first: i64&, last: i64&, count: usize, prior: u8&, prior_length: usize, output: mutable u8&, capacity: usize, confidence: mutable f64&) -> i64:
@@ -107,7 +107,7 @@ extend Native:
                         else:
                             invoke_ports(expert, true, previous[0:0], frame.starts[0:inputs], frame.stops[0:inputs], previous[0:0], scratch, used, episode.intermediate_capacity)
                     if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0):
-                        failure <- Failure.InvalidResponse
+                        failure <- refusal(reply.length)
                         break
                     cost += experts[code].cost
                     calls += 1

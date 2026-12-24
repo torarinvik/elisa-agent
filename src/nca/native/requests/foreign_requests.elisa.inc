@@ -147,6 +147,8 @@ module ForeignRequests:
                     TurnState.Answered
                 elif code == TurnState.Abstained.i64() and delivery.ports == 0:
                     TurnState.Abstained
+                elif Shortage.from_value(code) is shortage and delivery.ports == 0:
+                    TurnState.LacksLibrary if shortage == Shortage.Library else TurnState.LacksFile
                 else:
                     TurnState.Failed
             Heard{state: state, request: turn.request, confidence: turn.confidence,

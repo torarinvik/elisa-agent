@@ -141,7 +141,7 @@ extend Native:
                     _:
                         invoke_ports(expert, local, arena, starts, stops, previous, storage, offset, capacity)
             if state.failure == Failure.None and not state.exhausted:
-                state.failure <- Failure.InvalidResponse if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
+                state.failure <- refusal(reply.length) if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
             reply
 
         # Runs body `index` on its arguments, the spans [starts[i], stops[i]) of

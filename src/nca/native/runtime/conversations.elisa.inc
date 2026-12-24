@@ -61,6 +61,8 @@ extend Native:
                     try HostedRuns::answered(&asking.run, following, message, messages[:])
                 TurnState.Abstained: raise HostedError.Abstained(responsible_for(asking, place))
                 TurnState.Failed: raise HostedError.Failed(responsible_for(asking, place))
+                TurnState.LacksLibrary: raise HostedError.Untried(responsible_for(asking, place), Shortage.Library)
+                TurnState.LacksFile: raise HostedError.Untried(responsible_for(asking, place), Shortage.File)
 
         # Starts the work of an expert that asks.
         def conversation_begun(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&, place: i64, library: RequestLibrary) -> void error[HostedError] can[Memory.Allocate, Abort.Panic]:
@@ -145,6 +147,7 @@ extend Native:
                 Asked.Answered(message): message
                 Asked.Abstained: raise HostedError.Abstained(responsible_for(asking, place))
                 Asked.Failed: raise HostedError.Failed(responsible_for(asking, place))
+                Asked.Untried(shortage): raise HostedError.Untried(responsible_for(asking, place), shortage)
 
         # Does what the run wants of an expert that its host does not answer for.
         def follower_turn(asking: mutable ByteRun&, following: mutable Following&, store: mutable ByteMessages&) -> void error[HostedError] can[AskedExperts, AnswerStore, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic, Global{Read,Write}]:

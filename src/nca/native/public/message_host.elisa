@@ -3,6 +3,7 @@ What running a plan asks of a program that keeps the messages itself: values of 
 language. The program numbers its messages as it likes, and one that it has already may stand for several.
 """
 include "./expert_host.elisa"
+include "../abi/shortages.elisa"
 
 # What came of asking an expert.
 enum Asked:
@@ -10,6 +11,8 @@ enum Asked:
     # The expert has no answer.
     Abstained
     Failed
+    # It lacks something, which says nothing about it.
+    Untried(shortage: Shortage)
 
 # What came of asking for an element of a sequence.
 enum Element:

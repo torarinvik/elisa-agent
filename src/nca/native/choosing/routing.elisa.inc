@@ -373,7 +373,7 @@ extend Native:
             requires prior <= offset and prior_length <= offset - prior
             chance: mutable f64[1] = []
             length: i64 = get ExpertSteps.step(index, message, storage[prior:prior + prior_length] if prior_length > 0 else carry, storage[offset:offset + capacity], chance[0:1]) else return null
-            Reply{length: length if length >= 0 and length.usize() <= capacity else -1, confidence: chance[0]}
+            Reply{length: length if length <= capacity.i64() else -1, confidence: chance[0]}
 
         # The reply of expert `index`, stepped by its library or the host, or nothing where neither is there.
         def reply_of(asking: Asking&, expert: RoutedExpert, index: i64, carry: view[u8], message: view[u8], storage: mutable view[u8], offset: usize, capacity: usize, prior: usize, prior_length: usize) -> Reply? can[ExpertSteps, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
@@ -456,7 +456,7 @@ extend Native:
                             reply_of(&asking, expert, index, situation[0:0], situation, output, offset, routing.capacity.usize(), previous, previous_length)
                     if answer is reply:
                         if not valid_reply(reply):
-                            search.progress.failure <- Failure.InvalidResponse
+                            search.progress.failure <- refusal(reply.length)
                             break
                         search.progress.cost <- cost + expert.cost
                         search.progress.calls <- search.progress.calls + 1

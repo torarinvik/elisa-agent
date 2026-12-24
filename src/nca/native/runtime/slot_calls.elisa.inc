@@ -187,6 +187,7 @@ extend Native:
                 work: mutable SlotWork = SlotWork{asking: asking, store: store, node: asking.run.told[2], asker: asker, caller: SlotCaller{place: place, next: following.numbers.count.i64()}, stopped: null}
                 try slots_reply(&work, entry, inputs[:], output[:])
             raise HostedError.Abstained(asker) if reply.length == 0
+            raise HostedError.Untried(asker, shortage) if Shortage.from_value(reply.length) is shortage
             raise HostedError.Failed(asker) if reply.length < 0 or not (reply.confidence >= 0.0 and reply.confidence <= 1.0)
             if asking.filled is record:
                 SlotTrails::answered(record, asking.level, given.count, following.numbers.count.i64())

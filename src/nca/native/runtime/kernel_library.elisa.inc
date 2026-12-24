@@ -208,6 +208,7 @@ module KernelLibrary:
                 HostedError.Unbound: KernelError.Input
                 HostedError.Abstained(expert): KernelError.Abstained(expert)
                 HostedError.Failed(expert): KernelError.Failed(expert)
+                HostedError.Untried(expert, shortage): KernelError.Untried(expert, shortage)
                 HostedError.Undeclared(expert): KernelError.Undeclared(expert)
                 HostedError.Unserved(expert): KernelError.Own(expert)
                 HostedError.Sequence(_): KernelError.Sequence

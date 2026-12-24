@@ -97,7 +97,7 @@ extend Native:
                             reply: Reply = invoke(expert, input[0:0], input, answers, recording.bytes.usize(), capacity.usize(), 0, 0)
                             recording <- recorded(recording, reply.length if reply.length > 0 and reply.confidence >= confidence else 0)
                             answer_ends[position] <- recording.bytes
-                            Failure.InvalidResponse if reply.length < 0 else Failure.None
+                            refusal(reply.length) if reply.length < 0 else Failure.None
                         else:
                             Failure.Unavailable
                     break if failure != Failure.None
