@@ -81,8 +81,8 @@ struct SlotCalls layout(c):
     context: mutable void&?
     # The number of slots in the expert's contract.
     slots: i64
-    # What fills a slot runs in the program that asked the expert, and may use what that program holds and load a library it needs.
-    call: fn(mutable void&?, i64, view[u8], view[i64], view[i64], mutable view[u8], mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate, Global{Read,Write}, SharedLibrary.Load]
+    # What fills a slot runs in the program that asked the expert, and may use what that program holds and load a library it needs, which it first reads from disk.
+    call: fn(mutable void&?, i64, view[u8], view[i64], view[i64], mutable view[u8], mutable f64&) -> i64 can[Abort.Panic, Memory.Allocate, Global{Read,Write}, Blocking.IO, SharedLibrary.Load]
 
 error SlotError:
     # The filling gave no answer.
@@ -99,11 +99,11 @@ module Slots:
     public:
         # Runs the filling of slot `slot` on the arguments, the spans [starts[i], stops[i]) of
         # `storage`, writing its answer at the start of `output`.
-        def call(slots: SlotCalls&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> SlotAnswer error[SlotError] can[Abort.Panic, Memory.Allocate, Global{Read,Write}, SharedLibrary.Load]:
+        def call(slots: SlotCalls&, slot: i64, storage: view[u8], starts: view[i64], stops: view[i64], output: mutable view[u8]) -> SlotAnswer error[SlotError] can[Abort.Panic, Memory.Allocate, Global{Read,Write}, Blocking.IO, SharedLibrary.Load]:
             requires slot >= 0 and slot < slots.slots
             requires starts.len == stops.len
             confidence: mutable f64 = 0.0
-            length: i64 = slots.call(slots.context, slot, storage, starts, stops, output, &confidence) can[Global{Read,Write}, SharedLibrary.Load]
+            length: i64 = slots.call(slots.context, slot, storage, starts, stops, output, &confidence) can[Global{Read,Write}, Blocking.IO, SharedLibrary.Load]
             raise SlotError.Stopped if length < 0
             raise SlotError.Abstained if length == 0
             SlotAnswer{length: length, confidence: confidence}
