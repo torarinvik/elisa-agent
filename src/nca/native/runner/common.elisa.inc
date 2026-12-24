@@ -1,6 +1,6 @@
 include "std:collections.elisa"
 include "../library_experts.elisa.inc"
-include "../public/routed_choosing.elisa"
+include "../choosing/routed_choosers.elisa.inc"
 include "./packing.elisa.inc"
 include "./configuration.elisa.inc"
 include "./saving.elisa.inc"

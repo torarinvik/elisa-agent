@@ -71,3 +71,14 @@ module LearnerBytes:
             count = try length_at(image, place, 1)
             place <- place + count
             image[place - count:place].clone()
+
+# Numbers with a fraction, saved as the bits of whole ones.
+module KeptNumbers:
+    public:
+        def written(output: mutable darray[u8], values: view[f64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            bits: darray[i64] = [learner_number_bits(value).i64() for value in values]
+            LearnerBytes::with_numbers(output, bits[:])
+
+        def at(image: view[u8], place: mutable usize&) -> darray[f64] error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
+            bits: darray[i64] = try LearnerBytes::numbers_at(image, place)
+            [learner_number(number.u64()) for number in bits]
