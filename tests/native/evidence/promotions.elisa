@@ -1,0 +1,126 @@
+"""
+A program without Python that gives places in a library to the experts that evidence supports, and audits the risks they
+report. It exits with the number of the first check that fails.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "../../../src/nca/native/public/evidence/promotions.elisa"
+include "../../../src/nca/native/public/evidence/risk_audits.elisa"
+
+const Cases: usize = 24
+
+# Right in every case from the first one on, but for the first `wrong` ones.
+def right_but(wrong: usize) -> darray[bool] can[Memory.Allocate]:
+    [case >= wrong for case in 0..<Cases]
+
+def evaluated(expert: i64, place: i64, right: view[bool]?) -> EvaluatedExpert:
+    EvaluatedExpert{expert: ExpertNumber{number: expert}, place: place, right: right}
+
+# Place 5 has an incumbent that errs in 12 cases, a challenger that errs in 6, one that errs in none and one that nobody
+# evaluated. In place 6 the challenger is better in 2 cases, which luck explains.
+def exchanges() -> i32 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    library: PromotedLibrary =
+        worst: darray[bool] = right_but(12)
+        middling: darray[bool] = right_but(6)
+        best: darray[bool] = right_but(0)
+        nearly: darray[bool] = right_but(2)
+        experts: EvaluatedExpert[6] = [evaluated(40, 5, worst[:]), evaluated(41, 6, nearly[:]), evaluated(42, 5, null), evaluated(43, 5, middling[:]), evaluated(44, 5, best[:]), evaluated(45, 6, best[:])]
+        try Promotions::exchanged(experts[:], 0.05)
+    if not in_order(library.order[:], [44, 41, 42, 43, 40, 45]) or library.promotions.count != 1:
+        1
+    elif not told_right(library.promotions[0]):
+        2
+    else:
+        0
+
+def in_order(order: view[ExpertNumber], wanted: i64[6]) -> bool can[Abort.Panic]:
+    order.len == 6 and (all place, expert in order.enumerate() where expert.number == wanted[place])
+
+# Twelve wins and no loss come by luck once in 4096 times, and the two evaluated challengers share the level.
+def told_right(promotion: Promotion) -> bool:
+    promotion.incumbent.number == 40 and promotion.challenger.number == 44 and promotion.wins == 12 and promotion.losses == 0 and promotion.chance == 1.0 / 4096.0 and promotion.level <= 0.025 and promotion.level > 0.0249
+
+# The incumbent errs in every third case. A challenger made from at least ten cases errs in none, and one made from fewer in all.
+handler static Learning(calls: mutable view[i64]) for ChallengerHost:
+    def challenger(cases: i64) -> ExpertNumber?:
+        calls[0] <- cases
+        return null if cases == 1
+        ExpertNumber{number: 8 if cases >= 10 else 9}
+
+    def right(expert: ExpertNumber, case: i64) -> bool:
+        calls[1] <- calls[1] + 1
+        expert.number == 8 or (expert.number == 7 and case % 3 != 0)
+
+def acquired(cases: i64, calls: mutable view[i64]) -> ChallengedPlace? error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    can ChallengerHost with Learning(calls):
+        return try Promotions::acquired(ExpertNumber{number: 7}, cases, 0.05)
+
+def acquisitions() -> i32 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    calls: mutable i64[2] = [0 for _ in 0..<2]
+    if not (try learned_well(calls[:])):
+        10
+    elif calls[0] != 15 or calls[1] != 30:
+        11
+    elif (get (try acquired(12, calls[:])) else return 12).promotion != null:
+        13
+    else:
+        0 if (try acquired(2, calls[:])) == null else 14
+
+# In the cases 15 to 29 the incumbent errs in five, 15, 18, 21, 24 and 27, which comes by luck once in 32 times.
+def learned_well(calls: mutable view[i64]) -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    found: ChallengedPlace = get (try acquired(30, calls)) else return false
+    promotion: Promotion = get found.promotion else return false
+    found.incumbent_right.count == 15 and not found.incumbent_right[0] and found.incumbent_right[1] and promotion.challenger.number == 8 and promotion.wins == 5 and promotion.chance == 1.0 / 32.0
+
+def audits() -> i32 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    failed: bool[4] = [true for _ in 0..<4]
+    # Four failures at even odds come once in 16 times. Without independence, two were expected and four came.
+    independent, dependent =
+        risks: f64[4] = [0.5 for _ in 0..<4]
+        (try RiskAudits::audited(risks[:], failed[:]), try RiskAudits::audited(risks[:], failed[:], false))
+    if independent.failures != 4 or independent.reported != 2.0 or independent.chance < 0.0625 or independent.chance > 0.0626 or dependent.chance != 0.5:
+        20
+    elif RiskAudits::refutes(independent, 0.05) or not RiskAudits::refutes(independent, 0.07):
+        21
+    elif not (try charges_ranked()):
+        22
+    else:
+        0 if (try bounds_hold(failed[:])) else 23
+
+def charges_ranked() -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    ranked: darray[ChargedAnswer] =
+        charged: ChargedAnswer[4] = [ChargedAnswer{expert: ExpertNumber{number: 3 + place % 3}, risk: 0.25} for place in 0..<4]
+        try RiskAudits::hotspots(charged[:])
+    ranked.count == 3 and ranked[0].expert.number == 3 and ranked[0].risk == 0.5 and ranked[1].expert.number == 4 and ranked[2].expert.number == 5
+
+# Right in all four cases, an expert may still fail in 1 - 0.05 ^ (1 / 4) of them.
+def bounds_hold(right: view[bool]) -> bool error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    bound: f64 = try RiskAudits::failure_bound(right, 0.05)
+    rates: VerifierRates = try RiskAudits::verifier_rates(right, right, 0.05)
+    all_kept: darray[usize] = try RiskAudits::sampled(3, 1.0, 5)
+    none_kept: darray[usize] = try RiskAudits::sampled(3, 0.0, 5)
+    fabs(bound - 0.527129) < 0.000001 and (try RiskAudits::failure_bound(right[0:0], 0.05)) == 1.0 and rates.miss == 1.0 and RiskAudits::verified_risk(0.5, rates) == 1.0 and all_kept.count == 5 and none_kept.count == 0
+
+def refused_as(wanted: EvidenceError, cases: i64, level: f64) -> bool can[Memory.Allocate, Abort.Panic]:
+    calls: mutable i64[2] = [0 for _ in 0..<2]
+    can ChallengerHost with Learning(calls[:]):
+        catch Promotions::acquired(ExpertNumber{number: 7}, cases, level):
+            _: return false
+            error reason: return reason == wanted and calls[1] == 0
+
+def checked() -> i32 error[EvidenceError] can[Memory.Allocate, Abort.Panic]:
+    for check in 0..<3 |status: i32 = 0| -> status:
+        status <-
+            if check == 0:
+                try exchanges()
+            elif check == 1:
+                try acquisitions()
+            else:
+                try audits()
+        break if status != 0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    return 30 if not refused_as(EvidenceError.Shape, 1, 0.05) or not refused_as(EvidenceError.Setting, 9, 1.0)
+    catch checked():
+        status: status
+        error _: 31

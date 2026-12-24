@@ -6,12 +6,7 @@ verifier makes of an answer's risk (§41). Outcomes are flags, one byte a case.
 include "../learning/bounds.elisa.inc"
 include "./statistics.elisa.inc"
 include "./sign_test.elisa.inc"
-
-error EvidenceError:
-    # The arrays do not belong together.
-    Shape
-    # A level or a risk is not a probability.
-    Setting
+include "../public/evidence/evidence_types.elisa"
 
 # The challenger to promote, if any.
 struct Promoted:
@@ -20,18 +15,6 @@ struct Promoted:
     chance: f64
     # The level each challenger was tested at: its share of the family's.
     level: f64
-
-struct RiskAudit:
-    failures: u64
-    # The sum of the reported risks.
-    reported: f64
-    # A bound on the chance of at least as many failures if the reports hold.
-    chance: f64
-
-struct VerifierRates:
-    # Upper bounds on accepting a wrong answer, and on rejecting a right one.
-    miss: f64
-    false_reject: f64
 
 module EvidenceDecisions:
     private:
@@ -55,6 +38,10 @@ module EvidenceDecisions:
             reported / count.f64()
 
     public:
+        # Outcomes as flags.
+        def flags(outcomes: view[bool]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+            [1.u8() if outcome else 0.u8() for outcome in outcomes]
+
         # An upper bound on a rate of failures, wrong with at most this chance.
         def failure_rate(failures: u64, cases: u64, level: f64) -> f64:
             1.0 if failures >= cases else clopper_upper(failures.i64(), cases.i64(), level)

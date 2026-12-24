@@ -1,0 +1,22 @@
+"""
+What evidence about experts says (`promotions.elisa`, `risk_audits.elisa`), and why it may be refused.
+"""
+
+error EvidenceError:
+    # What was given does not belong together: other numbers of cases, or none.
+    Shape
+    # A level, a rate or a risk is not a probability, or a level is one that nothing can be tested at.
+    Setting
+
+# Reported risks compared with the failures that followed.
+struct RiskAudit:
+    failures: u64
+    # The sum of the reported risks.
+    reported: f64
+    # A bound on the chance of at least as many failures if the reports hold.
+    chance: f64
+
+struct VerifierRates:
+    # Upper bounds on accepting a wrong answer, and on rejecting a right one.
+    miss: f64
+    false_reject: f64
