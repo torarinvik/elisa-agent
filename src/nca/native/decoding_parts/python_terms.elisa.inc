@@ -88,11 +88,7 @@ module TermBinding:
     private:
         # 0 for none, 1 for half of each risk, 2 for the smaller of that and pairs.
         def detection_of(number: i64) -> TermDetection error[DecodingError]:
-            match number:
-                0: TermDetection.Unused
-                1: TermDetection.Markov
-                2: TermDetection.Pairs
-                _: raise DecodingError.Malformed
+            get TermDetection.from_value(number) else raise DecodingError.Malformed
 
         def opened(class_arities: view[i64], automaton: Automaton?, corrected: bool, detection: i64, selective: bool, slack: f64) -> KeptEvaluation error[DecodingError] can[Memory.Allocate, Abort.Panic]:
             try KeptReaders::evaluation(class_arities, slack, automaton, EvaluationRule{corrected: corrected, detection: try detection_of(detection), selective: selective})

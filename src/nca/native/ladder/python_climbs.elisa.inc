@@ -101,11 +101,7 @@ handler static CallerSelection(host: py::Object) for SelectionHost:
 module ClimbBinding:
     private:
         def order_of(number: i64) -> ClimbOrder error[ClimbError]:
-            match number:
-                0: ClimbOrder.ByCharge
-                1: ClimbOrder.ByCost
-                2: ClimbOrder.ByScore
-                _: raise ClimbError.Shape
+            get ClimbOrder.from_value(number.u64()) else raise ClimbError.Shape
 
         def answers(plan: ClimbPlan, targets: view[f64], policies: usize, host: py::Object) -> darray[RefinementAnswer] error[ClimbError] can[Memory.Allocate, Abort.Panic]:
             can ClimbHost with CallerClimb(host):

@@ -110,3 +110,9 @@ def test_joining_takes_no_more_memory() -> None:
 
 def test_many_cuts_are_given_one_after_another_without_keeping_them() -> None:
     assert growth("from nca.learning.relations import cuts\nfound = cuts(range(30), 29, 5)", "next(found)", 500, 40000) < .1
+
+
+@pytest.mark.parametrize("reading", (-1, 3, 2**63 - 1))
+def test_a_reading_of_lines_without_a_meaning_is_refused(reading: int) -> None:
+    with pytest.raises(ValueError):
+        relations._composed("line_probes", (("a", "b", "c"),), reading)

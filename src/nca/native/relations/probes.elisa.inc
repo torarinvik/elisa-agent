@@ -20,25 +20,25 @@ error ProbeError:
     # The caller could not go on.
     Stopped
 
-enum ProbeKind:
+const enum ProbeKind of i64:
     # The value at a slot.
-    Value
+    Value = 0
     # Whether two readings are the same.
-    Same
+    Same = 1
     # Which of two readings is the greater: 1 for the second, -1 for the first, 0 for neither.
-    Order
+    Order = 2
     # The second reading less the first.
-    Step
+    Step = 3
     # The set made of two sets.
-    Meld
+    Meld = 4
     # The turns of a ring of places that carry the first set of places onto the second.
-    Turn
+    Turn = 5
     # Whether two sets have a member in common.
-    Share
+    Share = 6
     # How many members a set has.
-    Count
+    Count = 7
     # The set of what several probes read.
-    Bag
+    Bag = 8
 
 # Which members of two sets a set made of them takes.
 struct Melding:
@@ -56,30 +56,6 @@ module Probes:
     private:
         const Head: usize = 2
 
-        def code(kind: ProbeKind) -> i64:
-            match kind:
-                ProbeKind.Value: 0
-                ProbeKind.Same: 1
-                ProbeKind.Order: 2
-                ProbeKind.Step: 3
-                ProbeKind.Meld: 4
-                ProbeKind.Turn: 5
-                ProbeKind.Share: 6
-                ProbeKind.Count: 7
-                ProbeKind.Bag: 8
-
-        def kind_of(code: i64) -> ProbeKind:
-            match code:
-                0: ProbeKind.Value
-                1: ProbeKind.Same
-                2: ProbeKind.Order
-                3: ProbeKind.Step
-                4: ProbeKind.Meld
-                5: ProbeKind.Turn
-                6: ProbeKind.Share
-                7: ProbeKind.Count
-                _: ProbeKind.Bag
-
         # Whether a probe of a kind has such a number and so many parts.
         def fits(kind: ProbeKind, detail: i64, parts: usize) -> bool:
             match kind:
@@ -92,7 +68,7 @@ module Probes:
 
         def pair(book: mutable ProbeBook&, kind: ProbeKind, detail: i64, first: i64, second: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             requires holds(book, first) and holds(book, second)
-            word: i64[4] = [code(kind), detail, first, second]
+            word: i64[4] = [kind.i64(), detail, first, second]
             WordTables::intern(&book.words, word[:])
 
         def add_slots(book: ProbeBook&, probe: i64, slots: mutable darray[i64]&) -> void can[Memory.Allocate, Abort.Panic]:
@@ -121,7 +97,8 @@ module Probes:
 
         def kind(book: ProbeBook&, probe: i64) -> ProbeKind can[Abort.Panic]:
             requires holds(book, probe)
-            kind_of(WordTables::entry(&book.words, probe)[0])
+            # A book takes words of these kinds alone.
+            WordTables::entry(&book.words, probe)[0].ProbeKind()
 
         def detail(book: ProbeBook&, probe: i64) -> i64 can[Abort.Panic]:
             requires holds(book, probe)
@@ -143,8 +120,8 @@ module Probes:
 
         # The probe that is written so.
         def added(book: mutable ProbeBook&, word: view[i64]) -> i64 error[ProbeError] can[Memory.Allocate, Abort.Panic]:
-            raise ProbeError.Malformed if word.len < Head or word[0] < 0 or word[0] > code(ProbeKind.Bag)
-            raise ProbeError.Malformed if not fits(kind_of(word[0]), word[1], word.len - Head)
+            raise ProbeError.Malformed if word.len < Head
+            raise ProbeError.Malformed if not fits((get ProbeKind.from_value(word[0]) else raise ProbeError.Malformed), word[1], word.len - Head)
             raise ProbeError.Malformed if any part in word[Head:] where not holds(book, part)
             WordTables::intern(&book.words, word)
 
@@ -154,7 +131,7 @@ module Probes:
             WordTables::entry(&book.words, probe)[Head:]
 
         def value(book: mutable ProbeBook&, slot: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
-            word: i64[2] = [code(ProbeKind.Value), slot]
+            word: i64[2] = [ProbeKind.Value.i64(), slot]
             WordTables::intern(&book.words, word[:])
 
         def same(book: mutable ProbeBook&, first: i64, second: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
@@ -177,13 +154,13 @@ module Probes:
 
         def count_of(book: mutable ProbeBook&, held: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
             requires holds(book, held)
-            word: i64[3] = [code(ProbeKind.Count), 0, held]
+            word: i64[3] = [ProbeKind.Count.i64(), 0, held]
             WordTables::intern(&book.words, word[:])
 
         def bag(book: mutable ProbeBook&, held: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
             requires all probe in held where holds(book, probe)
             word: darray[i64] =
-                for probe in held |word: darray[i64] = [code(ProbeKind.Bag), 0]| -> word:
+                for probe in held |word: darray[i64] = [ProbeKind.Bag.i64(), 0]| -> word:
                     word.push(probe)
             WordTables::intern(&book.words, word[:])
 

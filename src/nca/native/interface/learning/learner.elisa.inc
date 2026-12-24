@@ -92,13 +92,6 @@ module LearnerInterface:
             spelling <- spelling.push(0)
             spelling
 
-        def standing_of(standing: i32) -> CaseStanding?:
-            match standing:
-                -1: CaseStanding.Experience
-                0: CaseStanding.Failed
-                1: CaseStanding.Passed
-                _: null
-
     public:
         def open(answer_bytes: i64, case_bytes: i64, confidence: f64, screening: f64, handle: mutable view[uintptr]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle.len != 1
@@ -128,7 +121,7 @@ module LearnerInterface:
 
         def record(handle: uintptr, route: i64, input: view[u8], label: view[u8], standing: i32, number: mutable view[i64]) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return Shape if handle == 0 or number.len != 1
-            stood: CaseStanding = get standing_of(standing) else return Setting
+            stood: CaseStanding = get CaseStanding.from_value(standing) else return Setting
             catch LearnerCases::recorded(at(handle), route, input, label, stood):
                 added: noted(number, added)
                 error reason: status(reason)

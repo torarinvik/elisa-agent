@@ -187,16 +187,9 @@ module ProbeInterface:
             values: darray[i64] = ProbeComposing::slot_values(book_at(book), (places.numbers.len / places.width).i64())
             try ProbeComposing::analogies(book_at(book), places, values[:], pairs)
 
-        def line_reading(number: i64) -> LineReading error[ProbeError]:
-            match number:
-                0: LineReading.Sums
-                1: LineReading.Excesses
-                2: LineReading.Melds
-                _: raise ProbeError.Malformed
-
         def read_lines(book: uintptr, slots: view[i64], reading: i64) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             raise ProbeError.Malformed if negative(slots)
-            try ProbeComposing::lines(book_at(book), slots, (try line_reading(reading)))
+            try ProbeComposing::lines(book_at(book), slots, (get LineReading.from_value(reading) else raise ProbeError.Malformed))
 
         def agreed(book: uintptr, probes: view[i64], ends: view[i64]) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
             groups: NumberRows = try rows_of(probes, ends)

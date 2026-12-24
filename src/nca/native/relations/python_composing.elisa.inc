@@ -61,11 +61,8 @@ module PythonComposing:
                 _ = try PythonProbes::slot_number(caller, (try PythonValues::item(pair, 0)))
                 try add_place((try PythonValues::item(pair, 1)), &places)
 
-        def line_reading(number: i64) -> LineReading:
-            match number:
-                0: LineReading.Sums
-                1: LineReading.Excesses
-                _: LineReading.Melds
+        def lines_of(book: mutable ProbeBook&, slots: view[i64], reading: i64) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
+            try ProbeComposing::lines(book, slots, (get LineReading.from_value(reading) else raise ProbeError.Malformed))
 
         # What a caller has of an observation, for whose slots `names` is the list.
         def read_from(book: ProbeBook&, probes: view[i64], caller: py::Object) -> darray[i64] error[ProbeError] can[Memory.Allocate, Abort.Panic]:
@@ -189,7 +186,7 @@ module PythonComposing:
                 rows: NumberRows = try slot_rows(caller, given)
                 if rows.ends.count > 0 and (try levelled(caller, &rows)) != 3:
                     try PythonProbes::refuse(caller, ProbeError.Malformed)
-                catch ProbeComposing::lines(&book, rows.values[:], line_reading(reading)):
+                catch lines_of(&book, rows.values[:], reading):
                     probes: try PythonProbes::answer(caller, &book, probes[:], nothing)
                     error reason: try PythonProbes::refuse(caller, reason)
 

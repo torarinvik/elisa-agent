@@ -97,11 +97,7 @@ handler static CallerSteps(steps: py::Object) for ExpertSteps:
 module PythonChoosers:
     public:
         def signal_of(number: i64) -> DoubtSignal error[ChooserError]:
-            match number:
-                0: DoubtSignal.Given
-                1: DoubtSignal.Seldom
-                2: DoubtSignal.Stale
-                _: raise ChooserError.Setting
+            get DoubtSignal.from_value(number) else raise ChooserError.Setting
 
         def expert_of(expert: PythonExpert) -> ChooserExpert:
             step: ChooserStep = ChooserStep.Program(expert.named) if expert.path.len == 0 else ChooserStep.Library(ChooserLibrary{path: expert.path, digest: expert.named})

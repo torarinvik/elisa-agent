@@ -15,12 +15,12 @@ enum TermDecision:
     Among(place: i64)
 
 # What is gained from a format that shows when a single arity is wrong (THEORY §19).
-enum TermDetection:
-    Unused
+const enum TermDetection of i64:
+    Unused = 0
     # Half the risk of each arity.
-    Markov
+    Markov = 1
     # The smaller of that and what two failures cost together, which takes that no failure makes another likelier.
-    Pairs
+    Pairs = 2
 
 struct EvaluationRule:
     # Whether the likeliest arities that form a term are read, or each position alone.

@@ -72,8 +72,8 @@ module LadderInterface:
                 error reason: climbing(reason)
 
         def begin_asking(places: mutable view[u64], numbers: mutable view[f64], heights: view[i64], costs: view[f64], start: u64, target: f64, order: u32, asks: u32) -> i32 can[Abort.Panic]:
-            return 20 if order > 2 or asks > 7
-            habits: ClimbHabits = ClimbHabits{order: ClimbOrder.ByCharge if order == 0 else ClimbOrder.ByCost if order == 1 else ClimbOrder.ByScore, early: asks & 1 != 0, floor: asks & 2 != 0, stop: asks & 4 != 0}
+            return 20 if asks > 7
+            habits: ClimbHabits = ClimbHabits{order: get ClimbOrder.from_value(order.u64()) else return 20, early: asks & 1 != 0, floor: asks & 2 != 0, stop: asks & 4 != 0}
             catch Climbing::begin(Climb{places: places, numbers: numbers}, heights, costs, start.usize(), target, habits):
                 _: Success
                 error reason: climbing(reason)

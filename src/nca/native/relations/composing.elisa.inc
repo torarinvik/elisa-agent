@@ -10,13 +10,13 @@ struct SlotPlaces:
     numbers: view[i64]
 
 # What is read of a line of three slots.
-enum LineReading:
+const enum LineReading of i64:
     # Whether the step between its ends is the value between them, either way.
-    Sums
+    Sums = 0
     # What that step holds beyond the value, either way.
-    Excesses
+    Excesses = 1
     # Whether the last set is made of the first two, in each way that turns on both.
-    Melds
+    Melds = 2
 
 # What of a pair of slots is the same, or shared, where pairs stand alike.
 enum PairReading:
