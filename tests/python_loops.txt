@@ -105,7 +105,7 @@
 5 31 src/nca/registration.py
 13 38 src/nca/retention/__init__.py
 3 21 src/nca/retention/acquisition.py
-3 27 src/nca/retention/consolidation.py
+3 26 src/nca/retention/consolidation.py
 5 37 src/nca/retention/ensembles.py
 1 8 src/nca/retention/eviction.py
 13 77 src/nca/retention/graph.py

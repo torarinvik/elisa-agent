@@ -87,6 +87,26 @@ module RouteTables:
         def asking(table: PlanRouteTables&, experts: view[ExpertNumber]) -> darray[RouteNumber] can[Memory.Allocate, Abort.Panic]:
             [RouteNumber{number: place.i64()} for place, route in table.routes.enumerate() if any asked in route.experts where (any expert in experts where expert.number == asked.number)]
 
+        # The first of these routes whose plan doesn't ask an expert, or null.
+        def not_asking(table: PlanRouteTables&, expert: ExpertNumber, routes: view[RouteNumber]) -> RouteNumber? can[Memory.Allocate, Abort.Panic]:
+            for route in routes |asked: darray[RouteNumber] = asking_one(table, expert)|:
+                return route if not (any other in asked where other.number == route.number)
+            null
+
+        def is_unasked(table: PlanRouteTables&, expert: ExpertNumber) -> bool can[Memory.Allocate, Abort.Panic]:
+            asking_one(table, expert).count == 0
+
+        # The place of the first of these cases that a gate may still draw for a route whose plan may ask an expert, or null.
+        def undrawn(table: PlanRouteTables&, gate: SampledGate&, expert: ExpertNumber, cases: view[sview]) -> usize? can[Memory.Allocate, Abort.Panic]:
+            waiting: dict[sview, bool] =
+                for route in asking_one(table, expert) |waiting: dict[sview, bool] = {}| -> waiting:
+                    for case in SampledGates::unused(gate, table.routes[route.number].name[:].sview()) |waiting|:
+                        waiting.put(case, true)
+            for place, case in cases.enumerate() |found: usize? = null| -> found:
+                if get waiting[case] else false:
+                    found <- place
+                    break
+
         def no_signatures() -> RouteSignatures can[Memory.Allocate]:
             RouteSignatures{keys: KeyTables::empty(), answering: []}
 
@@ -138,6 +158,10 @@ module RouteTables:
 
     private:
         const Between: u8 = 0
+
+        def asking_one(table: PlanRouteTables&, expert: ExpertNumber) -> darray[RouteNumber] can[Memory.Allocate, Abort.Panic]:
+            experts: ExpertNumber[1] = [expert]
+            asking(table, experts[:])
 
         # No name of a type has a nought in it.
         def signature_of(inputs: view[sview], output: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:

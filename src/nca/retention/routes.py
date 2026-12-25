@@ -431,6 +431,10 @@ def _refuse(error: Any, named: str = "there is no such route", active: KnownExpe
             raise ValueError("proposed expert manifest changed during replay") from None
         case "Gate":
             raise ValueError("no number of cases is known to show so small a loss rate") from None
+        case "Unused":
+            raise ValueError("training routes must use the consolidated piece") from None
+        case "Undrawn":
+            raise ValueError("consolidation must not train on cases the gate has not drawn") from None
         case "Ambiguous":
             raise ValueError("ambiguous protected signature needs explicit bindings") from None
         case "Route":

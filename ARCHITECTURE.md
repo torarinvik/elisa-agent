@@ -638,6 +638,15 @@ case by case, and one on a program's own messages, all cases together, and
 was when its plan came in, and once more before a change is made; `packages/packaged_experts.elisa` checks the libraries of a folder
 by their digests. `tests/native/evidence/plan_routes.elisa` compares both handlers with a count by hand in random worlds.
 
+**A compact expert for a corrected piece.** `PieceConsolidation` in
+[`public/routes/route_consolidation.elisa`](src/nca/native/public/routes/route_consolidation.elisa) runs training cases through the
+routes that ask a piece and gives what the piece was asked and answered (§43.10); the program makes another expert from that, and
+`replaced` or `sampled` has it take the piece's place through `PlanRoutes`. A run notes what one expert is given and answers
+([`runtime/run_watches.elisa.inc`](src/nca/native/runtime/run_watches.elisa.inc)), also where the expert is a plan itself. A piece that
+a library asks in one of its slots is refused. With a gate, `recorded_beside` refuses cases that it may still draw. Python's
+`retention.consolidation` asks the same table which routes ask a piece, which cases are drawn and whether the piece is retired; it
+runs the plans itself, since these are made of Python objects. `tests/native/evidence/route_consolidation.elisa` is a program that does all of it.
+
 `RouteCatalog` and `Router` in Python are handles on the same table
 ([`retention/certifying/python_routes.elisa.inc`](src/nca/native/retention/certifying/python_routes.elisa.inc)). Python has the plans,
 experts and codecs, and tries a plan on a record when Elisa asks. A catalog is a snapshot: a change is made on a copy of the table,
@@ -3760,7 +3769,7 @@ and sublinear scaling have not yet been established.
 | Sampled admission remains sound under adaptive updates | Proved except the sampling step; empirically checked | `zeroLoss_miss`, `decisionLevel_total`, `allocate_fresh` and `sampledGate_sound` prove the sample size, the budget over unboundedly many decisions, that no case informs two decisions and the union over decisions and routes. That fresh i.i.d. cases give miss probability `(1-ℓ)^m` given the history is the stated sampling hypothesis, not proved in Lean; whether real retained pools are i.i.d. samples of a route's operating distribution is trusted. Tests name each theorem; the Python allocator is not differentially linked to `allocate`. |
 | Regional corrections preserve behavior outside their region | Open end-to-end | Existing regional tests and mathematical special cases do not verify the implementation and router error jointly for arbitrary contributed experts. |
 | Stable bounded plasticity | Proved for the default regulator; empirically linked | `smooth_unit`, `smooth_step`, `hysteresis_gap` and `reopen_after_settle` prove bounds, per-step movement and no flapping; `retention.plasticity` matches `Reliability/PlasticityReplay.lean` exactly over rationals on 64 generated trajectories. Other regulators are checked only for staying in [0, 1]. `retention.signals` derives inputs from runtime ledgers, audits and dependents; `meanSignal_unit`, `dependentStability_unit` and `dependentStability_mono` prove them in range. Signal quality depends on expert calibration, which audits check. |
-| Safe consolidation | Proved; empirically checked | `published_only_if_admitted` and `allocate_skips_drawn` prove that a consolidated piece is published only through the gate and that training on drawn cases keeps later gate cases fresh; `retention.consolidation.consolidate` enforces the freshness rule. Distiller quality is the caller's; the gate checks it. |
+| Safe consolidation | Proved; empirically checked | `published_only_if_admitted` and `allocate_skips_drawn` prove that a consolidated piece is published only through the gate and that training on drawn cases keeps later gate cases fresh; `PieceConsolidation::recorded_beside` and `retention.consolidation.consolidate` enforce the freshness rule. Distiller quality is the caller's; the gate checks it. |
 | Bounded retained evidence and safe eviction | Proved; empirically checked | `evict_keeps_protected` and `withdraw_fresh` prove that ordinary eviction keeps protected records and that withdrawal keeps later draws fresh; `MemoryStore.remove` refuses parents. Durability of deletions is a trusted assumption about the filesystem. Forced deletions are assumed independent of the estimated loss. |
 | Safe migration | Open; not implemented | Shared-representation migration, and its composition with updates, consolidation and eviction, is not established. |
 | Bounded connectors through a hub | Proved; empirically checked | `hubConnectors_card`, `hub_routes`, `direct_connectors_lower`, `hubConnectors_mono` and `hub_route_risk` prove 2N connectors, two-step routes, the N(N−1) pairwise lower bound, locality and additive route risk; `tests/planner/test_hub.py` checks planning through a hub. |
