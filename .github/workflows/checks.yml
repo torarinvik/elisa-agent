@@ -66,6 +66,7 @@ jobs:
       - name: Python bindings
         run: |
           export ELISA_STAGE1="$ELISAC_PREFIX/elisac-stage1"
+          make -C src/nca/native/building
           uv run --frozen python -m nca.native stats indexed_pages
           uv run --frozen pytest -rs tests/interface/test_library.py tests/evidence/test_native_decisions.py |
             tee "$RUNNER_TEMP/bindings.log"
