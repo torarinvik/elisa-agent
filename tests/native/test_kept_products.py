@@ -46,7 +46,8 @@ def rebuilt(workshop: Workshop, *words: str) -> set[str]:
 def held_build(workshop: Workshop, pipe: Path) -> Iterator[subprocess.Popen[str]]:
     """A build whose compiler has begun and waits for a line in the pipe."""
     os.mkfifo(pipe)
-    with workshop.start(HELD=str(pipe)) as build:
+    # What one compiler alone says is told at once.
+    with workshop.start("--jobs", "1", HELD=str(pipe)) as build:
         try:
             assert build.stdout is not None and build.stdout.readline() == "started\n"
             yield build
