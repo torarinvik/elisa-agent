@@ -97,11 +97,10 @@ module GazeMemories:
             memory.marks.doubted.push(false)
             memory.marks.strode.push(false)
             memory.marks.moving.push(false)
-            for _ in 0..<memory.axes |memory|:
-                memory.places.corners.push(0)
-                memory.places.origins.push(0)
-                memory.places.moves.push(0)
-                memory.places.strides.push(0)
+            memory.places.corners.extend([0 for _ in 0..<memory.axes])
+            memory.places.origins.extend([0 for _ in 0..<memory.axes])
+            memory.places.moves.extend([0 for _ in 0..<memory.axes])
+            memory.places.strides.extend([0 for _ in 0..<memory.axes])
             memory.sides.push(0)
             memory.passed.push(0)
 

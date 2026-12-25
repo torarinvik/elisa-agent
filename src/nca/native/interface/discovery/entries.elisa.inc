@@ -50,8 +50,9 @@ module HypothesisEntryInterface:
 
         # The places of the parts of an entry in the order in which they are given.
         def parts_of(entry: HypothesisEntry&) -> darray[usize] can[Memory.Allocate, Abort.Panic]:
-            for place in entry.pairs |parts: darray[usize] = [entry.name.usize()] if entry.name >= 0 else []| -> parts:
-                parts.push(place)
+            parts: mutable darray[usize] = [entry.name.usize()] if entry.name >= 0 else []
+            parts.extend(entry.pairs)
+            parts
 
         def described(entry: HypothesisEntry&, spans: mutable view[i64], parts: mutable view[i64]) -> i32 can[Memory.Allocate, Abort.Panic]:
             found: darray[usize] = parts_of(entry)

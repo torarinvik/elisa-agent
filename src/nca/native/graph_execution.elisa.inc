@@ -242,8 +242,9 @@ extend Native:
                 raise EpisodeError.InvalidContract if index + 1 == codes.len and height != 1
 
         def pack_graph(tape: GraphTape::Tape, given_count: i64, episode: GraphEpisode) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for code in tape.codes |program: mutable darray[i64] = [given_count, episode.budget, episode.capacity, episode.intermediate_capacity]| -> program:
-                program.push(code)
+            program: mutable darray[i64] = [given_count, episode.budget, episode.capacity, episode.intermediate_capacity]
+            program.extend(tape.codes)
+            program
 
         def pack_explicit_graph(tape: GraphTape::Tape, given_count: i64, episode: GraphEpisode, steps: i64) -> darray[i64] error[EpisodeError] can[Memory.Allocate, Abort.Panic]:
             raise EpisodeError.PriceLimit if tape.cost < 0

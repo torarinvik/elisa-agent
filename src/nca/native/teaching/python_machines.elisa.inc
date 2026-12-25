@@ -38,8 +38,7 @@ module PythonMachines:
             sequence: py::Object = get PySequence_Tuple(given) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(sequence)
-            for at in 0..<PyTuple_Size(sequence) |rows|:
-                rows.symbols.push(try symbol_number((try PythonValues::item(sequence, at)), symbols, adding))
+            rows.symbols.extend([try symbol_number((try PythonValues::item(sequence, at)), symbols, adding) for at in 0..<PyTuple_Size(sequence)])
             rows.ends.push(rows.symbols.count.i64())
 
         # What an expert answers in a state: its own answer, or what a helper gives for the sequence so far.

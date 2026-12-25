@@ -22,8 +22,7 @@ module LearnerRows:
 
         def fill_reals(table: mutable darray[f64]&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
             table.resize(0)
-            for bits in try LearnerBytes::numbers_at(image, place) |table|:
-                table.push(learner_number(bits.u64()))
+            table.extend([learner_number(bits.u64()) for bits in try LearnerBytes::numbers_at(image, place)])
 
         def fill_truths(table: mutable darray[bool]&, image: view[u8], place: mutable usize&) -> void error[SavedLearnerError] can[Memory.Allocate, Abort.Panic]:
             table.resize(0)

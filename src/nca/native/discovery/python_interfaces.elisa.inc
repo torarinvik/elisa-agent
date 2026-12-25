@@ -181,8 +181,7 @@ module PythonInterfaces:
                 answers.push(try PythonValues::value_number(answer, numbers, PyDict_Size(numbers).i64()))
 
         def numbered(values: py::Object, numbers: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyTuple_Size(values) |found: darray[i64] = []| -> found:
-                found.push(try PythonValues::value_number((try PythonValues::item(values, at)), numbers, PyDict_Size(numbers).i64()))
+            [try PythonValues::value_number((try PythonValues::item(values, at)), numbers, PyDict_Size(numbers).i64()) for at in 0..<PyTuple_Size(values)]
 
         def new_numbers() -> py::Object error[NumberingError]:
             get PyDict_New() else raise NumberingError.Raised
@@ -309,8 +308,7 @@ module PythonInterfaces:
 
         # Whether each source takes what a contract does.
         def fitting(proposals: py::Object, contract: py::Object) -> darray[u8] error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyTuple_Size(proposals) |flags: darray[u8] = []| -> flags:
-                flags.push(1 if (try PythonProposals::preserves((try PythonValues::item(proposals, at)), contract)) else 0)
+            [1 if (try PythonProposals::preserves((try PythonValues::item(proposals, at)), contract)) else 0 for at in 0..<PyTuple_Size(proposals)]
 
         # What each teacher gives, by the number of its type, or -1 where it does not take what the contract does.
         def given_types(proposals: py::Object, contract: py::Object, types: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
@@ -319,8 +317,7 @@ module PythonInterfaces:
                 numbers.push((try PythonProposals::given_type(proposal, types)) if (try PythonProposals::preserves(proposal, contract)) else -1)
 
         def taken_types(consumers: py::Object, contract: py::Object, types: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyTuple_Size(consumers) |numbers: darray[i64] = []| -> numbers:
-                numbers.push(try PythonProposals::taken_type((try PythonValues::item(consumers, at)), contract, types))
+            [try PythonProposals::taken_type((try PythonValues::item(consumers, at)), contract, types) for at in 0..<PyTuple_Size(consumers)]
 
         # A proposal, which is let go, joined with a companion.
         def joined_with(caller: py::Object, together: py::Object, companion: i64) -> py::Object error[NumberingError]:

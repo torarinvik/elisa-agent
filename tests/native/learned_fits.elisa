@@ -52,8 +52,9 @@ module Written:
                 LearnedWork.Nearest(dimension, centers): joined(4.0, centers[:], dimension.f64())
 
         def joined(kind: f64, middle: view[f64], last: f64) -> darray[f64] can[Memory.Allocate]:
-            for number in middle |numbers: darray[f64] = [kind, middle.len.f64(), last]| -> numbers:
-                numbers.push(number)
+            numbers: mutable darray[f64] = [kind, middle.len.f64(), last]
+            numbers.extend(middle)
+            numbers
 
         def works(made: view[LearnedWork]) -> darray[f64] can[Memory.Allocate]:
             for each in made |numbers: darray[f64] = []| -> numbers:
@@ -129,8 +130,7 @@ module Lessons:
         def sets(lesson: Lesson&) -> darray[f64] can[Memory.Allocate, Abort.Panic]:
             for places in LearnedFitting::sets(setting(lesson, 0), setting(lesson, 1), setting(lesson, 2)) |numbers: darray[f64] = []| -> numbers:
                 numbers.push(places.count.f64())
-                for place in places |numbers|:
-                    numbers.push(place.f64())
+                numbers.extend([place.f64() for place in places])
 
         def on_vectors(kind: i64, lesson: Lesson&) -> darray[f64] error[LearningError] can[LearnedHost, Memory.Allocate, Abort.Panic]:
             match kind:

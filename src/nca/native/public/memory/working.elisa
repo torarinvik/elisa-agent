@@ -412,8 +412,7 @@ module WorkingMemories:
             for channel, shape in memory.state.shapes.enumerate() |begun|:
                 _ = WorkingStates::add_channel(&begun.state, WorkingStates::name_of(&memory.state, channel.i64()), shape)
             begun.state.rule <- memory.state.rule
-            for guard in memory.state.guards |begun|:
-                begun.state.guards.push(CacheGuards::over(guard.shadows[0].rule, guard.shadows[1].rule, guard.window))
+            begun.state.guards.extend([CacheGuards::over(guard.shadows[0].rule, guard.shadows[1].rule, guard.window) for guard in memory.state.guards])
             begun.state.listening <- memory.state.listening
             begun.ahead <- memory.ahead
             move begun

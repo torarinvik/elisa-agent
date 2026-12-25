@@ -132,8 +132,7 @@ module GroupedCalibrations:
 
         # A rung for each group that has a case, fitted to the cases of the group.
         def fitted(cases: GroupedCases&) -> GroupedRungs error[RungError, EvidenceError] can[Memory.Allocate, Abort.Panic]:
-            for own in (try separated(cases)) |rungs: mutable darray[RungState] = []| -> GroupedRungs{rungs: rungs}:
-                rungs.push(Rungs::empty() if own.labels.count == 0 else try Calibrations::fitted(labelled(&own)))
+            GroupedRungs{rungs: [Rungs::empty() if own.labels.count == 0 else try Calibrations::fitted(labelled(&own)) for own in (try separated(cases))]}
 
         # Fits each group to the first half of its cases and audits it on the others. A group whose audit refutes its reports at
         # `level`, or that has fewer than two cases, has no rung, so that nothing is claimed for its inputs. Reports that do hold

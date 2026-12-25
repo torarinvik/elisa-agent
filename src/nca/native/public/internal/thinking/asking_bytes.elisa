@@ -47,8 +47,7 @@ module AskingBytes:
             sources: darray[i64] = book.sources.clone()
             for at, source in sources.enumerate() |book| -> true:
                 return false if source < 0
-                for _ in book.columns.count.i64()..<(source + 1) |book|:
-                    book.columns.push(-1)
+                book.columns.extend([-1 for _ in book.columns.count.i64()..<(source + 1)])
                 return false if book.columns[source] >= 0
                 book.columns[source] <- at.i64()
 

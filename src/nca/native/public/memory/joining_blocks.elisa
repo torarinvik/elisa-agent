@@ -82,8 +82,7 @@ module JoinedExperts:
         # So many of the blocks offered that lose least where each is read alone, without a new block.
         def best_alone(offered: view[darray[u8]], most: usize) -> darray[darray[u8]] error[JoiningError] can[BlockTeaching, Memory.Allocate, Abort.Panic]:
             tried: mutable darray[TriedBlock] =
-                for place in 0..<offered.len |tried: mutable darray[TriedBlock] = []| -> tried:
-                    tried.push(TriedBlock{place: place, loss: (try taught(place.i64() + 1, offered[place:place + 1], false)).loss})
+                [TriedBlock{place: place, loss: (try taught(place.i64() + 1, offered[place:place + 1], false)).loss} for place in 0..<offered.len]
             sort[TriedBlock](tried, less_lost)
             [offered[one.place].clone() for one in tried[0:(most if most < tried.count else tried.count)]]
 

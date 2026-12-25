@@ -150,8 +150,7 @@ module StructureLearning:
             for choice in found |counts|:
                 counts.places.put(choice.cell, counts.cells.count.i64())
                 counts.firsts.push(choice.cell)
-                for _ in 0..<choice.width |counts|:
-                    counts.cells.push(0)
+                counts.cells.extend([0 for _ in 0..<choice.width])
 
         def advance_all(model: StructureModel&, rows: view[i64], cells: mutable view[i64], logs: mutable view[f64]) -> void can[Interventions, CountPlaces, Memory.Allocate, Abort.Panic]:
             width: i64 = model.domains.count.i64()
@@ -210,8 +209,7 @@ module StructureLearning:
 
         def for_settings(model: StructureModel&, cells: view[i64], priors: view[f64], settings: view[i64], max_outcomes: i64) -> darray[f64] error[CausalError] can[CountPlaces, Memory.Allocate, Abort.Panic]:
             width: i64 = model.domains.count.i64()
-            for index in 0..<(settings.len.i64() / width) |result: mutable darray[f64] = []| -> result:
-                result.push(try for_setting(model, cells, priors, settings[index * width:(index + 1) * width], max_outcomes))
+            [try for_setting(model, cells, priors, settings[index * width:(index + 1) * width], max_outcomes) for index in 0..<(settings.len.i64() / width)]
 
         def graph_score(model: StructureModel&, cells: view[i64], graph: i64, row: view[i64]) -> f64 can[CountPlaces, Abort.Panic]:
             width: i64 = model.domains.count.i64()

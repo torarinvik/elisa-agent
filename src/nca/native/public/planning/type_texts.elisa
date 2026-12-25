@@ -162,8 +162,9 @@ module TypeTexts:
                 while left > 0 or digits.count == 0 |digits: darray[u8] = [], left: usize = scope| -> digits:
                     digits.push((48 + left % 10).u8())
                     left <- left / 10
-            for place in 0..<digits.count |suffix: darray[u8] = [58]| -> suffix:
-                suffix.push(digits[digits.count - 1 - place])
+            suffix: mutable darray[u8] = [58]
+            suffix.extend([digits[digits.count - 1 - place] for place in 0..<digits.count])
+            suffix
 
         # The type that is the whole of a text.
         def whole(table: mutable TypeTable&, text: view[u8], names: view[i64]) -> i64 error[TypeTextError] can[Memory.Allocate, Abort.Panic]:

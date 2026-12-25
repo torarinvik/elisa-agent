@@ -6,8 +6,7 @@ module LabelledData:
     private:
         # Numbers the items of a tuple in the order in which they first come.
         def numbered(values: py::Object, known: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            for place in 0..<PyTuple_Size(values) |numbers: darray[i64] = []| -> numbers:
-                numbers.push(try PythonValues::value_number((try PythonValues::item(values, place)), known, PyDict_Size(known).i64()))
+            [try PythonValues::value_number((try PythonValues::item(values, place)), known, PyDict_Size(known).i64()) for place in 0..<PyTuple_Size(values)]
 
         # Gives each key its label in place of its number.
         def write(table: py::Object, keys: py::Object, numbers: view[i64], labels: py::Object, places: view[i64]) -> void error[NumberingError] can[Abort.Panic]:

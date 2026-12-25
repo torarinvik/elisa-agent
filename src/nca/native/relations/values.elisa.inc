@@ -140,8 +140,8 @@ module SlotValues:
                 one_set: view[i64] = rest(table, first)
                 other: view[i64] = rest(table, second)
                 chosen: mutable darray[i64] = [member for member in one_set if (how.both if has(other, member) else how.first_alone)]
-                for member in other |chosen| -> chosen:
-                    chosen.push(member) if how.second_alone and not has(one_set, member)
+                chosen.extend([member for member in other if how.second_alone and not has(one_set, member)])
+                chosen
             members(table, taken[:])
 
         def turn(table: mutable ValueTable&, ring: i64, first: i64, second: i64) -> i64 error[ProbeError] can[Memory.Allocate, Abort.Panic]:

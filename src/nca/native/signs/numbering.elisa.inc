@@ -26,8 +26,8 @@ module SignReading:
             parts: py::Object = get PySequence_Tuple(way) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(parts)
-            for place in 0..<PyTuple_Size(parts) |boards|:
-                boards.ways.values.push(try PythonValues::number_of(numbers.parts, (try PythonValues::item(parts, place)), numbers.number_part))
+            boards.ways.values.extend([try PythonValues::number_of(numbers.parts, (try PythonValues::item(parts, place)), numbers.number_part)
+                                       for place in 0..<PyTuple_Size(parts)])
             boards.ways.ends.push(boards.ways.values.count.i64())
 
         # Adds a way with the number of its value, and gives the value if it is new, or -1; one that gives none is noted.

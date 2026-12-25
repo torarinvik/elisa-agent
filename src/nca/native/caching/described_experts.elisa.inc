@@ -42,5 +42,5 @@ module ExpertDescriptions:
     private:
         # Puts these behind the others, the first of them last.
         def with_last_first(pending: mutable darray[i64], more: view[i64]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for back in 0..<more.len |pending| -> pending:
-                pending.push(more[more.len - 1 - back])
+            pending.extend([more[more.len - 1 - back] for back in 0..<more.len])
+            pending

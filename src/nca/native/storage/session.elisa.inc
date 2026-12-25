@@ -149,8 +149,7 @@ extend IndexedPages:
             return [] if kept.kind != ChannelKind.Pages
             directory: PageDirectory = lent(session)
             for address in addresses |stream, rows: darray[ChannelRow] = []| -> rows:
-                for row in (try channel_rows(stream, &directory, kept.number, ChannelQuery{name: name, first: address, last: address, keyed: false, key: name[0:0], payload: true}, session.budget, room)) |rows|:
-                    rows.push(row)
+                rows.extend((try channel_rows(stream, &directory, kept.number, ChannelQuery{name: name, first: address, last: address, keyed: false, key: name[0:0], payload: true}, session.budget, room)))
 
         # The same two for a caller that may change the session: it lends the room for the pages.
         def range_into(stream: mutable void&, session: StoreSession&, name: view[u8], first: u64, last: u64, room: usize, pages: mutable PageRoom&) -> void error[RootError] can[Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

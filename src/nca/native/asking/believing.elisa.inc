@@ -57,8 +57,7 @@ module TrustBooks:
             said.answers > 0 and said.words.len == said.sources.len * said.answers and not (any source in said.sources where source < 0)
 
         def column(book: mutable TrustBook&, source: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
-            for _ in book.columns.count.i64()..<(source + 1) |book|:
-                book.columns.push(-1)
+            book.columns.extend([-1 for _ in book.columns.count.i64()..<(source + 1)])
             if book.columns[source] < 0:
                 book.columns[source] <- book.sources.count.i64()
                 book.sources.push(source)

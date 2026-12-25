@@ -29,13 +29,15 @@ module MemoryCalls:
             rule
 
         def use_columns(use: PageUse) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for place in 0..<use.recalled |columns: darray[i64] = [use.written, use.reads]| -> columns:
-                columns.push(use.last[place])
+            columns: mutable darray[i64] = [use.written, use.reads]
+            columns.extend([use.last[place] for place in 0..<use.recalled])
+            columns
 
         # The step the memory was at and the one it is at, and then the numbers of the entries it let go on the way.
         def step_columns(state: WorkingState&, before: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for number in state.released |columns: darray[i64] = [before, state.step]| -> columns:
-                columns.push(number)
+            columns: mutable darray[i64] = [before, state.step]
+            columns.extend(state.released)
+            columns
 
         def receipt_columns(read: CachedPageReadResult) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             [read.clock, read.rows, read.bytes, read.hits, read.fetches]

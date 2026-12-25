@@ -207,8 +207,7 @@ module Composing:
             inputs: NumberRows =
                 for place, rule in rules.enumerate() |makers, inputs: NumberRows = Rows::empty()| -> inputs:
                     arity: i64 = try told(LibraryCaller.arity(rule))
-                    for input in 0..<arity |inputs|:
-                        inputs.values.push(try told(LibraryCaller.type_at(rule, input)))
+                    inputs.values.extend([try told(LibraryCaller.type_at(rule, input)) for input in 0..<arity])
                     inputs.ends.push(inputs.values.count.i64())
                     if arity > 0:
                         Chains::add(&makers, try told(LibraryCaller.type_at(rule, -1)), place.i64())

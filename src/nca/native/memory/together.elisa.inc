@@ -96,5 +96,4 @@ module Together:
         def known(table: TogetherTable&) -> darray[ReadPage] can[Memory.Allocate, Abort.Panic]:
             for row in PageLedgers::in_order(&table.ledger) |items: darray[ReadPage] = []| -> items:
                 items.push(ReadPage{channel: table.ledger.rows[row].channel, address: table.ledger.rows[row].address})
-                for partner in table.partners[row] |items|:
-                    items.push(ReadPage{channel: partner.channel, address: partner.address})
+                items.extend([ReadPage{channel: partner.channel, address: partner.address} for partner in table.partners[row]])

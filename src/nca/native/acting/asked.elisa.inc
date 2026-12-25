@@ -80,8 +80,7 @@ module AskedWorlds:
         def row(rows: mutable AskedRows&, state: i64, action: i64) -> i64 error[ActingError] can[ActingCaller, Memory.Allocate, Abort.Panic]:
             raise ActingError.Malformed if state < 0 or state > States or action < 0 or action >= rows.moves
             cell: i64 = state * rows.moves + action
-            while rows.places.count.i64() <= state * rows.moves + rows.moves - 1 |rows|:
-                rows.places.push(-1)
+            rows.places.extend([-1 for _ in rows.places.count.i64()..<(state * rows.moves + rows.moves)])
             if rows.places[cell] < 0:
                 count: i64 = try asked(rows, state, action)
                 try keep(rows, cell, count)
@@ -108,8 +107,7 @@ module AskedWorlds:
                     for edge in start(rows, number)..<rows.ends[number] |marks, next|:
                         target: i64 = rows.targets[edge]
                         continue if not (rows.chances[edge] > 0.0)
-                        while marks.count.i64() <= target |marks|:
-                            marks.push(-1)
+                        marks.extend([-1 for _ in marks.count.i64()..<(target + 1)])
                         continue if marks[target] == depth
                         marks[target] <- depth
                         next.push(target)

@@ -160,8 +160,9 @@ module Probes:
         def bag(book: mutable ProbeBook&, held: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
             requires all probe in held where holds(book, probe)
             word: darray[i64] =
-                for probe in held |word: darray[i64] = [ProbeKind.Bag.i64(), 0]| -> word:
-                    word.push(probe)
+                word: mutable darray[i64] = [ProbeKind.Bag.i64(), 0]
+                word.extend(held)
+                word
             WordTables::intern(&book.words, word[:])
 
         # The slots that a probe is built from, one it names twice twice.

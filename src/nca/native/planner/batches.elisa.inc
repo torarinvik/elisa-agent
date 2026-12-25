@@ -105,8 +105,7 @@ module RouteBatches:
             before: i64 = answers.ends[first - 1] if first > 0 else 0
             answers.plans.resize(before.usize())
             answers.ends.resize(first)
-            for _ in 0..<cells |answers|:
-                answers.ends.push(before)
+            answers.ends.extend([before for _ in 0..<cells])
 
         # Whether every place is one of the list and no required one.
         def may_be_missing(planner: RoutePlanner&, goal: Goal, optional: view[i64]) -> bool can[Abort.Panic]:

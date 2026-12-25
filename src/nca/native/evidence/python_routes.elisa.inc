@@ -124,8 +124,7 @@ module PythonRoutes:
                 PartForm.Given: waiting
                 PartForm.Unknown: waiting
                 PartForm.Map:
-                    waiting <- waiting.push(OpenRoute{route: try kept_part(route, "body", kept), ready: false})
-                    waiting <- waiting.push(OpenRoute{route: try kept_part(route, "source", kept), ready: false})
+                    waiting <- waiting.extend([OpenRoute{route: try kept_part(route, "body", kept), ready: false}, OpenRoute{route: try kept_part(route, "source", kept), ready: false}])
                     waiting
                 PartForm.Expert:
                     reading.experts.put(address(route), try number_of((try kept_part(route, "module", kept)), caller, columns, kept))
@@ -152,8 +151,7 @@ module PythonRoutes:
 
         # The parts that some routes became.
         def places_of(reading: RouteReading&, routes: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-            for at in 0..<PyTuple_Size(routes) |places: mutable darray[i64] = []| -> places:
-                places.push(place_of(reading, try PythonValues::item(routes, at)))
+            [place_of(reading, try PythonValues::item(routes, at)) for at in 0..<PyTuple_Size(routes)]
 
         # A route as a part of the plan, after all that it takes from.
         def node_of(reading: RouteReading&, route: py::Object, caller: py::Object, kept: py::Object) -> PlanPart error[NumberingError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:

@@ -141,8 +141,7 @@ module PythonChoosers:
             get PySequence_Tuple(answer) else raise NumberingError.Raised
 
         def add_shares(answer: py::Object, scores: mutable darray[f64]&) -> void error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyTuple_Size(answer) |scores|:
-                scores.push(try PythonWholes::share(answer, at))
+            scores.extend([try PythonWholes::share(answer, at) for at in 0..<PyTuple_Size(answer)])
 
     public:
         # Adds what each of a tuple of choosers holds against a pair to a list, the earlier chooser's first.

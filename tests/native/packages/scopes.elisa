@@ -56,8 +56,7 @@ def shown(store: PackageStore&, scopes: InstallScopes&) -> i32 can[Abort.Panic, 
 
 def found(store: PackageStore&, references: view[sview]) -> InstallScopes? error[PackageScopeError] can[Abort.Panic, Memory.Allocate]:
     roots: darray[usize] =
-        for reference in references |roots: mutable darray[usize] = []| -> roots:
-            roots.push(get PackageStores::find(store, reference) else return null)
+        [get PackageStores::find(store, reference) else return null for reference in references]
     scopes: InstallScopes = try PackageScopes::of(store, roots[:])
     null if any root in roots where PackageScopes::scope(&scopes, root) is null else scopes
 

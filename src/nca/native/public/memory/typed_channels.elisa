@@ -59,8 +59,8 @@ module ValueChannels:
 
         # What it was written in its last `steps` steps, this one included, the oldest first.
         def recent[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], steps: i64) -> darray[RememberedMoment[Value]] error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
-            for entry in try WorkingMemories::recent(memory, channel.number, steps) |moments: darray[RememberedMoment[Value]] = []| -> moments:
-                moments.push(RememberedMoment[Value]{step: entry.step, value: get Value.recalled(entry.bytes[:]) else raise MemoryError.OtherType})
+            [RememberedMoment[Value]{step: entry.step, value: get Value.recalled(entry.bytes[:]) else raise MemoryError.OtherType}
+             for entry in try WorkingMemories::recent(memory, channel.number, steps)]
 
         # The value that was written last under a key, of those that the channel still holds.
         def newest[Value: RememberedValue](memory: mutable WorkingMemory&, channel: ValueChannel[Value], key: view[u8]) -> RememberedMoment[Value]? error[MemoryError] can[StoreAccess, Blocking.IO, Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:

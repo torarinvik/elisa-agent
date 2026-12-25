@@ -82,14 +82,12 @@ module RoutedChoosers:
                 raise ChooserError.Exploring if group < chooser.exploring.groups.count.i64() and chooser.exploring.groups[group] >= 0
             number: i64 = chooser.learned.allowances.count.i64()
             for group in groups |chooser|:
-                while chooser.exploring.groups.count.i64() <= group |chooser|:
-                    chooser.exploring.groups.push(-1)
+                chooser.exploring.groups.extend([-1 for _ in chooser.exploring.groups.count.i64()..<(group + 1)])
                 chooser.exploring.groups[group] <- number
             chooser.exploring.parameters.extend([terms.rate, terms.cap, terms.floor, terms.pace, terms.opportunities])
             chooser.learned.allowances.push(terms.start if terms.start < terms.cap else terms.cap)
             chooser.learned.given_up.push(0.0)
-            for _ in chooser.exploring.kinds |chooser|:
-                chooser.learned.trust.push(terms.trust if terms.trust > terms.floor else terms.floor)
+            chooser.learned.trust.extend([terms.trust if terms.trust > terms.floor else terms.floor for _ in chooser.exploring.kinds])
             chooser.configuration.clear()
             number
 

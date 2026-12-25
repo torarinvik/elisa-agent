@@ -43,8 +43,7 @@ module WonderingHost:
             raise NumberingError.Raised if PyErr_Occurred() != null
 
         def rules(host: py::Object, proposals: py::Object) -> darray[ProposedRule] error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyList_Size(proposals).i64() |rules: darray[ProposedRule] = []| -> rules:
-                rules.push(try PythonHypotheses::rule_of((try keeping(host)), (try PythonCalls::listed(proposals, at))))
+            [try PythonHypotheses::rule_of((try keeping(host)), (try PythonCalls::listed(proposals, at))) for at in 0..<PyList_Size(proposals).i64()]
 
         # Lists what an iterable of names and rules gives.
         def list_proposals(host: py::Object, made: py::Object, proposals: py::Object) -> void error[NumberingError]:

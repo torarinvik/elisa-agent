@@ -23,8 +23,7 @@ module PartitionCursors:
         # Makes room for some numbers. What was kept for a longer reading stays as room, so that readings of changing
         # length hold no more than the longest.
         def fitted[T](kept: mutable darray[T]&, count: usize, empty: T) -> void can[Memory.Allocate, Abort.Panic]:
-            while kept.count < count |kept|:
-                kept.push(empty)
+            kept.extend([empty for _ in kept.count..<count])
             kept[0:count] <- [empty for _ in 0..<count]
 
         # Lets go what was summed, and begins the tables for a reading of LENGTH positions.

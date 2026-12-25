@@ -80,8 +80,7 @@ module CausalGraphs:
                     graphs[0] += 1
                     for variable, size in degrees.enumerate() |graphs|:
                         graphs.push(size)
-                        for index in 0..<size |graphs|:
-                            graphs.push(parent_id(ranks[variable * capacity + index], variable))
+                        graphs.extend([parent_id(ranks[variable * capacity + index], variable) for index in 0..<size])
                     child -= 1
                 elif following(child, count, capacity, degrees[:], ranks[:]) can Abort.Panic:
                     if not (cycles(child, capacity, degrees[:], ranks[:], visited[:], pending[:]) can Abort.Panic):
@@ -121,8 +120,7 @@ module CausalGraphs:
                                             raise CausalError.ResourceLimit if size > max_cells - cells
                                             cells + size
                                         children.push(child)
-                                        for parent in family_parents |parents|:
-                                            parents.push(parent)
+                                        parents.extend(family_parents)
                                         ends.push(parents.count.i64())
                                         id
                                 members.push(family)

@@ -85,8 +85,9 @@ def ran(kernel: Kernel&, plan: Kernels::PlanNumber, name: sview, items: mutable 
 def begun(lengths: view[i64]) -> Items can[Memory.Allocate]:
     kept: darray[Item] =
         places: darray[i64] = [place.i64() + 1 for place in 0..<lengths.len]
-        for length in lengths |kept: darray[Item] = [Item.List(places)]| -> kept:
-            kept.push(Item.Text(length))
+        kept: mutable darray[Item] = [Item.List(places)]
+        kept.extend([Item.Text(length) for length in lengths])
+        kept
     Items{kept: kept, length: ExpertNumber{number: 0}, doubled: ExpertNumber{number: 1}, asked: 0}
 
 def reason_code(reason: KernelError) -> i64:

@@ -72,6 +72,6 @@ module MonomialBases:
         # The products of each of some vectors.
         def lifted(values: view[f64], width: usize, basis: Monomials&) -> darray[f64] error[VectorError] can[Memory.Allocate, Abort.Panic]:
             for row in 0..<(values.len / width if width > 0 else 0) |products: darray[f64] = []| -> products:
-                for term in 0..<count(basis) |products|:
-                    products.push(multiplied(values[row * width:(row + 1) * width], basis.indices[basis.offsets[term]:basis.offsets[term + 1]]))
+                products.extend([multiplied(values[row * width:(row + 1) * width], basis.indices[basis.offsets[term]:basis.offsets[term + 1]])
+                                 for term in 0..<count(basis)])
                 raise VectorError.Infinite if not Vectors::finite(products[products.count - count(basis):])

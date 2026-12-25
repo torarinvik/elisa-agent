@@ -38,8 +38,7 @@ module InquiryGrowth:
                 state.gate.misses.push(0)
                 state.gate.classes.push(0)
                 state.gate.verdicts.extend([0, 0])
-                for _ in 0..<set_size(state) |state|:
-                    state.gate.witnesses.push(-1)
+                state.gate.witnesses.extend([-1 for _ in 0..<set_size(state)])
 
         def set_size(state: InquiryState&) -> usize:
             min(state.settings.probes, state.settings.largest)

@@ -124,8 +124,7 @@ def begun(seed: i64, most: i64, wrong: bool) -> Items can[Memory.Allocate, Abort
             items.kept.push(Item.Number(state / 65536 % most))
 
 def given() -> darray[ValueNumber] can[Memory.Allocate]:
-    for at in 0..<2 * Count |values: darray[ValueNumber] = []| -> values:
-        values.push(ValueNumber{number: 6 * (at / 2) + at % 2})
+    [ValueNumber{number: 6 * (at / 2) + at % 2} for at in 0..<2 * Count]
 
 def ran_together(kernel: Kernel&, plan: Kernels::PlanNumber, items: mutable Items&, types: view[sview], allowed: Allowance) -> darray[Kernels::HostedAttempt] can[Memory.Allocate, Abort.Panic, Global{Read,Write}]:
     values: darray[ValueNumber] = given()

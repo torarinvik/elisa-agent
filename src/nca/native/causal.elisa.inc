@@ -128,5 +128,4 @@ module Causal:
                 distribution: darray[f64] =
                     start: i64 = query * stride
                     try conditional(domains, parent_ends, parents, noise_ends, logs[:], enumeration.ends[:], responses, enumeration.cases, requests[start:start + stride]) can[Memory.Allocate, Abort.Panic]
-                for weight in distribution |results|:
-                    results.push(weight)
+                results.extend(distribution)

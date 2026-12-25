@@ -71,8 +71,7 @@ module PythonHypotheses:
 
         def kinds_of(caller: py::Object) -> darray[py::Object] error[NumberingError] can[Memory.Allocate]:
             kinds: py::Object = try held(caller, KeepingHeld.Kinds)
-            for at in 0..<KindCount.isize() |found: darray[py::Object] = []| -> found:
-                found.push(try PythonValues::item(kinds, at))
+            [try PythonValues::item(kinds, at) for at in 0..<KindCount.isize()]
 
         # The number of a value, or -1 for one that has none.
         def number(caller: py::Object, place: KeepingHeld, value: py::Object) -> i64 error[NumberingError]:
@@ -166,11 +165,9 @@ module PythonHypotheses:
         # Takes a rule into the book under the next number, which its name then has.
         def take_rule(book: mutable HypothesisBook&, caller: py::Object, name: py::Object, pairs: view[PythonPair]) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             tests: darray[i64] =
-                for pair in pairs |numbers: darray[i64] = []| -> numbers:
-                    numbers.push(try numbered(caller, KeepingHeld.Tests, pair.first))
+                [try numbered(caller, KeepingHeld.Tests, pair.first) for pair in pairs]
             outcomes: darray[i64] =
-                for pair in pairs |numbers: darray[i64] = []| -> numbers:
-                    numbers.push(try numbered(caller, KeepingHeld.Outcomes, pair.second))
+                [try numbered(caller, KeepingHeld.Outcomes, pair.second) for pair in pairs]
             _ = |book|
                 catch Hypotheses::propose(book, tests[:], outcomes[:]):
                     rule: rule
@@ -185,8 +182,7 @@ module PythonHypotheses:
                     error _: raise NumberingError.Malformed
 
         def known(caller: py::Object, place: KeepingHeld, pairs: view[PythonPair]) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
-            for pair in pairs |numbers: darray[i64] = []| -> numbers:
-                numbers.push(try number(caller, place, (pair.first if place == KeepingHeld.Tests else pair.second)))
+            [try number(caller, place, (pair.first if place == KeepingHeld.Tests else pair.second)) for pair in pairs]
 
         # Whether a rule kept is this one.
         def is_same(book: HypothesisBook&, caller: py::Object, rule: i64, pairs: view[PythonPair]) -> bool error[NumberingError] can[Memory.Allocate, Abort.Panic]:
@@ -301,8 +297,7 @@ module PythonHypotheses:
     public:
         # The numbers of the values in a list, -1 for each that has none.
         def numbers(caller: py::Object, place: KeepingHeld, values: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyList_Size(values).i64() |numbers: darray[i64] = []| -> numbers:
-                numbers.push(try number(caller, place, (try PythonCalls::listed(values, at))))
+            [try number(caller, place, (try PythonCalls::listed(values, at))) for at in 0..<PyList_Size(values).i64()]
 
         def test_number(caller: py::Object, test: py::Object) -> i64 error[NumberingError]:
             try number(caller, KeepingHeld.Tests, test)

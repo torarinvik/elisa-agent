@@ -99,8 +99,7 @@ module Choosing:
 
         # Tells how well a learner foretells every fourth of the cases drawn, from `fold` on.
         def judge(pupil: SignMind&, names: SignNames&, cases: SignCases&, rule: SignRule&, step: i64, drawn: i64, fold: i64, scores: mutable darray[f64]&) -> void can[Memory.Allocate, Abort.Panic]:
-            for place in 0..<drawn |scores|:
-                scores.push(foretells(pupil, names, cases, rule, place * step)) if place % 4 == fold
+            scores.extend([foretells(pupil, names, cases, rule, place * step) for place in 0..<drawn if place % 4 == fold])
 
         # Tells how well each quarter of the cases drawn is foretold by a learner of the others, quarter after quarter.
         def tell(names: SignNames&, cases: SignCases&, rule: SignRule&, hold: f64, step: i64, drawn: i64, scores: mutable darray[f64]&) -> void can[Memory.Allocate, Abort.Panic]:

@@ -134,8 +134,7 @@ module PlannerInterface:
 
         # What the libraries say about themselves.
         def descriptions(found: Discovery&, libraries: view[usize]) -> darray[ExpertManifest] error[ManifestError] can[Memory.Allocate, Abort.Panic]:
-            for library in libraries |described: darray[ExpertManifest] = []| -> described:
-                described.push(try Manifests::read(found.manifests[start_of(found.manifest_ends[:], library):found.manifest_ends[library].usize()]))
+            [try Manifests::read(found.manifests[start_of(found.manifest_ends[:], library):found.manifest_ends[library].usize()]) for library in libraries]
 
         def added(planner: mutable RoutePlanner&, found: Discovery&, libraries: view[usize]) -> i32 can[Memory.Allocate, Abort.Panic]:
             described: darray[ExpertManifest] =

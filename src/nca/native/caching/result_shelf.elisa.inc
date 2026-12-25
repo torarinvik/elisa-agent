@@ -43,8 +43,7 @@ module ResultShelves:
         # Keeps a result at a place where nothing is.
         def put(shelf: mutable ResultShelf&, place: i64, bytes: view[u8], confidence: f64) -> void can[Memory.Allocate, Abort.Panic]:
             requires place >= 0
-            while shelf.results.count.i64() <= place |shelf|:
-                shelf.results.push(Nothing)
+            shelf.results.extend([Nothing for _ in shelf.results.count.i64()..<(place + 1)])
             tidied(shelf)
             shelf.results[place] <- ShelvedResult{first: shelf.bytes.count.i64(), stop: shelf.bytes.count.i64() + bytes.len.i64(), confidence: confidence}
             shelf.bytes.extend(bytes)

@@ -32,9 +32,8 @@ module CaseNaming:
         # Name a case. Cases are named in their order, and one that was passed over has no name.
         def noted(table: mutable CaseNames&, case: i64, name: view[u8]) -> void can[Memory.Allocate, Abort.Panic]:
             requires case >= table.names.count.i64()
-            for _ in table.names.count.i64()..<case |table|:
-                table.names.push(-1)
-                table.earlier.push(-1)
+            table.earlier.extend([-1 for _ in table.names.count.i64()..<case])
+            table.names.extend([-1 for _ in table.names.count.i64()..<case])
             number: i64 = |table|
                 known: i64 = KeyTables::number(&table.keys, 0, name)
                 known if known >= 0 else entered(table, name)

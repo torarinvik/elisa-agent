@@ -80,8 +80,7 @@ module PythonParts:
         # Adds an episode, a pair of the observations and the right action after each.
         def show(machines: mutable AmendedMachines&, seen: py::Object, right: py::Object, caller: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             symbols: darray[i64] =
-                for at in 0..<PyTuple_Size(seen) |symbols: darray[i64] = []| -> symbols:
-                    symbols.push(try symbol_number(caller, (try PythonValues::item(seen, at))))
+                [try symbol_number(caller, (try PythonValues::item(seen, at))) for at in 0..<PyTuple_Size(seen)]
             actions: darray[i64] =
                 for at in 0..<PyTuple_Size(right) |actions: darray[i64] = []| -> actions:
                     number: i64 = try action_number(caller, (try PythonValues::item(right, at)))
@@ -93,8 +92,7 @@ module PythonParts:
         # The choice of a machine after a history, or 0, as after an observation that was never numbered.
         def choice(machines: AmendedMachines&, machine: i64, history: py::Object, known: py::Object) -> i64 error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             symbols: darray[i64] =
-                for at in 0..<PyTuple_Size(history) |symbols: darray[i64] = []| -> symbols:
-                    symbols.push(try PythonValues::number_held(known, (try PythonValues::item(history, at))))
+                [try PythonValues::number_held(known, (try PythonValues::item(history, at))) for at in 0..<PyTuple_Size(history)]
             Amending::choice(machines, machine, symbols[:])
 
 handler static AskedHelpers(caller: py::Object) for AmendingCaller:

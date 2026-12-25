@@ -73,8 +73,7 @@ module Ledgers:
             ledger.kinds.order.push(part)
 
         def grow(values: mutable darray[i64]&, count: i64, value: i64) -> void can[Memory.Allocate]:
-            while values.count.i64() < count |values|:
-                values.push(value)
+            values.extend([value for _ in values.count.i64()..<count])
 
         # Counts the parts of a case, each once: those of its right ways, or all proposed.
         def count_parts(ledger: mutable SignLedger&, names: SignNames&, cases: SignCases&, case: i64, right: bool) -> void can[Memory.Allocate, Abort.Panic]:
@@ -133,14 +132,12 @@ module Ledgers:
         # Lists the parts of each slot, and the pairs of each slot with a sign, in the order of the slot's parts.
         def list(ledger: mutable SignLedger&, names: SignNames&) -> void can[Memory.Allocate, Abort.Panic]:
             Rows::clear(&ledger.kinds.rows)
-            for count in ledger.kinds.counts |ledger|:
-                ledger.kinds.rows.ends.push(count)
+            ledger.kinds.rows.ends.extend(ledger.kinds.counts)
             Rows::open(&ledger.kinds.rows, 0)
             for part in ledger.kinds.order |ledger|:
                 Rows::put(&ledger.kinds.rows, names.slots[part], part)
             Rows::clear(&ledger.keys.rows)
-            for _ in ledger.keys.slots |ledger|:
-                ledger.keys.rows.ends.push(0)
+            ledger.keys.rows.ends.extend([0 for _ in ledger.keys.slots])
             for pair, key in ledger.pairs.keys.enumerate() |ledger|:
                 ledger.keys.rows.ends[key] <- ledger.keys.rows.ends[key] + (1 if ledger.kinds.places[ledger.pairs.parts[pair]] >= 0 else 0)
             Rows::open(&ledger.keys.rows, 0)

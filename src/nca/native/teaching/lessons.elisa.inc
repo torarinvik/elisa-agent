@@ -84,8 +84,9 @@ module Lessons:
 
         # Every choice that gives the action: itself and each helper that answered it.
         def explaining(lesson: Lesson&, action: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for helper, answer in lesson.helped.enumerate() |choices: darray[i64] = [action]| -> choices:
-                choices.push(-1 - helper.i64()) if answer == action
+            choices: mutable darray[i64] = [action]
+            choices.extend([-1 - helper.i64() for helper, answer in lesson.helped.enumerate() if answer == action])
+            choices
 
         def ask(lesson: Lesson&, question: TeachingQuestion, number: i64, least: i64) -> i64 error[TeachingError] can[TeachingCaller, Abort.Panic]:
             try Teachers::asked(question, number, lesson.seen[:], least)

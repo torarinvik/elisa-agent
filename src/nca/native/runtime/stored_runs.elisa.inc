@@ -23,8 +23,7 @@ extend KernelLibrary:
         def identified(state: mutable KernelState&, expert: ExpertNumber, name: view[u8]) -> void error[KernelError] can[Memory.Allocate, Abort.Panic]:
             raise KernelError.Unknown if expert.number < 0 or expert.number >= state.experts.count.i64() or name.len == 0
             try is_function(state, expert)
-            while state.identities.count.i64() <= expert.number |state|:
-                state.identities.push([])
+            state.identities.extend([[] for _ in state.identities.count.i64()..<(expert.number + 1)])
             state.identities[expert.number] <- name.clone()
 
         # Runs a plan like `attempted`, where the host has results of the experts that were identified.

@@ -32,8 +32,7 @@ module ArtifactStore:
 
         # The objects, read from their encodings, which they borrow.
         def objects(stored: StoredObjects&) -> darray[ArtifactObject] error[PackageError] can[Abort.Panic, Memory.Allocate]:
-            for index in 0..<stored.ends.count |found: mutable darray[ArtifactObject] = []| -> found:
-                found.push(try decoded(encoding(stored, index)))
+            [try decoded(encoding(stored, index)) for index in 0..<stored.ends.count]
 
         def decoded(bytes: view[u8]) -> ArtifactObject error[PackageError] can[Abort.Panic, Memory.Allocate]:
             catch ArtifactObjects::read(bytes):
@@ -66,8 +65,7 @@ module ArtifactStore:
         # The order the objects join a store in, each after all it refers to, once every one of them may.
         def admitted(stored: StoredObjects&, objects: darray[ArtifactObject]&) -> darray[usize] error[PackageError] can[Abort.Panic, Memory.Allocate]:
             needs: darray[darray[usize]] =
-                for index in 0..<objects.count |needs: mutable darray[darray[usize]] = []| -> needs:
-                    needs.push(try needed(stored, &objects[index]))
+                [try needed(stored, &objects[index]) for index in 0..<objects.count]
             for index in 0..<objects.count:
                 try may_join(objects, index, needs[index])
             try by_turns(&needs)
@@ -101,8 +99,7 @@ module ArtifactStore:
         def needed(stored: StoredObjects&, object: ArtifactObject&) -> darray[usize] error[PackageError] can[Abort.Panic, Memory.Allocate]:
             references: mutable darray[sview] = ArtifactObjects::named(object)
             references.extend([use.reference for use in ArtifactObjects::constructors(object)])
-            for reference in references |places: mutable darray[usize] = []| -> places:
-                places.push(get place(stored, reference) else raise PackageError.Missing)
+            [get place(stored, reference) else raise PackageError.Missing for reference in references]
 
         def may_join(objects: darray[ArtifactObject]&, index: usize, needs: darray[usize]) -> void error[PackageError] can[Abort.Panic, Memory.Allocate]:
             uses: darray[ConstructorUse] = ArtifactObjects::constructors(&objects[index])

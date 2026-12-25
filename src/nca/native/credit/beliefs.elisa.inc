@@ -110,8 +110,7 @@ module Votes:
 
         def fill_zeros(values: mutable darray[f64]&, count: usize) -> void can[Memory.Allocate]:
             values.resize(0)
-            for _ in 0..<count |values|:
-                values.push(0.0)
+            values.extend([0.0 for _ in 0..<count])
 
         def cleared(votes: mutable VoteTable&, names: CreditNames&) -> void can[Memory.Allocate, Abort.Panic]:
             fill_zeros(&votes.votes, names.parts.ends.count)

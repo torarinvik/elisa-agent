@@ -39,8 +39,7 @@ module AttestedClaims:
                 for record in records |spelling|:
                     ValueSpelling::text(&spelling, record[:])
             for byte in Sha256::digest(spelling[:])[:] |reference: mutable darray[u8] = "sha256:"[:].clone()| -> reference:
-                reference.push(CanonicalJson::hexadecimal(byte / 16))
-                reference.push(CanonicalJson::hexadecimal(byte % 16))
+                reference.extend([CanonicalJson::hexadecimal(byte / 16), CanonicalJson::hexadecimal(byte % 16)])
 
         # Whether somebody trusted attests that an expert never fails.
         def exact(objects: view[ArtifactObject], identity: sview, trusted: TrustedIssuers) -> bool can[Abort.Panic, Memory.Allocate]:

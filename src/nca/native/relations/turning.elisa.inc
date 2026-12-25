@@ -28,5 +28,4 @@ module Turning:
             wanted: NumberMap = numbered(second)
             held: darray[i64] = places(first, ring)
             return [] if held.count != wanted.used
-            for by in 0..<ring |turns: darray[i64] = []| -> turns:
-                turns.push(by) if all place in held[:] where NumberMaps::holds(&wanted, on_ring(place + by, ring))
+            [by for by in 0..<ring if all place in held[:] where NumberMaps::holds(&wanted, on_ring(place + by, ring))]

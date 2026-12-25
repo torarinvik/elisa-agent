@@ -171,8 +171,7 @@ module PythonProbes:
             held_slots: py::Object = get PySequence_Tuple(slots) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(held_slots)
-            for at in 0..<PyTuple_Size(held_slots) |found: darray[i64] = []| -> found:
-                found.push(try slot_number(caller, (try PythonValues::item(held_slots, at))))
+            [try slot_number(caller, (try PythonValues::item(held_slots, at))) for at in 0..<PyTuple_Size(held_slots)]
 
         # Answers the caller with a tuple of the tuples of some probes.
         def answer(caller: py::Object, book: ProbeBook&, probes: view[i64], nothing: py::Object) -> void error[NumberingError] can[Memory.Allocate, Abort.Panic]:

@@ -18,8 +18,8 @@ module LearnerImage:
         const DigestBytes: usize = 32
 
         def with_number(output: mutable darray[u8], value: i64) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
-            for place in 0.u64()..<8 |output| -> output:
-                output.push((value.u64() >> (8 * place)).u8())
+            output.extend([(value.u64() >> (8 * place)).u8() for place in 0.u64()..<8])
+            output
 
         def with_numbers(output: mutable darray[u8], values: view[i64]) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
             for value in values |written: mutable darray[u8] = with_number(output, values.len.i64())| -> written:

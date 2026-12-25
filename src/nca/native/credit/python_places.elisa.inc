@@ -36,8 +36,7 @@ module PythonPlaces:
                 get PySequence_List(said) else raise NumberingError.Raised
             defer block:
                 Py_DecRef(around)
-            for at in 0..<PyList_Size(around).i64() |numbers: darray[i64] = []| -> numbers:
-                numbers.push(try number_of(met, try PythonCalls::listed(around, at)))
+            [try number_of(met, try PythonCalls::listed(around, at)) for at in 0..<PyList_Size(around).i64()]
 
         # Names a place, and after it those that it lies in and those that they lie in, each once.
         def named(learner: mutable CreditLearner&, met: PlacesMet, wider: py::Object, place: py::Object) -> i64 error[NumberingError, CreditError] can[Memory.Allocate, Abort.Panic]:

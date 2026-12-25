@@ -55,8 +55,7 @@ module PythonWorlds:
                     error _: null
 
         def shape_of(held: WorldsHeld) -> CausalShape error[NumberingError] can[Memory.Allocate, Abort.Panic]:
-            for variable in 0..<PyTuple_Size(held.mechanisms) |variables: mutable darray[CausalNoise] = []| -> CausalShape{variables: variables}:
-                variables.push(CausalNoise{parents: try MechanismParts::parents(held.mechanisms, variable), noise: try MechanismParts::chances(held.mechanisms, variable)})
+            CausalShape{variables: [CausalNoise{parents: try MechanismParts::parents(held.mechanisms, variable), noise: try MechanismParts::chances(held.mechanisms, variable)} for variable in 0..<PyTuple_Size(held.mechanisms)]}
 
         # What pairs of a variable's number and a value say.
         def said(held: WorldsHeld, pairs: py::Object) -> darray[VariableValue] error[NumberingError] can[Memory.Allocate, Abort.Panic]:

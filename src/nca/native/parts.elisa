@@ -21,8 +21,7 @@ module PartsBinding:
         # The numbers of a list of cases, which they get when they are new.
         def case_numbers(learner: mutable PartLearner&, held: py::Object, cases: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate, Abort.Panic]:
             try PartsObjects::compare_cases(learner, held)
-            for at in 0..<PyList_Size(cases).i64() |numbers: darray[i64] = []| -> numbers:
-                numbers.push(try PartsObjects::case_number(held, (try PythonCalls::listed(cases, at))))
+            [try PartsObjects::case_number(held, (try PythonCalls::listed(cases, at))) for at in 0..<PyList_Size(cases).i64()]
 
         def challenge(learner: mutable PartLearner&, kept: KeptRules&, place: i64, cases: view[i64], learners: py::Object, nothing: py::Object) -> void error[PartsError] can[Memory.Allocate, Abort.Panic]:
             can PartsCaller with PythonParts(learners, nothing):

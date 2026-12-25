@@ -108,8 +108,7 @@ module MapWitness:
             for index, row in rows.enumerate() |remap: mutable darray[i64] = [-1 for _ in rows], next_index: mutable i64 = 0, words: mutable darray[i64] = []| -> words:
                 if used[index]:
                     words.extend(witness[row.start:row.inputs])
-                    for child in witness[row.inputs:row.limit] |words|:
-                        words.push(remap[child])
+                    words.extend([remap[child] for child in witness[row.inputs:row.limit]])
                     remap[index] <- next_index
                     next_index += 1
 
@@ -315,10 +314,11 @@ extend Native:
 
         def pack_map(source: darray[i64], body: darray[i64], depth: i64 = 1) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
             prepared: mutable darray[i64] =
-                for word in source |image: mutable darray[i64] = [source.count.i64()]| -> image:
-                    image.push(word)
-            for index, word in body.enumerate() |prepared| -> prepared:
-                prepared.push(depth if index == 0 else word)
+                image: mutable darray[i64] = [source.count.i64()]
+                image.extend(source)
+                image
+            prepared.extend([depth if index == 0 else word for index, word in body.enumerate()])
+            prepared
 
         def apply_sequence(program: view[i64], calls: view[GraphCall], loaded: mutable view[BoundStep?], budget: i64, cost: i64, applications: i64, ports: i64, confidence: f64, payload: view[u8], scratch: mutable view[u8], output: mutable view[u8]) -> SequenceOutcome error[EpisodeError] can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
             raise EpisodeError.InvalidContract if program.len < 4 or budget < 0 or program[2] <= 0

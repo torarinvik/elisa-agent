@@ -55,8 +55,7 @@ module KeyBooks:
             book.width <- values.len
             book.norms.push(Similarity::norm_hint(values))
             book.owners.push(owner)
-            for value in values |book|:
-                book.values.push(value)
+            book.values.extend(values)
 
         # A chance for each of so many experts by the order they come in: a half, a sixth, a twelfth and so on.
         def by_order(count: usize) -> darray[f64] can[Memory.Allocate]:

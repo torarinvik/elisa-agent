@@ -108,8 +108,7 @@ module Amending:
 
         # Lays out where each move of the machine added last is found.
         def add_places(machines: mutable AmendedMachines&, machine: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            for _ in 0..<room(Rows::size(&machines.moves, machine) / 3) |machines|:
-                machines.places.values.push(-1)
+            machines.places.values.extend([-1 for _ in 0..<room(Rows::size(&machines.moves, machine) / 3)])
             machines.places.ends.push(machines.places.values.count.i64())
             for number in 0..<Rows::size(&machines.moves, machine) / 3 |machines|:
                 move_start: i64 = Rows::start(&machines.moves, machine) + 3 * number

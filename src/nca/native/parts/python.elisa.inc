@@ -126,8 +126,7 @@ module PartsObjects:
                 firsts: darray[i64] =
                     numbers: py::Object = try held(held_by, PartsHeld.CaseNumbers)
                     cases: py::Object = try held(held_by, PartsHeld.Cases)
-                    for case in learner.compared..<PyList_Size(cases).i64() |firsts: darray[i64] = []| -> firsts:
-                        firsts.push(try PythonValues::value_number((try PythonCalls::listed(cases, case)), numbers, case))
+                    [try PythonValues::value_number((try PythonCalls::listed(cases, case)), numbers, case) for case in learner.compared..<PyList_Size(cases).i64()]
                 catch PartLearning::unify(learner, firsts[:]):
                     _: pass
                     error _: raise NumberingError.Malformed

@@ -101,8 +101,7 @@ module Live:
             experts: usize = columns.count / PackedExperts::Columns
             answers: usize = (total + route.capacity for route in routes with total: usize = 0)
             streams: darray[LiveStream] =
-                for place, route in routes.enumerate() |result: mutable darray[LiveStream] = []| -> result:
-                    result.push(try stream_for(route, columns[:], streaming[:], terms.stream_bytes, place))
+                [try stream_for(route, columns[:], streaming[:], terms.stream_bytes, place) for place, route in routes.enumerate()]
             LiveLoop{streams: streams, table: LiveTable{paths: paths, columns: columns, routes: routes, terms: terms, inputs: inputs.count}, confirmed: [0 for _ in 0..<experts], paid: [0.0 for _ in 0..<experts], states: [0 for _ in 0..<(2 * routes.count)], carries: [0 for _ in 0..<answers], memory: kept, steps: steps}
 
         # How many bytes a step's answers take: every route's capacity, one after another.

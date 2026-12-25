@@ -321,8 +321,7 @@ module Storing:
 
     public:
         def host_in(store: PackageStore&, description: Description) -> StoredHost? can[Abort.Panic, Memory.Allocate]:
-            for place in 0..<description.numbers[0].usize() |objects: darray[usize] = []| -> StoredHost{objects: objects}:
-                objects.push(get PackageStores::find(store, text(description, place).sview()) else return null)
+            StoredHost{objects: [get PackageStores::find(store, text(description, place).sview()) else return null for place in 0..<description.numbers[0].usize()]}
 
         # Keeps an expert and all that it is made of beside what a folder has, in another folder, and gives its reference.
         def saved(learned: LearnedParts&, state: HostState&, description: Description, expert: ExpertNumber, source: view[u8], target: view[u8]) -> darray[u8]? can[Abort.Panic, Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:

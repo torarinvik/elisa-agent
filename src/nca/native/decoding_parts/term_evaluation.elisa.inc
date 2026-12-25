@@ -79,13 +79,11 @@ module TermEvaluations:
 
         # The risks of one decision at every position.
         def risks_of(count: usize, decision: TermDecision) -> darray[f64] error[TermHostError] can[TermHost, Memory.Allocate, Abort.Panic]:
-            for position in 0..<count.i64() |risks: darray[f64] = []| -> risks:
-                risks.push(try TermHost.risk(position, decision))
+            [try TermHost.risk(position, decision) for position in 0..<count.i64()]
 
         # The risks among the arities that were read.
         def risks_among(state: TermEvaluation&, term: ReadTerm&) -> darray[f64] error[TermHostError] can[TermHost, Memory.Allocate, Abort.Panic]:
-            for position, arity in term.arities.enumerate() |risks: darray[f64] = []| -> risks:
-                risks.push(try TermHost.risk(position.i64(), TermDecision.Among(place_of(state, arity))))
+            [try TermHost.risk(position.i64(), TermDecision.Among(place_of(state, arity))) for position, arity in term.arities.enumerate()]
 
         def marks(state: TermEvaluation&, term: ReadTerm&, weights: view[f64], left_out: view[f64]) -> darray[bool] error[TermHostError] can[TermHost, Memory.Allocate, Abort.Panic]:
             marks: mutable darray[bool] = [not state.rule.selective for _ in weights]
@@ -199,8 +197,7 @@ module TermEvaluations:
             else:
                 floors: darray[f64] =
                     risks: darray[f64] =
-                        for position in fixed |risks: darray[f64] = []| -> risks:
-                            risks.push(try TermHost.risk(position, TermDecision.Arity))
+                        [try TermHost.risk(position, TermDecision.Arity) for position in fixed]
                     RoundedSums::detection_floors(risks[:])
                 floors[1] if state.rule.detection is TermDetection.Pairs and floors[1] < floors[0] else floors[0]
 

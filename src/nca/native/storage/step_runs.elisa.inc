@@ -82,6 +82,5 @@ extend IndexedPages:
             silent: darray[usize] = [place for place, channel in run.channels.enumerate() if channel.writes.count == 0 and channel.before > 0]
             batches: darray[ChannelBatch] =
                 for places in [run.claims, silent] |batches: darray[ChannelBatch] = []| -> batches:
-                    for place in places |batches|:
-                        batches.push(settled_batch(&run.channels[place]))
+                    batches.extend([settled_batch(&run.channels[place]) for place in places])
             [ChannelStep{clock: run.clock, batches: batches}]

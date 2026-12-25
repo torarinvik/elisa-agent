@@ -54,8 +54,7 @@ module PythonGraphs:
     public:
         # The number of each node of a tuple.
         def add_all(given: py::Object, nodes: py::Object, numbers: py::Object, found: mutable darray[i64]&) -> void error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyTuple_Size(given) |found|:
-                found.push(try node_number((try PythonValues::item(given, at)), nodes, numbers))
+            found.extend([try node_number((try PythonValues::item(given, at)), nodes, numbers) for at in 0..<PyTuple_Size(given)])
             raise NumberingError.Raised if PyErr_Occurred() != null
 
         def all_numbers(given: py::Object, nodes: py::Object, numbers: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
@@ -133,8 +132,7 @@ module PythonTrees:
 
         def kinds_of(caller: py::Object) -> darray[py::Object] error[NumberingError] can[Memory.Allocate]:
             kinds: py::Object = try held(caller, TreeHeld.Kinds)
-            for at in 0..<PyTuple_Size(kinds) |found: darray[py::Object] = []| -> found:
-                found.push(try PythonValues::item(kinds, at))
+            [try PythonValues::item(kinds, at) for at in 0..<PyTuple_Size(kinds)]
 
         # Has Python raise why a value is not written or read.
         def refuse(caller: py::Object, reason: ValueTextError) -> void error[NumberingError]:
@@ -282,8 +280,7 @@ module PythonTrees:
         # The places that a kept node leads to, -1 for what is no place.
         def child_places(row: py::Object, whole: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
             pairs: py::Object = try member(row, "children")
-            for at in 0..<PyList_Size(pairs) |places: darray[i64] = []| -> places:
-                places.push(try PythonGraphs::whole_place((try PythonCalls::listed((try pair_in(pairs, at)), 1)), whole))
+            [try PythonGraphs::whole_place((try PythonCalls::listed((try pair_in(pairs, at)), 1)), whole) for at in 0..<PyList_Size(pairs)]
 
         # What a table of kept nodes says of features and children.
         def links(rows: py::Object, whole: py::Object) -> (features: darray[i64], children: NumberRows) error[NumberingError] can[Memory.Allocate, Abort.Panic]:

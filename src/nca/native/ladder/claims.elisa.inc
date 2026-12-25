@@ -73,8 +73,7 @@ module RungClaims:
             decision: ClaimedDecision =
                 for entry in try items(document, place) |classes: darray[i64] = [], sizes: darray[i64] = []| -> ClaimedDecision{classes: classes, sizes: sizes}:
                     listed: darray[usize] = [entry] if document.nodes[entry].shape == JsonShape.Whole else try items(document, entry)
-                    for class in listed |classes|:
-                        classes.push(try class_at(document, class))
+                    classes.extend([try class_at(document, class) for class in listed])
                     sizes.push(listed.count.i64())
             raise RungError.Partition if decision.sizes.count == 0 or not AskedDecisions::is_partition(AskedDecision{classes: decision.classes[:], sizes: decision.sizes[:]})
             decision

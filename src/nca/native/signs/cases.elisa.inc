@@ -162,8 +162,7 @@ module SignCase:
 
         # Lists the ways of each of the last experts in their order.
         def add_members(cases: mutable SignCases&, first: i64, before: i64, experts: i64) -> void can[Memory.Allocate, Abort.Panic]:
-            for _ in 0..<experts |cases|:
-                cases.members.ends.push(0)
+            cases.members.ends.extend([0 for _ in 0..<experts])
             for way in first..<cases.values.count.i64() |cases|:
                 continue if cases.experts[way] < 0
                 cases.members.ends[cases.experts[way]] <- cases.members.ends[cases.experts[way]] + 1

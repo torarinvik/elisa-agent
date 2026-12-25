@@ -60,8 +60,7 @@ module PythonAskers:
             read
 
         def each_known(caller: py::Object, askings: py::Object) -> darray[i64] error[NumberingError] can[Memory.Allocate]:
-            for at in 0..<PyTuple_Size(askings) |numbers: darray[i64] = []| -> numbers:
-                numbers.push(try known(caller, AskersHeld.Askings, (try PythonValues::item(askings, at))))
+            [try known(caller, AskersHeld.Askings, (try PythonValues::item(askings, at))) for at in 0..<PyTuple_Size(askings)]
 
         # Adds what one source says, and gives how many numbers these are.
         def add_word(word: py::Object, words: mutable darray[f64]&) -> usize error[NumberingError] can[Memory.Allocate, Abort.Panic]:

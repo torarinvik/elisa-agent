@@ -130,8 +130,7 @@ module WaitingLines:
         # Let offers wait, given in their order of asking. Gives the branch's number.
         def led(line: mutable WaitingLine&, chance: f64, situation: i64, offers: view[WaitingOffer], proposed: bool) -> i64 can[Memory.Allocate, Abort.Panic]:
             line.branches.push(WaitingBranch{chance: chance, situation: situation, first: line.offers.count, next: line.offers.count, stop: line.offers.count + offers.len, proposed: proposed})
-            for offer in offers |line|:
-                line.offers.push(offer)
+            line.offers.extend(offers)
             waited(line, line.branches.count.i64() - 1)
             line.branches.count.i64() - 1
 

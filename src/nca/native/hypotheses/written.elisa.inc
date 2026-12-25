@@ -27,8 +27,10 @@ module WrittenHypotheses:
     private:
         # The count of some bytes and the bytes, eight to a word.
         def words_of(bytes: view[u8]) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
-            for first in 0..<(bytes.len + 7) / 8 |words: darray[i64] = [bytes.len.i64()]| -> words:
-                words.push(((word << 8) | byte.u64() for byte in bytes[8 * first:(8 * first + 8 if 8 * first + 8 < bytes.len else bytes.len)] with word: u64 = 0).i64())
+            words: mutable darray[i64] = [bytes.len.i64()]
+            words.extend([((word << 8) | byte.u64() for byte in bytes[8 * first:(8 * first + 8 if 8 * first + 8 < bytes.len else bytes.len)] with word: u64 = 0).i64()
+                          for first in 0..<(bytes.len + 7) / 8])
+            words
 
         def interned(values: mutable WrittenValues&, kind: WrittenKind, words: view[i64]) -> i64 can[Memory.Allocate, Abort.Panic]:
             match kind:

@@ -58,8 +58,7 @@ module PackageScopes:
                     object: PackageObject = PackageStores::object(store, number)
                     first: usize = parts.count
                     if (try own_parts(object)) is count:
-                        for place in 0..<count |parts|:
-                            parts.push(part_of(object, number, place))
+                        parts.extend([part_of(object, number, place) for place in 0..<count])
                         [first + place for place in 0..<count]
                     else:
                         inner.clone()
