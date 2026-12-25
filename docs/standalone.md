@@ -94,8 +94,8 @@ or as `--jobs` says, and puts them in place after all of them have been built.
 | **Distributed** | | | |
 | Transport, collectives, reduction tree | Native | yes | `make test-native` |
 | Ridge fits on many processes: retry, cancel, resume, merge | Native | yes | `make test-native` |
-| Fits of populations shared out among processes, on the CPU | Native; Python runs the passes where a callback, score or checkpoint comes between them | yes | `make test-native` |
-| One network trained by many processes, on the CPU or Metal | Native; on Metal, Python runs the blocks for a `before_step` hook or a damping floor below 0.001 | yes | `make test-native` |
+| Fits of populations shared out among processes, on the CPU | Native, with a callback, a score or a checkpoint between the passes; Python takes the passes itself where it goes on from a checkpoint | yes | `make test-native` |
+| One network trained by many processes, on the CPU or Metal | Native, with a hook between the blocks | yes | `make test-native` |
 | The launcher for other programs | Native | not a library | `make test-native` |
 | All of the above on Windows 11 | Native, tested in a virtual machine; the Python package is untested there | yes | `make windows-folder`, run on Windows |
 | **Conversation package** | | | |
